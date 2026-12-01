@@ -27,7 +27,9 @@ just snapshot=phoenix-perps-2026-11-13 grade bench/tasks/flash-crash-nvda/refere
 just test lint                                     # unit tests and clippy
 ```
 
-`mtx grade` runs exactly what the verifier runs, and bot logs land in
+`mtx grade` uses the verifier's headline scorer on the calibrated practice
+files. Ad hoc execution checks without calibrated anchors use
+`mtx grade --evidence-only`, which emits no score. Bot logs land in
 `target/logs/`. Don't run heavy builds while grading: a starved machine
 slows the grade.
 
@@ -70,8 +72,8 @@ the same secret, scenarios, snapshot and anchor components (`bot.wasm`), and
 under the same session rules. The verifier never reuses anchors.
 
 ```sh
-MTX_EVAL_SEED=... mtx grade --draw flash-crash-nvda --count 6 --components-only \
-  --reference /opt/mtx/anchors/flash-crash-nvda --bot bench/tasks/flash-crash-nvda/reference \
+MTX_EVAL_SEED=... mtx grade --evidence-only --draw flash-crash-nvda --count 6 --components-only \
+  --reference bench/tasks/flash-crash-nvda/reference --bot bench/tasks/flash-crash-nvda/reference \
   --snapshot snapshots/phoenix-perps-2026-11-13 --replay 3 --replay-load 16
 ```
 
@@ -82,13 +84,10 @@ report and scenario from the grade's detail files (`--details`; by default
 the grader's current rules, prints the new report, and says on stderr where
 it differs from the old one. With nothing changed it is the same report
 (`--check` fails otherwise). `mtx bench rescore <batch or version>` does it
-for every trial of a batch or published release. Compacting 0.11.0 parsed
-its session files with serde_json's default float parsing, which can land
-a last bit off, so some of its sessions read back a last bit away from the
-report: 38 of its 40 trials rescore to exactly the same reward and skill,
-the other two differ in the last bit. Floats now parse exactly, so a
-release compacted from now on rescores bit for bit. 0.10.0's sessions
-predate the reports' present shape and don't read back.
+for every trial of a batch or published release. Current reports preserve
+exact floating-point values so an unchanged rescore can reproduce them.
+Legacy reports use unsupported scoring contracts and must be rerun; see
+[the migration guide](scoring-migration.md).
 
 ## Write a bot
 
