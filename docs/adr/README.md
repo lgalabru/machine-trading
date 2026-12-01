@@ -12,7 +12,7 @@ change a decision, supersede its record rather than editing it.
 | [0003](0003-free-strategies-bounded-by-the-mandate.md) | A strategy is free in form, and bounded only by its mandate | Accepted |
 | [0004](0004-atomic-arbitrage-in-the-sheet.md) | Atomic arbitrage: one transaction per sheet group, steps that end at a trigger, an oracle bots can push | Accepted |
 | [0005](0005-shared-fee-admission.md) | Enforce shared live fee budgets below every hosted transport | Superseded by 0006 |
-| [0006](0006-append-risk-events.md) | Append durable risk events instead of rewriting the ledger | Accepted |
+| [0006](0006-append-risk-events.md) | Append durable risk events instead of rewriting the ledger | Superseded by 0010 |
 
 | [0007](0007-cache-risk-evidence.md) | Refresh fee and balance evidence outside hosted submission | Accepted |
 | [0008](0008-bounded-identical-transaction-delivery.md) | Recover delivery with bounded identical signed transactions | Accepted |

@@ -49,12 +49,14 @@ A bounded, rotating receipt check runs in the hosted background refresh.
 Explicit uncached clients check a receipt before subsequent admission.
 There is no timer-based release of a transaction that may have landed.
 
-The ledger retains at most 4096 signatures per epoch and accepts snapshots up
-to 8 MiB. A full epoch refuses additional sends. A storage fault stops writes
+The ledger retains at most 4096 signature records and accepts snapshots up
+to 8 MiB. Background maintenance retires settled, expired records while preserving
+paid totals. If retained evidence fills capacity, additional sends are refused. A storage fault stops writes
 until restart and recovery. A missing snapshot beside an existing authority
 lock is refused, rather than treated as a new budget. Operators retain the ledger and investigate
 unresolved evidence; deleting it or switching its path resets accounting and
-is not a supported recovery procedure. Automatic epoch migration is not provided.
+is not a supported recovery procedure. Checkpoints do not reset budgets or
+authorize configuration changes. See [fee ledger maintenance](#fee-ledger-maintenance).
 
 ## Control socket
 

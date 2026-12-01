@@ -1,6 +1,6 @@
 # ADR 0006: Append durable risk events instead of rewriting the ledger
 
-Status: accepted (2026-11-30)
+Status: superseded by 0010
 
 ## Context
 
