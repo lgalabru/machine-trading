@@ -945,7 +945,7 @@ impl Ctx {
             authority,
             spec.name.clone(),
             wallet,
-        )))
+        )?))
     }
 
     /// Watch a new strategy's accounts, and read them once from the node:

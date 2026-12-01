@@ -62,13 +62,19 @@ impl GuardedChain {
         authority: Arc<Mutex<Authority>>,
         strategy: String,
         wallet: Pubkey,
-    ) -> Arc<Self> {
+    ) -> Result<Arc<Self>, String> {
+        authority
+            .lock()
+            .expect("risk authority poisoned")
+            .check_scope(&strategy, wallet)?;
+        let runtime = tokio::runtime::Handle::try_current()
+            .map_err(|_| "cached risk transport requires an async runtime")?;
         let mut chain = Self::new(reader, transport, authority, strategy, wallet);
         chain.evidence = Some(Mutex::new(None));
         let chain = Arc::new(chain);
         let weak = Arc::downgrade(&chain);
         // The task owns no permanent strong reference and has no work queue.
-        tokio::spawn(async move {
+        runtime.spawn(async move {
             let mut interval = tokio::time::interval(super::evidence::REFRESH_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -93,7 +99,7 @@ impl GuardedChain {
                 }
             }
         });
-        chain
+        Ok(chain)
     }
 
     async fn admit(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {

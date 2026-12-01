@@ -294,7 +294,8 @@ async fn cached_fees_match_rpc_and_cached_submission_finalizes() {
         authority.clone(),
         "synthetic".into(),
         payer.pubkey(),
-    );
+    )
+    .unwrap();
     wait_for(async || guard.get_latest_blockhash().await.is_ok()).await;
     let compute = solana_pubkey::pubkey!("ComputeBudget111111111111111111111111111111");
     let mut limit = vec![2];

@@ -732,3 +732,30 @@ async fn warmed_admission_latency_distribution() {
         SAMPLES
     );
 }
+
+#[test]
+fn cached_startup_reports_missing_scope_and_runtime_without_panicking() {
+    let config = config();
+    let authority = Authority::open(config).unwrap();
+    let reader = Arc::new(MockChainClient::new());
+    let missing_scope = GuardedChain::cached(
+        reader.clone(),
+        reader.clone(),
+        authority.clone(),
+        "unknown".into(),
+        Pubkey::default(),
+    )
+    .err()
+    .expect("unknown scope refused");
+    assert!(missing_scope.contains("strategy has no risk budget"));
+    let missing_runtime = GuardedChain::cached(
+        reader.clone(),
+        reader,
+        authority,
+        "first".into(),
+        Pubkey::default(),
+    )
+    .err()
+    .expect("missing runtime refused");
+    assert!(missing_runtime.contains("requires an async runtime"));
+}

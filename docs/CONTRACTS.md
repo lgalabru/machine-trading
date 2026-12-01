@@ -111,4 +111,5 @@ budget price/limit instructions, with integer upward rounding. Priced compute
 requires an explicit nonzero limit at most 1400000. Duplicate or unknown compute
 instructions, precompiles, durable nonces and unresolved program IDs are refused.
 `GuardedChain::new` retains exact-message synchronous checks for explicit callers;
-`GuardedChain::cached` owns the hosted refresh lifecycle.
+`GuardedChain::cached` owns the hosted refresh lifecycle and returns a `Result`.
+It refuses unknown scopes and a missing async runtime before spawning work.
