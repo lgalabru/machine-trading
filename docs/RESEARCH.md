@@ -500,3 +500,99 @@ recalled like resting exchange orders. Pending exposure therefore requires
 reservation and reconciliation, our design inference rather than a Nasdaq API.
 
 The proposed application is [RFD 0009](rfd/0009-shared-execution-risk.md).
+
+## mtx TPU delivery (2026-11-30)
+
+Initial source review for [RFD 0010](rfd/0010-leader-aware-transaction-delivery.md).
+No landing-rate experiment has run.
+
+`crates/runtime/src/live/tpu.rs` already configures leader lookahead,
+QUIC transport and a default send fanout of two. Preconnecting is not a
+missing capability to build from scratch.
+
+The concrete gap is delivery recovery. `Tpu::send` calls
+`TransactionSender::try_send_transaction`. `TpuChainClient::send_once`
+falls back to RPC only when that call fails. Its success log says
+"sent to the leaders", although this result establishes only queue acceptance.
+The confirmation loop polls every 400 ms for up to 75 seconds, with no
+resubmission in this wrapper. One status RPC error ends its observation.
+The 75-second timeout is not evidence of blockhash expiry.
+
+The pinned dependency is `solana-tpu-client-next = 4.3.2`. We inspected the
+locally cached crate, not only Agave's default branch. Its
+`src/client_builder.rs` implements `try_send_transaction` as a channel
+`try_send`. Its `src/connection_worker.rs::send_transaction` records a stream
+error and reconnects, but does not resend that transaction. Other fanout
+workers may still deliver it; one worker failure does not prove total loss.
+
+Candidate: retain identical signed bytes in a bounded delivery controller,
+resubmit to refreshed leaders or an authorized fallback route while still
+unobserved, and stop under explicit caller deadlines, attempt limits,
+confirmation policy and blockhash validity. Do not automatically rebuild or
+re-sign, since that creates a different transaction that could also execute.
+Account for the distinction between processed observation and confirmed success.
+Keep transport attempts separate from economic execution accounting.
+
+Test with a fake transport that accepts enqueue then fails asynchronously,
+a leader transition, delayed status, transient status errors and expiry.
+Compare successful inclusion before deadline, attempts, bytes and fees against
+the existing one-shot wrapper. This is a proposed improvement, not a measured gain.
+
+## Agave transaction priority (2026-11-30)
+
+At `d212e7dd0fe2529c5b75d89e5abe81fc3122ee26`,
+[`core/src/transaction_priority.rs`](https://github.com/anza-xyz/agave/blob/d212e7dd0fe2529c5b75d89e5abe81fc3122ee26/core/src/transaction_priority.rs)
+computes priority from validator reward divided by one plus modeled cost.
+The cost calculation takes the requested compute-unit limit and loaded-account
+data limit. This supports testing accurately sized compute budgets rather than
+assuming that a higher compute-unit price alone determines ordering.
+Hold total fee budget constant when isolating the effect of requested compute;
+reducing the compute limit at a fixed unit price also changes the total fee.
+Deployed versions and features must be checked before applying this finding.
+
+## Firedancer pack admission (2026-11-30)
+
+At `439e17fb7e7f3a3cce897534fd12e34a537c9f2d`,
+[`src/disco/pack/fd_pack.h`](https://github.com/firedancer-io/firedancer/blob/439e17fb7e7f3a3cce897534fd12e34a537c9f2d/src/disco/pack/fd_pack.h)
+documents a bounded pending heap. An incoming transaction can replace a lower
+priority entry, or be rejected when its priority is below the worst entry.
+It also documents duplicate rejection. Repeated delivery is therefore not
+itself a way to improve scheduling priority. Trace the implementation and
+active configuration before proposing client-specific tuning.
+
+## Jito delivery path inventory (2026-11-30)
+
+At `da94c027341a9ce6ffbb27501f6a05fe3282ef24`,
+[`core/src/tpu.rs`](https://github.com/jito-foundation/jito-solana/blob/da94c027341a9ce6ffbb27501f6a05fe3282ef24/core/src/tpu.rs)
+wires block-engine and bundle stages alongside optional BAM management.
+A Jito client label alone does not establish which path is active or available
+to a caller. Capability-aware routing remains a research question. We have not
+established auction behavior, route eligibility or a preferred Jito route.
+
+### Blockhash provenance and lifetime
+
+`crates/runtime/src/live/blockhash.rs::LatestBlockhash` stores a slot, hash
+and local receipt time. It accepts a higher slot and treats the entry as fresh
+for 20 seconds. It does not retain commitment or last valid block height.
+`TpuChainClient::get_latest_blockhash` returns this hash before trying RPC.
+The `ChainClient` API itself returns only `Hash`, losing lifetime metadata.
+
+Local receipt age is not chain age. Delayed notifications can make an old hash
+look fresh, and a higher slot alone does not establish canonical ancestry.
+A very recent hash can also be unknown to a lagging recipient. These are
+failure modes supported by the cache design, not observed production incidents.
+
+Candidate: a background blockhash service retaining source, context slot,
+commitment and validity evidence, with a canonical default and an explicit
+policy for less-confirmed hashes. Preserve `lastValidBlockHeight` from RPC
+and track block height at a consistent commitment. Do not infer expiry from
+elapsed seconds or slot count. A caller deadline stops delivery attempts;
+it does not prove that a previously sent transaction cannot still execute.
+
+Refreshing the blockhash changes the signed transaction. Reconcile the old
+signature before replacement, or require application-level idempotency. Expiry
+alone does not prove that the old transaction never executed before expiry.
+
+Reference: [Solana confirmation and expiration](https://solana.com/developers/cookbook/transactions/confirmation).
+Benchmark blockhash policy separately from transport retries, including delayed
+feed, fork changes, lagging RPC, and expiry boundaries.

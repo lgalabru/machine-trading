@@ -17,3 +17,4 @@ and never reuse a number. Decisions themselves live in [`../adr/`](../adr/).
 | [0007](0007-tasks-measured-against-mainnet.md) | 0.15, tasks measured against mainnet | Discussion |
 | [0008](0008-live-pool-execution.md) | Live pool execution with measured funding and enforced limits | Discussion |
 | [0009](0009-shared-execution-risk.md) | Shared execution risk with operator policy | Discussion |
+| [0010](0010-leader-aware-transaction-delivery.md) | Leader-aware transaction delivery | Discussion |
