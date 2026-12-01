@@ -148,9 +148,6 @@ impl GuardedChain {
         transaction: &VersionedTransaction,
     ) -> Result<Signature, ChainError> {
         let (signature, digest) = validate_transaction(transaction, self.wallet)?;
-        // Both cached and uncached paths exclude durable nonces. Retirement
-        // relies on recent-blockhash expiry, which cannot establish nonce expiry.
-        super::fees::calculate(transaction, 0).map_err(refused)?;
         let identity = super::TransactionIdentity {
             digest,
             blockhash: Some(*transaction.message.recent_blockhash()),
@@ -178,6 +175,9 @@ impl GuardedChain {
                 .map_err(refused)?;
             return Ok(signature);
         }
+        // The cached calculation already validates the fee shape. Uncached
+        // readers must also exclude nonces before recording expiry provenance.
+        super::fees::calculate(transaction, 0).map_err(refused)?;
         self.reconcile_pending().await?;
         let (fee, balance_lamports) = tokio::try_join!(
             bounded(self.reader.transaction_fee(transaction)),
