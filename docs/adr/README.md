@@ -11,3 +11,4 @@ change a decision, supersede its record rather than editing it.
 | [0002](0002-bench-machine-over-ssh.md) | GitHub reaches the bench machine over SSH, through one command | Accepted |
 | [0003](0003-free-strategies-bounded-by-the-mandate.md) | A strategy is free in form, and bounded only by its mandate | Accepted |
 | [0004](0004-atomic-arbitrage-in-the-sheet.md) | Atomic arbitrage: one transaction per sheet group, steps that end at a trigger, an oracle bots can push | Accepted |
+| [0005](0005-shared-fee-admission.md) | Enforce shared live fee budgets below every hosted transport | Accepted |
