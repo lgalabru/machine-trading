@@ -939,13 +939,13 @@ impl Ctx {
             )),
             None => reader.clone(),
         };
-        Ok(Some(Arc::new(super::risk::GuardedChain::new(
+        Ok(Some(super::risk::GuardedChain::cached(
             reader,
             transport,
             authority,
             spec.name.clone(),
             wallet,
-        ))))
+        )))
     }
 
     /// Watch a new strategy's accounts, and read them once from the node:

@@ -2,6 +2,8 @@
 //!
 //! This supplements mandate enforcement. It does not value positions or
 //! authorize pool trading. One state file is owned by one runtime process.
+mod evidence;
+mod fees;
 mod store;
 #[cfg(test)]
 mod tests;

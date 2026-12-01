@@ -29,16 +29,18 @@ broader engine and [RFD 0008](rfd/0008-live-pool-execution.md) the pool launch g
 
 ## Resource budget
 
-Admission performs bounded signature verification, one fee RPC and one balance
-RPC, plus at most one finalized receipt RPC. Each request has a 10-second bound.
+Hosted admission verifies the signed message and consumes a fresh local evidence
+snapshot. Background refresh quotes a blockhash and base signature fee, reads the
+balance and reconciles receipts. It runs at most once per 250 ms per strategy;
+reads have deadlines, no refresh work queues up, and stale evidence denies sends.
+The supported fee calculation uses checked integer arithmetic. It refuses unknown
+fee shapes. [ADR 0007](adr/0007-cache-risk-evidence.md) explains the boundary.
+
 The ledger holds at most 4096 records and 128 configured scopes of each kind.
-Its snapshot read is capped at 8 MiB. Network round trips and synchronous durable
-storage dominate this path; CPU arithmetic is integer-only. Reservation totals
-are maintained incrementally and independently recomputed during recovery.
-Admission no longer clones or rewrites the ledger. Fee and balance requests run
-concurrently. End-to-end latency still includes RPC and requires measurement
-on deployment hardware. [ADR 0006](adr/0006-append-risk-events.md) records the
-storage change.
+Its snapshot read is capped at 8 MiB. Admission and settlement never clone the
+ledger. Maintained totals are independently checked during recovery. A durable
+append still precedes transmission. Measure that sync on the deployment disk;
+local arithmetic measurements do not establish end-to-end latency.
 
 Other runtime flows are documented in [the sidecar interface](sidecar.md) and
 [the transaction layer](tx-layer.md).

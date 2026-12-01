@@ -141,6 +141,7 @@ struct Wire {
     mock: MockChainClient,
     path: PathBuf,
     calls: AtomicU64,
+    reads: AtomicU64,
     fail: bool,
     fee: u64,
     hang: bool,
@@ -179,12 +180,14 @@ impl ChainClient for Wire {
         Ok(transaction.signatures[0])
     }
     async fn transaction_fee(&self, _: &VersionedTransaction) -> Result<u64, ChainError> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
         Ok(self.fee)
     }
     async fn finalized_transaction(
         &self,
         signature: &Signature,
     ) -> Result<Option<TransactionSummary>, ChainError> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
         self.mock.get_transaction(signature).await
     }
     async fn get_account(&self, key: &Pubkey) -> Result<Option<Account>, ChainError> {
@@ -211,15 +214,15 @@ impl ChainClient for Wire {
         self.mock.get_token_accounts_by_owner(owner, mint).await
     }
     async fn get_balance(&self, key: &Pubkey) -> Result<u64, ChainError> {
-        {
-            let _ = key;
-            Ok(100)
-        }
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        let _ = key;
+        Ok(100)
     }
     async fn get_slot(&self) -> Result<u64, ChainError> {
         self.mock.get_slot().await
     }
     async fn get_latest_blockhash(&self) -> Result<Hash, ChainError> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
         self.mock.get_latest_blockhash().await
     }
     async fn simulate(
@@ -233,6 +236,7 @@ impl ChainClient for Wire {
         &self,
         signature: &Signature,
     ) -> Result<Option<TransactionSummary>, ChainError> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
         self.mock.get_transaction(signature).await
     }
 }
@@ -246,6 +250,7 @@ fn setup_wire(fail: bool) -> (Arc<Wire>, GuardedChain, Keypair, Config) {
         mock: MockChainClient::new(),
         path: config.state.clone(),
         calls: AtomicU64::new(0),
+        reads: AtomicU64::new(0),
         fail,
         fee: 7,
         hang: false,
@@ -564,8 +569,9 @@ fn durable_admission_latency_distribution() {
         let mut sorted = values.to_vec();
         sorted.sort_unstable();
         eprintln!(
-            "durable admission ({profile}, {name}): p50={} ns p99={} ns max={} ns",
+            "durable admission ({profile}, {name}): p50={} ns p95={} ns p99={} ns max={} ns",
             sorted[WINDOW / 2],
+            sorted[WINDOW * 95 / 100],
             sorted[WINDOW * 99 / 100],
             sorted[WINDOW - 1]
         );
@@ -640,4 +646,23 @@ fn admission_does_not_rewrite_initial_snapshot() {
     drop(authority);
     let reopened = Authority::open(config).unwrap();
     assert_eq!(reopened.lock().unwrap().status().unwrap(), status);
+}
+
+#[tokio::test]
+async fn warmed_admission_and_blockhash_perform_no_network_reads() {
+    let (wire, mut guard, key, _) = setup_wire(false);
+    guard.evidence = Some(Mutex::new(None));
+    assert!(guard.get_latest_blockhash().await.is_err());
+    guard.refresh_evidence().await.unwrap();
+    let reads = wire.reads.load(Ordering::Relaxed);
+    let blockhash = guard.get_latest_blockhash().await.unwrap();
+    let transaction: VersionedTransaction =
+        Transaction::new_signed_with_payer(&[], Some(&key.pubkey()), &[&key], blockhash).into();
+    guard.send(&transaction).await.unwrap();
+    assert_eq!(wire.reads.load(Ordering::Relaxed), reads);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    *guard.evidence.as_ref().unwrap().lock().unwrap() = None;
+    assert!(guard.send(&transaction).await.is_err());
+    assert_eq!(wire.reads.load(Ordering::Relaxed), reads);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
 }

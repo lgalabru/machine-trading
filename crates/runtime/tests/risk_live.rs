@@ -280,3 +280,79 @@ async fn tpu_transport(
     ));
     (transport, polling)
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts an isolated local solana-test-validator"]
+async fn cached_fees_match_rpc_and_cached_submission_finalizes() {
+    use solana_transaction::{Instruction, Message};
+    let _exclusive = VALIDATOR_LOCK.lock().await;
+    let (validator, payer, reader) = funded_validator().await;
+    let authority = Authority::open(fee_config(&validator, &payer, 100_000)).unwrap();
+    let guard = GuardedChain::cached(
+        reader.clone(),
+        reader.clone(),
+        authority.clone(),
+        "synthetic".into(),
+        payer.pubkey(),
+    );
+    wait_for(async || guard.get_latest_blockhash().await.is_ok()).await;
+    let compute = solana_pubkey::pubkey!("ComputeBudget111111111111111111111111111111");
+    let mut limit = vec![2];
+    limit.extend_from_slice(&200_000_u32.to_le_bytes());
+    let mut price = vec![3];
+    price.extend_from_slice(&7_u64.to_le_bytes());
+    let instructions = [
+        Instruction {
+            program_id: compute,
+            accounts: vec![],
+            data: limit,
+        },
+        Instruction {
+            program_id: compute,
+            accounts: vec![],
+            data: price,
+        },
+        solana_system_interface::instruction::transfer(
+            &payer.pubkey(),
+            &Pubkey::new_unique(),
+            1_000_000,
+        ),
+    ];
+    let message = Message::new_with_blockhash(
+        &instructions,
+        Some(&payer.pubkey()),
+        &guard.get_latest_blockhash().await.unwrap(),
+    );
+    let transaction: VersionedTransaction =
+        Transaction::new(&[&payer], message.clone(), message.recent_blockhash).into();
+    let cached_fee = guard.transaction_fee(&transaction).await.unwrap();
+    assert_eq!(
+        cached_fee,
+        reader.transaction_fee(&transaction).await.unwrap()
+    );
+    assert_eq!(
+        guard.send(&transaction).await.unwrap(),
+        transaction.signatures[0]
+    );
+    wait_for(async || {
+        authority
+            .lock()
+            .unwrap()
+            .status()
+            .unwrap()
+            .portfolio
+            .paid_lamports
+            == cached_fee
+    })
+    .await;
+    assert_eq!(
+        authority
+            .lock()
+            .unwrap()
+            .status()
+            .unwrap()
+            .portfolio
+            .reserved_lamports,
+        0
+    );
+}

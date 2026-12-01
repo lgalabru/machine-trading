@@ -28,11 +28,12 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const RECEIPTS_PER_SEND: usize = 1;
 
 pub struct GuardedChain {
-    reader: Arc<dyn ChainClient>,
+    pub(super) reader: Arc<dyn ChainClient>,
     transport: Arc<dyn ChainClient>,
-    authority: Arc<Mutex<Authority>>,
+    pub(super) authority: Arc<Mutex<Authority>>,
     strategy: String,
-    wallet: Pubkey,
+    pub(super) wallet: Pubkey,
+    pub(super) evidence: Option<super::evidence::Cache>,
 }
 
 impl GuardedChain {
@@ -49,11 +50,77 @@ impl GuardedChain {
             authority,
             strategy,
             wallet,
+            evidence: None,
         }
+    }
+
+    /// One bounded refresh task per hosted strategy. Weak ownership ends the
+    /// task after the strategy releases its transport, including failed startup.
+    pub fn cached(
+        reader: Arc<dyn ChainClient>,
+        transport: Arc<dyn ChainClient>,
+        authority: Arc<Mutex<Authority>>,
+        strategy: String,
+        wallet: Pubkey,
+    ) -> Arc<Self> {
+        let mut chain = Self::new(reader, transport, authority, strategy, wallet);
+        chain.evidence = Some(Mutex::new(None));
+        let chain = Arc::new(chain);
+        let weak = Arc::downgrade(&chain);
+        // The task owns no permanent strong reference and has no work queue.
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(super::evidence::REFRESH_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let Some(chain) = weak.upgrade() else {
+                    return;
+                };
+                let result = async {
+                    chain.reconcile_pending().await?;
+                    chain.refresh_evidence().await
+                }
+                .await;
+                if result.is_err() {
+                    // Failed reads invalidate evidence; submission reports the
+                    // unavailable state without logging in the hot path.
+                    *chain
+                        .evidence
+                        .as_ref()
+                        .expect("cached transport")
+                        .lock()
+                        .expect("risk evidence poisoned") = None;
+                }
+            }
+        });
+        chain
     }
 
     async fn admit(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
         let (signature, digest) = validate_transaction(transaction, self.wallet)?;
+        if self.evidence.is_some() {
+            let snapshot = self.cached_snapshot()?;
+            let mut authority = self.authority.lock().expect("risk authority poisoned");
+            let paid = authority
+                .state
+                .wallets
+                .get(&self.wallet.to_string())
+                .expect("configured risk wallet")
+                .budget()
+                .committed;
+            let (fee, balance) = snapshot.admission(transaction, paid)?;
+            authority
+                .reserve(
+                    &self.strategy,
+                    &self.wallet,
+                    signature,
+                    digest,
+                    fee,
+                    balance,
+                )
+                .map_err(refused)?;
+            return Ok(signature);
+        }
         self.reconcile_pending().await?;
         let (fee, balance_lamports) = tokio::try_join!(
             bounded(self.reader.transaction_fee(transaction)),
@@ -165,10 +232,10 @@ fn validate_transaction(
     Ok((signature, Sha256::digest(&bytes).into()))
 }
 
-fn refused(reason: impl std::fmt::Display) -> ChainError {
+pub(super) fn refused(reason: impl std::fmt::Display) -> ChainError {
     ChainError::Rpc(format!("risk admission: {reason}"))
 }
-async fn bounded<T>(
+pub(super) async fn bounded<T>(
     future: impl std::future::Future<Output = Result<T, ChainError>>,
 ) -> Result<T, ChainError> {
     tokio::time::timeout(REQUEST_TIMEOUT, future)
@@ -231,6 +298,9 @@ impl ChainClient for GuardedChain {
         self.reader.get_slot().await
     }
     async fn get_latest_blockhash(&self) -> Result<Hash, ChainError> {
+        if self.evidence.is_some() {
+            return Ok(self.cached_snapshot()?.blockhash);
+        }
         self.reader.get_latest_blockhash().await
     }
     async fn simulate(
@@ -247,6 +317,20 @@ impl ChainClient for GuardedChain {
         self.reader.get_transaction(signature).await
     }
     async fn transaction_fee(&self, transaction: &VersionedTransaction) -> Result<u64, ChainError> {
+        if self.evidence.is_some() {
+            let snapshot = self.cached_snapshot()?;
+            let paid = self
+                .authority
+                .lock()
+                .expect("risk authority poisoned")
+                .state
+                .wallets
+                .get(&self.wallet.to_string())
+                .expect("configured risk wallet")
+                .budget()
+                .committed;
+            return snapshot.admission(transaction, paid).map(|(fee, _)| fee);
+        }
         self.reader.transaction_fee(transaction).await
     }
     async fn finalized_transaction(

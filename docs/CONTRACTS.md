@@ -93,3 +93,20 @@ each at most 1024 payload bytes. Restart rejects missing logs, corrupt frames,
 torn tails and version 1 snapshots. Preserve the snapshot and log together;
 there is no automatic migration, truncation or reset. Checksums detect corruption,
 not malicious replacement of trusted storage.
+
+## Hosted evidence cache
+
+Hosted strategies use a background refresh every 250 ms. Balance evidence expires
+one second after the refresh starts. Blockhash/base-fee quotes are bounded to
+eight entries and two seconds. The transaction builder receives a quoted hash;
+admission rejects an unknown hash. Settled costs since the observation and all
+outstanding reservations reduce the usable balance. Failed refresh invalidates
+the cache. No fee, balance, blockhash or receipt RPC is made during warmed hosted
+admission. Transport may still use RPC according to its configured transport.
+
+Supported fee calculation covers legacy/v0 transaction signatures and compute
+budget price/limit instructions, with integer upward rounding. Priced compute
+requires an explicit nonzero limit at most 1400000. Duplicate or unknown compute
+instructions, precompiles, durable nonces and unresolved program IDs are refused.
+`GuardedChain::new` retains exact-message synchronous checks for explicit callers;
+`GuardedChain::cached` owns the hosted refresh lifecycle.
