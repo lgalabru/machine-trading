@@ -16,3 +16,4 @@ change a decision, supersede its record rather than editing it.
 
 | [0007](0007-cache-risk-evidence.md) | Refresh fee and balance evidence outside hosted submission | Accepted |
 | [0008](0008-bounded-identical-transaction-delivery.md) | Recover delivery with bounded identical signed transactions | Accepted |
+| [0009](0009-separate-agent-proposals-from-execution.md) | Separate agent proposals from execution authority | accepted |
