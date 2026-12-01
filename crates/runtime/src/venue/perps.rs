@@ -197,6 +197,7 @@ impl PerpSeat {
         }
     }
 
+    #[cfg(any(feature = "live", test))]
     pub(crate) fn host_exits(mut self, trader: Option<Arc<Trader>>) -> Self {
         self.exit_trader = trader;
         self
