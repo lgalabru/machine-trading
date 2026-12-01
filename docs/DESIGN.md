@@ -156,8 +156,11 @@ The kill switch also holds the shared fee authority before attempting exits, so
 an already-running step cannot continue normal admission. This shared hold needs
 an explicit risk resume in addition to strategy resume. Control holds are synced
 to the state file and parent directory before network exits. Exit failure does not
-undo the persisted hold. Automatic mandate holds retain their existing background
-persistence path; a failed write stays dirty for retry.
+undo the persisted hold. A live automatic mandate breach also synchronously holds
+the shared fee authority before attempting exits. Its lifecycle save still runs
+in the background, but restart cannot reopen ordinary admission while that save
+is pending. Shadow breaches do not hold live admission. A failed lifecycle write
+stays dirty for retry; a failed authority write faults ordinary admission.
 
 ### Shared wallet accounting and recovery evidence
 

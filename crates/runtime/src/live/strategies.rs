@@ -1750,6 +1750,7 @@ impl Manager {
                 instrument: instrument_of(&strategy.spec.symbol),
                 shadow: strategy.spec.shadow,
                 unsaved: self.unsaved.clone(),
+                risk: self.risk.clone(),
             };
             let span = tracing::info_span!(
                 "strategy.step",
@@ -2486,6 +2487,7 @@ struct StepTask {
     close_on_breach: bool,
     instrument: InstrumentRef,
     shadow: bool,
+    risk: Result<Option<Arc<Mutex<super::risk::Authority>>>, String>,
     /// Set when the step changed what a restart must bring back.
     unsaved: Arc<AtomicBool>,
 }
@@ -2625,6 +2627,11 @@ impl StepTask {
         }
         let paused = match breach {
             Some(breach) if stats.life.is_running() => {
+                // A lifecycle save runs later. Close durable admission now so
+                // a crash in that interval cannot resume ordinary live sends.
+                if let Err(error) = hold_for_breach(&self.risk, self.shadow) {
+                    tracing::error!(name, %error, "mandate hold could not be persisted");
+                }
                 self.pause_for_breach(&mut stats, breach);
                 // A restart must not run what the enforcer paused.
                 self.unsaved.store(true, Ordering::Relaxed);
@@ -2681,6 +2688,26 @@ impl StepTask {
         let changed = stats.life.hold(Hold::Mandate, why, now_ms());
         tell(&self.events, &self.name, &stats.life, changed);
     }
+}
+
+/// Shadow breaches must not stop unrelated live execution. For live breaches,
+/// the shared hold survives a restart even before lifecycle persistence runs.
+fn hold_for_breach(
+    risk: &Result<Option<Arc<Mutex<super::risk::Authority>>>, String>,
+    shadow: bool,
+) -> Result<(), String> {
+    if shadow {
+        return Ok(());
+    }
+    let authority = risk
+        .as_ref()
+        .map_err(Clone::clone)?
+        .as_ref()
+        .ok_or("live mandate breach has no risk authority")?;
+    let mut authority = authority.lock().expect("risk authority poisoned");
+    authority.hold(true)?;
+    assert!(authority.status()?.portfolio.held);
+    Ok(())
 }
 
 /// What a step left, into what the enforcer has seen of its strategy: the
@@ -3502,6 +3529,37 @@ mod tests {
         drop(authority);
         let restarted = super::super::risk::Authority::open(config).unwrap();
         assert!(restarted.lock().unwrap().status().unwrap().portfolio.held);
+    }
+
+    #[tokio::test]
+    async fn live_breach_hold_survives_without_a_lifecycle_save() {
+        let manager = running(&[("synthetic", true)]);
+        let config = mtx_core::risk::FeeRiskConfig {
+            state: manager.config.state.with_file_name("breach-risk.json"),
+            portfolio_fee_lamports: 10,
+            transaction_fee_lamports_max: 1,
+            pending_max: 4,
+            exit_reserve: None,
+            wallets: [(Pubkey::default().to_string(), 10)].into(),
+            strategies: [("synthetic".into(), 10)].into(),
+        };
+        let authority = super::super::risk::Authority::open(config.clone()).unwrap();
+        let risk = Ok(Some(authority.clone()));
+        hold_for_breach(&risk, true).unwrap();
+        assert!(!authority.lock().unwrap().status().unwrap().portfolio.held);
+        hold_for_breach(&risk, false).unwrap();
+        assert!(authority.lock().unwrap().status().unwrap().portfolio.held);
+        drop(risk);
+        drop(authority);
+        let restarted = super::super::risk::Authority::open(config).unwrap();
+        assert!(restarted.lock().unwrap().status().unwrap().portfolio.held);
+    }
+
+    #[test]
+    fn live_breach_requires_an_available_authority_but_shadow_does_not() {
+        assert!(hold_for_breach(&Ok(None), false).is_err());
+        assert!(hold_for_breach(&Err("storage failed".into()), false).is_err());
+        assert!(hold_for_breach(&Ok(None), true).is_ok());
     }
 
     #[tokio::test]
