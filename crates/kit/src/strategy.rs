@@ -438,15 +438,20 @@ fn rpc_backend(method: &str, params: &str) -> Result<String, String> {
     crate::component::bindings::rpc(method, params)
 }
 
+// The native process transport belongs to the Phoenix runner. A chain-only
+// consumer uses ChainClient directly and has no strategy-session transport.
 #[cfg(all(
-    feature = "chain",
+    feature = "phoenix",
     not(all(feature = "component", target_arch = "wasm32"))
 ))]
 fn rpc_backend(method: &str, params: &str) -> Result<String, String> {
     crate::run::process_rpc(method, params)
 }
 
-#[cfg(not(any(feature = "chain", all(feature = "component", target_arch = "wasm32"))))]
+#[cfg(not(any(
+    feature = "phoenix",
+    all(feature = "component", target_arch = "wasm32")
+)))]
 fn rpc_backend(method: &str, _params: &str) -> Result<String, String> {
     Err(format!("{method}: no chain to read here"))
 }

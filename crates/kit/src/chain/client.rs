@@ -276,7 +276,7 @@ impl RpcChainClient {
 
     /// Converts an RPC error, removing the endpoint URL (which often carries
     /// an API key) from its text.
-    fn rpc_err(&self, err: ClientError) -> ChainError {
+    pub(super) fn rpc_err(&self, err: ClientError) -> ChainError {
         ChainError::Rpc(err.to_string().replace(&self.url, "<rpc>"))
     }
 }
@@ -296,7 +296,7 @@ fn parse_pubkey(what: &'static str, value: &str) -> Result<Pubkey, ChainError> {
 }
 
 /// Decodes an RPC account. `None` for JSON-parsed data, which carries no bytes.
-fn ui_to_account(ui: &UiAccount) -> Option<Account> {
+pub(super) fn ui_to_account(ui: &UiAccount) -> Option<Account> {
     let data = match &ui.data {
         UiAccountData::Json(_) => return None,
         binary => binary.decode()?,
@@ -859,5 +859,142 @@ mod tests {
         assert_eq!(account.data, vec![1, 2, 3]);
         assert_eq!(account.owner, owner);
         assert_eq!(account.lamports, 7);
+    }
+}
+
+#[cfg(test)]
+mod funding_rpc_tests {
+    use std::sync::{Arc, Mutex};
+
+    use base64::Engine as _;
+    use solana_rpc_client::{
+        rpc_client::RpcClientConfig,
+        rpc_sender::{RpcSender, RpcTransportStats},
+    };
+    use solana_rpc_client_api::request::RpcRequest;
+
+    use super::*;
+    use crate::{
+        chain::funding,
+        token::{MINT_LEN, TOKEN_PROGRAM_ID},
+    };
+
+    const URL: &str = "http://read-only.test/private-api-token";
+
+    #[derive(Clone, Copy)]
+    enum Response {
+        Valid,
+        WrongCount,
+        Unavailable,
+    }
+
+    struct ReadOnlyRpc {
+        calls: Arc<Mutex<Vec<RpcRequest>>>,
+        response: Response,
+    }
+
+    #[async_trait]
+    impl RpcSender for ReadOnlyRpc {
+        async fn send(
+            &self,
+            method: RpcRequest,
+            params: serde_json::Value,
+        ) -> solana_rpc_client_api::client_error::Result<serde_json::Value> {
+            let mut calls = self.calls.lock().unwrap();
+            assert!(calls.len() < 3, "a preflight makes at most three requests");
+            calls.push(method);
+            drop(calls);
+            match method {
+                RpcRequest::GetMinimumBalanceForRentExemption => {
+                    Ok(serde_json::json!(if params[0] == 0 { 100 } else { 200 }))
+                }
+                RpcRequest::GetMultipleAccounts => {
+                    assert_eq!(params[0].as_array().unwrap().len(), 3);
+                    assert_eq!(
+                        params[1]["dataSlice"],
+                        serde_json::json!({"offset":0,"length":166})
+                    );
+                    assert_eq!(params[1]["commitment"], "confirmed");
+                    match self.response {
+                        Response::Valid => Ok(snapshot()),
+                        Response::WrongCount => {
+                            Ok(serde_json::json!({"context":{"slot":123},"value":[null]}))
+                        }
+                        Response::Unavailable => {
+                            Err(std::io::Error::other(format!("request failed at {URL}")).into())
+                        }
+                    }
+                }
+                other => panic!("unexpected operation in a read-only preflight: {other}"),
+            }
+        }
+        fn get_transport_stats(&self) -> RpcTransportStats {
+            RpcTransportStats::default()
+        }
+        fn url(&self) -> String {
+            URL.into()
+        }
+    }
+
+    fn snapshot() -> serde_json::Value {
+        let mut data = vec![0_u8; MINT_LEN];
+        data[44] = 9;
+        data[45] = 1;
+        let mint = serde_json::json!({"lamports":200,"data":[base64::engine::general_purpose::STANDARD.encode(data),"base64"],"owner":TOKEN_PROGRAM_ID.to_string(),"executable":false,"rentEpoch":0,"space":MINT_LEN});
+        serde_json::json!({"context":{"slot":123},"value":[null,mint,null]})
+    }
+
+    fn client(response: Response) -> (RpcChainClient, Arc<Mutex<Vec<RpcRequest>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let sender = ReadOnlyRpc {
+            calls: calls.clone(),
+            response,
+        };
+        let client = RpcChainClient {
+            rpc: RpcClient::new_sender(sender, RpcClientConfig::default()),
+            url: URL.into(),
+        };
+        (client, calls)
+    }
+
+    fn request() -> funding::Request {
+        funding::Request {
+            owner: Pubkey::new_unique(),
+            native_reserve_lamports: 3,
+            tokens: vec![funding::TokenRequirement {
+                mint: Pubkey::new_unique(),
+                atoms: 7,
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn funding_uses_only_bounded_reads_and_records_the_snapshot_slot() {
+        let (client, calls) = client(Response::Valid);
+        let report = funding::inspect(&client, &request()).await.unwrap();
+        assert_eq!(report.slot, 123);
+        assert_eq!(report.native.required_lamports, 303);
+        assert_eq!(report.tokens[0].shortfall_atoms, 7);
+        assert_eq!(calls.lock().unwrap().len(), 3);
+        let invalid = funding::Request {
+            native_reserve_lamports: 0,
+            ..request()
+        };
+        assert!(funding::inspect(&client, &invalid).await.is_err());
+        assert_eq!(
+            calls.lock().unwrap().len(),
+            3,
+            "invalid inputs perform no RPC"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_evidence_is_an_error_and_rpc_credentials_are_not_exposed() {
+        for response in [Response::WrongCount, Response::Unavailable] {
+            let (client, _) = client(response);
+            let error = funding::inspect(&client, &request()).await.unwrap_err();
+            assert!(!error.to_string().contains("private-api-token"));
+            assert!(matches!(error, funding::Error::Chain(_)));
+        }
     }
 }

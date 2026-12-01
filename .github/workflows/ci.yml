@@ -170,6 +170,8 @@ jobs:
         run: |
           cargo clippy -p mtx-kit --all-features --all-targets -- -D warnings
           cargo test -p mtx-kit --all-features
+      - name: mtx-kit, chain without a runner
+        run: just kit-chain-check
       - name: Strategy components
         # The starter, the references and the spot smoke build for
         # wasm32-wasip2 too, as do the kit's spot venue decoders, the

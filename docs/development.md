@@ -515,3 +515,12 @@ echo "restrict,command=\"$HOME/bin/bench-dispatch\" $(cat bench.pub)" >> ~/.ssh/
 The dispatcher is a copy, not the checkout's file, so a commit on main
 can't widen what a key may run: reinstall it after a change. Why SSH and not
 a self-hosted runner: [ADR 0002](adr/0002-bench-machine-over-ssh.md).
+
+## Read a wallet's funding requirements
+
+`mtx wallet check` checks an operator-supplied native reserve and token
+amounts without a keypair, control socket, owner scans or transactions.
+It reports exact native and token shortfalls, account rent and unsynced
+WSOL. It does not select capital, predict returns or enable live hosting.
+See [wallet funding preflight](wallet-preflight.md) for arguments, units,
+exit statuses and the scope of the check.

@@ -77,6 +77,8 @@ mod tools;
 #[cfg(feature = "host")]
 mod ui;
 mod versions;
+#[cfg(feature = "host")]
+mod wallet;
 
 #[cfg(feature = "host")]
 /// The snapshot `scenario new` and `play` start from: the checkout's, by
@@ -181,6 +183,10 @@ enum Command {
     )]
     #[command(subcommand)]
     Bot(BotCommand),
+    /// Read-only wallet funding checks with explicit inventory and fee reserves.
+    #[cfg(feature = "host")]
+    #[command(subcommand)]
+    Wallet(wallet::Command),
     /// Control a live runtime while it runs: add, pause, resume and remove
     /// strategies, change a mandate, or stop everything (`docs/rfd/0004`).
     #[cfg(all(feature = "host", unix))]
@@ -1979,6 +1985,16 @@ async fn run() -> Result<()> {
             })
             .await?;
             String::new()
+        }
+        #[cfg(feature = "host")]
+        Command::Wallet(command) => {
+            let report = wallet::run(command).await?;
+            let output = serde_json::to_string_pretty(&report)?;
+            if report.funding == mtx_kit::chain::funding::Funding::Shortfall {
+                println!("{output}");
+                std::process::exit(2);
+            }
+            output
         }
         #[cfg(all(feature = "host", unix))]
         Command::Live {

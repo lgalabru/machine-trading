@@ -35,6 +35,11 @@ test:
     cargo test --workspace
     cargo test -p mtx-kit --all-features
 
+# Funding tools are usable without a strategy runner or protocol venue feature.
+kit-chain-check:
+    cargo clippy -p mtx-kit --no-default-features --features chain --all-targets -- -D warnings
+    cargo test -p mtx-kit --no-default-features --features chain --lib chain::
+
 # Run mtx from source, like `cargo run --release --`. Arguments keep their
 # quoting, and a leading `mtx` is optional: `just run mtx scenario play "..."`.
 [positional-arguments]

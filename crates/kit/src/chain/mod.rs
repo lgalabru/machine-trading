@@ -22,6 +22,7 @@
 
 pub mod client;
 pub mod error;
+pub mod funding;
 pub mod lookup;
 #[cfg(any(test, feature = "test-util"))]
 pub mod mock;
