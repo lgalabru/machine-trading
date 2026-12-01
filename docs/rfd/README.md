@@ -15,3 +15,4 @@ and never reuse a number. Decisions themselves live in [`../adr/`](../adr/).
 | [0005](0005-atomic-arbitrage-tasks.md) | Atomic arbitrage tasks: liquidations with flash loans, backruns, LST cycles | Discussion |
 | [0006](0006-the-strategy-lifecycle.md) | The strategy lifecycle: holds, not a state someone sets | Discussion |
 | [0007](0007-tasks-measured-against-mainnet.md) | 0.15, tasks measured against mainnet | Discussion |
+| [0008](0008-live-pool-execution.md) | Live pool execution with measured funding and enforced limits | Discussion |
