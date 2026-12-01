@@ -113,3 +113,36 @@ instructions, precompiles, durable nonces and unresolved program IDs are refused
 `GuardedChain::new` retains exact-message synchronous checks for explicit callers;
 `GuardedChain::cached` owns the hosted refresh lifecycle and returns a `Result`.
 It refuses unknown scopes and a missing async runtime before spawning work.
+
+## Bounded TPU delivery
+
+`TpuConfig.delivery: DeliveryConfig` accepts `deadline_ms`, `retry_ms`,
+`attempts_max` and `rpc_fallback`. Missing fields default to 75000, 400, 8 and
+true. Valid ranges are 100..=75000 ms, 100..=5000 ms and 1..=16 attempts.
+Unknown fields fail configuration. These are delivery bounds, not blockhash
+lifetime estimates. `attempts_max=1` disables recovery submissions.
+
+`TpuChainClient::new` no longer takes a feed blockhash cache. Its direct hash
+read uses confirmed RPC. Hosted `GuardedChain` continues to supply a background
+quoted hash without a submission-path RPC. No retry changes that signed hash.
+
+Both send methods reserve one of 256 shared delivery permits before submitting.
+A packet is at most 1232 bytes. Its TPU wire encoding is retained once; retries
+clone a byte handle. `send` returns on queue acceptance and reports the eventual
+outcome through `Event::Fate`. Queue acceptance is not network delivery.
+
+The observation window starts after the initial submission, which may use a
+one-second RPC fallback when the TPU queue refuses. Each later attempt checks
+`isBlockhashValid` at confirmed commitment. Unknown validity suppresses that
+attempt; false validity stops retries but not observation. A processed status
+also stops retries. Success and execution failure require confirmed commitment.
+Transient observation errors remain unresolved and are retried within the window.
+
+With fallback enabled, recovery attempt two uses the configured RPC even when
+the initial TPU enqueue succeeded. Later attempts use refreshed TPU leaders.
+RPC submissions set `maxRetries=0`. Attempt counts include failed submissions;
+fanout can send each TPU attempt to multiple leaders. All individual recovery
+RPCs time out after one second, bounded further by the observation deadline.
+No new attempt starts at or after that deadline. Already transmitted packets
+cannot be recalled. A deadline, invalid hash or cancelled waiter never releases
+a fee reservation; finalized receipt reconciliation remains authoritative.

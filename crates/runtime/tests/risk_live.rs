@@ -264,6 +264,7 @@ async fn tpu_transport(
                 identity: None,
                 fanout: 1,
                 preflight: false,
+                delivery: Default::default(),
             },
             url,
             slots,
@@ -275,7 +276,6 @@ async fn tpu_transport(
         RpcChainClient::with_timeout(url, RPC_TIMEOUT),
         tpu,
         "synthetic",
-        Arc::default(),
         Default::default(),
     ));
     (transport, polling)

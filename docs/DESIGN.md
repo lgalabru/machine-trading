@@ -51,3 +51,31 @@ a memory-backed temporary directory does not measure durable storage. Signing,
 background refresh and transport are excluded from the warmed-gate measurement.
 Deployment evidence belongs to each operator. Durability remains mandatory;
 no transaction is released before reservation commit.
+
+## Transaction delivery recovery
+
+Leader tracking and preconnection stay in the pinned Agave TPU client. A hosted
+send reserves fee risk once, then retains its identical signed packet in a
+bounded delivery controller. Queue acceptance starts observation, not a success
+claim. Recovery uses refreshed leaders and an optional RPC fallback. The RPC
+route disables its own retransmission queue so our attempt budget controls work.
+
+We stop retransmitting after a processed observation or a negative validity
+check, but keep observing until confirmation or the delivery deadline. Transient
+RPC errors do not terminate observation. We never re-sign, automatically replace
+an expired message or infer non-execution from elapsed wall time. The risk ledger
+keeps unresolved reservations. See [delivery contracts](CONTRACTS.md#bounded-tpu-delivery)
+and [ADR 0008](adr/0008-bounded-identical-transaction-delivery.md).
+
+At the default eight attempts and fanout two, the upper payload per transaction
+is about 20 KiB, excluding transport framing. The 256-controller ceiling retains
+at most 308 KiB of wire packets plus decoded transactions and tasks. Status
+polling has a worst-case ceiling of 640 requests per second at default cadence;
+validity adds at most seven reads per transaction. The lower risk pending limit
+also bounds hosted traffic. Network latency dominates recovery; the first TPU
+enqueue performs no recovery RPC. Retry handles share storage and do not re-encode.
+
+The hosted risk cache already sources confirmed RPC blockhashes. Direct TPU
+clients now do too. Feed receipt time is not chain validity evidence. Richer
+blockhash provenance and height metadata remain research work in RFD 0010;
+this controller checks the exact signed hash rather than estimating expiry.

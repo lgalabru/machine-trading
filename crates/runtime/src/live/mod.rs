@@ -17,6 +17,7 @@
 
 pub mod blockhash;
 pub mod bot;
+pub mod delivery;
 pub mod events;
 pub mod feed;
 pub mod journal;

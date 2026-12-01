@@ -934,7 +934,6 @@ impl Ctx {
                 rpc(),
                 tpu.clone(),
                 &spec.name,
-                self.shared.blockhash.clone(),
                 self.shared.events.clone(),
             )),
             None => reader.clone(),
