@@ -1,10 +1,10 @@
 # Guides: how to write one
 
-A guide explains one instrument to people: what it is, how it gains
+A guide explains one position or strategy to people: what it is, how it gains
 and loses, its parameters, its risks, and when to use it. Guides live in
-`specs/guides/instruments/<kind>.md`, next to the spec they explain
-(`specs/instruments/<kind>.md`), and are published at
-`guides/instruments/<kind>.html`. The specs are normative; a guide teaches
+`specs/guides/positions/<kind>.md`, next to the spec they explain
+(`specs/positions/<kind>.md`), and are published at
+`guides/positions/<kind>.html`. The specs are normative; a guide teaches
 them and never adds a rule.
 
 A guide is two files:
@@ -16,9 +16,13 @@ A guide is two files:
 table of contents, and loads `mt.js` and `mt.css` (this folder) and the
 guide's own script on the page.
 
+Read [concepts](../../concepts.md) before selecting a guide category. Separate
+what the account holds from the market mechanism used to change it. Market-making
+belongs under strategies. A staking or LP proposal must not imply working execution.
+
 ## Kinds of guide
 
-- **Instruments**, in `specs/guides/instruments/<kind>.md`: what a thing
+- **Positions**, in `specs/guides/positions/<kind>.md`: what a thing
   you can hold is, and how it gains and loses. The outline below.
 - **Strategies**, in `specs/guides/strategies/<name>.md`: a repeatable way
   of trading instruments. Same outline, with "What it is" explaining where
@@ -29,8 +33,8 @@ guide's own script on the page.
 
 ## The outline
 
-Copy `specs/guides/instruments/perp.md` and keep its sections, in order, so
-every instrument reads the same:
+Copy `specs/guides/positions/perp.md` and keep its sections, in order, so
+every position guide reads the same:
 
 1. `:::glance`, then `:::eli5`, before the first section.
 2. **What it is**: the mechanics, with a lab for how it gains and loses.

@@ -5,13 +5,13 @@ description: >-
 license: MIT
 metadata:
   author: Solana Foundation
-  version: 0.3.1
+  version: 0.3.2
   repo: lgalabru/machine-trading
 ---
 
 # Writing guides
 
-A guide teaches one instrument or one strategy to someone who has
+A guide teaches one position, market mechanism or strategy to someone who has
 never traded it. A great guide gets a reader from "I have dollars and I'm
 looking at SPCX" to understanding what can go wrong, without ever asking
 them to hold an idea the page hasn't given them yet.
@@ -23,7 +23,7 @@ the two disagree, the spec wins, and the guide says so.
 
 | What | Where |
 | --- | --- |
-| A guide's text | `specs/guides/instruments/<kind>.md`, `specs/guides/strategies/<name>.md` |
+| A guide's text | `specs/guides/positions/<kind>.md`, `specs/guides/strategies/<name>.md` |
 | Its models (what the labs compute) | the `.js` file next to it |
 | The glossary | `specs/guides/glossary.md` |
 | The components, and their full API | `specs/site/guides/` (`mt.js`, `terms.js`, `mt.css`) and its `README.md` |
@@ -34,8 +34,13 @@ the two disagree, the spec wins, and the guide says so.
 
 Read `specs/site/guides/README.md` for the callout kinds, the lab JSON and
 the model contract before writing a lab. Copy the closest existing guide
-rather than starting blank: `instruments/perp.md` for an instrument,
+rather than starting blank: `positions/perp.md` for a position,
 `strategies/arbitrage.md` for a strategy.
+
+Use `specs/concepts.md` to distinguish the holding from the interaction endpoint.
+Teach an AMM swap as a change in spot inventory, and an LP position as a separate
+claim. Keep market-making under strategies. Reserved interface vocabulary does
+not prove that the runtime supports an action or its accounting.
 
 ## The approach
 
@@ -224,7 +229,7 @@ the preset notes. All three must match what the models compute.
    ```sh
    C="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
    "$C" --headless=new --hide-scrollbars --window-size=1400,9000 \
-     --virtual-time-budget=4000 --screenshot=/tmp/guide.png http://localhost:8799/guides/instruments/perp.html
+     --virtual-time-budget=4000 --screenshot=/tmp/guide.png http://localhost:8799/guides/positions/perp.html
    ```
 
    Chrome won't size a window below about 500px, so check phones through a

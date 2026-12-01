@@ -137,7 +137,7 @@ Missing:
 - (e) `sanctum-infinity-lst-state` (sol_value)
 - (f) an epoch-advance or clock override, to cross a boundary offline.
 
-The mtx runtime has no `amm` or `stake-pool` venue yet: `crates/runtime/src/venue.rs` lists both kinds as draft profiles with no holding. `specs/instruments/stake-pool.md` is still a draft and leaves the depeg valuation question open. The data above says LSTs trade 5–20 bps under NAV permanently, so "value at NAV" overstates holdings by that much.
+The mtx runtime has no `amm` or `stake-pool` venue yet: `crates/runtime/src/venue.rs` lists both kinds as draft profiles with no holding. `specs/markets/stake-pool.md` is still a draft and leaves the depeg valuation question open. The data above says LSTs trade 5–20 bps under NAV permanently, so "value at NAV" overstates holdings by that much.
 
 ## Caveats
 

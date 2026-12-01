@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use mtx_core::mandate::{InstrumentRef, Kind};
+use mtx_core::mandate::{MarketKind, MarketRef};
 use mtx_kit::protocols::{
     USDC_MINT,
     orca::whirlpool::{self, Whirlpool},
@@ -104,7 +104,7 @@ pub struct AmmVenue {
 
 impl AmmVenue {
     /// Each pool's instrument.
-    pub fn instruments(&self) -> Vec<InstrumentRef> {
+    pub fn instruments(&self) -> Vec<MarketRef> {
         self.pools.iter().filter_map(|p| p.parse().ok()).collect()
     }
 
@@ -115,8 +115,8 @@ impl AmmVenue {
             return Err(format!("amm: pools lists 1 to {POOLS_MAX} pools"));
         }
         for (i, pool) in self.pools.iter().enumerate() {
-            let instrument: InstrumentRef = pool.parse().map_err(|e| format!("amm: {e}"))?;
-            if instrument.kind != Kind::Amm
+            let instrument: MarketRef = pool.parse().map_err(|e| format!("amm: {e}"))?;
+            if instrument.kind != MarketKind::Amm
                 || !crate::venue::amm::VENUES.contains(&instrument.venue.as_str())
             {
                 return Err(format!(

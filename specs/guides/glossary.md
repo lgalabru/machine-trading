@@ -11,6 +11,22 @@ normative and this page only explains it.
 
 ## Positions
 
+### Instrument
+
+A traded product, such as a spot pair or perpetual contract. An AMM pool or
+lending reserve is instead a market endpoint. See [concepts](../concepts.md).
+
+### Market mechanism
+
+The way an action executes: matching orders on a book, swapping against an AMM
+curve, or supplying and borrowing from a lending reserve. Different mechanisms
+can change the same spot inventory.
+
+### Strategy
+
+The rule for choosing when and how to act. Market-making and arbitrage are
+strategies; neither is a new kind of asset or position.
+
 ### Long
 
 Also: longs, going long, go long, long position, long positions, is long, be long, are long, you're long
@@ -52,9 +68,10 @@ first of many bans on short selling.
 Also: positions
 Not: in a position, position cap
 
-What an account holds in an instrument: a signed quantity, positive when
-[long](#long) and negative when [short](#short). The
-[instrument profile](../instruments/perp.md) defines how it is measured.
+The assets, claims or obligations an account holds. A perpetual position is
+a signed quantity; spot inventory is an asset balance; a lending position
+retains both supplied assets and debt. The [position profiles](../positions/)
+define their measurements. A pool identifies where to act, not what is held.
 
 ### Underlying
 
@@ -258,7 +275,7 @@ Also: perpetual futures, perpetual, perpetuals, perp, perps, perpetual swap, per
 
 A [future](#future) with no expiry, held near the underlying's price by
 [funding](#funding) instead. It is the instrument kind `perp`; see the
-[guide](instruments/perp.md).
+[guide](positions/perp.md).
 
 :::history Where perps come from
 The economist Robert Shiller proposed perpetual futures in 1993, as a way
@@ -533,7 +550,7 @@ in weeks as retail traders squeezed the funds short of it.
 Also: money markets, lending market, lending markets, lending protocol
 
 A program that pools an asset from lenders and lends it to borrowers
-against collateral. See the [guide](instruments/money-market.md).
+against collateral. See the [guide](positions/lending.md).
 
 ### Reserve
 

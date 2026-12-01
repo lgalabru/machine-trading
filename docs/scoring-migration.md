@@ -41,3 +41,27 @@ session-and-run comparisons. Legacy PnL-ratio rankings are removed.
 
 No production wallet, strategy allocation or deployment evidence belongs in
 this public migration. Operator deployment records remain private.
+
+## Position and market vocabulary
+
+The same experimental release separates interaction endpoints from holdings.
+Mandate JSON keys, reference strings and component WIT payloads remain unchanged.
+Rust callers use these replacements; there are no parallel aliases:
+
+| Previous API | Current API |
+| --- | --- |
+| `mandate::InstrumentRef` | `mandate::MarketRef` |
+| `mandate::Kind::Perp` | `mandate::MarketKind::OrderBook(InstrumentKind::Perpetual)` |
+| `mandate::Kind::Spot` | `mandate::MarketKind::OrderBook(InstrumentKind::Spot)` |
+| `mandate::Kind::Amm` | `mandate::MarketKind::Amm` |
+| `mandate::Kind::MoneyMarket` | `mandate::MarketKind::Lending` |
+| `Holding::MoneyMarket` | `Holding::Lending` |
+| `mtx_kit::MarketKind` | `mtx_kit::InterfaceKind` |
+| Runtime `Venue::instruments()` | `Venue::markets()` |
+| Runtime `Market::instrument()` | `Market::market_ref()` |
+| `definition.instrument-and-mandate` | `definition.position-and-market-contract` |
+
+The definition step's MCP value is now `position-and-market-contract` too.
+See [concepts](../specs/concepts.md) for the distinction. Published instrument
+page URLs redirect to their position or market profile; update source links to
+the canonical paths.

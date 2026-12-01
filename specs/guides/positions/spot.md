@@ -5,7 +5,7 @@ Status: guide
 This guide explains spot trading to someone who has never placed an order:
 what you hold, what a trade costs, where your tokens sit, and how a
 [mandate](../../mandate.md) bounds an agent trading spot. The
-[spot profile](../../instruments/spot.md) is the normative text; when this
+[spot profile](../../positions/spot.md) is the normative text; when this
 guide and the profile disagree, the profile is right.
 
 It builds one idea at a time, on the perp guide's example: you have

@@ -52,7 +52,7 @@ use std::{
 use async_trait::async_trait;
 use mtx_core::{
     mandate::{
-        FlashBorrow, InstrumentRef, Kind, Mandate, Observed, ObservedPool, ObservedTransaction,
+        FlashBorrow, Mandate, MarketKind, MarketRef, Observed, ObservedPool, ObservedTransaction,
         PositionRange, TransactionOutcome,
     },
     turns::Step,
@@ -219,10 +219,10 @@ pub struct Warp {
 }
 
 /// The reserve instrument a symbol names.
-pub fn instrument(symbol: &str) -> InstrumentRef {
-    InstrumentRef {
+pub fn instrument(symbol: &str) -> MarketRef {
+    MarketRef {
         venue: VENUE.into(),
-        kind: Kind::MoneyMarket,
+        kind: MarketKind::Lending,
         symbol: symbol.into(),
     }
 }
@@ -232,7 +232,7 @@ fn range_ok(range: [f64; 2], min: f64) -> bool {
 }
 
 impl Lending {
-    pub fn instruments(&self) -> Vec<InstrumentRef> {
+    pub fn instruments(&self) -> Vec<MarketRef> {
         self.reserves.iter().map(|s| instrument(s)).collect()
     }
 
@@ -396,7 +396,7 @@ fn is_zero(value: &u32) -> bool {
 /// One reserve of the account.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ReserveHolding {
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     pub supplied: f64,
     pub borrowed: f64,
     /// The scenario's price for the asset there, and the wallet's holding.
@@ -654,7 +654,7 @@ pub(crate) async fn connect_pools(
         .unwrap_or_default();
     let mut venues = Vec::new();
     for venue in crate::venue::amm::VENUES {
-        let of_venue: Vec<InstrumentRef> = instruments
+        let of_venue: Vec<MarketRef> = instruments
             .iter()
             .filter(|i| i.venue == venue)
             .cloned()
@@ -1801,7 +1801,7 @@ struct LendingAccount {
     /// Pays for every refresh the grader simulates, so a bot with no SOL
     /// left is still measured.
     keeper: Pubkey,
-    instruments: Vec<InstrumentRef>,
+    instruments: Vec<MarketRef>,
     /// Each reserve's price when the session starts, and the feed that
     /// moves it.
     start_prices: BTreeMap<Pubkey, f64>,
@@ -2726,7 +2726,7 @@ pub async fn exercise(surfnet: &Surfnet, rpc: &RpcClient, spec: &MarketsSpec) ->
         freeze_ui_multiplier(surfnet, rpc, &reserve.mint, unix)?;
     }
 
-    let instruments: Vec<InstrumentRef> = reserves
+    let instruments: Vec<MarketRef> = reserves
         .iter()
         .map(|r| instrument(&r.to_string()))
         .collect();

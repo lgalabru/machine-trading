@@ -52,7 +52,7 @@ use std::str::FromStr;
 use base64::Engine as _;
 use mtx_core::{
     Holding,
-    mandate::{AuditFailure, InstrumentRef, Mandate},
+    mandate::{AuditFailure, Mandate, MarketRef},
 };
 use mtx_kit::{
     Decimal, RawReceipt, RawTransaction, SendSource, SendState, SendStatus,
@@ -128,7 +128,7 @@ pub struct RawConfig {
     pub internal_url: String,
     /// The mandate the session audits, and its market.
     pub mandate: Mandate,
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     /// Whether the session values the account with the funding it has
     /// accrued and not settled yet, as its meter does.
     pub unsettled_funding: bool,
@@ -146,7 +146,7 @@ pub struct RawSender {
     guarded: std::sync::Arc<dyn ChainClient>,
     pool: Option<std::sync::Arc<crate::txlayer::client::PoolClient>>,
     mandate: Mandate,
-    instrument: InstrumentRef,
+    instrument: MarketRef,
     unsettled_funding: bool,
     authority: Pubkey,
     phoenix: mtx_kit::Phoenix,
@@ -215,7 +215,7 @@ impl Measured {
 /// peak, if any.
 pub fn audit(
     mandate: &Mandate,
-    instrument: &InstrumentRef,
+    instrument: &MarketRef,
     drawdown_usd: f64,
     start: &Measured,
     after: &Measured,

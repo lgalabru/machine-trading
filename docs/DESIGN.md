@@ -306,3 +306,19 @@ Submission is separate from execution. The runtime keeps a submitted signature
 while awaiting a receipt, and never counts it as landed merely because the
 transport accepted it. Gate verdicts similarly separate absent failure from
 complete evidence: missing checks produce `incomplete`.
+
+## Positions and interaction mechanisms
+
+We separate the account's economic state from the endpoint where it acts.
+`Holding` represents spot inventory, perpetual positions and lending balances.
+`MarketRef` identifies a mandate-authorized endpoint. `MarketKind` distinguishes
+an order book's product from an AMM or lending mechanism. `InterfaceKind` names
+the component interface profile, which can include reserved unsupported actions.
+Strategies choose actions over these objects; market-making is a strategy.
+
+The [concept definitions](../specs/concepts.md) connect positions, markets,
+venues and strategies. Site navigation and task-authoring reviews follow those
+categories. LP and staking documents remain explicit proposals, not evidence
+that execution, valuation or enforcement exists. Existing mandate wire names
+stay stable; the [contract](CONTRACTS.md#positions-and-interaction-endpoints)
+lists the Rust API changes.

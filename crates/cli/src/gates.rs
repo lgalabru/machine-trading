@@ -3394,7 +3394,7 @@ mod tests {
     fn manual_reviews_are_visible_without_claiming_success() {
         let checks = task_checks(&authoring::repo_root(), "flash-crash-nvda").unwrap();
         for id in [
-            "definition.instrument-and-mandate",
+            "definition.position-and-market-contract",
             "definition.teaching-guides",
             "evaluation.strategy-ladder",
             "evaluation.agent-trials",

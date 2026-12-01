@@ -2,7 +2,7 @@
 name: trading-task-guide
 description: Write or review public teaching guides for mtx trading tasks, instruments and strategies, with worked examples, interactive labs, risks and mandate coverage. Use when adding a task guide or reviewing its educational completeness. Not for production strategy selection or ordinary API reference edits.
 metadata:
-  version: 0.1.1
+  version: 0.1.2
 ---
 
 # Teach a trading task
@@ -11,14 +11,16 @@ Use the shared [writing-guides skill](../writing-guides/SKILL.md) for teaching
 conventions, then apply the task-specific requirements below.
 Read `specs/site/guides/README.md` first. It is the source of truth for
 guide structure, callouts, glossary integration and lab models. Study
-`specs/guides/instruments/perp.md` with its `.js` model and
+`specs/guides/positions/perp.md` with its `.js` model and
 `specs/guides/strategies/selling-a-large-position.md` before drafting.
 Reuse those patterns instead of introducing a new renderer or chart library.
 
 ## Establish the teaching contract
 
-Identify the reader, the instrument and the decision the task measures.
-Read the implementation and normative instrument, venue and mandate specs.
+Identify the reader, the economic position, market mechanism and strategy
+decision separately using `specs/concepts.md`. A pool is an interaction endpoint;
+a swap and an LP deposit do not produce the same kind of holding. Read the
+implementation and normative position, market, venue and mandate specs.
 Mark proposals as proposals. A guide must not invent a field, command,
 execution capability or guarantee. Link an existing guide when it already
 teaches the mechanism; explain what the new task adds.

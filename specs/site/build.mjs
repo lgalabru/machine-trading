@@ -20,10 +20,11 @@ const SITE = "https://lgalabru.github.io/machine-trading";
 const SOURCE = "https://github.com/lgalabru/machine-trading/tree/main/specs";
 const REPOSITORY = "https://github.com/lgalabru/machine-trading/blob/main";
 // Folders of the index after the core spec, in order. `order` names the
-// files a folder lists first: the instruments the reference implementation
+// files a folder lists first: the profiles the reference implementation
 // reads come before the proposed ones.
 const FOLDERS = [
-  { dir: "instruments", title: "Instruments", order: ["perp", "spot", "money-market"] },
+  { dir: "positions", title: "Positions", order: ["perp", "spot", "lending", "liquidity"] },
+  { dir: "markets", title: "Markets and mechanisms", order: ["amm", "lending", "stake-pool"] },
   { dir: "venues", title: "Venues" },
   { dir: "examples", title: "Examples" },
 ];
@@ -34,18 +35,18 @@ const FOLDERS = [
 // bots trade a perp). Each guide ends with links to the one before it and
 // the one after.
 const GUIDE_FOLDERS = [
-  { dir: "guides/instruments", title: "Instruments", order: ["perp", "spot", "money-market"] },
+  { dir: "guides/positions", title: "Positions", order: ["perp", "spot", "lending"] },
   { dir: "guides/strategies", title: "Strategies", order: ["arbitrage", "selling-a-large-position"] },
   { dir: "guides/bots", title: "Bots", order: ["first-strategy", "writing-a-bot", "models"] },
   { dir: "guides", title: "Reference" },
 ];
 const GUIDES_INDEX = "guides/index.html";
-const GUIDES_INTRO = `<p>Guides that teach the protocol's instruments and strategies, and how to write a bot that trades them, one idea at a time, with interactive figures. The instrument and strategy guides share one running example: you have $1,000, and the market is at $100.</p>
-<p><strong>New to trading?</strong> Read them in the order below, starting with <a href="instruments/perp.html">perpetual futures</a>: the other guides build on it. <strong>Here to write a bot?</strong> Start with <a href="bots/first-strategy.html">your first strategy, step by step</a>, then <a href="bots/writing-a-bot.html">writing a bot</a>.</p>
+const GUIDES_INTRO = `<p>Guides that teach the protocol's positions, market mechanisms and strategies, and how to write a bot that trades them, one idea at a time, with interactive figures. The position and strategy guides share one running example: you have $1,000, and the market is at $100.</p>
+<p><strong>New to trading?</strong> Read them in the order below, starting with <a href="positions/perp.html">perpetual futures</a>: the other guides build on it. <strong>Here to write a bot?</strong> Start with <a href="bots/first-strategy.html">your first strategy, step by step</a>, then <a href="bots/writing-a-bot.html">writing a bot</a>.</p>
 <p>The guides are not normative. Where a guide and a specification disagree, the <a href="../index.html">specification</a> is right.</p>`;
 const INDEX_PAGES = new Set(["index.html", GUIDES_INDEX]);
 // Guide pages load the labs' runtime, and their own models: the .js file
-// next to the guide, such as guides/instruments/perp.js.
+// next to the guide, such as guides/positions/perp.js.
 const isGuide = (page) => page.startsWith("guides/");
 const folderId = (dir) => dir.replace(/\//g, "-");
 
@@ -320,7 +321,7 @@ function folderLink(page, dir) {
 
 /** The links under an index's title. */
 const headerLinks = (page) =>
-  `<p class="header-links"><a href="${SOURCE}">Source</a><span class="sep">·</span><a href="${link(page, "mandate.html")}">Mandate v0.2.0</a><span class="sep">·</span><a href="${link(page, "bench/")}">Benchmark</a><span class="sep">·</span><a href="${link(page, GUIDES_INDEX)}">Guides</a></p>`;
+  `<p class="header-links"><a href="${SOURCE}">Source</a><span class="sep">·</span><a href="${link(page, "mandate.html")}">${escape(core.title)}</a><span class="sep">·</span><a href="${link(page, "bench/")}">Benchmark</a><span class="sep">·</span><a href="${link(page, GUIDES_INDEX)}">Guides</a></p>`;
 
 function layout({ page, title, head, body }) {
   const index = INDEX_PAGES.has(page);
@@ -435,6 +436,9 @@ function treeOf(folders, from) {
       return { href: link(from, spec.page), title: nameOf(spec), note: escape(spec.status ?? "") };
     });
     if (!children.length) continue;
+    // Preserve bookmarks to the former instrument groups without duplicating profiles.
+    const previousId = { positions: "instruments", "guides/positions": "guides-instruments" }[dir];
+    if (previousId) tree += `<span id="${previousId}"></span>`;
     tree += `<div class="folder" id="${folderId(dir)}"><span class="folder-icon">~/</span>${title}</div>`;
     tree += children.map((c, i) => entry(c, i === children.length - 1)).join("");
   }
@@ -497,7 +501,20 @@ fs.copyFileSync(path.join(here, "apple-touch-icon.png"), path.join(out, "apple-t
 // Serve files as they are: no Jekyll processing on GitHub Pages.
 fs.writeFileSync(path.join(out, ".nojekyll"), "");
 // Pages that moved: keep their old links working.
-const MOVED = { "bot-contract.html": "guides/bots/writing-a-bot.html" };
+const MOVED = {
+  "bot-contract.html": "guides/bots/writing-a-bot.html",
+  "instruments/perp.html": "positions/perp.html",
+  "instruments/spot.html": "positions/spot.html",
+  "instruments/money-market.html": "positions/lending.html",
+  "instruments/amm.html": "markets/amm.html",
+  "instruments/stake-pool.html": "markets/stake-pool.html",
+  "guides/instruments/perp.html": "guides/positions/perp.html",
+  "guides/instruments/spot.html": "guides/positions/spot.html",
+  "guides/instruments/money-market.html": "guides/positions/lending.html",
+  "training/instruments/perp.html": "guides/positions/perp.html",
+  "training/instruments/spot.html": "guides/positions/spot.html",
+  "training/instruments/money-market.html": "guides/positions/lending.html",
+};
 for (const [old, page] of Object.entries(MOVED)) {
   const target = link(old, page);
   write(

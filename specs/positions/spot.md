@@ -1,4 +1,4 @@
-# Instrument profile: spot (`spot`), v0.1.0
+# Position profile: spot inventory, v0.1.0
 
 Status: draft
 
@@ -11,14 +11,13 @@ trader's.
 Spot differs from a [perpetual](perp.md) in what the account holds. A spot
 account holds the asset itself, so there is no margin, no liquidation and
 no funding, and it cannot hold less than nothing: selling more than the
-account holds would need a loan, which is a `money-market` instrument, not
-spot.
+account holds would need a loan, which creates a separate [lending obligation](lending.md).
 
 The reference implementation reads spot instruments, and the benchmark's
 grader audits spot sessions on [Phoenix](../venues/phoenix.md) and
 [OpenBook](../venues/openbook.md), as their profiles describe.
 
-New to spot trading? The [guide](../guides/instruments/spot.md) explains it
+New to spot trading? The [guide](../guides/positions/spot.md) explains it
 with interactive figures.
 
 ## Position

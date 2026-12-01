@@ -577,7 +577,7 @@ impl<R: RawDesk> WasmBot<R> {
                     .session
                     .venues
                     .iter()
-                    .any(|v| v.id == view.id && v.kind == mtx_kit::MarketKind::Amm);
+                    .any(|v| v.id == view.id && v.kind == mtx_kit::InterfaceKind::Amm);
                 if pool {
                     (view.best_bid, view.best_ask) = (reading.best_bid, reading.best_ask);
                     continue;

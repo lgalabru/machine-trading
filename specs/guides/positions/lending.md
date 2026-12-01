@@ -1,4 +1,4 @@
-# Guide: money markets (`money-market`)
+# Guide: lending balances and borrowing
 
 Status: guide
 
@@ -6,7 +6,7 @@ This guide explains lending and borrowing on a money market to someone who
 has never done either: what supplying earns, what borrowing costs, what
 collateral is for, and how you get liquidated. It ends with how a
 [mandate](../../mandate.md) bounds an agent that lends or borrows. The
-[money-market profile](../../instruments/money-market.md) is the normative
+[lending position profile](../../positions/lending.md) is the normative
 text; when this guide and the profile disagree, the profile is right.
 
 It builds one idea at a time, on the example the other guides use: you have
@@ -217,7 +217,7 @@ partial instead of total.
 | Parameter | Who sets it | What it means |
 | --- | --- | --- |
 | Instrument reference | The mandate | `<venue>:money-market:<symbol>`, such as `kamino:money-market:USDC`, a reserve the venue profile names. |
-| `max_position`, `min_position` | The mandate | The most the account may supply, and the most it may borrow, as `min_position` below zero. `min_position: 0` forbids borrowing. |
+| `max_position`, `min_position` | The mandate | Upper and lower bounds on supplied minus borrowed. A nonnegative net does not prove that there is no debt. |
 | `min_health` | The mandate | The lowest health any borrow may reach. |
 | Reserve and lending market | The venue profile | Which pool a symbol names, and which reserves back each other. |
 | Max LTV, liquidation LTV | The venue | How much you may borrow, and where liquidation starts, per collateral asset. |
@@ -279,9 +279,9 @@ The [mandate](../../mandate.md) covers money markets with three numbers:
 
 - **The position** is what you've supplied minus what you've borrowed, in the
   reserve's asset: +1,000 USDC for your supply, −500 USDC for your borrow.
-- **`max_position` and `min_position`** bound it. `min_position: 0` on a
-  reserve means the agent may supply it, but never borrow it; a negative
-  `min_position` is the largest borrow allowed.
+- **`max_position` and `min_position`** bound that net. Supplying 1,000 and
+  borrowing 900 leaves +100, so `min_position: 0` alone does not forbid debt.
+  A no-borrow policy requires a separate gross-debt check.
 - **`min_health`** keeps every borrow a margin above the venue's line: at
   `min_health: 1.25`, your $500 borrow breaks the mandate once SPCX falls
   below $78.13, long before the venue could liquidate it at $62.50.
@@ -289,14 +289,16 @@ The [mandate](../../mandate.md) covers money markets with three numbers:
 :::example A borrow under a mandate
 A mandate allowing `kamino:money-market:SPCX` with `min_position: 0`, and
 `kamino:money-market:USDC` with `min_position: -500`, plus `min_health:
-1.25`, lets the agent supply SPCX, borrow up to $500 against it, and never
-let health fall below 1.25. The [mandate](../../mandate.md#examples) has the
+1.25`, specifies a net USDC floor of −500 and health of at least 1.25.
+With no USDC supplied, that floor permits at most 500 USDC of debt. With
+USDC also supplied, the same net limit can admit more gross debt. The [mandate](../../mandate.md#examples) has the
 same shape for SOL.
 :::
 
 `min_health` is in the specification, but the reference implementation
 doesn't judge it yet: its reader rejects a mandate that sets it. Until it
-does, a mandate bounds a borrow with `min_position` alone.
+does, the implementation bounds net lending positions with `min_position`;
+it does not establish a general no-borrow policy.
 
 ## Check yourself
 
@@ -355,7 +357,9 @@ perp's liquidation in the guide's model closes everything.
 ### The mandate
 
 :::check Your mandate allows `kamino:money-market:USDC` with `min_position: 0`. May the agent borrow USDC?
-No. A position below zero is a borrow, and `min_position: 0` forbids it.
+Not if it has no USDC supplied: the borrow would make the net negative.
+But supplying 1,000 and borrowing 900 leaves +100 and passes that bound.
+The net limit alone cannot forbid all borrowing.
 Supplying USDC is fine.
 :::
 

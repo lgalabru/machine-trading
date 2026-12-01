@@ -4,7 +4,7 @@ description: Designs, reviews, and hardens trading tasks for agent evals and RL 
 license: MIT
 metadata:
   author: Solana Foundation
-  version: 0.6.0
+  version: 0.6.1
   repo: lgalabru/machine-trading
 ---
 
@@ -29,7 +29,8 @@ unclear, ask which option keeps the score tied to skill.
 ## Start with the complete task contract
 
 Use [references/task-process.md](references/task-process.md) before scaffolding.
-Inventory instrument and venue support, mandate enforcement, teaching guides,
+Identify the position, interaction mechanism and strategy separately using
+[concepts](../../specs/concepts.md). Inventory venue support, mandate enforcement, teaching guides,
 execution evidence and scoring. Reuse existing contracts explicitly; implement
 missing measurement and enforcement before claiming support. PumpSwap exposed
 why copying a perp task is not an instrument integration.

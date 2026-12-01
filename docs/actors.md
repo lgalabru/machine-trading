@@ -124,7 +124,7 @@ without the real one's extensions (transfer hook, frozen-by-default
 accounts, pausing, permanent delegate), and funds each client with the
 token and USDC. The bot's wallet holds what it trades, outside its perp
 account: the session values it as the spot profile does
-(specs/instruments/spot.md), USDC at 1 and the token at its reference price,
+(specs/positions/spot.md), USDC at 1 and the token at its reference price,
 Phoenix's index for the perp. The USDC is in the perp account's metered
 value already, which counts the wallet's USDC; the token is added to it. The
 start value is read once setup has funded the desk, so an idle desk's PnL is

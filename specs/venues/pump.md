@@ -3,11 +3,13 @@
 Status: proposed, no execution adapter
 
 This profile proposes how PumpSwap fits the existing
-[`amm` instrument](../instruments/amm.md). It does not add support to the
+[AMM market profile](../markets/amm.md). It does not add support to the
 runtime. The bonding curve and graduation are outside this first profile.
 The implementation plan is [RFD 0011](../../docs/rfd/0011-bounded-pumpswap-execution.md).
 
-## Instruments and identity
+<a id="instruments-and-identity"></a>
+
+## Markets and identity
 
 `pump:amm:<ADDRESS>` names a PumpSwap pool by its account address.
 `pump:amm:*` would match pools of this venue, narrowed by the mandate's

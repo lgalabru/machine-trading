@@ -1,5 +1,5 @@
 //! Raydium, the venue: its pools are instruments of the `amm` kind
-//! (`specs/instruments/amm.md`), named by their account address.
+//! (`specs/markets/amm.md`), named by their account address.
 //!
 //! | Program | Pools | Module | Feature |
 //! |---------|-------|--------|---------|

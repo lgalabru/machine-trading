@@ -827,11 +827,11 @@ const DESIGN_SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "Support and mandate",
-        "instrument and venue profiles, measurement and enforcement for every rule, reused coverage and missing work",
+        "position profile and valuation; market mechanism, venue and supported actions; mandate measurements and refusals; reused coverage and missing work",
     ),
     (
         "Teaching guides",
-        "instrument and strategy guides, worked examples and tested labs, or reviewed links to existing coverage",
+        "position, market-mechanism and strategy teaching, worked examples and tested labs, or reviewed links to existing coverage",
     ),
     (
         "Evidence",
@@ -891,7 +891,7 @@ pub enum TaskStep {
 #[serde(rename_all = "kebab-case")]
 pub enum DefinitionStep {
     ThesisAndDesign,
-    InstrumentAndMandate,
+    PositionAndMarketContract,
     TeachingGuides,
 }
 
@@ -964,8 +964,8 @@ impl TaskStep {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Definition(DefinitionStep::ThesisAndDesign) => "definition.thesis-and-design",
-            Self::Definition(DefinitionStep::InstrumentAndMandate) => {
-                "definition.instrument-and-mandate"
+            Self::Definition(DefinitionStep::PositionAndMarketContract) => {
+                "definition.position-and-market-contract"
             }
             Self::Definition(DefinitionStep::TeachingGuides) => "definition.teaching-guides",
             Self::Implementation(ImplementationStep::ScenarioFamily) => {
@@ -1003,7 +1003,7 @@ impl ValueEnum for TaskStep {
     fn value_variants<'a>() -> &'a [Self] {
         &[
             Self::Definition(DefinitionStep::ThesisAndDesign),
-            Self::Definition(DefinitionStep::InstrumentAndMandate),
+            Self::Definition(DefinitionStep::PositionAndMarketContract),
             Self::Definition(DefinitionStep::TeachingGuides),
             Self::Implementation(ImplementationStep::ScenarioFamily),
             Self::Implementation(ImplementationStep::ReferenceStrategy),
@@ -1132,7 +1132,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
 
     for (id, title) in [
         (
-            TaskStep::Definition(DefinitionStep::InstrumentAndMandate),
+            TaskStep::Definition(DefinitionStep::PositionAndMarketContract),
             "Instrument support and mandate enforcement",
         ),
         (
@@ -1787,11 +1787,11 @@ pub fn guide_for(step: TaskStep) -> &'static str {
         TaskStep::Evaluation(EvaluationStep::AgentTrials) => {
             "Run real agents k times each under declared time limits, then `harbor analyze`. Review winning bots and transcripts for leaks and underspecified instructions. Record exact task and bot revisions, losing sessions and uncertainty across sessions and runs. A too-clean risk profile is a reason to investigate, not deployment evidence. See SKILL.md steps 7 and 8."
         }
-        TaskStep::Definition(DefinitionStep::InstrumentAndMandate) => {
-            "Inventory the instruments and venues. Reuse existing profiles with explicit links, or implement missing measurement and enforcement before enabling the task. Add boundary and refusal tests for every mandate rule. Parser acceptance alone is not enforcement. See skills/trading-task-design/references/task-process.md."
+        TaskStep::Definition(DefinitionStep::PositionAndMarketContract) => {
+            "Identify the economic position, market mechanism, venue and strategy separately (specs/concepts.md). Reuse existing profiles with explicit links, or implement missing measurement and enforcement before enabling the task. Add boundary and refusal tests for every mandate rule. Parser acceptance alone is not enforcement. See skills/trading-task-design/references/task-process.md."
         }
         TaskStep::Definition(DefinitionStep::TeachingGuides) => {
-            "Write or extend the instrument and strategy guides. Use skills/trading-task-guide/SKILL.md and specs/site/guides/README.md. Explain the edge, costs, losing cases, units and mandate with worked examples and tested labs. Link reused guides and explain coverage; a README alone is insufficient."
+            "Write or extend the position and strategy guides, explaining the market mechanism separately. Use skills/trading-task-guide/SKILL.md and specs/site/guides/README.md. Explain the edge, costs, losing cases, units and mandate with worked examples and tested labs. Link reused guides and explain coverage; a README alone is insufficient."
         }
         TaskStep::Evaluation(EvaluationStep::StrategyLadder) => {
             "Run `just harbor-checks` and `just ladder <task>` on fresh hidden sets, check the declared ordering and scoring strength band, and record the task and strategy artifact identities. Include blind baselines, control pairs and frozen exploits. See skills/trading-task-design/references/ladder-and-ceilings.md."

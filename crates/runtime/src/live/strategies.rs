@@ -41,7 +41,7 @@ use mtx_core::{
     events::{Event, PauseReason, Side as EventSide, StepTimings},
     feed::Address,
     lifecycle::{Cures, Hold, Lifecycle, StopCause},
-    mandate::{InstrumentRef, Observed},
+    mandate::{MarketRef, Observed},
 };
 use mtx_kit::chain::RpcChainClient;
 use serde::{Deserialize, Serialize};
@@ -1048,11 +1048,11 @@ struct Retrying {
     /// The background read of what is missing, while one runs.
     task: Option<tokio::task::JoinHandle<()>>,
     /// What a background read found of the pools, for the loop to take.
-    found: Arc<Mutex<Vec<(InstrumentRef, super::pools::Watched)>>>,
+    found: Arc<Mutex<Vec<(MarketRef, super::pools::Watched)>>>,
     /// The watched markets' exchange file, for their tapes.
     exchange: Option<PathBuf>,
     markets: Vec<(String, PerpReader, Option<mtx_core::market::MarketInfo>)>,
-    pools: Vec<InstrumentRef>,
+    pools: Vec<MarketRef>,
     lending: Option<super::lending::Lending>,
 }
 
@@ -2773,7 +2773,7 @@ struct StepTask {
     stats: Arc<Mutex<Stats>>,
     mandate: Mandate,
     close_on_breach: bool,
-    instrument: InstrumentRef,
+    instrument: MarketRef,
     shadow: bool,
     risk: Result<Option<Arc<Mutex<super::risk::Authority>>>, String>,
     /// Set when the step changed what a restart must bring back.
@@ -3000,7 +3000,7 @@ fn hold_for_breach(
 
 /// What a step left, into what the enforcer has seen of its strategy: the
 /// position, the worst drawdown, and which sides rest orders.
-fn observe(observed: &mut Observed, instrument: &InstrumentRef, market: &mtx_kit::Market) {
+fn observe(observed: &mut Observed, instrument: &MarketRef, market: &mtx_kit::Market) {
     observed.record(instrument, market.position.size);
     observed.max_drawdown_usd = observed.max_drawdown_usd.max(market.drawdown);
     if market.resting_bids > 0.0 {
@@ -3259,10 +3259,10 @@ fn step_timings(
 }
 
 /// `symbol`'s perpetual, as mandates name it.
-fn instrument_of(symbol: &str) -> InstrumentRef {
-    InstrumentRef {
+fn instrument_of(symbol: &str) -> MarketRef {
+    MarketRef {
         venue: crate::venue::perps::VENUE.into(),
-        kind: mtx_core::mandate::Kind::Perp,
+        kind: mtx_core::mandate::MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
         symbol: symbol.into(),
     }
 }
@@ -3431,8 +3431,7 @@ mod tests {
 
     /// `spec` on two pools, holding 50 on paper.
     fn on_pools(mut spec: AddStrategy, shadow: bool) -> AddStrategy {
-        let pool =
-            |address: &str| -> InstrumentRef { format!("orca:amm:{address}").parse().unwrap() };
+        let pool = |address: &str| -> MarketRef { format!("orca:amm:{address}").parse().unwrap() };
         spec.shadow = shadow;
         spec.pools = Some(mtx_core::control::PoolsSpec {
             venues: vec![

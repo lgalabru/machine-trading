@@ -83,7 +83,7 @@ pub enum LiveCommand {
         /// once each: a strategy on pools, in a shadow run only. `--symbol`
         /// is then what it counts in (`SOL`).
         #[arg(long, requires = "paper_base")]
-        pool: Vec<mtx_core::mandate::InstrumentRef>,
+        pool: Vec<mtx_core::mandate::MarketRef>,
         /// What a strategy on pools holds on paper, in its symbol.
         #[arg(long, requires = "pool")]
         paper_base: Option<f64>,

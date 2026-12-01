@@ -29,7 +29,7 @@ use std::{collections::HashSet, path::PathBuf, sync::Arc};
 use async_trait::async_trait;
 use mtx_core::{
     Decimal, Holding, Holdings, Side,
-    mandate::{InstrumentRef, Kind, Mandate, Observed, ObservedFill, PositionRange},
+    mandate::{Mandate, MarketKind, MarketRef, Observed, ObservedFill, PositionRange},
     turns::{self, BookLevels, Role, Step, Trade},
 };
 use mtx_kit::{
@@ -116,12 +116,12 @@ pub const MAX_DEPTH_LEVELS: usize = 20;
 
 impl Spot {
     /// The `symbol` spot markets, as the mandate names them.
-    pub fn instruments(&self, symbol: &str) -> Vec<InstrumentRef> {
+    pub fn instruments(&self, symbol: &str) -> Vec<MarketRef> {
         self.venues
             .iter()
-            .map(|venue| InstrumentRef {
+            .map(|venue| MarketRef {
                 venue: venue.clone(),
-                kind: Kind::Spot,
+                kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Spot),
                 symbol: symbol.into(),
             })
             .collect()
@@ -137,7 +137,7 @@ pub struct SpotReport {
     /// Every fill the venues recorded for the bot during the session.
     pub fills: Vec<SpotFill>,
     /// Each side the bot was seen resting an order on, per market.
-    pub open_orders: Vec<(InstrumentRef, Side)>,
+    pub open_orders: Vec<(MarketRef, Side)>,
     /// For a scenario with a tape or a participation charge: each venue's
     /// traded base volume at each step, the bot's own fills included.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -190,7 +190,7 @@ pub struct SpotFill {
     /// Slots into the session it landed at (or, waiting in OpenBook's event
     /// heap, was read at).
     pub at: u64,
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     /// The bot's side, and whether it took or made.
     pub side: Side,
     #[serde(deserialize_with = "session::static_name")]
@@ -212,7 +212,7 @@ struct Venues {
 /// One reading of the account.
 struct Reading {
     wallet: Wallet,
-    open_orders: Vec<(InstrumentRef, Side)>,
+    open_orders: Vec<(MarketRef, Side)>,
 }
 
 impl Venues {
@@ -226,9 +226,9 @@ impl Venues {
     ) -> Result<Self> {
         let mut markets = Vec::new();
         for venue in VENUES.iter().filter(|v| venues.iter().any(|w| w == *v)) {
-            let instrument = InstrumentRef {
+            let instrument = MarketRef {
                 venue: (*venue).into(),
-                kind: Kind::Spot,
+                kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Spot),
                 symbol: symbol.into(),
             };
             markets.push(spot_venue(venue, rpc_url)?.market(&instrument).await?);
@@ -244,7 +244,7 @@ impl Venues {
     fn market(&self, venue: &str) -> &dyn Market {
         self.markets
             .iter()
-            .find(|m| m.instrument().venue == venue)
+            .find(|m| m.market_ref().venue == venue)
             .expect("a market on each of the session's venues")
             .as_ref()
     }
@@ -263,7 +263,7 @@ impl Venues {
                 if let Holding::Spot(asset) = holding
                     && asset.locked > Decimal::ZERO
                 {
-                    open_orders.push((market.instrument().clone(), side));
+                    open_orders.push((market.market_ref().clone(), side));
                 }
             }
             all.extend(held);
@@ -829,12 +829,12 @@ struct SpotAccount {
     scenario: Scenario,
     spot: Spot,
     venues: Venues,
-    instruments: Vec<InstrumentRef>,
+    instruments: Vec<MarketRef>,
     base_slot: u64,
     steps: u64,
     observed: Observed,
     /// Every market and side the bot had orders resting on, at any step.
-    open_orders: Vec<(InstrumentRef, Side)>,
+    open_orders: Vec<(MarketRef, Side)>,
     start: Reading,
     start_value_usd: f64,
     start_price_usd: f64,
@@ -1000,7 +1000,7 @@ impl Account for SpotAccount {
             let market = self.venues.market(venue);
             seats.push(market.seat(bot.insecure_clone(), host_url).await?);
             addresses.push((
-                market.instrument().to_string(),
+                market.market_ref().to_string(),
                 market.address().to_string(),
             ));
         }

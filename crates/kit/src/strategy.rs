@@ -135,9 +135,11 @@ impl From<Option<mtx_core::turns::Reports>> for Reports {
     }
 }
 
-/// What kind of market a venue is.
+/// The strategy interface profile exposed by a venue. This preserves the flat
+/// component ABI vocabulary; it is not a classification of economic holdings.
+/// A tag does not establish support for every action in that profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MarketKind {
+pub enum InterfaceKind {
     /// A perpetual future on an order book (Phoenix Eternal).
     Perp,
     /// A spot order book (Phoenix v1, OpenBook v2).
@@ -146,17 +148,21 @@ pub enum MarketKind {
     Amm,
     /// A lending reserve.
     Lending,
-    /// A stake pool, and its liquid staking token.
+    /// A reserved staking interface. No mandate staking support is implied.
     StakePool,
 }
 
-impl From<mtx_core::mandate::Kind> for MarketKind {
-    fn from(kind: mtx_core::mandate::Kind) -> Self {
+impl From<mtx_core::mandate::MarketKind> for InterfaceKind {
+    fn from(kind: mtx_core::mandate::MarketKind) -> Self {
         match kind {
-            mtx_core::mandate::Kind::Perp => MarketKind::Perp,
-            mtx_core::mandate::Kind::Spot => MarketKind::Spot,
-            mtx_core::mandate::Kind::MoneyMarket => MarketKind::Lending,
-            mtx_core::mandate::Kind::Amm => MarketKind::Amm,
+            mtx_core::mandate::MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual) => {
+                InterfaceKind::Perp
+            }
+            mtx_core::mandate::MarketKind::OrderBook(mtx_core::InstrumentKind::Spot) => {
+                InterfaceKind::Spot
+            }
+            mtx_core::mandate::MarketKind::Lending => InterfaceKind::Lending,
+            mtx_core::mandate::MarketKind::Amm => InterfaceKind::Amm,
         }
     }
 }
@@ -169,7 +175,7 @@ pub struct VenueInfo {
     /// `@<address>` after it where two of the session's markets would
     /// otherwise share it (two pools of one pair).
     pub id: String,
-    pub kind: MarketKind,
+    pub kind: InterfaceKind,
     /// The market's account, base58: the perp's or the book's market, the
     /// pool, the lending reserve, the stake pool.
     pub address: Option<String>,
@@ -193,16 +199,19 @@ impl VenueInfo {
         symbol: &str,
         address: Option<String>,
     ) -> Vec<VenueInfo> {
-        use mtx_core::mandate::{InstrumentRef, Kind};
+        use mtx_core::mandate::{MarketKind, MarketRef};
         let own = mandate
             .universe
             .iter()
             .map(|allowance| &allowance.instrument)
-            .find(|i| i.kind == Kind::Perp && i.symbol == symbol)
+            .find(|i| {
+                i.kind == MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual)
+                    && i.symbol == symbol
+            })
             .cloned()
-            .unwrap_or_else(|| InstrumentRef {
+            .unwrap_or_else(|| MarketRef {
                 venue: "phoenix".into(),
-                kind: Kind::Perp,
+                kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
                 symbol: symbol.into(),
             });
         Self::of_perp_markets(mandate, [(own, address)])
@@ -218,9 +227,9 @@ impl VenueInfo {
     /// listed once, at its first address.
     pub fn of_perp_markets(
         mandate: &Mandate,
-        markets: impl IntoIterator<Item = (mtx_core::mandate::InstrumentRef, Option<String>)>,
+        markets: impl IntoIterator<Item = (mtx_core::mandate::MarketRef, Option<String>)>,
     ) -> Vec<VenueInfo> {
-        let mut traded: Vec<(mtx_core::mandate::InstrumentRef, Option<String>)> = Vec::new();
+        let mut traded: Vec<(mtx_core::mandate::MarketRef, Option<String>)> = Vec::new();
         for (instrument, address) in markets {
             if !traded.iter().any(|(i, _)| *i == instrument) {
                 traded.push((instrument, address));
@@ -259,8 +268,8 @@ impl VenueInfo {
     /// market) first, and `tradable` saying which the session can trade.
     pub fn of_mandate(
         mandate: &Mandate,
-        first: &mtx_core::mandate::InstrumentRef,
-        tradable: impl Fn(&mtx_core::mandate::InstrumentRef) -> bool,
+        first: &mtx_core::mandate::MarketRef,
+        tradable: impl Fn(&mtx_core::mandate::MarketRef) -> bool,
     ) -> Vec<VenueInfo> {
         let mut instruments = vec![first];
         for allowance in &mandate.universe {
@@ -2313,6 +2322,26 @@ mod tests {
     }
 
     #[test]
+    fn mandate_profiles_map_to_the_existing_component_interfaces() {
+        use mtx_core::{InstrumentKind, mandate::MarketKind};
+        for (market, interface) in [
+            (
+                MarketKind::OrderBook(InstrumentKind::Perpetual),
+                InterfaceKind::Perp,
+            ),
+            (
+                MarketKind::OrderBook(InstrumentKind::Spot),
+                InterfaceKind::Spot,
+            ),
+            (MarketKind::Amm, InterfaceKind::Amm),
+            (MarketKind::Lending, InterfaceKind::Lending),
+        ] {
+            assert_eq!(InterfaceKind::from(market), interface);
+            assert_ne!(interface, InterfaceKind::StakePool);
+        }
+    }
+
+    #[test]
     fn a_target_trades_in_slices_toward_it() {
         let (actions, notes) = plan(
             &[Intent::Target {
@@ -2923,8 +2952,8 @@ mod tests {
 
     #[test]
     fn a_session_on_several_perp_markets_lists_each_at_its_address() {
-        use mtx_core::mandate::InstrumentRef;
-        let perp = |name: &str| name.parse::<InstrumentRef>().unwrap();
+        use mtx_core::mandate::MarketRef;
+        let perp = |name: &str| name.parse::<MarketRef>().unwrap();
         let mut mandate = Mandate::perp("phoenix", "NVDA", 40.0, 1_000.0);
         for more in [
             Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0),

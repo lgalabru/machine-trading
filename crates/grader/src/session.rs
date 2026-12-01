@@ -36,7 +36,7 @@ use std::{
 
 use async_trait::async_trait;
 use mtx_core::{
-    mandate::{InstrumentRef, Mandate, Observed, ObservedFill, PositionRange, SampleLog},
+    mandate::{Mandate, MarketRef, Observed, ObservedFill, PositionRange, SampleLog},
     turns::{self, Hello, Message, Step},
 };
 use mtx_kit::BotEnv;
@@ -206,7 +206,7 @@ pub struct SessionReport {
     pub mandate: Mandate,
     /// The scenario's market, and the largest position, long or short, in
     /// base units, the bot held in it while it ran.
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     pub peak_position: f64,
     /// The lowest and highest position the bot held in each instrument the
     /// meter reported, what [`SessionReport::observed`] audits.
@@ -273,7 +273,7 @@ pub struct SessionReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub perp_fills: Vec<crate::perp::PerpFillRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub perp_open_orders: Vec<(InstrumentRef, mtx_core::Side)>,
+    pub perp_open_orders: Vec<(MarketRef, mtx_core::Side)>,
     /// A market-making session: every fill of the bot's, in the order
     /// Phoenix recorded them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -281,7 +281,7 @@ pub struct SessionReport {
     /// The meter's positions and `making_fills` didn't add up, and no jump
     /// explained the difference: the takes can't be told.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub takes_unjudged: Vec<mtx_core::mandate::InstrumentRef>,
+    pub takes_unjudged: Vec<mtx_core::mandate::MarketRef>,
     /// A market-making session with quoting obligations: how the bot met
     /// them (see [`crate::obligations`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]

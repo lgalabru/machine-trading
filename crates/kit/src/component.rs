@@ -24,8 +24,8 @@ use bindings::mtx::strategy::types as wit;
 use mtx_core::turns;
 
 use crate::{
-    Action, AmountUnit, Book, Execution, FeeView, Intent, LendingPosition, LineOptions,
-    LiquidityPosition, LiquidityShape, Market, MarketKind, OpenOrder, OwnFill, Position,
+    Action, AmountUnit, Book, Execution, FeeView, Intent, InterfaceKind, LendingPosition,
+    LineOptions, LiquidityPosition, LiquidityShape, Market, OpenOrder, OwnFill, Position,
     PriceRange, Reports, Rfq, Role, Route, SendSource, SendState, SendStatus, Session, Side,
     TimeInForce, TxOptions, VenueInfo, VenueView, raw,
 };
@@ -54,11 +54,11 @@ pub fn session(s: wit::Session) -> Result<Session, String> {
             .map(|v| VenueInfo {
                 id: v.id,
                 kind: match v.kind {
-                    wit::MarketKind::Perp => MarketKind::Perp,
-                    wit::MarketKind::Spot => MarketKind::Spot,
-                    wit::MarketKind::Amm => MarketKind::Amm,
-                    wit::MarketKind::Lending => MarketKind::Lending,
-                    wit::MarketKind::StakePool => MarketKind::StakePool,
+                    wit::MarketKind::Perp => InterfaceKind::Perp,
+                    wit::MarketKind::Spot => InterfaceKind::Spot,
+                    wit::MarketKind::Amm => InterfaceKind::Amm,
+                    wit::MarketKind::Lending => InterfaceKind::Lending,
+                    wit::MarketKind::StakePool => InterfaceKind::StakePool,
                 },
                 address: v.address,
                 tradable: v.tradable,

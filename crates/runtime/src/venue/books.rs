@@ -1,4 +1,4 @@
-//! Spot order books as [`Market`]s (`specs/instruments/spot.md`): the
+//! Spot order books as [`Market`]s (`specs/positions/spot.md`): the
 //! markets the venue profiles name on Phoenix v1 and OpenBook v2
 //! (`specs/venues/`), which [`super::phoenix`] and [`super::openbook`]
 //! offer.
@@ -18,7 +18,7 @@ use std::sync::{
 use async_trait::async_trait;
 use mtx_core::{
     Decimal, Holding, Side as CoreSide,
-    mandate::{InstrumentRef, Kind},
+    mandate::{MarketKind, MarketRef},
     turns::{BookLevels, Level},
 };
 use mtx_kit::{
@@ -58,7 +58,7 @@ enum Decoded {
 
 /// A spot book a venue profile names.
 pub struct BookMarket {
-    instrument: InstrumentRef,
+    instrument: MarketRef,
     named: NamedMarket,
     chain: Arc<dyn ChainClient>,
     market: Decoded,
@@ -101,9 +101,9 @@ impl BookMarket {
             )),
         };
         Ok(Self {
-            instrument: InstrumentRef {
+            instrument: MarketRef {
                 venue: venue.into(),
-                kind: Kind::Spot,
+                kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Spot),
                 symbol: symbol.into(),
             },
             named,
@@ -157,7 +157,7 @@ impl BookMarket {
 
 #[async_trait]
 impl Market for BookMarket {
-    fn instrument(&self) -> &InstrumentRef {
+    fn market_ref(&self) -> &MarketRef {
         &self.instrument
     }
 
@@ -273,7 +273,7 @@ pub struct BookSeat {
 
 impl BookSeat {
     async fn connect(
-        instrument: &InstrumentRef,
+        instrument: &MarketRef,
         named: &NamedMarket,
         chain: Arc<dyn ChainClient>,
         signer: Keypair,

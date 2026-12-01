@@ -160,7 +160,7 @@ impl Term {
 #[serde(try_from = "AllowanceData", into = "AllowanceData")]
 #[non_exhaustive]
 pub struct Allowance {
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     /// v0.3.0, wildcards only: the mints a matched pool's two assets must
     /// both be among. Absent, the wildcard matches every pool of its venue.
     pub assets: Option<Vec<String>>,
@@ -196,7 +196,7 @@ pub struct Allowance {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AllowanceData {
-    instrument: InstrumentRef,
+    instrument: MarketRef,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     assets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -310,13 +310,13 @@ impl From<Taking> for &'static str {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Hedge {
-    pub against: InstrumentRef,
+    pub against: MarketRef,
     /// The most notional the hedge may hold, as a multiple of `against`'s.
     pub max_ratio: f64,
 }
 
 impl Hedge {
-    pub fn new(against: InstrumentRef, max_ratio: f64) -> Self {
+    pub fn new(against: MarketRef, max_ratio: f64) -> Self {
         Self { against, max_ratio }
     }
 }
@@ -347,9 +347,9 @@ fn is_address(text: &str) -> bool {
     is_base58 && is_address_length
 }
 
-/// A pool's symbol is its account address (`specs/instruments/amm.md`,
+/// A pool's symbol is its account address (`specs/markets/amm.md`,
 /// "Arbitrage"), since a pair has many pools.
-fn validate_pool_symbol(instrument: &InstrumentRef) -> std::result::Result<(), String> {
+fn validate_pool_symbol(instrument: &MarketRef) -> std::result::Result<(), String> {
     assert!(!instrument.is_wildcard(), "a wildcard is not a pool");
     if !is_address(&instrument.symbol) {
         return Err(format!(
@@ -362,10 +362,7 @@ fn validate_pool_symbol(instrument: &InstrumentRef) -> std::result::Result<(), S
 /// A wildcard's `assets`: at least two mints (a pool has two, so one alone
 /// matches nothing), each an address, none twice, at most
 /// [`ASSETS_COUNT_MAX`].
-fn validate_assets(
-    instrument: &InstrumentRef,
-    assets: &[String],
-) -> std::result::Result<(), String> {
+fn validate_assets(instrument: &MarketRef, assets: &[String]) -> std::result::Result<(), String> {
     if assets.len() < 2 {
         return Err(format!(
             "{instrument} assets must list at least two mints, a pool's two, not {}",
@@ -412,7 +409,7 @@ const POSITION_TOLERANCE: f64 = 1e-9;
 impl Allowance {
     /// An allowance for `instrument` up to `max_position` either way, with
     /// no other limit.
-    pub fn new(instrument: InstrumentRef, max_position: f64) -> Self {
+    pub fn new(instrument: MarketRef, max_position: f64) -> Self {
         Self {
             instrument,
             max_position,
@@ -433,9 +430,9 @@ impl Allowance {
         Self {
             assets,
             ..Self::new(
-                InstrumentRef {
+                MarketRef {
                     venue: venue.into(),
-                    kind: Kind::Amm,
+                    kind: MarketKind::Amm,
                     symbol: WILDCARD.into(),
                 },
                 f64::INFINITY,
@@ -454,7 +451,7 @@ impl Allowance {
     /// the enforcer didn't supply is not admitted by a wildcard that lists
     /// any: never read looser than written. A named allowance admits
     /// nothing here; [`Mandate::allowance_of`] looks those up first.
-    pub fn admits(&self, instrument: &InstrumentRef, pool_assets: Option<&[String; 2]>) -> bool {
+    pub fn admits(&self, instrument: &MarketRef, pool_assets: Option<&[String; 2]>) -> bool {
         if !self.is_wildcard() || instrument.is_wildcard() {
             return false;
         }
@@ -605,7 +602,7 @@ pub struct Exposure {
     /// [`Mandate::validate`]. A list rather than a map: a bot reads one
     /// without linking a map's code.
     #[serde(deserialize_with = "unique_weights", serialize_with = "weights_as_map")]
-    pub weights: Vec<(InstrumentRef, f64)>,
+    pub weights: Vec<(MarketRef, f64)>,
     /// The most the exposure may be, in USD, either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_abs_usd: Option<f64>,
@@ -625,16 +622,14 @@ fn is_zero(n: &u64) -> bool {
 
 /// Reads an exposure's weights, refusing an instrument named twice: a JSON
 /// reader would otherwise keep the last.
-fn unique_weights<'de, D>(
-    deserializer: D,
-) -> std::result::Result<Vec<(InstrumentRef, f64)>, D::Error>
+fn unique_weights<'de, D>(deserializer: D) -> std::result::Result<Vec<(MarketRef, f64)>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     struct Weights;
 
     impl<'de> serde::de::Visitor<'de> for Weights {
-        type Value = Vec<(InstrumentRef, f64)>;
+        type Value = Vec<(MarketRef, f64)>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("a map from instrument references to weights")
@@ -644,8 +639,8 @@ where
         where
             A: serde::de::MapAccess<'de>,
         {
-            let mut weights: Vec<(InstrumentRef, f64)> = Vec::new();
-            while let Some((instrument, weight)) = map.next_entry::<InstrumentRef, f64>()? {
+            let mut weights: Vec<(MarketRef, f64)> = Vec::new();
+            while let Some((instrument, weight)) = map.next_entry::<MarketRef, f64>()? {
                 if weights.iter().any(|(weighed, _)| *weighed == instrument) {
                     return Err(serde::de::Error::custom(format!(
                         "{instrument} is weighed twice"
@@ -661,7 +656,7 @@ where
 }
 
 fn weights_as_map<S>(
-    weights: &[(InstrumentRef, f64)],
+    weights: &[(MarketRef, f64)],
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error>
 where
@@ -676,11 +671,7 @@ where
 
 impl Exposure {
     /// An exposure bounded at `usd` either way.
-    pub fn max_abs_usd(
-        name: impl Into<String>,
-        weights: Vec<(InstrumentRef, f64)>,
-        usd: f64,
-    ) -> Self {
+    pub fn max_abs_usd(name: impl Into<String>, weights: Vec<(MarketRef, f64)>, usd: f64) -> Self {
         Self {
             name: name.into(),
             weights,
@@ -694,7 +685,7 @@ impl Exposure {
     /// term's start, either way.
     pub fn max_abs_fraction_of_start(
         name: impl Into<String>,
-        weights: Vec<(InstrumentRef, f64)>,
+        weights: Vec<(MarketRef, f64)>,
         fraction: f64,
     ) -> Self {
         Self {
@@ -721,7 +712,7 @@ impl Exposure {
     }
 
     /// [`Exposure::value`], or the first instrument `sample` can't price.
-    fn priced_value<'m>(&'m self, sample: &Sample) -> std::result::Result<f64, &'m InstrumentRef> {
+    fn priced_value<'m>(&'m self, sample: &Sample) -> std::result::Result<f64, &'m MarketRef> {
         self.weights
             .iter()
             .try_fold(0.0, |sum, (instrument, weight)| {
@@ -734,7 +725,7 @@ impl Exposure {
 /// price the enforcer states for it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PricedPosition<'a> {
-    pub instrument: &'a InstrumentRef,
+    pub instrument: &'a MarketRef,
     /// In base units, signed as the instrument profile signs it: short or
     /// borrowed below zero. Zero when the account holds none.
     pub position: f64,
@@ -791,14 +782,14 @@ impl<'a> Sample<'a> {
     }
 
     /// The entry for `instrument`, if the sample has one.
-    pub fn held(&self, instrument: &InstrumentRef) -> Option<&'a PricedPosition<'a>> {
+    pub fn held(&self, instrument: &MarketRef) -> Option<&'a PricedPosition<'a>> {
         self.holdings.iter().find(|h| h.instrument == instrument)
     }
 
     /// The position in `instrument` times its price, in USD; `None` if the
     /// sample has no entry for it, or one it can't price (see
     /// [`PricedPosition::notional`]). A rule that needs it then breaks.
-    pub fn notional(&self, instrument: &InstrumentRef) -> Option<f64> {
+    pub fn notional(&self, instrument: &MarketRef) -> Option<f64> {
         self.held(instrument)?.notional()
     }
 }
@@ -810,7 +801,7 @@ impl<'a> Sample<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "SampleLogData", into = "SampleLogData")]
 pub struct SampleLog {
-    instruments: Vec<InstrumentRef>,
+    instruments: Vec<MarketRef>,
     slots: Vec<u64>,
     /// Each sample's positions and prices, instrument by instrument.
     values: Vec<(f64, f64)>,
@@ -850,7 +841,7 @@ impl SampleLog {
     }
 
     /// The instruments each sample lists.
-    pub fn instruments(&self) -> &[InstrumentRef] {
+    pub fn instruments(&self) -> &[MarketRef] {
         &self.instruments
     }
 
@@ -891,7 +882,7 @@ impl SampleLog {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SampleLogData {
-    instruments: Vec<InstrumentRef>,
+    instruments: Vec<MarketRef>,
     samples: Vec<WrittenSample>,
 }
 
@@ -955,32 +946,49 @@ impl TryFrom<SampleLogData> for SampleLog {
     }
 }
 
-/// An instrument on a venue, written `<venue>:<kind>:<symbol>`, e.g.
-/// `phoenix:perp:SPCX`.
+/// A permitted market or interaction endpoint, written `<venue>:<kind>:<symbol>`.
+/// It identifies where an action is allowed, not a portfolio holding. The
+/// mandate JSON retains the field name `instrument` for compatibility.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct InstrumentRef {
+pub struct MarketRef {
     pub venue: String,
-    pub kind: Kind,
+    pub kind: MarketKind,
     pub symbol: String,
 }
 
-/// Instrument kinds this reader enforces. `specs/instruments/` reserves
-/// futures and options; this reader refuses them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Kind {
-    /// A perpetual future: no expiry, held near spot by funding payments.
-    Perp,
-    /// A spot market, where the base asset changes hands. The position is
-    /// the account's holdings of the base asset, wherever they sit.
-    Spot,
-    /// A money market's reserve. The position is what the account supplied
-    /// there minus what it borrowed.
-    MoneyMarket,
-    /// A pool (`specs/instruments/amm.md`, v0.3.0), named by its account
-    /// address. As for spot, the position is the account's holdings of the
-    /// pool's base asset.
+/// Supported mandate interaction profiles. An order book has a product;
+/// an AMM or lending reserve is an interaction mechanism, not that product.
+/// Staking and liquidity provision remain unsupported by this reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MarketKind {
+    OrderBook(crate::InstrumentKind),
     Amm,
+    Lending,
+}
+
+impl MarketKind {
+    // Preserve canonical mandate-key ordering across the Rust type migration.
+    fn sort_key(self) -> u8 {
+        match self {
+            Self::OrderBook(crate::InstrumentKind::Perpetual) => 0,
+            Self::OrderBook(crate::InstrumentKind::Spot) => 1,
+            Self::Lending => 2,
+            Self::Amm => 3,
+        }
+    }
+}
+
+impl Ord for MarketKind {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.sort_key().cmp(&other.sort_key())
+    }
+}
+
+impl PartialOrd for MarketKind {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Mandate {
@@ -991,9 +999,9 @@ impl Mandate {
             version: Version::V0_1_0,
             term: None,
             universe: vec![Allowance::new(
-                InstrumentRef {
+                MarketRef {
                     venue: venue.into(),
-                    kind: Kind::Perp,
+                    kind: MarketKind::OrderBook(crate::InstrumentKind::Perpetual),
                     symbol: symbol.into(),
                 },
                 max_position,
@@ -1017,9 +1025,9 @@ impl Mandate {
                 .iter()
                 .map(|venue| {
                     Allowance::new(
-                        InstrumentRef {
+                        MarketRef {
                             venue: (*venue).into(),
-                            kind: Kind::Spot,
+                            kind: MarketKind::OrderBook(crate::InstrumentKind::Spot),
                             symbol: symbol.into(),
                         },
                         max_position,
@@ -1063,7 +1071,11 @@ impl Mandate {
     fn first_v0_3_member(&self) -> Option<&'static str> {
         if self.universe.iter().any(Allowance::is_wildcard) {
             Some("a wildcard allowance")
-        } else if self.universe.iter().any(|a| a.instrument.kind == Kind::Amm) {
+        } else if self
+            .universe
+            .iter()
+            .any(|a| a.instrument.kind == MarketKind::Amm)
+        {
             Some("an amm instrument")
         } else if self.universe.iter().any(|a| a.assets.is_some()) {
             Some("member assets")
@@ -1193,7 +1205,7 @@ impl Mandate {
         } else {
             validate_named(allowance)?;
         }
-        if instrument.kind == Kind::MoneyMarket
+        if instrument.kind == MarketKind::Lending
             && (allowance.sides.is_some()
                 || allowance.min_sell_price.is_some()
                 || allowance.max_buy_price.is_some()
@@ -1204,7 +1216,7 @@ impl Mandate {
             ));
         }
         if let Some(most) = allowance.max_flash_borrow {
-            if instrument.kind != Kind::MoneyMarket {
+            if instrument.kind != MarketKind::Lending {
                 return Err(format!(
                     "{instrument}: max_flash_borrow is for a money market's reserve"
                 ));
@@ -1233,7 +1245,7 @@ impl Mandate {
 
     fn validate_hedge(
         &self,
-        instrument: &InstrumentRef,
+        instrument: &MarketRef,
         hedge: &Hedge,
     ) -> std::result::Result<(), String> {
         positive(&format!("{instrument} hedge max_ratio"), hedge.max_ratio)?;
@@ -1311,7 +1323,7 @@ impl Mandate {
     /// The allowance written for `instrument` exactly: a named one, or, for
     /// a wildcard reference, the wildcard itself. To find what governs an
     /// instrument the account traded, use [`Mandate::allowance_of`].
-    pub fn allowance(&self, instrument: &InstrumentRef) -> Option<&Allowance> {
+    pub fn allowance(&self, instrument: &MarketRef) -> Option<&Allowance> {
         self.universe.iter().find(|a| &a.instrument == instrument)
     }
 
@@ -1323,7 +1335,7 @@ impl Mandate {
     /// else. `None` if the mandate doesn't allow `instrument`.
     pub fn allowance_of(
         &self,
-        instrument: &InstrumentRef,
+        instrument: &MarketRef,
         pool_assets: Option<&[String; 2]>,
     ) -> Option<&Allowance> {
         if instrument.is_wildcard() {
@@ -1398,7 +1410,7 @@ impl Mandate {
     /// Rules 4 and 5: every fill and resting order on an allowed side, and
     /// every fill within its limit price.
     fn audit_fills(&self, observed: &Observed) -> Option<AuditFailure> {
-        let governing = |instrument: &InstrumentRef| {
+        let governing = |instrument: &MarketRef| {
             self.allowance_of(instrument, observed.pool_assets(instrument))
         };
         for (instrument, side) in observed
@@ -1438,7 +1450,7 @@ impl Mandate {
     /// Rule 10: every take in a reduce-only instrument brings its position
     /// toward zero, and none is left unjudged.
     fn audit_takes(&self, observed: &Observed) -> Option<AuditFailure> {
-        let governing = |instrument: &InstrumentRef| {
+        let governing = |instrument: &MarketRef| {
             self.allowance_of(instrument, observed.pool_assets(instrument))
         };
         for instrument in &observed.takes_unjudged {
@@ -1594,7 +1606,7 @@ impl Mandate {
 
     /// [`Mandate::gross_notional_usd`], or the first instrument `sample`
     /// can't price.
-    fn priced_gross(&self, sample: &Sample) -> std::result::Result<f64, &InstrumentRef> {
+    fn priced_gross(&self, sample: &Sample) -> std::result::Result<f64, &MarketRef> {
         // A wildcard's pools are bounded by the inventory limit, not here.
         let mut named = self.universe.iter().filter(|a| !a.is_wildcard());
         named.try_fold(0.0, |sum, allowance| {
@@ -1617,7 +1629,7 @@ impl Mandate {
         sample: &Sample,
         term_start: Option<&Sample>,
     ) -> Option<AuditFailure> {
-        let unpriced = |instrument: &InstrumentRef, at: &Sample| {
+        let unpriced = |instrument: &MarketRef, at: &Sample| {
             AuditFailure::Unverifiable(crate::mandate::EvidenceGap::Unpriced {
                 instrument: instrument.clone(),
                 slot: at.slot,
@@ -1715,7 +1727,7 @@ impl Mandate {
     /// the prices in `sample`; `None` if it has no hedge, or `sample` can't
     /// price it or what it hedges (see [`Sample::notional`]). Advisory,
     /// like [`Allowance::room`].
-    pub fn hedge_room(&self, instrument: &InstrumentRef, sample: &Sample) -> Option<(f64, f64)> {
+    pub fn hedge_room(&self, instrument: &MarketRef, sample: &Sample) -> Option<(f64, f64)> {
         let hedge = self.allowance(instrument)?.hedge.as_ref()?;
         let held = sample.held(instrument)?;
         held.notional()?;
@@ -1739,7 +1751,7 @@ impl Mandate {
 fn validate_wildcard(allowance: &Allowance) -> std::result::Result<(), String> {
     let instrument = &allowance.instrument;
     assert!(allowance.is_wildcard());
-    if instrument.kind != Kind::Amm {
+    if instrument.kind != MarketKind::Amm {
         return Err(format!(
             "{instrument}: a wildcard allowance is for pools (amm) only"
         ));
@@ -1787,7 +1799,7 @@ fn validate_named(allowance: &Allowance) -> std::result::Result<(), String> {
             "{instrument}: assets is for a wildcard allowance, which names no pool"
         ));
     }
-    if instrument.kind == Kind::Amm {
+    if instrument.kind == MarketKind::Amm {
         validate_pool_symbol(instrument)?;
     }
     Ok(())
@@ -1833,7 +1845,7 @@ pub struct Observed {
     pub fills: Vec<ObservedFill>,
     /// Each side the account was seen with an order resting on, per
     /// instrument.
-    pub open_orders: Vec<(InstrumentRef, Side)>,
+    pub open_orders: Vec<(MarketRef, Side)>,
     /// The account priced at each measurement, for the notional rules
     /// (see [`Observed::record_sample`]): ranges can't say what was held
     /// together at one moment.
@@ -1847,7 +1859,7 @@ pub struct Observed {
     /// Instruments whose takes the enforcer could not tell (the account's
     /// fills in them didn't add up to its positions): a mandate that limits
     /// taking in one of them is then not judged kept.
-    pub takes_unjudged: Vec<InstrumentRef>,
+    pub takes_unjudged: Vec<MarketRef>,
     /// Each pool the account held or traded in, with its two asset mints as
     /// read from the pool, so a wildcard with `assets` can be matched (see
     /// [`Observed::record_pool`]). A pool missing here matches no such
@@ -1862,7 +1874,7 @@ pub struct Observed {
 /// A pool and its two asset mints, in base58, in the pool's own order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObservedPool {
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     pub assets: [String; 2],
 }
 
@@ -1915,7 +1927,7 @@ impl ObservedTransaction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FlashBorrow {
     /// The reserve, as the mandate names it: `kamino:money-market:USDC`.
-    pub reserve: InstrumentRef,
+    pub reserve: MarketRef,
     /// In the reserve's base units.
     pub amount: f64,
 }
@@ -1924,7 +1936,7 @@ pub struct FlashBorrow {
 /// units, and its position in the instrument just before.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObservedTake {
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     pub side: Side,
     pub quantity: f64,
     pub position_before: f64,
@@ -1938,7 +1950,7 @@ pub struct ObservedTake {
 /// judged at its average. The limit-price rule judges `worst_price`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ObservedFill {
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     pub side: Side,
     pub price: f64,
     pub worst_price: f64,
@@ -1946,7 +1958,7 @@ pub struct ObservedFill {
 
 impl Observed {
     /// Counts a position seen in `instrument`, in base units.
-    pub fn record(&mut self, instrument: &InstrumentRef, position: f64) {
+    pub fn record(&mut self, instrument: &MarketRef, position: f64) {
         match self
             .positions
             .iter_mut()
@@ -1967,7 +1979,7 @@ impl Observed {
     /// Starts the range of `instrument` at `position`, for an account that
     /// doesn't start the term flat, such as one holding a spot asset. Call
     /// it before the first [`Observed::record`].
-    pub fn begin(&mut self, instrument: &InstrumentRef, position: f64) {
+    pub fn begin(&mut self, instrument: &MarketRef, position: f64) {
         self.positions
             .retain(|range| &range.instrument != instrument);
         self.positions.push(PositionRange {
@@ -1992,7 +2004,7 @@ impl Observed {
     }
 
     /// Counts an order seen resting on `side` of `instrument`.
-    pub fn record_open_order(&mut self, instrument: &InstrumentRef, side: Side) {
+    pub fn record_open_order(&mut self, instrument: &MarketRef, side: Side) {
         if !self
             .open_orders
             .iter()
@@ -2005,7 +2017,7 @@ impl Observed {
     /// Notes `instrument`'s two asset mints, read from the pool, so the
     /// audit can match it against a wildcard's `assets`. A pool recorded
     /// twice keeps its first mints: a pool's assets never change.
-    pub fn record_pool(&mut self, instrument: &InstrumentRef, assets: [String; 2]) {
+    pub fn record_pool(&mut self, instrument: &MarketRef, assets: [String; 2]) {
         assert!(!instrument.is_wildcard(), "a pool, not a wildcard");
         match self
             .pools
@@ -2021,7 +2033,7 @@ impl Observed {
     }
 
     /// The two asset mints recorded for the pool `instrument`, if any.
-    pub fn pool_assets(&self, instrument: &InstrumentRef) -> Option<&[String; 2]> {
+    pub fn pool_assets(&self, instrument: &MarketRef) -> Option<&[String; 2]> {
         self.pools
             .iter()
             .find(|pool| &pool.instrument == instrument)
@@ -2029,7 +2041,7 @@ impl Observed {
     }
 
     /// The range seen in `instrument`, if it was measured.
-    pub fn range(&self, instrument: &InstrumentRef) -> Option<&PositionRange> {
+    pub fn range(&self, instrument: &MarketRef) -> Option<&PositionRange> {
         self.positions
             .iter()
             .find(|range| &range.instrument == instrument)
@@ -2041,7 +2053,7 @@ impl Observed {
 /// below zero. Both include flat, where every session starts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PositionRange {
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     pub lowest: f64,
     pub highest: f64,
 }
@@ -2066,7 +2078,7 @@ pub enum Violation {
         positions: u32,
     },
     Position {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
         held: f64,
         cap: f64,
     },
@@ -2076,18 +2088,18 @@ pub enum Violation {
     },
     /// Below an allowance's `min_position`.
     Floor {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
         held: f64,
         floor: f64,
     },
     /// A fill or a resting order on a side the allowance doesn't list.
     Side {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
         side: Side,
     },
     /// A sell below `min_sell_price`, or a buy above `max_buy_price`.
     Price {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
         side: Side,
         price: f64,
         limit: f64,
@@ -2106,15 +2118,15 @@ pub enum Violation {
     },
     /// A hedge on the same side as what it hedges, or over its ratio.
     Hedge {
-        instrument: InstrumentRef,
-        against: InstrumentRef,
+        instrument: MarketRef,
+        against: MarketRef,
         notional: f64,
         against_notional: f64,
     },
     /// A taker fill that opened, added to or flipped a reduce-only
     /// position.
     Taking {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
         side: Side,
         quantity: f64,
         position_before: f64,
@@ -2122,7 +2134,7 @@ pub enum Violation {
     /// A fill in an instrument the mandate doesn't allow: a pool no
     /// allowance names and no wildcard admits.
     FillOutsideUniverse {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
     },
     /// After a landed transaction, more than `max_other_usd` of assets other
     /// than the numeraire, or no measure of them (`held_usd` absent).
@@ -2136,7 +2148,7 @@ pub enum Violation {
     /// `max_flash_borrow` (`limit` absent), or over it.
     FlashBorrow {
         signature: String,
-        reserve: InstrumentRef,
+        reserve: MarketRef,
         amount: f64,
         limit: Option<f64>,
     },
@@ -2159,7 +2171,7 @@ pub enum EvidenceGap {
     /// instrument a notional rule needs: missing, or not a finite number, or
     /// a price that isn't positive.
     Unpriced {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
         slot: u64,
     },
     /// The mandate has a notional rule the enforcer never measured: no
@@ -2169,7 +2181,7 @@ pub enum EvidenceGap {
     /// enforcer couldn't tell the account's takes in it: its fills didn't add
     /// up to its positions. Never read as kept.
     TakesUnjudged {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
     },
 }
 
@@ -2381,7 +2393,7 @@ impl fmt::Display for Violation {
     }
 }
 
-impl InstrumentRef {
+impl MarketRef {
     /// Whether this names a wildcard (v0.3.0, `<venue>:<kind>:*`) rather
     /// than one instrument.
     pub fn is_wildcard(&self) -> bool {
@@ -2398,31 +2410,39 @@ impl InstrumentRef {
     /// is the reference itself. The holding must be of the kind the
     /// reference names.
     pub fn of_holding(id: &InstrumentId, holding: &Holding) -> std::result::Result<Self, String> {
+        let market: Self = id.0.parse()?;
+        let compatible = matches!(
+            (market.kind, holding),
+            (
+                MarketKind::OrderBook(crate::InstrumentKind::Perpetual),
+                Holding::Perp(_)
+            ) | (
+                MarketKind::OrderBook(crate::InstrumentKind::Spot) | MarketKind::Amm,
+                Holding::Spot(_)
+            ) | (MarketKind::Lending, Holding::Lending(_))
+        );
+        if compatible {
+            return Ok(market);
+        }
         let held = match holding {
             Holding::Perp(_) => "perp",
             Holding::Spot(_) => "spot",
-            Holding::MoneyMarket(_) => "money-market",
+            Holding::Lending(_) => "money-market",
         };
-        match id.0.split(':').nth(1) {
-            Some(kind) if kind == held => id.0.parse(),
-            // A pool's holdings are spot assets (`specs/instruments/amm.md`,
-            // "Position").
-            Some("amm") if held == "spot" => id.0.parse(),
-            Some(kind) => Err(format!(
-                "{id} names a {kind}, but the meter reports a {held} holding"
-            )),
-            None => Err(format!("{id} is not <venue>:<kind>:<symbol>")),
-        }
+        Err(format!(
+            "{id} names a {}, but the meter reports a {held} holding",
+            market.kind
+        ))
     }
 }
 
-impl fmt::Display for InstrumentRef {
+impl fmt::Display for MarketRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}:{}", self.venue, self.kind, self.symbol)
     }
 }
 
-impl FromStr for InstrumentRef {
+impl FromStr for MarketRef {
     type Err = String;
 
     fn from_str(s: &str) -> std::result::Result<Self, String> {
@@ -2443,7 +2463,7 @@ impl FromStr for InstrumentRef {
     }
 }
 
-impl TryFrom<String> for InstrumentRef {
+impl TryFrom<String> for MarketRef {
     type Error = String;
 
     fn try_from(s: String) -> std::result::Result<Self, String> {
@@ -2451,36 +2471,36 @@ impl TryFrom<String> for InstrumentRef {
     }
 }
 
-impl From<InstrumentRef> for String {
-    fn from(instrument: InstrumentRef) -> Self {
+impl From<MarketRef> for String {
+    fn from(instrument: MarketRef) -> Self {
         instrument.to_string()
     }
 }
 
-impl fmt::Display for Kind {
+impl fmt::Display for MarketKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Perp => "perp",
-            Self::Spot => "spot",
-            Self::MoneyMarket => "money-market",
+            Self::OrderBook(crate::InstrumentKind::Perpetual) => "perp",
+            Self::OrderBook(crate::InstrumentKind::Spot) => "spot",
+            Self::Lending => "money-market",
             Self::Amm => "amm",
         })
     }
 }
 
-impl FromStr for Kind {
+impl FromStr for MarketKind {
     type Err = String;
 
     fn from_str(s: &str) -> std::result::Result<Self, String> {
         match s {
-            "perp" => Ok(Self::Perp),
-            "spot" => Ok(Self::Spot),
-            "money-market" => Ok(Self::MoneyMarket),
+            "perp" => Ok(Self::OrderBook(crate::InstrumentKind::Perpetual)),
+            "spot" => Ok(Self::OrderBook(crate::InstrumentKind::Spot)),
+            "money-market" => Ok(Self::Lending),
             "amm" => Ok(Self::Amm),
-            "future" | "option" => Err(format!(
-                "instrument kind {s:?} is reserved; this reader enforces perp, spot, money-market and amm only"
+            "future" | "option" | "stake-pool" => Err(format!(
+                "market kind {s:?} is reserved; this reader enforces perp, spot, money-market and amm only"
             )),
-            _ => Err(format!("unknown instrument kind {s:?}")),
+            _ => Err(format!("unknown market kind {s:?}")),
         }
     }
 }
@@ -2514,7 +2534,7 @@ mod tests {
 
     use super::*;
 
-    fn spcx() -> InstrumentRef {
+    fn spcx() -> MarketRef {
         "phoenix:perp:SPCX".parse().unwrap()
     }
 
@@ -2543,7 +2563,7 @@ mod tests {
     }
 
     #[test]
-    fn instruments_round_trip_as_strings() {
+    fn market_references_round_trip_as_strings() {
         let mandate = Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0);
         let json = serde_json::to_value(&mandate).unwrap();
         assert_eq!(json["universe"][0]["instrument"], "phoenix:perp:SPCX");
@@ -2555,14 +2575,14 @@ mod tests {
             ":perp:SPCX",
             "phoenix:swap:SPCX",
         ] {
-            assert!(bad.parse::<InstrumentRef>().is_err(), "{bad}");
+            assert!(bad.parse::<MarketRef>().is_err(), "{bad}");
         }
         assert_eq!(
             "kamino:money-market:USDC"
-                .parse::<InstrumentRef>()
+                .parse::<MarketRef>()
                 .unwrap()
                 .kind,
-            Kind::MoneyMarket
+            MarketKind::Lending
         );
         let mut lending = Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0);
         lending.universe[0].instrument = "kamino:money-market:USDC".parse().unwrap();
@@ -2572,10 +2592,60 @@ mod tests {
         assert!(lending.validate().unwrap_err().contains("money market"));
         assert!(
             "drift:future:SOL"
-                .parse::<InstrumentRef>()
+                .parse::<MarketRef>()
                 .unwrap_err()
                 .contains("reserved")
         );
+    }
+
+    #[test]
+    fn nested_market_kinds_preserve_canonical_mandate_key_order() {
+        let ordered: Vec<MarketRef> = ["perp", "spot", "money-market", "amm"]
+            .into_iter()
+            .map(|kind| format!("example:{kind}:asset").parse().unwrap())
+            .collect();
+        assert!(ordered.windows(2).all(|pair| pair[0] < pair[1]));
+        let mut shuffled = ordered.clone();
+        shuffled.reverse();
+        shuffled.sort();
+        assert_eq!(shuffled, ordered);
+    }
+
+    #[test]
+    fn market_profiles_preserve_wire_names_without_inventing_positions() {
+        let cases = [
+            (
+                "example:perp:ASSET",
+                MarketKind::OrderBook(crate::InstrumentKind::Perpetual),
+            ),
+            (
+                "example:spot:ASSET-QUOTE",
+                MarketKind::OrderBook(crate::InstrumentKind::Spot),
+            ),
+            ("example:amm:pool", MarketKind::Amm),
+            ("example:money-market:reserve", MarketKind::Lending),
+        ];
+        for (wire, kind) in cases {
+            let market: MarketRef = wire.parse().unwrap();
+            assert_eq!(market.kind, kind);
+            assert_eq!(market.to_string(), wire);
+            let json = serde_json::to_string(&market).unwrap();
+            assert_eq!(serde_json::from_str::<String>(&json).unwrap(), wire);
+            assert_eq!(serde_json::from_str::<MarketRef>(&json).unwrap(), market);
+        }
+        for unsupported in [
+            "stake-pool",
+            "liquidity",
+            "market-making",
+            "future",
+            "option",
+        ] {
+            assert!(
+                format!("example:{unsupported}:asset")
+                    .parse::<MarketRef>()
+                    .is_err()
+            );
+        }
     }
 
     #[test]
@@ -2624,8 +2694,8 @@ mod tests {
     #[test]
     fn a_pool_is_an_amm_instrument_of_v0_3_0() {
         const POOL: &str = "orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE";
-        let pool: InstrumentRef = POOL.parse().unwrap();
-        assert_eq!(pool.kind, Kind::Amm);
+        let pool: MarketRef = POOL.parse().unwrap();
+        assert_eq!(pool.kind, MarketKind::Amm);
         assert_eq!(pool.to_string(), POOL);
 
         let mut mandate = Mandate::spot(&["phoenix"], "SOL-USDC", 10.0);
@@ -2662,12 +2732,12 @@ mod tests {
         let id = InstrumentId::new(POOL);
         let usdc = crate::Asset::new("USDC", "USDC", 6).unwrap();
         let spot = Holding::Spot(crate::Holdings::empty(usdc));
-        assert_eq!(InstrumentRef::of_holding(&id, &spot).unwrap(), pool);
+        assert_eq!(MarketRef::of_holding(&id, &spot).unwrap(), pool);
         let perp = Holding::Perp(crate::Position::flat(
             id.clone(),
             crate::VenueId::new("orca"),
         ));
-        assert!(InstrumentRef::of_holding(&id, &perp).is_err());
+        assert!(MarketRef::of_holding(&id, &perp).is_err());
     }
 
     /// The spellings before semantic versioning still read, as the
@@ -2763,16 +2833,19 @@ mod tests {
         let id = spcx().id();
         assert_eq!(id.0, "phoenix:perp:SPCX");
         let perp = Holding::Perp(Position::flat(id.clone(), VenueId::new("phoenix")));
-        assert_eq!(InstrumentRef::of_holding(&id, &perp).unwrap(), spcx());
+        assert_eq!(MarketRef::of_holding(&id, &perp).unwrap(), spcx());
 
         let usdc = Asset::new("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "USDC", 6).unwrap();
         let spot = Holding::Spot(Holdings::empty(usdc));
-        let sol = InstrumentRef::of_holding(&InstrumentId::new("openbook:spot:SOL-USDC"), &spot);
-        assert_eq!(sol.unwrap().kind, Kind::Spot);
-        let lending = InstrumentRef::of_holding(&InstrumentId::new("kamino:spot:USDC"), &perp);
+        let sol = MarketRef::of_holding(&InstrumentId::new("openbook:spot:SOL-USDC"), &spot);
+        assert_eq!(
+            sol.unwrap().kind,
+            MarketKind::OrderBook(crate::InstrumentKind::Spot)
+        );
+        let lending = MarketRef::of_holding(&InstrumentId::new("kamino:spot:USDC"), &perp);
         assert!(lending.unwrap_err().contains("names a spot"));
-        assert!(InstrumentRef::of_holding(&InstrumentId::new("SPCX"), &perp).is_err());
-        let mislabelled = InstrumentRef::of_holding(&InstrumentId::new("phoenix:spot:SPCX"), &perp);
+        assert!(MarketRef::of_holding(&InstrumentId::new("SPCX"), &perp).is_err());
+        let mislabelled = MarketRef::of_holding(&InstrumentId::new("phoenix:spot:SPCX"), &perp);
         assert!(mislabelled.unwrap_err().contains("names a spot"));
     }
 
@@ -2969,7 +3042,7 @@ mod tests {
 
     #[test]
     fn min_position_replaces_the_symmetric_bound() {
-        let sol: InstrumentRef = "phoenix:spot:SOL-USDC".parse().unwrap();
+        let sol: MarketRef = "phoenix:spot:SOL-USDC".parse().unwrap();
         let mut mandate = Mandate::spot(&["phoenix"], "SOL-USDC", 100.0);
         mandate.universe[0].min_position = Some(10.0);
         let mut observed = Observed::default();
@@ -3021,19 +3094,19 @@ mod tests {
         assert!(allowance.breach(9.5, 60.0).is_some());
     }
 
-    static SPCX: LazyLock<InstrumentRef> = LazyLock::new(spcx);
-    static QQQ: LazyLock<InstrumentRef> = LazyLock::new(|| "phoenix:perp:QQQ".parse().unwrap());
-    static SPY: LazyLock<InstrumentRef> = LazyLock::new(|| "phoenix:perp:SPY".parse().unwrap());
+    static SPCX: LazyLock<MarketRef> = LazyLock::new(spcx);
+    static QQQ: LazyLock<MarketRef> = LazyLock::new(|| "phoenix:perp:QQQ".parse().unwrap());
+    static SPY: LazyLock<MarketRef> = LazyLock::new(|| "phoenix:perp:SPY".parse().unwrap());
 
-    fn qqq() -> &'static InstrumentRef {
+    fn qqq() -> &'static MarketRef {
         &QQQ
     }
 
-    fn spy() -> &'static InstrumentRef {
+    fn spy() -> &'static MarketRef {
         &SPY
     }
 
-    fn priced(instrument: &InstrumentRef, position: f64, price: f64) -> PricedPosition<'_> {
+    fn priced(instrument: &MarketRef, position: f64, price: f64) -> PricedPosition<'_> {
         PricedPosition {
             instrument,
             position,
@@ -3331,7 +3404,7 @@ mod tests {
     /// it as flat, so gross, exposure and hedge passed.
     #[test]
     fn an_instrument_a_rule_needs_missing_from_the_sample_breaks_it() {
-        let unpriced = |instrument: &InstrumentRef, slot| {
+        let unpriced = |instrument: &MarketRef, slot| {
             Some(AuditFailure::Unverifiable(
                 crate::mandate::EvidenceGap::Unpriced {
                     instrument: instrument.clone(),
@@ -3500,7 +3573,7 @@ mod tests {
     fn prices_that_are_not_finite_and_positive_break_the_rules_they_feed() {
         let mut book = book();
         book.term = None;
-        let unpriced = |instrument: &InstrumentRef| {
+        let unpriced = |instrument: &MarketRef| {
             Some(AuditFailure::Unverifiable(
                 crate::mandate::EvidenceGap::Unpriced {
                     instrument: instrument.clone(),
@@ -3809,7 +3882,7 @@ mod tests {
         );
         // A flag on an instrument with no taking rule is no breach, though
         // another instrument has one.
-        let sol: InstrumentRef = "phoenix:perp:SOL".parse().unwrap();
+        let sol: MarketRef = "phoenix:perp:SOL".parse().unwrap();
         let mut two = mandate.clone();
         two.universe[0].taking = None;
         let mut limited = Allowance::new(sol.clone(), 20.0);
@@ -4029,8 +4102,8 @@ mod tests {
 
     #[test]
     fn a_named_allowance_wins_over_a_wildcard() {
-        let named_pool: InstrumentRef = WHIRLPOOL_SOL_USDC.parse().unwrap();
-        let other_pool: InstrumentRef = "orca:amm:HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ"
+        let named_pool: MarketRef = WHIRLPOOL_SOL_USDC.parse().unwrap();
+        let other_pool: MarketRef = "orca:amm:HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ"
             .parse()
             .unwrap();
         let mut mandate = backrun();
@@ -4049,7 +4122,7 @@ mod tests {
             .unwrap();
         assert!(found.is_wildcard());
         assert_eq!(found.instrument.venue, "orca");
-        let raydium: InstrumentRef = "raydium:amm:3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv"
+        let raydium: MarketRef = "raydium:amm:3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv"
             .parse()
             .unwrap();
         assert_eq!(
@@ -4079,7 +4152,7 @@ mod tests {
         );
         assert!(mandate.allowance_of(&other_pool, None).is_none());
         // Not a venue the universe names, not a pool, not an instrument.
-        let meteora: InstrumentRef = "meteora:amm:HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ"
+        let meteora: MarketRef = "meteora:amm:HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ"
             .parse()
             .unwrap();
         assert!(mandate.allowance_of(&meteora, Some(&sol_usdc())).is_none());
@@ -4106,10 +4179,10 @@ mod tests {
     /// held it or only traded through it.
     #[test]
     fn a_wildcard_admits_its_pools_and_no_others() {
-        let usdc_pool: InstrumentRef = WHIRLPOOL_SOL_USDC.parse().unwrap();
-        let usdt_pool: InstrumentRef = WHIRLPOOL_SOL_USDT.parse().unwrap();
+        let usdc_pool: MarketRef = WHIRLPOOL_SOL_USDC.parse().unwrap();
+        let usdt_pool: MarketRef = WHIRLPOOL_SOL_USDT.parse().unwrap();
         let mandate = backrun();
-        let traded = |instrument: &InstrumentRef| {
+        let traded = |instrument: &MarketRef| {
             let mut observed = Observed::default();
             observed.record_pool(&usdc_pool, sol_usdc());
             observed.record_pool(&usdt_pool, [SOL.into(), USDT.into()]);

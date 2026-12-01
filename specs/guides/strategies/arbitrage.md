@@ -9,7 +9,7 @@ moves next. This guide explains the two kinds an agent can run with
 perps, shows where the profit really comes from, and covers the ways a
 "riskless" trade loses money.
 
-It assumes the [perp guide](../instruments/perp.md): the same $1,000 and
+It assumes the [perp guide](../positions/perp.md): the same $1,000 and
 SPCX at $100. The figures are a teaching model with made-up prices.
 
 :::glance
@@ -109,7 +109,7 @@ funding, and you **buy the same amount of SPCX itself** (spot) so the price
 can't hurt you. This is called **cash and carry**, or a basis trade.
 
 With your $1,000, the trade is two tickets that share it. The perp ticket
-has the same numbers as in the [perp guide](../instruments/perp.md):
+has the same numbers as in the [perp guide](../positions/perp.md):
 
 | Number | Spot leg | Perp leg | What it is |
 | --- | --- | --- | --- |

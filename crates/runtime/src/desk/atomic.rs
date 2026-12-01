@@ -184,7 +184,7 @@ mod tests {
     use async_trait::async_trait;
     use mtx_core::{
         Asset,
-        mandate::{InstrumentRef, Kind},
+        mandate::{MarketKind, MarketRef},
     };
     use mtx_kit::{
         AmountUnit, Sent, Side,
@@ -320,9 +320,9 @@ mod tests {
             .set_account(mappings, owned(scope::PROGRAM_ID, mapped))
             .set_account(twaps, owned(scope::PROGRAM_ID, twapped));
         let book = Book {
-            instrument: InstrumentRef {
+            instrument: MarketRef {
                 venue: "kamino".into(),
-                kind: Kind::MoneyMarket,
+                kind: MarketKind::Lending,
                 symbol: "SOL".into(),
             },
             keys,

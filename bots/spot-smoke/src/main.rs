@@ -11,7 +11,7 @@ use mtx_kit::{
     BotEnv, Decimal, Signer, Turns,
     chain::{ChainClient, FireAndForgetOptions, RpcChainClient, SendMode},
     core::Side,
-    mandate::Kind,
+    mandate::MarketKind,
     protocols::{
         NamedMarket,
         openbook::v2::{self as openbook_v2, OpenBookV2Order, OpenBookV2Trader},
@@ -52,7 +52,7 @@ async fn main() -> Result<()> {
         first = false;
         for (i, allowance) in mandate.universe.iter().enumerate() {
             let instrument = &allowance.instrument;
-            if instrument.kind != Kind::Spot {
+            if instrument.kind != MarketKind::OrderBook(mtx_kit::InstrumentKind::Spot) {
                 continue;
             }
             let market = |markets: &[NamedMarket]| {

@@ -27,7 +27,7 @@
 
 use mtx_core::{
     Side,
-    mandate::{Allowance, InstrumentRef, ObservedTake},
+    mandate::{Allowance, MarketRef, ObservedTake},
 };
 pub use mtx_runtime::taking::{TakingGuard, Touch};
 
@@ -39,7 +39,7 @@ use crate::making::MakingFill;
 /// orders moves nothing and takes nothing ([`MakingFill::self_match`]), and a
 /// forced close (the risk desk's) is no taking of the bot's.
 pub fn takes(
-    instrument: &InstrumentRef,
+    instrument: &MarketRef,
     start_position: f64,
     fills: &[MakingFill],
 ) -> Vec<ObservedTake> {
@@ -201,7 +201,7 @@ mod tests {
     use super::*;
     use crate::making::{BOOK, COMPETITOR, TAKER};
 
-    fn spcx() -> InstrumentRef {
+    fn spcx() -> MarketRef {
         "phoenix:perp:SPCX".parse().unwrap()
     }
 

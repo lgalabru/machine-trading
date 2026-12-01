@@ -19,7 +19,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use mtx_core::mandate::{InstrumentRef, Kind};
+use mtx_core::mandate::{MarketKind, MarketRef};
 use mtx_kit::{
     Action, AmountUnit, Planned, SendState, Side, TxOptions,
     chain::{ChainClient, RpcChainClient, token},
@@ -60,9 +60,9 @@ async fn a_flash_funded_cycle_lands_whole_or_not_at_all() {
     fund(&client, &trader.pubkey()).await;
     let chain: Arc<dyn ChainClient> = client.clone();
 
-    let reserve = InstrumentRef {
+    let reserve = MarketRef {
         venue: "kamino".into(),
-        kind: Kind::MoneyMarket,
+        kind: MarketKind::Lending,
         symbol: "SOL".into(),
     };
     let kamino = Kamino::connect(&url, std::slice::from_ref(&reserve))
@@ -235,9 +235,9 @@ async fn pool(
     address: Pubkey,
     trader: &Keypair,
 ) -> (Pool, PoolSeat) {
-    let instrument = InstrumentRef {
+    let instrument = MarketRef {
         venue: venue.into(),
-        kind: Kind::Amm,
+        kind: MarketKind::Amm,
         symbol: address.to_string(),
     };
     let amm = Amm::connect(venue, chain.clone(), std::slice::from_ref(&instrument))

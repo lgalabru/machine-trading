@@ -129,7 +129,7 @@ pub use mtx_core::Turns;
 /// Human interaction types shared with operator sidecars.
 pub use mtx_core::inbox;
 pub use mtx_core::{
-    Mandate, Step, mandate,
+    InstrumentKind, Mandate, Step, mandate,
     rust_decimal::{self, Decimal},
     turns,
 };
@@ -144,13 +144,13 @@ pub use solana_pubkey::Pubkey;
 #[cfg(feature = "chain")]
 pub use solana_transaction::{Hash, Instruction, Signature};
 pub use strategy::{
-    Action, AmountUnit, Book, BookAction, BotResult, Execution, FeeView, Intent, LendingAction,
-    LendingPosition, LineOptions, LiquidityPosition, LiquidityShape, MAX_TARGET_ORDERS, Market,
-    MarketKind, OpenOrder, Orders, OwnFill, Planned, PoolAction, Position, PriceRange, RPC_METHODS,
-    Reports, Rfq, RfqAction, Role, Route, SESSION_VARS, SendSource, SendState, SendStatus, Session,
-    Side, Strategy, TimeInForce, TxOptions, VenueInfo, VenueView, log, phoenix_market_address,
-    plan, plan_sheet, plan_sheet_under, plan_sheet_with, resting_after, rpc, rpc_account,
-    rpc_accounts, step_offline, venue_views,
+    Action, AmountUnit, Book, BookAction, BotResult, Execution, FeeView, Intent, InterfaceKind,
+    LendingAction, LendingPosition, LineOptions, LiquidityPosition, LiquidityShape,
+    MAX_TARGET_ORDERS, Market, OpenOrder, Orders, OwnFill, Planned, PoolAction, Position,
+    PriceRange, RPC_METHODS, Reports, Rfq, RfqAction, Role, Route, SESSION_VARS, SendSource,
+    SendState, SendStatus, Session, Side, Strategy, TimeInForce, TxOptions, VenueInfo, VenueView,
+    log, phoenix_market_address, plan, plan_sheet, plan_sheet_under, plan_sheet_with,
+    resting_after, rpc, rpc_account, rpc_accounts, step_offline, venue_views,
 };
 
 #[cfg(feature = "phoenix")]

@@ -420,3 +420,22 @@ For example, `Action::Book(BookAction::CancelAll)` cannot be confused with
 closing a lending position. Planning and venue dispatch match these enums.
 The existing component wire orders remain flat and are converted at the
 boundary; historical WASM interfaces are not rewritten.
+
+## Positions and interaction endpoints
+
+`mandate::MarketRef` replaces `InstrumentRef`. Its `MarketKind` replaces the
+ambiguous `Kind`: `OrderBook(InstrumentKind::Spot | Perpetual)`, `Amm` or
+`Lending`. Only order books carry a traded product in this model. The parser
+and display retain `perp`, `spot`, `amm` and `money-market`, and mandate JSON
+retains its `instrument` key. This is a Rust API change, not a mandate-version
+change. Staking and LP actions remain unsupported.
+
+`Holding::Lending` replaces `Holding::MoneyMarket`; supplied assets and debt
+remain separate in `LendingBalance`. `position()` still returns their net.
+`mtx_kit::InterfaceKind` replaces the kit's `MarketKind`. It names the existing
+flat strategy-interface profiles, including reserved wire vocabulary, and is
+converted exhaustively at the component boundary. Runtime `Venue::markets()`
+and `Market::market_ref()` replace their `instruments()` and `instrument()`
+accessors. WIT names and payloads stay
+unchanged. Neither a market reference nor an interface tag is a holding identity.
+See the [concept definitions](../specs/concepts.md).

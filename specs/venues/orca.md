@@ -6,9 +6,11 @@ Status: draft
 **Whirlpools**, program `whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc`. A
 Whirlpool trades two tokens over a curve split into ticks; liquidity
 providers supply it over tick ranges, and a swap walks the ticks it crosses.
-Each pool is an [`amm`](../instruments/amm.md) instrument.
+Each pool is an [`amm`](../markets/amm.md) market.
 
-## Instruments
+<a id="instruments"></a>
+
+## Markets
 
 | Reference | Meaning |
 | --- | --- |
@@ -17,7 +19,7 @@ Each pool is an [`amm`](../instruments/amm.md) instrument.
 
 A pool is named by its address, since a pair has a pool per fee tier and
 tick spacing. An account the Whirlpool program doesn't own, or that isn't a
-`Whirlpool`, is no instrument of this venue.
+`Whirlpool`, is no market of this venue.
 
 A pool's **base** is its token A (`token_mint_a`) and its **quote** its
 token B (`token_mint_b`), so its price is B per A. Whirlpool orders the two
@@ -56,7 +58,7 @@ measure (see [Not covered](#not-covered)).
   pool). A pool without an oracle account has no adaptive fee.
 - **Top.** The price of a small swap each way, fees included, quoted
   exactly over the pool's tick arrays, as the
-  [pool profile](../instruments/amm.md#prices) defines it.
+  [pool profile](../markets/amm.md#prices) defines it.
 - **Fills.** One per transaction that moved the pool's two vaults
   (`token_vault_a`, `token_vault_b`) in opposite directions, read from the
   transaction's token balances: the side is the base vault's direction (the

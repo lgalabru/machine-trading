@@ -6,7 +6,9 @@ Status: draft
 own program: perpetual futures with cross-margin trader accounts, and spot
 order books (Phoenix v1, program `PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY`).
 
-## Instruments
+<a id="instruments"></a>
+
+## Markets
 
 | Reference | Meaning |
 | --- | --- |

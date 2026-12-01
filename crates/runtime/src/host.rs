@@ -867,7 +867,7 @@ macro_rules! since_0_2_0 {
         $(, trigger: $trigger:expr)? $(,)?
     ) => {
         use mtx_kit::{
-            Action, AmountUnit, Intent, LineOptions, LiquidityShape, Market, MarketKind, PriceRange,
+            Action, AmountUnit, Intent, LineOptions, LiquidityShape, Market, InterfaceKind, PriceRange,
             Route, SendSource, SendState, Session, Side, TimeInForce, TxOptions, raw,
         };
 
@@ -894,11 +894,11 @@ macro_rules! since_0_2_0 {
                     .map(|v| w::VenueInfo {
                         id: v.id.clone(),
                         kind: match v.kind {
-                            MarketKind::Perp => w::MarketKind::Perp,
-                            MarketKind::Spot => w::MarketKind::Spot,
-                            MarketKind::Amm => w::MarketKind::Amm,
-                            MarketKind::Lending => w::MarketKind::Lending,
-                            MarketKind::StakePool => w::MarketKind::StakePool,
+                            InterfaceKind::Perp => w::MarketKind::Perp,
+                            InterfaceKind::Spot => w::MarketKind::Spot,
+                            InterfaceKind::Amm => w::MarketKind::Amm,
+                            InterfaceKind::Lending => w::MarketKind::Lending,
+                            InterfaceKind::StakePool => w::MarketKind::StakePool,
                         },
                         address: v.address.clone(),
                         tradable: v.tradable,

@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 
 use mtx_core::{
     Side,
-    mandate::{InstrumentRef, Kind, Mandate},
+    mandate::{Mandate, MarketKind, MarketRef},
 };
 use serde::{Deserialize, Serialize};
 
@@ -452,7 +452,7 @@ impl Venues {
     }
 
     /// The spot markets, as the mandate names them.
-    fn spot_instruments(&self) -> Vec<InstrumentRef> {
+    fn spot_instruments(&self) -> Vec<MarketRef> {
         self.spot
             .iter()
             .flat_map(|s| &s.markets)
@@ -461,10 +461,10 @@ impl Venues {
     }
 }
 
-fn spot_market(venue: &str) -> InstrumentRef {
-    InstrumentRef {
+fn spot_market(venue: &str) -> MarketRef {
+    MarketRef {
         venue: venue.to_string(),
-        kind: Kind::Spot,
+        kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Spot),
         symbol: SYMBOL.into(),
     }
 }
@@ -1086,7 +1086,7 @@ impl ScenarioV2 {
         let market = match &order.instrument {
             Some(i) if self.is_multi_market() => {
                 if !(i.venue == VENUE
-                    && i.kind == Kind::Perp
+                    && i.kind == MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual)
                     && markets.contains(&i.symbol.as_str()))
                 {
                     return Err(format!(
@@ -1186,7 +1186,7 @@ impl ScenarioV2 {
         }
     }
 
-    fn perp_instruments(&self) -> Vec<InstrumentRef> {
+    fn perp_instruments(&self) -> Vec<MarketRef> {
         self.perp_symbols()
             .into_iter()
             .map(crate::scenario::perp_instrument)
@@ -1442,12 +1442,12 @@ impl ScenarioV2 {
         }
         if let Some(lending) = &self.venues.lending {
             let mut wanted = lending.instruments();
-            let mut universe: Vec<InstrumentRef> = self
+            let mut universe: Vec<MarketRef> = self
                 .mandate
                 .universe
                 .iter()
                 .map(|a| a.instrument.clone())
-                .filter(|i| i.kind != Kind::Amm)
+                .filter(|i| i.kind != MarketKind::Amm)
                 .collect();
             wanted.sort();
             universe.sort();
@@ -1462,14 +1462,14 @@ impl ScenarioV2 {
                 .mandate
                 .universe
                 .iter()
-                .any(|a| a.instrument.kind != Kind::Amm)
+                .any(|a| a.instrument.kind != MarketKind::Amm)
             {
                 return Err("mandate: an amm session's universe is its pools".into());
             }
             self.mandate_covers_the_pools()?;
         } else if self.venues.spot.is_some() {
             let mut wanted = self.venues.spot_instruments();
-            let mut universe: Vec<InstrumentRef> = self
+            let mut universe: Vec<MarketRef> = self
                 .mandate
                 .universe
                 .iter()
@@ -1489,7 +1489,7 @@ impl ScenarioV2 {
             }
         } else if self.is_multi_market() {
             let mut wanted = self.perp_instruments();
-            let mut universe: Vec<InstrumentRef> = self
+            let mut universe: Vec<MarketRef> = self
                 .mandate
                 .universe
                 .iter()
@@ -1594,7 +1594,8 @@ impl ScenarioV2 {
             }
         }
         for allowance in &self.mandate.universe {
-            let named_pool = allowance.instrument.kind == Kind::Amm && !allowance.is_wildcard();
+            let named_pool =
+                allowance.instrument.kind == MarketKind::Amm && !allowance.is_wildcard();
             if named_pool && !pools.contains(&allowance.instrument) {
                 return Err(format!(
                     "mandate: {} isn't one of the session's pools",
@@ -1636,7 +1637,7 @@ impl ScenarioV2 {
     /// What a scenario's oracle feeds may do beside the rest of it.
     fn validate_oracles(&self, oracles: &crate::oracles::Oracles) -> Result<(), String> {
         use crate::oracles::{Anchor, Source};
-        let session: Vec<InstrumentRef> = if self.venues.spot.is_some() {
+        let session: Vec<MarketRef> = if self.venues.spot.is_some() {
             self.venues.spot_instruments()
         } else {
             self.perp_instruments()
@@ -1735,10 +1736,10 @@ impl ScenarioV2 {
         Ok(())
     }
 
-    fn perp_instrument(&self) -> InstrumentRef {
-        InstrumentRef {
+    fn perp_instrument(&self) -> MarketRef {
+        MarketRef {
             venue: VENUE.into(),
-            kind: Kind::Perp,
+            kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
             symbol: self.assets.symbol.clone(),
         }
     }

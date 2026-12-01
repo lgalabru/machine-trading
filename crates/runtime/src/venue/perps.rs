@@ -1,5 +1,5 @@
 //! Phoenix Eternal's perpetuals as [`Market`]s: one perp of the snapshot's
-//! exchange (`specs/instruments/perp.md`), read through Phoenix's Hawkeye
+//! exchange (`specs/positions/perp.md`), read through Phoenix's Hawkeye
 //! views, and seats trading it as the kit's [`Trader`] does. Phoenix offers
 //! them ([`super::phoenix`]).
 
@@ -11,7 +11,7 @@ use std::sync::{
 use async_trait::async_trait;
 use mtx_core::{
     AccountMeter, Holding,
-    mandate::{InstrumentRef, Kind},
+    mandate::{MarketKind, MarketRef},
 };
 use mtx_kit::{
     Action, BotEnv, Decimal, Phoenix, Planned, Sent, Side, Trader,
@@ -34,7 +34,7 @@ pub const VENUE: &str = "phoenix";
 
 /// One perpetual of a Phoenix Eternal exchange.
 pub struct PerpMarket {
-    instrument: InstrumentRef,
+    instrument: MarketRef,
     phoenix: Phoenix,
     exchange_path: std::path::PathBuf,
     rpc_url: String,
@@ -64,9 +64,9 @@ impl PerpMarket {
         )
         .map_err(Error::InvalidExchangeKey)?;
         Ok(Self {
-            instrument: InstrumentRef {
+            instrument: MarketRef {
                 venue: VENUE.into(),
-                kind: Kind::Perp,
+                kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
                 symbol: symbol.into(),
             },
             phoenix: Phoenix::new(exchange, rpc_url),
@@ -98,7 +98,7 @@ impl PerpMarket {
 
 #[async_trait]
 impl Market for PerpMarket {
-    fn instrument(&self) -> &InstrumentRef {
+    fn market_ref(&self) -> &MarketRef {
         &self.instrument
     }
 

@@ -5,7 +5,7 @@ Status: guide
 This guide explains perpetual futures to someone who has never traded one:
 what a position is, what makes it gain and lose, what can wipe it out, and
 how a [mandate](../../mandate.md) keeps an agent trading one inside limits.
-The [instrument profile](../../instruments/perp.md) is the normative text;
+The [instrument profile](../../positions/perp.md) is the normative text;
 when this guide and the profile disagree, the profile is right.
 
 It builds one idea at a time, on a single example: you have $1,000, and SPCX

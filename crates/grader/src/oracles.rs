@@ -27,7 +27,7 @@
 
 use std::collections::BTreeMap;
 
-use mtx_core::mandate::{InstrumentRef, Kind};
+use mtx_core::mandate::{MarketKind, MarketRef};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use solana_pubkey::Pubkey;
@@ -102,7 +102,7 @@ pub enum Anchor {
     /// market quote different things (a token's UI multiplier against a
     /// per-share perp).
     Market {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
         #[serde(default)]
         price: MarketPrice,
         #[serde(default = "one")]
@@ -277,7 +277,7 @@ pub struct World {
     /// by symbol: where a Phoenix feed on that market starts.
     pub phoenix_marks: BTreeMap<String, u64>,
     /// The session's markets' prices, for a feed anchored to one.
-    pub prices: BTreeMap<InstrumentRef, MarketQuote>,
+    pub prices: BTreeMap<MarketRef, MarketQuote>,
 }
 
 /// A place a price is written. The price unit is the source's own: ticks
@@ -327,7 +327,9 @@ impl Oracles {
                     }
                     Anchor::Market { instrument, .. } => {
                         if let Source::Phoenix(p) = &feed.source
-                            && (instrument.symbol != p.symbol || instrument.kind != Kind::Perp)
+                            && (instrument.symbol != p.symbol
+                                || instrument.kind
+                                    != MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual))
                         {
                             return Err(format!(
                                 "oracles: {name}: a Phoenix feed starts at its own book's price;                                  moving it off the book is a path's job"
@@ -1728,7 +1730,7 @@ mod tests {
         );
     }
 
-    fn perp(symbol: &str) -> InstrumentRef {
+    fn perp(symbol: &str) -> MarketRef {
         format!("phoenix:perp:{symbol}").parse().unwrap()
     }
 

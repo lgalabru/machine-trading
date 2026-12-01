@@ -1171,9 +1171,9 @@ mod tape_tests {
     #[test]
     fn the_tape_reaches_the_strategys_market() {
         let mandate = mtx_core::Mandate::perp("phoenix", "SOL", 2.5, 300.0);
-        let sol = mtx_core::mandate::InstrumentRef {
+        let sol = mtx_core::mandate::MarketRef {
             venue: crate::venue::perps::VENUE.into(),
-            kind: mtx_core::mandate::Kind::Perp,
+            kind: mtx_core::mandate::MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
             symbol: "SOL".into(),
         };
         let venues = mtx_kit::VenueInfo::of_perp_markets(&mandate, [(sol.clone(), None)]);

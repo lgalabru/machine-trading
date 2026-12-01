@@ -12,17 +12,23 @@ or not applicable with a reason. Link files and tests, not a check mark alone.
 | Concern | Required evidence |
 | --- | --- |
 | Thesis | Observable information, decision, source of gains, costs and losing regimes |
-| Instrument and venue | Existing profile links or a new profile with account identity, units, holdings, prices, fills and unsupported modes |
+| Position | Economic claim or obligation, units, valuation and settlement; existing position profile or new accounting work |
+| Market and venue | Interaction mechanism, account identity, supported actions, prices, fills and unsupported modes |
 | Mandate | Every rule mapped to a measurement and audit; boundary and refusal tests; unsupported requirements rejected |
 | Execution | Pinned programs and state; quote/build/submit/confirm/reconcile parity; restart and unavailable-exit cases |
-| Teaching | Instrument and strategy guides, or reviewed reuse; worked examples, costs, risks, mandate mapping and tested labs |
+| Teaching | Position and strategy guides with explicit market mechanics, or reviewed reuse; worked examples, costs, risks, mandate mapping and tested labs |
 | Family | Seeded draws, justified odds, adverse and quiet regimes, no-tells audit and independent valuation |
 | Strategies | Frozen public reference and informed anchors, blind baselines, exploits and control pairs |
 | Evaluation | scoring gates, ladder order, uncertainty, agent runs, leakage review, reproducible artifact identities |
 | Publication | Agent instruction, README realism limits, site links, registry, image isolation and release checks |
 | Deployment | Separate evidence for the exact strategy, runtime, mandate and task revisions; never inferred from evaluation |
 
-An existing instrument on a new venue usually needs a venue adapter and profile,
+Use [the concept definitions](../../../specs/concepts.md). Swapping through an
+AMM changes spot inventory; LP provision creates a different claim. Receiving an
+LST and waiting for a withdrawal are different positions. Market-making is a
+strategy, not an instrument profile. A component action tag is not support proof.
+
+An existing position on a new venue usually needs a venue adapter and profile,
 not a new mandate version. Add mandate semantics only when an outcome cannot be
 expressed by current fields. Update schema, reader, validation, measurement,
 enforcement, examples and compatibility tests together. Quote-age checks do not
