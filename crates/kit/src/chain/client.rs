@@ -683,10 +683,25 @@ impl ChainClient for RpcChainClient {
         &self,
         transaction: &VersionedTransaction,
     ) -> Result<Signature, ChainError> {
-        self.rpc
-            .send_and_confirm_transaction(transaction)
-            .await
-            .map_err(|e| self.rpc_err(e))
+        match self.rpc.send_and_confirm_transaction(transaction).await {
+            Ok(signature) => Ok(signature),
+            Err(error) => {
+                // Repeated cancellation can have the same message and signature.
+                // A send error alone does not establish that it failed to land.
+                let Some(signature) = transaction.signatures.first() else {
+                    return Err(self.rpc_err(error));
+                };
+                match self
+                    .rpc
+                    .confirm_transaction_with_commitment(signature, CommitmentConfig::confirmed())
+                    .await
+                {
+                    Ok(response) if response.value => Ok(*signature),
+                    // Keep the original send failure if success is not established.
+                    Ok(_) | Err(_) => Err(self.rpc_err(error)),
+                }
+            }
+        }
     }
 
     /// One `sendTransaction`, base64-encoded, with the node's pre-flight
@@ -1138,6 +1153,81 @@ mod risk_rpc_tests {
                     .unwrap()
                     .is_none()
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod send_recovery_tests {
+    use solana_rpc_client::{
+        rpc_client::RpcClientConfig,
+        rpc_sender::{RpcSender, RpcTransportStats},
+    };
+    use solana_rpc_client_api::request::RpcRequest;
+
+    use super::*;
+
+    struct AlreadySent {
+        receipt: serde_json::Value,
+    }
+    #[async_trait]
+    impl RpcSender for AlreadySent {
+        async fn send(
+            &self,
+            request: RpcRequest,
+            _: serde_json::Value,
+        ) -> Result<serde_json::Value, ClientError> {
+            match request {
+                RpcRequest::GetVersion => {
+                    Ok(serde_json::json!({"solana-core":"4.3.0","feature-set":1}))
+                }
+                RpcRequest::SendTransaction => {
+                    Err(std::io::Error::other("already processed").into())
+                }
+                RpcRequest::GetSignatureStatuses => {
+                    Ok(serde_json::json!({"context":{"slot":9},"value":[self.receipt]}))
+                }
+                other => panic!("unexpected send recovery request: {other}"),
+            }
+        }
+        fn get_transport_stats(&self) -> RpcTransportStats {
+            RpcTransportStats::default()
+        }
+        fn url(&self) -> String {
+            "http://synthetic.invalid".into()
+        }
+    }
+    #[tokio::test]
+    async fn a_send_error_requires_confirmed_success_for_the_exact_signature() {
+        for (receipt, succeeds) in [
+            (
+                serde_json::json!({"slot":7,"confirmations":1,"status":{"Ok":null},"err":null,"confirmationStatus":"confirmed"}),
+                true,
+            ),
+            (
+                serde_json::json!({"slot":7,"confirmations":0,"status":{"Ok":null},"err":null,"confirmationStatus":"processed"}),
+                false,
+            ),
+            (
+                serde_json::json!({"slot":7,"confirmations":1,"status":{"Err":"AccountNotFound"},"err":"AccountNotFound","confirmationStatus":"confirmed"}),
+                false,
+            ),
+            (serde_json::Value::Null, false),
+        ] {
+            let chain = RpcChainClient {
+                rpc: RpcClient::new_sender(AlreadySent { receipt }, RpcClientConfig::default()),
+                url: "http://synthetic.invalid".into(),
+            };
+            let signature = Signature::from([9; 64]);
+            let transaction = VersionedTransaction {
+                signatures: vec![signature],
+                ..VersionedTransaction::default()
+            };
+            let result = chain.send_and_confirm(&transaction).await;
+            assert_eq!(result.is_ok(), succeeds, "{result:?}");
+            if succeeds {
+                assert_eq!(result.unwrap(), signature);
+            }
         }
     }
 }
