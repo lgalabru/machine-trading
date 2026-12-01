@@ -5,7 +5,8 @@ Status: draft
 The bot interface's `amm` market kind (`mtx:strategy@0.2.0` and later),
 and mandate v0.3.0's `amm` instruments. The venues that implement it have
 their own profiles: [Orca](../venues/orca.md) and
-[Raydium](../venues/raydium.md).
+[Raydium](../venues/raydium.md). The [PumpSwap profile](../venues/pump.md)
+is proposed and has no execution adapter yet.
 
 A pool trades an asset for another against a curve rather than an order
 book: constant product (Raydium CPMM), concentrated liquidity (Raydium

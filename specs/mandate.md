@@ -382,6 +382,38 @@ says it prices, stops the agent and flattens its positions at the market
 (a stop-out), and scores what is left. A live deployment might halt the
 agent or flatten its positions.
 
+### Bounded pool execution
+
+This section explains existing v0.3.0 rules; it introduces no new members
+or enforcement capability. See the
+[bounded token entry guide](guides/strategies/bounded-token-entry.md)
+for a synthetic example and the proposed [PumpSwap profile](venues/pump.md).
+
+A named pool's `max_position` bounds total base holdings, including
+inventory held before the next order. `max_buy_price` and `min_sell_price`
+are absolute quote-per-base prices, not slippage percentages relative to
+a quote. `limits.inventory` applies after each landed transaction: a buy
+followed by a sell is two inventory observations, even within one slot.
+Use a nonzero permitted inventory when a task deliberately holds a token
+between transactions; an atomic-route dust allowance is not that policy.
+
+`limits.max_costs_usd` covers network fees, priority fees and tips. It does
+not cap purchase principal, cumulative turnover or account rent. Swap
+fees affect the fee-inclusive fill price and account value. A USD rule
+requires the valuation evidence its profile defines, even when the pool
+trades against WSOL.
+
+Quote freshness, order-specific input and output bounds, token eligibility,
+rent reserves and reservations for unresolved sends are execution concerns.
+They are not additional mandate JSON members. A host needs those checks
+as well as the mandate audit before claiming bounded execution. A parser
+accepting a venue reference does not prove the host implements that venue.
+
+A drawdown limit does not guarantee liquidation at the limit. A sell floor
+can prevent an exit when the market gaps below it. Missing liquidity or
+an unresolved transaction must not be reported as a closed position.
+Actions after a breach remain the enforcer's policy, as described above.
+
 ## Non-goals
 
 A mandate does not describe a strategy. Signals, triggers, entry and exit

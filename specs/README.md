@@ -48,6 +48,7 @@ The specs and the guides are published at
 | [Kamino](venues/kamino.md) | v0.2.0 | Draft |
 | [Orca](venues/orca.md) | v0.1.0 | Draft |
 | [Raydium](venues/raydium.md) | v0.1.0 | Draft |
+| [PumpSwap](venues/pump.md) | proposed v0.1.0 | Proposed, no execution adapter |
 
 The specs are versioned with semantic versioning, and are drafts while their
 major version is 0; the mandate's [changelog](mandate.md#changelog) lists

@@ -1,5 +1,14 @@
 # Design
 
+## PumpSwap execution proposal
+
+PumpSwap execution is planned, not implemented. The first milestone is a
+bounded buy and sell on a pinned Surfpool fixture, before trading across
+graduation. [RFD 0011](rfd/0011-bounded-pumpswap-execution.md) defines the
+scope; the [validation guide](pumpswap-validation.md) defines the evidence
+needed before enabling an adapter. The existing mandate schema is
+unchanged. Execution requirements complement its outcome limits.
+
 ## Risk policy and enforcement
 
 The shared contract lives in `mtx-core`, allowing sidecars to implement private

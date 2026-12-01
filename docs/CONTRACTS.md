@@ -1,5 +1,17 @@
 # Contracts
 
+## PumpSwap proposal boundary
+
+There is no PumpSwap execution API in this revision. The
+[proposed venue profile](../specs/venues/pump.md) uses existing mandate
+v0.3.0 references and limits. The
+[synthetic example](../specs/examples/pumpswap-bounded-position.json)
+tests parsing and auditing; it is not a runtime configuration.
+No quote-age, slippage or per-order spending fields are added to the
+mandate. The adapter's typed input and output contract must be recorded
+here before implementation, following
+[RFD 0011](rfd/0011-bounded-pumpswap-execution.md).
+
 ## Risk policy and budget enforcement
 
 `mtx_core::risk::RiskPolicy<Context>::assess` takes an immutable caller-defined

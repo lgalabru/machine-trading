@@ -1,5 +1,8 @@
 # Development
 
+For the proposed PumpSwap adapter and its fork evidence requirements, see
+[Validating bounded PumpSwap execution](pumpswap-validation.md).
+
 ## Prerequisites
 
 - Rust 1.97.1 (pinned in `rust-toolchain`), [`just`](https://github.com/casey/just),
