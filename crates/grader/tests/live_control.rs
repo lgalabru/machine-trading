@@ -94,6 +94,23 @@ fn unload(rpc: &RpcClient, name: &str) {
         .expect("the surfnet unloads the plugin");
 }
 
+/// Synthetic fee capacity for this bounded local control exercise. Each scope
+/// can cover 50 maximum-fee sends, including two reserved host exits.
+fn risk_config(dir: &Path, wallet: solana_pubkey::Pubkey) -> mtx_core::risk::FeeRiskConfig {
+    mtx_core::risk::FeeRiskConfig {
+        state: dir.join("risk.json"),
+        portfolio_fee_lamports: 100_000_000,
+        transaction_fee_lamports_max: 1_000_000,
+        pending_max: 64,
+        exit_reserve: Some(mtx_core::risk::ExitReserve {
+            fee_lamports: 2_000_000,
+            pending: 2,
+        }),
+        wallets: [(wallet.to_string(), 100_000_000)].into(),
+        strategies: [("a".into(), 50_000_000), ("b".into(), 50_000_000)].into(),
+    }
+}
+
 fn mandate(cap: f64) -> Mandate {
     Mandate::perp("phoenix", SYMBOL, cap, 1_000.0)
 }
@@ -166,6 +183,7 @@ async fn a_live_runtime_is_controlled_while_it_runs() {
                     "socket": socket,
                     "events": events,
                     "state": dir.join("strategies.json"),
+                    "risk": risk_config(&dir, key.pubkey()),
                     "rpc_url": world.surfnet.rpc_url(),
                     "logs": dir.join("logs"),
                 },
