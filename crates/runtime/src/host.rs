@@ -985,91 +985,91 @@ macro_rules! since_0_2_0 {
         fn order(action: &Action, expires_slot: Option<u64>) -> Option<w::Order> {
             let amount = |amount: &Option<f64>| w::Amount { amount: *amount };
             Some(match action {
-                &Action::Market {
+                &Action::Book(mtx_kit::BookAction::Market {
                     side: s,
                     size,
                     limit,
-                } => w::Order::Market(w::MarketOrder {
+                }) => w::Order::Market(w::MarketOrder {
                     side: side(s),
                     size,
                     limit,
                 }),
-                &Action::Limit {
+                &Action::Book(mtx_kit::BookAction::Limit {
                     side: s,
                     price,
                     size,
-                } => w::Order::Limit(w::LimitOrder {
+                }) => w::Order::Limit(w::LimitOrder {
                     side: side(s),
                     price,
                     size,
                     time_in_force: w::TimeInForce::Gtc,
                     expires_slot,
                 }),
-                &Action::PostOnly {
+                &Action::Book(mtx_kit::BookAction::PostOnly {
                     side: s,
                     price,
                     size,
-                } => w::Order::Limit(w::LimitOrder {
+                }) => w::Order::Limit(w::LimitOrder {
                     side: side(s),
                     price,
                     size,
                     time_in_force: w::TimeInForce::PostOnly,
                     expires_slot,
                 }),
-                Action::CancelAll => w::Order::CancelAll,
-                &Action::Cancel { client_id } => w::Order::Cancel(client_id),
-                Action::Respond { id, bid, ask, size } => w::Order::Respond(w::RfqResponse {
+                Action::Book(mtx_kit::BookAction::CancelAll) => w::Order::CancelAll,
+                &Action::Book(mtx_kit::BookAction::Cancel { client_id }) => w::Order::Cancel(client_id),
+                Action::Rfq(mtx_kit::RfqAction::Respond { id, bid, ask, size }) => w::Order::Respond(w::RfqResponse {
                     id: id.clone(),
                     bid: *bid,
                     ask: *ask,
                     size: *size,
                     expiry_slot: expires_slot,
                 }),
-                &Action::Swap {
+                &Action::Pool(mtx_kit::PoolAction::Swap {
                     side: s,
                     amount,
                     unit: u,
                     limit,
-                } => w::Order::Swap(w::Swap {
+                }) => w::Order::Swap(w::Swap {
                     side: side(s),
                     amount,
                     unit: unit(u),
                     limit,
                 }),
-                Action::AddLiquidity {
+                Action::Pool(mtx_kit::PoolAction::AddLiquidity {
                     base,
                     quote,
                     range: r,
                     position,
                     shape: s,
-                } => w::Order::AddLiquidity(w::AddLiquidity {
+                }) => w::Order::AddLiquidity(w::AddLiquidity {
                     base: *base,
                     quote: *quote,
                     range: r.map(range),
                     position: position.clone(),
                     shape: s.map(shape),
                 }),
-                Action::RemoveLiquidity {
+                Action::Pool(mtx_kit::PoolAction::RemoveLiquidity {
                     position,
                     share,
                     min_base,
                     min_quote,
-                } => w::Order::RemoveLiquidity(w::RemoveLiquidity {
+                }) => w::Order::RemoveLiquidity(w::RemoveLiquidity {
                     position: position.clone(),
                     share: *share,
                     min_base: *min_base,
                     min_quote: *min_quote,
                 }),
-                Action::Deposit { amount: a } => w::Order::Deposit(amount(a)),
-                Action::Withdraw { amount: a } => w::Order::Withdraw(amount(a)),
-                Action::Borrow { amount: a } => w::Order::Borrow(amount(a)),
-                Action::Repay { amount: a } => w::Order::Repay(amount(a)),
-                Action::Liquidate {
+                Action::Lending(mtx_kit::LendingAction::Deposit { amount: a }) => w::Order::Deposit(amount(a)),
+                Action::Lending(mtx_kit::LendingAction::Withdraw { amount: a }) => w::Order::Withdraw(amount(a)),
+                Action::Lending(mtx_kit::LendingAction::Borrow { amount: a }) => w::Order::Borrow(amount(a)),
+                Action::Lending(mtx_kit::LendingAction::Repay { amount: a }) => w::Order::Repay(amount(a)),
+                Action::Lending(mtx_kit::LendingAction::Liquidate {
                     obligation,
                     collateral,
                     repay,
                     min_received,
-                } => w::Order::Liquidate(w::Liquidate {
+                }) => w::Order::Liquidate(w::Liquidate {
                     obligation: obligation.clone(),
                     collateral: collateral.clone(),
                     repay: *repay,
@@ -1179,7 +1179,8 @@ macro_rules! since_0_2_0 {
                                 })
                             }
                             SendState::NotSent(why) => w::SendState::NotSent(why.clone()),
-                            SendState::Delayed => w::SendState::Delayed,
+                            // Older component protocols cannot carry a pending signature.
+                            SendState::Submitted(_) | SendState::Responded(_) | SendState::Delayed => w::SendState::Delayed,
                             SendState::Expired => w::SendState::Expired,
                         },
                         slot: s.slot,
@@ -1407,8 +1408,8 @@ mod wit3 {
 
     since_0_2_0! {
         orders: {
-            &Action::Flash { amount } => w::Order::Flash(amount),
-            Action::PushPrice => w::Order::PushPrice,
+            &Action::Lending(mtx_kit::LendingAction::Flash { amount }) => w::Order::Flash(amount),
+            Action::Lending(mtx_kit::LendingAction::PushPrice) => w::Order::PushPrice,
         },
         actions: {
             w::Action::Flash(amount) => Intent::Flash { amount },
@@ -1436,7 +1437,7 @@ mod wit2 {
 
     since_0_2_0! {
         orders: {
-            Action::Flash { .. } | Action::PushPrice => return None,
+            Action::Lending(mtx_kit::LendingAction::Flash { .. }) | Action::Lending(mtx_kit::LendingAction::PushPrice) => return None,
         },
         actions: {},
         atomic: |_: &w::TxOptions| None,
@@ -1849,11 +1850,11 @@ mod tests {
                     source: SendSource::Line(2),
                     venue: venues[0].id.clone(),
                     client_id: Some(7),
-                    order: Some(Action::PostOnly {
+                    order: Some(Action::Book(mtx_kit::BookAction::PostOnly {
                         side: Side::Bid,
                         price: 99.5,
                         size: 10.0,
-                    }),
+                    })),
                     expires_slot: Some(150),
                     state: SendState::Landed("sig".into()),
                     slot: Some(101),
@@ -1865,12 +1866,12 @@ mod tests {
                     source: SendSource::Line(3),
                     venue: venues[1].id.clone(),
                     client_id: None,
-                    order: Some(Action::Respond {
+                    order: Some(Action::Rfq(mtx_kit::RfqAction::Respond {
                         id: "rfq-0".into(),
                         bid: Some(150.0),
                         ask: None,
                         size: Some(2.0),
-                    }),
+                    })),
                     expires_slot: Some(104),
                     state: SendState::NotSent("no requests for quotes".into()),
                     slot: None,
@@ -2117,16 +2118,19 @@ mod tests {
                 .all(|p| p.tx.and_then(|tx| tx.atomic) == Some(7)),
             "the group keeps its id"
         );
-        assert_eq!(planned[18].action, Action::Flash { amount: 2.0 });
+        assert_eq!(
+            planned[18].action,
+            Action::Lending(mtx_kit::LendingAction::Flash { amount: 2.0 })
+        );
         assert!(planned[2].reduce_only);
         assert_eq!(planned[6].expires_slot, Some(107));
         assert_eq!(
             planned[2].action,
-            Action::Market {
+            Action::Book(mtx_kit::BookAction::Market {
                 side: Side::Ask,
                 size: 4.0,
                 limit: 98.0
-            }
+            })
         );
         assert_eq!(planned[1].client_id, Some(1));
         assert_eq!(planned[0].tx.and_then(|tx| tx.tip), Some(10_000));

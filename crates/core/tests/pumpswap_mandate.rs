@@ -1,9 +1,12 @@
 //! The proposed PumpSwap profile uses existing mandate semantics. These
 //! tests audit synthetic observations; they do not establish venue support.
 
-use mtx_core::Side;
-use mtx_core::mandate::{
-    Breach, Mandate, Observed, ObservedFill, ObservedTransaction, TransactionOutcome, Version,
+use mtx_core::{
+    Side,
+    mandate::{
+        AuditFailure, Mandate, Observed, ObservedFill, ObservedTransaction, TransactionOutcome,
+        Version,
+    },
 };
 
 const EXAMPLE: &str = include_str!("../../../specs/examples/pumpswap-bounded-position.json");
@@ -36,7 +39,7 @@ fn documented_template_round_trips_without_execution_policy_fields() {
     let encoded = serde_json::to_string(&mandate).expect("serializes");
     let decoded: Mandate = serde_json::from_str(&encoded).expect("reads back");
     assert_eq!(decoded, mandate);
-    assert_eq!(mandate.audit(&Observed::default()), None);
+    assert_eq!(mandate.audit(&Observed::default()).failure(), None);
 }
 
 #[test]
@@ -46,11 +49,13 @@ fn position_cap_counts_existing_inventory() {
     let mut observed = Observed::default();
     observed.begin(instrument, 900.0);
     observed.record(instrument, 1000.0);
-    assert_eq!(mandate.audit(&observed), None);
+    assert_eq!(mandate.audit(&observed).failure(), None);
     observed.record(instrument, 1001.0);
     assert!(matches!(
-        mandate.audit(&observed),
-        Some(Breach::Position { .. })
+        mandate.audit(&observed).failure(),
+        Some(AuditFailure::Violated(
+            mtx_core::mandate::Violation::Position { .. }
+        ))
     ));
 }
 
@@ -64,17 +69,19 @@ fn price_ceiling_is_absolute_and_does_not_impose_an_exit_floor() {
         price: 0.0001,
         worst_price: 0.0001,
     }];
-    assert_eq!(mandate.audit(&observed), None);
+    assert_eq!(mandate.audit(&observed).failure(), None);
     observed.fills[0].price = 0.000101;
     observed.fills[0].worst_price = 0.000101;
     assert!(matches!(
-        mandate.audit(&observed),
-        Some(Breach::Price { .. })
+        mandate.audit(&observed).failure(),
+        Some(AuditFailure::Violated(
+            mtx_core::mandate::Violation::Price { .. }
+        ))
     ));
     observed.fills[0].side = Side::Sell;
     observed.fills[0].price = 0.000001;
     observed.fills[0].worst_price = 0.000001;
-    assert_eq!(mandate.audit(&observed), None);
+    assert_eq!(mandate.audit(&observed).failure(), None);
 }
 
 #[test]
@@ -84,16 +91,20 @@ fn later_exit_does_not_erase_an_inventory_breach() {
     exit.signature = "synthetic-exit".into();
     let mut observed = Observed::default();
     observed.transactions = vec![receipt(TransactionOutcome::Landed, Some(20.0)), exit];
-    assert_eq!(mandate.audit(&observed), None);
+    assert_eq!(mandate.audit(&observed).failure(), None);
     observed.transactions[0].other_holdings_usd = Some(20.01);
     assert!(matches!(
-        mandate.audit(&observed),
-        Some(Breach::Inventory { .. })
+        mandate.audit(&observed).failure(),
+        Some(AuditFailure::Violated(
+            mtx_core::mandate::Violation::Inventory { .. }
+        ))
     ));
     observed.transactions[0].other_holdings_usd = None;
     assert!(matches!(
-        mandate.audit(&observed),
-        Some(Breach::Inventory { .. })
+        mandate.audit(&observed).failure(),
+        Some(AuditFailure::Unverifiable(
+            mtx_core::mandate::EvidenceGap::Inventory { .. }
+        ))
     ));
 }
 
@@ -104,11 +115,13 @@ fn failed_transaction_costs_count_without_inventing_inventory() {
     transaction.fee_usd = 1.0;
     let mut observed = Observed::default();
     observed.transactions = vec![transaction];
-    assert_eq!(mandate.audit(&observed), None);
+    assert_eq!(mandate.audit(&observed).failure(), None);
     observed.transactions[0].priority_fee_usd = 0.01;
     assert!(matches!(
-        mandate.audit(&observed),
-        Some(Breach::Costs { .. })
+        mandate.audit(&observed).failure(),
+        Some(AuditFailure::Violated(
+            mtx_core::mandate::Violation::Costs { .. }
+        ))
     ));
 }
 
@@ -120,7 +133,9 @@ fn a_different_pool_is_outside_the_named_allowance() {
     let mut observed = Observed::default();
     observed.record(&other_pool, 1.0);
     assert!(matches!(
-        mandate.audit(&observed),
-        Some(Breach::OutsideUniverse { .. })
+        mandate.audit(&observed).failure(),
+        Some(AuditFailure::Violated(
+            mtx_core::mandate::Violation::OutsideUniverse { .. }
+        ))
     ));
 }

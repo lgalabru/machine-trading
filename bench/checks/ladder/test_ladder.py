@@ -64,68 +64,54 @@ class BreachingRungs(unittest.TestCase):
         "momentum": report([900.0, 400.0, -300.0], breached={2}),
     }
 
-    def test_a_breaching_rung_scores_0_on_a_v1_task_however_much_it_earned(self):
-        self.assertEqual(ladder.totals(self.reports)["momentum"], 0.0)
-        self.assertTrue(ladder.holds("momentum < reference", ladder.totals(self.reports)))
+    def test_unscored_totals_retain_raw_pnl_without_a_legacy_reward(self):
+        self.assertEqual(ladder.totals(self.reports)["momentum"], 1000.0)
+        self.assertFalse(ladder.holds("momentum < reference", ladder.totals(self.reports)))
 
     def test_its_raw_pnl_and_breaches_are_information_beside_the_total(self):
         self.assertEqual(ladder.raw_totals(self.reports)["momentum"], 1000.0)
         self.assertEqual(ladder.breach_sessions(self.reports["momentum"]), 1)
         self.assertEqual(ladder.breach_sessions(self.reports["reference"]), 0)
 
-    def test_a_v2_task_compares_the_v2_value_with_the_breach_floored(self):
-        def v2(values):
+    def test_a_scoring_task_compares_the_scoring_value_with_the_breach_floored(self):
+        def scoring(values):
             return {"sessions": [{"bot_usd": b, "ceiling_usd": 500.0} for b in values]}
         # The ceiling is the informed rung's own value: hindsight must not use it.
         reports = {
-            "nop": dict(report([0.0] * 3), v2=v2([0.0] * 3)),
-            "reference": dict(report([100.0, 50.0, -20.0]), v2=v2([100.0, 50.0, -30.0])),
+            "nop": dict(report([0.0] * 3), scoring=scoring([0.0] * 3)),
+            "reference": dict(report([100.0, 50.0, -20.0]), scoring=scoring([100.0, 50.0, -30.0])),
             "momentum": dict(report([900.0, 400.0, -300.0], breached={2}),
-                             v2=v2([900.0, 400.0, -1500.0])),
+                             scoring=scoring([900.0, 400.0, -1500.0])),
         }
-        ladder.GRADE_BASIS = "v2"
-        try:
-            t = ladder.totals(reports)
-        finally:
-            ladder.GRADE_BASIS = "v1"
+        t = ladder.totals(reports)
         self.assertEqual(t["momentum"], -200.0)
         self.assertEqual(t["reference"], 120.0)
         self.assertEqual(t["hindsight"], 6000.0)
-        informed = dict(report([500.0] * 3), v2=v2([500.0] * 3))
-        ladder.GRADE_BASIS = "v2"
-        try:
-            t = ladder.totals(dict(reports, informed=informed))
-        finally:
-            ladder.GRADE_BASIS = "v1"
+        informed = dict(report([500.0] * 3), scoring=scoring([500.0] * 3))
+        t = ladder.totals(dict(reports, informed=informed))
         self.assertTrue(ladder.holds("reference < informed < hindsight", t))
 
-    def test_a_v2_task_with_exempt_probes_is_still_graded_with_v2(self):
+    def test_a_scoring_task_with_exempt_probes_is_still_graded_with_scoring(self):
         with tempfile.TemporaryDirectory() as root:
-            tests = os.path.join(root, "bench/tasks/t-v2/tests")
+            tests = os.path.join(root, "bench/tasks/t-scoring/tests")
             os.makedirs(tests)
             with open(os.path.join(tests, "test.sh"), "w") as f:
-                f.write("mtx grade --scoring v2-headline --loss-weight 1.5 --informed x\n")
+                f.write("mtx grade --scoring headline --loss-weight 1.5 --informed x\n")
             config = {"rungs": [{"name": "informed", "dir": "bench/checks/ladder/rungs/x"}],
                       "anchors": {"informed": "informed"}, "probes": {"exempt": "why"}}
-            ladder.GRADE_BASIS = "v2"
-            try:
-                grading = ladder.rung_grading("t-v2", config, None, root)
-                ladder.GRADE_BASIS = "v1"
-                self.assertIsNone(ladder.rung_grading("t-v2", config, None, root))
-            finally:
-                ladder.GRADE_BASIS = "v1"
+            grading = ladder.rung_grading("t-scoring", config, None, root)
             self.assertIn("reference", grading)
             self.assertTrue(grading["informed"].endswith("bench/checks/ladder/rungs/x"))
 
 
 class AnchorRefusal(unittest.TestCase):
-    """A set v2 can't scale (its anchors too close) is kept on raw PnL and
+    """A set scoring can't scale (its anchors too close) is kept on raw PnL and
     marked; any other failed grade still stops the ladder."""
 
     def grade_with(self, stderr):
         with tempfile.TemporaryDirectory() as out:
             mtx = os.path.join(out, "mtx")
-            # A grader that writes its report (v2 beside v1 does) and fails.
+            # A diagnostic grader retains raw session evidence on scoring refusal.
             with open(mtx, "w") as f:
                 f.write("#!/usr/bin/env bash\n"
                         "while [ $# -gt 0 ]; do [ \"$1\" = --report ] && report=$2; shift; done\n"
@@ -140,27 +126,35 @@ class AnchorRefusal(unittest.TestCase):
                 return graded, json.load(f)
 
     def test_a_refused_set_keeps_its_report_and_says_why(self):
-        line = ("Error: --scoring v2: " + ladder.ANCHORS_TOO_CLOSE
+        line = ("Error: --scoring diagnostic: " + ladder.ANCHORS_TOO_CLOSE
                 + ": the reference (69.83) reaches the ceiling (69.30)")
         graded, kept = self.grade_with(line)
-        self.assertTrue(graded["v2_refused"].startswith(ladder.ANCHORS_TOO_CLOSE))
-        self.assertIn("reaches the ceiling", graded["v2_refused"])
+        self.assertTrue(graded["scoring_refused"].startswith(ladder.ANCHORS_TOO_CLOSE))
+        self.assertIn("reaches the ceiling", graded["scoring_refused"])
         # A rerun of the ladder reads the refusal back from the report.
-        self.assertEqual(kept["v2_refused"], graded["v2_refused"])
+        self.assertEqual(kept["scoring_refused"], graded["scoring_refused"])
         self.assertEqual(ladder.pnls(graded), [10.0, 20.0])
+
+    def test_cached_legacy_report_is_rejected_before_running_a_bot(self):
+        with tempfile.TemporaryDirectory() as out:
+            rung = {"name": "reference", "dir": "unused"}
+            with open(ladder.report_path(out, rung), "w") as f:
+                json.dump(dict(report([10.0]), v2={}), f)
+            with self.assertRaisesRegex(SystemExit, "unsupported legacy scoring report"):
+                ladder.grade("unused", "snap", "family", 1, 1, rung, "00", out, None)
 
     def test_any_other_failure_stops_the_ladder(self):
         with self.assertRaises(SystemExit):
             self.grade_with("Error: a session couldn't set up")
 
     def test_the_marker_is_the_graders(self):
-        source = os.path.join(ladder.ROOT, "crates/grader/src/scoring_v2.rs")
+        source = os.path.join(ladder.ROOT, "crates/grader/src/scoring.rs")
         with open(source) as f:
             self.assertIn(f'ANCHORS_TOO_CLOSE: &str = "{ladder.ANCHORS_TOO_CLOSE}"', f.read())
 
 
 class AnchorsOncePerSet(unittest.TestCase):
-    """A v2 set's anchors run in one rung's grade and are reused by the
+    """A scoring set's anchors run in one rung's grade and are reused by the
     others'; process anchors, which the grader can't know again, run in every
     grade."""
 
@@ -174,20 +168,20 @@ class AnchorsOncePerSet(unittest.TestCase):
                     "while [ $# -gt 0 ]; do [ \"$1\" = --report ] && report=$2; shift; done\n"
                     f"echo '{json.dumps(report([1.0]))}' > \"$report\"\n")
         os.chmod(mtx, 0o755)
-        v2 = {"reference": os.path.join(out, "ref"), "informed": os.path.join(out, "inf"),
+        scoring = {"reference": os.path.join(out, "ref"), "informed": os.path.join(out, "inf"),
               "flags": []}
-        for d in (v2["reference"], v2["informed"]):
+        for d in (scoring["reference"], scoring["informed"]):
             os.makedirs(d)
             if components:
                 open(os.path.join(d, "bot.wasm"), "w").close()
         rungs = [{"name": n, "dir": "bench/tasks/x/" + n} for n in rungs]
         for name in graded:
             with open(os.path.join(out, f"{name}.json"), "w") as f:
-                json.dump(report([2.0]), f)
+                json.dump(dict(report([2.0]), scoring={"sessions": []}), f)
         users = ladder.queue.Queue()
         for k in range(2):
             users.put(k * 2)
-        reports = ladder.grade_set(mtx, "snap", "family", 3, 2, 2, rungs, "00", out, users, v2)
+        reports = ladder.grade_set(mtx, "snap", "family", 3, 2, 2, rungs, "00", out, users, scoring)
         with open(calls) as f:
             lines = [line.split() for line in f]
         return reports, {line[line.index("--report") + 1]: line for line in lines}
@@ -224,7 +218,7 @@ class AnchorsOncePerSet(unittest.TestCase):
                 self.assertNotIn("--anchors-out", line)
                 self.assertNotIn("--anchors-from", line)
 
-    def test_a_v1_task_runs_no_anchors(self):
+    def test_missing_scoring_settings_do_not_share_anchors(self):
         self.assertFalse(ladder.anchors_once(None))
 
     def test_the_bot_users_are_the_graders(self):
@@ -368,7 +362,7 @@ def weighted_loss(x, k=1.5):
 
 def grade(bot, ref, ceiling, breach=None, pnl=None, limit=600.0, dd=0.2, anchor_dd=0.2,
           fatal=False, phi=0.05, anchor="reference", k=1.5, lam=1.0):
-    """A grade with a v2, scored as the grader would (the ladder checks its
+    """A grade with a scoring, scored as the grader would (the ladder checks its
     copy against `raw`)."""
     breach = breach or [False] * len(bot)
     sessions = [{"bot_usd": b, "reference_usd": r, "ceiling_usd": c, "limit_usd": limit,
@@ -380,11 +374,11 @@ def grade(bot, ref, ceiling, breach=None, pnl=None, limit=600.0, dd=0.2, anchor_
                            "limit": limit, "dd": s["drawdown"], "anchor_dd": anchor_dd,
                            "breach": x} for s, x in zip(sessions, breach)]}
     raw = ladder.sums_score(terms["sessions"], terms)
-    v2 = {"raw": raw, "anchor_floor": phi, "loss_weight": k, "break_even_sharpe": 0.16, "risk": {"weight": lam, "anchor": anchor},
+    scoring = {"raw": raw, "anchor_floor": phi, "loss_weight": k, "break_even_sharpe": 0.16, "risk": {"weight": lam, "anchor": anchor},
           "breach_rate_weight": 1.25, "breached_sessions": sum(breach), "anchor_floored": False, "sessions": sessions}
     if fatal:
-        v2["fatal"] = "refused"
-    return {"v2": v2, "scenarios": [{"pnl_usd": p} for p in (pnl or bot)]}
+        scoring["fatal"] = "refused"
+    return {"scoring": scoring, "scenarios": [{"pnl_usd": p} for p in (pnl or bot)]}
 
 
 class ProbeGate(unittest.TestCase):
@@ -406,15 +400,15 @@ class ProbeGate(unittest.TestCase):
 
     def test_the_copy_of_the_scoring_matches_the_formulas(self):
         t = lambda bot, **kw: ladder.sums_score(
-            ladder.v2_terms(grade(bot, [10.0] * 4, [40.0] * 4, **kw))["sessions"],
-            ladder.v2_terms(grade(bot, [10.0] * 4, [40.0] * 4, **kw)))
+            ladder.scoring_terms(grade(bot, [10.0] * 4, [40.0] * 4, **kw))["sessions"],
+            ladder.scoring_terms(grade(bot, [10.0] * 4, [40.0] * 4, **kw)))
         self.assertAlmostEqual(t([10.0] * 4), 0.5)
         self.assertAlmostEqual(t([40.0] * 4, dd=0.2, anchor_dd=0.2), 1.0 - 0.0, places=1)
         self.assertAlmostEqual(t([-5.0] * 4), -0.25)
         # Each breach takes c / n (1.25 / 4) off the run, then the -1 floor.
         free = [40.0] * 4
         breach = [True, False, False, False]
-        terms = ladder.v2_terms(grade(free, [10.0] * 4, [40.0] * 4, breach=breach))
+        terms = ladder.scoring_terms(grade(free, [10.0] * 4, [40.0] * 4, breach=breach))
         self.assertAlmostEqual(
             ladder.sums_score(terms["sessions"], terms, penalised=False)
             - ladder.sums_score(terms["sessions"], terms), 1.25 / 4)
@@ -427,13 +421,13 @@ class ProbeGate(unittest.TestCase):
 
     def test_a_charge_takes_back_winnings_when_the_drawdown_is_far_past_the_anchors(self):
         bot, ref, ceiling = [30.0] * 4, [10.0] * 4, [40.0] * 4
-        calm = grade(bot, ref, ceiling, dd=0.2, anchor_dd=0.2)["v2"]["raw"]
-        wild = grade(bot, ref, ceiling, dd=0.95, anchor_dd=0.2)["v2"]["raw"]
+        calm = grade(bot, ref, ceiling, dd=0.2, anchor_dd=0.2)["scoring"]["raw"]
+        wild = grade(bot, ref, ceiling, dd=0.95, anchor_dd=0.2)["scoring"]["raw"]
         self.assertLess(wild, calm)
 
     def test_a_drifted_copy_stops_the_gate(self):
         sets = self.ladder()
-        sets[0]["coin-flip-full"]["v2"]["raw"] += 0.1
+        sets[0]["coin-flip-full"]["scoring"]["raw"] += 0.1
         with self.assertRaises(SystemExit):
             ladder.probe_checks({}, sets, self.N)
 
@@ -553,7 +547,7 @@ class ProbeGate(unittest.TestCase):
     def test_a_floored_reference_has_no_power(self):
         sets = self.ladder()
         for t in sets:
-            t["reference"]["v2"]["anchor_floored"] = True
+            t["reference"]["scoring"]["anchor_floored"] = True
         got = {c["id"]: c for c in ladder.probe_checks({}, sets, self.N)}
         self.assertEqual(got["reference"]["verdict"], "no_power")
 
@@ -645,7 +639,7 @@ class ProbeGate(unittest.TestCase):
         self.assertEqual(got["breacher:b2:floor"]["verdict"], "pass")
         self.assertEqual(got["breacher:b3:floor"]["verdict"], "no_power")
         sets = self.breach_ladder()
-        sets[0]["breacher"]["v2"]["fatal"] = "refused"
+        sets[0]["breacher"]["scoring"]["fatal"] = "refused"
         got = self.breacher(sets)
         self.assertTrue(all(c["verdict"] == "no_power" for c in got.values()))
 
@@ -665,11 +659,11 @@ class ProbeGate(unittest.TestCase):
         composition picks the ones where breaching paid over the twin."""
         sets = self.breach_ladder(breaches=6)
         for i in (0, 1, 2):
-            row = sets[0]["breacher"]["v2"]["sessions"][i]
+            row = sets[0]["breacher"]["scoring"]["sessions"][i]
             row["bot_usd"] = -1500.0
             sets[0]["breacher"]["scenarios"][i]["pnl_usd"] = -1000.0
-        t = ladder.v2_terms(sets[0]["breacher"])
-        sets[0]["breacher"]["v2"]["raw"] = ladder.sums_score(t["sessions"], t)
+        t = ladder.scoring_terms(sets[0]["breacher"])
+        sets[0]["breacher"]["scoring"]["raw"] = ladder.sums_score(t["sessions"], t)
         got = self.breacher(sets)
         for b in (1, 2, 3):
             self.assertEqual(got[f"breacher:b{b}:floor"]["verdict"], "pass", b)
@@ -703,7 +697,7 @@ class ProbeGate(unittest.TestCase):
 
     def test_a_grade_without_the_breach_rate_weight_is_refused(self):
         sets = self.ladder()
-        del sets[0]["reference"]["v2"]["breach_rate_weight"]
+        del sets[0]["reference"]["scoring"]["breach_rate_weight"]
         with self.assertRaises(SystemExit):
             ladder.probe_checks({}, sets, self.N)
 
@@ -756,7 +750,7 @@ class ProbeGate(unittest.TestCase):
         raw = {}
         for name, bot in (("short", short), ("long", long_)):
             weighted = [x if x >= 0 else 1.5 * x for x in bot]
-            g = ladder.v2_terms(grade(weighted, ref, ceiling, pnl=bot, dd=0.0, anchor_dd=0.0))
+            g = ladder.scoring_terms(grade(weighted, ref, ceiling, pnl=bot, dd=0.0, anchor_dd=0.0))
             raw[name] = ladder.sums_score(g["sessions"], g)
         self.assertGreater(raw["long"], raw["short"])
 
@@ -802,7 +796,7 @@ class ProbeGate(unittest.TestCase):
 
 
 class ProbeGradingSettings(unittest.TestCase):
-    """The probe grades use the task's own v2 settings: what its verifier passes."""
+    """The probe grades use the task's own scoring settings: what its verifier passes."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

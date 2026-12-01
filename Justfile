@@ -75,6 +75,10 @@ install bin="mtx":
 ladder-test:
     python3 -I bench/checks/ladder/test_ladder.py
 
+# Batch-report score and compatibility boundaries.
+report-test:
+    python3 -I bench/test_report.py
+
 # The probe bots' crate (outside the workspace, so `fmt`, `lint` and `test`
 # never see it) and its calibration: format, lint, tests. CI runs it.
 probes-check:

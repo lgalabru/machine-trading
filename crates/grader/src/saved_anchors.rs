@@ -7,7 +7,7 @@
 //! a function of its bots, its snapshot and its scenarios alone (see
 //! [`crate::replay`]), so those sessions come out the same in each grade.
 //! Running them once per set rather than once per rung takes two of every
-//! three sessions off a v2 task's ladder.
+//! three sessions off a task's ladder.
 //!
 //! A saved file is reused only by a grade that would have run the same
 //! anchors on the same sessions: the [`Identity`] the saving grade recorded
@@ -67,9 +67,9 @@ pub struct Identity {
     /// The anchors' components (`bot.wasm`).
     pub reference_sha256: String,
     pub informed_sha256: Option<String>,
-    /// Whether the sessions ran under scoring v2's rules (`--v2-sessions`):
+    /// Whether the sessions ran under scoring's rules (`--scoring-sessions`):
     /// sampled every slot, and the nop bot run where doing nothing may pay.
-    pub v2_sessions: bool,
+    pub scoring_sessions: bool,
 }
 
 /// What [`Identity::of`] reads.
@@ -80,7 +80,7 @@ pub struct IdentityInputs<'a> {
     pub snapshot_dir: &'a Path,
     pub reference_dir: &'a Path,
     pub informed_dir: Option<&'a Path>,
-    pub v2_sessions: bool,
+    pub scoring_sessions: bool,
 }
 
 impl Identity {
@@ -103,7 +103,7 @@ impl Identity {
             snapshot_sha256: tree_sha256(inputs.snapshot_dir)?,
             reference_sha256: component_sha256(inputs.reference_dir)?,
             informed_sha256: inputs.informed_dir.map(component_sha256).transpose()?,
-            v2_sessions: inputs.v2_sessions,
+            scoring_sessions: inputs.scoring_sessions,
         };
         assert_eq!(identity.scenarios.len(), inputs.scenarios.len());
         Ok(identity)
@@ -160,8 +160,8 @@ impl Identity {
             (Some(a), Some(b)) if a != b => return differs("the informed bot's component"),
             _ => {}
         }
-        if self.v2_sessions != saved.v2_sessions {
-            return differs("the session rules (--v2-sessions)");
+        if self.scoring_sessions != saved.scoring_sessions {
+            return differs("the session rules (--scoring-sessions)");
         }
         // Every field compared above: the identities are the same.
         assert_eq!(self, saved);
@@ -441,7 +441,7 @@ mod tests {
             snapshot_sha256: "s".repeat(64),
             reference_sha256: "r".repeat(64),
             informed_sha256: Some("i".repeat(64)),
-            v2_sessions: false,
+            scoring_sessions: false,
         }
     }
 
@@ -553,8 +553,8 @@ mod tests {
         snapshot.snapshot_sha256 = "x".repeat(64);
         assert!(refusal(&snapshot, &identity()).contains("snapshot"));
         let mut rules = identity();
-        rules.v2_sessions = true;
-        assert!(refusal(&rules, &identity()).contains("--v2-sessions"));
+        rules.scoring_sessions = true;
+        assert!(refusal(&rules, &identity()).contains("--scoring-sessions"));
     }
 
     fn temp_path(name: &str) -> PathBuf {
@@ -563,7 +563,7 @@ mod tests {
 
     /// What a reusing grade reads back is what the saving grade had, byte for
     /// byte once serialized, the steps' marks included: its reports and its
-    /// v2 hashes come out the same.
+    /// scoring hashes come out the same.
     #[test]
     fn saved_sessions_read_back_exactly() {
         let original = saved();

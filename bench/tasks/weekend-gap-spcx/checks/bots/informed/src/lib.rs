@@ -1,4 +1,4 @@
-//! The weekend-gap-spcx informed bot, scoring v2's 1: told the session's
+//! The weekend-gap-spcx informed bot, scoring's 1: told the session's
 //! latent state as `MTX_REGIME`, which names the wallets of the traders who
 //! position into the reopen on information (`wallets.informed`, their
 //! signing keys) and the process every session is drawn from (how much of

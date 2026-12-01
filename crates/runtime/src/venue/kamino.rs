@@ -735,7 +735,12 @@ impl LendingSeat {
                 .ok_or("an amount that rounds to nothing")
         };
         let mut out = Vec::new();
-        if stored.is_none() && !matches!(action, Action::Liquidate { .. }) {
+        if stored.is_none()
+            && !matches!(
+                action,
+                Action::Lending(mtx_kit::LendingAction::Liquidate { .. })
+            )
+        {
             out.extend(
                 obligation_setup(chain, books, &market, &owner)
                     .await
@@ -743,7 +748,7 @@ impl LendingSeat {
             );
         }
         match action {
-            Action::Deposit { amount: units } => {
+            Action::Lending(mtx_kit::LendingAction::Deposit { amount: units }) => {
                 let atoms = match units {
                     Some(units) => amount(*units)?,
                     None => self.wallet_atoms(&owner).await?,
@@ -754,7 +759,7 @@ impl LendingSeat {
                 out.extend(refresh(vec![keys.address]).await?);
                 out.push(klend::deposit(&owner, keys, atoms));
             }
-            Action::Withdraw { amount: units } => {
+            Action::Lending(mtx_kit::LendingAction::Withdraw { amount: units }) => {
                 let collateral = match units {
                     None => u64::MAX,
                     Some(units) => {
@@ -766,12 +771,12 @@ impl LendingSeat {
                 out.extend(refresh(vec![keys.address]).await?);
                 out.push(klend::withdraw(&owner, keys, collateral));
             }
-            Action::Borrow { amount: units } => {
+            Action::Lending(mtx_kit::LendingAction::Borrow { amount: units }) => {
                 let units = units.ok_or("a borrow names its amount")?;
                 out.extend(refresh(vec![keys.address]).await?);
                 out.push(klend::borrow(&owner, keys, amount(units)?));
             }
-            Action::Repay { amount: units } => {
+            Action::Lending(mtx_kit::LendingAction::Repay { amount: units }) => {
                 let atoms = match units {
                     None => u64::MAX,
                     Some(units) => amount(*units)?,
@@ -779,12 +784,12 @@ impl LendingSeat {
                 out.extend(refresh(vec![keys.address]).await?);
                 out.push(klend::repay(&owner, keys, atoms));
             }
-            Action::Liquidate {
+            Action::Lending(mtx_kit::LendingAction::Liquidate {
                 obligation,
                 collateral,
                 repay,
                 min_received,
-            } => {
+            }) => {
                 let target: Pubkey = obligation
                     .parse()
                     .map_err(|_| format!("{obligation} is not an address"))?;
@@ -869,13 +874,13 @@ impl Seat for LendingSeat {
     fn executes(&self, action: &Action) -> bool {
         matches!(
             action,
-            Action::Deposit { .. }
-                | Action::Withdraw { .. }
-                | Action::Borrow { .. }
-                | Action::Repay { .. }
-                | Action::Liquidate { .. }
-                | Action::Flash { .. }
-                | Action::PushPrice
+            Action::Lending(mtx_kit::LendingAction::Deposit { .. })
+                | Action::Lending(mtx_kit::LendingAction::Withdraw { .. })
+                | Action::Lending(mtx_kit::LendingAction::Borrow { .. })
+                | Action::Lending(mtx_kit::LendingAction::Repay { .. })
+                | Action::Lending(mtx_kit::LendingAction::Liquidate { .. })
+                | Action::Lending(mtx_kit::LendingAction::Flash { .. })
+                | Action::Lending(mtx_kit::LendingAction::PushPrice)
         )
     }
 
@@ -905,10 +910,10 @@ impl Seat for LendingSeat {
             return Err("reduce-only doesn't apply to lending".into());
         }
         match planned.action {
-            Action::Flash { .. } => {
+            Action::Lending(mtx_kit::LendingAction::Flash { .. }) => {
                 return Err("a flash loan lives only inside an atomic group".into());
             }
-            Action::PushPrice => {
+            Action::Lending(mtx_kit::LendingAction::PushPrice) => {
                 let reserve = self.reserve().await?;
                 let refresh = scope::refresh_reserve(self.chain.as_ref(), &reserve).await?;
                 return Ok(Built {
@@ -927,7 +932,7 @@ impl Seat for LendingSeat {
     /// (made if it isn't there), and its repay, which klend checks follows
     /// it in the same transaction and returns the reserve's flash fee too.
     async fn flash(&self, planned: &Planned, at: u8) -> SeatResult<Flash> {
-        let Action::Flash { amount } = planned.action else {
+        let Action::Lending(mtx_kit::LendingAction::Flash { amount }) = planned.action else {
             return Err("not a flash loan".into());
         };
         let atoms = self

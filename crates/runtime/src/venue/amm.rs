@@ -1406,7 +1406,7 @@ impl Seat for PoolSeat {
     }
 
     fn executes(&self, action: &Action) -> bool {
-        matches!(action, Action::Swap { .. })
+        matches!(action, Action::Pool(mtx_kit::PoolAction::Swap { .. }))
     }
 
     async fn send(&self, planned: &Planned) -> Sent {
@@ -1440,12 +1440,12 @@ impl Seat for PoolSeat {
     /// nothing to set on a pool: the sheet's planner already cut the swap
     /// to the position.
     async fn instructions(&self, planned: &Planned) -> SeatResult<Built> {
-        let &Action::Swap {
+        let &Action::Pool(mtx_kit::PoolAction::Swap {
             side,
             amount,
             unit,
             limit,
-        } = &planned.action
+        }) = &planned.action
         else {
             return Err("a pool executes swaps only".into());
         };
@@ -1779,12 +1779,12 @@ mod tests {
     }
 
     fn sell(amount: f64, limit: f64) -> Planned {
-        planned(Action::Swap {
+        planned(Action::Pool(mtx_kit::PoolAction::Swap {
             side: Side::Ask,
             amount,
             unit: AmountUnit::Base,
             limit,
-        })
+        }))
     }
 
     /// The `swap_v2` data both programs share: discriminator, amount,
@@ -1802,7 +1802,11 @@ mod tests {
             let ask = ask.unwrap();
             let seat = PoolSeat::new(market.pool().clone(), chain.clone(), Keypair::new());
             assert!(seat.executes(&sell(1.0, 0.0).action));
-            assert!(!seat.executes(&Action::Deposit { amount: None }));
+            assert!(
+                !seat.executes(&Action::Lending(mtx_kit::LendingAction::Deposit {
+                    amount: None
+                }))
+            );
 
             let limit = (ask * 0.99 * 100.0).floor() / 100.0;
             let built = seat.instructions(&sell(2.0, limit)).await.expect("built");
@@ -1851,7 +1855,10 @@ mod tests {
             // One it can is simulated, then sent, as one transaction.
             let sent = seat.send(&sell(2.0, limit)).await;
             assert!(sent.sent, "{sent:?}");
-            assert_eq!(sent.state, SendState::Delayed, "no receipt yet");
+            assert!(
+                matches!(sent.state, SendState::Submitted(_)),
+                "no receipt yet"
+            );
             assert_eq!(chain.simulated().len(), 1);
             assert_eq!(chain.sent().len(), 1);
             let tx = &chain.sent()[0];
@@ -1903,7 +1910,7 @@ mod tests {
             let pooled = PoolSeat::new(pool.clone(), chain.clone(), signer).pooled(true);
             let sent = pooled.send(&sell(1.0, mid * 0.9)).await;
             assert!(
-                matches!(&sent.state, SendState::Landed(signature) if !signature.is_empty()),
+                matches!(&sent.state, SendState::Submitted(signature) if !signature.is_empty()),
                 "{:?}",
                 sent.state
             );
@@ -1916,7 +1923,9 @@ mod tests {
         let (chain, market) = market_of(ORCA.0, ORCA.1).await;
         let seat = PoolSeat::new(market.pool().clone(), chain.clone(), Keypair::new());
         let deposit = seat
-            .send(&planned(Action::Deposit { amount: Some(1.0) }))
+            .send(&planned(Action::Lending(mtx_kit::LendingAction::Deposit {
+                amount: Some(1.0),
+            })))
             .await;
         assert!(deposit.state.reason().unwrap().contains("swaps only"));
         // More than three tick arrays away: the program would refuse it too.

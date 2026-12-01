@@ -2170,7 +2170,7 @@ impl Manager {
         // A step under way finishes first: what it observes is judged.
         let breach = {
             let inner = strategy.inner.lock().await;
-            strategy.spec.mandate.audit(&inner.observed)
+            strategy.spec.mandate.audit(&inner.observed).failure()
         };
         if let Some(setup) = self.setup_status(strategy) {
             let mut stats = lock(&strategy.stats);
@@ -2814,7 +2814,7 @@ impl StepTask {
         if let (Some(market), false) = (&stepped.market, on_pools) {
             observe(observed, &self.instrument, market);
         }
-        let breach = self.mandate.audit(observed);
+        let breach = self.mandate.audit(observed).failure();
         let paused = self.record(bot, k, &stepped, breach.as_ref());
         // On pools there is no order to cancel and no position to close.
         if paused && !on_pools {
@@ -2894,7 +2894,7 @@ impl StepTask {
         bot: &WasmBot,
         k: u64,
         stepped: &Stepped,
-        breach: Option<&mtx_core::mandate::Breach>,
+        breach: Option<&mtx_core::mandate::AuditFailure>,
     ) -> bool {
         let name = &self.name;
         let mut stats = lock(&self.stats);
@@ -2958,7 +2958,7 @@ impl StepTask {
 
     /// The enforcer pauses a running strategy whose step breached its
     /// mandate.
-    fn pause_for_breach(&self, stats: &mut Stats, breach: &mtx_core::mandate::Breach) {
+    fn pause_for_breach(&self, stats: &mut Stats, breach: &mtx_core::mandate::AuditFailure) {
         assert!(stats.life.is_running(), "only a running strategy is paused");
         tracing::warn!(
             counter.mtx_enforcer_pauses = 1_u64,
@@ -3031,7 +3031,10 @@ fn record_market(stats: &mut Stats, strategy: &str, market: &mtx_kit::Market) {
                     stats.last_send_error = Some(reason.clone());
                 }
             }
-            mtx_kit::SendState::Delayed | mtx_kit::SendState::Expired => {}
+            mtx_kit::SendState::Submitted(_)
+            | mtx_kit::SendState::Responded(_)
+            | mtx_kit::SendState::Delayed
+            | mtx_kit::SendState::Expired => {}
         }
     }
     stats.last_slot = Some(market.slot);
@@ -3044,6 +3047,8 @@ fn record_market(stats: &mut Stats, strategy: &str, market: &mtx_kit::Market) {
 fn send_outcome(state: &mtx_kit::SendState) -> &'static str {
     match state {
         mtx_kit::SendState::Landed(_) => "landed",
+        mtx_kit::SendState::Submitted(_) => "submitted",
+        mtx_kit::SendState::Responded(_) => "responded",
         mtx_kit::SendState::Failed { .. } => "failed",
         mtx_kit::SendState::NotSent(_) => "not_sent",
         mtx_kit::SendState::Delayed => "delayed",

@@ -58,7 +58,7 @@ impl SessionKeys {
     }
 
     /// Salt the seed each of the bot's sessions hands its strategy with
-    /// the grade's secret (every drawn grade, and scoring v2's session
+    /// the grade's secret (every drawn grade, and scoring's session
     /// rules). Unsalted, a session's
     /// seed is a hash of its scenario's name, the same in every grade, so a
     /// bot could tell which session it is in; salted, nothing without the
@@ -226,7 +226,7 @@ mod tests {
     fn a_salted_strategy_seed_hides_the_session_and_replays() {
         let secret = b"a batch secret of at least 32 chars";
         let plain = SessionKeys::from_eval_seed(secret);
-        // Unsalted, as every grade before v2's rules: the scenario's hash.
+        // Legacy unsalted identity: the scenario hash.
         assert_eq!(
             plain
                 .role("bot")

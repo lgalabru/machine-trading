@@ -26,8 +26,12 @@ remain manual reviews. The old combined verification review is split so each
 evidence obligation is visible. Ordering is presentation, not a prerequisite
 engine. Deployment evidence belongs to the separate operating lifecycle.
 
-Gate reports retain manual reviews as `not_run`; the existing aggregate pass
-flag still means no automated failure, not release approval.
+Gate reports retain manual reviews as `not_run`. `GateVerdict` is `passed`,
+`failed` or `incomplete`. Any failure wins; otherwise empty reports, unrun checks
+and inconclusive checks are incomplete. Warnings are disclosed exceptions.
+The CLI exits nonzero on failures so exploratory runs remain useful. A zero
+exit status is not publication approval: publication requires `passed` plus
+its evidence reviews.
 
 These are authoring checks, not verified task maturity. Manual decisions are
 not persisted, and file presence cannot mark them done. Deployment review does
@@ -361,3 +365,54 @@ before acknowledging them, and bind responses to immutable message IDs.
 rejects every human response to it, including completion and cancellation.
 A host resolves it through an independently authenticated evidence path.
 This avoids treating a person's acknowledgement as proof of wallet funding.
+
+## Scoring
+
+There is one scorer, `mtx_grader::scoring`. `ScoringPlan::Headline` requires
+informed anchors in every session. `ScoringPlan::Diagnostic(Ceiling)` permits
+analysis ceilings. Both use the same formula. A headline cannot carry an
+alternate ceiling. `Params::headline()` constructs the benchmark defaults.
+
+`mtx grade` defaults to `--scoring headline`. Diagnostic runs use
+`--scoring diagnostic`. Reports expose `scoring`; `reward` is absent before scoring completes.
+Numeric rewards use `score`
+and `score_*`. A failed headline writes no grade report or reward. A failed diagnostic may
+retain session evidence with `scoring_refused` and no score fields. Old report
+formats are refused by rescoring with an explicit migration error. The
+scoring-spec hash identifies the formula and parameters; it is not a selector
+for an older implementation. See [migration](scoring-migration.md).
+
+## Submission and report states
+
+`SendState::Submitted(signature)` means submission was accepted but execution
+has not been observed. Only a successful receipt produces `Landed(signature)`.
+A missing receipt retains the submitted signature. The transaction pool tracks
+that signature until landing, failure or expiry. Older WASM interfaces receive
+`delayed` for submitted transactions because they cannot carry pending signatures or off-chain RFQ responses. RFQ acceptance is
+`SendState::Responded(request_id)`, never a fabricated transaction receipt.
+
+`SendRecordState` and `TapeAction` replace report strings. Their existing
+lowercase JSON values are preserved. Deserialization rejects unknown values.
+
+## Mandate audit outcomes
+
+`Mandate::audit` returns `AuditOutcome::Compliant`, `Violated(Violation)` or
+`Unverifiable(EvidenceGap)`. Missing prices, samples, judged takes, inventory
+measurements or usable costs are evidence gaps, not proof of a violation.
+`failure()` projects both unsuccessful outcomes into `AuditFailure`; live
+admission and grading use that projection to remain fail closed. A measured
+inventory violation carries a finite `held_usd`, not an optional measurement.
+
+Audit findings serialize with `outcome` and `finding`; the finding's `rule`
+names the specific rule or gap. This changes diagnostic output, not the
+mandate document schema or its version. Consumers of the former `Breach`
+API must match the two failure categories explicitly.
+
+## Order families
+
+`Action` groups `Book(BookAction)`, `Pool(PoolAction)`,
+`Lending(LendingAction)` and `Rfq(RfqAction)`. Each family owns its vocabulary.
+For example, `Action::Book(BookAction::CancelAll)` cannot be confused with
+closing a lending position. Planning and venue dispatch match these enums.
+The existing component wire orders remain flat and are converted at the
+boundary; historical WASM interfaces are not rewritten.

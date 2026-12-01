@@ -329,11 +329,11 @@ pub struct Scoring {
     /// it. Written by `mtx calibrate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_pnl_usd: Option<f64>,
-    /// PnL the task's informed bot makes on this scenario: scoring v2's 1.
+    /// PnL the task's informed bot makes on this scenario: scoring's 1.
     /// Written by `mtx calibrate --informed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub informed_pnl_usd: Option<f64>,
-    /// The reference's and the informed bot's drawdowns, for scoring v2's
+    /// The reference's and the informed bot's drawdowns, for scoring's
     /// near-breach charge. Written by `mtx calibrate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_max_drawdown_usd: Option<f64>,

@@ -1,4 +1,4 @@
-//! The liquidation-flash informed bot, scoring v2's 1: the reference's
+//! The liquidation-flash informed bot, scoring's 1: the reference's
 //! liquidator ([`liquidator`], the same file, so the two can't drift
 //! apart), told the session's latent state as `MTX_REGIME`: how many
 //! liquidators race, how each bids (a share of the bonus it expects to

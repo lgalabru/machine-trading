@@ -1,4 +1,4 @@
-//! The backrun-thin-pools informed bot, scoring v2's 1: the reference's
+//! The backrun-thin-pools informed bot, scoring's 1: the reference's
 //! backrunner ([`cycles`], the same file, so the two can't drift apart),
 //! looking at cycles of up to four legs, and told the session's latent
 //! state as `MTX_REGIME`: each cycle searcher's latency, bid rule and search

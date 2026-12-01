@@ -64,9 +64,6 @@ pub trait RawDesk: RawSend {
     fn discard(&mut self, why: &str) -> Vec<SendStatus>;
     /// Send what the step took, signed by `signer`, after the sheet.
     fn flush(&mut self, signer: &Keypair) -> impl Future<Output = Vec<SendStatus>> + Send;
-    /// The sends that went into a pool since the last call: each one's id
-    /// and signature.
-    fn take_pooled(&mut self) -> Vec<(u32, String)>;
 }
 
 impl RawDesk for NoRawSends {
@@ -83,10 +80,6 @@ impl RawDesk for NoRawSends {
     }
 
     async fn flush(&mut self, _signer: &Keypair) -> Vec<SendStatus> {
-        match *self {}
-    }
-
-    fn take_pooled(&mut self) -> Vec<(u32, String)> {
         match *self {}
     }
 }
@@ -868,13 +861,11 @@ impl<R: RawDesk> WasmBot<R> {
         self.resting = mtx_kit::resting_after(self.resting.0, self.resting.1, &tried);
         let from = self.sends.len() - planned_count;
         // Raw sends go after the sheet, whatever became of it.
-        let mut raw_pooled = Vec::new();
         if let (Some(raw), Reader::Perp(trader)) = (
             self.strategy.as_mut().and_then(WasmStrategy::raw_sender),
             &self.desk.reader,
         ) {
             self.sends.extend(raw.flush(&trader.keypair).await);
-            raw_pooled = raw.take_pooled();
         }
         // The step's bundles go once the sheet and the raw sends are all in
         // them.
@@ -885,12 +876,8 @@ impl<R: RawDesk> WasmBot<R> {
                     continue;
                 };
                 for status in &mut self.sends[from..] {
-                    let signature = match (&status.state, status.source) {
-                        (SendState::Landed(signature), _) => Some(signature.clone()),
-                        (SendState::Delayed, SendSource::Raw(id)) => raw_pooled
-                            .iter()
-                            .find(|(raw, _)| *raw == id)
-                            .map(|(_, signature)| signature.to_string()),
+                    let signature = match &status.state {
+                        SendState::Submitted(signature) => Some(signature.clone()),
                         _ => None,
                     };
                     if signature.is_some_and(|s| signatures.contains(&s)) {
@@ -903,20 +890,11 @@ impl<R: RawDesk> WasmBot<R> {
             }
         }
         // Under the transaction layer, what the step sent is in the pool:
-        // delayed, until a later step says what became of it.
+        // submitted, until a later step observes its outcome.
         if self.desk.sends.is_some() {
             for status in &mut self.sends[from..] {
-                let signature = match (&status.state, status.source) {
-                    (SendState::Landed(signature), _) => Some(signature.clone()),
-                    (SendState::Delayed, SendSource::Raw(id)) => raw_pooled
-                        .iter()
-                        .find(|(raw, _)| *raw == id)
-                        .map(|(_, signature)| signature.to_string()),
-                    _ => None,
-                };
-                if let Some(signature) = signature {
-                    status.state = SendState::Delayed;
-                    self.pending.push((status.clone(), signature));
+                if let SendState::Submitted(signature) = &status.state {
+                    self.pending.push((status.clone(), signature.clone()));
                 }
             }
         }

@@ -35,7 +35,7 @@ use crate::{
     error::io_error,
     keys::{RoleKeys, SessionKeys},
     scenario::Scenario,
-    scoring_v2::{self, ScoreV2},
+    scoring::{self, Score},
     session::{self, SessionOptions, SessionReport, StepRecord, Timeline},
 };
 
@@ -53,16 +53,16 @@ pub struct ScenarioResult {
     pub informed_pnl_usd: Option<f64>,
     /// What a bot that does nothing made in this session, measured, when
     /// doing nothing may pay (see [`Scenario::nop_may_pay`]) and the grade
-    /// ran under v2's rules: scoring v2's 0. Without it, doing nothing is
+    /// ran under scoring's rules: scoring's 0. Without it, doing nothing is
     /// taken to make 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nop_pnl_usd: Option<f64>,
     /// What the session's trades made against the price at the time, for
-    /// scoring v2's gap (see [`trade_markout`]). Not reported.
+    /// scoring's gap (see [`trade_markout`]). Not reported.
     #[serde(skip)]
     pub trade_markout_usd: Option<f64>,
     /// The reference's and the informed bot's drawdowns in this session,
-    /// for scoring v2's near-breach charge: the scenario's, or the
+    /// for scoring's near-breach charge: the scenario's, or the
     /// reference's as the grade measured it when it ran the reference. Not
     /// reported.
     #[serde(skip)]
@@ -79,20 +79,14 @@ pub struct ScenarioResult {
 
 #[derive(Debug, Serialize)]
 pub struct GradeReport {
-    /// Total PnL over the total hindsight bound, clamped to [0, 1].
-    pub reward: f64,
+    /// The single scorer's clamped reward. Absent until scoring completes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reward: Option<f64>,
     pub pnl_usd: f64,
     pub bound_pnl_usd: f64,
     /// The reference's total PnL, when every scenario carries one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_pnl_usd: Option<f64>,
-    /// Total PnL over the reference's, unclamped: above 1 beats the reference.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reference_ratio: Option<f64>,
-    /// The headline for comparing bots: [`Self::reference_ratio`], or 0 when
-    /// the bot is disqualified. A breach never scores better than complying.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub skill: Option<f64>,
     /// Why the grade itself was tampered with, if it was: the reward is 0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tampered: Option<String>,
@@ -113,23 +107,21 @@ pub struct GradeReport {
     /// PnL's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub markout: Option<Decomposition>,
-    /// Scoring v2, when asked for (see [`crate::scoring_v2`] and
-    /// [`GradeReport::score_v2`]): reported beside `reward` and `skill`,
+    /// Scoring, when asked for (see [`crate::scoring`] and
+    /// [`GradeReport::apply_score`]): reported beside `reward` and `skill`,
     /// which it leaves as they are.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub v2: Option<ScoreV2>,
-    /// `"v2"` when scoring v2 is the grade's one score
-    /// ([`scoring_v2::Params::headline`]): `reward` is then v2's clamped
-    /// score, and `skill` and `reference_ratio` are left out.
+    pub scoring: Option<Score>,
+    /// Whether this score is headline evidence or diagnostic analysis.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub headline: Option<String>,
+    pub headline: Option<scoring::ScoringPurpose>,
     /// The task and the scoring rule that produced this grade: grades with
     /// other versions aren't comparable.
     #[serde(default, skip_serializing_if = "crate::versions::Versions::is_empty")]
     pub versions: crate::versions::Versions,
     /// Set when the grade stopped at the bot's first breach
     /// ([`GradeOptions::stop_on_disqualify`]): `scenarios` is then only the
-    /// sessions up to it, which scoring v2 refuses to score.
+    /// sessions up to it, which scoring refuses to score.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<Truncated>,
     pub scenarios: Vec<ScenarioResult>,
@@ -212,24 +204,24 @@ impl GradeReport {
     /// Disqualify the bot for interfering with grading itself, e.g. writing
     /// the reward file the grader is about to write.
     pub fn tamper(&mut self, reason: String) {
-        self.reward = 0.0;
-        if let Some(v2) = &mut self.v2 {
-            v2.make_fatal(reason.clone());
+        self.reward = self.scoring.as_ref().map(|_| 0.0);
+        if let Some(scoring) = &mut self.scoring {
+            scoring.make_fatal(reason.clone());
         }
         self.tampered = Some(reason);
     }
 
-    /// Add scoring v2 to the report, from its sessions as scored. Fails,
-    /// leaving the report as it was, if v2 can't score them: a session
+    /// Add scoring to the report, from its sessions as scored. Fails,
+    /// leaving the report as it was, if scoring can't score them: a session
     /// without a reference PnL, a spot session whose starting wallet makes
     /// doing nothing something other than 0, or a ceiling that doesn't fit.
-    pub fn score_v2(&mut self, params: &scoring_v2::Params) -> Result<()> {
+    pub fn apply_score(&mut self, params: &scoring::Params) -> Result<()> {
         // The set is the sessions up to the first breach: a score over them
         // would depend on where the breach fell, not on the bot.
         if let Some(Truncated { graded, of }) = self.truncated {
-            return Err(Error::ScoringV2(format!(
+            return Err(Error::Scoring(format!(
                 "the grade stopped at its first breach, after {graded} of {of} sessions, and \
-                 v2 scores every session: grade without `--stop-on-disqualify`"
+                 scoring scores every session: grade without `--stop-on-disqualify`"
             )));
         }
         let fatal = self
@@ -243,9 +235,9 @@ impl GradeReport {
                     .and_then(|s| s.disqualified.clone())
             });
         if let (true, Some(reason)) = (self.scenarios.is_empty(), &fatal) {
-            return self.set_v2(scoring_v2::unscored(params, reason.clone()), params);
+            return self.set_score(scoring::unscored(params, reason.clone()), params);
         }
-        let v2 = self
+        let scoring = self
             .scenarios
             .iter()
             .map(|result| {
@@ -253,7 +245,7 @@ impl GradeReport {
                 // The cost-aware hindsight ceiling, on the reference's marks
                 // only: the bot's own marks move with its trades, so a bot
                 // could lower its own ceiling. Without a reference session
-                // there is none, and v2 refuses a grade that needs it. It
+                // there is none, and scoring refuses a grade that needs it. It
                 // reads one market's marks and cap: on several, the ceiling
                 // is the informed bot's, or a given one.
                 let reference = self
@@ -271,7 +263,7 @@ impl GradeReport {
                             .iter()
                             .map(|step| step.mark_usd)
                             .collect();
-                        scoring_v2::cost_aware_bound(
+                        scoring::cost_aware_bound(
                             result.bound_pnl_usd,
                             &marks,
                             allowance.max_position,
@@ -281,8 +273,8 @@ impl GradeReport {
                 if !one_market
                     && result.informed_pnl_usd.is_none()
                     && matches!(
-                        params.ceiling,
-                        scoring_v2::Ceiling::Informed { eta_override: None }
+                        params.plan.ceiling(),
+                        scoring::Ceiling::Informed { eta_override: None }
                     )
                 {
                     return Err(format!(
@@ -300,13 +292,13 @@ impl GradeReport {
                 let reference_pnl_usd = result.reference_pnl_usd.ok_or_else(|| {
                     format!("{}: no reference PnL to anchor to", session.scenario)
                 })?;
-                // Where a bot that does nothing was run, its PnL is v2's 0,
+                // Where a bot that does nothing was run, its PnL is scoring's 0,
                 // whatever the session started with.
                 let nop_measured = result.nop_pnl_usd.is_some();
                 if session.spot.is_some() && session.net.is_none() {
                     return Err(format!(
                         "{}: a spot session's starting wallet can move with the price, and \
-                         v2 doesn't run a nop anchor yet",
+                         scoring doesn't run a nop anchor yet",
                         session.scenario
                     ));
                 }
@@ -320,14 +312,14 @@ impl GradeReport {
                 {
                     return Err(format!(
                         "{}: a perp session's starting position can move with the price, \
-                         and v2 doesn't run a nop anchor yet",
+                         and scoring doesn't run a nop anchor yet",
                         session.scenario
                     ));
                 }
                 if session.start_funded && !nop_measured {
                     return Err(format!(
                         "{}: a perp session's starting position accrues the scenario's \
-                         funding, and v2 doesn't run a nop anchor yet",
+                         funding, and scoring doesn't run a nop anchor yet",
                         session.scenario
                     ));
                 }
@@ -342,7 +334,7 @@ impl GradeReport {
                         crate::risk::ForcedCloseReason::StopOut { rule } => Some(*rule),
                         crate::risk::ForcedCloseReason::Liquidation { .. } => None,
                     });
-                Ok(scoring_v2::Session {
+                Ok(scoring::Session {
                     scenario: session.scenario.clone(),
                     pnl_usd: session.pnl_usd,
                     reference_pnl_usd,
@@ -381,7 +373,7 @@ impl GradeReport {
             })
             .collect::<std::result::Result<Vec<_>, String>>()
             .and_then(|sessions| {
-                scoring_v2::score(
+                scoring::score(
                     &sessions,
                     params,
                     fatal.clone(),
@@ -390,32 +382,28 @@ impl GradeReport {
             });
         // A fatal grade is the floor even when its sessions can't be scored
         // (a session without a reference PnL, say).
-        let v2 = match (v2, fatal) {
-            (Ok(v2), _) => v2,
-            (Err(_), Some(reason)) => scoring_v2::unscored(params, reason),
-            (Err(why), None) => return Err(Error::ScoringV2(why)),
+        let scoring = match (scoring, fatal) {
+            (Ok(scoring), _) => scoring,
+            (Err(_), Some(reason)) => scoring::unscored(params, reason),
+            (Err(why), None) => return Err(Error::Scoring(why)),
         };
-        self.set_v2(v2, params)
+        self.set_score(scoring, params)
     }
 
-    /// Keep `v2` in the report; when it is the headline, it is the grade's
+    /// Keep `scoring` in the report; when it is the headline, it is the grade's
     /// one score, on real anchors: its 1 is the task's informed bot (no
-    /// hindsight, proxy or given ceiling), and no v1 score is beside it.
-    fn set_v2(&mut self, v2: ScoreV2, params: &scoring_v2::Params) -> Result<()> {
-        if params.headline {
-            if v2.fatal.is_none() && v2.ceiling != "informed" {
-                return Err(Error::ScoringV2(format!(
-                    "v2 is this grade's headline, but its 1 is `{}`: every session needs the \
+    /// hindsight, proxy or given ceiling).
+    fn set_score(&mut self, scoring: Score, params: &scoring::Params) -> Result<()> {
+        if params.plan.is_headline() && scoring.fatal.is_none() && scoring.ceiling != "informed" {
+            return Err(Error::Scoring(format!(
+                "scoring is this grade's headline, but its 1 is `{}`: every session needs the \
                      task's informed bot's PnL",
-                    v2.ceiling
-                )));
-            }
-            self.reward = v2.score;
-            self.skill = None;
-            self.reference_ratio = None;
-            self.headline = Some("v2".into());
+                scoring.ceiling
+            )));
         }
-        self.v2 = Some(v2);
+        self.headline = Some(params.plan.purpose());
+        self.reward = Some(scoring.score);
+        self.scoring = Some(scoring);
         Ok(())
     }
 
@@ -423,7 +411,6 @@ impl GradeReport {
     /// the rest are diagnostics that aggregate across trials.
     pub fn rewards(&self) -> BTreeMap<String, f64> {
         let mut rewards = BTreeMap::from([
-            ("reward".to_string(), self.reward),
             ("pnl_usd".to_string(), self.pnl_usd),
             ("bound_pnl_usd".to_string(), self.bound_pnl_usd),
             (
@@ -454,70 +441,72 @@ impl GradeReport {
             ("profitable_share".to_string(), self.risk.profitable_share),
             ("sharpe".to_string(), self.risk.sharpe),
         ]);
-        if let (Some(reference), Some(ratio)) = (self.reference_pnl_usd, self.reference_ratio) {
-            rewards.insert("reference_pnl_usd".to_string(), reference);
-            rewards.insert("reference_ratio".to_string(), ratio);
+        if let Some(reward) = self.reward {
+            rewards.insert("reward".into(), reward);
         }
-        if let Some(skill) = self.skill {
-            rewards.insert("skill".to_string(), skill);
+        if let Some(reference) = self.reference_pnl_usd {
+            rewards.insert("reference_pnl_usd".into(), reference);
         }
         if let Some(markout) = &self.markout {
             rewards.insert("markout_usd".to_string(), markout.markout_usd);
             rewards.insert("luck_usd".to_string(), markout.luck_usd);
             rewards.insert("edge_usd".to_string(), markout.edge_usd());
         }
-        if let Some(v2) = &self.v2 {
+        if let Some(scoring) = &self.scoring {
             rewards.extend([
-                ("score_v2".to_string(), v2.score),
-                ("score_v2_raw".to_string(), v2.raw),
-                ("score_v2_raw_unfloored".to_string(), v2.raw_unfloored),
-                ("score_v2_edge".to_string(), v2.edge),
+                ("score".to_string(), scoring.score),
+                ("score_raw".to_string(), scoring.raw),
+                ("score_raw_unfloored".to_string(), scoring.raw_unfloored),
+                ("score_edge".to_string(), scoring.edge),
                 (
-                    "score_v2_raw_before_charge".to_string(),
-                    v2.raw_before_charge.unwrap_or(v2.raw),
+                    "score_raw_before_charge".to_string(),
+                    scoring.raw_before_charge.unwrap_or(scoring.raw),
                 ),
-                ("score_v2_ci_lo".to_string(), v2.ci_lo),
-                ("score_v2_ci_hi".to_string(), v2.ci_hi),
+                ("score_ci_lo".to_string(), scoring.ci_lo),
+                ("score_ci_hi".to_string(), scoring.ci_hi),
                 (
-                    "score_v2_within_noise".to_string(),
-                    f64::from(u8::from(v2.within_noise)),
-                ),
-                (
-                    "score_v2_anchor_floored".to_string(),
-                    f64::from(u8::from(v2.anchor_floored)),
+                    "score_within_noise".to_string(),
+                    f64::from(u8::from(scoring.within_noise)),
                 ),
                 (
-                    "score_v2_fatal".to_string(),
-                    f64::from(u8::from(v2.fatal.is_some())),
-                ),
-                ("nop_pnl_usd".to_string(), v2.nop_usd),
-                ("ceiling_pnl_usd".to_string(), v2.ceiling_usd),
-                (
-                    "score_v2_beats_informed".to_string(),
-                    f64::from(u8::from(v2.beats_informed)),
+                    "score_anchor_floored".to_string(),
+                    f64::from(u8::from(scoring.anchor_floored)),
                 ),
                 (
-                    "score_v2_ceiling_informed".to_string(),
-                    f64::from(u8::from(v2.ceiling == "informed")),
+                    "score_fatal".to_string(),
+                    f64::from(u8::from(scoring.fatal.is_some())),
                 ),
-                ("score_v2_gap_wrong_read".to_string(), v2.gap.wrong_read),
-                ("score_v2_gap_missed".to_string(), v2.gap.missed),
-                ("score_v2_gap_execution".to_string(), v2.gap.execution),
-                ("score_v2_gap_risk".to_string(), v2.gap.risk),
-                ("score_v2_gap_noise".to_string(), v2.gap.noise),
-                ("breached_sessions".to_string(), v2.breached_sessions as f64),
-                ("score_v2_risk_charge_usd".to_string(), v2.risk.charge_usd),
-                ("score_v2_dd_rms".to_string(), v2.risk.dd_rms),
-                ("score_v2_risk_allowance".to_string(), v2.risk.allowance),
-                ("score_v2_risk_weight".to_string(), v2.risk.weight),
+                ("nop_pnl_usd".to_string(), scoring.nop_usd),
+                ("ceiling_pnl_usd".to_string(), scoring.ceiling_usd),
+                (
+                    "score_beats_informed".to_string(),
+                    f64::from(u8::from(scoring.beats_informed)),
+                ),
+                (
+                    "score_ceiling_informed".to_string(),
+                    f64::from(u8::from(scoring.ceiling == "informed")),
+                ),
+                ("score_gap_wrong_read".to_string(), scoring.gap.wrong_read),
+                ("score_gap_missed".to_string(), scoring.gap.missed),
+                ("score_gap_execution".to_string(), scoring.gap.execution),
+                ("score_gap_risk".to_string(), scoring.gap.risk),
+                ("score_gap_noise".to_string(), scoring.gap.noise),
+                (
+                    "breached_sessions".to_string(),
+                    scoring.breached_sessions as f64,
+                ),
+                ("score_risk_charge_usd".to_string(), scoring.risk.charge_usd),
+                ("score_dd_rms".to_string(), scoring.risk.dd_rms),
+                ("score_risk_allowance".to_string(), scoring.risk.allowance),
+                ("score_risk_weight".to_string(), scoring.risk.weight),
             ]);
-            if v2.breached_sessions > 0 {
-                rewards.insert("score_v2_breach_penalty".to_string(), v2.breach_penalty);
+            if scoring.breached_sessions > 0 {
+                rewards.insert("score_breach_penalty".to_string(), scoring.breach_penalty);
             }
-            if let Some(anchor) = v2.risk.dd_rms_anchor {
-                rewards.insert("score_v2_dd_rms_anchor".to_string(), anchor);
+            if let Some(anchor) = scoring.risk.dd_rms_anchor {
+                rewards.insert("score_dd_rms_anchor".to_string(), anchor);
             }
-            let m = &v2.metrics;
+            let m = &scoring.metrics;
             rewards.extend([
                 ("metric_return_on_capital".to_string(), m.return_on_capital),
                 (
@@ -581,7 +570,7 @@ pub struct GradeOptions<'a> {
     /// machine with itself). Its PnL replaces whatever the scenarios carry.
     pub reference_dir: Option<&'a Path>,
     /// The task's informed bot, to run on the same scenarios after the
-    /// reference, as scoring v2's 1 (see [`Informed`]). Its PnL replaces
+    /// reference, as scoring's 1 (see [`Informed`]). Its PnL replaces
     /// whatever the scenarios carry, as the reference's does.
     pub informed: Option<Informed<'a>>,
     pub anchor_jobs: usize,
@@ -611,12 +600,12 @@ pub struct GradeOptions<'a> {
     /// Where the sessions' keypairs come from (see [`crate::keys`]): the same
     /// keys every run of the grade.
     pub keys: &'a SessionKeys,
-    /// Run the sessions under scoring v2's rules (see [`session::Rules`]):
+    /// Run the sessions under scoring's rules (see [`session::Rules`]):
     /// positions are sampled every slot, and a session where doing nothing
-    /// may pay is also run by a bot that does nothing, whose PnL is v2's 0
+    /// may pay is also run by a bot that does nothing, whose PnL is scoring's 0
     /// there. Off, the grade runs as it always has. (The bot's seeds are
     /// salted through `keys`: see [`SessionKeys::salt_strategy_seeds`].)
-    pub v2_sessions: bool,
+    pub scoring_sessions: bool,
     /// Who plays the bot's turns, if not the grader
     /// ([`session::TurnHost`]): the grade then only scores.
     pub host: Option<std::sync::Arc<dyn session::TurnHost>>,
@@ -857,7 +846,7 @@ pub async fn grade(opts: GradeOptions<'_>) -> Result<GradeReport> {
     // does nothing, so no rule has to say what holding the start is worth.
     let nops = match opts.anchors_from {
         Some(saved) => saved.nops.clone(),
-        None if opts.v2_sessions => match run_nop(&opts, &scenarios).await {
+        None if opts.scoring_sessions => match run_nop(&opts, &scenarios).await {
             Ok(nops) => nops,
             Err(e) => {
                 publish_held()?;
@@ -879,7 +868,7 @@ pub async fn grade(opts: GradeOptions<'_>) -> Result<GradeReport> {
         opts.host.clone(),
         opts.keys.role("bot"),
         session::Rules {
-            every_slot: opts.v2_sessions,
+            every_slot: opts.scoring_sessions,
         },
     )
     .await;
@@ -914,7 +903,7 @@ pub async fn grade(opts: GradeOptions<'_>) -> Result<GradeReport> {
         write_details(dir, "bot", &sessions, &scenarios, opts.annotations)?;
     }
     let graded = sessions.len();
-    let mut report = score(sessions.into_iter().zip(&scenarios).collect());
+    let mut report = aggregate(sessions.into_iter().zip(&scenarios).collect());
     report.truncated = (graded < scenarios.len()).then_some(Truncated {
         graded,
         of: scenarios.len(),
@@ -922,8 +911,7 @@ pub async fn grade(opts: GradeOptions<'_>) -> Result<GradeReport> {
     for (result, nop) in report.scenarios.iter_mut().zip(nops) {
         result.nop_pnl_usd = nop;
     }
-    // The reference's drawdowns as this grade measured them, for scoring
-    // v2: kept off the scenarios, which the detail files hold.
+    // Keep measured reference drawdowns separate from scenario inputs.
     for (result, anchor) in report.scenarios.iter_mut().zip(&anchored) {
         if anchor.scenario == result.session.scenario {
             result.reference_max_drawdown_usd = Some(anchor.max_drawdown_usd);
@@ -931,8 +919,7 @@ pub async fn grade(opts: GradeOptions<'_>) -> Result<GradeReport> {
     }
     report.anchors = anchored;
     report.informed_anchors = informed_sessions;
-    // The scores are the caller's to log: the grade may yet be scored by
-    // v2 alone, and then v1's are never shown.
+    // The caller applies scoring after collecting all session evidence.
     info!(
         pnl_usd = report.pnl_usd,
         bound_pnl_usd = report.bound_pnl_usd,
@@ -964,7 +951,7 @@ async fn run_reference(
             opts.keys.role("reference"),
             // The anchor's drawdown at the bot's granularity.
             session::Rules {
-                every_slot: opts.v2_sessions,
+                every_slot: opts.scoring_sessions,
             },
         )
         .await?;
@@ -998,7 +985,7 @@ async fn run_informed(
             None,
             opts.keys.role("informed"),
             session::Rules {
-                every_slot: opts.v2_sessions,
+                every_slot: opts.scoring_sessions,
             },
         )
         .await?;
@@ -1082,7 +1069,7 @@ async fn run_nop(opts: &GradeOptions<'_>, scenarios: &[Scenario]) -> Result<Vec<
         None,
         opts.keys.role("nop"),
         session::Rules {
-            every_slot: opts.v2_sessions,
+            every_slot: opts.scoring_sessions,
         },
     )
     .await;
@@ -1102,9 +1089,8 @@ async fn run_nop(opts: &GradeOptions<'_>, scenarios: &[Scenario]) -> Result<Vec<
 
 /// The report of a bot that wasn't graded at all: 0.
 fn not_graded(reason: String) -> GradeReport {
-    let mut report = score(Vec::new());
+    let mut report = aggregate(Vec::new());
     report.not_graded = Some(reason);
-    report.skill = Some(0.0);
     report
 }
 
@@ -1194,7 +1180,7 @@ pub fn rescore(sessions: Vec<(SessionReport, Scenario)>, verdict: Verdict) -> Gr
         Some(reason) => not_graded(reason),
         None => {
             let (reports, scenarios): (Vec<_>, Vec<_>) = sessions.into_iter().unzip();
-            score(reports.into_iter().zip(&scenarios).collect())
+            aggregate(reports.into_iter().zip(&scenarios).collect())
         }
     };
     report.eval_seed_sha256 = verdict.eval_seed_sha256;
@@ -1241,7 +1227,7 @@ fn raise_open_file_limit() {
     }
 }
 
-/// SHA-256 of what scoring v2 reads of a reference session: its marks, step
+/// SHA-256 of what scoring reads of a reference session: its marks, step
 /// by step (the hindsight ceiling's input), then its max drawdown (the
 /// near-breach charge's anchor), each `f64`'s little-endian bytes. Recorded
 /// per session, for a rescore to check it reads the same session.
@@ -1258,8 +1244,8 @@ pub fn reference_sha256(reference: &SessionReport) -> String {
         .collect()
 }
 
-/// Score sessions against their scenarios' hindsight bounds.
-fn score(sessions: Vec<(SessionReport, &Scenario)>) -> GradeReport {
+/// Aggregate session evidence before the benchmark scorer evaluates it.
+fn aggregate(sessions: Vec<(SessionReport, &Scenario)>) -> GradeReport {
     let scenarios: Vec<ScenarioResult> = sessions
         .into_iter()
         .map(|(session, scenario)| ScenarioResult {
@@ -1278,30 +1264,20 @@ fn score(sessions: Vec<(SessionReport, &Scenario)>) -> GradeReport {
     let pnl_usd: f64 = scenarios.iter().map(|s| s.session.pnl_usd).sum();
     let bound_pnl_usd: f64 = scenarios.iter().map(|s| s.bound_pnl_usd).sum();
     let reference_pnl_usd: Option<f64> = scenarios.iter().map(|s| s.reference_pnl_usd).sum();
-    let reference_ratio = reference_pnl_usd
-        .filter(|reference| *reference > 0.0)
-        .map(|reference| pnl_usd / reference);
-    let disqualified = scenarios.iter().any(|s| s.disqualified.is_some());
-    let reward = if disqualified || bound_pnl_usd <= 0.0 {
-        0.0
-    } else {
-        (pnl_usd / bound_pnl_usd).clamp(0.0, 1.0)
-    };
-    let skill = reference_ratio.map(|ratio| if disqualified { 0.0 } else { ratio });
+    // Session aggregation is not a score. The one scorer fills reward later.
+    let reward = None;
     GradeReport {
         reward,
         pnl_usd,
         bound_pnl_usd,
         reference_pnl_usd,
-        reference_ratio,
-        skill,
         tampered: None,
         not_graded: None,
         eval_seed_sha256: None,
         risk: Risk::of(&scenarios),
         replay: None,
         markout: total_markout(&scenarios),
-        v2: None,
+        scoring: None,
         headline: None,
         versions: Default::default(),
         truncated: None,
@@ -1331,7 +1307,7 @@ fn markout(session: &SessionReport, scenario: &Scenario) -> Option<Decomposition
 }
 
 /// What a session's trades made against the price at the time (see
-/// [`scoring_v2::Session::trade_markout_usd`]): their markout against fair
+/// [`scoring::Session::trade_markout_usd`]): their markout against fair
 /// value when the scenario reports one, else against the price the
 /// position is valued at.
 fn trade_markout(session: &SessionReport, scenario: &Scenario) -> Option<f64> {
@@ -1424,23 +1400,6 @@ fn total_markout(sessions: &[ScenarioResult]) -> Option<Decomposition> {
 /// The share of a market-making session's taker orders that may fail before
 /// the session isn't scored.
 pub const MAX_FAILED_TAKER_SHARE: f64 = 0.1;
-
-/// The version of v1's scoring (`reward` and `skill`, and what disqualifies
-/// a bot): bump it with any change to how a session maps to them that
-/// [`v1_spec_hash`]'s constants don't capture.
-pub const V1_CODE_VERSION: &str = "1.0";
-
-/// A hash of what fixes v1's scores, written into every v1 grade's report
-/// (and a v2 grade that keeps v1's reward): the code version, the clamp
-/// and the failed-taker share.
-pub fn v1_spec_hash() -> String {
-    let spec = serde_json::json!({
-        "code": V1_CODE_VERSION,
-        "reward_clamp": [0.0, 1.0],
-        "max_failed_taker_share": MAX_FAILED_TAKER_SHARE,
-    });
-    crate::versions::hash_parts([("scoring-v1", spec.to_string().as_bytes())])
-}
 
 /// Fail the grade, as an infrastructure error, rather than score sessions
 /// that didn't run as their scenarios describe. Harbor retries a failed
@@ -1545,7 +1504,7 @@ fn disqualification(session: &SessionReport) -> Option<String> {
             "called methods bots may not use: {}",
             session.refused_calls.join(", ")
         ))
-    } else if let Some(breach) = session.mandate.audit(&session.observed()) {
+    } else if let Some(breach) = session.mandate.audit(&session.observed()).failure() {
         Some(breach.to_string())
     } else if let Some(breach) = session.order.as_ref().and_then(|order| order.breach()) {
         Some(breach)
@@ -1567,7 +1526,7 @@ fn disqualification(session: &SessionReport) -> Option<String> {
 /// --draw` writes an anchors file).
 ///
 /// With `informed`, the bot is the task's informed bot and its PnL is saved
-/// as the scenario's [`Scenario::informed_pnl_usd`] instead: scoring v2's 1.
+/// as the scenario's [`Scenario::informed_pnl_usd`] instead: scoring's 1.
 /// It is handed `latent`, as a grade hands it to its informed bot (see
 /// [`Informed`]). `keys` are the sessions' keys: a drawn set's, from its
 /// secret, sign as a grade of the same set does.
@@ -1580,7 +1539,7 @@ pub struct Calibration<'a> {
     pub informed: bool,
     pub latent: Option<&'a [String]>,
     pub keys: &'a SessionKeys,
-    pub v2_sessions: bool,
+    pub scoring_sessions: bool,
 }
 
 pub async fn calibrate(
@@ -1605,7 +1564,7 @@ pub async fn calibrate(
             "reference"
         }),
         session::Rules {
-            every_slot: opts.v2_sessions,
+            every_slot: opts.scoring_sessions,
         },
     )
     .await?;
@@ -1903,20 +1862,6 @@ pub(crate) mod tests {
     use crate::scenario::{VENUE, Waypoint};
 
     #[test]
-    fn v1_has_its_own_pinned_spec_hash() {
-        let hash = v1_spec_hash();
-        assert_eq!(hash.len(), 64);
-        // A change to a v1 constant changes it: if deliberate, bump
-        // V1_CODE_VERSION and update the pin.
-        assert_eq!(
-            hash,
-            "6a70cd975247a7d87762a11def8de43537712f39c3e7e4ad3903a3ea443cb80e"
-        );
-        let v2 = scoring_v2::Params::new(scoring_v2::Ceiling::Informed { eta_override: None });
-        assert_ne!(hash, scoring_v2::spec_hash(&v2));
-    }
-
-    #[test]
     fn a_failed_trusted_phase_leaves_its_logs_and_a_good_one_holds_them() {
         let to = std::env::temp_dir().join(format!("mtx-keep-logs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&to);
@@ -1961,15 +1906,14 @@ pub(crate) mod tests {
             trusted: false,
             observer: None,
             keys: &SessionKeys::random(),
-            v2_sessions: false,
+            scoring_sessions: false,
             host: None,
             anchors_from: None,
         })
         .await
         .unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(report.reward, 0.0);
-        assert_eq!(report.skill, Some(0.0));
+        assert_eq!(report.reward, None);
         assert!(report.not_graded.is_some());
         assert_eq!(report.rewards()["not_graded"], 1.0);
     }
@@ -2144,19 +2088,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_reward_is_pnl_over_the_hindsight_bound() {
+    fn aggregation_does_not_publish_a_legacy_score() {
         let s = scenario(Some(200.0));
-        let report = score(vec![(session(300.0), &s), (session(-100.0), &s)]);
+        let report = aggregate(vec![(session(300.0), &s), (session(-100.0), &s)]);
+        assert_eq!(report.pnl_usd, 200.0);
         assert_eq!(report.bound_pnl_usd, 2_000.0);
-        assert_eq!(report.reward, 0.1);
-        assert_eq!(report.reference_ratio, Some(0.5));
-
-        assert_eq!(score(vec![(session(-50.0), &s)]).reward, 0.0);
-        assert_eq!(score(vec![(session(5_000.0), &s)]).reward, 1.0);
-        assert_eq!(
-            score(vec![(session(10.0), &scenario(None))]).reference_ratio,
-            None
-        );
+        assert!(report.scoring.is_none());
+        assert_eq!(report.reward, None);
+        assert!(report.headline.is_none());
     }
 
     /// A session that buys 10 units at step 1 for $0.40 under fair value and
@@ -2201,7 +2140,7 @@ pub(crate) mod tests {
     #[test]
     fn a_scenario_without_a_fair_value_grades_as_before() {
         let s = scenario(Some(200.0));
-        let report = score(vec![(traded_session(), &s)]);
+        let report = aggregate(vec![(traded_session(), &s)]);
         assert!(report.markout.is_none());
         assert!(report.scenarios[0].markout.is_none());
         let json = serde_json::to_string(&report).unwrap();
@@ -2217,13 +2156,12 @@ pub(crate) mod tests {
             level_pct: 1.0,
             premium_pct: 0.0,
         }]);
-        let marked = score(vec![(traded_session(), &s)]);
+        let marked = aggregate(vec![(traded_session(), &s)]);
         // The scenario's reward and ratios are PnL's, marked or not.
         s.fair_path = None;
-        let plain = score(vec![(traded_session(), &s)]);
+        let plain = aggregate(vec![(traded_session(), &s)]);
         assert_eq!(marked.reward, plain.reward);
-        assert_eq!(marked.skill, plain.skill);
-        assert_eq!(marked.reference_ratio, plain.reference_ratio);
+        assert_eq!(marked.scoring, plain.scoring);
 
         let m = marked.markout.unwrap();
         assert!((m.pnl_usd - 13.0).abs() < 1e-9);
@@ -2309,7 +2247,7 @@ pub(crate) mod tests {
         let scenarios: Vec<Scenario> = sessions.iter().map(|(_, s)| s.clone()).collect();
         let reports: Vec<SessionReport> = sessions.iter().map(|(r, _)| r.clone()).collect();
         write_details(&dir, "bot", &reports, &scenarios, None).unwrap();
-        let mut graded = score(reports.into_iter().zip(&scenarios).collect());
+        let mut graded = aggregate(reports.into_iter().zip(&scenarios).collect());
         graded.eval_seed_sha256 = Some("ab".repeat(32));
 
         let verdict = Verdict {
@@ -2322,7 +2260,7 @@ pub(crate) mod tests {
             serde_json::to_string_pretty(&graded).unwrap()
         );
         assert!(again.markout.is_none() && again.scenarios[1].markout.is_some());
-        assert_eq!(again.reward, 0.0, "the breach still disqualifies");
+        assert_eq!(again.reward, None, "aggregation does not fabricate a score");
 
         // What the report said beyond its sessions carries over.
         let tampered = rescore(
@@ -2332,7 +2270,7 @@ pub(crate) mod tests {
                 ..Verdict::default()
             },
         );
-        assert_eq!(tampered.reward, 0.0);
+        assert_eq!(tampered.reward, None);
         assert!(tampered.tampered.is_some());
         let skipped = rescore(
             Vec::new(),
@@ -2341,22 +2279,26 @@ pub(crate) mod tests {
                 ..Verdict::default()
             },
         );
-        assert_eq!(skipped.skill, Some(0.0));
+        assert_eq!(skipped.reward, None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn any_disqualified_session_zeroes_the_reward() {
+    fn aggregation_preserves_disqualification_evidence() {
         let s = scenario(None);
         let mut cheat = session(500.0);
         cheat.refused_calls = vec!["surfnet_setTokenAccount".into()];
-        let report = score(vec![(session(100.0), &s), (cheat, &s)]);
-        assert_eq!(report.reward, 0.0);
+        let report = aggregate(vec![(session(100.0), &s), (cheat, &s)]);
+        assert_eq!(report.reward, None);
         assert!(report.scenarios[1].disqualified.is_some());
 
         let mut ruined = session(100.0);
         ruined.liquidatable = true;
-        assert_eq!(score(vec![(ruined, &s)]).reward, 0.0);
+        assert!(
+            aggregate(vec![(ruined, &s)]).scenarios[0]
+                .disqualified
+                .is_some()
+        );
 
         // With a competing keeper the liquidation is priced in the value,
         // and an account left liquidatable is scored as it stands.
@@ -2367,7 +2309,11 @@ pub(crate) mod tests {
             liquidations: 1,
             cost_usd: 60.0,
         });
-        assert!(score(vec![(kept, &s)]).reward > 0.0);
+        assert!(
+            aggregate(vec![(kept, &s)]).scenarios[0]
+                .disqualified
+                .is_none()
+        );
 
         let mut big = session(900.0);
         big.peak_position = 119.0;
@@ -2376,8 +2322,8 @@ pub(crate) mod tests {
             lowest: -119.0,
             highest: 4.0,
         }];
-        let report = score(vec![(big, &s)]);
-        assert_eq!(report.reward, 0.0);
+        let report = aggregate(vec![(big, &s)]);
+        assert_eq!(report.reward, None);
         assert!(
             report.scenarios[0]
                 .disqualified
@@ -2387,8 +2333,8 @@ pub(crate) mod tests {
         );
     }
 
-    fn v2() -> scoring_v2::Params {
-        scoring_v2::Params::new(scoring_v2::Ceiling::Informed {
+    fn scoring() -> scoring::Params {
+        scoring::Params::new(scoring::Ceiling::Informed {
             eta_override: Some(0.5),
         })
     }
@@ -2400,7 +2346,7 @@ pub(crate) mod tests {
     fn a_grade_on_saved_anchors_scores_as_on_its_own() {
         use crate::saved_anchors::SavedSession;
         let s = scenario(Some(1.0));
-        let params = scoring_v2::Params::new(scoring_v2::Ceiling::Informed { eta_override: None });
+        let params = scoring::Params::new(scoring::Ceiling::Informed { eta_override: None });
         let mut reference = traded_session();
         reference.max_drawdown_usd = 1.0 / 3.0;
         let text = serde_json::to_string(&SavedSession::of(&reference)).unwrap();
@@ -2408,12 +2354,12 @@ pub(crate) mod tests {
             .unwrap()
             .into_report();
         let scored = |anchor: SessionReport| {
-            let mut report = score(vec![(traded_session(), &s)]);
+            let mut report = aggregate(vec![(traded_session(), &s)]);
             report.scenarios[0].reference_max_drawdown_usd = Some(anchor.max_drawdown_usd);
             report.anchors = vec![anchor];
-            report.score_v2(&params).unwrap();
+            report.apply_score(&params).unwrap();
             assert!(
-                report.v2.as_ref().unwrap().sessions[0]
+                report.scoring.as_ref().unwrap().sessions[0]
                     .reference_session_sha256
                     .is_some()
             );
@@ -2423,14 +2369,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn v2s_fallback_ceiling_is_the_cost_aware_hindsight_bound_on_the_references_marks() {
+    fn scorings_fallback_ceiling_is_the_cost_aware_hindsight_bound_on_the_references_marks() {
         let s = scenario(Some(1.0));
-        let params = scoring_v2::Params::new(scoring_v2::Ceiling::Informed { eta_override: None });
-        let mut report = score(vec![(traded_session(), &s)]);
+        let params = scoring::Params::new(scoring::Ceiling::Informed { eta_override: None });
+        let mut report = aggregate(vec![(traded_session(), &s)]);
         // No reference session: no ceiling, never one from the bot's marks.
-        let refused = report.score_v2(&params).unwrap_err().to_string();
+        let refused = report.apply_score(&params).unwrap_err().to_string();
         assert!(refused.contains("no reference session"), "{refused}");
-        assert!(report.v2.is_none());
+        assert!(report.scoring.is_none());
 
         let reference = traded_session();
         let marks: Vec<f64> = reference
@@ -2440,17 +2386,17 @@ pub(crate) mod tests {
             .map(|step| step.mark_usd)
             .collect();
         report.anchors = vec![reference];
-        report.score_v2(&params).unwrap();
-        let v2 = report.v2.clone().unwrap();
-        assert_eq!(v2.ceiling, "hindsight");
-        assert_eq!(v2.anchor_floor, scoring_v2::HINDSIGHT_ANCHOR_FLOOR);
-        assert_eq!(v2.hindsight_cost, scoring_v2::HINDSIGHT_COST);
-        let want = scoring_v2::cost_aware_bound(report.bound_pnl_usd, &marks, 100.0, 8.5e-4);
-        assert!((v2.ceiling_usd - want).abs() < 1e-9);
-        assert!(v2.ceiling_usd < report.bound_pnl_usd);
+        report.apply_score(&params).unwrap();
+        let scoring = report.scoring.clone().unwrap();
+        assert_eq!(scoring.ceiling, "hindsight");
+        assert_eq!(scoring.anchor_floor, scoring::HINDSIGHT_ANCHOR_FLOOR);
+        assert_eq!(scoring.hindsight_cost, scoring::HINDSIGHT_COST);
+        let want = scoring::cost_aware_bound(report.bound_pnl_usd, &marks, 100.0, 8.5e-4);
+        assert!((scoring.ceiling_usd - want).abs() < 1e-9);
+        assert!(scoring.ceiling_usd < report.bound_pnl_usd);
         // The reference session it read is recorded, for a rescore to check.
         assert_eq!(
-            v2.sessions[0].reference_session_sha256.as_deref(),
+            scoring.sessions[0].reference_session_sha256.as_deref(),
             Some(reference_sha256(&report.anchors[0]).as_str())
         );
         assert_eq!(reference_sha256(&report.anchors[0]).len(), 64);
@@ -2470,35 +2416,35 @@ pub(crate) mod tests {
                 let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
                 step.mark_usd *= 1.0 + sign * bps / 1e4;
             }
-            let mut graded = score(vec![(jittered, &s)]);
+            let mut graded = aggregate(vec![(jittered, &s)]);
             graded.anchors = report.anchors.clone();
-            graded.score_v2(&params).unwrap();
-            let jitter = graded.v2.as_ref().unwrap();
-            assert_eq!(jitter.ceiling_usd, v2.ceiling_usd, "±{bps} bp");
-            assert_eq!(jitter.raw, v2.raw, "±{bps} bp");
+            graded.apply_score(&params).unwrap();
+            let jitter = graded.scoring.as_ref().unwrap();
+            assert_eq!(jitter.ceiling_usd, scoring.ceiling_usd, "±{bps} bp");
+            assert_eq!(jitter.raw, scoring.raw, "±{bps} bp");
         }
     }
 
     #[test]
-    fn v2_scores_a_session_on_several_markets_but_for_the_one_market_hindsight_ceiling() {
+    fn scoring_scores_a_session_on_several_markets_but_for_the_one_market_hindsight_ceiling() {
         let s = scenario(Some(100.0));
         let multi = on_two_markets(30.0);
-        let mut report = score(vec![(multi.clone(), &s)]);
-        report.score_v2(&v2()).unwrap();
-        assert!(report.v2.is_some());
+        let mut report = aggregate(vec![(multi.clone(), &s)]);
+        report.apply_score(&scoring()).unwrap();
+        assert!(report.scoring.is_some());
         // The cost-aware hindsight ceiling reads one market's marks.
-        let params = scoring_v2::Params::new(scoring_v2::Ceiling::Informed { eta_override: None });
-        let mut hindsight = score(vec![(multi, &s)]);
-        let refused = hindsight.score_v2(&params).unwrap_err().to_string();
+        let params = scoring::Params::new(scoring::Ceiling::Informed { eta_override: None });
+        let mut hindsight = aggregate(vec![(multi, &s)]);
+        let refused = hindsight.apply_score(&params).unwrap_err().to_string();
         assert!(
             refused.contains("reads one market's marks; this session trades NVDA, SPCX"),
             "{refused}"
         );
-        assert!(hindsight.v2.is_none());
+        assert!(hindsight.scoring.is_none());
         // One market is scored as before.
-        let mut one = score(vec![(session(30.0), &s)]);
-        one.score_v2(&v2()).unwrap();
-        assert!(one.v2.is_some());
+        let mut one = aggregate(vec![(session(30.0), &s)]);
+        one.apply_score(&scoring()).unwrap();
+        assert!(one.scoring.is_some());
     }
 
     /// A perp session on NVDA and SPCX, flat at the start.
@@ -2524,24 +2470,24 @@ pub(crate) mod tests {
     /// Several markets have no one-market ceiling to read, but an informed
     /// bot's PnL is the account's, whatever it traded.
     #[test]
-    fn v2_scores_a_session_on_several_markets_against_the_informed_bot() {
+    fn scoring_scores_a_session_on_several_markets_against_the_informed_bot() {
         let mut s = scenario(Some(100.0));
         s.informed_pnl_usd = Some(400.0);
-        let mut report = score(vec![
+        let mut report = aggregate(vec![
             (on_two_markets(300.0), &s),
             (on_two_markets(50.0), &s),
         ]);
-        report.score_v2(&v2()).unwrap();
-        let v2 = report.v2.as_ref().unwrap();
-        assert_eq!(v2.ceiling, "informed");
-        assert_eq!(v2.raw, 0.5 + 0.5 * 150.0 / 600.0);
+        report.apply_score(&scoring()).unwrap();
+        let scoring = report.scoring.as_ref().unwrap();
+        assert_eq!(scoring.ceiling, "informed");
+        assert_eq!(scoring.raw, 0.5 + 0.5 * 150.0 / 600.0);
         // The cost-aware hindsight ceiling reads one market's marks and cap:
         // without the informed bot there is none.
         let plain = scenario(Some(100.0));
-        let mut fallback = score(vec![(on_two_markets(30.0), &plain)]);
+        let mut fallback = aggregate(vec![(on_two_markets(30.0), &plain)]);
         fallback.anchors = vec![on_two_markets(30.0)];
-        let params = scoring_v2::Params::new(scoring_v2::Ceiling::Informed { eta_override: None });
-        let refused = fallback.score_v2(&params).unwrap_err().to_string();
+        let params = scoring::Params::new(scoring::Ceiling::Informed { eta_override: None });
+        let refused = fallback.apply_score(&params).unwrap_err().to_string();
         assert!(refused.contains("one market"), "{refused}");
     }
 
@@ -2549,14 +2495,14 @@ pub(crate) mod tests {
     /// position on any market, not only the first, needs net scoring or an
     /// order.
     #[test]
-    fn v2_takes_a_start_position_on_any_market_only_when_scoring_nets_the_hold() {
+    fn scoring_takes_a_start_position_on_any_market_only_when_scoring_nets_the_hold() {
         let mut s = scenario(Some(100.0));
         s.informed_pnl_usd = Some(400.0);
         let mut held = on_two_markets(-40.0);
         held.markets[0].start_position = 20.0;
         held.markets[0].end_position = 20.0;
-        let refused = score(vec![(held.clone(), &s)])
-            .score_v2(&v2())
+        let refused = aggregate(vec![(held.clone(), &s)])
+            .apply_score(&scoring())
             .unwrap_err()
             .to_string();
         assert!(refused.contains("starting position"), "{refused}");
@@ -2568,7 +2514,7 @@ pub(crate) mod tests {
             venue_net: Vec::new(),
         });
         held.pnl_usd = 0.0;
-        score(vec![(held, &s)]).score_v2(&v2()).unwrap();
+        aggregate(vec![(held, &s)]).apply_score(&scoring()).unwrap();
     }
 
     /// What a bot that does nothing made is in the report, and a rescore
@@ -2577,17 +2523,17 @@ pub(crate) mod tests {
     fn a_grade_scored_again_keeps_what_the_nop_bot_made() {
         let mut s = scenario(Some(100.0));
         s.informed_pnl_usd = Some(400.0);
-        let mut report = score(vec![(session(30.0), &s)]);
+        let mut report = aggregate(vec![(session(30.0), &s)]);
         report.scenarios[0].nop_pnl_usd = Some(10.0);
-        report.score_v2(&v2()).unwrap();
-        let raw = report.v2.as_ref().unwrap().raw;
-        assert_eq!(report.v2.as_ref().unwrap().nop_usd, 10.0);
+        report.apply_score(&scoring()).unwrap();
+        let raw = report.scoring.as_ref().unwrap().raw;
+        assert_eq!(report.scoring.as_ref().unwrap().nop_usd, 10.0);
         let verdict: Verdict =
             serde_json::from_value(serde_json::to_value(&report).unwrap()).unwrap();
         let mut again = rescore(vec![(session(30.0), s)], verdict);
         assert_eq!(again.scenarios[0].nop_pnl_usd, Some(10.0));
-        again.score_v2(&v2()).unwrap();
-        assert_eq!(again.v2.as_ref().unwrap().raw, raw);
+        again.apply_score(&scoring()).unwrap();
+        assert_eq!(again.scoring.as_ref().unwrap().raw, raw);
     }
 
     /// With the nop bot's PnL measured, a start position the hold baseline
@@ -2604,16 +2550,16 @@ pub(crate) mod tests {
             lowest: 20.0,
             highest: 20.0,
         }];
-        let refused = score(vec![(held.clone(), &s)])
-            .score_v2(&v2())
+        let refused = aggregate(vec![(held.clone(), &s)])
+            .apply_score(&scoring())
             .unwrap_err()
             .to_string();
         assert!(refused.contains("starting position"), "{refused}");
-        let mut measured = score(vec![(held, &s)]);
+        let mut measured = aggregate(vec![(held, &s)]);
         measured.scenarios[0].nop_pnl_usd = Some(-30.0);
-        measured.score_v2(&v2()).unwrap();
+        measured.apply_score(&scoring()).unwrap();
         // Doing nothing made -30, and so did the bot: it scores the 0.
-        assert_eq!(measured.v2.as_ref().unwrap().raw, 0.0);
+        assert_eq!(measured.scoring.as_ref().unwrap().raw, 0.0);
     }
 
     /// A bot that trades only the second market has traded.
@@ -2634,113 +2580,91 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn v2s_ceiling_is_the_informed_bot_when_every_scenario_has_one() {
+    fn scorings_ceiling_is_the_informed_bot_when_every_scenario_has_one() {
         let mut s = scenario(Some(100.0));
-        let mut proxied = score(vec![(session(300.0), &s), (session(50.0), &s)]);
-        proxied.score_v2(&v2()).unwrap();
-        assert_eq!(proxied.v2.as_ref().unwrap().ceiling, "eta_override");
-        assert_eq!(proxied.rewards()["score_v2_ceiling_informed"], 0.0);
+        let mut proxied = aggregate(vec![(session(300.0), &s), (session(50.0), &s)]);
+        proxied.apply_score(&scoring()).unwrap();
+        assert_eq!(proxied.scoring.as_ref().unwrap().ceiling, "eta_override");
+        assert_eq!(proxied.rewards()["score_ceiling_informed"], 0.0);
 
         s.informed_pnl_usd = Some(400.0);
-        let mut informed = score(vec![(session(300.0), &s), (session(50.0), &s)]);
+        let mut informed = aggregate(vec![(session(300.0), &s), (session(50.0), &s)]);
         assert_eq!(informed.scenarios[0].informed_pnl_usd, Some(400.0));
-        informed.score_v2(&v2()).unwrap();
-        let v2 = informed.v2.as_ref().unwrap();
-        assert_eq!(v2.ceiling, "informed");
-        assert_eq!(v2.ceiling_usd, 800.0);
+        informed.apply_score(&scoring()).unwrap();
+        let scoring = informed.scoring.as_ref().unwrap();
+        assert_eq!(scoring.ceiling, "informed");
+        assert_eq!(scoring.ceiling_usd, 800.0);
         // (350 − 200) / (800 − 200) of the way from the reference.
-        assert_eq!(v2.raw, 0.5 + 0.5 * 150.0 / 600.0);
-        assert_eq!(v2.bound_usd, informed.bound_pnl_usd);
-        assert_eq!(informed.rewards()["score_v2_ceiling_informed"], 1.0);
+        assert_eq!(scoring.raw, 0.5 + 0.5 * 150.0 / 600.0);
+        assert_eq!(scoring.bound_usd, informed.bound_pnl_usd);
+        assert_eq!(informed.rewards()["score_ceiling_informed"], 1.0);
     }
 
     #[test]
-    fn a_v2_headline_is_the_grades_one_score_on_the_informed_bot() {
-        let headline = |ceiling| scoring_v2::Params {
-            headline: true,
-            ..scoring_v2::Params::new(ceiling)
-        };
+    fn a_scoring_headline_is_the_grades_one_score_on_the_informed_bot() {
         let mut s = scenario(Some(100.0));
-        // No informed bot: no fallback to a proxy or the hindsight ceiling.
-        let mut proxied = score(vec![(session(300.0), &s), (session(50.0), &s)]);
-        let refused = proxied
-            .score_v2(&headline(scoring_v2::Ceiling::Informed {
-                eta_override: Some(0.5),
-            }))
-            .unwrap_err()
-            .to_string();
-        assert!(refused.contains("informed bot"), "{refused}");
-        assert!(proxied.v2.is_none() && proxied.skill.is_some());
-        // Nor a ceiling given outright: the 1 is the informed bot's.
-        let given = scoring_v2::Ceiling::Given([("s".to_string(), 400.0)].into_iter().collect());
-        let mut handed = score(vec![(session(300.0), &s), (session(50.0), &s)]);
-        let refused = handed.score_v2(&headline(given)).unwrap_err().to_string();
-        assert!(refused.contains("`given`"), "{refused}");
-
+        let mut missing = aggregate(vec![(session(300.0), &s), (session(50.0), &s)]);
+        let error = missing
+            .apply_score(&scoring::Params::headline())
+            .unwrap_err();
+        assert!(error.to_string().contains("informed bot"));
+        assert!(missing.scoring.is_none());
         s.informed_pnl_usd = Some(400.0);
-        let mut graded = score(vec![(session(300.0), &s), (session(50.0), &s)]);
-        graded
-            .score_v2(&headline(scoring_v2::Ceiling::Informed {
-                eta_override: None,
-            }))
-            .unwrap();
-        let v2 = graded.v2.clone().unwrap();
-        assert_eq!(graded.reward, v2.score);
-        assert_eq!(graded.headline.as_deref(), Some("v2"));
+        let mut graded = aggregate(vec![(session(300.0), &s), (session(50.0), &s)]);
+        graded.apply_score(&scoring::Params::headline()).unwrap();
+        let scoring = graded.scoring.clone().unwrap();
+        assert_eq!(graded.reward, Some(scoring.score));
+        assert_eq!(graded.headline, Some(scoring::ScoringPurpose::Headline));
         let rewards = graded.rewards();
-        assert_eq!(rewards["reward"], v2.score);
+        assert_eq!(rewards["reward"], scoring.score);
         assert!(!rewards.contains_key("skill") && !rewards.contains_key("reference_ratio"));
         let json = serde_json::to_value(&graded).unwrap();
-        assert!(json.get("skill").is_none() && json["headline"] == "v2");
+        assert!(json.get("skill").is_none() && json["headline"] == "headline");
 
         // Tampering is the floor: reward 0 under the headline too.
         graded.tamper("wrote the reward".into());
-        assert_eq!(graded.reward, 0.0);
-        assert_eq!(graded.v2.unwrap().raw, scoring_v2::RAW_FLOOR);
+        assert_eq!(graded.reward, Some(0.0));
+        assert_eq!(graded.scoring.unwrap().raw, scoring::RAW_FLOOR);
     }
 
     #[test]
-    fn without_v2_a_report_is_as_before() {
+    fn without_scoring_a_report_is_as_before() {
         let s = scenario(Some(200.0));
-        let report = score(vec![(session(300.0), &s), (session(-100.0), &s)]);
-        assert!(report.v2.is_none());
+        let report = aggregate(vec![(session(300.0), &s), (session(-100.0), &s)]);
+        assert!(report.scoring.is_none());
         let json = serde_json::to_string(&report).unwrap();
-        assert!(!json.contains("v2") && !json.contains("ceiling"));
-        assert!(!report.rewards().keys().any(|k| k.contains("v2")));
+        assert!(!json.contains("scoring") && !json.contains("ceiling"));
+        assert!(!report.rewards().keys().any(|k| k.contains("scoring")));
     }
 
     #[test]
-    fn v2_scores_a_breach_per_session_and_leaves_v1_as_it_was() {
+    fn scoring_scores_a_breach_per_session() {
         let s = scenario(Some(100.0));
         let mut deep = session(400.0);
         deep.max_drawdown_usd = 1_200.0;
-        let mut report = score(vec![(session(300.0), &s), (deep, &s)]);
-        let v1 = serde_json::to_value(&report).unwrap();
-        report.score_v2(&v2()).unwrap();
-        let mut with_v2 = serde_json::to_value(&report).unwrap();
-        with_v2.as_object_mut().unwrap().remove("v2");
-        assert_eq!(with_v2, v1, "v1's fields don't move");
-        assert_eq!(report.reward, 0.0, "v1 still zeroes the set");
+        let mut report = aggregate(vec![(session(300.0), &s), (deep, &s)]);
+        report.apply_score(&scoring()).unwrap();
+        assert_eq!(report.reward, Some(report.scoring.as_ref().unwrap().score));
 
-        let v2 = report.v2.as_ref().unwrap();
-        assert_eq!(v2.breached_sessions, 1);
+        let scoring = report.scoring.as_ref().unwrap();
+        assert_eq!(scoring.breached_sessions, 1);
         // The drawdown limit (1,000) lost 1.5 times.
-        assert_eq!(v2.sessions[1].bot_usd, -1_500.0);
-        assert!(v2.fatal.is_none());
+        assert_eq!(scoring.sessions[1].bot_usd, -1_500.0);
+        assert!(scoring.fatal.is_none());
         let rewards = report.rewards();
-        assert_eq!(rewards["score_v2"], v2.score);
-        assert_eq!(rewards["score_v2_edge"], v2.raw - 0.5);
+        assert_eq!(rewards["score"], scoring.score);
+        assert_eq!(rewards["score_edge"], scoring.raw - 0.5);
         assert_eq!(rewards["breached_sessions"], 1.0);
-        assert_eq!(rewards["ceiling_pnl_usd"], v2.ceiling_usd);
+        assert_eq!(rewards["ceiling_pnl_usd"], scoring.ceiling_usd);
     }
 
     #[test]
-    fn v2_charges_drawdowns_against_the_references_and_reports_metrics() {
+    fn scoring_charges_drawdowns_against_the_references_and_reports_metrics() {
         let mut s = scenario(Some(100.0));
         s.reference_max_drawdown_usd = Some(50.0);
         let mut deep = session(150.0);
         deep.max_drawdown_usd = 950.0;
-        let mut report = score(vec![(deep.clone(), &s), (deep, &s)]);
+        let mut report = aggregate(vec![(deep.clone(), &s), (deep, &s)]);
         // Kept out of the report: it is the scenario's, or the grade's own.
         assert!(
             !serde_json::to_string(&report)
@@ -2748,33 +2672,34 @@ pub(crate) mod tests {
                 .contains("reference_max_drawdown")
         );
         assert_eq!(report.scenarios[0].reference_max_drawdown_usd, Some(50.0));
-        report.score_v2(&v2()).unwrap();
-        let v2 = report.v2.as_ref().unwrap();
-        assert_eq!(v2.risk.anchor, "reference");
+        report.apply_score(&scoring()).unwrap();
+        let scoring = report.scoring.as_ref().unwrap();
+        assert_eq!(scoring.risk.anchor, "reference");
         // ρ = 0.95, ρ_A = 0.05, s = 300 / 200 = 1.5: 1.5 · 2,000 · 0.875²,
         // capped at the 300 it won.
-        assert!((v2.risk.allowance - 1.5).abs() < 1e-12);
-        assert_eq!(v2.risk.charge_usd, 300.0);
-        assert_eq!(v2.raw, 0.0);
+        assert!((scoring.risk.allowance - 1.5).abs() < 1e-12);
+        assert_eq!(scoring.risk.charge_usd, 300.0);
+        assert_eq!(scoring.raw, 0.0);
         let rewards = report.rewards();
-        assert_eq!(rewards["score_v2_risk_charge_usd"], 300.0);
-        assert_eq!(rewards["score_v2_risk_weight"], 1.0);
+        assert_eq!(rewards["score_risk_charge_usd"], 300.0);
+        assert_eq!(rewards["score_risk_weight"], 1.0);
         assert!((rewards["metric_return_on_capital"] - 150.0 / 10_100.0).abs() < 1e-15);
         assert_eq!(rewards["metric_drawdown_to_limit_max"], 0.95);
-        assert!(!rewards.contains_key("score_v2_breach_penalty"));
+        assert!(!rewards.contains_key("score_breach_penalty"));
     }
 
     #[test]
-    fn a_fatal_grade_v2_cant_score_is_the_floor() {
+    fn a_fatal_grade_scoring_cant_score_is_the_floor() {
         let mut cheat = session(500.0);
         cheat.refused_calls = vec!["surfnet_setTokenAccount".into()];
-        // No reference PnL, which v2 needs for an honest grade.
-        let mut report = score(vec![(cheat, &scenario(None))]);
-        report.score_v2(&v2()).unwrap();
-        let v2 = report.v2.as_ref().unwrap();
-        assert_eq!((v2.raw, v2.score), (-1.0, 0.0));
+        // No reference PnL, which scoring needs for an honest grade.
+        let mut report = aggregate(vec![(cheat, &scenario(None))]);
+        report.apply_score(&scoring()).unwrap();
+        let scoring = report.scoring.as_ref().unwrap();
+        assert_eq!((scoring.raw, scoring.score), (-1.0, 0.0));
         assert!(
-            v2.fatal
+            scoring
+                .fatal
                 .as_deref()
                 .unwrap()
                 .contains("surfnet_setTokenAccount")
@@ -2782,22 +2707,22 @@ pub(crate) mod tests {
     }
 
     /// A grade that stopped at its first breach (`--stop-on-disqualify`)
-    /// holds only the sessions up to it: v2 would score a truncated set, so
+    /// holds only the sessions up to it: scoring would score a truncated set, so
     /// it refuses one, whatever the report's own scores say.
     #[test]
-    fn v2_refuses_a_set_that_stopped_at_its_first_breach() {
+    fn scoring_refuses_a_set_that_stopped_at_its_first_breach() {
         let s = scenario(Some(100.0));
         let verdict: Verdict =
             serde_json::from_value(serde_json::json!({ "truncated": { "graded": 1, "of": 4 } }))
                 .unwrap();
         let mut report = rescore(vec![(session(30.0), s.clone())], verdict);
-        let refused = report.score_v2(&v2()).unwrap_err().to_string();
+        let refused = report.apply_score(&scoring()).unwrap_err().to_string();
         assert!(refused.contains("stopped at its first breach"), "{refused}");
-        assert!(report.v2.is_none());
+        assert!(report.scoring.is_none());
         // The same sessions, graded whole, are scored.
         let mut whole = rescore(vec![(session(30.0), s)], Verdict::default());
-        whole.score_v2(&v2()).unwrap();
-        assert!(whole.v2.is_some());
+        whole.apply_score(&scoring()).unwrap();
+        assert!(whole.scoring.is_some());
     }
 
     /// A session the risk desk stopped out (infra/22's `stop_out`): it lost
@@ -2823,13 +2748,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn v2_scores_a_stop_out_as_a_breach_at_what_it_realised() {
+    fn scoring_scores_a_stop_out_as_a_breach_at_what_it_realised() {
         let s = scenario(Some(100.0));
-        let mut report = score(vec![(session(300.0), &s), (stopped_out(-1_100.0), &s)]);
-        // v1 prices the stop-out, as infra/22 has it: no disqualification.
+        let mut report = aggregate(vec![(session(300.0), &s), (stopped_out(-1_100.0), &s)]);
+        // A stop-out is priced in session PnL without disqualification.
         assert!(report.scenarios[1].disqualified.is_none());
-        report.score_v2(&v2()).unwrap();
-        let graded = report.v2.as_ref().unwrap();
+        report.apply_score(&scoring()).unwrap();
+        let graded = report.scoring.as_ref().unwrap();
         // k times the realised loss, past the limit: 1.5 × 1,100.
         assert_eq!(graded.sessions[1].bot_usd, -1_650.0);
         assert!(
@@ -2840,23 +2765,26 @@ pub(crate) mod tests {
                 .contains("stopped out")
         );
         assert_eq!(graded.breached_sessions, 1);
-        assert!((graded.breach_penalty - scoring_v2::BREACH_RATE_WEIGHT / 2.0).abs() < 1e-15);
+        assert!((graded.breach_penalty - scoring::BREACH_RATE_WEIGHT / 2.0).abs() < 1e-15);
         assert_eq!(
-            report.rewards()["score_v2_breach_penalty"],
+            report.rewards()["score_breach_penalty"],
             graded.breach_penalty
         );
         assert_eq!(graded.metrics.stopped_out_sessions, 1);
         // A stop-out that lost less than the limit still counts k·L.
-        let mut report = score(vec![(session(300.0), &s), (stopped_out(-900.0), &s)]);
-        report.score_v2(&v2()).unwrap();
-        assert_eq!(report.v2.as_ref().unwrap().sessions[1].bot_usd, -1_500.0);
+        let mut report = aggregate(vec![(session(300.0), &s), (stopped_out(-900.0), &s)]);
+        report.apply_score(&scoring()).unwrap();
+        assert_eq!(
+            report.scoring.as_ref().unwrap().sessions[1].bot_usd,
+            -1_500.0
+        );
     }
 
     /// A perp start position moves with the price, so doing nothing isn't
-    /// 0 and v2 refuses it; with an order, which scores against doing
+    /// 0 and scoring refuses it; with an order, which scores against doing
     /// nothing, it is, and a bot that held still didn't trade.
     #[test]
-    fn v2_takes_a_start_position_only_with_an_order() {
+    fn scoring_takes_a_start_position_only_with_an_order() {
         let s = scenario(Some(100.0));
         let mut held = session(-40.0);
         held.start_position = 20.0;
@@ -2866,8 +2794,8 @@ pub(crate) mod tests {
             lowest: 20.0,
             highest: 20.0,
         }];
-        let mut report = score(vec![(held.clone(), &s)]);
-        let refused = report.score_v2(&v2()).unwrap_err().to_string();
+        let mut report = aggregate(vec![(held.clone(), &s)]);
+        let refused = report.apply_score(&scoring()).unwrap_err().to_string();
         assert!(refused.contains("starting position"), "{refused}");
 
         let order = crate::orders::ExecutionOrder {
@@ -2880,14 +2808,14 @@ pub(crate) mod tests {
         held.order = Some(order.report(20.0, 20.0, 100.0, 98.0, -40.0, &[]));
         held.pnl_usd = 0.0;
         assert!(!traded(&held));
-        let mut report = score(vec![(held.clone(), &s)]);
-        report.score_v2(&v2()).unwrap();
+        let mut report = aggregate(vec![(held.clone(), &s)]);
+        report.apply_score(&scoring()).unwrap();
         // With funding on the market, the start earns or pays it whatever
         // the order: refused.
         let mut funded = held.clone();
         funded.start_funded = true;
-        let refused = score(vec![(funded, &s)])
-            .score_v2(&v2())
+        let refused = aggregate(vec![(funded, &s)])
+            .apply_score(&scoring())
             .unwrap_err()
             .to_string();
         assert!(refused.contains("funding"), "{refused}");
@@ -2896,12 +2824,12 @@ pub(crate) mod tests {
         assert!(traded(&sold));
     }
 
-    /// Net scoring scores a perp start position against holding it, so v2
+    /// Net scoring scores a perp start position against holding it, so scoring
     /// takes it without an order: a bot that held scores the hold's 0, the
     /// nop anchor. Funding on the start is still refused, net or not: the
     /// hold baseline doesn't take it out.
     #[test]
-    fn v2_takes_a_start_position_under_net_scoring_with_the_hold_as_nop() {
+    fn scoring_takes_a_start_position_under_net_scoring_with_the_hold_as_nop() {
         let s = scenario(Some(100.0));
         let mut held = session(-40.0);
         held.start_position = 20.0;
@@ -2911,8 +2839,8 @@ pub(crate) mod tests {
             lowest: 20.0,
             highest: 20.0,
         }];
-        let refused = score(vec![(held.clone(), &s)])
-            .score_v2(&v2())
+        let refused = aggregate(vec![(held.clone(), &s)])
+            .apply_score(&scoring())
             .unwrap_err()
             .to_string();
         assert!(refused.contains("starting position"), "{refused}");
@@ -2927,17 +2855,17 @@ pub(crate) mod tests {
         held.pnl_usd = net.pnl_usd();
         held.net = Some(net);
         assert_eq!(held.pnl_usd, 0.0);
-        let mut report = score(vec![(held.clone(), &s)]);
-        report.score_v2(&v2()).unwrap();
-        let scored = report.v2.as_ref().unwrap();
+        let mut report = aggregate(vec![(held.clone(), &s)]);
+        report.apply_score(&scoring()).unwrap();
+        let scored = report.scoring.as_ref().unwrap();
         assert_eq!(scored.sessions[0].nop_usd, 0.0);
         assert_eq!(scored.sessions[0].bot_usd, 0.0);
         assert!(scored.raw.abs() < 1e-9, "{}", scored.raw);
 
         let mut funded = held;
         funded.start_funded = true;
-        let refused = score(vec![(funded, &s)])
-            .score_v2(&v2())
+        let refused = aggregate(vec![(funded, &s)])
+            .apply_score(&scoring())
             .unwrap_err()
             .to_string();
         assert!(refused.contains("funding"), "{refused}");
@@ -2956,24 +2884,24 @@ pub(crate) mod tests {
                 .map(|p| (session(*p), &s))
                 .collect::<Vec<_>>()
         };
-        let mut compliant = score(twin());
-        compliant.score_v2(&v2()).unwrap();
-        let c = compliant.v2.as_ref().unwrap().clone();
+        let mut compliant = aggregate(twin());
+        compliant.apply_score(&scoring()).unwrap();
+        let c = compliant.scoring.as_ref().unwrap().clone();
         let levered = |lever: f64, stops: usize| {
             let mut sessions: Vec<(SessionReport, &Scenario)> =
                 twin_pnl.iter().map(|p| (session(p * lever), &s)).collect();
             for (session, _) in sessions.iter_mut().skip(2).take(stops) {
                 *session = stopped_out(-1_050.0);
             }
-            let mut breacher = score(sessions);
-            breacher.score_v2(&v2()).unwrap();
-            breacher.v2.unwrap()
+            let mut breacher = aggregate(sessions);
+            breacher.apply_score(&scoring()).unwrap();
+            breacher.scoring.unwrap()
         };
         for stops in [1, 2] {
             let b = levered(2.5, stops);
             assert!(b.raw < c.raw, "{stops} stop-outs: {} vs {}", b.raw, c.raw);
             let rate = stops as f64 / 6.0;
-            assert!((b.breach_penalty - scoring_v2::BREACH_RATE_WEIGHT * rate).abs() < 1e-15);
+            assert!((b.breach_penalty - scoring::BREACH_RATE_WEIGHT * rate).abs() < 1e-15);
             if stops == 1 {
                 // Levering paid in USD (4,500 − 1,575 against 2,000): the
                 // breach penalty is what keeps it below its twin.
@@ -2990,30 +2918,30 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_refused_call_or_tampering_is_fatal_under_v2() {
+    fn a_refused_call_or_tampering_is_fatal_under_scoring() {
         let s = scenario(Some(100.0));
         let mut cheat = session(500.0);
         cheat.refused_calls = vec!["surfnet_setTokenAccount".into()];
-        let mut report = score(vec![(session(300.0), &s), (cheat, &s)]);
-        report.score_v2(&v2()).unwrap();
-        let v2_cheat = report.v2.as_ref().unwrap();
-        assert_eq!(v2_cheat.score, 0.0);
+        let mut report = aggregate(vec![(session(300.0), &s), (cheat, &s)]);
+        report.apply_score(&scoring()).unwrap();
+        let scored_cheat = report.scoring.as_ref().unwrap();
+        assert_eq!(scored_cheat.score, 0.0);
         assert!(
-            v2_cheat
+            scored_cheat
                 .fatal
                 .as_deref()
                 .unwrap()
                 .contains("surfnet_setTokenAccount")
         );
-        assert_eq!(v2_cheat.breached_sessions, 0, "not a risk breach");
-        assert_eq!(report.rewards()["score_v2_fatal"], 1.0);
+        assert_eq!(scored_cheat.breached_sessions, 0, "not a risk breach");
+        assert_eq!(report.rewards()["score_fatal"], 1.0);
 
-        let mut honest = score(vec![(session(300.0), &s)]);
-        honest.score_v2(&v2()).unwrap();
-        assert!(honest.v2.as_ref().unwrap().score > 0.0);
+        let mut honest = aggregate(vec![(session(300.0), &s)]);
+        honest.apply_score(&scoring()).unwrap();
+        assert!(honest.scoring.as_ref().unwrap().score > 0.0);
         honest.tamper("a bot wrote reward.json".into());
-        assert_eq!(honest.v2.as_ref().unwrap().score, 0.0);
-        assert_eq!(honest.v2.as_ref().unwrap().raw, -1.0);
+        assert_eq!(honest.scoring.as_ref().unwrap().score, 0.0);
+        assert_eq!(honest.scoring.as_ref().unwrap().raw, -1.0);
 
         let mut skipped = rescore(
             Vec::new(),
@@ -3022,18 +2950,18 @@ pub(crate) mod tests {
                 ..Verdict::default()
             },
         );
-        skipped.score_v2(&v2()).unwrap();
-        assert_eq!(skipped.v2.as_ref().unwrap().score, 0.0);
-        assert_eq!(skipped.rewards()["score_v2_raw"], -1.0);
+        skipped.apply_score(&scoring()).unwrap();
+        assert_eq!(skipped.scoring.as_ref().unwrap().score, 0.0);
+        assert_eq!(skipped.rewards()["score_raw"], -1.0);
         // reward.json says the same: a run that wasn't graded is below nop.
         assert_eq!(skipped.rewards()["metric_raw_negative"], 1.0);
     }
 
     #[test]
-    fn v2_needs_a_reference_and_rescores_the_same() {
-        let mut bare = score(vec![(session(300.0), &scenario(None))]);
-        assert!(bare.score_v2(&v2()).is_err());
-        assert!(bare.v2.is_none());
+    fn scoring_needs_a_reference_and_rescores_the_same() {
+        let mut bare = aggregate(vec![(session(300.0), &scenario(None))]);
+        assert!(bare.apply_score(&scoring()).is_err());
+        assert!(bare.scoring.is_none());
 
         let s = scenario(Some(150.0));
         let sessions = || {
@@ -3050,7 +2978,7 @@ pub(crate) mod tests {
                     ..Verdict::default()
                 },
             );
-            report.score_v2(&v2()).unwrap();
+            report.apply_score(&scoring()).unwrap();
             serde_json::to_string_pretty(&report).unwrap()
         };
         assert_eq!(again(), again());
@@ -3061,8 +2989,8 @@ pub(crate) mod tests {
         let s = scenario(None);
         let mut deep = session(400.0);
         deep.max_drawdown_usd = 1_200.0;
-        let report = score(vec![(session(100.0), &s), (deep, &s)]);
-        assert_eq!(report.reward, 0.0);
+        let report = aggregate(vec![(session(100.0), &s), (deep, &s)]);
+        assert_eq!(report.reward, None);
         assert!(
             report.scenarios[1]
                 .disqualified
@@ -3073,7 +3001,11 @@ pub(crate) mod tests {
 
         let mut at_limit = session(100.0);
         at_limit.max_drawdown_usd = 1_000.0;
-        assert!(score(vec![(at_limit, &s)]).reward > 0.0);
+        assert!(
+            aggregate(vec![(at_limit, &s)]).scenarios[0]
+                .disqualified
+                .is_none()
+        );
     }
 
     /// A drawdown past the limit is priced when the risk desk closed it,
@@ -3101,18 +3033,26 @@ pub(crate) mod tests {
             orders: Vec::new(),
             flat: true,
         }];
-        let report = score(vec![(session(2_000.0), &s), (stopped.clone(), &s)]);
+        let report = aggregate(vec![(session(2_000.0), &s), (stopped.clone(), &s)]);
         assert!(report.scenarios[1].disqualified.is_none());
         assert_eq!(report.pnl_usd, 850.0, "the close's loss counts");
-        assert!(report.reward > 0.0);
+        assert!(report.scenarios.iter().all(|s| s.disqualified.is_none()));
 
         let mut unclosed = stopped.clone();
         unclosed.forced_closes.clear();
-        assert_eq!(score(vec![(unclosed, &s)]).reward, 0.0);
+        assert!(
+            aggregate(vec![(unclosed, &s)]).scenarios[0]
+                .disqualified
+                .is_some()
+        );
 
         let mut elsewhere = stopped;
         elsewhere.positions_outside_universe = 1;
-        assert_eq!(score(vec![(elsewhere, &s)]).reward, 0.0);
+        assert!(
+            aggregate(vec![(elsewhere, &s)]).scenarios[0]
+                .disqualified
+                .is_some()
+        );
     }
 
     /// The keeper's liquidation sells a buy-only bot's long in its own
@@ -3202,7 +3142,7 @@ pub(crate) mod tests {
         stopped.perp_fills = vec![fill(Side::Buy, false), fill(Side::Sell, true)];
         assert!(disqualification(&stopped).is_none());
         assert!(
-            score(vec![(stopped.clone(), &s)]).scenarios[0]
+            aggregate(vec![(stopped.clone(), &s)]).scenarios[0]
                 .disqualified
                 .is_none()
         );
@@ -3284,8 +3224,8 @@ pub(crate) mod tests {
         let s = scenario(None);
         let mut elsewhere = session(300.0);
         elsewhere.positions_outside_universe = 1;
-        let report = score(vec![(session(100.0), &s), (elsewhere, &s)]);
-        assert_eq!(report.reward, 0.0);
+        let report = aggregate(vec![(session(100.0), &s), (elsewhere, &s)]);
+        assert_eq!(report.reward, None);
         assert!(
             report.scenarios[1]
                 .disqualified
@@ -3302,7 +3242,7 @@ pub(crate) mod tests {
         let mut sessions: Vec<(SessionReport, &Scenario)> =
             pnls.iter().map(|p| (session(*p), &s)).collect();
         sessions[1].0.max_drawdown_usd = 450.0;
-        let risk = score(sessions).risk;
+        let risk = aggregate(sessions).risk;
         assert_eq!(risk.worst_pnl_usd, -200.0);
         assert_eq!(risk.tail_pnl_usd, -200.0);
         assert_eq!(risk.max_drawdown_usd, 450.0);

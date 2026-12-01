@@ -1,4 +1,4 @@
-//! Informed bot (scoring v2's 1): the reference's maker, told the session's
+//! Informed bot (scoring's 1): the reference's maker, told the session's
 //! latent state (`MTX_REGIME`): which wallets are the informed takers, and
 //! the process they trade by (they see the price `informed_horizon_slots`
 //! ahead, right `informed_hit_rate` of the time).

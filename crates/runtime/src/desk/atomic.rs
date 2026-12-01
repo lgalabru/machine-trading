@@ -69,17 +69,29 @@ pub async fn build<'a>(
     let lines: Vec<(&Planned, &dyn Seat)> = group.iter().zip(seats.iter().copied()).collect();
     let flashes: Vec<_> = lines
         .iter()
-        .filter(|(p, _)| matches!(p.action, Action::Flash { .. }))
+        .filter(|(p, _)| {
+            matches!(
+                p.action,
+                Action::Lending(mtx_kit::LendingAction::Flash { .. })
+            )
+        })
         .collect();
     if flashes.len() > 1 {
         return Err("a group holds at most one flash loan".into());
     }
-    let pushes = built(lines.iter().filter(|(p, _)| p.action == Action::PushPrice)).await?;
-    let body = built(
+    let pushes = built(
         lines
             .iter()
-            .filter(|(p, _)| !matches!(p.action, Action::Flash { .. } | Action::PushPrice)),
+            .filter(|(p, _)| p.action == Action::Lending(mtx_kit::LendingAction::PushPrice)),
     )
+    .await?;
+    let body = built(lines.iter().filter(|(p, _)| {
+        !matches!(
+            p.action,
+            Action::Lending(mtx_kit::LendingAction::Flash { .. })
+                | Action::Lending(mtx_kit::LendingAction::PushPrice)
+        )
+    }))
     .await?;
     let price = options.and_then(|o| o.cu_price);
     let budget = 1 + usize::from(price.is_some());
@@ -221,7 +233,7 @@ mod tests {
         }
 
         fn executes(&self, action: &Action) -> bool {
-            matches!(action, Action::Swap { .. })
+            matches!(action, Action::Pool(mtx_kit::PoolAction::Swap { .. }))
         }
 
         async fn send(&self, _planned: &Planned) -> Sent {
@@ -340,12 +352,12 @@ mod tests {
     }
 
     fn swap(side: Side) -> Action {
-        Action::Swap {
+        Action::Pool(mtx_kit::PoolAction::Swap {
             side,
             amount: 10.0,
             unit: AmountUnit::Base,
             limit: 150.0,
-        }
+        })
     }
 
     /// A flash-funded route with a price push, as a strategy may write it:
@@ -356,10 +368,15 @@ mod tests {
             planned(
                 1,
                 "kamino:money-market:SOL",
-                Action::Flash { amount: 10.0 },
+                Action::Lending(mtx_kit::LendingAction::Flash { amount: 10.0 }),
                 options,
             ),
-            planned(2, "kamino:money-market:SOL", Action::PushPrice, options),
+            planned(
+                2,
+                "kamino:money-market:SOL",
+                Action::Lending(mtx_kit::LendingAction::PushPrice),
+                options,
+            ),
             planned(3, "raydium:amm:B", swap(Side::Bid), options),
         ]
     }
@@ -510,7 +527,7 @@ mod tests {
 
         // An action the venue doesn't execute.
         let mut wrong = route(options);
-        wrong[0].action = Action::Flash { amount: 1.0 };
+        wrong[0].action = Action::Lending(mtx_kit::LendingAction::Flash { amount: 1.0 });
         let refused = build(&wrong, |v| seat_in(&seats, v), None).await;
         assert!(
             refused
@@ -520,7 +537,7 @@ mod tests {
 
         // Two flash loans.
         let mut two = route(options);
-        two[2].action = Action::Flash { amount: 1.0 };
+        two[2].action = Action::Lending(mtx_kit::LendingAction::Flash { amount: 1.0 });
         let refused = build(&two, |v| seat_in(&seats, v), None).await;
         assert_eq!(
             refused.err().as_deref(),

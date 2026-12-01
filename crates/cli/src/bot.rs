@@ -292,7 +292,7 @@ pub async fn practice(options: Practice<'_>) -> Result<String> {
         if scenarios.len() == 1 { "" } else { "s" },
         logs.display()
     );
-    let report = grade::grade(GradeOptions {
+    let mut report = grade::grade(GradeOptions {
         snapshot_dir: &snapshot,
         bot_dir: &dir,
         scenarios: &scenarios,
@@ -310,11 +310,12 @@ pub async fn practice(options: Practice<'_>) -> Result<String> {
         trusted: false,
         observer: None,
         keys: &mtx_grader::keys::SessionKeys::random(),
-        v2_sessions: false,
+        scoring_sessions: true,
         host: None,
         anchors_from: None,
     })
     .await?;
+    report.apply_score(&mtx_grader::scoring::Params::headline())?;
     if options.json {
         return Ok(serde_json::to_string_pretty(&report)?);
     }
@@ -356,18 +357,13 @@ fn summary(report: &GradeReport, logs: &Path) -> String {
         );
     }
     let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "reward {:.3}   (your PnL {} over the hindsight bound ${:.0})",
-        report.reward,
-        usd(report.pnl_usd),
-        report.bound_pnl_usd
-    );
-    if let Some(skill) = report.skill {
+    if let Some(reward) = report.reward {
         let _ = writeln!(
             out,
-            "skill  {skill:.2}    (your PnL over the reference bot's: 1 matches it)"
+            "score {reward:.3}   (0 nop, 0.5 reference, 1 informed, before penalties)"
         );
+    } else {
+        let _ = writeln!(out, "unscored session evidence");
     }
     let risk = &report.risk;
     let _ = writeln!(

@@ -28,7 +28,7 @@ summary = "collects Phoenix's funding on SOL's premium, measured on mainnet, whe
 skill = "prices the carry Phoenix will actually pay on the session's clock, weighs it against what trading costs, and reads how rich this session's basis is"
 # Lines only the answers hold, for `just leak-audit`.
 leak_needles = ["what a desk that had watched SOL's basis for days would know", "a slow basis and no view"]
-headline = "v2"
+headline = "headline"
 
 [verifier]
 # Seventy-two hidden sessions drawn from the batch's secret, graded with
@@ -38,7 +38,7 @@ headline = "v2"
 # seconds), then the world moves only between the bot's turns, so a
 # session takes as long as the bot thinks: about a minute and a half for
 # the anchors (1,440 to 1,920 slots), a few minutes at worst. Every session
-# is graded, a breached one too (scoring v2).
+# is graded, a breached one too (scoring).
 timeout_sec = 21600.0
 environment_mode = "separate"
 # The grader replays everything from the snapshot; it needs no network, and

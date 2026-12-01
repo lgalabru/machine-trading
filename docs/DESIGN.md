@@ -288,3 +288,17 @@ intent, never an exemption from a mandate or risk check.
 System prerequisites use `inbox::Kind::Requirement`. Human responses cannot
 satisfy them. Hosts record completion only from the authoritative evidence
 for that prerequisite, such as fresh finalized deployment readiness.
+
+## One benchmark scorer
+
+The benchmark uses one formula with two purposes. Headline scores require
+reference and informed anchors. Diagnostic scores may substitute an analysis
+ceiling but cannot certify a task. The type separates those choices before
+scoring begins. Session aggregation does not compute a fallback reward.
+Reports and rescoring use the same scorer and retain a scoring-spec hash.
+See the [contract](CONTRACTS.md#scoring) and [migration](scoring-migration.md).
+
+Submission is separate from execution. The runtime keeps a submitted signature
+while awaiting a receipt, and never counts it as landed merely because the
+transport accepted it. Gate verdicts similarly separate absent failure from
+complete evidence: missing checks produce `incomplete`.

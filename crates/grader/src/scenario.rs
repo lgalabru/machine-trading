@@ -130,8 +130,8 @@ pub struct Scenario {
     /// Written by `mtx calibrate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_pnl_usd: Option<f64>,
-    /// PnL the task's informed bot makes on this scenario: scoring v2's 1
-    /// (see [`crate::scoring_v2`]). It knows everything the task's data could
+    /// PnL the task's informed bot makes on this scenario: scoring's 1
+    /// (see [`crate::scoring`]). It knows everything the task's data could
     /// tell (the informed takers, the regime, the fair-value model, the
     /// funding process, the costs) but not the session's randomness. Written
     /// by `mtx calibrate --informed`.
@@ -139,7 +139,7 @@ pub struct Scenario {
     pub informed_pnl_usd: Option<f64>,
     /// The deepest the reference's and the informed bot's accounts fell
     /// below their running peaks on this scenario: the anchor of scoring
-    /// v2's near-breach charge. Written by `mtx calibrate` (`--informed`)
+    /// the near-breach charge. Written by `mtx calibrate` (`--informed`)
     /// with the PnL; a grade that runs the reference measures its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_max_drawdown_usd: Option<f64>,
@@ -483,8 +483,8 @@ impl Scenario {
     /// takes off: an RFQ desk starts with the asset, and its move is the
     /// desk's PnL unless the session is scored over the idle desk. (A perp
     /// start position is scored against holding it by `scoring.net` or an
-    /// order.) The 0 of scoring v2's scale is then what doing nothing makes,
-    /// measured (see [`crate::grade::GradeOptions::v2_sessions`]).
+    /// order.) The 0 of scoring's scale is then what doing nothing makes,
+    /// measured (see [`crate::grade::GradeOptions::scoring_sessions`]).
     pub fn nop_may_pay(&self) -> bool {
         self.actors
             .as_ref()

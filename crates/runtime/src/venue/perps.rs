@@ -254,7 +254,11 @@ impl PerpSeat {
         };
         match result {
             Ok(signature) => Sent {
-                state: mtx_kit::SendState::Landed(signature.to_string()),
+                state: if self.pooled {
+                    mtx_kit::SendState::Submitted(signature.to_string())
+                } else {
+                    mtx_kit::SendState::Landed(signature.to_string())
+                },
                 sent: true,
             },
             Err(e) => Sent {
@@ -276,21 +280,23 @@ impl Seat for PerpSeat {
     }
 
     async fn send(&self, planned: &Planned) -> Sent {
-        if matches!(planned.action, Action::CancelAll) {
+        if matches!(planned.action, Action::Book(mtx_kit::BookAction::CancelAll)) {
             return self.cancel_all_planned().await;
         }
         let known_top = match (&self.top, &planned.action) {
-            (Some(reads), Action::PostOnly { .. }) => match reads.top().await {
-                Ok(top) => Some(top),
-                Err(error) => {
-                    return Sent {
-                        state: mtx_kit::SendState::NotSent(format!(
-                            "post-only: couldn't read the book to check it: {error}"
-                        )),
-                        sent: false,
-                    };
+            (Some(reads), Action::Book(mtx_kit::BookAction::PostOnly { .. })) => {
+                match reads.top().await {
+                    Ok(top) => Some(top),
+                    Err(error) => {
+                        return Sent {
+                            state: mtx_kit::SendState::NotSent(format!(
+                                "post-only: couldn't read the book to check it: {error}"
+                            )),
+                            sent: false,
+                        };
+                    }
                 }
-            },
+            }
             _ => None,
         };
         self.trader.send_planned_at(planned, known_top).await
@@ -672,7 +678,7 @@ mod exit_tests {
                 line: 0,
                 venue: None,
                 client_id: None,
-                action: Action::CancelAll,
+                action: Action::Book(mtx_kit::BookAction::CancelAll),
                 reduce_only: false,
                 expires_slot: None,
                 tx: None,

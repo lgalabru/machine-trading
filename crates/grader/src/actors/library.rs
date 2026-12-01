@@ -717,6 +717,16 @@ pub struct ActorTally {
     pub signatures: Vec<String>,
 }
 
+/// Closed action vocabulary of the actor execution tape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TapeAction {
+    Take,
+    Rest,
+    Cancel,
+    Swap,
+}
+
 /// One action, as the chain shows it: who, what, at which slot into the
 /// session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -724,7 +734,7 @@ pub struct TapeEntry {
     pub at: u64,
     pub wallet: String,
     /// `take`, `rest`, `cancel` or `swap` (an RFQ fill, with the bot).
-    pub action: String,
+    pub action: TapeAction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -903,11 +913,11 @@ impl Wallet {
         self.seat.as_ref()
     }
 
-    fn entry(&self, at: u64, action: &str, ok: bool) -> TapeEntry {
+    fn entry(&self, at: u64, action: TapeAction, ok: bool) -> TapeEntry {
         TapeEntry {
             at,
             wallet: self.pubkey.to_string(),
-            action: action.into(),
+            action,
             side: None,
             price_usd: None,
             size: None,
@@ -926,7 +936,7 @@ impl Wallet {
             side: Some(side_name(side)),
             price_usd: Some(limit),
             size: Some(size),
-            ..self.entry(at, "take", sent.is_ok())
+            ..self.entry(at, TapeAction::Take, sent.is_ok())
         };
         self.ledger.note(self.actor, entry, Done::Took(side));
         sent.is_ok()
@@ -942,7 +952,7 @@ impl Wallet {
             side: Some(side_name(side)),
             price_usd: Some(price),
             size: Some(size),
-            ..self.entry(at, "rest", sent.is_ok())
+            ..self.entry(at, TapeAction::Rest, sent.is_ok())
         };
         self.ledger.note(self.actor, entry, Done::Placed);
         sent.is_ok()
@@ -956,7 +966,7 @@ impl Wallet {
         }
         self.ledger.note(
             self.actor,
-            self.entry(at, "cancel", sent.is_ok()),
+            self.entry(at, TapeAction::Cancel, sent.is_ok()),
             Done::Cancelled,
         );
         sent.is_ok()
@@ -977,7 +987,7 @@ impl Wallet {
             price_usd: Some(price),
             size: Some(size),
             signature: settled.as_ref().ok().cloned(),
-            ..self.entry(at, "swap", settled.is_ok())
+            ..self.entry(at, TapeAction::Swap, settled.is_ok())
         };
         self.ledger.note(self.actor, entry, Done::Took(side));
         settled.is_ok()

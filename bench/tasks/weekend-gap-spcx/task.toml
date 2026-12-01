@@ -29,7 +29,7 @@ summary = "positions the SPCX perp into the weekend's reopen, on a weekend measu
 skill = "knows what the reopen keeps of a weekend's move, tells the traders who know where it opens from the ones who don't, and sizes for the open's spread"
 # Lines only the answers hold, for `just leak-audit`.
 leak_needles = ["takes a position against the fifth it expects back", "each wallet's net flow over the last stretch is a vote"]
-headline = "v2"
+headline = "headline"
 
 [verifier]
 # Seventy-two hidden sessions drawn from the batch's secret, graded with
@@ -38,7 +38,7 @@ headline = "v2"
 # only between the bot's turns, so a session takes as long as the bot
 # thinks: under a minute for most bots, under four at worst (half a second
 # a step over 400 steps). Every session is graded, a breached one too
-# (scoring v2).
+# (scoring).
 timeout_sec = 18000.0
 environment_mode = "separate"
 # The grader replays everything from the snapshot; it needs no network, and

@@ -3,7 +3,7 @@
 # (MTX_EVAL_SEED, passed by Harbor from the host; the task never holds it).
 # The grader runs the reference and the informed bot on the same sessions
 # first, starts an offline surfnet per session, runs the bot as a strategy
-# component, and writes the reward: scoring v2, 0 for doing nothing, 0.5 for
+# component, and writes the reward: scoring, 0 for doing nothing, 0.5 for
 # the reference, 1 for the informed bot.
 set -euo pipefail
 
@@ -36,7 +36,7 @@ fi
 # is the one they'd give one at a time. Up to four, as many as the
 # verifier's 4 CPUs keep busy. The anchors are trusted: their sessions run
 # four at a time, before the bot's.
-# The informed bot, v2's 1, runs on the same sessions after the reference,
+# The informed bot, the 1 anchor, runs on the same sessions after the reference,
 # told each session's latent state (each searcher's latency, size and bid
 # rule, the calm flow's rate; never the orders or their chunks); the bot is
 # told nothing.
@@ -47,8 +47,8 @@ mtx grade \
   --reference /opt/mtx/anchors/backrun-sol-usdc \
   --anchor-jobs 4 \
   --jobs 4 \
-  --scoring v2-headline \
-  --v2-sessions \
+  --scoring headline \
+  --scoring-sessions \
   --components-only \
   --snapshot "$MTX_SNAPSHOT" \
   --bot /app/bot \

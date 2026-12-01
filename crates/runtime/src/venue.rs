@@ -200,7 +200,7 @@ pub trait Market: Send + Sync {
 pub struct SeatChain {
     pub chain: std::sync::Arc<dyn ChainClient>,
     /// The chain pools sends rather than landing them: a send reports
-    /// [`SendState::Landed`] with its signature at once, which the desk
+    /// [`SendState::Submitted`] with its signature at once, which the desk
     /// then follows to its fate, as a perp seat's under the transaction
     /// layer does.
     pub pooled: bool,
@@ -319,7 +319,7 @@ pub async fn sent_plan(chain: &dyn ChainClient, signer: &Keypair, plan: &Transac
 }
 
 /// Sign and send `plan` as `signer` ([`send_plan`]) into a pool that lands
-/// it later: its signature as [`SendState::Landed`], which the desk follows
+/// it later: its signature as [`SendState::Submitted`], which the desk follows
 /// to its fate, or why it wasn't sent.
 pub async fn pooled_plan(
     chain: &dyn ChainClient,
@@ -328,7 +328,7 @@ pub async fn pooled_plan(
 ) -> Sent {
     match send_plan(chain, signer, plan).await {
         Ok(signature) => Sent {
-            state: SendState::Landed(signature.to_string()),
+            state: SendState::Submitted(signature.to_string()),
             sent: true,
         },
         Err(reason) => Sent {
@@ -365,7 +365,7 @@ pub async fn landed(chain: &dyn ChainClient, signature: Signature) -> SendState 
             },
         },
         // Not yet in a block, or not readable yet: the step after says.
-        Ok(None) | Err(_) => SendState::Delayed,
+        Ok(None) | Err(_) => SendState::Submitted(signature.to_string()),
     }
 }
 
@@ -397,7 +397,7 @@ pub trait Seat: Send + Sync {
         Err(NOT_BUILT.into())
     }
 
-    /// The flash loan `planned` (an [`Action::Flash`]) asks for, for an
+    /// The flash loan `planned` (an [`LendingAction::Flash`]) asks for, for an
     /// atomic group whose transaction will hold [`Flash::borrow`]'s first
     /// instruction at index `at`, so the repay can name the borrow. A seat
     /// that lends nothing answers [`NOT_BUILT`].

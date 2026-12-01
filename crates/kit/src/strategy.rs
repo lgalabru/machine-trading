@@ -768,6 +768,10 @@ pub struct SendStatus {
 /// What became of an order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SendState {
+    /// Accepted for submission; execution has not been observed.
+    Submitted(String),
+    /// An off-chain RFQ response was accepted; this is not a transaction receipt.
+    Responded(String),
     /// It executed: its signature.
     Landed(String),
     /// It was sent, or checked, and failed: why, and, if it ran on chain,
@@ -794,7 +798,8 @@ impl SendState {
     pub fn reason(&self) -> Option<&str> {
         match self {
             SendState::Failed { reason, .. } | SendState::NotSent(reason) => Some(reason),
-            SendState::Landed(_) => None,
+            SendState::Landed(_) | SendState::Responded(_) => None,
+            SendState::Submitted(_) => Some("submitted"),
             SendState::Delayed => Some("delayed"),
             SendState::Expired => Some("expired"),
         }
@@ -1386,6 +1391,15 @@ impl Orders {
 /// that isn't an order, as the sheet gave it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    Book(BookAction),
+    Rfq(RfqAction),
+    Pool(PoolAction),
+    Lending(LendingAction),
+}
+
+/// Orders supported by the book execution family.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BookAction {
     Market {
         side: Side,
         size: f64,
@@ -1396,7 +1410,7 @@ pub enum Action {
         price: f64,
         size: f64,
     },
-    /// A resting order that takes nothing: not placed if it would cross.
+    /// Never takes liquidity; not placed if it would cross.
     PostOnly {
         side: Side,
         price: f64,
@@ -1406,13 +1420,22 @@ pub enum Action {
     Cancel {
         client_id: u64,
     },
-    /// A quote answering a request.
+}
+
+/// Orders supported by the rfq execution family.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RfqAction {
     Respond {
         id: String,
         bid: Option<f64>,
         ask: Option<f64>,
         size: Option<f64>,
     },
+}
+
+/// Orders supported by the pool execution family.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PoolAction {
     Swap {
         side: Side,
         amount: f64,
@@ -1432,6 +1455,11 @@ pub enum Action {
         min_base: Option<f64>,
         min_quote: Option<f64>,
     },
+}
+
+/// Orders supported by the lending execution family.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LendingAction {
     Deposit {
         amount: Option<f64>,
     },
@@ -1450,12 +1478,11 @@ pub enum Action {
         repay: f64,
         min_received: Option<f64>,
     },
-    /// A flash loan of `amount` of a lending reserve's asset, for the
-    /// atomic group it is in.
+    /// A loan repaid within its atomic transaction group.
     Flash {
         amount: f64,
     },
-    /// A refresh of a lending reserve's oracle prices.
+    /// Refresh the reserve oracle before lending operations.
     PushPrice,
 }
 
@@ -1506,7 +1533,7 @@ pub fn plan(intents: &[Intent], market: &Market) -> (Vec<Action>, Vec<String>) {
 ///   position, and the orders resting on its side, count as filled; earlier
 ///   orders that grow it count as not filled.
 /// - An immediate-or-cancel limit order is a market order bounded by its
-///   price; a post-only one rests as [`Action::PostOnly`]. A quote may be
+///   price; a post-only one rests as [`BookAction::PostOnly`]. A quote may be
 ///   post-only.
 /// - A swap is cut as a market order; one counted in the quote asset is
 ///   counted in base units at its limit price.
@@ -1833,11 +1860,11 @@ fn plan_lines<'a>(
                             Side::Bid => mark * (1.0 + execution.slippage_bps / 10_000.0),
                             Side::Ask => mark * (1.0 - execution.slippage_bps / 10_000.0),
                         };
-                        push(Action::Market {
+                        push(Action::Book(crate::BookAction::Market {
                             side,
                             size,
                             limit: round_cents(limit),
-                        });
+                        }));
                         l.took(side, size);
                         missing -= signed(side, size);
                     }
@@ -1846,7 +1873,11 @@ fn plan_lines<'a>(
                     let size = cut(size, room(l, side), "market order", &mut notes);
                     let size = reduce(size, l, side, "market order", &mut notes);
                     if size > 0.0 {
-                        push(Action::Market { side, size, limit });
+                        push(Action::Book(crate::BookAction::Market {
+                            side,
+                            size,
+                            limit,
+                        }));
                         l.took(side, size);
                     }
                 }
@@ -1871,7 +1902,7 @@ fn plan_lines<'a>(
                     let size = cut(base, room(l, side), "swap", &mut notes);
                     let size = reduce(size, l, side, "swap", &mut notes);
                     if size > 0.0 {
-                        push(Action::Swap {
+                        push(Action::Pool(crate::PoolAction::Swap {
                             side,
                             amount: if size < base {
                                 amount * size / base
@@ -1880,7 +1911,7 @@ fn plan_lines<'a>(
                             },
                             unit,
                             limit,
-                        });
+                        }));
                         l.took(side, size);
                     }
                 }
@@ -1890,18 +1921,18 @@ fn plan_lines<'a>(
                     if size > 0.0 {
                         match options.time_in_force {
                             TimeInForce::Ioc => {
-                                push(Action::Market {
+                                push(Action::Book(crate::BookAction::Market {
                                     side,
                                     size,
                                     limit: price,
-                                });
+                                }));
                                 l.took(side, size);
                             }
                             tif => {
                                 push(if tif == TimeInForce::PostOnly {
-                                    Action::PostOnly { side, price, size }
+                                    Action::Book(crate::BookAction::PostOnly { side, price, size })
                                 } else {
-                                    Action::Limit { side, price, size }
+                                    Action::Book(crate::BookAction::Limit { side, price, size })
                                 });
                                 match side {
                                     Side::Bid => l.bids += size,
@@ -1918,12 +1949,12 @@ fn plan_lines<'a>(
                     let post_only = options.time_in_force == TimeInForce::PostOnly;
                     let rest = |side, price, size| {
                         if post_only {
-                            Action::PostOnly { side, price, size }
+                            Action::Book(crate::BookAction::PostOnly { side, price, size })
                         } else {
-                            Action::Limit { side, price, size }
+                            Action::Book(crate::BookAction::Limit { side, price, size })
                         }
                     };
-                    push(Action::CancelAll);
+                    push(Action::Book(crate::BookAction::CancelAll));
                     (l.bids, l.asks) = (0.0, 0.0);
                     let bid_size = cut(size, room(l, Side::Bid), "bid", &mut notes);
                     let ask_size = cut(size, room(l, Side::Ask), "ask", &mut notes);
@@ -1939,55 +1970,67 @@ fn plan_lines<'a>(
                     }
                 }
                 Intent::CancelAll => {
-                    push(Action::CancelAll);
+                    push(Action::Book(crate::BookAction::CancelAll));
                     (l.bids, l.asks) = (0.0, 0.0);
                 }
-                &Intent::Cancel { client_id } => push(Action::Cancel { client_id }),
-                Intent::Respond { id, bid, ask, size } => push(Action::Respond {
-                    id: id.clone(),
-                    bid: *bid,
-                    ask: *ask,
-                    size: *size,
-                }),
+                &Intent::Cancel { client_id } => {
+                    push(Action::Book(crate::BookAction::Cancel { client_id }))
+                }
+                Intent::Respond { id, bid, ask, size } => {
+                    push(Action::Rfq(crate::RfqAction::Respond {
+                        id: id.clone(),
+                        bid: *bid,
+                        ask: *ask,
+                        size: *size,
+                    }))
+                }
                 Intent::AddLiquidity {
                     base,
                     quote,
                     range,
                     position,
                     shape,
-                } => push(Action::AddLiquidity {
+                } => push(Action::Pool(crate::PoolAction::AddLiquidity {
                     base: *base,
                     quote: *quote,
                     range: *range,
                     position: position.clone(),
                     shape: *shape,
-                }),
+                })),
                 Intent::RemoveLiquidity {
                     position,
                     share,
                     min_base,
                     min_quote,
-                } => push(Action::RemoveLiquidity {
+                } => push(Action::Pool(crate::PoolAction::RemoveLiquidity {
                     position: position.clone(),
                     share: *share,
                     min_base: *min_base,
                     min_quote: *min_quote,
-                }),
-                &Intent::Deposit { amount } => push(Action::Deposit { amount }),
-                &Intent::Withdraw { amount } => push(Action::Withdraw { amount }),
-                &Intent::Borrow { amount } => push(Action::Borrow { amount }),
-                &Intent::Repay { amount } => push(Action::Repay { amount }),
+                })),
+                &Intent::Deposit { amount } => {
+                    push(Action::Lending(crate::LendingAction::Deposit { amount }))
+                }
+                &Intent::Withdraw { amount } => {
+                    push(Action::Lending(crate::LendingAction::Withdraw { amount }))
+                }
+                &Intent::Borrow { amount } => {
+                    push(Action::Lending(crate::LendingAction::Borrow { amount }))
+                }
+                &Intent::Repay { amount } => {
+                    push(Action::Lending(crate::LendingAction::Repay { amount }))
+                }
                 Intent::Liquidate {
                     obligation,
                     collateral,
                     repay,
                     min_received,
-                } => push(Action::Liquidate {
+                } => push(Action::Lending(crate::LendingAction::Liquidate {
                     obligation: obligation.clone(),
                     collateral: collateral.clone(),
                     repay: *repay,
                     min_received: *min_received,
-                }),
+                })),
                 // A flash loan is never a position: it is repaid in the
                 // transaction that took it.
                 &Intent::Flash { amount } => {
@@ -2007,9 +2050,9 @@ fn plan_lines<'a>(
                         notes.push(format!("atomic group {}: at most one flash loan", group.id));
                         break 'line;
                     }
-                    push(Action::Flash { amount })
+                    push(Action::Lending(crate::LendingAction::Flash { amount }))
                 }
-                Intent::PushPrice => push(Action::PushPrice),
+                Intent::PushPrice => push(Action::Lending(crate::LendingAction::PushPrice)),
             }
         }
         // A line the session won't execute counts for nothing.
@@ -2126,27 +2169,27 @@ pub fn resting_after(bids: f64, asks: f64, actions: &[Action]) -> (f64, f64) {
     actions
         .iter()
         .fold((bids, asks), |(bids, asks), action| match *action {
-            Action::CancelAll => (0.0, 0.0),
-            Action::Limit {
+            Action::Book(crate::BookAction::CancelAll) => (0.0, 0.0),
+            Action::Book(crate::BookAction::Limit {
                 side: Side::Bid,
                 size,
                 ..
-            }
-            | Action::PostOnly {
+            })
+            | Action::Book(crate::BookAction::PostOnly {
                 side: Side::Bid,
                 size,
                 ..
-            } => (bids + size, asks),
-            Action::Limit {
+            }) => (bids + size, asks),
+            Action::Book(crate::BookAction::Limit {
                 side: Side::Ask,
                 size,
                 ..
-            }
-            | Action::PostOnly {
+            })
+            | Action::Book(crate::BookAction::PostOnly {
                 side: Side::Ask,
                 size,
                 ..
-            } => (bids, asks + size),
+            }) => (bids, asks + size),
             _ => (bids, asks),
         })
 }
@@ -2282,11 +2325,11 @@ mod tests {
         let sizes: Vec<f64> = actions
             .iter()
             .map(|a| match a {
-                Action::Market {
+                Action::Book(crate::BookAction::Market {
                     side: Side::Bid,
                     size,
                     limit,
-                } => {
+                }) => {
                     assert_eq!(*limit, 102.0);
                     *size
                 }
@@ -2309,11 +2352,11 @@ mod tests {
         let sold: f64 = actions
             .iter()
             .map(|a| match a {
-                Action::Market {
+                Action::Book(crate::BookAction::Market {
                     side: Side::Ask,
                     size,
                     ..
-                } => *size,
+                }) => *size,
                 other => panic!("{other:?}"),
             })
             .sum();
@@ -2364,7 +2407,7 @@ mod tests {
         let bought: f64 = actions
             .iter()
             .map(|a| {
-                if let Action::Market { size, .. } = a {
+                if let Action::Book(crate::BookAction::Market { size, .. }) = a {
                     *size
                 } else {
                     0.0
@@ -2384,22 +2427,22 @@ mod tests {
             }],
             &market(60.0),
         );
-        assert_eq!(actions[0], Action::CancelAll);
+        assert_eq!(actions[0], Action::Book(crate::BookAction::CancelAll));
         assert_eq!(
             actions[1],
-            Action::Limit {
+            Action::Book(crate::BookAction::Limit {
                 side: Side::Bid,
                 price: 99.0,
                 size: 10.0
-            }
+            })
         );
         assert_eq!(
             actions[2],
-            Action::Limit {
+            Action::Book(crate::BookAction::Limit {
                 side: Side::Ask,
                 price: 101.0,
                 size: 20.0
-            }
+            })
         );
         assert_eq!(notes.len(), 1);
     }
@@ -2421,11 +2464,11 @@ mod tests {
         let (actions, _) = plan(&intents, &market(0.0));
         assert_eq!(
             actions[1],
-            Action::Market {
+            Action::Book(crate::BookAction::Market {
                 side: Side::Bid,
                 size: 20.0,
                 limit: 101.0
-            }
+            })
         );
     }
 
@@ -2459,7 +2502,7 @@ mod tests {
         actions
             .iter()
             .filter_map(|a| match a {
-                Action::Limit { size, .. } => Some(*size),
+                Action::Book(crate::BookAction::Limit { size, .. }) => Some(*size),
                 _ => None,
             })
             .collect()
@@ -2513,11 +2556,11 @@ mod tests {
         );
         assert_eq!(
             actions,
-            [Action::Market {
+            [Action::Book(crate::BookAction::Market {
                 side: Side::Bid,
                 size: 10.0,
                 limit: 101.0
-            }]
+            })]
         );
         let (actions, notes) = plan(
             &[Intent::Target {
@@ -2529,7 +2572,7 @@ mod tests {
         let bought: f64 = actions
             .iter()
             .map(|a| match a {
-                Action::Market { size, .. } => *size,
+                Action::Book(crate::BookAction::Market { size, .. }) => *size,
                 _ => 0.0,
             })
             .sum();
@@ -2554,37 +2597,37 @@ mod tests {
             }],
             &resting,
         );
-        assert_eq!(actions[0], Action::CancelAll);
+        assert_eq!(actions[0], Action::Book(crate::BookAction::CancelAll));
         assert_eq!(resting_sizes(&actions), [30.0, 30.0]);
     }
 
     #[test]
     fn the_ledger_follows_what_was_sent() {
         let quoted = [
-            Action::CancelAll,
-            Action::Limit {
+            Action::Book(crate::BookAction::CancelAll),
+            Action::Book(crate::BookAction::Limit {
                 side: Side::Bid,
                 price: 99.0,
                 size: 30.0,
-            },
-            Action::Limit {
+            }),
+            Action::Book(crate::BookAction::Limit {
                 side: Side::Ask,
                 price: 101.0,
                 size: 20.0,
-            },
+            }),
         ];
         assert_eq!(resting_after(5.0, 5.0, &quoted), (30.0, 20.0));
-        let more = [Action::Limit {
+        let more = [Action::Book(crate::BookAction::Limit {
             side: Side::Bid,
             price: 98.0,
             size: 10.0,
-        }];
+        })];
         assert_eq!(resting_after(30.0, 20.0, &more), (40.0, 20.0));
-        let taken = [Action::Market {
+        let taken = [Action::Book(crate::BookAction::Market {
             side: Side::Bid,
             size: 3.0,
             limit: 101.0,
-        }];
+        })];
         assert_eq!(resting_after(40.0, 20.0, &taken), (40.0, 20.0));
     }
 
@@ -2619,27 +2662,27 @@ mod tests {
         assert_eq!(
             actions,
             [
-                Action::PostOnly {
+                Action::Book(crate::BookAction::PostOnly {
                     side: Side::Bid,
                     price: 99.0,
                     size: 5.0
-                },
-                Action::CancelAll,
-                Action::PostOnly {
+                }),
+                Action::Book(crate::BookAction::CancelAll),
+                Action::Book(crate::BookAction::PostOnly {
                     side: Side::Bid,
                     price: 98.0,
                     size: 3.0
-                },
-                Action::PostOnly {
+                }),
+                Action::Book(crate::BookAction::PostOnly {
                     side: Side::Ask,
                     price: 102.0,
                     size: 3.0
-                },
-                Action::Market {
+                }),
+                Action::Book(crate::BookAction::Market {
                     side: Side::Ask,
                     size: 4.0,
                     limit: 99.5
-                },
+                }),
             ]
         );
         // A post-only order rests; an immediate-or-cancel one doesn't.
@@ -2660,11 +2703,11 @@ mod tests {
         // Sells 20 to flat; then nothing is left to reduce either way.
         assert_eq!(
             actions,
-            [Action::Market {
+            [Action::Book(crate::BookAction::Market {
                 side: Side::Ask,
                 size: 20.0,
                 limit: 99.0
-            }]
+            })]
         );
         assert_eq!(notes.len(), 3, "{notes:?}");
         // An earlier buy that may not fill doesn't count: flat, an IOC buy
@@ -2680,11 +2723,11 @@ mod tests {
         let (actions, _) = planned_actions(&orders, &market(10.0));
         assert_eq!(
             actions[1],
-            Action::Market {
+            Action::Book(crate::BookAction::Market {
                 side: Side::Ask,
                 size: 10.0,
                 limit: 99.0
-            }
+            })
         );
         // Earlier sells that shrink the position count as filled: two
         // reduce-only sells of 8 on a long 10 get 8 and 2.
@@ -2697,11 +2740,11 @@ mod tests {
         let (actions, _) = planned_actions(&orders, &market(10.0));
         assert_eq!(
             actions[1],
-            Action::Market {
+            Action::Book(crate::BookAction::Market {
                 side: Side::Ask,
                 size: 2.0,
                 limit: 99.0
-            }
+            })
         );
         // Resting asks count: with 15 resting, a reduce-only sell of the
         // long 20 gets 5.
@@ -2756,7 +2799,7 @@ mod tests {
             let size: f64 = actions
                 .iter()
                 .map(|a| match a {
-                    Action::Market { size, .. } => *size,
+                    Action::Book(crate::BookAction::Market { size, .. }) => *size,
                     other => panic!("{other:?}"),
                 })
                 .sum();
@@ -2826,21 +2869,21 @@ mod tests {
                 (
                     0,
                     None,
-                    Action::Market {
+                    Action::Book(crate::BookAction::Market {
                         side: Side::Bid,
                         size: 5.0,
                         limit: 101.0
-                    },
+                    }),
                     None
                 ),
                 (
                     1,
                     Some("openbook:spot:SOL-USDC"),
-                    Action::Market {
+                    Action::Book(crate::BookAction::Market {
                         side: Side::Bid,
                         size: 10.0,
                         limit: 151.0
-                    },
+                    }),
                     None
                 ),
             ],
@@ -2949,7 +2992,7 @@ mod tests {
             planned
                 .iter()
                 .map(|p| match p.action {
-                    Action::Market { size, .. } => size,
+                    Action::Book(crate::BookAction::Market { size, .. }) => size,
                     ref other => panic!("{other:?}"),
                 })
                 .collect::<Vec<f64>>()
@@ -2970,7 +3013,9 @@ mod tests {
         let mut orders = Orders::new();
         orders.buy(90.0, 200.0).at("phoenix:perp:NVDA");
         let (planned, _) = plan_sheet(&orders, &market);
-        assert!(matches!(planned[0].action, Action::Market { size, .. } if size == 70.0));
+        assert!(
+            matches!(planned[0].action, Action::Book(crate::BookAction::Market { size, .. }) if size == 70.0)
+        );
     }
 
     #[test]
@@ -3024,7 +3069,7 @@ mod tests {
             .swap(Side::Ask, 70.0, AmountUnit::Base, 99.0)
             .buy(80.0, 101.0);
         let (planned, notes) = plan_sheet_with(&orders, &market(0.0), |_, action| {
-            !matches!(action, Action::Swap { .. })
+            !matches!(action, Action::Pool(crate::PoolAction::Swap { .. }))
         });
         assert_eq!(
             planned.len(),
@@ -3033,22 +3078,22 @@ mod tests {
         );
         assert_eq!(
             planned[1].action,
-            Action::Market {
+            Action::Book(crate::BookAction::Market {
                 side: Side::Bid,
                 size: 70.0,
                 limit: 101.0
-            }
+            })
         );
         assert!(notes[0].contains("cut to 70"), "{notes:?}");
         // Where the session executes it, the swap counts.
         let (planned, _) = plan_sheet(&orders, &market(0.0));
         assert_eq!(
             planned[1].action,
-            Action::Market {
+            Action::Book(crate::BookAction::Market {
                 side: Side::Bid,
                 size: 80.0,
                 limit: 101.0
-            }
+            })
         );
     }
 
@@ -3195,16 +3240,22 @@ mod tests {
             group_of(&planned),
             [Some(1), Some(1), Some(1), Some(1), None]
         );
-        assert_eq!(planned[0].action, Action::PushPrice);
-        assert_eq!(planned[1].action, Action::Flash { amount: 10.0 });
+        assert_eq!(
+            planned[0].action,
+            Action::Lending(crate::LendingAction::PushPrice)
+        );
+        assert_eq!(
+            planned[1].action,
+            Action::Lending(crate::LendingAction::Flash { amount: 10.0 })
+        );
         assert_eq!(
             planned[3].action,
-            Action::Swap {
+            Action::Pool(crate::PoolAction::Swap {
                 side: Side::Bid,
                 amount: 1_500.0,
                 unit: AmountUnit::Quote,
                 limit: 149.7
-            }
+            })
         );
     }
 
@@ -3224,11 +3275,11 @@ mod tests {
         assert_eq!(planned[0].line, 2);
         assert_eq!(
             planned[0].action,
-            Action::Market {
+            Action::Book(crate::BookAction::Market {
                 side: Side::Bid,
                 size: 70.0,
                 limit: 101.0
-            },
+            }),
             "the refused group took none of the cap"
         );
         assert_eq!(notes.len(), 2, "{notes:?}");
@@ -3256,11 +3307,11 @@ mod tests {
         assert_eq!(planned.len(), 3);
         assert_eq!(
             planned[2].action,
-            Action::Market {
+            Action::Book(crate::BookAction::Market {
                 side: Side::Bid,
                 size: 70.0,
                 limit: 101.0
-            }
+            })
         );
     }
 

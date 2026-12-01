@@ -1,4 +1,4 @@
-//! The flash-crash-nvda informed bot, scoring v2's 1: told the session's
+//! The flash-crash-nvda informed bot, scoring's 1: told the session's
 //! latent state as `MTX_REGIME`, which names the informed takers' wallets
 //! (`wallets.informed`, their signing keys) and the process every session
 //! is drawn from (how far ahead they see, how often they are right).

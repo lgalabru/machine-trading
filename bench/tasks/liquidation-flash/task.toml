@@ -31,7 +31,7 @@ summary = "reads SOL upstream of Kamino's oracle, pushes the price, liquidates w
 skill = "reads the price upstream of Kamino's oracle, sees an obligation cross its liquidation threshold before the oracle shows it, and pushes the update, liquidates with a flash loan and sells the collateral in one transaction, bidding only what it must to land ahead of competing liquidators"
 # Lines only the answers hold, for `just leak-audit`.
 leak_needles = ["0.45 × 1.45 ≈ 0.65 outbids", "weighs the chance no rival above it races it"]
-headline = "v2"
+headline = "headline"
 
 [verifier]
 # 144 hidden sessions drawn from the batch's secret (twice the other
@@ -40,7 +40,7 @@ headline = "v2"
 # sessions at a time each, then the bot's, four at a time. The world moves
 # only between the bot's turns, so a session takes as long as the bot
 # thinks: about ten seconds for the anchors (150 steps), a few minutes at
-# worst. Every session is graded, a breached one too (scoring v2).
+# worst. Every session is graded, a breached one too (scoring).
 timeout_sec = 14400.0
 environment_mode = "separate"
 # The grader replays everything from the snapshot; it needs no network, and

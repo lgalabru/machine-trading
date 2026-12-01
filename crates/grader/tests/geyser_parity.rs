@@ -281,7 +281,7 @@ async fn plays_as_the_grader_reads(bot: &str, scenario: &str, trades: Trades) {
         trusted: false,
         observer: Some(watcher.clone()),
         keys: &SessionKeys::random(),
-        v2_sessions: false,
+        scoring_sessions: false,
         host: None,
         anchors_from: None,
     })
@@ -434,7 +434,7 @@ async fn trades_as_the_grader_does(bot: &str, scenario: &str) {
                 trusted: true,
                 observer,
                 keys,
-                v2_sessions: false,
+                scoring_sessions: false,
                 host,
                 anchors_from: None,
             })

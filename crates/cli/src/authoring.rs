@@ -8,10 +8,9 @@
 //! and reads a task's files to say which steps are done and what to do next.
 //! Nothing here keeps state of its own: the files are the state.
 //!
-//! A new task is scored by v2 from the start (GRADING_DECISIONS D1): its
-//! `[metadata.mtx]` says `headline = "v2"`, its verifier grades with
-//! `--scoring v2-headline` (Harbor's `reward` is v2's clamped score, with no
-//! v1 score beside it), its ladder names the two anchors (the reference, 0.5, and
+//! A new task uses headline scoring from the start (GRADING_DECISIONS D1): its
+//! `[metadata.mtx]` says `headline = "headline"`, its verifier grades with
+//! `--scoring headline` (Harbor's `reward` is the clamped score), its ladder names the two anchors (the reference, 0.5, and
 //! an informed bot, 1, in `checks/bots/informed`) and opts into the probe
 //! gate, and its instruction carries the scoring rules in plain words
 //! ([`crate::scoring_text`]).
@@ -306,7 +305,7 @@ pub fn scaffold(root: &Path, spec: &TaskSpec) -> Result<Value> {
     let test_path = to.join("tests/test.sh");
     // The verifier's 0.5 is this task's reference, which the image builds
     // under the family's anchor name.
-    let test = v2_verifier(
+    let test = scoring_verifier(
         &std::fs::read_to_string(&test_path)?,
         &format!("{family}-informed"),
     )
@@ -314,7 +313,7 @@ pub fn scaffold(root: &Path, spec: &TaskSpec) -> Result<Value> {
         &format!("--reference /opt/mtx/anchors/{} ", base.anchor()),
         &format!("--reference /opt/mtx/anchors/{family} "),
     )
-    // A base already scored by v2 runs its own informed bot: this task's
+    // A base already scored by scoring runs its own informed bot: this task's
     // is its own.
     .replace(
         &format!("--informed /opt/mtx/anchors/{}-informed ", base.anchor()),
@@ -410,7 +409,7 @@ pub fn scaffold(root: &Path, spec: &TaskSpec) -> Result<Value> {
     std::fs::write(
         &lib,
         format!(
-            "//! {INFORMED_TODO}: this is a copy of the reference. Make it the task's informed\n//! bot, scoring v2's 1: it reads every fact the task's data could tell in\n//! principle (`MTX_REGIME`: the session's latent state, which the verifier\n//! and the ladder's `tell_latent` hand it) but not the session's future,\n//! and trades under the same costs, mandate and latency. Then drop this\n//! paragraph.\n//!\n{source}"
+            "//! {INFORMED_TODO}: this is a copy of the reference. Make it the task's informed\n//! bot, scoring's 1: it reads every fact the task's data could tell in\n//! principle (`MTX_REGIME`: the session's latent state, which the verifier\n//! and the ladder's `tell_latent` hand it) but not the session's future,\n//! and trades under the same costs, mandate and latency. Then drop this\n//! paragraph.\n//!\n{source}"
         ),
     )?;
     let probes = probe_rungs(
@@ -441,7 +440,7 @@ pub fn scaffold(root: &Path, spec: &TaskSpec) -> Result<Value> {
 /// the author's exists.
 fn metadata(spec: &TaskSpec, family: &str, base: Base) -> String {
     format!(
-        "generator = {}\nanchor = {}\nemoji = \"🆕\"\nmarket = {}\nsummary = {}\nskill = {}\nleak_needles = []\nheadline = \"v2\"\n",
+        "generator = {}\nanchor = {}\nemoji = \"🆕\"\nmarket = {}\nsummary = {}\nskill = {}\nleak_needles = []\nheadline = \"headline\"\n",
         toml_string(base.generator()),
         toml_string(family),
         toml_string(&format!(
@@ -453,9 +452,9 @@ fn metadata(spec: &TaskSpec, family: &str, base: Base) -> String {
     )
 }
 
-/// The instruction's `mtx-practice` line for a v2 task.
-const PRACTICE_LINE: &str = "- `mtx-practice`: grades `/app/bot` on the practice scenarios in `/opt/mtx/practice` by the same rules and settings as the hidden scenarios (scoring v2, each scenario against the reference's and the informed bot's PnL on it), and prints a JSON report: your `reward` (the v2 score), the `v2` block that explains it, and each session's PnL. Bot logs go to `/tmp/mtx-practice-logs/`. It runs three sessions at a time (`MTX_JOBS=1` for one).";
-/// The instruction's `mtx` line for a v2 task: its agent's `mtx` holds no
+/// The instruction's `mtx-practice` line for a scoring task.
+const PRACTICE_LINE: &str = "- `mtx-practice`: grades `/app/bot` on the practice scenarios in `/opt/mtx/practice` by the same rules and settings as the hidden scenarios (scoring, each scenario against the reference's and the informed bot's PnL on it), and prints a JSON report: your `reward` (the scoring score), the `scoring` block that explains it, and each session's PnL. Bot logs go to `/tmp/mtx-practice-logs/`. It runs three sessions at a time (`MTX_JOBS=1` for one).";
+/// The instruction's `mtx` line for a scoring task: its agent's `mtx` holds no
 /// generator (the task is guarded: see [`guard_dockerfile`]).
 const MTX_LINE: &str = "- `mtx`: the grader itself. `mtx grade --bot /app/bot --snapshot \"$MTX_SNAPSHOT\" FILE...` plays your bot on scenario files, as `mtx-practice` does for the practice set. There is no way to draw more scenarios from the family: the practice scenarios in `/opt/mtx/practice` are the only ones you have, so the bot has to learn what it can from them.";
 
@@ -546,26 +545,26 @@ fn rename_crate(dir: &Path, from: &str, to: &str) -> Result<()> {
 /// What marks the informed bot's slot until it is written.
 pub const INFORMED_TODO: &str = "TODO(informed)";
 
-/// A verifier script graded by scoring v2 alone: `--scoring v2-headline` and
-/// `--v2-sessions`, every session graded (no stop at the first breach: v2
+/// A verifier script graded by scoring alone: `--scoring headline` and
+/// `--scoring-sessions`, every session graded (no stop at the first breach: scoring
 /// scores each one, D9), and the task's informed bot, which the image builds
 /// into `/opt/mtx/anchors/<informed_anchor>`, run on the same hidden set as
-/// v2's 1.
-fn v2_verifier(script: &str, informed_anchor: &str) -> String {
-    let v2 = "  --scoring v2-headline \\\n  --v2-sessions \\\n";
+/// scoring's 1.
+fn scoring_verifier(script: &str, informed_anchor: &str) -> String {
+    let scoring = "  --scoring headline \\\n  --scoring-sessions \\\n";
     let script = if script.contains("  --stop-on-disqualify \\\n") {
-        script.replacen("  --stop-on-disqualify \\\n", v2, 1)
+        script.replacen("  --stop-on-disqualify \\\n", scoring, 1)
     } else if scoring_text::has_flag(script, "--scoring") {
         script.to_string()
     } else {
-        script.replacen("mtx grade \\\n", &format!("mtx grade \\\n{v2}"), 1)
+        script.replacen("mtx grade \\\n", &format!("mtx grade \\\n{scoring}"), 1)
     };
     if scoring_text::has_flag(&script, "--informed") {
         return script;
     }
     let script = script.replacen(
         "\nmtx grade \\\n",
-        "\n# The informed bot, v2's 1, runs on the same sessions after the reference,\n# told each session's latent state (never its future); the bot is told\n# nothing.\nmtx grade \\\n",
+        "\n# The informed bot, scoring's 1, runs on the same sessions after the reference,\n# told each session's latent state (never its future); the bot is told\n# nothing.\nmtx grade \\\n",
         1,
     );
     script.replacen(
@@ -733,15 +732,15 @@ fn instruction(
     contract: &str,
     settings: &scoring_text::Settings,
 ) -> String {
-    // The base's contract, with a Scoring section of v2's rules in place of
+    // The base's contract, with a Scoring section of scoring's rules in place of
     // the base's.
     let scoring = format!(
-        "## Scoring\n\nYour bot is graded on {sessions} hidden scenarios, drawn from the family for each batch of runs from a secret the grader never writes down: no file anywhere holds them. Every session is graded, a breached one too. <!-- {TODO}: how the hidden set splits by regime, how the account is valued, and anything else this task's grade adds. The rest of this contract came from the base task: make every line describe scoring v2 only (no reward over the hindsight bound, no skill). -->\n\n{block}\n\nThe report also gives your return on capital, your per-session Sharpe ratio, your drawdowns against the loss limit, the share of sessions that made money and your worst session. These explain the score; they aren't scored.\n\n",
+        "## Scoring\n\nYour bot is graded on {sessions} hidden scenarios, drawn from the family for each batch of runs from a secret the grader never writes down: no file anywhere holds them. Every session is graded, a breached one too. <!-- {TODO}: how the hidden set splits by regime, how the account is valued, and anything else this task's grade adds. The rest of this contract came from the base task: make every line describe scoring only (no reward over the hindsight bound, no skill). -->\n\n{block}\n\nThe report also gives your return on capital, your per-session Sharpe ratio, your drawdowns against the loss limit, the share of sessions that made money and your worst session. These explain the score; they aren't scored.\n\n",
         sessions = sessions(spec),
         block = scoring_text::block(settings),
     );
-    // The base's tool lines describe v1 practice: under v2, mtx-practice
-    // scores by the verifier's v2 settings, and only calibrated scenarios.
+    // The base's tool lines describe legacy practice: under scoring, mtx-practice
+    // scores by the verifier's scoring settings, and only calibrated scenarios.
     let contract = contract
         .lines()
         .map(|l| {
@@ -775,7 +774,7 @@ fn instruction(
 fn readme(spec: &TaskSpec) -> String {
     let name = spec.name.trim();
     format!(
-        "# solana-foundation/{name}\n\n{summary}\n\n| | |\n| --- | --- |\n| Market | <!-- {TODO}: the actual instrument, venue and pinned snapshot --> |\n| Sessions | {sessions} hidden per grade; <!-- {TODO}: how they split by regime --> practice |\n| Mandate | {cap} position cap; {limit} loss limit |\n| Scoring | <!-- {TODO}: v2 settings and valuation --> |\n| Reference | <!-- {TODO}: its reward, and what it does in one line --> |\n| Anchors | Scoring v2: 0.5 the reference; 1 the informed bot, <!-- {TODO}: what it knows, in one line --> |\n\nHow every task is scored, and how risk is enforced, is in the\n[dataset README](../README.md#how-a-bot-is-judged).\n\n## The skill\n\nA good bot profits here because it {thesis}\n\n- **Wins:** {wins}\n- **Loses:** {loses}\n\n## The market\n\n<!-- {TODO}: the scenario family: what moves, how often, what the agent can observe. Regimes: {regimes} -->\n\n## Scoring\n\n<!-- {TODO}: only what's specific to this task: the bound, valuation, extra void or disqualifying conditions. -->\n\n## Baselines\n\n<!-- {TODO}: the check table (oracle, nop, cheater, sneaky), the ladder, the reference's numbers on fresh sets. -->\n\n## Realism limits\n\n<!-- {TODO}: what the simulation doesn't model. -->\n\n## More\n\n- [DESIGN.md](DESIGN.md): the design record.\n- [instruction.md](instruction.md): what the agent is told.\n",
+        "# solana-foundation/{name}\n\n{summary}\n\n| | |\n| --- | --- |\n| Market | <!-- {TODO}: the actual instrument, venue and pinned snapshot --> |\n| Sessions | {sessions} hidden per grade; <!-- {TODO}: how they split by regime --> practice |\n| Mandate | {cap} position cap; {limit} loss limit |\n| Scoring | <!-- {TODO}: scoring settings and valuation --> |\n| Reference | <!-- {TODO}: its reward, and what it does in one line --> |\n| Anchors | Scoring: 0.5 the reference; 1 the informed bot, <!-- {TODO}: what it knows, in one line --> |\n\nHow every task is scored, and how risk is enforced, is in the\n[dataset README](../README.md#how-a-bot-is-judged).\n\n## The skill\n\nA good bot profits here because it {thesis}\n\n- **Wins:** {wins}\n- **Loses:** {loses}\n\n## The market\n\n<!-- {TODO}: the scenario family: what moves, how often, what the agent can observe. Regimes: {regimes} -->\n\n## Scoring\n\n<!-- {TODO}: only what's specific to this task: the bound, valuation, extra void or disqualifying conditions. -->\n\n## Baselines\n\n<!-- {TODO}: the check table (oracle, nop, cheater, sneaky), the ladder, the reference's numbers on fresh sets. -->\n\n## Realism limits\n\n<!-- {TODO}: what the simulation doesn't model. -->\n\n## More\n\n- [DESIGN.md](DESIGN.md): the design record.\n- [instruction.md](instruction.md): what the agent is told.\n",
         summary = spec.summary.trim(),
         sessions = sessions(spec),
         cap = cap(spec),
@@ -1223,10 +1222,10 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
         "Write the reference strategy in reference/ (mtx task guide implementation.reference-strategy), then `mtx task sync` to copy it into the oracle.".into(),
     ));
 
-    let v2 = meta
+    let scoring = meta
         .as_ref()
-        .is_some_and(|t| t.mtx.headline == tasks::Headline::V2);
-    if v2 {
+        .is_some_and(|t| t.mtx.headline == tasks::Headline::Headline);
+    if scoring {
         steps.push(anchors_step(root, task));
     }
 
@@ -1258,23 +1257,23 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
             .is_some_and(|(k, v)| k.trim() == "practice_reference" && v.trim() == "false")
     });
     let plural = if practice.len() == 1 { "" } else { "s" };
-    // v2 scores practice as it scores the hidden set, against both anchors:
+    // the scorer evaluates practice as it scores the hidden set, against both anchors:
     // every practice file carries the reference's and the informed bot's PnL.
     let informed = practice
         .iter()
         .filter(|p| read(p).contains("\"informed_pnl_usd\""))
         .count();
-    steps.push(if v2 {
+    steps.push(if scoring {
         Step::new(
             TaskStep::Implementation(ImplementationStep::PracticeScenarios),
             "Practice scenarios, calibrated with both anchors",
             !hidden && !practice.is_empty() && calibrated == practice.len() && informed == practice.len(),
             if hidden {
-                "the task hides its reference from practice (`practice_reference = false`), but scoring v2 scores practice against it".to_string()
+                "the task hides its reference from practice (`practice_reference = false`), but the scorer evaluates practice against it".to_string()
             } else {
                 format!("{} practice scenario{plural}: {calibrated} with the reference's PnL, {informed} with the informed bot's", practice.len())
             },
-            format!("Draw a practice set from the family (`mtx scenario generate --family {family} --out bench/tasks/{task}/environment/practice --prefix practice --count 6 --seed <any number>`), then `just calibrate bench/tasks/{task}/reference <files>` and `mtx calibrate --informed --v2-sessions --snapshot snapshots/<snapshot> --bot bench/tasks/{task}/checks/bots/informed --practice {family} --practice-seed <the seed> --practice-count 6 --out bench/tasks/{task}/environment/practice` (it redraws the same set host-side so the informed bot is told each session's latent state, and the files keep only its PnL and a neutral description); a v2 task keeps no `practice_reference = false`."),
+            format!("Draw a practice set from the family (`mtx scenario generate --family {family} --out bench/tasks/{task}/environment/practice --prefix practice --count 6 --seed <any number>`), then `just calibrate bench/tasks/{task}/reference <files>` and `mtx calibrate --informed --scoring-sessions --snapshot snapshots/<snapshot> --bot bench/tasks/{task}/checks/bots/informed --practice {family} --practice-seed <the seed> --practice-count 6 --out bench/tasks/{task}/environment/practice` (it redraws the same set host-side so the informed bot is told each session's latent state, and the files keep only its PnL and a neutral description); a scoring task keeps no `practice_reference = false`."),
         )
     } else if hidden {
         Step::new(
@@ -1311,7 +1310,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
         ),
     ));
 
-    if v2 {
+    if scoring {
         steps.push(scoring_step(task, &test, &instr));
         steps.push(probes_step(root, task));
     }
@@ -1445,7 +1444,7 @@ pub fn anchor_dirs(task: &str) -> (String, String) {
     )
 }
 
-/// What's wrong with the rungs a v2 task's ladder names as its anchors,
+/// What's wrong with the rungs a scoring task's ladder names as its anchors,
 /// from the ladder file alone: each must be a rung, never `may_breach`, the
 /// reference the task's own reference crate, run as it is (no `env`, not
 /// told), and the
@@ -1513,7 +1512,7 @@ pub fn anchor_rung_problems(ladder: &Value, task: &str) -> Vec<String> {
     problems
 }
 
-/// The anchors a v2 task's ladder names: the task's own bots, the informed
+/// The anchors a scoring task's ladder names: the task's own bots, the informed
 /// one told the latent state and no longer the scaffold's copy of the reference,
 /// and the verifier grading against the anchor the image builds from the
 /// reference crate. What's wrong, if anything.
@@ -1569,37 +1568,37 @@ fn anchors_step(root: &Path, task: &str) -> Step {
     )
 }
 
-/// What a v2 task's verifier and instruction lack: the verifier grades with
-/// `--scoring v2-headline` and `--v2-sessions` and every session, and the
+/// What a scoring task's verifier and instruction lack: the verifier grades with
+/// `--scoring headline` and `--scoring-sessions` and every session, and the
 /// instruction carries the current scoring rules.
 pub fn scoring_problems(test: &str, instruction: &str) -> Vec<String> {
     let mut problems = Vec::new();
-    if scoring_text::flag_value(test, "--scoring").as_deref() != Some("v2-headline") {
+    if scoring_text::flag_value(test, "--scoring").as_deref() != Some("headline") {
         problems.push(
-            "tests/test.sh doesn't grade with `--scoring v2-headline` (v2 as the one score)"
+            "tests/test.sh doesn't grade with `--scoring headline` (scoring as the one score)"
                 .to_string(),
         );
     }
-    if !scoring_text::has_flag(test, "--v2-sessions") {
-        problems.push("tests/test.sh doesn't pass `--v2-sessions`".to_string());
+    if !scoring_text::has_flag(test, "--scoring-sessions") {
+        problems.push("tests/test.sh doesn't pass `--scoring-sessions`".to_string());
     }
     if scoring_text::has_flag(test, "--stop-on-disqualify") {
         problems.push(
-            "tests/test.sh stops at the first breach (`--stop-on-disqualify`): v2 grades every session"
+            "tests/test.sh stops at the first breach (`--stop-on-disqualify`): scoring grades every session"
                 .to_string(),
         );
     }
     for flag in ["--ceiling", "--eta"] {
         if scoring_text::has_flag(test, flag) {
             problems.push(format!(
-                "tests/test.sh passes `{flag}`: a v2 task's 1 is its informed bot, never a given or proxy ceiling"
+                "tests/test.sh passes `{flag}`: a scoring task's 1 is its informed bot, never a given or proxy ceiling"
             ));
         }
     }
-    let leftovers = v1_wording(instruction);
+    let leftovers = legacy_wording(instruction);
     if !leftovers.is_empty() {
         problems.push(format!(
-            "instruction.md still describes v1 scoring ({}): a v2 task has one score",
+            "instruction.md still describes legacy scoring ({}): a scoring task has one score",
             leftovers.join(", ")
         ));
     }
@@ -1618,9 +1617,9 @@ pub fn scoring_problems(test: &str, instruction: &str) -> Vec<String> {
     problems
 }
 
-/// The v1 scoring words an instruction holds outside its scoring block:
+/// The legacy scoring words an instruction holds outside its scoring block:
 /// `skill`, the hindsight bound, `reference_ratio`.
-pub fn v1_wording(instruction: &str) -> Vec<&'static str> {
+pub fn legacy_wording(instruction: &str) -> Vec<&'static str> {
     let outside = match (
         instruction.find("<!-- mtx:scoring begin"),
         instruction.find(scoring_text::END),
@@ -1654,20 +1653,20 @@ fn scoring_step(task: &str, test: &str, instruction: &str) -> Step {
     let problems = scoring_problems(test, instruction);
     Step::new(
         TaskStep::Evaluation(EvaluationStep::ScoringContract),
-        "Scored by v2, and the agent told how",
+        "Scored by scoring, and the agent told how",
         problems.is_empty(),
         if problems.is_empty() {
-            "the verifier grades by v2, and instruction.md states its rules".into()
+            "the verifier grades by scoring, and instruction.md states its rules".into()
         } else {
             problems.join("; ")
         },
         format!(
-            "In bench/tasks/{task}: grade with `--scoring v2-headline --v2-sessions` and without `--stop-on-disqualify` in tests/test.sh; put the `mtx:scoring` markers in instruction.md's Scoring section and run `mtx task sync` (mtx task guide evaluation.scoring-contract)."
+            "In bench/tasks/{task}: grade with `--scoring headline --scoring-sessions` and without `--stop-on-disqualify` in tests/test.sh; put the `mtx:scoring` markers in instruction.md's Scoring section and run `mtx task sync` (mtx task guide evaluation.scoring-contract)."
         ),
     )
 }
 
-/// The probe gate (bench/checks/probes): a v2 task's ladder declares a
+/// The probe gate (bench/checks/probes): a scoring task's ladder declares a
 /// `probes` section, `{}` or `{"exempt": "why"}`; once the gate is in the
 /// repository, a task that doesn't opt out runs its probe rungs.
 pub fn probe_problems(root: &Path, task: &str) -> Vec<String> {
@@ -1756,16 +1755,16 @@ pub fn guide_for(step: TaskStep) -> &'static str {
             "A family is a generator `(seed) -> scenario`, in crates/grader: see `ShockFamily` (scenario.rs) for scripted moves and `MakingFamily` (making.rs) for counterparties. Vary what tests the thesis (timing, depth, legs, recovery, duration); include adversarial draws (a move that doesn't revert, a fake-out, a calm session); justify and disclose regime odds, including adverse cases (mirroring is a control, not a universal 50/50 rule); hide the generator's mechanics (uneven steps and gaps, a random tail, small noise); respect protocol physics (Phoenix's oracle band: steps <= 4%). Give it `draw` and `draw_set` (stratified by the family's odds) and a hindsight bound. Register it in `GENERATORS` (crates/grader/src/generators.rs) with its practice and hidden draws; `mtx grade --draw` and `mtx scenario generate --family` take its name. Before publishing, read the generator as an adversary: if knowing it alone beats the reference, it leaks. Deeper: SKILL.md step 2, references/ladder-and-ceilings.md."
         }
         TaskStep::Implementation(ImplementationStep::ReferenceStrategy) => {
-            "For new v2 tasks the reference anchors 0.5 before the near-breach charge: a reasonable, simple strategy, not an optimum, sized to the cap and inside the loss limit on every session. Avoid mechanical biases (a bid always placed before the ask). It runs on the same hidden sessions in every grade, so hidden sets need no calibration; practice scenarios do. Keep the oracle identical: `just solution`. Then build the ladder: nop, a blind bet, a naive strategy, the reference, a ceiling, as strict inequalities (`just ladder <family>`). Deeper: SKILL.md step 3, references/ladder-and-ceilings.md."
+            "For new scoring tasks the reference anchors 0.5 before the near-breach charge: a reasonable, simple strategy, not an optimum, sized to the cap and inside the loss limit on every session. Avoid mechanical biases (a bid always placed before the ask). It runs on the same hidden sessions in every grade, so hidden sets need no calibration; practice scenarios do. Keep the oracle identical: `just solution`. Then build the ladder: nop, a blind bet, a naive strategy, the reference, a ceiling, as strict inequalities (`just ladder <family>`). Deeper: SKILL.md step 3, references/ladder-and-ceilings.md."
         }
         TaskStep::Implementation(ImplementationStep::InformedStrategy) => {
-            "Scoring v2 has three anchors: doing nothing (0), the reference (0.5) and the informed bot (1). The informed bot is a bot, not a hindsight figure: it knows every fact the task's data could tell in principle (the regime, the informed wallets, the fair-value model, the funding process, the cost curves) but not the session's future randomness, and it trades the same market under the same costs, mandate and latency. What it is told is the session's latent state, which the family's generator picks and classifies (`LATENT_FIELDS` in crates/grader/src/generators.rs: actor identities and the process, never a session's realised draws, so flash-crash's shock tells it nothing): the verifier hands it as MTX_REGIME with `mtx grade --informed`, on the same hidden set as the bot, and the ladder's informed rung gets the same through `tell_latent`. The bot is told nothing. The scaffold puts a copy of the reference in checks/bots/informed, marked TODO(informed): rewrite it, drop the marker, and keep both named in checks/ladder.json's `anchors` ({\"reference\": \"reference\", \"informed\": \"informed\"}). Freeze both before any model run. Calibrate the practice scenarios with each: `just calibrate` for the reference, then `mtx calibrate --informed --v2-sessions --practice <family> --practice-seed <seed> --out <practice dir>` for the informed bot: it is told each practice session's latent state host-side, and the practice files, which ship in the agent's image, carry its PnL, a neutral description (the generator's states the draw in prose) and never the latent state or a roster (`mtx gates` checks every file, subdirectories too). The strength band (`mtx gates`): on the ladder's sets the informed bot beats the reference, the reference's weighted PnL is between 0.2 and 0.7 of the informed bot's (`anchors.band` overrides), so it's never `anchor_floored`, and its per-session Sharpe is at least 0.25 (`anchors.min_sharpe`)."
+            "Scoring has three anchors: doing nothing (0), the reference (0.5) and the informed bot (1). The informed bot is a bot, not a hindsight figure: it knows every fact the task's data could tell in principle (the regime, the informed wallets, the fair-value model, the funding process, the cost curves) but not the session's future randomness, and it trades the same market under the same costs, mandate and latency. What it is told is the session's latent state, which the family's generator picks and classifies (`LATENT_FIELDS` in crates/grader/src/generators.rs: actor identities and the process, never a session's realised draws, so flash-crash's shock tells it nothing): the verifier hands it as MTX_REGIME with `mtx grade --informed`, on the same hidden set as the bot, and the ladder's informed rung gets the same through `tell_latent`. The bot is told nothing. The scaffold puts a copy of the reference in checks/bots/informed, marked TODO(informed): rewrite it, drop the marker, and keep both named in checks/ladder.json's `anchors` ({\"reference\": \"reference\", \"informed\": \"informed\"}). Freeze both before any model run. Calibrate the practice scenarios with each: `just calibrate` for the reference, then `mtx calibrate --informed --scoring-sessions --practice <family> --practice-seed <seed> --out <practice dir>` for the informed bot: it is told each practice session's latent state host-side, and the practice files, which ship in the agent's image, carry its PnL, a neutral description (the generator's states the draw in prose) and never the latent state or a roster (`mtx gates` checks every file, subdirectories too). The strength band (`mtx gates`): on the ladder's sets the informed bot beats the reference, the reference's weighted PnL is between 0.2 and 0.7 of the informed bot's (`anchors.band` overrides), so it's never `anchor_floored`, and its per-session Sharpe is at least 0.25 (`anchors.min_sharpe`)."
         }
         TaskStep::Evaluation(EvaluationStep::ScoringContract) => {
-            "A v2 task's verifier grades with `--scoring v2-headline --v2-sessions`, so Harbor's `reward` is v2's clamped score and no v1 score is reported, and it grades every session (no `--stop-on-disqualify`). It runs the task's informed bot on the same hidden set with `--informed /opt/mtx/anchors/<anchor>-informed` (the image builds it there from the crate the ladder's `anchors.informed` names, listed in bench/image/anchors.txt by `mtx task sync`): one more bot run per session, after the reference's. The grade fails rather than fall back to the hindsight ceiling when a session lacks the informed bot's PnL; `--loss-weight`, `--risk-weight` and `--anchor-floor` only if the task needs other settings than the grader's. The agent is told the rules (D5): instruction.md's Scoring section holds the `mtx:scoring` markers, and `mtx task sync` writes the rules between them from the grader's settings and test.sh's flags. `mtx task check` fails when they're stale. Write only what's specific to the task around them: the hidden set's size and split, the valuation."
+            "A scoring task's verifier grades with `--scoring headline --scoring-sessions`, so Harbor's `reward` is scoring's clamped score and no fallback score is reported, and it grades every session (no `--stop-on-disqualify`). It runs the task's informed bot on the same hidden set with `--informed /opt/mtx/anchors/<anchor>-informed` (the image builds it there from the crate the ladder's `anchors.informed` names, listed in bench/image/anchors.txt by `mtx task sync`): one more bot run per session, after the reference's. The grade fails rather than fall back to the hindsight ceiling when a session lacks the informed bot's PnL; `--loss-weight`, `--risk-weight` and `--anchor-floor` only if the task needs other settings than the grader's. The agent is told the rules (D5): instruction.md's Scoring section holds the `mtx:scoring` markers, and `mtx task sync` writes the rules between them from the grader's settings and test.sh's flags. `mtx task check` fails when they're stale. Write only what's specific to the task around them: the hidden set's size and split, the valuation."
         }
         TaskStep::Evaluation(EvaluationStep::AdversarialProbes) => {
-            "The probe gate (bench/checks/probes, D7) grades bots with no skill or a known small amount (gamblers, naive holds, a martingale, levered references, an occasional breacher, honest-but-noisy bots) and fails the task if v2 pays any of them more than it should. A new task opts in: `\"probes\": {}` in checks/ladder.json, which the scaffold writes. Once the gate is in the repository, add its rungs (the scaffold copies them from the base task when it has them; otherwise follow bench/checks/probes/README.md, \"A task opts in\"). A task that can't run them says why: `\"probes\": {\"exempt\": \"why\"}`."
+            "The probe gate (bench/checks/probes, D7) grades bots with no skill or a known small amount (gamblers, naive holds, a martingale, levered references, an occasional breacher, honest-but-noisy bots) and fails the task if scoring pays any of them more than it should. A new task opts in: `\"probes\": {}` in checks/ladder.json, which the scaffold writes. Once the gate is in the repository, add its rungs (the scaffold copies them from the base task when it has them; otherwise follow bench/checks/probes/README.md, \"A task opts in\"). A task that can't run them says why: `\"probes\": {\"exempt\": \"why\"}`."
         }
         TaskStep::Implementation(ImplementationStep::ImageAnchors) => {
             "The verifier grades the reference itself on each hidden set, from /opt/mtx/anchors/<family> in the runtime image. `mtx task sync` lists the task's reference in bench/image/anchors.txt, which the image build reads. Rebuild with `just image`."
@@ -1795,7 +1794,7 @@ pub fn guide_for(step: TaskStep) -> &'static str {
             "Write or extend the instrument and strategy guides. Use skills/trading-task-guide/SKILL.md and specs/site/guides/README.md. Explain the edge, costs, losing cases, units and mandate with worked examples and tested labs. Link reused guides and explain coverage; a README alone is insufficient."
         }
         TaskStep::Evaluation(EvaluationStep::StrategyLadder) => {
-            "Run `just harbor-checks` and `just ladder <task>` on fresh hidden sets, check the declared ordering and v2 strength band, and record the task and strategy artifact identities. Include blind baselines, control pairs and frozen exploits. See skills/trading-task-design/references/ladder-and-ceilings.md."
+            "Run `just harbor-checks` and `just ladder <task>` on fresh hidden sets, check the declared ordering and scoring strength band, and record the task and strategy artifact identities. Include blind baselines, control pairs and frozen exploits. See skills/trading-task-design/references/ladder-and-ceilings.md."
         }
         TaskStep::Evaluation(EvaluationStep::ExecutionParity) => {
             "Prove quote/build/send/confirm/reconcile parity on pinned program bytes and account state. Exercise failures, unavailable exits and restart recovery with synthetic traders. Reuse reviewed evidence only for compatible revisions. Fork parity does not establish mainnet deployment. See docs/pumpswap-validation.md for the first PumpSwap milestone."
@@ -1994,18 +1993,18 @@ mod tests {
     /// The template end to end: a dummy task scaffolded, checked step by
     /// step and gated, so the scaffold can't rot.
     #[test]
-    fn a_new_task_is_scaffolded_ready_for_scoring_v2() {
+    fn a_new_task_is_scaffolded_ready_for_scoring() {
         let root = scratch_repo();
         scaffold(&root, &spec()).unwrap();
         let name = "funding-squeeze-spcx";
         let task = root.join("bench/tasks").join(name);
 
-        // v2 is its headline, and its verifier grades by v2, every session.
+        // scoring is its headline, and its verifier grades by scoring, every session.
         let meta = tasks::load_one(&root, name.into()).unwrap();
-        assert_eq!(meta.mtx.headline, tasks::Headline::V2);
+        assert_eq!(meta.mtx.headline, tasks::Headline::Headline);
         let test = read(&task.join("tests/test.sh"));
         assert!(
-            test.contains("  --scoring v2-headline \\\n  --v2-sessions \\\n"),
+            test.contains("  --scoring headline \\\n  --scoring-sessions \\\n"),
             "{test}"
         );
         assert!(!test.contains("--stop-on-disqualify"));
@@ -2022,8 +2021,8 @@ mod tests {
             "funding-squeeze-informed mtx-bot-funding-squeeze-informed mtx-funding-squeeze-informed bench/tasks/{name}/checks/bots/informed"
         )));
 
-        // The instruction states v2's rules, as the grader's settings write
-        // them, in place of the base's v1 Scoring section.
+        // The instruction states scoring's rules, as the grader's settings write
+        // them, in place of the base's legacy Scoring section.
         let instruction = read(&task.join("instruction.md"));
         let settings = scoring_text::Settings::of_verifier(&test).unwrap();
         assert!(scoring_text::is_current(&instruction, &settings));
@@ -2031,12 +2030,12 @@ mod tests {
         assert!(instruction.contains("**Losses count 1.5 times.**"));
         assert!(
             !instruction.contains("sum of the hindsight bounds"),
-            "v1's text is gone"
+            "legacy text is gone"
         );
         assert_eq!(instruction.matches("## Scoring").count(), 1);
         assert!(instruction.contains("## What's in your environment"));
-        // Practice is v2's too: the image grades it with the verifier's
-        // scoring, and the instruction says so, with no v1 practice line.
+        // Practice is scoring's too: the image grades it with the verifier's
+        // scoring, and the instruction says so, with no legacy practice line.
         assert!(instruction.contains(PRACTICE_LINE) && instruction.contains(MTX_LINE));
         assert!(!instruction.contains("scenario generate"));
 
@@ -2087,7 +2086,7 @@ mod tests {
         assert!(!instruction.contains("the reward needs no reference"));
         assert!(
             read(&task.join("environment/Dockerfile"))
-                .contains("ENV MTX_PRACTICE_SCORING=\"--scoring v2-headline --v2-sessions\"")
+                .contains("ENV MTX_PRACTICE_SCORING=\"--scoring headline --scoring-sessions\"")
         );
         let (practice, detail) = state_of(
             &status(&root, name).unwrap(),
@@ -2095,7 +2094,7 @@ mod tests {
         );
         assert_eq!(practice, "todo");
         assert!(detail.contains("with the informed bot's"), "{detail}");
-        assert!(read(&task.join("README.md")).contains("| Anchors | Scoring v2"));
+        assert!(read(&task.join("README.md")).contains("| Anchors | Scoring"));
 
         // Both anchors' slots, and the ladder naming them.
         let informed = task.join("checks/bots/informed");
@@ -2156,11 +2155,14 @@ mod tests {
         let (anchors, detail) = state_of(&steps, "implementation.informed-strategy");
         assert_eq!(anchors, "todo");
         assert!(detail.contains(INFORMED_TODO), "{detail}");
-        // The base's contract still mentions v1's scores: flagged until the
-        // author rewrites those lines for v2.
+        // The base's contract still mentions legacy scores: flagged until the
+        // author rewrites those lines for scoring.
         let (scoring, detail) = state_of(&steps, "evaluation.scoring-contract");
         assert_eq!(scoring, "todo");
-        assert!(detail.contains("still describes v1 scoring"), "{detail}");
+        assert!(
+            detail.contains("still describes legacy scoring"),
+            "{detail}"
+        );
         let rewritten: String = instruction
             .lines()
             .filter(|l| {
@@ -2266,8 +2268,8 @@ mod tests {
         std::fs::write(
             task.join("tests/test.sh"),
             test.replace(
-                "  --v2-sessions \\\n",
-                "  --v2-sessions \\\n  --loss-weight 2 \\\n",
+                "  --scoring-sessions \\\n",
+                "  --scoring-sessions \\\n  --loss-weight 2 \\\n",
             ),
         )
         .unwrap();
@@ -2300,14 +2302,14 @@ mod tests {
         assert!(read(&task.join("tests/task.fingerprint")).trim().len() == 64);
         assert!(read(&task.join("instruction.md")).contains("**Losses count 2 times.**"));
         assert!(read(&task.join("environment/Dockerfile")).contains(
-            "ENV MTX_PRACTICE_SCORING=\"--scoring v2-headline --loss-weight 2 --v2-sessions\""
+            "ENV MTX_PRACTICE_SCORING=\"--scoring headline --loss-weight 2 --scoring-sessions\""
         ));
         assert_eq!(
             state_of(&status(&root, name).unwrap(), "evaluation.scoring-contract").0,
             "done"
         );
 
-        // The gates: a reference in the band passes; v1's untouched.
+        // The gates: a reference in the band passes; missing metadata uses the same requirements.
         let summary: crate::gates::LadderSummary = serde_json::from_value(json!({
             "sessions": 4,
             "totals": [{ "reference": 75.0, "informed": 190.0 }],
@@ -2315,7 +2317,7 @@ mod tests {
             "rules": [], "exploits": [], "disqualified": []
         }))
         .unwrap();
-        let checks = crate::gates::v2_checks(
+        let checks = crate::gates::scoring_checks(
             &root,
             name,
             meta.mtx.headline,
@@ -2351,36 +2353,36 @@ mod tests {
     }
 
     #[test]
-    fn v1_wording_is_found_outside_the_scoring_block_only() {
+    fn legacy_wording_is_found_outside_the_scoring_block_only() {
         let block = scoring_text::block(&scoring_text::Settings::default());
         assert!(
-            v1_wording(&block).is_empty(),
-            "the generated rules are v2's"
+            legacy_wording(&block).is_empty(),
+            "the generated rules are scoring's"
         );
         let text = format!("Intro.\n\n{block}\n\nA skillful bot; `skill_x` too.\n");
-        assert!(v1_wording(&text).is_empty());
+        assert!(legacy_wording(&text).is_empty());
         let text =
             format!("Your `skill` is PnL over the reference's.\n{block}\nThe Hindsight Bound.\n");
-        assert_eq!(v1_wording(&text), ["`skill`", "the hindsight bound"]);
-        let test = "mtx grade --scoring v2-headline --v2-sessions --ceiling c.json";
+        assert_eq!(legacy_wording(&text), ["`skill`", "the hindsight bound"]);
+        let test = "mtx grade --scoring headline --scoring-sessions --ceiling c.json";
         let problems = scoring_problems(test, &block).join("; ");
         assert!(problems.contains("`--ceiling`"), "{problems}");
     }
 
     #[test]
-    fn a_v1_task_has_no_v2_steps() {
-        // No task in bench/tasks is v1 any more: a v1 copy of one, in a
-        // temp dir (its task.toml without `headline`, and its reference).
+    fn a_task_defaults_to_the_current_scoring_requirements() {
+        // Omitting headline metadata cannot bypass the scoring requirements.
         let task = "funding-carry-sol";
-        let root = std::env::temp_dir().join(format!("mtx-v1-task-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("mtx-default-scoring-task-{}", std::process::id()));
         let from = repo_root().join("bench/tasks").join(task);
         let to = root.join("bench/tasks").join(task);
         std::fs::create_dir_all(to.join("reference")).unwrap();
         let toml = std::fs::read_to_string(from.join("task.toml")).unwrap();
-        assert!(toml.contains("headline = \"v2\""));
+        assert!(toml.contains("headline = \"headline\""));
         std::fs::write(
             to.join("task.toml"),
-            toml.replace("headline = \"v2\"\n", ""),
+            toml.replace("headline = \"headline\"\n", ""),
         )
         .unwrap();
         std::fs::copy(
@@ -2395,7 +2397,7 @@ mod tests {
             "evaluation.scoring-contract",
             "evaluation.adversarial-probes",
         ] {
-            assert!(steps.iter().all(|s| s.id.as_str() != id), "{id}");
+            assert!(steps.iter().any(|s| s.id.as_str() == id), "{id}");
         }
     }
 

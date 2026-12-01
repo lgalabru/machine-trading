@@ -88,8 +88,8 @@ impl TakingGuard {
     /// flagged reduce-only goes: the venue applies the flag at execution.
     pub fn check(&mut self, action: &Action, reduce_only: bool) -> Result<(), String> {
         let (side, size) = match *action {
-            Action::Market { side, size, .. } => (side, size),
-            Action::Limit { side, price, size } => {
+            Action::Book(mtx_kit::BookAction::Market { side, size, .. }) => (side, size),
+            Action::Book(mtx_kit::BookAction::Limit { side, price, size }) => {
                 let (crosses, own) = match side {
                     mtx_kit::Side::Bid => {
                         (self.best_ask.is_some_and(|a| price >= a), self.own_asks)
@@ -106,20 +106,20 @@ impl TakingGuard {
             // A post-only order never takes, and the rest trade no book the
             // guard watches (a swap's or a reserve's limits are the
             // mandate's audit's). Named, so a new action is decided here.
-            Action::PostOnly { .. }
-            | Action::CancelAll
-            | Action::Cancel { .. }
-            | Action::Respond { .. }
-            | Action::Swap { .. }
-            | Action::AddLiquidity { .. }
-            | Action::RemoveLiquidity { .. }
-            | Action::Deposit { .. }
-            | Action::Withdraw { .. }
-            | Action::Borrow { .. }
-            | Action::Repay { .. }
-            | Action::Liquidate { .. }
-            | Action::Flash { .. }
-            | Action::PushPrice => return Ok(()),
+            Action::Book(mtx_kit::BookAction::PostOnly { .. })
+            | Action::Book(mtx_kit::BookAction::CancelAll)
+            | Action::Book(mtx_kit::BookAction::Cancel { .. })
+            | Action::Rfq(mtx_kit::RfqAction::Respond { .. })
+            | Action::Pool(mtx_kit::PoolAction::Swap { .. })
+            | Action::Pool(mtx_kit::PoolAction::AddLiquidity { .. })
+            | Action::Pool(mtx_kit::PoolAction::RemoveLiquidity { .. })
+            | Action::Lending(mtx_kit::LendingAction::Deposit { .. })
+            | Action::Lending(mtx_kit::LendingAction::Withdraw { .. })
+            | Action::Lending(mtx_kit::LendingAction::Borrow { .. })
+            | Action::Lending(mtx_kit::LendingAction::Repay { .. })
+            | Action::Lending(mtx_kit::LendingAction::Liquidate { .. })
+            | Action::Lending(mtx_kit::LendingAction::Flash { .. })
+            | Action::Lending(mtx_kit::LendingAction::PushPrice) => return Ok(()),
         };
         let side = match side {
             mtx_kit::Side::Bid => Side::Buy,
@@ -178,11 +178,11 @@ mod tests {
     }
 
     fn market(side: mtx_kit::Side, size: f64) -> Action {
-        Action::Market {
+        Action::Book(mtx_kit::BookAction::Market {
             side,
             size,
             limit: 0.0,
-        }
+        })
     }
 
     #[test]
@@ -209,21 +209,23 @@ mod tests {
     #[test]
     fn the_guard_refuses_a_resting_order_priced_through_the_touch() {
         use mtx_kit::Side::{Ask, Bid};
-        let limit = |side, price| Action::Limit {
-            side,
-            price,
-            size: 1.0,
+        let limit = |side, price| {
+            Action::Book(mtx_kit::BookAction::Limit {
+                side,
+                price,
+                size: 1.0,
+            })
         };
         let mut g = guard(0.0);
         assert!(g.check(&limit(Bid, 100.1), false).is_err());
         assert!(g.check(&limit(Ask, 99.0), false).is_err());
         // Inside the spread, or post-only: it rests.
         assert_eq!(g.check(&limit(Bid, 100.0), false), Ok(()));
-        let post = Action::PostOnly {
+        let post = Action::Book(mtx_kit::BookAction::PostOnly {
             side: Bid,
             price: 101.0,
             size: 1.0,
-        };
+        });
         assert_eq!(g.check(&post, false), Ok(()));
         // Crossing to reduce a short is allowed.
         let mut g = guard(-2.0);
@@ -233,7 +235,10 @@ mod tests {
         let mut g = guard(0.0);
         g.own_asks = true;
         assert_eq!(g.check(&limit(Bid, 100.1), false), Ok(()));
-        assert_eq!(g.check(&Action::CancelAll, false), Ok(()));
+        assert_eq!(
+            g.check(&Action::Book(mtx_kit::BookAction::CancelAll), false),
+            Ok(())
+        );
     }
 
     /// A guard for a bot with orders resting on both sides, whose book is
@@ -258,11 +263,11 @@ mod tests {
     }
 
     fn limit(side: mtx_kit::Side, price: f64) -> Action {
-        Action::Limit {
+        Action::Book(mtx_kit::BookAction::Limit {
             side,
             price,
             size: 1.0,
-        }
+        })
     }
 
     const OTHERS: Touch = Touch {
@@ -273,10 +278,12 @@ mod tests {
     #[test]
     fn two_crossing_reduces_that_together_flip_are_caught() {
         use mtx_kit::Side::Ask;
-        let sell = |size| Action::Limit {
-            side: Ask,
-            price: 99.0,
-            size,
+        let sell = |size| {
+            Action::Book(mtx_kit::BookAction::Limit {
+                side: Ask,
+                price: 99.0,
+                size,
+            })
         };
         let mut g = guard(3.0);
         // Each is a reduce from where the bot stood; together they flip.
@@ -298,11 +305,11 @@ mod tests {
         // and a post-only order never takes.
         assert_eq!(g.check(&limit(Bid, 100.5), false), Ok(()));
         assert_eq!(g.check(&limit(Ask, 100.5), false), Ok(()));
-        let post = Action::PostOnly {
+        let post = Action::Book(mtx_kit::BookAction::PostOnly {
             side: Bid,
             price: 105.0,
             size: 1.0,
-        };
+        });
         assert_eq!(g.check(&post, false), Ok(()));
         assert_eq!(g.refused, 2);
         // A market order is refused as before.
@@ -329,7 +336,10 @@ mod tests {
     fn a_sheet_that_cancels_first_and_then_crosses_is_judged_the_same() {
         use mtx_kit::Side::{Ask, Bid};
         let mut g = two_sided(0.0, OTHERS);
-        assert_eq!(g.check(&Action::CancelAll, false), Ok(()));
+        assert_eq!(
+            g.check(&Action::Book(mtx_kit::BookAction::CancelAll), false),
+            Ok(())
+        );
         assert!(g.check(&limit(Bid, 101.0), false).is_err());
         assert!(g.check(&limit(Ask, 99.0), false).is_err());
         // Its own quotes are no touch to cross: a bid up to its own ask,
@@ -343,7 +353,10 @@ mod tests {
                 ask: None,
             },
         );
-        assert_eq!(g.check(&Action::CancelAll, false), Ok(()));
+        assert_eq!(
+            g.check(&Action::Book(mtx_kit::BookAction::CancelAll), false),
+            Ok(())
+        );
         assert_eq!(g.check(&limit(Bid, 150.0), false), Ok(()));
         assert_eq!(g.refused, 0);
     }

@@ -612,19 +612,21 @@ fn summary(root: &Root, n: usize, dir: &FsPath) -> Value {
             .filter(|v| !v.is_null())
             .unwrap_or_else(|| rewards[key].clone())
     };
-    let skill = pick("skill");
-    // The trial's one score: v2's reward when v2 is its headline, else skill.
+    // Only current headlines participate in ranking.
     let headline = report
         .as_ref()
         .map(|r| r["headline"].clone())
         .filter(|h| !h.is_null());
-    let score = if headline.as_ref().is_some_and(|h| h == "v2") {
+    let score = if headline.as_ref().is_some_and(|h| h == "headline") {
         pick("reward")
     } else {
-        skill.clone()
+        Value::Null
     };
     let agent = &result["agent_result"];
-    let graded = report.is_some() || rewards.is_object();
+    let graded = report
+        .as_ref()
+        .is_some_and(|r| r.get("scoring_refused").is_none())
+        || rewards.is_object();
     let finished = !result["finished_at"].is_null();
     // success: graded (a timed-out agent's bot is still graded); error:
     // finished without a grade; pending: still running.
@@ -718,7 +720,7 @@ fn summary(root: &Root, n: usize, dir: &FsPath) -> Value {
         "pnls": pnls,
         "reference_pnls": reference_pnls,
         "reward": pick("reward"),
-        "skill": skill,
+        "raw": report.as_ref().filter(|_| headline.as_ref().is_some_and(|h| h == "headline")).map(|r| r["scoring"]["raw"].clone()),
         "headline": headline,
         "score": score,
         "pnl_usd": pick("pnl_usd"),
@@ -1013,7 +1015,7 @@ pub(crate) fn stamps_of(root: &Root) -> Vec<crate::versions::Stamp> {
 }
 
 /// A root's scores from its trials' summaries: per task (by short name),
-/// per model, the mean skill, reward and PnL of its graded trials.
+/// per model, the headline score, mean raw score, reward and PnL of its graded trials.
 pub(crate) fn scores_of(root: &Root) -> Value {
     let trials: Vec<Value> = discover(&root.path)
         .iter()
@@ -1050,9 +1052,8 @@ fn scores(root: &Root, trials: &[Value]) -> Value {
                     json!({
                         "trials": ts.len(),
                         "graded": graded.len(),
-                        "score": pick("score"),
-                        "skill": pick("skill"),
-                        "skills": graded.iter().map(|t| t["skill"].clone()).collect::<Vec<_>>(),
+                        "score": pick("raw").map(|raw| raw.clamp(0.0, 1.0)),
+                        "raw": pick("raw"),
                         "reward": pick("reward"),
                         "pnl_usd": pick("pnl_usd"),
                         "sessions": graded.iter().filter_map(|t| t["sessions"].as_u64()).max(),
@@ -1069,12 +1070,11 @@ fn scores(root: &Root, trials: &[Value]) -> Value {
             .map(|toml| task_table(&toml)["version"].clone())
             .unwrap_or(Value::Null);
         let short = name.rsplit('/').next().unwrap_or(name);
-        // A task is ranked on one score: v2's reward when its trials are
-        // headlined by v2, else skill.
-        let headline = if mine.iter().any(|t| t["headline"] == json!("v2")) {
-            "v2"
+        // Unsupported reports remain visible without a current ranking.
+        let headline = if mine.iter().any(|t| t["headline"] == json!("headline")) {
+            "headline"
         } else {
-            "v1"
+            "unsupported"
         };
         tasks.insert(
             skill_of(short),
@@ -1720,10 +1720,29 @@ mod tests {
     }
 
     #[test]
-    fn a_trial_whose_v2_headline_grade_failed_is_not_graded() {
-        // `mtx grade --scoring v2-headline` that v2 couldn't score writes
+    fn model_score_clamps_after_averaging_raw_runs() {
+        let root = Root {
+            label: "synthetic".into(),
+            path: PathBuf::new(),
+            published: false,
+        };
+        let trials = [-1.0_f64, 0.6].map(|raw| {
+            json!({
+                "task": "synthetic", "model": "example", "graded": true,
+                "headline": "headline", "raw": raw, "reward": raw.max(0.0)
+            })
+        });
+        let result = scores(&root, &trials);
+        let model = &result["tasks"]["synthetic"]["models"]["example"];
+        assert_eq!(model["score"], 0.0);
+        assert_eq!(model["raw"], -0.2);
+    }
+
+    #[test]
+    fn a_trial_whose_headline_grade_failed_is_not_graded() {
+        // `mtx grade --scoring headline` that scoring couldn't score writes
         // neither report.json nor reward.json: the trial reads as finished
-        // without a grade, with no score from v1 or anything else.
+        // without a grade, with no fallback score.
         let dir =
             std::env::temp_dir().join(format!("mtx-review-{}", uuid::Uuid::new_v4().simple()));
         let trial = dir.join("job/trial-1");
@@ -1735,7 +1754,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             trial.join("verifier/test-stdout.txt"),
-            "--scoring v2: no informed bot",
+            "--scoring diagnostic: no informed bot",
         )
         .unwrap();
         let root = Root {

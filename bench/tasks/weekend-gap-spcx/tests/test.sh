@@ -3,7 +3,7 @@
 # (MTX_EVAL_SEED, passed by Harbor from the host; the task never holds it).
 # The grader runs the reference and the informed bot on the same sessions
 # first, starts an offline surfnet per session, runs the bot as a strategy
-# component, and writes the reward: scoring v2, 0 for doing nothing, 0.5 for
+# component, and writes the reward: scoring, 0 for doing nothing, 0.5 for
 # the reference, 1 for the informed bot.
 set -euo pipefail
 
@@ -37,7 +37,7 @@ fi
 # container's memory holds with every strategy at its 1 GiB cap: two in the
 # verifier's 6 GB. The anchors are trusted: their sessions run four at a
 # time, before the bot's.
-# The informed bot, v2's 1, runs on the same sessions after the reference,
+# The informed bot, the 1 anchor, runs on the same sessions after the reference,
 # told each session's latent state (the wallets of the traders who position
 # into the reopen on information, how often they are right and how far
 # ahead they see and when they trade, how much of the weekend's move the reopen keeps; never
@@ -50,8 +50,8 @@ mtx grade \
   --reference /opt/mtx/anchors/weekend-gap \
   --anchor-jobs 4 \
   --jobs 4 \
-  --scoring v2-headline \
-  --v2-sessions \
+  --scoring headline \
+  --scoring-sessions \
   --components-only \
   --snapshot "$MTX_SNAPSHOT" \
   --bot /app/bot \

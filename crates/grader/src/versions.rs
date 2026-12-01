@@ -3,7 +3,7 @@
 //! Every report carries a [`Versions`]: the task's fingerprint (a hash over
 //! everything that changes what the task measures, computed by `mtx task
 //! fingerprint` and shipped to the verifier as `tests/task.fingerprint`) and
-//! the scoring spec's hash ([`crate::scoring_v2::spec_hash`]). Two grades
+//! the scoring spec's hash ([`crate::scoring::spec_hash`]). Two grades
 //! are comparable only when both match.
 
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ pub struct Versions {
     /// `mtx task fingerprint`'s hash of the task the grade ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_fingerprint: Option<String>,
-    /// [`crate::scoring_v2::spec_hash`] of the settings that scored it.
+    /// [`crate::scoring::spec_hash`] of the settings that scored it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scoring_hash: Option<String>,
 }

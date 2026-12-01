@@ -85,12 +85,12 @@ async fn a_seat_swaps_on_a_mainnet_fork_exactly_as_quoted() {
                     line: 0,
                     venue: None,
                     client_id: None,
-                    action: Action::Swap {
+                    action: Action::Pool(mtx_kit::PoolAction::Swap {
                         side,
                         amount,
                         unit,
                         limit,
-                    },
+                    }),
                     reduce_only: false,
                     expires_slot: None,
                     tx: None,

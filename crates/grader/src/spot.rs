@@ -1485,7 +1485,7 @@ mod tests {
         mandate.universe[0].min_sell_price = Some(149.0);
         let mut observed = Observed::default();
         observed.fills = report.observed_fills();
-        assert_eq!(mandate.audit(&observed), None);
+        assert_eq!(mandate.audit(&observed).failure(), None);
         let mut bought = report.clone();
         bought.fills.push(SpotFill {
             side: Side::Buy,
@@ -1493,7 +1493,7 @@ mod tests {
         });
         let mut observed = Observed::default();
         observed.fills = bought.observed_fills();
-        assert!(mandate.audit(&observed).is_some());
+        assert!(mandate.audit(&observed).failure().is_some());
     }
 
     /// A spot session's setup on a stepped surfnet: funding wraps SOL by a

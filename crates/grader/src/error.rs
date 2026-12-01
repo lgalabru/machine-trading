@@ -97,9 +97,9 @@ pub enum Error {
         "bot user {0} doesn't exist: a grader running as root runs each session's bot as its own user (bench/ci/setup.sh creates them)"
     )]
     MissingBotUser(String),
-    /// Scoring v2 couldn't score a grade's sessions (see [`crate::scoring_v2`]).
-    #[error("scoring v2: {0}")]
-    ScoringV2(String),
+    /// Scoring couldn't score a grade's sessions (see [`crate::scoring`]).
+    #[error("scoring: {0}")]
+    Scoring(String),
     #[error("invalid scenario {}: {reason}", path.display())]
     InvalidScenario { path: PathBuf, reason: String },
     #[error("invalid market calibration {}: {reason}", path.display())]

@@ -139,7 +139,7 @@ pub struct SessionOptions<'a> {
     pub keys: crate::keys::SessionKeyring<'a>,
     /// Watches a component's session step by step (`mtx bot run --debug`).
     pub observer: Option<std::sync::Arc<dyn crate::wasm::StepObserver>>,
-    /// Scoring v2's session rules, if the grade runs under them.
+    /// Scoring's session rules, if the grade runs under them.
     pub rules: Rules,
     /// Who plays the bot's turns, if not the grader: the session neither
     /// loads its component nor starts a process, and plays the turn
@@ -157,7 +157,7 @@ pub trait TurnHost: Send + Sync {
     fn connect(&self, env: &BotEnv, vars: &[(String, String)]) -> std::io::Result<StdUnixStream>;
 }
 
-/// Scoring v2's session rules (`mtx grade --v2-sessions`). Off by
+/// Scoring's session rules (`mtx grade --scoring-sessions`). Off by
 /// default, and a session then runs as it always has. (A breach's stop-out
 /// is the scenario's own risk desk, `stop_out`: see [`crate::risk`].)
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -34,7 +34,7 @@ pub mod saved_anchors;
 pub mod scenario;
 pub mod scenario_v2;
 pub mod scope;
-pub mod scoring_v2;
+pub mod scoring;
 pub mod session;
 pub mod simulated;
 pub mod snapshot;
