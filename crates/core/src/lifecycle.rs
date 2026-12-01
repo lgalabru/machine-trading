@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 pub enum Hold {
     /// A `pause` command, or an add without `run`. Lifted by `resume`.
     Operator,
+    /// Installation inventory has not been verified. Resume cannot lift it.
+    Setup,
     /// The kill switch. Lifted by `resume`.
     Kill,
     /// The enforcer: the feed was behind or dropped events. Lifted by
@@ -36,14 +38,20 @@ pub enum Hold {
 
 impl Hold {
     /// Every hold, least grave first.
-    pub const ALL: [Hold; 4] = [Hold::Operator, Hold::Kill, Hold::Feed, Hold::Mandate];
+    pub const ALL: [Hold; 5] = [
+        Hold::Operator,
+        Hold::Setup,
+        Hold::Kill,
+        Hold::Feed,
+        Hold::Mandate,
+    ];
 
     /// Whether a person's (or a sidecar's) will set it, rather than the
     /// enforcer's finding: what `resume` takes back without a question.
     pub fn is_will(self) -> bool {
         match self {
             Hold::Operator | Hold::Kill => true,
-            Hold::Feed | Hold::Mandate => false,
+            Hold::Setup | Hold::Feed | Hold::Mandate => false,
         }
     }
 
@@ -51,7 +59,7 @@ impl Hold {
     /// the new process judges its own feed.
     pub fn is_kept(self) -> bool {
         match self {
-            Hold::Operator | Hold::Kill | Hold::Mandate => true,
+            Hold::Operator | Hold::Setup | Hold::Kill | Hold::Mandate => true,
             Hold::Feed => false,
         }
     }
@@ -118,6 +126,10 @@ pub enum NotResumed {
 impl std::fmt::Display for NotResumed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            NotResumed::Held {
+                hold: Hold::Setup,
+                why,
+            } => write!(f, "deployment setup is incomplete: {why}"),
             NotResumed::Held {
                 hold: Hold::Feed,
                 why,
@@ -274,6 +286,7 @@ impl Lifecycle {
         let changed = self.changing(now_ms, |life| {
             life.holds.retain(|hold, _| match hold {
                 Hold::Operator | Hold::Kill => false,
+                Hold::Setup => true,
                 Hold::Feed => cures.feed_stale.is_some(),
                 Hold::Mandate => cures.breach.is_some(),
             });
@@ -292,6 +305,11 @@ impl Lifecycle {
             Err(NotResumed::Held {
                 hold: Hold::Feed,
                 why: cures.feed_stale.clone().expect("kept because still stale"),
+            })
+        } else if let Some(why) = self.holds.get(&Hold::Setup) {
+            Err(NotResumed::Held {
+                hold: Hold::Setup,
+                why: why.clone(),
             })
         } else {
             Ok(())
@@ -321,6 +339,19 @@ mod tests {
             | StrategyState::Running
             | StrategyState::Stopped { .. } => vec![],
         }
+    }
+
+    #[test]
+    fn setup_completion_does_not_resume_an_operator_pause() {
+        let mut life = Lifecycle::added(false, 0);
+        life.hold(Hold::Setup, "inventory", 1);
+        let mut recovered = Lifecycle::restored(life.kept(), 2);
+        assert!(recovered.is_held_by(Hold::Setup));
+        assert!(recovered.resume(&Cures::default(), 3).1.is_err());
+        recovered.hold(Hold::Operator, "paused while setup was running", 4);
+        recovered.lift(Hold::Setup, 5);
+        assert!(!recovered.is_running());
+        assert!(recovered.is_held_by(Hold::Operator));
     }
 
     #[test]
@@ -457,7 +488,7 @@ mod tests {
     /// what isn't cured.
     #[test]
     fn no_state_runs_under_a_hold_and_no_resume_lifts_what_isn_t_cured() {
-        for set in 0u8..16 {
+        for set in 0u8..32 {
             for stopped in [false, true] {
                 for cure in 0u8..4 {
                     let mut life = Lifecycle::added(true, 0);
@@ -477,11 +508,15 @@ mod tests {
                     };
                     let (_, left) = life.resume(&cures, 3);
                     assert!(!life.is_held_by(Hold::Operator) && !life.is_held_by(Hold::Kill));
-                    let feed_stays = set & 4 != 0 && cures.feed_stale.is_some();
-                    let mandate_stays = set & 8 != 0 && cures.breach.is_some();
+                    let setup_stays = set & 2 != 0;
+                    let feed_stays = set & 8 != 0 && cures.feed_stale.is_some();
+                    let mandate_stays = set & 16 != 0 && cures.breach.is_some();
                     assert_eq!(life.is_held_by(Hold::Feed), feed_stays);
                     assert_eq!(life.is_held_by(Hold::Mandate), mandate_stays);
-                    assert_eq!(left.is_ok(), !stopped && !feed_stays && !mandate_stays);
+                    assert_eq!(
+                        left.is_ok(),
+                        !stopped && !setup_stays && !feed_stays && !mandate_stays
+                    );
                 }
             }
         }

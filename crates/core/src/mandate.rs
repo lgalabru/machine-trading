@@ -32,11 +32,18 @@ pub enum Version {
     /// address), wildcard allowances over a venue's pools, `assets`,
     /// `limits.inventory`, `max_flash_borrow` and `limits.max_costs_usd`.
     V0_3_0,
+    /// Deployment inventory and acquisition authority.
+    V0_4_0,
 }
 
 impl Version {
     /// Every version this crate reads, oldest first.
-    pub const SUPPORTED: [Version; 3] = [Version::V0_1_0, Version::V0_2_0, Version::V0_3_0];
+    pub const SUPPORTED: [Version; 4] = [
+        Version::V0_1_0,
+        Version::V0_2_0,
+        Version::V0_3_0,
+        Version::V0_4_0,
+    ];
 
     /// The version's name in a document: `"v0.1.0"`.
     pub fn as_str(self) -> &'static str {
@@ -44,6 +51,7 @@ impl Version {
             Version::V0_1_0 => "v0.1.0",
             Version::V0_2_0 => "v0.2.0",
             Version::V0_3_0 => "v0.3.0",
+            Version::V0_4_0 => "v0.4.0",
         }
     }
 
@@ -54,6 +62,7 @@ impl Version {
             "v0.1.0" | "v0" => Some(Version::V0_1_0),
             "v0.2.0" | "v0.1" => Some(Version::V0_2_0),
             "v0.3.0" => Some(Version::V0_3_0),
+            "v0.4.0" => Some(Version::V0_4_0),
             _ => None,
         }
     }
@@ -96,6 +105,9 @@ impl PartialEq<&str> for Version {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Mandate {
+    /// Installation authority, checked before the strategy may run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<crate::setup::Policy>,
     pub version: Version,
     /// When the mandate ends. Absent in a template, such as a scenario's;
     /// set on the copy a session hands its bot.
@@ -971,6 +983,7 @@ impl Mandate {
     /// A mandate for one perpetual on one venue.
     pub fn perp(venue: &str, symbol: &str, max_position: f64, max_drawdown_usd: f64) -> Self {
         Self {
+            setup: None,
             version: Version::V0_1_0,
             term: None,
             universe: vec![Allowance::new(
@@ -993,6 +1006,7 @@ impl Mandate {
     /// and limit prices.
     pub fn spot(venues: &[&str], symbol: &str, max_position: f64) -> Self {
         Self {
+            setup: None,
             version: Version::V0_1_0,
             term: None,
             universe: venues
@@ -1091,6 +1105,12 @@ impl Mandate {
     }
 
     pub fn validate(&self) -> std::result::Result<(), String> {
+        if let Some(setup) = &self.setup {
+            if self.version < Version::V0_4_0 {
+                return Err("setup needs version v0.4.0".into());
+            }
+            setup.validate()?;
+        }
         // An unknown version is refused when the document is read: the
         // field is a `Version`, so every value here is one this reader knows.
         if self.version < Version::V0_2_0
@@ -2454,7 +2474,7 @@ mod tests {
         assert!(empty.validate().is_err());
 
         // A version this reader doesn't know is refused as it is read.
-        for future in ["v1", "v0.4.0", "v0.2", "0.1.0", ""] {
+        for future in ["v1", "v0.5.0", "v0.2", "0.1.0", ""] {
             let json = format!(
                 r#"{{"version":"{future}","universe":[{{"instrument":"phoenix:perp:SPCX","max_position":70.0}}],"limits":{{}}}}"#
             );
@@ -3616,6 +3636,7 @@ mod tests {
     /// `specs/examples/backrun-sol-usdc.json`, as the spec writes it.
     fn backrun() -> Mandate {
         let mut mandate = Mandate {
+            setup: None,
             version: Version::V0_3_0,
             term: None,
             universe: vec![

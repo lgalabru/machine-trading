@@ -255,3 +255,42 @@ is per market, not cross-margin portfolio conformance.
 A zero fee scope is unfunded and refuses ordinary and host-exit admissions,
 even with a zero quote. Exit reserves apply only to funded scopes. Held fee
 migrations may leave unused scopes at zero, but cannot erase committed costs.
+
+## Deployment setup
+
+A mandate may carry a versioned `setup` policy. Setup is a sub-step of an
+installed deployment, not permission to run the strategy. Its funding asset,
+integer budget, permitted venues, target inventory and fee reserve are explicit.
+The host holds the strategy until fresh finalized inventory satisfies every
+requirement. Shadow runs do not acquire assets. Resume cannot bypass setup.
+A restart rechecks readiness rather than trusting a persisted ready flag.
+
+Setup plans are separate from the policy. Exact-output acquisitions select the
+lowest bounded funding cost among supplied permitted quotes. Unknown outcomes
+retain their reservation and prevent another acquisition. Setup cannot enlarge
+its authority, borrow, or consume the protected native fee reserve.
+
+`setup` fields in mandate v0.4.0:
+
+| Field | Unit / bound |
+| --- | --- |
+| `funding_mint` | Caller-supplied mint address |
+| `spend_atoms_max` | Cumulative funding-token input ceiling |
+| `cost_lamports_max` | Cumulative conservative native cost ceiling, rent and fees |
+| `native_reserve_lamports` | Protected native balance, positive |
+| `slippage_bps_max` | Integer 0 through 10000 |
+| `venues` | At most 32 concrete AMM instrument references |
+| `targets` | 1 through 16 unique `{mint, atoms}` positive inventory requirements |
+
+`{"command":"setup","name":"example"}` starts a bounded background attempt.
+Its acknowledgement means accepted, not funded. `StrategyStatus.setup.phase`
+is `checking`, `funding_required`, `reconciling`, `ready` or `blocked`.
+`funding_required` carries token `deficits` and `native_deficit_lamports`;
+`reconciling` carries a `signature`; `ready` carries `slot` and `observed_ms`;
+`blocked` carries `why`. A ready inventory observation expires after 15 seconds.
+Setup uses integer amounts throughout. It does not convert token quantities
+through floating-point prices or assert a globally optimal route.
+
+The AMM setup adapter counts standard associated token accounts only. Other
+owner accounts remain visible in inventory but do not establish spendability
+for an AMM seat. Native SOL is never counted as wrapped-token inventory.

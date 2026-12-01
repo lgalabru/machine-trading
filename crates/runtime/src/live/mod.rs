@@ -29,6 +29,7 @@ pub mod reference;
 pub mod retry;
 pub mod risk;
 pub mod session;
+pub mod setup;
 pub mod shadow;
 pub mod stopping;
 pub mod strategies;

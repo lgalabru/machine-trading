@@ -458,6 +458,7 @@ fn stopped() -> Reply {
 
 /// One strategy the runtime runs.
 struct Strategy {
+    setup_cancelled: Arc<AtomicBool>,
     spec: AddStrategy,
     component_sha256: String,
     authority: Pubkey,
@@ -495,6 +496,8 @@ struct Inner {
 
 #[derive(Debug, Clone)]
 struct Stats {
+    setup_running: bool,
+    setup_result: Option<mtx_core::setup::Status>,
     /// Who holds it and whether it stopped: its state is derived.
     life: Lifecycle,
     steps: u64,
@@ -516,6 +519,8 @@ impl Stats {
     /// stepped or sent yet.
     fn added() -> Self {
         Self {
+            setup_running: false,
+            setup_result: None,
             life: Lifecycle::added(false, now_ms()),
             steps: 0,
             skipped: 0,
@@ -572,6 +577,7 @@ impl Ctx {
         };
         let strategy = Strategy {
             component_sha256: component_sha256.clone(),
+            setup_cancelled: Arc::new(AtomicBool::new(false)),
             authority,
             keypair: Arc::new(keypair),
             reader: market.reader,
@@ -613,6 +619,9 @@ impl Ctx {
             true => Lifecycle::added(spec.run, now),
             false => Lifecycle::restored(kept_holds, now),
         };
+        if spec.mandate.setup.is_some() && !spec.shadow {
+            life.hold(Hold::Setup, "deployment inventory must be verified", now);
+        }
         match started {
             Ok(bot) => {
                 strategy.inner.lock().await.bot = Some(bot);
@@ -1989,6 +1998,7 @@ impl Manager {
                 .await
             }
             Command::Resume { name } => self.each(name, Self::resume).await,
+            Command::Setup { name } => self.begin_setup(&name),
             Command::Kill => self.kill().await,
             Command::Mandate { name, mandate } => self.change_mandate(&name, mandate).await,
             Command::Upgrade { name, component } => self.upgrade(&name, component).await,
@@ -2074,6 +2084,7 @@ impl Manager {
     /// establish that its previously submitted orders were cancelled.
     async fn hold(&self, name: &str, hold: Hold, orders: OnPause, why: String) -> Done {
         let strategy = self.get(name)?;
+        strategy.setup_cancelled.store(true, Ordering::Release);
         let mut inner = strategy.inner.lock().await;
         {
             let mut stats = lock(&strategy.stats);
@@ -2123,6 +2134,16 @@ impl Manager {
             let inner = strategy.inner.lock().await;
             strategy.spec.mandate.audit(&inner.observed)
         };
+        if let Some(setup) = self.setup_status(strategy) {
+            let mut stats = lock(&strategy.stats);
+            let changed = match setup {
+                mtx_core::setup::Status::Ready { .. } => stats.life.lift(Hold::Setup, now_ms()),
+                _ => stats
+                    .life
+                    .hold(Hold::Setup, "deployment setup is incomplete", now_ms()),
+            };
+            tell(&self.shared.events, name, &stats.life, changed);
+        }
         let cures = Cures {
             feed_stale: self.feed_staleness(),
             breach: breach.map(|breach| format!("the enforcer: {breach}")),
@@ -2166,6 +2187,11 @@ impl Manager {
         let mut stats = lock(&strategy.stats);
         // A new mandate audits from here on: the enforcer's hold under
         // the old one goes with it, started or not.
+        if strategy.spec.mandate.setup.is_some() && !strategy.spec.shadow {
+            stats
+                .life
+                .hold(Hold::Setup, "new mandate requires setup verification", now);
+        }
         let lifted = stats.life.lift(Hold::Mandate, now);
         let restarted = match &stopped {
             Some(why) => stats.life.stop(StopCause::Start, why.clone(), now),
@@ -2380,12 +2406,171 @@ impl Manager {
         self.strategies.get(name).ok_or_else(|| unknown(name))
     }
 
+    /// Advance setup outside the slot loop, lifting only its own hold when ready.
+    fn begin_setup(&self, name: &str) -> Done {
+        let strategy = self.get(name)?;
+        let policy = strategy
+            .spec
+            .mandate
+            .setup
+            .clone()
+            .ok_or_else(|| invalid("no setup mandate".into()))?;
+        self.check_setup(strategy, &policy)?;
+        if matches!(
+            self.setup_status(strategy),
+            Some(mtx_core::setup::Status::Ready { .. })
+        ) {
+            let mut stats = lock(&strategy.stats);
+            let changed = stats.life.lift(Hold::Setup, now_ms());
+            tell(&self.shared.events, name, &stats.life, changed);
+            drop(stats);
+            return self
+                .persist()
+                .map_err(|error| ControlError::new(ErrorCode::NotPersisted, error));
+        }
+        let mut stats = lock(&strategy.stats);
+        if stats.life.is_stopped() {
+            return Err(invalid("stopped deployment cannot run setup".into()));
+        }
+        if stats.setup_running {
+            return Err(invalid("setup already active".into()));
+        }
+        let chain = self
+            .ctx()
+            .sends(&strategy.spec, strategy.authority)
+            .map_err(invalid)?
+            .orders
+            .ok_or_else(|| invalid("setup transport unavailable".into()))?;
+        stats
+            .life
+            .hold(Hold::Setup, "deployment setup in progress", now_ms());
+        stats.setup_running = true;
+        stats.setup_result = None;
+        drop(stats);
+        if let Err(error) = self.persist() {
+            lock(&strategy.stats).setup_running = false;
+            return Err(ControlError::new(ErrorCode::NotPersisted, error));
+        }
+        strategy.setup_cancelled.store(false, Ordering::Release);
+        let request = super::setup::Request {
+            term: strategy.spec.mandate.term,
+            policy,
+            path: super::setup::path(&self.config.logs, name),
+            rpc_url: self.config.rpc_url.clone(),
+            signer: strategy.keypair.clone(),
+            chain,
+            cancelled: strategy.setup_cancelled.clone(),
+        };
+        Self::spawn_setup(strategy, request);
+        Ok(())
+    }
+
+    fn check_setup(&self, strategy: &Strategy, policy: &mtx_core::setup::Policy) -> Done {
+        let name = strategy.spec.name.as_str();
+        if let Some(term) = strategy.spec.mandate.term
+            && (self.slot > term.until_slot || term.from_slot.is_some_and(|from| self.slot < from))
+        {
+            return Err(invalid("setup is outside its mandate term".into()));
+        }
+        if strategy.spec.shadow {
+            return Err(invalid("shadow deployments cannot acquire assets".into()));
+        }
+        if !lock(&strategy.stats).life.is_held_by(Hold::Setup) {
+            return Err(invalid(
+                "setup is only available inside a held deployment".into(),
+            ));
+        }
+        if self.strategies.values().any(|other| {
+            other.spec.name != name && !other.spec.shadow && other.authority == strategy.authority
+        }) {
+            return Err(invalid("setup requires an exclusive live wallet".into()));
+        }
+        let pending = super::setup::pending(
+            &super::setup::path(&self.config.logs, name),
+            policy,
+            &strategy.authority.to_string(),
+        )
+        .map_err(invalid)?;
+        let allowed = match &pending {
+            Some(mtx_core::setup::Status::Reconciling { signature }) => Some(signature.as_str()),
+            _ => None,
+        };
+        if let Ok(Some(authority)) = &self.risk {
+            authority
+                .lock()
+                .expect("risk poisoned")
+                .check_setup_pending(&strategy.authority.to_string(), allowed)
+                .map_err(invalid)?;
+        }
+        Ok(())
+    }
+
+    fn spawn_setup(strategy: &Strategy, request: super::setup::Request) {
+        let inner = strategy.inner.clone();
+        let stats = strategy.stats.clone();
+        tokio::spawn(async move {
+            let _step_boundary = inner.lock().await;
+            let result = match tokio::time::timeout(super::setup::DEADLINE, request.run()).await {
+                Ok(Ok(status)) => status,
+                Ok(Err(why)) => mtx_core::setup::Status::Blocked { why },
+                Err(_) => mtx_core::setup::Status::Blocked {
+                    why: "setup timed out; reconcile before retry".into(),
+                },
+            };
+            let mut stats = lock(&stats);
+            stats.setup_result = Some(result);
+            stats.setup_running = false;
+        });
+    }
+
+    fn setup_status(&self, strategy: &Strategy) -> Option<mtx_core::setup::Status> {
+        if strategy.spec.shadow {
+            return None;
+        }
+        let policy = strategy.spec.mandate.setup.as_ref()?;
+        {
+            let stats = lock(&strategy.stats);
+            if stats.setup_running {
+                return Some(mtx_core::setup::Status::Checking);
+            }
+        }
+        let path = super::setup::path(&self.config.logs, &strategy.spec.name);
+        match super::setup::pending(&path, policy, &strategy.authority.to_string()) {
+            Ok(Some(status)) => return Some(status),
+            Err(why) => return Some(mtx_core::setup::Status::Blocked { why }),
+            Ok(None) => {}
+        }
+        let status = match &self.risk {
+            Ok(Some(authority)) => authority.lock().expect("risk poisoned").setup_status(
+                policy,
+                &strategy.authority.to_string(),
+                now_ms(),
+            ),
+            _ => mtx_core::setup::Status::Blocked {
+                why: "setup requires risk inventory".into(),
+            },
+        };
+        if let mtx_core::setup::Status::Ready { slot, .. } = &status
+            && let Err(why) = super::setup::check_ready(&path, *slot)
+        {
+            return Some(mtx_core::setup::Status::Blocked { why });
+        }
+        if !matches!(status, mtx_core::setup::Status::Ready { .. })
+            && let Some(result @ mtx_core::setup::Status::Blocked { .. }) =
+                &lock(&strategy.stats).setup_result
+        {
+            return Some(result.clone());
+        }
+        Some(status)
+    }
+
     fn status(&self) -> Vec<StrategyStatus> {
         self.strategies
             .iter()
             .map(|(name, strategy)| {
                 let stats = lock(&strategy.stats).clone();
                 StrategyStatus {
+                    setup: self.setup_status(strategy),
                     name: name.clone(),
                     state: stats.life.state(),
                     symbol: strategy.spec.symbol.clone(),
@@ -2772,6 +2957,11 @@ fn held_status(stored: &Stored, why: &Option<String>) -> StrategyStatus {
     // and it is held all the same, never run.
     let (cap, max_drawdown) = spec_limits(spec).unwrap_or((0.0, 0.0));
     StrategyStatus {
+        setup: spec
+            .mandate
+            .setup
+            .as_ref()
+            .map(|_| mtx_core::setup::Status::Checking),
         name: spec.name.clone(),
         state: match why {
             Some(why) => StrategyState::Stopped {
@@ -3262,6 +3452,7 @@ mod tests {
         let mut stats = Stats::added();
         stats.life = Lifecycle::added(run, 0);
         Strategy {
+            setup_cancelled: Arc::new(AtomicBool::new(false)),
             spec: AddStrategy {
                 run,
                 shadow: true,

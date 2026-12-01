@@ -1,4 +1,4 @@
-# Mandate v0.3.0
+# Mandate v0.4.0
 
 Status: draft
 
@@ -18,7 +18,8 @@ notional (a gross cap, net exposures that may start partway through the
 term, and hedge bounds) and reduce-only taking. v0.3.0 adds atomic routes:
 pools, wildcard allowances over a venue's pools, an inventory limit judged
 after every transaction, flash borrows and a budget for transaction costs.
-All three are drafts while the major version is 0. The reference
+v0.4.0 adds host-controlled deployment setup authority and inventory targets.
+All four are drafts while the major version is 0. The reference
 implementation reads a subset of them, and the benchmark enforces a smaller
 one; see [Implementation status](#implementation-status).
 
@@ -55,7 +56,7 @@ A mandate is a JSON object with these members:
 
 | Member | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `version` | string | yes | `"v0.1.0"`, `"v0.2.0"` or `"v0.3.0"`. See [Versions](#versions). |
+| `version` | string | yes | `"v0.1.0"`, `"v0.2.0"`, `"v0.3.0"` or `"v0.4.0"`. See [Versions](#versions). |
 | `term` | object | no | When the mandate ends. See [Term](#term). |
 | `universe` | array of allowances | yes | The instruments the account may hold, each with its own limits. MUST NOT be empty. |
 | `limits` | object | yes | Limits on the account as a whole. See [Limits](#limits). |
@@ -697,3 +698,14 @@ numeraire would make every such liquidation end holding its USDC profit,
 an inventory breach, or pay a second swap to turn it into SOL. The $100
 left for other assets covers the SOL the wallet keeps for fees. See
 [`examples/liquidation-flash.json`](examples/liquidation-flash.json).
+
+
+## Deployment setup
+
+A v0.4.0 mandate MAY carry `setup`, as specified in
+[the deployment setup contract](../docs/CONTRACTS.md#deployment-setup).
+Earlier versions MUST reject this member. Setup authority is distinct from
+strategy orders. The host MUST keep execution held until the inventory targets
+and protected native reserve are verified. A pending setup transaction MUST be
+reconciled before another acquisition. The host MUST NOT infer a larger budget
+from missing funds, failed execution or a restart.

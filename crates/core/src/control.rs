@@ -122,6 +122,8 @@ pub enum Command {
     /// The markets the runtime watches (`control.watch`), as a survey
     /// reads them.
     Markets,
+    /// Advance installation by at most one bounded acquisition or reconciliation.
+    Setup { name: String },
     /// Stop stepping `name`, or every strategy.
     Pause {
         #[serde(default)]
@@ -155,6 +157,7 @@ pub enum Command {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandKind {
+    Setup,
     RiskHold,
     RiskStatus,
     RiskConfigure,
@@ -172,6 +175,7 @@ pub enum CommandKind {
 impl Command {
     pub fn kind(&self) -> CommandKind {
         match self {
+            Command::Setup { .. } => CommandKind::Setup,
             Command::RiskStatus => CommandKind::RiskStatus,
             Command::RiskConfigure { .. } => CommandKind::RiskConfigure,
             Command::RiskHold { .. } => CommandKind::RiskHold,
@@ -191,6 +195,7 @@ impl Command {
 impl CommandKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            CommandKind::Setup => "setup",
             CommandKind::Status => "status",
             CommandKind::Markets => "markets",
             CommandKind::Pause => "pause",
@@ -285,6 +290,9 @@ impl From<String> for ControlError {
 /// One strategy, as `mtx live status` shows it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StrategyStatus {
+    /// Installation readiness inside the deployed lifecycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<crate::setup::Status>,
     pub name: String,
     #[serde(flatten)]
     pub state: StrategyState,

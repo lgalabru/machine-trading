@@ -15,13 +15,14 @@ use serde_json::Value;
 
 fn status() -> StrategyStatus {
     StrategyStatus {
+        setup: None,
         name: "mm-sol".into(),
         state: StrategyState::Paused {
             holds: vec![Hold::Mandate],
             why: "the enforcer: drawdown".into(),
         },
         symbol: "SOL".into(),
-        authority: "GFKJ2dPLAQ4EYHpbVN5PZWNBnB3rk8ZtYCd5TaZ2HLUk".into(),
+        authority: "11111111111111111111111111111111".into(),
         cap: 0.1,
         max_drawdown: 20.0,
         steps: 652,
@@ -54,7 +55,7 @@ fn lines() -> Vec<(Event, &'static str)> {
                 },
                 strategies: vec![status()],
             },
-            r#"{"at_us":1,"event":"hello","protocol":3,"feed":{"slot":471945955,"behind":0,"dropped":0},"strategies":[{"name":"mm-sol","state":"paused","holds":["mandate"],"why":"the enforcer: drawdown","symbol":"SOL","authority":"GFKJ2dPLAQ4EYHpbVN5PZWNBnB3rk8ZtYCd5TaZ2HLUk","cap":0.1,"max_drawdown":20.0,"steps":652,"skipped":0,"shadow":true,"last_step_ms":2,"sends_landed":366,"sends_failed":0,"last_send_error":null,"last_slot":471945954,"position":0.0,"pnl":0.0,"drawdown":0.0}]}"#,
+            r#"{"at_us":1,"event":"hello","protocol":3,"feed":{"slot":471945955,"behind":0,"dropped":0},"strategies":[{"name":"mm-sol","state":"paused","holds":["mandate"],"why":"the enforcer: drawdown","symbol":"SOL","authority":"11111111111111111111111111111111","cap":0.1,"max_drawdown":20.0,"steps":652,"skipped":0,"shadow":true,"last_step_ms":2,"sends_landed":366,"sends_failed":0,"last_send_error":null,"last_slot":471945954,"position":0.0,"pnl":0.0,"drawdown":0.0}]}"#,
         ),
         (
             Event::Slot {

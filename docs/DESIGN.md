@@ -188,3 +188,44 @@ Host flattening needs a finalized exit receipt and a later finalized venue view
 with no position or orders. We validate the return program, asset, data size and
 bank slot. The proof is bounded and per market. A view from an earlier bank and a
 submission acknowledgement cannot establish recovery.
+
+## Deployment setup
+
+Setup is a sub-step of an installed strategy. A v0.4.0 mandate can declare
+`setup`: the funding mint, cumulative input and native-cost ceilings, protected
+native reserve, exact token inventory targets, slippage cap and concrete AMM
+venues. Older mandates retain their behavior. Components that parse mandates
+must support v0.4.0 before receiving one.
+
+The runtime installs a durable `setup` hold before stepping. `mtx live setup
+<name>` advances at most one acquisition or reconciliation on a worker outside
+the slot loop. The host compares direct exact-output routes among the supplied
+Orca Whirlpool and Raydium CLMM pools. The selected transaction enforces maximum
+input and exact output on chain. We support standard SPL token wallet inventory;
+venue deposits, token extensions and multi-hop acquisition adapters are outside
+this implementation. No shadow deployment acquires assets.
+
+Setup requires an exclusive live wallet within this runtime, with no unrelated
+unresolved sends. Existing shadow observers may share it. The same guarded
+transport enforces fee authority for setup and trading. Setup does not grant
+permission to bypass unsupported live venues or any other risk gate.
+
+`<logs>/<name>.setup.json` retains authority and the pending signature under a
+process lock. We sync a reservation before transmission. Restart, removal and
+reinstallation do not replenish it. Each attempt conservatively consumes its
+maximum token input and quoted native cost, including both possible ATA rents.
+Only a finalized receipt clears the pending signature. Unknown outcomes and
+receipt-limit violations retain it. Setup never blindly resends or treats a
+transport acknowledgement as settlement. A missing established ledger fails
+closed. Limits stop after 32 attempts, independent of spend ceilings.
+
+Readiness requires fresh finalized wallet inventory at or after the last setup
+receipt. Frozen tokens do not count. Native SOL remains separate from token
+inventory and must already cover bootstrap fees and the protected reserve.
+`resume` checks readiness again; it cannot override setup. Setup completion
+cannot lift an operator, kill, feed or mandate hold. Status exposes the setup
+sub-step beside the deployed strategy's existing lifecycle.
+
+The AMM setup adapter counts standard associated token accounts only. Other
+owner accounts remain visible in inventory but do not establish spendability
+for an AMM seat. Native SOL is never counted as wrapped-token inventory.

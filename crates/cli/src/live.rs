@@ -44,6 +44,8 @@ pub enum LiveCommand {
         #[arg(long)]
         flatten: bool,
     },
+    /// Advance setup; other lifecycle holds remain in force.
+    Setup { name: String },
     /// Step a paused strategy again, or every paused one.
     Resume {
         /// The strategy (default: every paused one).
@@ -502,6 +504,7 @@ fn to_request(command: LiveCommand) -> Result<Command> {
                 _ => OnPause::Cancel,
             },
         },
+        LiveCommand::Setup { name } => Command::Setup { name },
         LiveCommand::Resume { name } => Command::Resume { name },
         LiveCommand::Mandate { name, mandate } => Command::Mandate {
             name,
@@ -641,6 +644,7 @@ mod tests {
     #[test]
     fn a_table_says_why_a_strategy_isnt_running() {
         let status = StrategyStatus {
+            setup: None,
             name: "carry".into(),
             state: StrategyState::Paused {
                 holds: vec![mtx_core::control::Hold::Kill],

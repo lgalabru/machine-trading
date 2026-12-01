@@ -11,6 +11,52 @@ use solana_pubkey::Pubkey;
 use super::{Authority, Event, State};
 
 impl Authority {
+    /// A setup wallet cannot have unrelated unresolved spending.
+    pub fn check_setup_pending(&self, wallet: &str, allowed: Option<&str>) -> Result<(), String> {
+        if self.state.records.iter().any(|(signature, record)| {
+            record.wallet == wallet
+                && record.fee_paid_lamports.is_none()
+                && Some(signature.as_str()) != allowed
+        }) {
+            return Err("setup wallet has another unresolved transaction".into());
+        }
+        Ok(())
+    }
+
+    /// Setup is a control-plane read, never an RPC on the trading path.
+    pub fn setup_status(
+        &self,
+        policy: &mtx_core::setup::Policy,
+        wallet: &str,
+        now_ms: u64,
+    ) -> mtx_core::setup::Status {
+        use mtx_core::setup::Status;
+        let Some(status) = self.inventory_status.get(wallet) else {
+            return Status::Blocked {
+                why: "setup inventory has not been observed".into(),
+            };
+        };
+        if let Some(error) = &status.error {
+            return Status::Blocked { why: error.clone() };
+        }
+        let Some(snapshot) = self.state.inventory.get(wallet) else {
+            return Status::Blocked {
+                why: "setup inventory has not been persisted".into(),
+            };
+        };
+        let snapshot = match super::super::setup::associated_inventory(snapshot) {
+            Ok(snapshot) => snapshot,
+            Err(why) => return Status::Blocked { why },
+        };
+        match mtx_core::setup::assess(policy, wallet, &snapshot, status.observed_ms, now_ms) {
+            Status::Ready { observed_ms, .. } => Status::Ready {
+                slot: status.slot,
+                observed_ms,
+            },
+            other => other,
+        }
+    }
+
     pub fn start_inventory(authority: &Arc<Mutex<Self>>, rpc_url: &str) -> Result<(), String> {
         let runtime =
             tokio::runtime::Handle::try_current().map_err(|_| "inventory requires runtime")?;
