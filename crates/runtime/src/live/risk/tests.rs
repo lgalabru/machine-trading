@@ -647,7 +647,15 @@ fn admission_does_not_rewrite_initial_snapshot() {
     );
     drop(authority);
     let reopened = Authority::open(config).unwrap();
-    assert_eq!(reopened.lock().unwrap().status().unwrap(), status);
+    let mut reopened_status = reopened.lock().unwrap().status().unwrap();
+    assert!(
+        reopened_status.monitoring.as_ref().unwrap().started_ms
+            >= status.monitoring.as_ref().unwrap().started_ms
+    );
+    // Economic state survives; observation counters start a new process epoch.
+    reopened_status.monitoring.as_mut().unwrap().started_ms =
+        status.monitoring.as_ref().unwrap().started_ms;
+    assert_eq!(reopened_status, status);
 }
 
 #[tokio::test]
@@ -758,4 +766,27 @@ fn cached_startup_reports_missing_scope_and_runtime_without_panicking() {
     .err()
     .expect("missing runtime refused");
     assert!(missing_runtime.contains("requires an async runtime"));
+}
+
+#[tokio::test]
+async fn monitoring_separates_refusal_transport_failure_and_durable_exposure() {
+    let (_, guard, key, config) = setup_wire(true);
+    let mut invalid = transaction(&key);
+    invalid.signatures.clear();
+    assert!(guard.send(&invalid).await.is_err());
+    assert!(guard.send(&transaction(&key)).await.is_err());
+    let status = guard.authority.lock().unwrap().status().unwrap();
+    let monitoring = status.monitoring.unwrap();
+    assert_eq!(monitoring.admission_calls, 2);
+    assert_eq!(monitoring.admitted, 1);
+    assert_eq!(monitoring.refused, 1);
+    assert_eq!(monitoring.transport_errors, 1);
+    assert_eq!(monitoring.pending, 1);
+    assert_eq!(status.portfolio.reserved_lamports, 7);
+    assert!(monitoring.last_refusal.is_some());
+    drop(guard);
+    let authority = Authority::open(config).unwrap();
+    let reopened = authority.lock().unwrap().status().unwrap();
+    assert_eq!(reopened.monitoring.unwrap().admission_calls, 0);
+    assert_eq!(reopened.portfolio.reserved_lamports, 7);
 }

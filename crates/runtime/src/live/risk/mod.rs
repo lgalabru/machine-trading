@@ -105,6 +105,7 @@ pub struct Authority {
     state: State,
     store: store::Store,
     receipt_cursor: usize,
+    monitoring: mtx_core::risk::FeeRiskMonitoring,
 }
 
 impl Authority {
@@ -134,6 +135,12 @@ impl Authority {
             state,
             store,
             receipt_cursor: 0,
+            monitoring: mtx_core::risk::FeeRiskMonitoring {
+                started_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+                ..Default::default()
+            },
         })))
     }
 
@@ -207,12 +214,23 @@ impl Authority {
         };
         let mut portfolio = scope(&self.state.portfolio)?;
         portfolio.held |= self.store.is_failed();
+        let mut monitoring = self.monitoring.clone();
+        monitoring.pending = self
+            .state
+            .records
+            .values()
+            .filter(|r| r.fee_paid_lamports.is_none())
+            .count() as u32;
+        monitoring.pending_max = self.state.config.pending_max;
+        monitoring.transaction_fee_lamports_max = self.state.config.transaction_fee_lamports_max;
+        monitoring.storage_fault = self.store.is_failed();
         Ok(FeeRiskStatus {
             portfolio,
             wallets: scopes(&self.state.wallets)?,
             strategies: scopes(&self.state.strategies)?,
             records: self.state.records.len() as u32,
             records_max: RECORDS_MAX as u32,
+            monitoring: Some(monitoring),
         })
     }
 

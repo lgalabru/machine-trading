@@ -148,3 +148,14 @@ RPCs time out after one second, bounded further by the observation deadline.
 No new attempt starts at or after that deadline. Already transmitted packets
 cannot be recalled. A deadline, invalid hash or cancelled waiter never releases
 a fee reservation; finalized receipt reconciliation remains authoritative.
+
+## Risk observation counters
+
+`FeeRiskStatus.monitoring` is optional for wire compatibility with older runtimes.
+It reports an authority-open timestamp, admission calls, admitted and refused
+calls, transport response errors, background evidence/reconciliation errors, and
+the last bounded refusal diagnostic. It also reports pending count/capacity,
+transaction fee ceiling and storage-fault state. Counters saturate and reset on
+restart; durable fee accounting and reservations do not reset. A transport error
+can represent an unknown outcome. These counters do not count TPU retransmissions
+or establish successful execution. Shadow strategies bypass live admission.

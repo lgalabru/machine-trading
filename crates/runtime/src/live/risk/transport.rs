@@ -26,6 +26,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// One receipt is attempted per send, keeping admission latency bounded.
 /// Reservations remain charged until their final receipts are available.
 const RECEIPTS_PER_SEND: usize = 1;
+/// One diagnostic paragraph, bounded before exporting on the control socket.
+const REFUSAL_CHARS_MAX: usize = 512;
 
 pub struct GuardedChain {
     pub(super) reader: Arc<dyn ChainClient>,
@@ -88,6 +90,10 @@ impl GuardedChain {
                 }
                 .await;
                 if result.is_err() {
+                    let mut authority = chain.authority.lock().expect("risk authority poisoned");
+                    authority.monitoring.evidence_errors =
+                        authority.monitoring.evidence_errors.saturating_add(1);
+                    drop(authority);
                     // Failed reads invalidate evidence; submission reports the
                     // unavailable state without logging in the hot path.
                     *chain
@@ -103,6 +109,35 @@ impl GuardedChain {
     }
 
     async fn admit(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
+        let result = self.admit_inner(transaction).await;
+        // One short accounting lock; no I/O, logging or durable write for telemetry.
+        let mut authority = self.authority.lock().expect("risk authority poisoned");
+        let monitoring = &mut authority.monitoring;
+        monitoring.admission_calls = monitoring.admission_calls.saturating_add(1);
+        match &result {
+            Ok(_) => monitoring.admitted = monitoring.admitted.saturating_add(1),
+            Err(error) => {
+                monitoring.refused = monitoring.refused.saturating_add(1);
+                // Bound the diagnostic retained and exported on the control socket.
+                monitoring.last_refusal =
+                    Some(error.to_string().chars().take(REFUSAL_CHARS_MAX).collect());
+            }
+        }
+        result
+    }
+
+    fn observe_transport(&self, result: &Result<Signature, ChainError>, expected: Signature) {
+        if !matches!(result, Ok(signature) if *signature == expected) {
+            let mut authority = self.authority.lock().expect("risk authority poisoned");
+            authority.monitoring.transport_errors =
+                authority.monitoring.transport_errors.saturating_add(1);
+        }
+    }
+
+    async fn admit_inner(
+        &self,
+        transaction: &VersionedTransaction,
+    ) -> Result<Signature, ChainError> {
         let (signature, digest) = validate_transaction(transaction, self.wallet)?;
         if self.evidence.is_some() {
             let snapshot = self.cached_snapshot()?;
@@ -253,7 +288,9 @@ pub(super) async fn bounded<T>(
 impl ChainClient for GuardedChain {
     async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
         let expected = self.admit(transaction).await?;
-        let signature = bounded(self.transport.send(transaction)).await?;
+        let result = bounded(self.transport.send(transaction)).await;
+        self.observe_transport(&result, expected);
+        let signature = result?;
         if signature != expected {
             return Err(refused(
                 "transport signature mismatch; reservation retained",
@@ -266,7 +303,9 @@ impl ChainClient for GuardedChain {
         transaction: &VersionedTransaction,
     ) -> Result<Signature, ChainError> {
         let expected = self.admit(transaction).await?;
-        let signature = bounded(self.transport.send_and_confirm(transaction)).await?;
+        let result = bounded(self.transport.send_and_confirm(transaction)).await;
+        self.observe_transport(&result, expected);
+        let signature = result?;
         if signature != expected {
             return Err(refused(
                 "transport signature mismatch; reservation retained",

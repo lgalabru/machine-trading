@@ -79,3 +79,13 @@ The hosted risk cache already sources confirmed RPC blockhashes. Direct TPU
 clients now do too. Feed receipt time is not chain validity evidence. Richer
 blockhash provenance and height metadata remain research work in RFD 0010;
 this controller checks the exact signed hash rather than estimating expiry.
+
+## Risk observability
+
+The control status exposes bounded operational counters separately from the
+synced fee ledger. The gate records admission outcomes under a short accounting
+lock, with no telemetry I/O on submission. The background worker counts failed
+evidence refresh or reconciliation cycles. Status derives pending count from the
+bounded durable records. Monitoring failure cannot grant admission or release
+exposure. Operators retain and analyze these observations in their private
+sidecars. Counters identify their authority-open time because restart resets them.

@@ -398,4 +398,40 @@ pub struct FeeRiskStatus {
     pub strategies: std::collections::BTreeMap<String, FeeScopeStatus>,
     pub records: u32,
     pub records_max: u32,
+    /// Absent on older runtimes. Counters reset when the authority opens.
+    #[serde(default)]
+    pub monitoring: Option<FeeRiskMonitoring>,
+}
+
+/// Operational evidence, separate from durable economic accounting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeeRiskMonitoring {
+    pub started_ms: u64,
+    pub admission_calls: u64,
+    pub admitted: u64,
+    pub refused: u64,
+    pub transport_errors: u64,
+    pub evidence_errors: u64,
+    pub last_refusal: Option<String>,
+    pub pending: u32,
+    pub pending_max: u32,
+    pub transaction_fee_lamports_max: u64,
+    pub storage_fault: bool,
+}
+
+#[cfg(test)]
+mod monitoring_compatibility_tests {
+    use super::*;
+    #[test]
+    fn legacy_status_has_unavailable_monitoring_instead_of_zero_counters() {
+        let status: FeeRiskStatus = serde_json::from_str(
+            r#"{
+          "portfolio":{"limit_lamports":0,"paid_lamports":0,"reserved_lamports":0,"held":true},
+          "wallets":{},"strategies":{},"records":0,"records_max":4096
+        }"#,
+        )
+        .unwrap();
+        assert!(status.monitoring.is_none());
+        assert!(status.portfolio.held);
+    }
 }
