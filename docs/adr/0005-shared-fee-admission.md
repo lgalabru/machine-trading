@@ -1,6 +1,6 @@
 # ADR 0005: Enforce shared live fee budgets below every hosted transport
 
-Status: accepted (2026-11-30)
+Status: superseded by 0006
 
 ## Context
 
