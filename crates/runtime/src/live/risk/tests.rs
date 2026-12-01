@@ -496,7 +496,7 @@ fn a_hold_is_durable_and_an_accounting_fault_cannot_be_resumed() {
 fn an_oversized_snapshot_is_refused_before_deserialization() {
     let config = config();
     let file = std::fs::File::create(&config.state).unwrap();
-    file.set_len(8 * 1024 * 1024 + 1).unwrap();
+    file.set_len(super::store::SNAPSHOT_BYTES_MAX + 1).unwrap();
     assert!(
         Authority::open(config)
             .err()

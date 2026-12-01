@@ -9,7 +9,7 @@ use std::{
 /// Bound 4,096 receipts plus 128 scopes of 64 retained accounts and asset flows.
 // Checkpoint well before the 16,384-frame recovery bound, amortizing snapshots.
 const CHECKPOINT_EVENTS: u32 = 1_024;
-const SNAPSHOT_BYTES_MAX: u64 = 32 * 1024 * 1024;
+pub(super) const SNAPSHOT_BYTES_MAX: u64 = 32 * 1024 * 1024;
 /// Checkpoint before the 32 MiB physical WAL bound, even for large settlements.
 const CHECKPOINT_BYTES: u64 = 8 * 1024 * 1024;
 
