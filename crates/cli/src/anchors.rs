@@ -136,7 +136,10 @@ pub fn inputs(
         ("format".into(), FORMAT.into()),
         ("secret".into(), SECRET.into()),
         ("sessions".into(), SESSIONS.to_string().into_bytes()),
-        ("scoring sessions".into(), vec![u8::from(meta.scoring_sessions)]),
+        (
+            "scoring sessions".into(),
+            vec![u8::from(meta.scoring_sessions)],
+        ),
         ("generator".into(), meta.generator.clone().into_bytes()),
         (
             "parameters".into(),
@@ -290,7 +293,7 @@ fn play(root: &Path, folder: &Path, meta: &Meta, work: &Path) -> Result<()> {
         .current_dir(root)
         .env("MTX_EVAL_SEED", SECRET)
         .env_remove("MTX_JOBS")
-        .args(["grade", "--draw", &meta.generator])
+        .args(["grade", "--evidence-only", "--draw", &meta.generator])
         .args(["--count", &SESSIONS.to_string()])
         .arg("--reference")
         .arg(&reference);

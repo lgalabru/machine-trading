@@ -623,10 +623,7 @@ fn summary(root: &Root, n: usize, dir: &FsPath) -> Value {
         Value::Null
     };
     let agent = &result["agent_result"];
-    let graded = report
-        .as_ref()
-        .is_some_and(|r| r.get("scoring_refused").is_none())
-        || rewards.is_object();
+    let graded = !score.is_null();
     let finished = !result["finished_at"].is_null();
     // success: graded (a timed-out agent's bot is still graded); error:
     // finished without a grade; pending: still running.

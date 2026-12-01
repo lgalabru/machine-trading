@@ -19,6 +19,11 @@ A headline requires the informed strategy in every session. It rejects
 `--eta` and `--ceiling`. Use diagnostic mode for those experiments. Diagnostic
 scores use the same formula but are not publication evidence.
 
+For execution smoke checks without calibrated anchors, use
+`mtx grade --evidence-only`. It retains session evidence with no `reward`,
+`scoring`, `headline` or scoring hash. It rejects scoring flags and `--reward`.
+This is evidence collection, not a second scoring formula.
+
 Update verifier scripts, practice image commands and consumers of reports
 before rebuilding task images. Do not mix old and new reports in one ranking.
 Old CLI values are rejected. Rescoring preserves a current headline report's

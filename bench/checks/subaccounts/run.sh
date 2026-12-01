@@ -11,7 +11,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$here/../../.."
 rm -rf "$out"
 mkdir -p "$out"
-"$mtx" grade --snapshot "$snapshot" --bot "$root/bots/subaccount-probe" --logs "$out/logs" \
+"$mtx" grade --evidence-only --snapshot "$snapshot" --bot "$root/bots/subaccount-probe" --logs "$out/logs" \
   --report "$out/report.json" "$here/smoke.json" >"$out/stdout.log" 2>"$out/stderr.log" || true
 python3 -I - "$out" <<'PY'
 import json, sys

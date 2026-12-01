@@ -79,6 +79,8 @@ impl Strategy for Probe {
                 SendSource::Raw(n) => format!("raw {n}"),
             };
             let state = match &sent.state {
+                SendState::Submitted(_) => "submitted".to_string(),
+                SendState::Responded(_) => "responded".to_string(),
                 SendState::Landed(_) => "landed".to_string(),
                 SendState::Failed { reason, .. } => format!("failed ({reason})"),
                 SendState::NotSent(why) => format!("not sent ({why})"),

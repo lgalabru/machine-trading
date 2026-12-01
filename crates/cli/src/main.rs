@@ -299,8 +299,8 @@ enum Command {
         #[cfg(feature = "generate")]
         #[arg(long, requires = "draw", conflicts_with = "tell_regime", hide = true)]
         tell_latent: bool,
-        /// Stop at the bot's first disqualifying session (the grade is 0
-        /// whatever the rest do); the report covers the sessions up to it.
+        /// In evidence-only mode, stop at the first disqualifying session.
+        /// The report covers only the sessions that ran.
         #[arg(long)]
         stop_on_disqualify: bool,
         /// Run the sessions under scoring's rules: positions are sampled
@@ -309,7 +309,7 @@ enum Command {
         /// session it is in, and a session that starts holding something is
         /// also run by a bot that does nothing, whose PnL is scoring's 0 there.
         /// (A breach's stop-out is the scenario's own `stop_out`.) For a
-        /// task scored by scoring; off, sessions run as they always have.
+        /// task's session rules; enabled by default even for unscored evidence.
         #[arg(long, default_value_t = true)]
         scoring_sessions: bool,
         /// Grade the bot only if it is a strategy component (a bot.wasm): the
@@ -351,6 +351,9 @@ enum Command {
         /// verifier, /tests/task.fingerprint, if it is there).
         #[arg(long, env = "MTX_TASK_FINGERPRINT")]
         task_fingerprint: Option<String>,
+        /// Collect session evidence without computing a score or writing rewards.
+        #[arg(long, conflicts_with_all = ["scoring", "eta", "ceiling", "loss_weight", "risk_weight", "anchor_floor", "ceiling_cost_bps", "reward"])]
+        evidence_only: bool,
         #[command(flatten)]
         scoring: scoring_args::ScoringArgs,
     },
@@ -1732,17 +1735,18 @@ async fn run() -> Result<()> {
             report,
             details,
             task_fingerprint,
+            evidence_only,
             scoring,
         } => {
-            let scoring = scoring.params(None)?;
+            let scoring = (!evidence_only).then(|| scoring.params(None)).transpose()?;
             let versions = mtx_grader::versions::Versions {
                 task_fingerprint: versions::recorded_fingerprint(
                     task_fingerprint,
                     std::path::Path::new(versions::VERIFIER_FINGERPRINT),
                 ),
-                scoring_hash: Some(mtx_grader::scoring::spec_hash(&scoring)),
+                scoring_hash: scoring.as_ref().map(mtx_grader::scoring::spec_hash),
             };
-            scores_every_session(stop_on_disqualify, Some(&scoring))?;
+            scores_every_session(stop_on_disqualify, scoring.as_ref())?;
             #[cfg_attr(not(feature = "generate"), allow(unused_mut))]
             let mut regimes: Option<Vec<String>> = None;
             #[cfg_attr(not(feature = "generate"), allow(unused_mut))]
@@ -1918,12 +1922,14 @@ async fn run() -> Result<()> {
             }
             // Failed headlines publish nothing. Diagnostic failures may retain
             // session evidence for ladder analysis, with every score removed.
-            let scoring_failed = graded.apply_score(&scoring).err();
+            let scoring_failed = scoring
+                .as_ref()
+                .and_then(|params| graded.apply_score(params).err());
             graded.versions = versions;
             let json = serde_json::to_string_pretty(&graded)?;
             if let Some(path) = report {
                 match report_to_write(
-                    &scoring,
+                    scoring.as_ref(),
                     scoring_failed.as_ref().map(ToString::to_string).as_deref(),
                     &json,
                 )? {
@@ -1946,10 +1952,10 @@ async fn run() -> Result<()> {
                     tracing::info!(
                         reward = ?graded.reward,
                         raw = scoring.raw,
-                        "scored by scoring"
+                        "scored"
                     )
                 }
-                _ => tracing::info!(reward = ?graded.reward, "scored"),
+                _ => tracing::info!("collected unscored session evidence"),
             }
             if let Some(check) = graded.replay.as_ref().filter(|check| !check.identical) {
                 let first = check.differences.first().map(ToString::to_string);
@@ -2368,12 +2374,12 @@ fn grade_keys(keys: SessionKeys, drawn: bool, scoring_sessions: bool) -> Session
 /// bot's first breach would leave it a truncated one.
 fn scores_every_session(
     stop_on_disqualify: bool,
-    _scoring: Option<&mtx_grader::scoring::Params>,
+    scoring: Option<&mtx_grader::scoring::Params>,
 ) -> anyhow::Result<()> {
-    if stop_on_disqualify {
+    if stop_on_disqualify && scoring.is_some() {
         anyhow::bail!(
             "--stop-on-disqualify ends the grade at the bot's first breach, and scoring \
-             scores every session: drop one of them"
+             requires every session: use --evidence-only for a truncated report"
         );
     }
     Ok(())
@@ -2390,13 +2396,14 @@ fn remove_if_present(path: &std::path::Path) -> anyhow::Result<()> {
 
 /// Diagnostic failures retain session evidence, never a substitute score.
 fn report_to_write(
-    scoring: &mtx_grader::scoring::Params,
+    scoring: Option<&mtx_grader::scoring::Params>,
     failure: Option<&str>,
     json: &str,
 ) -> anyhow::Result<Option<String>> {
     let Some(reason) = failure else {
         return Ok(Some(json.to_owned()));
     };
+    let scoring = scoring.context("scoring failure requires scoring parameters")?;
     if scoring.plan.is_headline() {
         return Ok(None);
     }
@@ -2413,7 +2420,6 @@ fn report_to_write(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "generate")]
     use clap::Parser;
     use mtx_grader::keys::SessionKeys;
     #[cfg(feature = "generate")]
@@ -2445,6 +2451,33 @@ mod tests {
     }
 
     #[test]
+    fn evidence_collection_rejects_scoring_and_reward_flags() {
+        let base = [
+            "mtx",
+            "grade",
+            "--snapshot",
+            "snapshot",
+            "--bot",
+            "bot",
+            "--evidence-only",
+        ];
+        assert!(super::Cli::try_parse_from(base).is_ok());
+        for extra in [
+            ["--scoring", "headline"],
+            ["--reward", "reward.json"],
+            ["--loss-weight", "2"],
+        ] {
+            assert!(super::Cli::try_parse_from(base.into_iter().chain(extra)).is_err());
+        }
+        let json = r#"{"scenarios":[]}"#;
+        assert_eq!(
+            super::report_to_write(None, None, json).unwrap().as_deref(),
+            Some(json)
+        );
+        assert!(super::report_to_write(None, Some("impossible scoring failure"), json).is_err());
+    }
+
+    #[test]
     fn scoring_grades_every_session_so_it_refuses_a_grade_that_stops_at_the_first_breach() {
         let scoring = mtx_grader::scoring::Params::new(mtx_grader::scoring::Ceiling::Informed {
             eta_override: None,
@@ -2454,8 +2487,8 @@ mod tests {
             .to_string();
         assert!(refused.contains("--stop-on-disqualify"), "{refused}");
         assert!(scores_every_session(false, Some(&scoring)).is_ok());
-        // Omitting explicit scoring settings still grades every session.
-        assert!(scores_every_session(true, None).is_err());
+        // Explicit evidence collection may stop early without publishing a score.
+        assert!(scores_every_session(true, None).is_ok());
     }
 
     /// The commands under `mtx <path>`, hidden ones too, sorted.
@@ -2718,12 +2751,12 @@ mod tests {
         use mtx_grader::scoring::{Ceiling, Params};
         let json = r#"{"reward":0,"scenarios":[],"skill":1}"#;
         assert!(
-            super::report_to_write(&Params::headline(), Some("bad anchors"), json)
+            super::report_to_write(Some(&Params::headline()), Some("bad anchors"), json)
                 .unwrap()
                 .is_none()
         );
         let diagnostic = Params::new(Ceiling::Informed { eta_override: None });
-        let raw = super::report_to_write(&diagnostic, Some("bad anchors"), json)
+        let raw = super::report_to_write(Some(&diagnostic), Some("bad anchors"), json)
             .unwrap()
             .unwrap();
         let evidence: serde_json::Value = serde_json::from_str(&raw).unwrap();
@@ -2731,7 +2764,7 @@ mod tests {
         assert!(evidence.get("skill").is_none());
         assert_eq!(evidence["scoring_refused"], "bad anchors");
         assert_eq!(
-            super::report_to_write(&Params::headline(), None, json)
+            super::report_to_write(Some(&Params::headline()), None, json)
                 .unwrap()
                 .as_deref(),
             Some(json)

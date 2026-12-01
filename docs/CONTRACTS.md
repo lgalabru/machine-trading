@@ -373,6 +373,10 @@ informed anchors in every session. `ScoringPlan::Diagnostic(Ceiling)` permits
 analysis ceilings. Both use the same formula. A headline cannot carry an
 alternate ceiling. `Params::headline()` constructs the benchmark defaults.
 
+`mtx grade --evidence-only` collects unscored execution evidence and refuses
+scoring flags or a reward-file destination. Anchor digests and infrastructure
+smokes use it; it cannot produce publication scores.
+
 `mtx grade` defaults to `--scoring headline`. Diagnostic runs use
 `--scoring diagnostic`. Reports expose `scoring`; `reward` is absent before scoring completes.
 Numeric rewards use `score`
