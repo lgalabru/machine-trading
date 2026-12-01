@@ -34,7 +34,7 @@ async fn inspect_inner(url: &str, owner: Pubkey) -> Result<Snapshot, String> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(READ_TIMEOUT)
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.without_url().to_string())?;
     for _ in 0..3 {
         let scan = |program: Pubkey| {
             request::<Vec<RpcKeyedAccount>>(
@@ -77,11 +77,15 @@ async fn request<T: DeserializeOwned>(
         .json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
         .send()
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.without_url().to_string())?
         .error_for_status()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.without_url().to_string())?;
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| e.without_url().to_string())?
+    {
         if chunk.len() > RESPONSE_BYTES_MAX.saturating_sub(bytes.len()) {
             return Err("inventory RPC response too large".into());
         }
