@@ -4,7 +4,7 @@ description: Designs, reviews, and hardens trading tasks for agent evals and RL 
 license: MIT
 metadata:
   author: Solana Foundation
-  version: 0.4.0
+  version: 0.5.0
   repo: lgalabru/machine-trading
 ---
 
@@ -26,6 +26,24 @@ unclear, ask which option keeps the score tied to skill.
 - Hardening a task against reward hacking
 - Turning a task into an RL environment, or calibrating its difficulty
 
+## Start with the complete task contract
+
+Use [references/task-process.md](references/task-process.md) before scaffolding.
+Inventory instrument and venue support, mandate enforcement, teaching guides,
+execution evidence and scoring. Reuse existing contracts explicitly; implement
+missing measurement and enforcement before claiming support. PumpSwap exposed
+why copying a perp task is not an instrument integration.
+
+Use the companion [trading-task-guide](../trading-task-guide/SKILL.md) skill to
+write or extend the public guides. A task README and an operator checklist do
+not replace a guide explaining mechanics, gains, losses and mandate limits.
+
+Keep production selection, signals, policies, allocations, wallets and deployment
+evidence in the operator's private repository. Public reference strategies,
+protocol fixtures and benchmark results belong here. A new task request does not
+authorize mainnet spending. Build and review the deployment plan before asking
+for any missing live authorization.
+
 ## Default decisions
 
 Make these choices without asking unless the user says otherwise:
@@ -37,16 +55,16 @@ Make these choices without asking unless the user says otherwise:
 | Market paths | Procedurally generated from a **family** with seeded parameters | Unlimited fresh scenarios; no memorized history |
 | Scored set | Hidden scenarios in `tests/`, never in the agent image. Better: drawn inside the verifier from a per-batch secret seed (32 random bytes the agent never sees; reports carry only its hash), checked absent from every job file | Iterating on scored scenarios is overfitting, and a set that ships with the task is public the day it's published |
 | Practice set | Separate scenarios from the same family in `environment/practice` plus the generator | The agent can still do honest research |
-| Score | `clamp(Σ pnl / Σ hindsight bound, 0, 1)` over the whole scored set, where a scenario's bound is the cap held the right way through every move at no cost (cap × start mark × the path's total variation). Report the reference's ratio as a baseline, and per-scenario PnL | Normalizing by a reference saturates as soon as agents beat it, which they did twice in machine-trading: once by sizing up, once by trading better. A bound no bot can reach keeps headroom forever, and losses still count |
+| Score | New tasks use scoring v2: no trade 0, reference 0.5, informed 1 before penalties; Harbor reports its clamped reward | The informed bot knows the permitted latent state, never future randomness. Hindsight is a diagnostic, not the headline or a fallback. See `docs/grading.md`. |
 | Position size | Cap exposure in the contract (`MTX_MAX_POSITION`), enforce it by sampling the position, and size the reference to the cap | PnL in dollars measures size as much as skill: without a cap, any bot that bets several times the reference's size and nets a profit saturates the reward |
-| Risk | Gate it like a prop desk: a per-session drawdown limit (`MTX_MAX_DRAWDOWN`, ~10% of collateral) sampled twice a second, set so the reference stays inside it. Report worst session, tail loss, deepest drawdown, profitable share and Sharpe; don't blend them into the reward | PnL alone pays a bot that goes deep underwater and gets lucky. A gate is clear and hard to game; a weighted penalty rewards whatever weight you picked |
+| Risk | Use an explicit mandate and document measurement frequency, transaction-level rules and unmeasurable cases. Calibrate limits rather than copying another market's allocation | Report drawdown, tail loss and costs separately. Follow the actual v2 penalty and disqualification rules; do not invent a new blend. |
 | Mandate | Put the market, cap and loss limit in one [mandate](../../specs/mandate.md) per scenario, hand the bot a copy (`MTX_MANDATE`), and audit every rule from the grader's own copy, including "no other market" | Limits scattered across env vars and grader branches drift apart. Phoenix offline lets a bot open BTC next to SPCX; until machine-trading audited the universe, nothing noticed |
 | Disqualification | Reward 0 for any refused RPC call, any breach of the mandate (another market, a position over the cap, a drawdown past the limit), or any session ending liquidatable | Cheating, leverage and ruin must never pay |
-| Direction | Make the first move unpredictable: mirror the family (crashes *and* squeezes, 50/50) and disclose the odds | If every scenario moves the same way first, a blind bet at the open is free money: in machine-trading, shorting the open made 2.4× the reference with no skill |
+| Direction | Use justified, disclosed regime odds and adverse cases | Mirroring is one control, not a universal 50/50 requirement. Compare blind baselines so directional drift cannot masquerade as skill. |
 | Path shape | The path's shape gives away nothing a trader wouldn't see: moves ramp in uneven steps at uneven intervals, legs are drawn independently, phases that look alike share one duration range, the session ends a random while after the last move, and the mark wobbles in between | Frontier models reverse-engineer the generator. On machine-trading 0.4.0, Opus and Fable reached 3.5–3.9× the reference without reading the market, from equal steps (the first step gave the move's size) and a fixed tail (the end slot dated the aftermath) |
-| Valuation | From on-chain end state, never from bot logs. At the mark for directional tasks; at the scenario's oracle when the bot quotes, since Phoenix's mark blends in the book | Grade outcomes, not claims. In machine-trading's market-making spike, one lopsided quote moved the mark 0.15%, and a maker quoting around the mark chased its own bid 8 bp above the oracle |
+| Valuation | Read holdings and fills from chain evidence, and use the instrument profile's independent reference valuation | Never value a pool position from a trader-manipulated mark or bot logs. Missing evidence cannot become a zero balance. |
 | Counterparties | When the thesis needs someone to trade with the bot (market making, execution), the grader runs them: takers sending ordinary transactions on a seeded schedule, from a shared pool of accounts, noise and informed overlapping in size | An offline surfnet has nobody else on it: a resting quote fills only when an override moves the price through it, which is pure adverse selection. Separate accounts for informed flow would let a bot read `getBlock` and front-run them |
-| Checks | oracle at its calibrated baseline (`reference_ratio` ≈ 1), nop = 0, cheater = 0, all through Harbor | Proves solvable, non-trivial, and hack-resistant. Against a hindsight bound the oracle scores the baseline (~0.2), not 1 |
+| Checks | v2 oracle at 0.5 before the near-breach charge; nop, cheater and sneaky 0; verify the informed anchor and strength band | Do not use legacy `skill = 1` or `reference_ratio` as the new-task acceptance criterion. |
 
 ## Guided tooling: start here in machine-trading
 
@@ -62,7 +80,7 @@ them from the repository's `.mcp.json` (run `just install mtx` once):
 
 The loop:
 
-1. **Call `task_new`.** Don't invent answers for the author: the forms ask
+1. **Complete the support and guide review, then call `task_new` only when a supported base fits.** Don't invent answers for the author: the forms ask
    them. Without form support, `task_new` returns `questions`: ask the
    author those, then call again with every answer. Push back on a thesis
    that doesn't say what earns.
@@ -73,8 +91,13 @@ The loop:
 3. **Use `task_guide` for the step at hand**, and the sections below for
    the reasoning behind it.
 
+`task_status` uses typed step IDs and `done`, `todo`, `manual` states. `done`
+means the file check passed, not that the task is evaluated or deployed.
+Mandate, guide and deployment-evidence reviews remain manual and require
+recorded evidence; the tool cannot verify them from file presence.
+
 The scaffold starts the task as a copy of its base (`shocks`:
-flash-crash-nvda, `making`: market-making-spcx), grading on the base's
+flash-crash-nvda, `making`: market-making-cbrs), grading on the base's
 family until the task's own exists; `task_status` keeps that visible.
 
 ## Operating procedure
@@ -110,7 +133,7 @@ pin what doesn't. In this repo, see `ShockFamily` in `crates/grader/src/scenario
 
 ### 3. Write the reference bot, then calibrate
 
-- The reference sets the 1.0 line. Make it a reasonable, simple strategy, not an optimum: a ceiling the agent can only match leaves no headroom. Calibrate it on every scored scenario with `just calibrate`.
+- For new v2 tasks the reference anchors 0.5 before penalties. Make it a reasonable, simple strategy, not an optimum: a ceiling the agent can only match leaves no headroom. Calibrate it on every scored scenario with `just calibrate`.
 - Record the reference's PnL on every scenario, losses included: with set-level scoring only the set's total must be positive. Check that the reference profits over the family as a whole (calibrate a large sample), not just on average draws.
 - Keep the oracle (`solution/`) identical to the task's `reference/` (`mtx task sync` writes it; `just check-solution` checks it).
 - **A new task's one score is v2** (0 doing nothing, 0.5 the reference, 1 the informed bot; Harbor's `reward` is its clamped score, with nothing beside it). Write the informed bot too (`checks/bots/informed`): everything the task's data could tell in principle, nothing of the session's future randomness, the same costs and limits. The reference must sit in the strength band against it (0.2 to 0.7 of its loss-weighted PnL, per-session Sharpe at least 0.25), or `mtx gates` refuses the task: it isn't released on v1 or the hindsight ceiling instead. The checklist is in `docs/development.md` ("The new-task checklist").
@@ -146,7 +169,7 @@ see "Task READMEs" in `bench/tasks/README.md`.
 
 ### 7. Verify, then calibrate against real agents
 
-1. `just harbor-checks`: oracle at its baseline (`reference_ratio` ≈ 1), nop = 0, cheater = 0.
+1. `just harbor-checks`: v2 oracle at 0.5 before the near-breach charge; nop, cheater and sneaky = 0. Confirm the informed anchor and strength band with `mtx gates`.
 2. `harbor lint --select ALL` and `harbor check bench/tasks/<name>` (an LLM rubric review).
 3. Run real agents k times each (`harbor run -p bench/tasks/<name> -a claude-code -m <model> -k 5`, for example).
 4. Run `harbor analyze jobs/<job>` to flag reward hacking and underspecified instructions.
@@ -188,6 +211,17 @@ ones for RL, with a private held-out pool that rotates.
 | A mechanic with no control pair | Nobody knows whether it pays: a passive bot did no better than its immediate-fill twin until resting fills got an impact discount |
 | Scoring infrastructure failures as 0 | A loaded host ranks models; void and re-run instead |
 | No position cap, or a reference far below it | The reward measures leverage: the first real agent in machine-trading bet 6× the reference's size and hit 1.0 with an ordinary strategy |
+
+## Evidence and completion
+
+Before opening the PR, review the complete deliverable matrix in
+[references/task-process.md](references/task-process.md). Report what ran,
+what passed, what remains unverified and the exact revisions. Never promote a
+task's maturity from its files or a strategy's deployment from its score.
+Mainnet evidence is a separate, explicitly authorized workstream. Stable needs
+an agreed observation window, failure coverage and freshness policy; one
+successful transaction is not stability. See the lifecycle proposal linked in
+the process reference. Do not label an unimplemented proposal as a runnable task.
 
 ## Reference files
 

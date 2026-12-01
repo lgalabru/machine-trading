@@ -1867,25 +1867,36 @@ fn commit(root: &Path) -> String {
         })
 }
 
-/// The task-files checks, from `mtx task status`: every step but the manual
-/// one must be done. `harbor lint` needs Harbor, which the report doesn't
+/// The task-files checks, from `mtx task status`: file checks must pass,
+/// while manual reviews remain visible as not run. `harbor lint` needs Harbor, which the report doesn't
 /// require.
 fn task_checks(root: &Path, task: &str) -> Result<Vec<Check>> {
     let mut checks = Vec::new();
     for step in authoring::status(root, task)? {
-        if step.state == "manual" {
+        if step.state == authoring::StepState::Manual {
+            checks.push(Check::not_run(
+                COMPLETE,
+                step.id.as_str(),
+                step.title,
+                step.detail,
+            ));
             continue;
         }
-        if step.id == "lint" && step.detail.contains("isn't installed") {
-            checks.push(Check::not_run(COMPLETE, step.id, step.title, step.detail));
+        if step.id == authoring::StepId::Lint && step.detail.contains("isn't installed") {
+            checks.push(Check::not_run(
+                COMPLETE,
+                step.id.as_str(),
+                step.title,
+                step.detail,
+            ));
             continue;
         }
         checks.push(Check::from(
             COMPLETE,
-            step.id,
+            step.id.as_str(),
             step.title,
-            step.state == "done",
-            if step.state == "done" {
+            step.state == authoring::StepState::Done,
+            if step.state == authoring::StepState::Done {
                 step.detail
             } else {
                 format!("{} Next: {}", step.detail, step.next)
@@ -3343,7 +3354,28 @@ mod tests {
     fn status_reads_the_component_layout() {
         let root = authoring::repo_root();
         let steps = authoring::status(&root, "flash-crash-nvda").unwrap();
-        let reference = steps.iter().find(|s| s.id == "reference").unwrap();
-        assert_eq!(reference.state, "done", "{}", reference.detail);
+        let reference = steps
+            .iter()
+            .find(|s| s.id == authoring::StepId::Reference)
+            .unwrap();
+        assert_eq!(
+            reference.state,
+            authoring::StepState::Done,
+            "{}",
+            reference.detail
+        );
+    }
+
+    #[test]
+    fn manual_reviews_are_visible_without_claiming_success() {
+        let checks = task_checks(&authoring::repo_root(), "flash-crash-nvda").unwrap();
+        for id in ["mandate", "guide", "deployment", "verify"] {
+            let check = checks
+                .iter()
+                .find(|check| check.id == id)
+                .expect("review is reported");
+            assert_eq!(check.status, Status::NotRun);
+            assert!(!check.detail.is_empty());
+        }
     }
 }

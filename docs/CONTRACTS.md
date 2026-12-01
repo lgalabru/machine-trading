@@ -1,5 +1,22 @@
 # Contracts
 
+## Task authoring checks
+
+`authoring::StepId` is the closed set of CLI and MCP authoring checks.
+`StepState` is `Done`, `Todo` or `Manual`, serialized as the existing lowercase
+strings. `guide_for(StepId)` is exhaustive; adding a step requires instructions.
+CLI arguments and MCP schemas accept only enum values; unknown IDs are rejected. The MCP status includes `mandate`,
+`guide` and `deployment` manual reviews. `next` selects the first `Todo`, then
+the first `Manual`; it returns none only when every reported step is `Done`.
+
+Gate reports retain manual reviews as `not_run`; the existing aggregate pass
+flag still means no automated failure, not release approval.
+
+These are authoring checks, not verified task maturity. Manual decisions are
+not persisted, and file presence cannot mark them done. Deployment review does
+not authorize spending. The future evidence contract is proposed in
+[RFD 0012](rfd/0012-task-evidence-lifecycle.md).
+
 ## PumpSwap proposal boundary
 
 There is no PumpSwap execution API in this revision. The

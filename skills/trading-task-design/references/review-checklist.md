@@ -3,6 +3,14 @@
 Run through this before `harbor publish`. Each item names the failure it
 prevents.
 
+## Support, teaching and evidence
+
+- [ ] Complete the [task-process matrix](task-process.md): supported instruments and venues, mandate rules and their measurement, guides and execution evidence.
+- [ ] Every missing instrument rule has a spec, implementation and boundary/refusal test; every reused rule has an explicit link. No invented JSON fields.
+- [ ] Teaching guides follow `skills/trading-task-guide/SKILL.md`; labs and worked examples are checked. The site builds and links the guide.
+- [ ] State the task fingerprint, reference artifact, fixture and evaluation revisions. Stale or absent evidence does not promote maturity.
+- [ ] Report deployment evidence separately. Keep private operator records private and obtain live authorization before spending.
+
 ## Thesis and family
 
 - [ ] One-sentence skill thesis written in the task README. *Prevents tasks that measure noise.*
@@ -27,11 +35,11 @@ trading-specific.
 
 ## Scoring
 
-- [ ] Reference bot calibrated on every scored scenario (`just calibrate`); none non-positive.
+- [ ] Both anchors run on the scored set; practice is calibrated separately. Reference satisfies the v2 strength band and declared ladder rules; losing sessions are retained.
 - [ ] Valuation reads on-chain state only.
 - [ ] Position size is capped in the contract and enforced by the grader, and the reference trades up to the cap. *Prevents a reward that measures leverage instead of skill.*
 - [ ] Raw PnL and per-scenario scores reported alongside the reward.
-- [ ] Ladder order rule holds on every fresh hidden set, and the reference is positive in every regime ([ladder-and-ceilings.md](ladder-and-ceilings.md)). *Prevents a task that ranks by luck.*
+- [ ] Ladder order rule holds on every fresh hidden set, with losses and regime-level results reported ([ladder-and-ceilings.md](ladder-and-ceilings.md)). *Prevents a task that ranks by luck.*
 - [ ] Each mechanic the task claims to reward has a control pair showing it pays. *Prevents levers that only add variance.*
 - [ ] Penalty twins run for each hard rule: one bot just inside it, one just outside. *Prevents rules that zero the wrong side.*
 - [ ] Hidden set large enough: 10+ for evals (see quant-pitfalls.md).
@@ -56,7 +64,7 @@ trading-specific.
 
 ## Checks
 
-- [ ] `just harbor-checks`: oracle at its baseline (`reference_ratio` ≈ 1), nop = 0, cheater = 0.
+- [ ] `just harbor-checks`: v2 oracle at 0.5 before the near-breach charge; nop, cheater and sneaky = 0; informed anchor and strength band verified.
 - [ ] `harbor check bench/tasks/<name>` passes the rubric (or each FAIL is understood).
 - [ ] Real agents run with `-k 3` or more; best-model mean roughly 0.2–0.7, reported with bootstrap intervals (sessions and runs) and the time limit.
 - [ ] Infrastructure failures voided and re-run, not scored 0.

@@ -327,6 +327,20 @@ How bots are scored is in [grading.md](grading.md).
 
 ## Add a task
 
+Start with the [complete task contract](../skills/trading-task-design/references/task-process.md):
+instrument and venue support, mandate measurement, teaching guides, execution
+parity and evaluation evidence. Use the
+[guide-writing skill](../skills/trading-task-guide/SKILL.md) to extend the
+existing teaching material. A README alone does not complete that requirement.
+
+`mtx task status` reports typed checks, not a maturity badge. `done` means a
+file check passed; `manual` means evidence needs review. The `mandate`, `guide`
+and `deployment` steps explicitly expose those reviews. After unfinished file
+work, `next` points to a manual review instead of implying completion.
+The tool does not persist review decisions yet. Task evaluation and strategy
+deployment are separate evidence dimensions proposed in
+[RFD 0012](rfd/0012-task-evidence-lifecycle.md).
+
 It's guided. In Claude Code, in this repository, ask for a new task: the
 `mtx` MCP server (`.mcp.json`; `just install mtx` first) interviews you
 with forms, scaffolds the task and its reference crate, then reports what's

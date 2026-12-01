@@ -612,8 +612,11 @@ enum TaskCommand {
     Status { task: String },
     /// The procedure for one step (design, family, reference, anchors,
     /// anchor, practice, instruction, scoring, probes, readme, registry,
-    /// lint, verify).
-    Guide { step: String },
+    /// lint, verify, mandate, guide, deployment).
+    Guide {
+        #[arg(value_enum)]
+        step: authoring::StepId,
+    },
     /// The repository's tasks.
     List,
     /// A task's fingerprint: a hash over what changes what it measures (its
@@ -672,7 +675,7 @@ struct TaskArgs {
     loses: Option<String>,
     #[arg(long)]
     regimes: Option<String>,
-    /// Position cap in SPCX.
+    /// Position cap in whole units of the chosen base asset.
     #[arg(long)]
     max_position: Option<f64>,
     /// Loss limit per session, USD.
@@ -1148,9 +1151,9 @@ async fn run() -> Result<()> {
             let steps = authoring::status(&authoring::repo_root(), &task)?;
             for s in &steps {
                 let mark = match s.state {
-                    "done" => ui::accent("✓"),
-                    "manual" => ui::dim("…"),
-                    _ => "○".to_string(),
+                    authoring::StepState::Done => ui::accent("✓"),
+                    authoring::StepState::Manual => ui::dim("…"),
+                    authoring::StepState::Todo => "○".to_string(),
                 };
                 eprintln!("{mark} {:<44} {}", s.title, ui::dim(&s.detail));
             }
@@ -1160,11 +1163,7 @@ async fn run() -> Result<()> {
             serde_json::to_string_pretty(&steps)?
         }
         #[cfg(feature = "generate")]
-        Command::Task(TaskCommand::Guide { step }) => {
-            authoring::guide(&step).map(str::to_string).ok_or_else(|| {
-                anyhow::anyhow!("no step `{step}`; steps: {}", authoring::STEPS.join(", "))
-            })?
-        }
+        Command::Task(TaskCommand::Guide { step }) => authoring::guide_for(step).to_string(),
         #[cfg(feature = "generate")]
         Command::Task(TaskCommand::Sync { anchors }) => {
             let root = authoring::repo_root();

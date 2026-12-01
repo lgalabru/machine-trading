@@ -1,0 +1,70 @@
+# The complete task contract
+
+Start here before `task_new`. A task is a reproducible test of a trading
+decision plus the teaching material and execution contracts needed to
+interpret its score. Copying a task folder is only scaffolding.
+
+## Deliverable matrix
+
+Record each row in the task's design record as existing coverage, new work
+or not applicable with a reason. Link files and tests, not a check mark alone.
+
+| Concern | Required evidence |
+| --- | --- |
+| Thesis | Observable information, decision, source of gains, costs and losing regimes |
+| Instrument and venue | Existing profile links or a new profile with account identity, units, holdings, prices, fills and unsupported modes |
+| Mandate | Every rule mapped to a measurement and audit; boundary and refusal tests; unsupported requirements rejected |
+| Execution | Pinned programs and state; quote/build/submit/confirm/reconcile parity; restart and unavailable-exit cases |
+| Teaching | Instrument and strategy guides, or reviewed reuse; worked examples, costs, risks, mandate mapping and tested labs |
+| Family | Seeded draws, justified odds, adverse and quiet regimes, no-tells audit and independent valuation |
+| Strategies | Frozen public reference and informed anchors, blind baselines, exploits and control pairs |
+| Evaluation | v2 gates, ladder order, uncertainty, agent runs, leakage review, reproducible artifact identities |
+| Publication | Agent instruction, README realism limits, site links, registry, image isolation and release checks |
+| Deployment | Separate evidence for the exact strategy, runtime, mandate and task revisions; never inferred from evaluation |
+
+An existing instrument on a new venue usually needs a venue adapter and profile,
+not a new mandate version. Add mandate semantics only when an outcome cannot be
+expressed by current fields. Update schema, reader, validation, measurement,
+enforcement, examples and compatibility tests together. Quote-age checks do not
+become mandate fields merely because a new venue needs them.
+
+## Order of work
+
+1. Inventory support and write the thesis and design record. When an idea is
+   unsettled, record it in an RFD. Do not fabricate regime odds or allocations.
+2. Close execution and measurement gaps. Prove the protocol path on a pinned
+   fork before building a benchmark around it. This does not authorize mainnet.
+3. Write or extend guides with `skills/trading-task-guide/SKILL.md`. Use their
+   examples to expose unclear units, impossible promises and missing semantics.
+4. Scaffold only from a compatible base. The current `shocks` and `making`
+   bases are Phoenix tasks. Do not publish their generator under a PumpSwap name.
+5. Implement and calibrate family, anchors, mandate and failure cases together.
+   Follow the v2 checklist in `docs/development.md` and run the release gates.
+6. Record exact revisions and evidence. Open a PR describing capabilities and
+   remaining gaps. Complete publication and deployment reviews independently.
+
+## What the tooling establishes
+
+`StepId` and `StepState` are closed enums. Every step has an exhaustive guide.
+`done` means the existing file check passed. `manual` means a review cannot be
+inferred from files. Mandate coverage, teaching quality, verification runs and
+deployment evidence require review; a placeholder file must not promote them.
+`task status` suggests unfinished file work first, then manual reviews.
+
+Gate reports show manual reviews as `not_run`. Their aggregate pass flag means
+no automated failure, not that every manual review passed.
+
+The current tool does not persist review decisions or verify evidence freshness.
+Do not call that limitation a completed lifecycle engine. The proposal is
+[RFD 0012](../../../docs/rfd/0012-task-evidence-lifecycle.md).
+
+## PumpSwap as the forcing example
+
+RFD 0011 and its proposed venue profile are design evidence. The six synthetic
+mandate tests prove existing audit semantics only. The bounded-token-entry guide
+is an operator explanation, not yet a complete instrument/strategy teaching lab.
+No PumpSwap adapter, round-trip fixture, evaluated family or deployment is proved.
+
+Before promotion, fill those gaps in order. A fork sell test cannot stand in for
+a buy/sell lifecycle. A guide cannot imply an implemented feature, and a mainnet
+success cannot repair a leaky benchmark. Keep operator records outside mtx.

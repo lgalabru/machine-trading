@@ -88,9 +88,9 @@ struct TaskParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 struct GuideParams {
     #[schemars(
-        description = "The step: design, family, reference, anchors, anchor, practice, instruction, scoring, probes, readme, registry, lint or verify (the ids task_status returns)."
+        description = "The step: design, mandate, guide, deployment, family, reference, anchors, anchor, practice, instruction, scoring, probes, readme, registry, lint or verify (the ids task_status returns)."
     )]
-    step: String,
+    step: authoring::StepId,
 }
 
 fn ok(value: Value) -> Result<CallToolResult, McpError> {
@@ -102,7 +102,10 @@ fn ok(value: Value) -> Result<CallToolResult, McpError> {
 /// A step list with the one to do now on top.
 fn report(task: &str, steps: Vec<authoring::Step>) -> Value {
     let next = authoring::next(&steps).map(|s| json!({ "id": s.id, "title": s.title, "do": s.next, "guide": format!("task_guide step={}", s.id) }));
-    let done = steps.iter().filter(|s| s.state == "done").count();
+    let done = steps
+        .iter()
+        .filter(|s| s.state == authoring::StepState::Done)
+        .count();
     json!({
         "task": task,
         "progress": format!("{done} of {} steps done", steps.len()),
@@ -227,18 +230,13 @@ impl Server {
     }
 
     #[tool(
-        description = "The procedure for one step of making a task, from the trading-task-design skill, with where it goes deeper. Steps: design, family, reference, anchors, anchor, practice, instruction, scoring, probes, readme, registry, lint, verify."
+        description = "The procedure for one step of making a task, from the trading-task-design skill, with where it goes deeper. Steps: design, mandate, guide, deployment, family, reference, anchors, anchor, practice, instruction, scoring, probes, readme, registry, lint, verify."
     )]
     async fn task_guide(
         &self,
         Parameters(p): Parameters<GuideParams>,
     ) -> Result<CallToolResult, McpError> {
-        match authoring::guide(p.step.trim()) {
-            Some(text) => ok(json!({ "step": p.step.trim(), "guide": text })),
-            None => ok(
-                json!({ "error": format!("no step `{}`. Steps: {}.", p.step.trim(), authoring::STEPS.join(", ")) }),
-            ),
-        }
+        ok(json!({ "step": p.step, "guide": authoring::guide_for(p.step) }))
     }
 
     #[tool(description = "The repository's tasks, with their versions and scenario families.")]

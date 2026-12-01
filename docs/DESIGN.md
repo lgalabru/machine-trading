@@ -1,5 +1,16 @@
 # Design
 
+## Task authoring
+
+CLI and MCP share typed step IDs, states and exhaustive guide text in
+`crates/cli/src/authoring.rs`. File checks and manual reviews remain distinct.
+Instrument/mandate support, teaching guides and deployment evidence are explicit
+reviews that cannot pass merely because a file exists. The
+[process reference](../skills/trading-task-design/references/task-process.md)
+defines the deliverables. [RFD 0012](rfd/0012-task-evidence-lifecycle.md)
+proposes separate task maturity, operating evidence and freshness dimensions;
+no maturity badge or evidence verifier is implemented yet.
+
 ## PumpSwap execution proposal
 
 PumpSwap execution is planned, not implemented. The first milestone is a
