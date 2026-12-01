@@ -265,3 +265,16 @@ Two honest limits. First, k is a choice, and it makes some profitable but noisy 
 - **Reporting.** The interquartile mean across tasks is not yet in the code. The headline over a frozen common task set, with floored tasks left out, is also planned.
 - **The task prompts** will carry the scoring rule in plain words. The wording is to be added with each task.
 - **Not yet in v2:** a measured nop anchor for sessions that start holding something, a gap report that follows the informed bot step by step, and the optional tail-gap penalty.
+
+## Static benchmark loading
+
+`mtx bench export` keeps leaderboard summaries in `api/index.json`.
+Scenario distributions live in `api/pnls/<release>/<task-number>.json`.
+The index names each file in `scenario_pnls`, keyed by task name. Each
+file holds rows with `id`, `pnls` and `reference_pnls`. Values retain their
+full precision.
+
+The review page fetches distributions when their overview charts become
+visible, or before opening a task. Live review servers and older exports
+continue to carry distributions in the index. Replay requests for bot and
+reference sessions start together.

@@ -703,13 +703,14 @@ async function staticAlias(path) {
 async function api(path, text = false) {
   const key = (text ? "t:" : "j:") + path;
   if (STATIC && !cache.has(key)) {
-    const resolved = path.includes("/reference/") || path.startsWith("/api/file/") ? await staticAlias(path) : path;
-    const { url, gz } = staticUrl(resolved);
-    cache.set(key, fetch(url).then(async (r) => {
+    cache.set(key, (async () => {
+      const resolved = path.includes("/reference/") || path.startsWith("/api/file/") ? await staticAlias(path) : path;
+      const { url, gz } = staticUrl(resolved);
+      const r = await fetch(url);
       if (!r.ok) throw new Error(`${path}: not in this export`);
       const body = gz ? await inflate(r) : await r.text();
       return text ? body : JSON.parse(body);
-    }));
+    })());
   }
   if (!cache.has(key)) {
     cache.set(key, fetch(path).then(async (r) => {
@@ -1142,6 +1143,20 @@ let release = null;
 const home = (path = "") => "#/" + (release ? `@${encodeURIComponent(release)}/` : "") + path;
 const taskHref = (name) => home(`task/${encodeURIComponent(name)}`);
 const trialById = (n) => index.trials.find((t) => t.id === n);
+// Static exports defer scenario distributions until a chart needs them.
+// Live servers and older exports already carry these fields in the index.
+async function loadTaskPnls(source, name) {
+  const path = source.scenario_pnls?.[name];
+  if (!path) return;
+  const rows = await api(path);
+  const trials = new Map(source.trials.map((trial) => [trial.id, trial]));
+  for (const row of rows) {
+    const trial = trials.get(row.id);
+    if (!trial || trial.task !== name) throw new Error("scenario data belongs to another task");
+    Object.assign(trial, row);
+  }
+  delete source.scenario_pnls[name];
+}
 async function loadIndex(fresh) {
   const url = release ? `/api/index/${encodeURIComponent(release)}` : "/api/index";
   if (fresh) cache.delete("j:" + url);
@@ -1230,6 +1245,7 @@ document.getElementById("peek-backdrop").addEventListener("click", dismissPeek);
 document.getElementById("peek-x").addEventListener("click", dismissPeek);
 addEventListener("keydown", (e) => { if (e.key === "Escape" && picks().run !== null) dismissPeek(); });
 async function routePage(parts, session, at) {
+  distributionObserver.disconnect();
   onCompare = parts[0] === "compare";
   if (onCompare) {
     if (currentTask !== null) { currentTask = null; renderHero(); }
@@ -1237,6 +1253,7 @@ async function routePage(parts, session, at) {
     return await renderCompare(...(parts.slice(1).join("/").split(/\.{2,3}/)));
   }
   const task = parts[0] === "task" ? parts[1] : null;
+  if (task) await loadTaskPnls(index, task);
   if (currentTask !== task) { currentTask = task; renderHero(); }
   renderSide();
   if (!task) return renderOverview();
@@ -1533,6 +1550,25 @@ function compareTarget() {
 // ---------- overview ----------
 // The bench before a task is picked: what it is, how bots are judged, and
 // each model's skill on every task.
+// A shared observer releases each chart as soon as it is visible. Navigating
+// away while a request is pending must not paint the new page with it.
+const distributionSources = new WeakMap();
+const distributionObserver = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    const host = entry.target, { source, name } = distributionSources.get(host);
+    distributionObserver.unobserve(host);
+    loadTaskPnls(source, name).then(() => {
+      if (host.isConnected && index === source) spreadChart(host, equity(name));
+    }).catch((error) => {
+      if (host.isConnected) div(esc(error.message), "error", host);
+    });
+  }
+});
+function observeDistribution(host, source, name) {
+  distributionSources.set(host, { source, name });
+  distributionObserver.observe(host);
+}
 function renderOverview() {
   setCrumbs({});
   app.innerHTML = ""; delete app.dataset.task;
@@ -1572,11 +1608,10 @@ function renderOverview() {
   section("Scenario by scenario", "each model's PnL on a hidden scenario, the mean over its attempts: the box holds the middle half of its scenarios, the tick is the median, the dot the mean, the whiskers the 10th to 90th percentile");
   const strips = div("", "pareto");
   for (const t of index.tasks) {
-    const eq = equity(t.name);
-    const cardEl = div(`<div class="k">${esc(taskTitle(t.short))}<span class="muted">${eq.sessions.length} scenarios · USD a scenario</span></div>`, "ins-card", strips);
+    const cardEl = div(`<div class="k">${esc(taskTitle(t.short))}<span class="muted">USD a scenario</span></div>`, "ins-card", strips);
     cardEl.style.cursor = "pointer";
     cardEl.addEventListener("click", () => { location.hash = taskHref(t.name); });
-    spreadChart(cardEl, eq);
+    observeDistribution(cardEl, index, t.name);
   }
   // Cost against skill, per task: which models are worth what they cost.
   section("Skill for the money", "each model's mean skill against its mean agent cost per run; the line is the frontier: no model is both cheaper and better");
@@ -1839,8 +1874,10 @@ function who(trials) {
 
 async function renderVariant(host, task, people, name, startAt) {
   host.innerHTML = `<div class="loading">Loading ${esc(name)} for ${people.length} trials…</div>`;
-  const details = await Promise.all(people.map((p) => api(`/api/session/${p.t.id}/bot/${encodeURIComponent(name)}`).catch(() => null)));
-  const ref = await api(`/api/session/${people[0].t.id}/reference/${encodeURIComponent(name)}`).catch(() => null);
+  const [details, ref] = await Promise.all([
+    Promise.all(people.map((p) => api(`/api/session/${p.t.id}/bot/${encodeURIComponent(name)}`).catch(() => null))),
+    api(`/api/session/${people[0].t.id}/reference/${encodeURIComponent(name)}`).catch(() => null),
+  ]);
   const runs = people.map((p, i) => ({ ...p, d: details[i] })).filter((r) => r.d);
   if (!runs.length) { host.innerHTML = `<div class="empty">No detail file for ${esc(name)}.</div>`; return; }
   const base = ref || runs[0].d, sc = base.scenario, tl = base.timeline;

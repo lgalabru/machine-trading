@@ -357,9 +357,16 @@ pub fn export(roots: Vec<Root>, out: &FsPath, site: Option<&str>) -> Result<Valu
             1,
         ),
     )?;
-    write("index.json", &json(&index_of(&state, None).map_err(err)?.0))?;
+    let mut primary = index_of(&state, None).map_err(err)?.0;
+    for (path, detail) in split_index_pnls(&mut primary) {
+        write(&path, &json(&detail))?;
+    }
+    write("index.json", &json(&primary))?;
     for root in &state.roots {
-        let index = index_of(&state, Some(root.label.clone())).map_err(err)?.0;
+        let mut index = index_of(&state, Some(root.label.clone())).map_err(err)?.0;
+        for (path, detail) in split_index_pnls(&mut index) {
+            write(&path, &json(&detail))?;
+        }
         write(&format!("index/{}.json", root.label), &json(&index))?;
     }
     write("releases.json", &json(&releases_json(&state)))?;
@@ -739,6 +746,45 @@ async fn get_release_index(
 }
 
 /// The page's index for one root: the one asked for, or a release.
+/// Keep scenario distributions out of the first paint's leaderboard data.
+/// The page restores the exact values when a task or its chart is opened.
+fn split_index_pnls(index: &mut Value) -> Vec<(String, Value)> {
+    let release = index["release"]
+        .as_str()
+        .expect("an index has a release")
+        .to_string();
+    let tasks = index["tasks"]
+        .as_array()
+        .expect("an index has tasks")
+        .clone();
+    let mut files = Vec::with_capacity(tasks.len());
+    let mut paths = serde_json::Map::new();
+    for (number, task) in tasks.iter().enumerate() {
+        let name = task["name"].as_str().expect("a task has a name");
+        let path = format!("pnls/{release}/{number}.json");
+        let mut rows = Vec::new();
+        for trial in index["trials"].as_array_mut().expect("an index has trials") {
+            if trial["task"] != name {
+                continue;
+            }
+            let fields = trial.as_object_mut().expect("a trial is an object");
+            let pnls = fields.remove("pnls").expect("a summary has PnLs");
+            let reference = fields
+                .remove("reference_pnls")
+                .expect("a summary has reference PnLs");
+            rows.push(json!({"id": fields["id"], "pnls": pnls, "reference_pnls": reference}));
+        }
+        paths.insert(
+            name.to_string(),
+            json!(format!("/api/pnls/{release}/{number}")),
+        );
+        files.push((path, json!(rows)));
+    }
+    index["scenario_pnls"] = Value::Object(paths);
+    assert!(files.len() == tasks.len(), "each task has one detail file");
+    files
+}
+
 fn index_of(state: &AppState, release: Option<String>) -> Result<Json<Value>, ApiError> {
     let at = match &release {
         None => 0,
@@ -1638,6 +1684,40 @@ mod harness_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_index_defers_pnls_without_changing_values() {
+        let mut index = json!({
+            "release": "0.14.0",
+            "tasks": [{"name": "a"}, {"name": "empty"}],
+            "trials": [
+                {"id": 7, "task": "a", "score": 0.7,
+                 "pnls": {"s": -1.23456789}, "reference_pnls": {"s": 0.0}},
+                {"id": 9, "task": "a", "pnls": {}, "reference_pnls": {}}
+            ]
+        });
+        let original = index.clone();
+        let files = split_index_pnls(&mut index);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].0, "pnls/0.14.0/0.json");
+        assert_eq!(files[1].1, json!([]));
+        assert_eq!(index["scenario_pnls"]["a"], "/api/pnls/0.14.0/0");
+        assert!(index["trials"][0].get("pnls").is_none());
+        for (_, rows) in files {
+            for row in rows.as_array().unwrap() {
+                let trial = index["trials"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|trial| trial["id"] == row["id"])
+                    .unwrap();
+                trial["pnls"] = row["pnls"].clone();
+                trial["reference_pnls"] = row["reference_pnls"].clone();
+            }
+        }
+        index.as_object_mut().unwrap().remove("scenario_pnls");
+        assert_eq!(index, original);
+    }
 
     #[test]
     fn a_trial_whose_v2_headline_grade_failed_is_not_graded() {
