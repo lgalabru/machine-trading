@@ -19,3 +19,4 @@ and never reuse a number. Decisions themselves live in [`../adr/`](../adr/).
 | [0009](0009-shared-execution-risk.md) | Shared execution risk with operator policy | Discussion |
 | [0010](0010-leader-aware-transaction-delivery.md) | Leader-aware transaction delivery | Discussion |
 | [0011](0011-bounded-pumpswap-execution.md) | Bounded PumpSwap execution before graduation trading | Discussion |
+| [0012](0012-task-evidence-lifecycle.md) | Derive task maturity from revision-bound evidence | Discussion |
