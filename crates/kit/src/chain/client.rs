@@ -172,6 +172,15 @@ pub trait ChainClient: Send + Sync {
     /// A recent blockhash for building transactions.
     async fn get_latest_blockhash(&self) -> Result<Hash, ChainError>;
 
+    /// Whether a recent blockhash remains valid in the finalized bank. Readers
+    /// without this evidence refuse maintenance rather than infer expiry.
+    async fn finalized_blockhash_valid(&self, blockhash: &Hash) -> Result<bool, ChainError> {
+        let _ = blockhash;
+        Err(ChainError::Rpc(
+            "finalized blockhash evidence unsupported".into(),
+        ))
+    }
+
     /// Simulates a transaction without signature verification, against the
     /// latest blockhash, returning the post-state of `watch` accounts.
     async fn simulate(
@@ -508,6 +517,13 @@ fn merge_token_balances(
 
 #[async_trait]
 impl ChainClient for RpcChainClient {
+    async fn finalized_blockhash_valid(&self, blockhash: &Hash) -> Result<bool, ChainError> {
+        self.rpc
+            .is_blockhash_valid(blockhash, CommitmentConfig::finalized())
+            .await
+            .map_err(|error| self.rpc_err(error))
+    }
+
     async fn get_account(&self, pubkey: &Pubkey) -> Result<Option<Account>, ChainError> {
         Ok(self
             .rpc

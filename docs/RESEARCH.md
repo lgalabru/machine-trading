@@ -596,3 +596,17 @@ alone does not prove that the old transaction never executed before expiry.
 Reference: [Solana confirmation and expiration](https://solana.com/developers/cookbook/transactions/confirmation).
 Benchmark blockhash policy separately from transport retries, including delayed
 feed, fork changes, lagging RPC, and expiry boundaries.
+
+## Market access controls (2026-12-01)
+
+The [SEC market-access FAQ](https://www.sec.gov/rules-regulations/staff-guidance/trading-markets-frequently-asked-questions/divisionsmarketregfaq-0)
+describes preset financial thresholds, operator control over financial checks
+and regular effectiveness review. We take the architectural separation of
+policy authorship and mandatory enforcement. This is design evidence, not a
+claim about which securities regulations govern an operator.
+
+[CME Kill Switch](https://www.cmegroup.com/tools-information/webhelp/globex-credit-controls/Content/Kill-Switch.html)
+blocks new orders and initiates cancellations, with documented exceptions for
+market state and order types. We distinguish a hold from confirmed cancellation.
+An agent request cannot establish that a venue has removed exposure. No public
+source establishes a particular fund's proprietary risk model.

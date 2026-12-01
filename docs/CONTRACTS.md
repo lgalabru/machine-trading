@@ -159,3 +159,28 @@ transaction fee ceiling and storage-fault state. Counters saturate and reset on
 restart; durable fee accounting and reservations do not reset. A transport error
 can represent an unknown outcome. These counters do not count TPU retransmissions
 or establish successful execution. Shadow strategies bypass live admission.
+
+### Supervisory decision proposals
+
+`risk::decision` separates slow decision sources from deterministic admission.
+A `DecisionSource<Observation>` returns one fixed-size `Proposal` or an error.
+An observation remains operator-defined. The source has no signing, transport,
+or mutable ledger capability through this interface. The caller owns timeouts.
+
+`Proposal` binds an agent identity, monotonic sequence, evidence digest, policy
+revision, target and closed `Action` to an expiry. `ProposalGate::check` checks
+these against a trusted `DecisionContext` and explicit `Permissions`. It returns
+an opaque `CheckedProposal` or a typed `DecisionRejection`. A checked proposal
+is not a transaction approval. The caller must durably consume its sequence
+before execution, under the same lock as the check. Runtime fee admission and
+venue-specific semantic validation remain mandatory. No action raises limits,
+clears faults, resumes trading or accepts arbitrary transactions.
+
+### Fee ledger maintenance
+
+The snapshot records its applied WAL sequence. Checkpoint publication precedes
+atomic WAL replacement; recovery skips already applied events and refuses gaps.
+Settled records with a recorded recent blockhash may be retired only after a
+finalized-bank expiry check. Cumulative paid totals remain in per-scope archives.
+Legacy records without blockhash evidence and unresolved reservations remain.
+Maintenance never resets budgets, holds or accounting faults.

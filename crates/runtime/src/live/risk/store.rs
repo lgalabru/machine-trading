@@ -7,6 +7,8 @@ use std::{
 };
 
 /// A full ledger is capped at 8 MiB, including completed signature evidence.
+// Checkpoint well before the 16,384-frame recovery bound, amortizing snapshots.
+const CHECKPOINT_EVENTS: u32 = 1_024;
 const SNAPSHOT_BYTES_MAX: u64 = 8 * 1024 * 1024;
 
 pub(super) struct Store {
@@ -16,6 +18,7 @@ pub(super) struct Store {
     failed: bool,
     created: bool,
     sequence: u64,
+    events_since_checkpoint: u32,
 }
 
 impl Store {
@@ -47,6 +50,7 @@ impl Store {
             failed: false,
             created,
             sequence: 0,
+            events_since_checkpoint: 0,
         })
     }
 
@@ -98,13 +102,61 @@ impl Store {
         super::wal::initialize(&self.path.with_extension("wal"))
     }
 
-    pub fn events(&mut self) -> Result<Vec<Vec<u8>>, String> {
-        let events = super::wal::read(&self.path.with_extension("wal"))?;
-        self.sequence = events.len() as u64;
+    pub fn events(&mut self, checkpoint: u64) -> Result<Vec<Vec<u8>>, String> {
+        let events = super::wal::read(&self.path.with_extension("wal"), checkpoint)?;
+        self.sequence = checkpoint
+            .checked_add(events.len() as u64)
+            .ok_or("risk sequence exhausted")?;
+        // Recovery may have skipped a previous checkpoint's retained prefix.
+        // Checkpoint on the first subsequent mutation to bound the physical log.
+        self.events_since_checkpoint = if self.sequence == 0 {
+            0
+        } else {
+            CHECKPOINT_EVENTS
+        };
         Ok(events)
     }
 
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    pub fn checkpoint_due(&self) -> bool {
+        self.events_since_checkpoint >= CHECKPOINT_EVENTS
+    }
+
+    pub fn checkpoint(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if let Err(error) = File::open(self.path.with_extension("wal")) {
+            self.failed = true;
+            return Err(format!("risk event log: {error}"));
+        }
+        self.write(bytes)?;
+        // The snapshot is durable before removing its WAL prefix. On a crash,
+        // either old or empty WAL is valid against the published sequence.
+        let temporary = self.path.with_extension("wal.pending");
+        let result = (|| -> std::io::Result<()> {
+            let file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&temporary)?;
+            file.sync_all()?;
+            std::fs::rename(&temporary, self.path.with_extension("wal"))?;
+            File::open(self.path.parent().unwrap_or(Path::new(".")))?.sync_all()
+        })();
+        if let Err(error) = result {
+            self.failed = true;
+            return Err(error.to_string());
+        }
+        self.events_since_checkpoint = 0;
+        Ok(())
+    }
+
     pub fn append(&mut self, event: &[u8]) -> Result<(), String> {
+        self.sequence
+            .checked_add(1)
+            .ok_or("risk sequence exhausted")?;
         if self.failed {
             return Err("risk storage fault requires restart".into());
         }
@@ -114,7 +166,11 @@ impl Store {
             self.failed = true;
             return Err(error);
         }
-        self.sequence += 1;
+        self.sequence = self
+            .sequence
+            .checked_add(1)
+            .expect("sequence checked before append");
+        self.events_since_checkpoint += 1;
         Ok(())
     }
 

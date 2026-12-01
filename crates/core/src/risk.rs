@@ -4,6 +4,8 @@
 //! must be validated before use and durably committed before transmission.
 //! It is not a durable journal, transaction validator or signing boundary.
 
+pub mod decision;
+
 use serde::{Deserialize, Serialize};
 
 /// Maximum outstanding reservations, bounding memory and admission work.
@@ -417,6 +419,10 @@ pub struct FeeRiskMonitoring {
     pub pending_max: u32,
     pub transaction_fee_lamports_max: u64,
     pub storage_fault: bool,
+    #[serde(default)]
+    pub records_retired: Option<u64>,
+    #[serde(default)]
+    pub ledger_sequence: Option<u64>,
 }
 
 #[cfg(test)]

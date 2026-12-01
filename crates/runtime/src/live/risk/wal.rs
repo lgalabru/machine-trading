@@ -28,7 +28,7 @@ pub(super) fn initialize(path: &Path) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-pub(super) fn read(path: &Path) -> Result<Vec<Vec<u8>>, String> {
+pub(super) fn read(path: &Path, checkpoint: u64) -> Result<Vec<Vec<u8>>, String> {
     let file = File::open(path).map_err(|error| format!("risk event log: {error}"))?;
     let mut bytes = Vec::new();
     file.take(LOG_BYTES_MAX + 1)
@@ -39,8 +39,12 @@ pub(super) fn read(path: &Path) -> Result<Vec<Vec<u8>>, String> {
     }
     let mut records = Vec::new();
     let mut offset = 0_usize;
-    for sequence in 0..EVENTS_MAX {
+    let mut expected = None;
+    for _ in 0..EVENTS_MAX {
         if offset == bytes.len() {
+            if expected.is_some_and(|next| next < checkpoint) {
+                return Err("risk event log ends before checkpoint".into());
+            }
             return Ok(records);
         }
         let header = bytes
@@ -51,6 +55,10 @@ pub(super) fn read(path: &Path) -> Result<Vec<Vec<u8>>, String> {
             return Err("risk event too large".into());
         }
         let recorded = u64::from_le_bytes(header[4..12].try_into().expect("eight bytes"));
+        let sequence = expected.unwrap_or(recorded);
+        if expected.is_none() && recorded > checkpoint {
+            return Err("risk event checkpoint gap".into());
+        }
         if recorded != sequence {
             return Err("risk event sequence mismatch".into());
         }
@@ -61,7 +69,10 @@ pub(super) fn read(path: &Path) -> Result<Vec<Vec<u8>>, String> {
         if checksum(sequence, payload).as_slice() != &header[12..44] {
             return Err("risk event checksum mismatch".into());
         }
-        records.push(payload.to_vec());
+        if sequence >= checkpoint {
+            records.push(payload.to_vec());
+        }
+        expected = Some(sequence.checked_add(1).ok_or("risk sequence exhausted")?);
         offset += size;
     }
     if offset != bytes.len() {
@@ -71,7 +82,7 @@ pub(super) fn read(path: &Path) -> Result<Vec<Vec<u8>>, String> {
 }
 
 pub(super) fn append(path: &Path, sequence: u64, payload: &[u8]) -> Result<(), String> {
-    if sequence >= EVENTS_MAX || payload.len() > EVENT_BYTES_MAX {
+    if payload.len() > EVENT_BYTES_MAX {
         return Err("risk event capacity exceeded".into());
     }
     let mut frame = Vec::with_capacity(HEADER_BYTES + payload.len());

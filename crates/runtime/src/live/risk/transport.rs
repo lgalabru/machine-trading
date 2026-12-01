@@ -23,6 +23,9 @@ const LOOKUPS_MAX: usize = 32;
 const INSTRUCTIONS_MAX: usize = 64;
 /// Bounds a fee quote, receipt read or transport call during admission.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Covers the delivery controller's 75-second observation window plus its
+/// initial one-second submission, without cancelling recovery after ten seconds.
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(80);
 /// One receipt is attempted per send, keeping admission latency bounded.
 /// Reservations remain charged until their final receipts are available.
 const RECEIPTS_PER_SEND: usize = 1;
@@ -89,6 +92,12 @@ impl GuardedChain {
                     chain.refresh_evidence().await
                 }
                 .await;
+                let maintenance = chain.retire_settled().await;
+                if maintenance.is_err() {
+                    let mut authority = chain.authority.lock().expect("risk authority poisoned");
+                    authority.monitoring.evidence_errors =
+                        authority.monitoring.evidence_errors.saturating_add(1);
+                }
                 if result.is_err() {
                     let mut authority = chain.authority.lock().expect("risk authority poisoned");
                     authority.monitoring.evidence_errors =
@@ -139,6 +148,13 @@ impl GuardedChain {
         transaction: &VersionedTransaction,
     ) -> Result<Signature, ChainError> {
         let (signature, digest) = validate_transaction(transaction, self.wallet)?;
+        // Both cached and uncached paths exclude durable nonces. Retirement
+        // relies on recent-blockhash expiry, which cannot establish nonce expiry.
+        super::fees::calculate(transaction, 0).map_err(refused)?;
+        let identity = super::TransactionIdentity {
+            digest,
+            blockhash: Some(*transaction.message.recent_blockhash()),
+        };
         if self.evidence.is_some() {
             let snapshot = self.cached_snapshot()?;
             let mut authority = self.authority.lock().expect("risk authority poisoned");
@@ -155,7 +171,7 @@ impl GuardedChain {
                     &self.strategy,
                     &self.wallet,
                     signature,
-                    digest,
+                    identity,
                     fee,
                     balance,
                 )
@@ -174,7 +190,7 @@ impl GuardedChain {
                 &self.strategy,
                 &self.wallet,
                 signature,
-                digest,
+                identity,
                 fee,
                 balance_lamports,
             )
@@ -286,6 +302,9 @@ pub(super) async fn bounded<T>(
 
 #[async_trait]
 impl ChainClient for GuardedChain {
+    async fn finalized_blockhash_valid(&self, blockhash: &Hash) -> Result<bool, ChainError> {
+        self.reader.finalized_blockhash_valid(blockhash).await
+    }
     async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
         let expected = self.admit(transaction).await?;
         let result = bounded(self.transport.send(transaction)).await;
@@ -303,7 +322,13 @@ impl ChainClient for GuardedChain {
         transaction: &VersionedTransaction,
     ) -> Result<Signature, ChainError> {
         let expected = self.admit(transaction).await?;
-        let result = bounded(self.transport.send_and_confirm(transaction)).await;
+        let result = tokio::time::timeout(
+            CONFIRM_TIMEOUT,
+            self.transport.send_and_confirm(transaction),
+        )
+        .await
+        .map_err(|_| refused("confirmation timeout; reservation retained"))
+        .and_then(|result| result);
         self.observe_transport(&result, expected);
         let signature = result?;
         if signature != expected {

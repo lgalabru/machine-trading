@@ -146,20 +146,31 @@ struct Wire {
     fee: u64,
     balance: u64,
     hang: bool,
+    blockhash_valid: AtomicU64,
+    confirm_delay: std::time::Duration,
 }
 
 #[async_trait]
 impl ChainClient for Wire {
+    async fn finalized_blockhash_valid(&self, _: &Hash) -> Result<bool, ChainError> {
+        match self.blockhash_valid.load(Ordering::Relaxed) {
+            0 => Ok(false),
+            1 => Ok(true),
+            2 => Err(ChainError::Rpc("expiry reader unavailable".into())),
+            _ => unreachable!("test validity states are bounded"),
+        }
+    }
     async fn send_and_confirm(
         &self,
         transaction: &VersionedTransaction,
     ) -> Result<Signature, ChainError> {
+        tokio::time::sleep(self.confirm_delay).await;
         self.send(transaction).await
     }
     async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
         let bytes = std::fs::read(&self.path).unwrap();
         let mut persisted: State = serde_json::from_slice(&bytes).unwrap();
-        for event in wal::read(&self.path.with_extension("wal")).unwrap() {
+        for event in wal::read(&self.path.with_extension("wal"), persisted.sequence).unwrap() {
             persisted
                 .apply(serde_json::from_slice(&event).unwrap())
                 .unwrap();
@@ -256,6 +267,8 @@ fn setup_wire(fail: bool) -> (Arc<Wire>, GuardedChain, Keypair, Config) {
         fee: 7,
         balance: 100,
         hang: false,
+        blockhash_valid: AtomicU64::new(1),
+        confirm_delay: std::time::Duration::ZERO,
     });
     let guard = GuardedChain::new(
         wire.clone(),
@@ -640,7 +653,7 @@ fn admission_does_not_rewrite_initial_snapshot() {
     let status = authority.lock().unwrap().status().unwrap();
     assert_eq!(std::fs::read(&config.state).unwrap(), initial);
     assert_eq!(
-        wal::read(&config.state.with_extension("wal"))
+        wal::read(&config.state.with_extension("wal"), 0)
             .unwrap()
             .len(),
         3
@@ -700,6 +713,8 @@ async fn warmed_admission_latency_distribution() {
         fee: 1,
         balance: u64::from(SAMPLES),
         hang: false,
+        blockhash_valid: AtomicU64::new(1),
+        confirm_delay: std::time::Duration::ZERO,
     });
     let mut guard = GuardedChain::new(
         reader.clone(),
@@ -789,4 +804,193 @@ async fn monitoring_separates_refusal_transport_failure_and_durable_exposure() {
     let reopened = authority.lock().unwrap().status().unwrap();
     assert_eq!(reopened.monitoring.unwrap().admission_calls, 0);
     assert_eq!(reopened.portfolio.reserved_lamports, 7);
+}
+
+#[test]
+fn checkpoint_recovers_before_and_after_log_replacement() {
+    for retained_prefix in [true, false] {
+        let config = config();
+        let authority = Authority::open(config.clone()).unwrap();
+        let pending = signature();
+        let settled = signature();
+        {
+            let mut ledger = authority.lock().unwrap();
+            ledger
+                .reserve("first", &Pubkey::default(), settled, [0; 32], 3, 100)
+                .unwrap();
+            ledger.reconcile(settled, 2).unwrap();
+            ledger.checkpoint().unwrap();
+            // Second checkpoint tests a WAL starting at a nonzero sequence.
+            ledger
+                .reserve("second", &Pubkey::default(), pending, [1; 32], 4, 100)
+                .unwrap();
+            ledger.hold(true).unwrap();
+            let old_log = std::fs::read(config.state.with_extension("wal")).unwrap();
+            ledger.checkpoint().unwrap();
+            if retained_prefix {
+                std::fs::write(config.state.with_extension("wal"), old_log).unwrap();
+            }
+        }
+        drop(authority);
+        let reopened = Authority::open(config.clone()).unwrap();
+        let mut ledger = reopened.lock().unwrap();
+        let status = ledger.status().unwrap();
+        assert_eq!(status.portfolio.paid_lamports, 2);
+        assert_eq!(status.portfolio.reserved_lamports, 4);
+        assert!(status.portfolio.held);
+        ledger.reconcile(pending, 3).unwrap();
+        drop(ledger);
+        drop(reopened);
+        let reopened = Authority::open(config).unwrap();
+        assert_eq!(
+            reopened
+                .lock()
+                .unwrap()
+                .status()
+                .unwrap()
+                .portfolio
+                .paid_lamports,
+            5
+        );
+    }
+}
+
+#[test]
+fn retiring_settled_records_preserves_totals_and_unknowns() {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let known = signature();
+    let unknown = signature();
+    let legacy = signature();
+    {
+        let mut ledger = authority.lock().unwrap();
+        let identity = TransactionIdentity {
+            digest: [0; 32],
+            blockhash: Some(Hash::new_unique()),
+        };
+        ledger
+            .reserve("first", &Pubkey::default(), known, identity, 3, 100)
+            .unwrap();
+        ledger
+            .reserve("second", &Pubkey::default(), unknown, identity, 4, 100)
+            .unwrap();
+        ledger
+            .reserve("first", &Pubkey::default(), legacy, [0; 32], 1, 100)
+            .unwrap();
+        ledger.reconcile(known, 2).unwrap();
+        ledger.reconcile(legacy, 1).unwrap();
+        assert!(ledger.state.apply_retirement(&unknown.to_string()).is_err());
+        assert!(ledger.state.apply_retirement(&legacy.to_string()).is_err());
+        ledger
+            .persist(Event::Retire {
+                signature: known.to_string(),
+            })
+            .unwrap();
+        ledger.checkpoint().unwrap();
+        ledger.state.validate(&config).unwrap();
+        assert_eq!(ledger.state.records.len(), 2);
+    }
+    drop(authority);
+    let reopened = Authority::open(config).unwrap();
+    let status = reopened.lock().unwrap().status().unwrap();
+    assert_eq!(status.portfolio.paid_lamports, 3);
+    assert_eq!(status.portfolio.reserved_lamports, 4);
+    assert_eq!(status.strategies["first"].paid_lamports, 3);
+    assert_eq!(status.strategies["second"].reserved_lamports, 4);
+}
+
+#[test]
+fn checkpoint_failure_latches_fault_and_missing_log_is_not_recreated() {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let mut ledger = authority.lock().unwrap();
+    ledger.hold(true).unwrap();
+    std::fs::remove_file(config.state.with_extension("wal")).unwrap();
+    assert!(ledger.checkpoint().is_err());
+    assert!(ledger.status().unwrap().monitoring.unwrap().storage_fault);
+    assert!(ledger.hold(false).is_err());
+    assert!(!config.state.with_extension("wal").exists());
+}
+
+#[test]
+fn repeated_checkpoints_keep_log_bounded_without_resetting_hold() {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    {
+        let mut ledger = authority.lock().unwrap();
+        for _ in 0..3_100 {
+            ledger.hold(true).unwrap();
+        }
+        assert!(
+            std::fs::metadata(config.state.with_extension("wal"))
+                .unwrap()
+                .len()
+                < 100_000
+        );
+        assert_eq!(ledger.state.sequence, 3_100);
+    }
+    drop(authority);
+    let reopened = Authority::open(config).unwrap();
+    let ledger = reopened.lock().unwrap();
+    assert_eq!(ledger.state.sequence, 3_100);
+    assert!(ledger.status().unwrap().portfolio.held);
+}
+
+#[tokio::test]
+async fn retirement_requires_finality_and_definitive_expiry() {
+    let (wire, guard, key, _) = setup_wire(false);
+    let transaction = transaction(&key);
+    let signature = transaction.signatures[0];
+    guard.send(&transaction).await.unwrap();
+    wire.blockhash_valid.store(0, Ordering::Relaxed);
+    guard.retire_settled().await.unwrap();
+    assert_eq!(guard.authority.lock().unwrap().state.records.len(), 1);
+    guard
+        .authority
+        .lock()
+        .unwrap()
+        .reconcile(signature, 1)
+        .unwrap();
+    wire.blockhash_valid.store(1, Ordering::Relaxed);
+    guard.retire_settled().await.unwrap();
+    assert_eq!(guard.authority.lock().unwrap().state.records.len(), 1);
+    wire.blockhash_valid.store(2, Ordering::Relaxed);
+    assert!(guard.retire_settled().await.is_err());
+    assert_eq!(guard.authority.lock().unwrap().state.records.len(), 1);
+    wire.blockhash_valid.store(0, Ordering::Relaxed);
+    guard.retire_settled().await.unwrap();
+    let ledger = guard.authority.lock().unwrap();
+    assert!(ledger.state.records.is_empty());
+    assert_eq!(ledger.status().unwrap().portfolio.paid_lamports, 1);
+    assert_eq!(
+        ledger.status().unwrap().monitoring.unwrap().records_retired,
+        Some(1)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirmation_can_outlive_rpc_timeout_but_remains_bounded() {
+    for seconds in [12, 81] {
+        let (mut wire, guard, key, _) = setup_wire(false);
+        let authority = guard.authority.clone();
+        drop(guard);
+        Arc::get_mut(&mut wire)
+            .expect("exclusive wire")
+            .confirm_delay = std::time::Duration::from_secs(seconds);
+        let guard = GuardedChain::new(wire.clone(), wire, authority, "first".into(), key.pubkey());
+        let transaction = transaction(&key);
+        let result = guard.send_and_confirm(&transaction).await;
+        assert_eq!(result.is_ok(), seconds == 12);
+        assert_eq!(
+            guard
+                .authority
+                .lock()
+                .unwrap()
+                .status()
+                .unwrap()
+                .portfolio
+                .reserved_lamports,
+            7
+        );
+    }
 }

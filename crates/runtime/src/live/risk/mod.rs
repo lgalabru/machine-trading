@@ -4,6 +4,7 @@
 //! authorize pool trading. One state file is owned by one runtime process.
 mod evidence;
 mod fees;
+mod maintenance;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -18,14 +19,14 @@ use std::{
 use mtx_core::risk::{Budget, Reservation, RiskEnforcer, RiskPolicy};
 use serde::{Deserialize, Serialize};
 use solana_pubkey::Pubkey;
-use solana_transaction::Signature;
+use solana_transaction::{Hash, Signature};
 pub use transport::GuardedChain;
 
 /// Bounds configuration scans and journal size; operators split larger desks
 /// into separately funded authorities rather than silently dropping checks.
 const SCOPES_MAX: usize = 128;
-/// Completed signatures are retained to reject replay. A full epoch stops
-/// admission; it never rotates away accounting automatically.
+/// Bound replay evidence. Only finalized transactions with expired recent
+/// blockhashes may retire; uncertain outcomes never release capacity.
 const RECORDS_MAX: usize = 4_096;
 const NAME_BYTES_MAX: usize = 128;
 
@@ -61,6 +62,8 @@ fn validate_config(config: &Config) -> Result<(), String> {
 #[serde(deny_unknown_fields)]
 struct Record {
     digest: [u8; 32],
+    #[serde(default)]
+    blockhash: Option<Hash>,
     wallet: String,
     strategy: String,
     reservations: [Reservation; 3],
@@ -72,6 +75,10 @@ struct Record {
 #[serde(deny_unknown_fields)]
 struct State {
     version: u32,
+    #[serde(default)]
+    sequence: u64,
+    #[serde(default)]
+    archived: Archived,
     config: Config,
     portfolio: RiskEnforcer,
     wallets: BTreeMap<String, RiskEnforcer>,
@@ -87,6 +94,8 @@ enum Event {
         wallet: String,
         signature: String,
         digest: [u8; 32],
+        #[serde(default)]
+        blockhash: Option<Hash>,
         fee: u64,
         balance_lamports: u64,
     },
@@ -98,6 +107,9 @@ enum Event {
         held: bool,
     },
     Fault,
+    Retire {
+        signature: String,
+    },
 }
 
 /// One shared authority, including all strategies and all transports.
@@ -105,6 +117,7 @@ pub struct Authority {
     state: State,
     store: store::Store,
     receipt_cursor: usize,
+    retirement_cursor: usize,
     monitoring: mtx_core::risk::FeeRiskMonitoring,
 }
 
@@ -126,15 +139,17 @@ impl Authority {
                 state
             }
         };
-        for bytes in store.events()? {
+        for bytes in store.events(state.sequence)? {
             let event: Event = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
             state.apply(event)?;
         }
+        state.sequence = store.sequence();
         state.validate(&state.config)?;
         Ok(Arc::new(Mutex::new(Self {
             state,
             store,
             receipt_cursor: 0,
+            retirement_cursor: 0,
             monitoring: mtx_core::risk::FeeRiskMonitoring {
                 started_ms: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -149,17 +164,19 @@ impl Authority {
         strategy: &str,
         wallet: &Pubkey,
         signature: Signature,
-        digest: [u8; 32],
+        identity: impl Into<TransactionIdentity>,
         fee: u64,
         balance_lamports: u64,
     ) -> Result<(), String> {
         self.state
             .preflight(strategy, wallet, signature, fee, balance_lamports)?;
+        let identity = identity.into();
         self.persist(Event::Reserve {
             strategy: strategy.into(),
             wallet: wallet.to_string(),
             signature: signature.to_string(),
-            digest,
+            digest: identity.digest,
+            blockhash: identity.blockhash,
             fee,
             balance_lamports,
         })
@@ -224,6 +241,8 @@ impl Authority {
         monitoring.pending_max = self.state.config.pending_max;
         monitoring.transaction_fee_lamports_max = self.state.config.transaction_fee_lamports_max;
         monitoring.storage_fault = self.store.is_failed();
+        monitoring.records_retired = Some(self.state.archived.records);
+        monitoring.ledger_sequence = Some(self.state.sequence);
         Ok(FeeRiskStatus {
             portfolio,
             wallets: scopes(&self.state.wallets)?,
@@ -261,12 +280,16 @@ impl Authority {
     }
 
     fn persist(&mut self, event: Event) -> Result<(), String> {
+        if self.store.checkpoint_due() {
+            self.checkpoint()?;
+        }
         let bytes = serde_json::to_vec(&event).map_err(|error| error.to_string())?;
         self.store.append(&bytes)?;
         // Preflight and append share the authority lock. Replay must agree.
         self.state
             .apply(event)
             .expect("validated durable event must apply");
+        self.state.sequence = self.store.sequence();
         Ok(())
     }
 }
@@ -293,13 +316,20 @@ impl State {
                 wallet,
                 signature,
                 digest,
+                blockhash,
                 fee,
                 balance_lamports,
             } => {
                 let wallet = wallet.parse().map_err(|_| "invalid event wallet")?;
                 let signature = signature.parse().map_err(|_| "invalid event signature")?;
                 self.preflight(&strategy, &wallet, signature, fee, balance_lamports)?;
-                self.apply_reservation(&strategy, &wallet, signature, digest, fee)
+                self.apply_reservation(
+                    &strategy,
+                    &wallet,
+                    signature,
+                    TransactionIdentity { digest, blockhash },
+                    fee,
+                )
             }
             Event::Receipt { signature, fee } => {
                 if !self.records.contains_key(&signature) {
@@ -311,6 +341,7 @@ impl State {
                 self.portfolio.set_held(held);
                 Ok(())
             }
+            Event::Retire { signature } => self.apply_retirement(&signature),
             Event::Fault => {
                 self.portfolio.latch_fault();
                 Ok(())
@@ -369,7 +400,7 @@ impl State {
         strategy: &str,
         wallet: &Pubkey,
         signature: Signature,
-        digest: [u8; 32],
+        identity: TransactionIdentity,
         fee: u64,
     ) -> Result<(), String> {
         let portfolio = reserve(&mut self.portfolio, fee)?;
@@ -388,7 +419,8 @@ impl State {
         self.records.insert(
             signature.to_string(),
             Record {
-                digest,
+                digest: identity.digest,
+                blockhash: identity.blockhash,
                 wallet: wallet.to_string(),
                 strategy: strategy.into(),
                 reservations: [portfolio, wallet_reservation, strategy_reservation],
@@ -459,6 +491,8 @@ impl State {
         };
         Ok(Self {
             version: 2,
+            sequence: 0,
+            archived: Archived::default(),
             portfolio: ledger(config.portfolio_fee_lamports)?,
             wallets: ledgers(&config.wallets)?,
             strategies: ledgers(&config.strategies)?,
@@ -503,13 +537,18 @@ impl State {
                 return Err("unknown stored scope".into());
             }
         }
+        self.archived.validate(&self.config)?;
         self.validate_records()?;
         Ok(())
     }
     fn validate_records(&self) -> Result<(), String> {
         let check = |ledger: &RiskEnforcer, scope: Option<(&str, bool)>, index: usize| {
             let mut pending = std::collections::HashSet::new();
-            let mut paid = 0_u64;
+            let mut paid = match scope {
+                None => self.archived.portfolio,
+                Some((name, true)) => *self.archived.wallets.get(name).unwrap_or(&0),
+                Some((name, false)) => *self.archived.strategies.get(name).unwrap_or(&0),
+            };
             for record in self.records.values() {
                 if let Some((name, wallet)) = scope {
                     let actual = if wallet {
@@ -547,3 +586,19 @@ impl State {
         Ok(())
     }
 }
+
+#[derive(Clone, Copy)]
+struct TransactionIdentity {
+    digest: [u8; 32],
+    blockhash: Option<Hash>,
+}
+impl From<[u8; 32]> for TransactionIdentity {
+    fn from(digest: [u8; 32]) -> Self {
+        Self {
+            digest,
+            blockhash: None,
+        }
+    }
+}
+
+use maintenance::Archived;

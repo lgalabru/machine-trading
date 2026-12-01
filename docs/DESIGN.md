@@ -89,3 +89,38 @@ evidence refresh or reconciliation cycles. Status derives pending count from the
 bounded durable records. Monitoring failure cannot grant admission or release
 exposure. Operators retain and analyze these observations in their private
 sidecars. Counters identify their authority-open time because restart resets them.
+
+### Agent supervision
+
+We keep model inference outside transaction admission. The public
+`risk::decision::DecisionSource` contract produces fixed-size proposals from
+operator-defined observations. Luthor owns the observation schema, models,
+parameter selection and decision artifacts. An operator may replace a naive
+source without replacing the execution risk authority.
+
+The deterministic `ProposalGate` binds a proposal to an agent, target, evidence
+snapshot, policy revision, monotonic sequence and short validity window.
+Permissions are explicit and default to none. Supported actions observe, hold,
+cancel or request reduced exposure. They do not change capital limits or resume
+trading. A host must authenticate the source independently of its claimed ID,
+persist the consumed sequence under its admission lock, and verify the requested
+operation through the normal execution controls. The proposal API alone does
+not implement an agent service or authorize an emergency fee bypass.
+
+### Fee ledger maintenance
+
+We checkpoint the risk snapshot every 1,024 events, before the bounded WAL fills.
+The snapshot carries an absolute applied sequence. We sync and publish it before
+atomically replacing the WAL. Recovery accepts an empty replacement or a complete
+old prefix, validates framing and checksums, and skips already applied events.
+A missing or corrupt log still refuses recovery. Storage failure holds admission.
+
+Background maintenance selects one retained record per refresh. A finalized
+receipt plus an invalid recent blockhash in the finalized bank permits retirement.
+We transfer the settled fee into cumulative portfolio, wallet and strategy totals.
+Unknown outcomes and legacy records without blockhash evidence remain retained.
+Retirement releases evidence capacity, never capital or lifetime fee consumption.
+Both admission paths reject durable nonce shapes. Maintenance adds no network
+call to warmed admission. A checkpoint occasionally adds a bounded snapshot sync.
+Old binaries cannot read the extended ledger; rollback requires a compatible
+binary, never restoration of an older accounting snapshot after live activity.
