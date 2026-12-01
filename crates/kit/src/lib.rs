@@ -126,6 +126,8 @@ pub use inputs::{
 };
 #[cfg(unix)]
 pub use mtx_core::Turns;
+/// Human interaction types shared with operator sidecars.
+pub use mtx_core::inbox;
 pub use mtx_core::{
     Mandate, Step, mandate,
     rust_decimal::{self, Decimal},

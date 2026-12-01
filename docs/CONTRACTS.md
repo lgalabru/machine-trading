@@ -299,3 +299,14 @@ for an AMM seat. Native SOL is never counted as wrapped-token inventory.
 the transaction transport. It makes no claim about earlier submissions of the
 same signature. Setup releases only its fresh reservation on this typed refusal.
 An RPC error, timeout or signature mismatch retains the unresolved reservation.
+
+## Human inbox
+
+`mtx_core::inbox`, re-exported as `mtx_kit::inbox`, defines bounded messages
+and explicit responses. `Message` has a caller-stable `id`, title, body,
+severity and a typed kind: notification, alert, task or decision. Decisions
+carry distinct choices and an absolute expiry in milliseconds. `validate`
+checks bounds before publication. `check_response` rejects incompatible
+responses and answers at or after expiry. No response grants execution
+rights. Hosts authenticate publishers and respondents, persist messages
+before acknowledging them, and bind responses to immutable message IDs.

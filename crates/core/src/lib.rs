@@ -41,6 +41,7 @@ pub mod events;
 pub mod feed;
 pub mod fill;
 pub mod holding;
+pub mod inbox;
 pub mod instrument;
 pub mod lifecycle;
 pub mod mandate;

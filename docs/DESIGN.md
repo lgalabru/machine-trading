@@ -248,3 +248,11 @@ point math in that draw can differ across operating systems. We generate and
 check canonical fingerprints on Linux, the verifier's platform. `mtx task sync`
 refuses changed fingerprints on other hosts before writing any generated file.
 Local tests still check the other generated files. Linux CI checks all files.
+
+## Human interaction
+
+`inbox` in `mtx-core` defines notifications, alerts, tasks and expiring
+fixed-choice decisions. The kit re-exports the module. Hosts supply their
+own durable delivery and authenticated identity boundary. This vocabulary
+has no I/O, queues or trading-loop hooks. Human answers are evidence of
+intent, never an exemption from a mandate or risk check.
