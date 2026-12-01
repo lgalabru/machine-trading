@@ -740,8 +740,15 @@ pub fn pending_digests(root: &Path) -> Result<Vec<String>> {
 
 /// Write every generated file. Returns the ones that changed.
 pub fn sync(root: &Path) -> Result<Vec<PathBuf>> {
+    let rendered = render(root, &load(root)?)?;
+    // Preflight before writing anything: scenario draws use platform math.
+    for (path, content) in &rendered {
+        if std::fs::read(root.join(path)).ok().as_deref() != Some(content.as_slice()) {
+            check_generation_host(path, cfg!(target_os = "linux"))?;
+        }
+    }
     let mut changed = Vec::new();
-    for (path, content) in render(root, &load(root)?)? {
+    for (path, content) in rendered {
         let full = root.join(&path);
         if std::fs::read(&full).ok().as_deref() != Some(content.as_slice()) {
             if let Some(parent) = full.parent() {
@@ -752,6 +759,15 @@ pub fn sync(root: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(changed)
+}
+
+/// The verifier runs on Linux. Platform-dependent floating point in scenario
+/// draws must not replace its canonical fingerprints on a developer's machine.
+fn check_generation_host(path: &Path, is_linux: bool) -> Result<()> {
+    if !is_linux && path.ends_with(crate::versions::FINGERPRINT_FILE) {
+        bail!("run `mtx task sync` on Linux to generate canonical scenario fingerprints");
+    }
+    Ok(())
 }
 
 /// The generated files that are stale.
@@ -810,9 +826,22 @@ mod tests {
     }
 
     #[test]
+    fn canonical_fingerprints_cannot_be_replaced_on_another_platform() {
+        let fingerprint = Path::new("bench/tasks/synthetic/tests/task.fingerprint");
+        assert!(check_generation_host(fingerprint, true).is_ok());
+        assert!(check_generation_host(fingerprint, false).is_err());
+        assert!(check_generation_host(Path::new("README.md"), false).is_ok());
+    }
+
+    #[test]
     fn the_generated_lists_are_current() {
         let root = crate::authoring::repo_root();
-        let stale = stale(&root).unwrap();
+        let stale: Vec<_> = stale(&root)
+            .unwrap()
+            .into_iter()
+            // CI checks every fingerprint on the verifier's canonical platform.
+            .filter(|path| check_generation_host(path, cfg!(target_os = "linux")).is_ok())
+            .collect();
         assert!(stale.is_empty(), "run `mtx task sync`: stale {stale:?}");
         let pending = pending_digests(&root).unwrap();
         assert!(

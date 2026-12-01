@@ -229,3 +229,11 @@ sub-step beside the deployed strategy's existing lifecycle.
 The AMM setup adapter counts standard associated token accounts only. Other
 owner accounts remain visible in inventory but do not establish spendability
 for an AMM seat. Native SOL is never counted as wrapped-token inventory.
+
+## Canonical benchmark generation
+
+Scenario fingerprints include a fixed draw of generated scenarios. Floating
+point math in that draw can differ across operating systems. We generate and
+check canonical fingerprints on Linux, the verifier's platform. `mtx task sync`
+refuses changed fingerprints on other hosts before writing any generated file.
+Local tests still check the other generated files. Linux CI checks all files.
