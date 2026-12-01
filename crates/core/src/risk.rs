@@ -32,8 +32,19 @@ pub struct FeeRiskConfig {
     pub portfolio_fee_lamports: u64,
     pub transaction_fee_lamports_max: u64,
     pub pending_max: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_reserve: Option<ExitReserve>,
     pub wallets: std::collections::BTreeMap<String, u64>,
     pub strategies: std::collections::BTreeMap<String, u64>,
+}
+
+/// Headroom ordinary orders cannot consume. The same floor applies to each
+/// scope; operators size it for their maximum simultaneous exit requirement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExitReserve {
+    pub fee_lamports: u64,
+    pub pending: u32,
 }
 
 /// Both quantities use caller-defined, consistent integer accounting units.
@@ -179,6 +190,24 @@ impl RiskEnforcer {
     ) -> Result<Reservation, AdmissionError<P::Rejection>> {
         self.check(amount).map_err(AdmissionError::Enforcement)?;
         policy.assess(context).map_err(AdmissionError::Policy)?;
+        self.allocate(amount)
+    }
+
+    /// Only a trusted authority with verified exit semantics may use this.
+    /// Operator holds are bypassed; faults, budget and capacity are not.
+    pub fn reserve_exit<C, P: RiskPolicy<C>>(
+        &mut self,
+        policy: &P,
+        context: &C,
+        amount: u64,
+    ) -> Result<Reservation, AdmissionError<P::Rejection>> {
+        self.check_exit(amount)
+            .map_err(AdmissionError::Enforcement)?;
+        policy.assess(context).map_err(AdmissionError::Policy)?;
+        self.allocate(amount)
+    }
+
+    fn allocate<E>(&mut self, amount: u64) -> Result<Reservation, AdmissionError<E>> {
         let next = self
             .next_id
             .checked_add(1)
@@ -200,8 +229,16 @@ impl RiskEnforcer {
 
     /// Preflight under the same exclusive authority used for reservation.
     pub fn check(&self, amount: u64) -> Result<(), Rejection> {
+        if self.held {
+            return Err(Rejection::Held);
+        }
+        self.check_exit(amount)
+    }
+
+    /// Preflight for verified host exits. This does not grant an exit capability.
+    pub fn check_exit(&self, amount: u64) -> Result<(), Rejection> {
         self.next_id.checked_add(1).ok_or(Rejection::Overflow)?;
-        if self.held || self.faulted {
+        if self.faulted {
             return Err(Rejection::Held);
         }
         if self.pending.len() >= self.pending_max as usize {
@@ -292,6 +329,31 @@ mod tests {
         fn assess(&self, _: &()) -> Result<(), ()> {
             if self.0 { Ok(()) } else { Err(()) }
         }
+    }
+
+    #[test]
+    fn host_exit_reservations_keep_policy_fault_and_budget_checks() {
+        let mut ledger = RiskEnforcer::new(
+            Budget {
+                limit: 10,
+                committed: 0,
+            },
+            2,
+        )
+        .unwrap();
+        ledger.set_held(true);
+        assert!(ledger.reserve(&Policy(true), &(), 1).is_err());
+        assert!(matches!(
+            ledger.reserve_exit(&Policy(false), &(), 1),
+            Err(AdmissionError::Policy(()))
+        ));
+        assert_eq!(ledger.reserved().unwrap(), 0);
+        ledger.reserve_exit(&Policy(true), &(), 7).unwrap();
+        assert!(ledger.reserve_exit(&Policy(true), &(), 4).is_err());
+        ledger.latch_fault();
+        ledger.set_held(false);
+        assert!(ledger.reserve_exit(&Policy(true), &(), 1).is_err());
+        assert_eq!(ledger.reserved().unwrap(), 7);
     }
 
     #[test]
@@ -402,7 +464,7 @@ pub struct FeeRiskStatus {
     pub records_max: u32,
     /// Absent on older runtimes. Counters reset when the authority opens.
     #[serde(default)]
-    pub monitoring: Option<FeeRiskMonitoring>,
+    pub monitoring: Option<Box<FeeRiskMonitoring>>,
 }
 
 /// Operational evidence, separate from durable economic accounting.
@@ -423,6 +485,12 @@ pub struct FeeRiskMonitoring {
     pub records_retired: Option<u64>,
     #[serde(default)]
     pub ledger_sequence: Option<u64>,
+    #[serde(default)]
+    pub exit_reserve: Option<ExitReserve>,
+    #[serde(default)]
+    pub host_exits_pending: Option<u32>,
+    #[serde(default)]
+    pub host_exits_admitted: Option<u64>,
 }
 
 #[cfg(test)]

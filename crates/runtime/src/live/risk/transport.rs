@@ -37,6 +37,7 @@ pub struct GuardedChain {
     transport: Arc<dyn ChainClient>,
     pub(super) authority: Arc<Mutex<Authority>>,
     strategy: String,
+    purpose: super::exits::Purpose,
     pub(super) wallet: Pubkey,
     pub(super) evidence: Option<super::evidence::Cache>,
 }
@@ -54,9 +55,24 @@ impl GuardedChain {
             transport,
             authority,
             strategy,
+            purpose: super::exits::Purpose::Orders,
             wallet,
             evidence: None,
         }
+    }
+
+    /// A runtime-only capability. Guest sends never receive this transport.
+    /// Evidence is shared with the ordinary transport, so exits add no refresher.
+    pub(in crate::live) fn host_exits(&self) -> Arc<Self> {
+        Arc::new(Self {
+            reader: self.reader.clone(),
+            transport: self.transport.clone(),
+            authority: self.authority.clone(),
+            strategy: self.strategy.clone(),
+            wallet: self.wallet,
+            evidence: self.evidence.clone(),
+            purpose: super::exits::Purpose::HostExit,
+        })
     }
 
     /// One bounded refresh task per hosted strategy. Weak ownership ends the
@@ -75,7 +91,7 @@ impl GuardedChain {
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| "cached risk transport requires an async runtime")?;
         let mut chain = Self::new(reader, transport, authority, strategy, wallet);
-        chain.evidence = Some(Mutex::new(None));
+        chain.evidence = Some(Arc::new(Mutex::new(None)));
         let chain = Arc::new(chain);
         let weak = Arc::downgrade(&chain);
         // The task owns no permanent strong reference and has no work queue.
@@ -124,7 +140,17 @@ impl GuardedChain {
         let monitoring = &mut authority.monitoring;
         monitoring.admission_calls = monitoring.admission_calls.saturating_add(1);
         match &result {
-            Ok(_) => monitoring.admitted = monitoring.admitted.saturating_add(1),
+            Ok(_) => {
+                monitoring.admitted = monitoring.admitted.saturating_add(1);
+                if matches!(self.purpose, super::exits::Purpose::HostExit) {
+                    monitoring.host_exits_admitted = Some(
+                        monitoring
+                            .host_exits_admitted
+                            .unwrap_or(0)
+                            .saturating_add(1),
+                    );
+                }
+            }
             Err(error) => {
                 monitoring.refused = monitoring.refused.saturating_add(1);
                 // Bound the diagnostic retained and exported on the control socket.
@@ -149,6 +175,7 @@ impl GuardedChain {
     ) -> Result<Signature, ChainError> {
         let (signature, digest) = validate_transaction(transaction, self.wallet)?;
         let identity = super::TransactionIdentity {
+            purpose: self.purpose,
             digest,
             blockhash: Some(*transaction.message.recent_blockhash()),
         };

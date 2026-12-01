@@ -30,6 +30,7 @@ struct State {
     simulations: VecDeque<SimulationOutcome>,
     receipts: HashMap<Signature, TransactionSummary>,
     receipt_requests: usize,
+    confirmation_requests: u64,
     signatures: HashMap<Pubkey, Vec<(Signature, u64)>>,
     send_failures: VecDeque<TransactionError>,
 }
@@ -117,6 +118,11 @@ impl MockChainClient {
     /// Transactions simulated so far.
     pub fn simulated(&self) -> Vec<VersionedTransaction> {
         self.state().simulated.clone()
+    }
+
+    /// Calls to the confirmed-send path, including failed attempts.
+    pub fn confirmation_requests(&self) -> u64 {
+        self.state().confirmation_requests
     }
 
     /// How many times a receipt was requested.
@@ -214,6 +220,7 @@ impl ChainClient for MockChainClient {
         transaction: &VersionedTransaction,
     ) -> Result<Signature, ChainError> {
         let mut s = self.state();
+        s.confirmation_requests = s.confirmation_requests.saturating_add(1);
         if let Some(error) = s.send_failures.pop_front() {
             return Err(ChainError::Failed {
                 label: String::new(),

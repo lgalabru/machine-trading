@@ -349,8 +349,9 @@ pub enum Reply {
     Markets {
         markets: Vec<crate::market::MarketInfo>,
     },
-    /// Refused, and nothing changed (but with [`ErrorCode::NotPersisted`],
-    /// where the change is in force and wasn't written down).
+    /// Refused or incomplete. A hold may already be in force when an exit
+    /// fails. With [`ErrorCode::NotPersisted`], a change may be in memory but
+    /// not durable. Read status after an error rather than assuming no change.
     Error {
         #[serde(flatten)]
         error: ControlError,

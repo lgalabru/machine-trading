@@ -503,14 +503,7 @@ impl PhoenixTrader {
         signer: &dyn TransactionSigner,
     ) -> Result<Signature, PhoenixError> {
         match self.dispatch {
-            Dispatch::Confirm => {
-                let receipts =
-                    chain::execute(plan, signer, &*self.chain, &[], self.options).await?;
-                Ok(receipts
-                    .last()
-                    .map(|r| r.signature)
-                    .expect("execute returns one receipt per step of a non-empty plan"))
-            }
+            Dispatch::Confirm => self.execute_confirmed(plan, signer).await,
             Dispatch::FireAndForget { simulate } => {
                 let signatures = chain::fire_and_forget(
                     plan,
@@ -524,6 +517,20 @@ impl PhoenixTrader {
                     .expect("fire_and_forget returns one signature per step of a non-empty plan"))
             }
         }
+    }
+
+    /// Confirm a host operation even when ordinary orders use fire-and-forget.
+    /// This retains the configured chain, including mandatory risk admission.
+    pub async fn execute_confirmed(
+        &self,
+        plan: &ExecutionPlan,
+        signer: &dyn TransactionSigner,
+    ) -> Result<Signature, PhoenixError> {
+        let receipts = chain::execute(plan, signer, &*self.chain, &[], self.options).await?;
+        Ok(receipts
+            .last()
+            .expect("a nonempty plan returns receipts")
+            .signature)
     }
 
     /// Plans and executes one order, with options.
@@ -711,6 +718,35 @@ mod tests {
             .flat_map(|step| step.all_instructions())
             .map(|ix| ix.data)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn host_confirmation_overrides_fire_and_forget_and_propagates_failure() {
+        use solana_signer::Signer;
+        let chain = Arc::new(crate::chain::mock::MockChainClient::new());
+        let signer = solana_keypair::Keypair::new();
+        let trader = trader()
+            .with_chain(chain.clone())
+            .with_dispatch(Dispatch::FireAndForget { simulate: false });
+        let instructions = vec![solana_system_interface::instruction::transfer(
+            &signer.pubkey(),
+            &Pubkey::new_unique(),
+            1,
+        )];
+        let plan = chain::pack(
+            &signer.pubkey(),
+            &[InstructionGroup::new("synthetic", instructions)],
+            200_000,
+        )
+        .unwrap();
+        trader.execute(&plan, &signer).await.unwrap();
+        assert_eq!(chain.confirmation_requests(), 0);
+        trader.execute_confirmed(&plan, &signer).await.unwrap();
+        assert_eq!(chain.confirmation_requests(), 1);
+        chain.push_send_failure(solana_transaction::TransactionError::AccountNotFound);
+        assert!(trader.execute_confirmed(&plan, &signer).await.is_err());
+        assert_eq!(chain.confirmation_requests(), 2);
+        assert_eq!(chain.sent().len(), 2);
     }
 
     #[tokio::test]

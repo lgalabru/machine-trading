@@ -425,6 +425,14 @@ pub trait Seat: Send + Sync {
         Err(NOT_A_BOOK.into())
     }
 
+    /// Reduce exposure with venue enforcement and confirmed execution. A
+    /// stale position must never turn this into a new position in the other
+    /// direction. Unsupported venues refuse instead of using an ordinary take.
+    async fn reduce_position(&self, side: Side, size: f64, limit: f64) -> SeatResult {
+        let _ = (side, size, limit);
+        Err("venue-enforced position reduction unsupported".into())
+    }
+
     /// Rest `size` base units on `side` at `price`.
     async fn rest(&self, side: Side, price: f64, size: f64) -> SeatResult {
         let _ = (side, price, size);

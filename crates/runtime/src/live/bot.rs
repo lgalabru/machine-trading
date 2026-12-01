@@ -133,6 +133,8 @@ pub struct BotSpec<'a> {
     /// The chain its orders go through, if not the node's RPC at
     /// `rpc_url`: the leaders' TPU ([`super::tpu::TpuChainClient`]).
     pub sends: Option<Arc<dyn mtx_kit::chain::ChainClient>>,
+    /// Trusted host exits only. Never installed on the guest order path.
+    pub exit_sends: Option<Arc<dyn mtx_kit::chain::ChainClient>>,
     /// Watches each step: the strategy's journals ([`super::journal`]).
     pub observer: Option<Arc<dyn crate::desk::StepObserver>>,
     /// A shadow's paper position, read as its own (the chain's is flat:
@@ -267,6 +269,18 @@ pub async fn start(spec: BotSpec<'_>) -> Result<WasmBot, String> {
         spec.dispatch,
         mtx_kit::protocols::phoenix::eternal::Dispatch::FireAndForget { .. }
     );
+    let exit_trader = match spec.exit_sends {
+        Some(chain) => {
+            let trader = market
+                .trader(spec.keypair.insecure_clone(), spec.rpc_url)
+                .map_err(|e| e.to_string())?;
+            Some(Arc::new(mtx_kit::Trader {
+                inner: trader.inner.with_chain(chain),
+                ..trader
+            }))
+        }
+        None => None,
+    };
     let trader = Arc::new(match spec.sends {
         Some(chain) => mtx_kit::Trader {
             inner: trader.inner.with_chain(chain).with_dispatch(spec.dispatch),
@@ -287,6 +301,7 @@ pub async fn start(spec: BotSpec<'_>) -> Result<WasmBot, String> {
     // key may not have yet.
     let seats: Vec<Box<dyn Seat>> = vec![Box::new(
         PerpSeat::new(market.instrument().to_string(), trader)
+            .host_exits(exit_trader)
             .pooled(pooled)
             .reading_top(reads.clone()),
     )];

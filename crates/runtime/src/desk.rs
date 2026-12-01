@@ -18,6 +18,7 @@ use mtx_kit::{Planned, SendSource, SendState, SendStatus};
 use solana_keypair::Keypair;
 
 pub mod atomic;
+mod exits;
 
 use crate::{
     host::{FUEL_PER_STEP, NoRawSends, Outcome, RawSend, Reads, WasmStrategy},
@@ -1045,7 +1046,7 @@ impl<R: RawDesk> WasmBot<R> {
     pub async fn cancel_all(&mut self) -> Vec<String> {
         let mut failed = Vec::new();
         for seat in &self.desk.seats {
-            if let Err(error) = seat.cancel_all().await {
+            if let Err(error) = exits::cancel(&**seat).await {
                 failed.push(format!("{}: {error}", seat.market()));
             }
         }
@@ -1057,26 +1058,8 @@ impl<R: RawDesk> WasmBot<R> {
     /// what a host does when a strategy is paused flat. Why it couldn't,
     /// if it couldn't.
     pub async fn flatten(&mut self, slippage: f64) -> Result<(), String> {
-        assert!((0.0..1.0).contains(&slippage), "a slippage under 100%");
-        let Some(seat) = self.desk.seats.first() else {
-            return Err("no seat".into());
-        };
-        let position = seat.position().await.map_err(|e| e.to_string())?;
-        if position == 0.0 {
-            return Ok(());
-        }
-        let (bid, ask) = seat.top().await.map_err(|e| e.to_string())?;
-        let (side, limit) = if position > 0.0 {
-            let bid = bid.ok_or("no bid to sell into")?;
-            (mtx_kit::Side::Ask, bid * (1.0 - slippage))
-        } else {
-            let ask = ask.ok_or("no ask to buy from")?;
-            (mtx_kit::Side::Bid, ask * (1.0 + slippage))
-        };
-        seat.take(side, position.abs(), limit)
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        let seat = self.desk.seats.first().ok_or("no seat")?;
+        exits::flatten(&**seat, slippage).await
     }
 
     /// The fuel the session spent, and the most one call spent.

@@ -234,6 +234,7 @@ fn fee_config(validator: &Validator, payer: &Keypair, fee: u64) -> FeeRiskConfig
         portfolio_fee_lamports: fee,
         transaction_fee_lamports_max: fee,
         pending_max: 2,
+        exit_reserve: None,
         wallets: BTreeMap::from([(payer.pubkey().to_string(), fee)]),
         strategies: BTreeMap::from([("synthetic".into(), fee)]),
     }

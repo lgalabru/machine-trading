@@ -22,6 +22,7 @@ fn config() -> Config {
         portfolio_fee_lamports: 10,
         transaction_fee_lamports_max: 10,
         pending_max: 4,
+        exit_reserve: None,
         wallets: [(Pubkey::default().to_string(), 10)].into(),
         strategies: [("first".into(), 10), ("second".into(), 10)].into(),
     }
@@ -674,7 +675,7 @@ fn admission_does_not_rewrite_initial_snapshot() {
 #[tokio::test]
 async fn warmed_admission_and_blockhash_perform_no_network_reads() {
     let (wire, mut guard, key, _) = setup_wire(false);
-    guard.evidence = Some(Mutex::new(None));
+    guard.evidence = Some(Arc::new(Mutex::new(None)));
     assert!(guard.get_latest_blockhash().await.is_err());
     guard.refresh_evidence().await.unwrap();
     let reads = wire.reads.load(Ordering::Relaxed);
@@ -699,11 +700,15 @@ async fn warmed_admission_latency_distribution() {
     const SAMPLES: u32 = 2048;
     let key = Keypair::new();
     let mut config = config();
-    config.portfolio_fee_lamports = u64::from(SAMPLES);
+    config.portfolio_fee_lamports = u64::from(SAMPLES + 1);
     config.transaction_fee_lamports_max = 1;
-    config.pending_max = SAMPLES;
-    config.wallets = [(key.pubkey().to_string(), u64::from(SAMPLES))].into();
-    config.strategies = [("first".into(), u64::from(SAMPLES))].into();
+    config.pending_max = SAMPLES + 1;
+    config.exit_reserve = Some(mtx_core::risk::ExitReserve {
+        fee_lamports: 1,
+        pending: 1,
+    });
+    config.wallets = [(key.pubkey().to_string(), u64::from(SAMPLES + 1))].into();
+    config.strategies = [("first".into(), u64::from(SAMPLES + 1))].into();
     let authority = Authority::open(config.clone()).unwrap();
     let reader = Arc::new(Wire {
         mock: MockChainClient::new(),
@@ -712,7 +717,7 @@ async fn warmed_admission_latency_distribution() {
         reads: AtomicU64::new(0),
         fail: false,
         fee: 1,
-        balance: u64::from(SAMPLES),
+        balance: u64::from(SAMPLES + 1),
         hang: false,
         blockhash_valid: AtomicU64::new(1),
         confirm_delay: std::time::Duration::ZERO,
@@ -724,7 +729,7 @@ async fn warmed_admission_latency_distribution() {
         "first".into(),
         key.pubkey(),
     );
-    guard.evidence = Some(Mutex::new(None));
+    guard.evidence = Some(Arc::new(Mutex::new(None)));
     let mut timings = Vec::with_capacity(SAMPLES as usize);
     for _ in 0..SAMPLES {
         // Refresh and signing are deliberately outside the measured gate.
@@ -866,6 +871,7 @@ fn retiring_settled_records_preserves_totals_and_unknowns() {
     {
         let mut ledger = authority.lock().unwrap();
         let identity = TransactionIdentity {
+            purpose: exits::Purpose::Orders,
             digest: [0; 32],
             blockhash: Some(Hash::new_unique()),
         };
@@ -1007,4 +1013,269 @@ fn impossible_retirement_count_is_rejected_during_recovery() {
             .unwrap_err()
             .contains("retired record count")
     );
+}
+
+fn exit_identity() -> TransactionIdentity {
+    TransactionIdentity {
+        purpose: exits::Purpose::HostExit,
+        digest: [9; 32],
+        blockhash: None,
+    }
+}
+fn exit_config() -> Config {
+    let mut config = config();
+    config.transaction_fee_lamports_max = 3;
+    config.exit_reserve = Some(mtx_core::risk::ExitReserve {
+        fee_lamports: 3,
+        pending: 1,
+    });
+    config
+}
+
+#[test]
+fn normal_orders_preserve_fee_balance_and_pending_headroom_for_exits() {
+    let config = exit_config();
+    let authority = Authority::open(config).unwrap();
+    let mut ledger = authority.lock().unwrap();
+    let wallet = Pubkey::default();
+    assert!(
+        ledger
+            .reserve("first", &wallet, signature(), [0; 32], 3, 5)
+            .is_err()
+    );
+    for _ in 0..3 {
+        ledger
+            .reserve("first", &wallet, signature(), [0; 32], 2, 100)
+            .unwrap();
+    }
+    assert!(
+        ledger
+            .reserve("first", &wallet, signature(), [0; 32], 1, 100)
+            .is_err()
+    );
+    ledger.hold(true).unwrap();
+    ledger
+        .reserve("first", &wallet, signature(), exit_identity(), 3, 100)
+        .unwrap();
+    assert_eq!(ledger.status().unwrap().portfolio.reserved_lamports, 9);
+    assert_eq!(
+        ledger
+            .status()
+            .unwrap()
+            .monitoring
+            .unwrap()
+            .host_exits_pending,
+        Some(1)
+    );
+    assert!(
+        ledger
+            .reserve("first", &wallet, signature(), exit_identity(), 1, 100)
+            .is_err()
+    );
+}
+
+#[test]
+fn exit_permission_never_bypasses_fault_fee_ceiling_or_budget() {
+    for fault in [false, true] {
+        let config = exit_config();
+        let authority = Authority::open(config.clone()).unwrap();
+        let wallet = Pubkey::default();
+        let mut ledger = authority.lock().unwrap();
+        ledger.hold(true).unwrap();
+        assert!(
+            ledger
+                .reserve("first", &wallet, signature(), exit_identity(), 4, 100)
+                .is_err()
+        );
+        assert!(
+            ledger
+                .reserve("first", &wallet, signature(), exit_identity(), 3, 2)
+                .is_err()
+        );
+        if fault {
+            ledger.persist(Event::Fault).unwrap();
+            assert!(
+                ledger
+                    .reserve("first", &wallet, signature(), exit_identity(), 1, 100)
+                    .is_err()
+            );
+        } else {
+            for _ in 0..3 {
+                let id = signature();
+                ledger
+                    .reserve("first", &wallet, id, exit_identity(), 3, 100)
+                    .unwrap();
+                ledger.reconcile(id, 3).unwrap();
+            }
+            assert!(
+                ledger
+                    .reserve("first", &wallet, signature(), exit_identity(), 2, 100)
+                    .is_err()
+            );
+        }
+        drop(ledger);
+        drop(authority);
+        let restarted = Authority::open(config).unwrap();
+        assert!(restarted.lock().unwrap().status().unwrap().portfolio.held);
+    }
+    let authority = Authority::open(config()).unwrap();
+    assert!(
+        authority
+            .lock()
+            .unwrap()
+            .reserve(
+                "first",
+                &Pubkey::default(),
+                signature(),
+                exit_identity(),
+                1,
+                100
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn invalid_exit_reserves_are_refused_before_opening_storage() {
+    for (fee_lamports, pending) in [(0, 1), (2, 1), (11, 1), (3, 0), (3, 2), (3, 5)] {
+        let mut config = exit_config();
+        config.exit_reserve = Some(mtx_core::risk::ExitReserve {
+            fee_lamports,
+            pending,
+        });
+        assert!(Authority::open(config).is_err());
+    }
+}
+
+#[tokio::test]
+async fn host_exit_capability_shares_evidence_and_authority_but_not_order_permission() {
+    let (wire, guard, key, mut config) = setup_wire(false);
+    drop(guard);
+    // Change only a fresh test authority's config, never reset a live ledger.
+    config.state = config.state.with_file_name("exits.json");
+    config.exit_reserve = Some(mtx_core::risk::ExitReserve {
+        fee_lamports: 10,
+        pending: 1,
+    });
+    let authority = Authority::open(config).unwrap();
+    authority.lock().unwrap().hold(true).unwrap();
+    let mut normal = GuardedChain::new(
+        wire.clone(),
+        Arc::new(MockChainClient::new()),
+        authority.clone(),
+        "first".into(),
+        key.pubkey(),
+    );
+    normal.evidence = Some(Arc::new(Mutex::new(None)));
+    normal.refresh_evidence().await.unwrap();
+    let exits = normal.host_exits();
+    assert!(Arc::ptr_eq(
+        normal.evidence.as_ref().unwrap(),
+        exits.evidence.as_ref().unwrap()
+    ));
+    let mut tx = transaction(&key);
+    tx.message
+        .set_recent_blockhash(normal.get_latest_blockhash().await.unwrap());
+    tx.signatures[0] = key.sign_message(&tx.message.serialize());
+    assert!(normal.send(&tx).await.is_err());
+    exits.send(&tx).await.unwrap();
+    let status = authority.lock().unwrap().status().unwrap();
+    assert_eq!(status.portfolio.reserved_lamports, 7);
+    assert_eq!(status.monitoring.unwrap().host_exits_admitted, Some(1));
+}
+
+#[test]
+fn settled_order_costs_cannot_consume_exit_fee_headroom_and_pending_exits_survive_restart() {
+    let config = exit_config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let exit = signature();
+    {
+        let mut ledger = authority.lock().unwrap();
+        for fee in [3, 3, 1] {
+            let id = signature();
+            ledger
+                .reserve("first", &Pubkey::default(), id, [0; 32], fee, 100)
+                .unwrap();
+            ledger.reconcile(id, fee).unwrap();
+        }
+        assert!(
+            ledger
+                .reserve("first", &Pubkey::default(), signature(), [0; 32], 1, 100)
+                .is_err()
+        );
+        ledger.hold(true).unwrap();
+        ledger
+            .reserve("first", &Pubkey::default(), exit, exit_identity(), 3, 100)
+            .unwrap();
+        ledger.checkpoint().unwrap();
+    }
+    drop(authority);
+    let authority = Authority::open(config).unwrap();
+    let mut ledger = authority.lock().unwrap();
+    let status = ledger.status().unwrap();
+    assert!(status.portfolio.held);
+    assert_eq!(status.portfolio.paid_lamports, 7);
+    assert_eq!(status.portfolio.reserved_lamports, 3);
+    assert_eq!(status.monitoring.unwrap().host_exits_pending, Some(1));
+    ledger.reconcile(exit, 2).unwrap();
+    assert_eq!(ledger.status().unwrap().portfolio.paid_lamports, 9);
+}
+
+#[test]
+fn signature_evidence_capacity_also_preserves_exit_headroom() {
+    let mut config = exit_config();
+    config.pending_max = mtx_core::risk::PENDING_MAX;
+    let mut state = State::new(config).unwrap();
+    for _ in 0..RECORDS_MAX - 1 {
+        state
+            .apply(Event::Reserve {
+                strategy: "first".into(),
+                wallet: Pubkey::default().to_string(),
+                signature: signature().to_string(),
+                digest: [0; 32],
+                blockhash: None,
+                purpose: exits::Purpose::Orders,
+                fee: 0,
+                balance_lamports: 100,
+            })
+            .unwrap();
+    }
+    assert!(
+        state
+            .preflight(
+                "first",
+                &Pubkey::default(),
+                signature(),
+                0,
+                100,
+                exits::Purpose::Orders
+            )
+            .is_err()
+    );
+    state
+        .apply(Event::Reserve {
+            strategy: "second".into(),
+            wallet: Pubkey::default().to_string(),
+            signature: signature().to_string(),
+            digest: [0; 32],
+            blockhash: None,
+            purpose: exits::Purpose::HostExit,
+            fee: 3,
+            balance_lamports: 100,
+        })
+        .unwrap();
+    assert_eq!(state.records.len(), RECORDS_MAX);
+    assert!(
+        state
+            .preflight(
+                "second",
+                &Pubkey::default(),
+                signature(),
+                0,
+                100,
+                exits::Purpose::HostExit
+            )
+            .is_err()
+    );
+    state.validate(&state.config).unwrap();
 }

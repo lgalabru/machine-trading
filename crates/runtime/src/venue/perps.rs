@@ -172,6 +172,7 @@ impl PerpMarket {
 pub struct PerpSeat {
     market: String,
     trader: Arc<Trader>,
+    exit_trader: Option<Arc<Trader>>,
     /// The signature of its last market order that landed.
     last: std::sync::Mutex<Option<String>>,
     /// Its trader sends through a chain the host put in place of the
@@ -189,10 +190,20 @@ impl PerpSeat {
         Self {
             market,
             trader,
+            exit_trader: None,
             last: std::sync::Mutex::default(),
             pooled: false,
             top: None,
         }
+    }
+
+    pub(crate) fn host_exits(mut self, trader: Option<Arc<Trader>>) -> Self {
+        self.exit_trader = trader;
+        self
+    }
+
+    fn exits(&self) -> &Trader {
+        self.exit_trader.as_deref().unwrap_or(&self.trader)
     }
 
     /// This seat, its sends through the transaction layer's pool if
@@ -213,7 +224,7 @@ impl PerpSeat {
     /// Cancel every resting order through the trader's chain client, not
     /// its blocking RPC client, which would wait for a block the pool has
     /// yet to build.
-    async fn cancel_all_pooled(&self) -> Sent {
+    async fn cancel_all_planned(&self) -> Sent {
         let trader = &self.trader;
         let instructions = match trader.phoenix.tx().build_cancel_all_orders(
             trader.authority(),
@@ -235,7 +246,12 @@ impl PerpSeat {
                 mtx_kit::protocols::phoenix::eternal::COMPUTE_UNIT_LIMIT,
             )],
         };
-        match trader.inner.execute(&plan, &trader.keypair).await {
+        let result = if self.pooled {
+            trader.inner.execute(&plan, &trader.keypair).await
+        } else {
+            trader.inner.execute_confirmed(&plan, &trader.keypair).await
+        };
+        match result {
             Ok(signature) => Sent {
                 state: mtx_kit::SendState::Landed(signature.to_string()),
                 sent: true,
@@ -259,8 +275,8 @@ impl Seat for PerpSeat {
     }
 
     async fn send(&self, planned: &Planned) -> Sent {
-        if self.pooled && matches!(planned.action, Action::CancelAll) {
-            return self.cancel_all_pooled().await;
+        if matches!(planned.action, Action::CancelAll) {
+            return self.cancel_all_planned().await;
         }
         let known_top = match (&self.top, &planned.action) {
             (Some(reads), Action::PostOnly { .. }) => match reads.top().await {
@@ -303,20 +319,27 @@ impl Seat for PerpSeat {
     }
 
     async fn cancel_all(&self) -> SeatResult {
-        if self.pooled {
-            let sent = self.cancel_all_pooled().await;
-            return match sent.state {
-                mtx_kit::SendState::Landed(_) => Ok(()),
-                mtx_kit::SendState::Failed { reason, .. } | mtx_kit::SendState::NotSent(reason) => {
-                    Err(reason)
-                }
-                mtx_kit::SendState::Delayed | mtx_kit::SendState::Expired => Ok(()),
-            };
-        }
-        self.trader
-            .cancel_all()
+        let plan = self
+            .exits()
+            .inner
+            .plan_cancel_all()
+            .map_err(|e| e.to_string())?;
+        self.exits()
+            .inner
+            .execute_confirmed(&plan, &self.exits().keypair)
+            .await
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    async fn reduce_position(&self, side: Side, size: f64, limit: f64) -> SeatResult {
+        let signature = self
+            .exits()
+            .reduce_position(side, size, limit)
+            .await
+            .map_err(|e| e.to_string())?;
+        *lock(&self.last) = Some(signature.to_string());
+        Ok(())
     }
 
     /// The book's best bid and ask at the market's exact tick prices.
@@ -517,6 +540,10 @@ impl Seat for UniquePerpSeat {
         self.execute(plan).await
     }
 
+    async fn reduce_position(&self, side: Side, size: f64, limit: f64) -> SeatResult {
+        self.seat.reduce_position(side, size, limit).await
+    }
+
     async fn rest(&self, side: Side, price: f64, size: f64) -> SeatResult {
         let (side, quantity, price) = self
             .order_terms(side, size, price)
@@ -569,4 +596,123 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use mtx_kit::{
+        chain::mock::MockChainClient,
+        protocols::phoenix::eternal::{Dispatch, PhoenixOrderOptions},
+    };
+    use solana_signer::Signer;
+
+    use super::*;
+
+    fn market(key: &Keypair) -> PerpMarket {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../snapshots/phoenix-spcx-2026-10-29/exchange.json");
+        let exchange = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        PerpMarket::new(exchange, path, "SPCX", "http://127.0.0.1:1", key.pubkey()).unwrap()
+    }
+    fn trader(
+        market: &PerpMarket,
+        key: &Keypair,
+        chain: Arc<MockChainClient>,
+        dispatch: Dispatch,
+    ) -> Arc<Trader> {
+        let trader = market
+            .trader(key.insecure_clone(), "http://127.0.0.1:1")
+            .unwrap();
+        Arc::new(Trader {
+            inner: trader.inner.with_chain(chain).with_dispatch(dispatch),
+            ..trader
+        })
+    }
+
+    #[tokio::test]
+    async fn guest_cancels_use_orders_and_host_exits_use_confirmed_exit_capability() {
+        for pooled in [false, true] {
+            let key = Keypair::new();
+            let market = market(&key);
+            let orders = Arc::new(MockChainClient::new());
+            let exits = Arc::new(MockChainClient::new());
+            let dispatch = if pooled {
+                Dispatch::FireAndForget { simulate: false }
+            } else {
+                Dispatch::Confirm
+            };
+            let seat = PerpSeat::new(
+                "synthetic".into(),
+                trader(&market, &key, orders.clone(), dispatch),
+            )
+            .pooled(pooled)
+            .host_exits(Some(trader(
+                &market,
+                &key,
+                exits.clone(),
+                Dispatch::FireAndForget { simulate: false },
+            )));
+            let planned = Planned {
+                line: 0,
+                venue: None,
+                client_id: None,
+                action: Action::CancelAll,
+                reduce_only: false,
+                expires_slot: None,
+                tx: None,
+            };
+            let sent = seat.send(&planned).await;
+            assert!(sent.sent);
+            assert_eq!(orders.sent().len(), 1);
+            assert!(
+                exits.sent().is_empty(),
+                "a guest cancel cannot select the host capability"
+            );
+            seat.cancel_all().await.unwrap();
+            assert_eq!(exits.confirmation_requests(), 1);
+            seat.reduce_position(Side::Ask, 1.0, 140.0).await.unwrap();
+            assert_eq!(exits.confirmation_requests(), 2);
+            assert_eq!(orders.sent().len(), 1);
+            assert_reduce_only(&market, &key, &exits).await;
+            exits.push_send_failure(solana_transaction::TransactionError::AccountNotFound);
+            assert!(seat.cancel_all().await.is_err());
+        }
+    }
+
+    async fn assert_reduce_only(market: &PerpMarket, key: &Keypair, exits: &MockChainClient) {
+        // Compare the actual signed message to the SDK's explicit reduce-only
+        // IOC, not just to another host helper or a changed byte count.
+        let expected = market
+            .trader(key.insecure_clone(), "http://127.0.0.1:1")
+            .unwrap();
+        let plan = expected
+            .inner
+            .plan_with(
+                &PhoenixOrder::Market {
+                    side: CoreSide::Sell,
+                    quantity: Decimal::from(1),
+                    worst_price: Some(Decimal::from(140)),
+                    all_or_none: false,
+                },
+                PhoenixOrderOptions {
+                    reduce_only: true,
+                    last_valid_slot: None,
+                },
+            )
+            .await
+            .unwrap();
+        let expected: Vec<_> = plan.steps[0]
+            .all_instructions()
+            .into_iter()
+            .map(|i| i.data)
+            .collect();
+        let sent = exits.sent();
+        let actual: Vec<_> = sent[1]
+            .message
+            .instructions()
+            .iter()
+            .map(|i| i.data.clone())
+            .collect();
+        assert_eq!(actual, expected);
+    }
 }

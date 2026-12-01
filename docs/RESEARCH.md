@@ -610,3 +610,17 @@ blocks new orders and initiates cancellations, with documented exceptions for
 market state and order types. We distinguish a hold from confirmed cancellation.
 An agent request cannot establish that a venue has removed exposure. No public
 source establishes a particular fund's proprietary risk model.
+
+## Phoenix host exits (2026-12-01)
+
+We inspected pinned `phoenix-rise` 0.10.2, particularly
+`phoenix-rise-core/src/tx_builder.rs` and
+`phoenix-rise-ix/src/order_packet.rs`. The [upstream Rise SDK](https://github.com/Ellipsis-Labs/rise-public)
+provides typed market-order tickets and `OrderFlags::ReduceOnly`.
+We compare the host's signed message against an explicit SDK reduce-only IOC.
+This is an instruction-construction test, not a production venue conformance test.
+
+The audit found two local distinctions that matter: confirmation must not inherit
+normal fire-and-forget dispatch, and a confirmed IOC may leave a partial position.
+It also found ordinary RPC cancellation could call a blocking client outside the
+guarded chain. All hosted cancellation now uses the configured chain.

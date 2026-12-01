@@ -186,3 +186,34 @@ Settled records with a recorded recent blockhash may be retired only after a
 finalized-bank expiry check. Cumulative paid totals remain in per-scope archives.
 Legacy records without blockhash evidence and unresolved reservations remain.
 Maintenance never resets budgets, holds or accounting faults.
+
+### Host position exits
+
+`Seat::reduce_position` is distinct from ordinary taking. Its default refuses.
+An implementation must enforce reduction at the venue and wait for confirmation.
+`PhoenixTrader::execute_confirmed` ignores the ordinary dispatch preference and
+uses the existing guarded chain's confirmed send path. Host cancellation uses
+that path. `WasmBot::flatten` validates finite position/price inputs, submits one
+reduce-only order and reads the resulting position. A partial fill, stale nonzero
+read, unknown outcome or failed read returns an error; none means flat.
+
+### Reserved host exits
+
+`FeeRiskConfig.exit_reserve` is optional and defaults to absent. When present,
+`fee_lamports` and `pending` reserve headroom in every configured portfolio,
+wallet and strategy scope. The fee floor also applies to observed native balance.
+Normal admission preserves that headroom. A host-only exit transport may use it
+while an operator hold is active, but never bypasses a storage/accounting fault,
+the total budget, per-transaction fee ceiling or native balance checks.
+
+The runtime gives this transport only to trusted host cancellation and native
+reduce-only builders. Guest strategy order submission retains the ordinary
+transport. The exit transport shares the existing evidence refresher and durable
+authority. This capability is not selected by a guest-supplied flag or an agent
+proposal. No exit reserve is enabled without explicit operator configuration.
+
+`Kill` also durably holds shared fee admission, stopping ordinary sends from an
+already-running step. Strategy `Resume` does not clear that shared hold; an
+operator must explicitly clear it through `RiskHold`. Lifecycle holds are synced
+before host exit attempts. An exit error preserves the hold and is not proof that
+nothing changed. `NotPersisted` reports a failure to establish durable state.

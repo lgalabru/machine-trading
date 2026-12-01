@@ -215,6 +215,7 @@ async fn play(
         slot: slot.clone(),
         log: Box::new(log),
         // As the grader's component sends: through the bot's endpoint.
+        exit_sends: None,
         sends: None,
         observer: None,
         readings: Default::default(),

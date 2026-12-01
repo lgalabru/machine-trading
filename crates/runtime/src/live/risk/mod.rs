@@ -3,6 +3,7 @@
 //! This supplements mandate enforcement. It does not value positions or
 //! authorize pool trading. One state file is owned by one runtime process.
 mod evidence;
+mod exits;
 mod fees;
 mod maintenance;
 mod store;
@@ -55,6 +56,7 @@ fn validate_config(config: &Config) -> Result<(), String> {
             .parse::<Pubkey>()
             .map_err(|_| "invalid risk wallet")?;
     }
+    exits::validate(config)?;
     Ok(())
 }
 
@@ -64,6 +66,8 @@ struct Record {
     digest: [u8; 32],
     #[serde(default)]
     blockhash: Option<Hash>,
+    #[serde(default)]
+    purpose: exits::Purpose,
     wallet: String,
     strategy: String,
     reservations: [Reservation; 3],
@@ -96,6 +100,8 @@ enum Event {
         digest: [u8; 32],
         #[serde(default)]
         blockhash: Option<Hash>,
+        #[serde(default)]
+        purpose: exits::Purpose,
         fee: u64,
         balance_lamports: u64,
     },
@@ -168,15 +174,22 @@ impl Authority {
         fee: u64,
         balance_lamports: u64,
     ) -> Result<(), String> {
-        self.state
-            .preflight(strategy, wallet, signature, fee, balance_lamports)?;
         let identity = identity.into();
+        self.state.preflight(
+            strategy,
+            wallet,
+            signature,
+            fee,
+            balance_lamports,
+            identity.purpose,
+        )?;
         self.persist(Event::Reserve {
             strategy: strategy.into(),
             wallet: wallet.to_string(),
             signature: signature.to_string(),
             digest: identity.digest,
             blockhash: identity.blockhash,
+            purpose: identity.purpose,
             fee,
             balance_lamports,
         })
@@ -241,6 +254,18 @@ impl Authority {
         monitoring.pending_max = self.state.config.pending_max;
         monitoring.transaction_fee_lamports_max = self.state.config.transaction_fee_lamports_max;
         monitoring.storage_fault = self.store.is_failed();
+        monitoring.exit_reserve = self.state.config.exit_reserve;
+        monitoring.host_exits_pending = Some(
+            self.state
+                .records
+                .values()
+                .filter(|record| {
+                    matches!(record.purpose, exits::Purpose::HostExit)
+                        && record.fee_paid_lamports.is_none()
+                })
+                .count() as u32,
+        );
+        monitoring.host_exits_admitted = Some(monitoring.host_exits_admitted.unwrap_or(0));
         monitoring.records_retired = Some(self.state.archived.records);
         monitoring.ledger_sequence = Some(self.state.sequence);
         Ok(FeeRiskStatus {
@@ -249,7 +274,7 @@ impl Authority {
             strategies: scopes(&self.state.strategies)?,
             records: self.state.records.len() as u32,
             records_max: RECORDS_MAX as u32,
-            monitoring: Some(monitoring),
+            monitoring: Some(Box::new(monitoring)),
         })
     }
 
@@ -301,8 +326,16 @@ impl RiskPolicy<()> for LimitsOnly {
         Ok(())
     }
 }
-fn reserve(ledger: &mut RiskEnforcer, fee: u64) -> Result<Reservation, String> {
-    ledger.reserve(&LimitsOnly, &(), fee).map_err(debug)
+fn reserve(
+    ledger: &mut RiskEnforcer,
+    fee: u64,
+    purpose: exits::Purpose,
+) -> Result<Reservation, String> {
+    match purpose {
+        exits::Purpose::Orders => ledger.reserve(&LimitsOnly, &(), fee),
+        exits::Purpose::HostExit => ledger.reserve_exit(&LimitsOnly, &(), fee),
+    }
+    .map_err(debug)
 }
 fn debug(error: impl std::fmt::Debug) -> String {
     format!("risk: {error:?}")
@@ -317,17 +350,29 @@ impl State {
                 signature,
                 digest,
                 blockhash,
+                purpose,
                 fee,
                 balance_lamports,
             } => {
                 let wallet = wallet.parse().map_err(|_| "invalid event wallet")?;
                 let signature = signature.parse().map_err(|_| "invalid event signature")?;
-                self.preflight(&strategy, &wallet, signature, fee, balance_lamports)?;
+                self.preflight(
+                    &strategy,
+                    &wallet,
+                    signature,
+                    fee,
+                    balance_lamports,
+                    purpose,
+                )?;
                 self.apply_reservation(
                     &strategy,
                     &wallet,
                     signature,
-                    TransactionIdentity { digest, blockhash },
+                    TransactionIdentity {
+                        digest,
+                        blockhash,
+                        purpose,
+                    },
                     fee,
                 )
             }
@@ -356,12 +401,14 @@ impl State {
         signature: Signature,
         fee: u64,
         balance_lamports: u64,
+        purpose: exits::Purpose,
     ) -> Result<(), String> {
+        let headroom = exits::headroom(&self.config, purpose)?;
         if self.records.contains_key(&signature.to_string()) {
             // Do not resend uncertain transactions through a fresh admission.
             return Err("transaction already admitted; reconcile its original signature".into());
         }
-        if self.records.len() >= RECORDS_MAX {
+        if self.records.len() >= RECORDS_MAX - headroom.pending as usize {
             return Err("risk epoch full".into());
         }
         if fee > self.config.transaction_fee_lamports_max {
@@ -376,22 +423,23 @@ impl State {
             .map_err(debug)?;
         if reserved
             .checked_add(fee)
+            .and_then(|amount| amount.checked_add(headroom.fee_lamports))
             .ok_or("wallet fee reservation overflow")?
             > balance_lamports
         {
             return Err("insufficient native balance after pending fee reservations".into());
         }
-        self.portfolio.check(fee).map_err(debug)?;
-        self.wallets
-            .get(&wallet)
-            .ok_or("wallet has no risk budget")?
-            .check(fee)
-            .map_err(debug)?;
-        self.strategies
-            .get(strategy)
-            .ok_or("strategy has no risk budget")?
-            .check(fee)
-            .map_err(debug)?;
+        for ledger in [
+            &self.portfolio,
+            self.wallets
+                .get(&wallet)
+                .ok_or("wallet has no risk budget")?,
+            self.strategies
+                .get(strategy)
+                .ok_or("strategy has no risk budget")?,
+        ] {
+            exits::check(ledger, fee, headroom, self.config.pending_max, purpose)?;
+        }
         Ok(())
     }
 
@@ -403,24 +451,27 @@ impl State {
         identity: TransactionIdentity,
         fee: u64,
     ) -> Result<(), String> {
-        let portfolio = reserve(&mut self.portfolio, fee)?;
+        let portfolio = reserve(&mut self.portfolio, fee, identity.purpose)?;
         let wallet_reservation = reserve(
             self.wallets
                 .get_mut(&wallet.to_string())
                 .ok_or("wallet has no risk budget")?,
             fee,
+            identity.purpose,
         )?;
         let strategy_reservation = reserve(
             self.strategies
                 .get_mut(strategy)
                 .ok_or("strategy has no risk budget")?,
             fee,
+            identity.purpose,
         )?;
         self.records.insert(
             signature.to_string(),
             Record {
                 digest: identity.digest,
                 blockhash: identity.blockhash,
+                purpose: identity.purpose,
                 wallet: wallet.to_string(),
                 strategy: strategy.into(),
                 reservations: [portfolio, wallet_reservation, strategy_reservation],
@@ -528,6 +579,9 @@ impl State {
             }
         }
         for (signature, record) in &self.records {
+            if matches!(record.purpose, exits::Purpose::HostExit) && config.exit_reserve.is_none() {
+                return Err("exit record without an authorized reserve".into());
+            }
             signature
                 .parse::<Signature>()
                 .map_err(|_| "invalid stored signature")?;
@@ -592,12 +646,14 @@ impl State {
 
 #[derive(Clone, Copy)]
 struct TransactionIdentity {
+    purpose: exits::Purpose,
     digest: [u8; 32],
     blockhash: Option<Hash>,
 }
 impl From<[u8; 32]> for TransactionIdentity {
     fn from(digest: [u8; 32]) -> Self {
         Self {
+            purpose: exits::Purpose::Orders,
             digest,
             blockhash: None,
         }

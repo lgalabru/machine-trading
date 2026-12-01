@@ -145,7 +145,7 @@ impl GuardedChain {
     }
 }
 
-pub(super) type Cache = Mutex<Option<Snapshot>>;
+pub(super) type Cache = std::sync::Arc<Mutex<Option<Snapshot>>>;
 
 #[cfg(test)]
 mod tests {

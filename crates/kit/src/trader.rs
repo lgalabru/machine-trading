@@ -242,6 +242,28 @@ impl Trader {
             .await?)
     }
 
+    /// Submit a venue-enforced reduce-only IOC and wait for confirmation.
+    /// Confirmation alone does not mean the entire position filled.
+    pub async fn reduce_position(
+        &self,
+        side: Side,
+        base_units: f64,
+        limit_usd: f64,
+    ) -> Result<Signature> {
+        let order = PhoenixOrder::Market {
+            side: core_side(side),
+            quantity: self.quantity(base_units)?,
+            worst_price: Some(self.price(side, limit_usd)?),
+            all_or_none: false,
+        };
+        let options = PhoenixOrderOptions {
+            reduce_only: true,
+            last_valid_slot: None,
+        };
+        let plan = self.inner.plan_with(&order, options).await?;
+        Ok(self.inner.execute_confirmed(&plan, &self.keypair).await?)
+    }
+
     /// Whether [`Trader::send_planned`] executes `action`: market, limit
     /// and post-only orders, and cancelling everything. A session plans its
     /// sheets with this (`mtx_kit::plan_sheet_with`), so a line it won't

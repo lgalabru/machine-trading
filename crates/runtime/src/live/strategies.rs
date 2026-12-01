@@ -20,7 +20,10 @@
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    os::unix::{
+        fs::OpenOptionsExt,
+        net::{UnixListener, UnixStream},
+    },
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -524,9 +527,13 @@ impl Stats {
     }
 }
 
-/// What a strategy is started with, apart from the manager: cloned onto
-/// a task, so that an `add`'s slow work (its files, its accounts from the
-/// node, its component) doesn't hold the other strategies' steps.
+/// Keep trusted host exits separate from guest order transport.
+struct HostedTransports {
+    orders: Option<Arc<dyn mtx_kit::chain::ChainClient>>,
+    exits: Option<Arc<dyn mtx_kit::chain::ChainClient>>,
+}
+
+/// Startup context keeps slow account reads outside other strategies' steps.
 #[derive(Clone)]
 struct Ctx {
     risk: Result<Option<Arc<std::sync::Mutex<super::risk::Authority>>>, String>,
@@ -708,6 +715,7 @@ impl Ctx {
             .expect("a pool strategy has its pools' spec");
         let sends = self
             .sends(spec, solana_signer::Signer::pubkey(&strategy.keypair))?
+            .orders
             .ok_or("a strategy on pools sends through a shadow chain")?;
         // The wallet it starts with, from a reading of its own: the
         // strategy's lock may be held by whoever starts it.
@@ -801,6 +809,7 @@ impl Ctx {
         let paper_position = spec
             .shadow
             .then(|| Arc::new(super::journal::PaperPosition::default()));
+        let transports = self.sends(spec, solana_signer::Signer::pubkey(&strategy.keypair))?;
         bot::start(BotSpec {
             component: &spec.component,
             rpc_url: &self.config.rpc_url,
@@ -829,7 +838,8 @@ impl Ctx {
             slot: strategy.slot.clone(),
             readings: self.shared.readings.clone(),
             log: Box::new(log),
-            sends: self.sends(spec, solana_signer::Signer::pubkey(&strategy.keypair))?,
+            sends: transports.orders,
+            exit_sends: transports.exits,
             paper_position: paper_position.clone(),
             references: (!self.config.references.is_empty())
                 .then(|| self.shared.references.clone()),
@@ -905,11 +915,11 @@ impl Ctx {
         &self,
         spec: &AddStrategy,
         wallet: solana_pubkey::Pubkey,
-    ) -> Result<Option<Arc<dyn mtx_kit::chain::ChainClient>>, String> {
+    ) -> Result<HostedTransports, String> {
         let rpc = || RpcChainClient::new(self.config.rpc_url.clone());
         if spec.shadow {
             let journal = self.config.logs.join(format!("{}.shadow.jsonl", spec.name));
-            return Ok(Some(Arc::new(
+            let chain: Arc<dyn mtx_kit::chain::ChainClient> = Arc::new(
                 super::shadow::ShadowChain::live(
                     rpc(),
                     &journal,
@@ -918,7 +928,11 @@ impl Ctx {
                     Some(self.shared.progress.clone()),
                 )?
                 .scanning(self.config.rpc_scans),
-            )));
+            );
+            return Ok(HostedTransports {
+                orders: Some(chain.clone()),
+                exits: Some(chain),
+            });
         }
         if self.config.tpu.is_some() && self.tpu.is_none() {
             return Err("configured TPU delivery is unavailable".into());
@@ -944,13 +958,18 @@ impl Ctx {
             )),
             None => reader.clone(),
         };
-        Ok(Some(super::risk::GuardedChain::cached(
+        let guarded = super::risk::GuardedChain::cached(
             reader,
             transport,
             authority,
             spec.name.clone(),
             wallet,
-        )?))
+        )?;
+        let exits = guarded.host_exits();
+        Ok(HostedTransports {
+            orders: Some(guarded),
+            exits: Some(exits),
+        })
     }
 
     /// Watch a new strategy's accounts, and read them once from the node:
@@ -1658,6 +1677,7 @@ impl Manager {
                     if self.unsaved.swap(false, Ordering::Relaxed)
                         && let Err(error) = self.persist()
                     {
+                        self.unsaved.store(true, Ordering::Relaxed);
                         tracing::error!(%error, "the desired state can't be written");
                     }
                     self.step(self.slot).await;
@@ -1989,6 +2009,17 @@ impl Manager {
             let changed = stats.life.hold(Hold::Kill, "the kill switch", now);
             tell(&self.shared.events, name, &stats.life, changed);
         }
+        // Stop an already-running step at the shared admission boundary too.
+        // The exit capability can use its reserve while this hold is active.
+        if let Ok(Some(authority)) = &self.risk {
+            authority
+                .lock()
+                .expect("risk authority poisoned")
+                .hold(true)
+                .map_err(|error| ControlError::new(ErrorCode::NotPersisted, error))?;
+        }
+        self.persist()
+            .map_err(|error| ControlError::new(ErrorCode::NotPersisted, error))?;
         self.each(None, |m, name| {
             m.hold(
                 name,
@@ -2001,8 +2032,8 @@ impl Manager {
     }
 
     /// `hold` takes `name`: it stops stepping at its step boundary, and
-    /// `orders` is done to its resting orders. A stopped strategy is held
-    /// too, under its stop: it has no order to cancel.
+    /// `orders` is done to its resting orders. Stopping a component does not
+    /// establish that its previously submitted orders were cancelled.
     async fn hold(&self, name: &str, hold: Hold, orders: OnPause, why: String) -> Done {
         let strategy = self.get(name)?;
         let mut inner = strategy.inner.lock().await;
@@ -2010,12 +2041,18 @@ impl Manager {
             let mut stats = lock(&strategy.stats);
             let changed = stats.life.hold(hold, why, now_ms());
             tell(&self.shared.events, name, &stats.life, changed);
-            if stats.life.is_stopped() {
+        }
+        // Publish the hold before an exit can wait on the network or fail.
+        self.persist()
+            .map_err(|error| ControlError::new(ErrorCode::NotPersisted, error))?;
+        let Some(bot) = inner.bot.as_mut() else {
+            if spec_has_no_live_exit(&strategy.spec, orders) {
                 return Ok(());
             }
-        }
-        let Some(bot) = inner.bot.as_mut() else {
-            return Ok(());
+            return Err(ControlError::new(
+                ErrorCode::OrdersNotCancelled,
+                "no execution seat; cancellation cannot be established",
+            ));
         };
         // A strategy on pools rests no order and holds its wallet on
         // paper: nothing to cancel, nothing to close.
@@ -2371,8 +2408,24 @@ impl Manager {
         let text = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
         let path = &self.config.state;
         let partial = path.with_extension("partial");
-        std::fs::write(&partial, text).map_err(|e| format!("{}: {e}", partial.display()))?;
-        std::fs::rename(&partial, path).map_err(|e| format!("{}: {e}", path.display()))
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&partial)
+            .map_err(|e| format!("{}: {e}", partial.display()))?;
+        file.write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|e| format!("{}: {e}", partial.display()))?;
+        std::fs::rename(&partial, path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let parent = path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|e| format!("{}: {e}", parent.display()))
     }
 }
 
@@ -2438,10 +2491,13 @@ impl StepTask {
         let paused = self.record(bot, k, &stepped, breach.as_ref());
         // On pools there is no order to cancel and no position to close.
         if paused && !on_pools {
-            for failed in bot.cancel_all().await {
+            let failures = bot.cancel_all().await;
+            let cancelled = failures.is_empty();
+            for failed in failures {
                 tracing::warn!(name = self.name, failed, "an order couldn't be cancelled");
             }
             if self.close_on_breach
+                && cancelled
                 && let Err(error) = bot.flatten(FLATTEN_SLIPPAGE).await
             {
                 tracing::warn!(name = self.name, %error, "the position couldn't be closed");
@@ -2849,6 +2905,10 @@ fn instrument_of(symbol: &str) -> InstrumentRef {
     }
 }
 
+fn spec_has_no_live_exit(spec: &AddStrategy, orders: OnPause) -> bool {
+    spec.shadow || matches!(orders, OnPause::Keep)
+}
+
 /// Every cancel went through, or why not.
 fn cancelled(failed: Vec<String>) -> Done {
     match failed.is_empty() {
@@ -3066,6 +3126,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&directory).unwrap();
         let config = mtx_core::risk::FeeRiskConfig {
+            exit_reserve: None,
             state: directory.join("risk.json"),
             portfolio_fee_lamports: 10,
             transaction_fee_lamports_max: 10,
@@ -3105,9 +3166,14 @@ mod tests {
     }
 
     fn manager() -> Manager {
+        let directory = std::env::temp_dir().join(format!(
+            "mtx-control-{}",
+            solana_signer::Signer::pubkey(&solana_keypair::Keypair::new())
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
         let config: ControlConfig = serde_json::from_value(serde_json::json!({
             "socket": "/nonexistent/control.sock",
-            "state": "/nonexistent/strategies.json",
+            "state": directory.join("strategies.json"),
             "rpc_url": "http://127.0.0.1:1",
             "logs": "/nonexistent/logs",
         }))
@@ -3132,7 +3198,11 @@ mod tests {
         let mut stats = Stats::added();
         stats.life = Lifecycle::added(run, 0);
         Strategy {
-            spec: AddStrategy { run, ..spec(name) },
+            spec: AddStrategy {
+                run,
+                shadow: true,
+                ..spec(name)
+            },
             component_sha256: "ab".into(),
             authority: solana_signer::Signer::pubkey(&keypair),
             keypair: Arc::new(keypair),
@@ -3359,6 +3429,52 @@ mod tests {
             let refused = manager.check_add(&spec(name), false).unwrap_err();
             assert_eq!(refused.code, ErrorCode::Invalid, "{name:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn live_kill_without_a_seat_retains_hold_and_reports_unknown_cancellation() {
+        let mut manager = running(&[("synthetic", true)]);
+        manager.strategies.get_mut("synthetic").unwrap().spec.shadow = false;
+        let error = manager.kill().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::OrdersNotCancelled);
+        assert_eq!(holds(&manager, "synthetic"), [Hold::Kill]);
+        let persisted: DesiredState =
+            serde_json::from_slice(&std::fs::read(&manager.config.state).unwrap()).unwrap();
+        let restored = Lifecycle::restored(persisted.strategies[0].holds.clone(), 1);
+        assert!(restored.is_held_by(Hold::Kill));
+    }
+
+    #[tokio::test]
+    async fn kill_closes_the_fee_gate_even_when_cancellation_cannot_complete() {
+        let mut manager = running(&[("synthetic", true)]);
+        manager.strategies.get_mut("synthetic").unwrap().spec.shadow = false;
+        let config = mtx_core::risk::FeeRiskConfig {
+            state: manager.config.state.with_file_name("risk.json"),
+            portfolio_fee_lamports: 10,
+            transaction_fee_lamports_max: 1,
+            pending_max: 4,
+            exit_reserve: None,
+            wallets: [(Pubkey::default().to_string(), 10)].into(),
+            strategies: [("synthetic".into(), 10)].into(),
+        };
+        let authority = super::super::risk::Authority::open(config.clone()).unwrap();
+        manager.risk = Ok(Some(authority.clone()));
+        assert!(manager.kill().await.is_err());
+        assert!(authority.lock().unwrap().status().unwrap().portfolio.held);
+        drop(manager);
+        drop(authority);
+        let restarted = super::super::risk::Authority::open(config).unwrap();
+        assert!(restarted.lock().unwrap().status().unwrap().portfolio.held);
+    }
+
+    #[tokio::test]
+    async fn failed_hold_persistence_is_reported_without_resuming_memory_state() {
+        let mut manager = running(&[("synthetic", true)]);
+        // A directory cannot be replaced by the state file's atomic rename.
+        std::fs::create_dir(&manager.config.state).unwrap();
+        let error = manager.kill().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotPersisted);
+        assert_eq!(holds(&manager, "synthetic"), [Hold::Kill]);
     }
 
     #[test]

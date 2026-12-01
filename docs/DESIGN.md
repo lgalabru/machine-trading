@@ -129,3 +129,32 @@ Both admission paths reject durable nonce shapes. Maintenance adds no network
 call to warmed admission. A checkpoint occasionally adds a bounded snapshot sync.
 Old binaries cannot read the extended ledger; rollback requires a compatible
 binary, never restoration of an older accounting snapshot after live activity.
+
+### Host exits and risk holds
+
+A runtime creates separate ordinary and host-exit transports over one durable
+risk authority and one shared evidence cache. Only host cancellation and
+native reduce-only builders receive the exit capability. Guest orders, including
+guest cancellation requests, retain the ordinary guarded transport. Neither a
+sheet flag nor an agent proposal can select the host capability.
+
+An optional `exit_reserve` protects fees, native balance and pending capacity in
+every scope. Its fee amount covers its reserved slots at the transaction fee
+ceiling. Ordinary orders also preserve enough retained-record capacity for exits.
+An exit may pass an operator hold, but storage faults, accounting faults, native
+balance, total budgets and fee ceilings still apply. An absent reserve refuses
+live host exits. The runtime never chooses or funds a reserve for an operator.
+
+Host cancellations wait for confirmation even when normal orders fire and forget.
+Flattening uses a venue-enforced reduce-only IOC, bounded slippage and a subsequent
+position read. Partial fills and unreadable/nonzero positions report unfinished
+exits. A host exit has a 120-second deadline; timeouts retain unknown outcomes.
+Automatic flattening requires successful cancellation first. Stopped components
+may still have resting orders; a missing execution seat cannot prove cancellation.
+
+The kill switch also holds the shared fee authority before attempting exits, so
+an already-running step cannot continue normal admission. This shared hold needs
+an explicit risk resume in addition to strategy resume. Control holds are synced
+to the state file and parent directory before network exits. Exit failure does not
+undo the persisted hold. Automatic mandate holds retain their existing background
+persistence path; a failed write stays dirty for retry.
