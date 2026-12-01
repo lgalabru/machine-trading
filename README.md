@@ -20,8 +20,8 @@ no bot can cheat.
 > MTX's ability to execute live trading strategies is an experimental by-product
 > of building high-fidelity benchmark tasks, not a production-readiness claim.
 > Live execution can submit real transactions and put real funds at risk. This
-> infrastructure has not been audited and is provided without warranties, as
-> described in the [license](LICENSE). Use it cautiously and at your own risk;
+> infrastructure has not been audited and is provided "as is", without
+> warranties. Use it cautiously and at your own risk;
 > you are responsible for your deployment, trading decisions, and any resulting
 > losses.
 
