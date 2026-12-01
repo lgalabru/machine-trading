@@ -68,6 +68,8 @@ impl State {
     }
 }
 fn check_floor(paid: u64, limit: u64, reserve: u64) -> Result<(), String> {
+    // A never-funded scope needs no exit allocation. Settled costs cannot be erased.
+    let reserve = if limit == 0 { 0 } else { reserve };
     if paid.checked_add(reserve).ok_or("fee reserve overflow")? > limit {
         return Err("new fee limit does not cover paid costs and exit reserve".into());
     }

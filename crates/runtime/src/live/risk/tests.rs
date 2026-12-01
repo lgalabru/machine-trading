@@ -1379,3 +1379,58 @@ fn fee_migration_rejects_lost_scope_history_faults_and_insufficient_reserve() {
     let sequence = guard.state.sequence;
     assert!(guard.configure(sequence, next).is_err());
 }
+
+#[test]
+fn one_funded_strategy_does_not_fund_other_scopes_or_erase_costs() {
+    let original = config();
+    let authority = Authority::open(original.clone()).unwrap();
+    let mut next = original;
+    next.portfolio_fee_lamports = 30;
+    next.wallets.values_mut().for_each(|limit| *limit = 30);
+    next.strategies.insert("first".into(), 30);
+    next.strategies.insert("second".into(), 0);
+    next.exit_reserve = Some(mtx_core::risk::ExitReserve {
+        fee_lamports: 10,
+        pending: 1,
+    });
+    {
+        let mut guard = authority.lock().unwrap();
+        guard.hold(true).unwrap();
+        let sequence = guard.state.sequence;
+        guard.configure(sequence, next.clone()).unwrap();
+        guard.hold(false).unwrap();
+        let sent = signature();
+        guard
+            .reserve("first", &Pubkey::default(), sent, [1; 32], 1, 100)
+            .unwrap();
+        assert!(
+            guard
+                .reserve("second", &Pubkey::default(), signature(), [2; 32], 0, 100)
+                .is_err()
+        );
+        let disabled = &guard.state.strategies["second"];
+        let headroom = exits::headroom(&next, exits::Purpose::HostExit).unwrap();
+        assert!(
+            exits::check(
+                disabled,
+                0,
+                headroom,
+                next.pending_max,
+                exits::Purpose::HostExit
+            )
+            .is_err()
+        );
+        guard.reconcile(sent, 1).unwrap();
+        guard.hold(true).unwrap();
+        let mut invalid = next.clone();
+        invalid.strategies.insert("first".into(), 0);
+        let sequence = guard.state.sequence;
+        assert!(guard.configure(sequence, invalid).is_err());
+    }
+    drop(authority);
+    let recovered = Authority::open(next).unwrap();
+    let status = recovered.lock().unwrap().status().unwrap();
+    assert_eq!(status.strategies["second"].limit_lamports, 0);
+    assert_eq!(status.strategies["first"].paid_lamports, 1);
+    assert!(status.portfolio.held);
+}

@@ -31,7 +31,7 @@ pub(super) fn validate(config: &Config) -> Result<(), String> {
         .chain(config.wallets.values())
         .chain(config.strategies.values())
     {
-        if reserve.fee_lamports > *limit {
+        if *limit != 0 && reserve.fee_lamports > *limit {
             return Err("exit reserve exceeds a scope budget".into());
         }
     }
@@ -60,6 +60,9 @@ pub(super) fn check(
     purpose: Purpose,
 ) -> Result<(), String> {
     assert!(headroom.pending <= pending_max);
+    if ledger.budget().limit == 0 {
+        return Err("risk scope is unfunded".into());
+    }
     if ledger.pending_count() >= (pending_max - headroom.pending) as usize {
         return Err("pending capacity reserved for host exits".into());
     }

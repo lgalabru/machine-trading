@@ -251,3 +251,7 @@ finalize successfully, and a finalized Hawkeye view at `minContextSlot` no earli
 than the exit must report zero position and no position-or-order presence for
 the expected asset. Failed, stale or unsupported proof returns an error. Proof
 is per market, not cross-margin portfolio conformance.
+
+A zero fee scope is unfunded and refuses ordinary and host-exit admissions,
+even with a zero quote. Exit reserves apply only to funded scopes. Held fee
+migrations may leave unused scopes at zero, but cannot erase committed costs.
