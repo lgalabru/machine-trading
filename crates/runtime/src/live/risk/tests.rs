@@ -144,6 +144,7 @@ struct Wire {
     reads: AtomicU64,
     fail: bool,
     fee: u64,
+    balance: u64,
     hang: bool,
 }
 
@@ -216,7 +217,7 @@ impl ChainClient for Wire {
     async fn get_balance(&self, key: &Pubkey) -> Result<u64, ChainError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         let _ = key;
-        Ok(100)
+        Ok(self.balance)
     }
     async fn get_slot(&self) -> Result<u64, ChainError> {
         self.mock.get_slot().await
@@ -253,6 +254,7 @@ fn setup_wire(fail: bool) -> (Arc<Wire>, GuardedChain, Keypair, Config) {
         reads: AtomicU64::new(0),
         fail,
         fee: 7,
+        balance: 100,
         hang: false,
     });
     let guard = GuardedChain::new(
@@ -665,4 +667,68 @@ async fn warmed_admission_and_blockhash_perform_no_network_reads() {
     assert!(guard.send(&transaction).await.is_err());
     assert_eq!(wire.reads.load(Ordering::Relaxed), reads);
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+}
+
+/// Includes signature verification, cached checks, reservation and durable sync.
+/// Select a real disk explicitly with TMPDIR; /tmp may be memory-backed.
+#[tokio::test]
+#[ignore = "explicit warmed admission latency measurement on the target filesystem"]
+async fn warmed_admission_latency_distribution() {
+    const SAMPLES: u32 = 1024;
+    let key = Keypair::new();
+    let mut config = config();
+    config.portfolio_fee_lamports = u64::from(SAMPLES);
+    config.transaction_fee_lamports_max = 1;
+    config.pending_max = SAMPLES;
+    config.wallets = [(key.pubkey().to_string(), u64::from(SAMPLES))].into();
+    config.strategies = [("first".into(), u64::from(SAMPLES))].into();
+    let authority = Authority::open(config.clone()).unwrap();
+    let reader = Arc::new(Wire {
+        mock: MockChainClient::new(),
+        path: config.state.clone(),
+        calls: AtomicU64::new(0),
+        reads: AtomicU64::new(0),
+        fail: false,
+        fee: 1,
+        balance: u64::from(SAMPLES),
+        hang: false,
+    });
+    let mut guard = GuardedChain::new(
+        reader.clone(),
+        Arc::new(MockChainClient::new()),
+        authority,
+        "first".into(),
+        key.pubkey(),
+    );
+    guard.evidence = Some(Mutex::new(None));
+    let mut timings = Vec::with_capacity(SAMPLES as usize);
+    for _ in 0..SAMPLES {
+        // Refresh and signing are deliberately outside the measured gate.
+        guard.refresh_evidence().await.unwrap();
+        let hash = guard.get_latest_blockhash().await.unwrap();
+        let instruction =
+            solana_system_interface::instruction::transfer(&key.pubkey(), &Pubkey::new_unique(), 1);
+        let transaction: VersionedTransaction =
+            Transaction::new_signed_with_payer(&[instruction], Some(&key.pubkey()), &[&key], hash)
+                .into();
+        let reads = reader.reads.load(Ordering::Relaxed);
+        let start = std::time::Instant::now();
+        guard.send(&transaction).await.unwrap();
+        timings.push(start.elapsed().as_nanos());
+        assert_eq!(reader.reads.load(Ordering::Relaxed), reads);
+    }
+    timings.sort_unstable();
+    let count = timings.len();
+    eprintln!(
+        "warmed admission: path={} p50={} ns p95={} ns p99={} ns max={} ns",
+        config.state.display(),
+        timings[count / 2],
+        timings[count * 95 / 100],
+        timings[count * 99 / 100],
+        timings[count - 1]
+    );
+    assert_eq!(
+        guard.authority.lock().unwrap().status().unwrap().records,
+        SAMPLES
+    );
 }

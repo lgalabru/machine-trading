@@ -156,3 +156,17 @@ last-window p50 4.07 ms and p99 6.04 ms over the same 1024 admissions.
 The similarity to debug results is consistent with durable storage dominating.
 This measures only admission, excluding RPC, signing and transport, on the local
 development filesystem. It does not satisfy the provisional 1 ms target.
+
+### 2026-11-30: Cached hosted admission and filesystem selection
+
+ADR 0007 moves hosted fee, balance and receipt reads into background refresh.
+The warmed-path test asserts that submission and blockhash retrieval make no
+reader calls. A real-validator test compares local fees with RPC and verifies
+that the background reconciler settles a submitted transaction.
+
+`warmed_admission_latency_distribution` measures signature verification, cached
+fee checks, reservation and durable sync, with a mock transport. Signing,
+refresh and network delivery are outside the timing. Select the ledger filesystem
+explicitly with `TMPDIR=/path/on/the/ledger/filesystem`; `/tmp` can be tmpfs and
+cannot establish durable-storage performance. Run both ignored latency tests
+with `--release --ignored --nocapture`.
