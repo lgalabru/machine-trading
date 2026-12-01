@@ -256,3 +256,7 @@ fixed-choice decisions. The kit re-exports the module. Hosts supply their
 own durable delivery and authenticated identity boundary. This vocabulary
 has no I/O, queues or trading-loop hooks. Human answers are evidence of
 intent, never an exemption from a mandate or risk check.
+
+System prerequisites use `inbox::Kind::Requirement`. Human responses cannot
+satisfy them. Hosts record completion only from the authoritative evidence
+for that prerequisite, such as fresh finalized deployment readiness.

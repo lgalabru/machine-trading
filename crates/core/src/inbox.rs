@@ -32,6 +32,8 @@ pub enum Kind {
     Notification,
     Alert,
     Task,
+    /// Resolved by verified system evidence, never by a human acknowledgement.
+    Requirement,
     Decision {
         choices: Vec<String>,
         expires_ms: u64,
@@ -95,6 +97,7 @@ impl Message {
             return Err("decision expired; publish a new request");
         }
         let allowed = match (&self.kind, response) {
+            (Kind::Requirement, _) => false,
             (_, Response::Cancel) => true,
             (Kind::Notification | Kind::Alert, Response::Acknowledge) => true,
             (Kind::Task, Response::Complete | Response::Decline) => true,
@@ -162,6 +165,20 @@ mod tests {
                 .is_err()
         );
         assert!(message.check_response(&Response::Decline, 99).is_ok());
+    }
+
+    #[test]
+    fn a_person_cannot_claim_a_system_requirement_is_satisfied() {
+        let mut message = decision();
+        message.kind = Kind::Requirement;
+        for response in [
+            Response::Complete,
+            Response::Acknowledge,
+            Response::Cancel,
+            Response::Decline,
+        ] {
+            assert!(message.check_response(&response, 1).is_err());
+        }
     }
 
     #[test]

@@ -310,3 +310,8 @@ checks bounds before publication. `check_response` rejects incompatible
 responses and answers at or after expiry. No response grants execution
 rights. Hosts authenticate publishers and respondents, persist messages
 before acknowledging them, and bind responses to immutable message IDs.
+
+`Kind::Requirement` is a system-verified prerequisite. `check_response`
+rejects every human response to it, including completion and cancellation.
+A host resolves it through an independently authenticated evidence path.
+This avoids treating a person's acknowledgement as proof of wallet funding.
