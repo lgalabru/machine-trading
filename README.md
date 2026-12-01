@@ -16,6 +16,15 @@ on hidden market scenarios replayed against an offline copy of Solana
 mainnet. Real programs, real order books and real fees run in a sandbox that
 no bot can cheat.
 
+> [!IMPORTANT]
+> MTX's ability to execute live trading strategies is an experimental by-product
+> of building high-fidelity benchmark tasks, not a production-readiness claim.
+> Live execution can submit real transactions and put real funds at risk. This
+> infrastructure has not been audited and is provided without warranties, as
+> described in the [license](LICENSE). Use it cautiously and at your own risk;
+> you are responsible for your deployment, trading decisions, and any resulting
+> losses.
+
 ## Getting started
 
 ```sh
