@@ -19,3 +19,4 @@ change a decision, supersede its record rather than editing it.
 | [0009](0009-separate-agent-proposals-from-execution.md) | Separate agent proposals from execution authority | accepted |
 | [0010](0010-checkpoint-fee-ledgers-without-resetting-budget.md) | Checkpoint fee ledgers without resetting budgets | accepted |
 | [0011](0011-reserve-a-host-only-exit-capability.md) | Reserve a host-only exit capability | accepted |
+| [0012](0012-preserve-economic-evidence-without-inventing-costs.md) | Preserve economic evidence without inventing costs | accepted |
