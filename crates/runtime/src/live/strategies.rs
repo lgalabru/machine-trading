@@ -459,6 +459,7 @@ fn stopped() -> Reply {
 /// One strategy the runtime runs.
 struct Strategy {
     setup_cancelled: Arc<AtomicBool>,
+    setup_interrupt: watch::Sender<bool>,
     spec: AddStrategy,
     component_sha256: String,
     authority: Pubkey,
@@ -475,6 +476,24 @@ struct Strategy {
     inner: Arc<tokio::sync::Mutex<Inner>>,
     /// What status reports, readable while a step runs.
     stats: Arc<Mutex<Stats>>,
+}
+
+impl Strategy {
+    fn interrupt_setup(&self) {
+        self.setup_cancelled.store(true, Ordering::Release);
+        self.setup_interrupt.send_replace(true);
+    }
+
+    fn invalidate_setup_result(&self) -> Done {
+        let mut stats = lock(&self.stats);
+        stats.setup_generation = stats
+            .setup_generation
+            .checked_add(1)
+            .ok_or_else(|| invalid("setup generation exhausted".into()))?;
+        stats.setup_running = false;
+        stats.setup_result = None;
+        Ok(())
+    }
 }
 
 struct Inner {
@@ -496,6 +515,7 @@ struct Inner {
 
 #[derive(Debug, Clone)]
 struct Stats {
+    setup_generation: u64,
     setup_running: bool,
     setup_result: Option<mtx_core::setup::Status>,
     /// Who holds it and whether it stopped: its state is derived.
@@ -519,6 +539,7 @@ impl Stats {
     /// stepped or sent yet.
     fn added() -> Self {
         Self {
+            setup_generation: 0,
             setup_running: false,
             setup_result: None,
             life: Lifecycle::added(false, now_ms()),
@@ -578,6 +599,7 @@ impl Ctx {
         let strategy = Strategy {
             component_sha256: component_sha256.clone(),
             setup_cancelled: Arc::new(AtomicBool::new(false)),
+            setup_interrupt: watch::channel(false).0,
             authority,
             keypair: Arc::new(keypair),
             reader: market.reader,
@@ -2097,7 +2119,7 @@ impl Manager {
     /// establish that its previously submitted orders were cancelled.
     async fn hold(&self, name: &str, hold: Hold, orders: OnPause, why: String) -> Done {
         let strategy = self.get(name)?;
-        strategy.setup_cancelled.store(true, Ordering::Release);
+        strategy.interrupt_setup();
         let mut inner = strategy.inner.lock().await;
         {
             let mut stats = lock(&strategy.stats);
@@ -2142,6 +2164,9 @@ impl Manager {
     /// with why, and what could be lifted was.
     async fn resume(&self, name: &str) -> Done {
         let strategy = self.get(name)?;
+        if lock(&strategy.stats).setup_running {
+            return Err(invalid("setup is still active".into()));
+        }
         // A step under way finishes first: what it observes is judged.
         let breach = {
             let inner = strategy.inner.lock().await;
@@ -2178,7 +2203,9 @@ impl Manager {
         let mut spec = strategy.spec.clone();
         spec.mandate = mandate;
         let (cap, max_drawdown) = spec_limits(&spec).map_err(invalid)?;
+        strategy.interrupt_setup();
         let mut inner = strategy.inner.lock().await;
+        strategy.invalidate_setup_result()?;
         if let Some(mut bot) = inner.bot.take() {
             bot.end().await;
         }
@@ -2227,7 +2254,9 @@ impl Manager {
         let strategy = self.get(name)?;
         let mut spec = strategy.spec.clone();
         spec.component = component;
+        strategy.interrupt_setup();
         let mut inner = strategy.inner.lock().await;
+        strategy.invalidate_setup_result()?;
         if let Some(mut bot) = inner.bot.take() {
             bot.end().await;
         }
@@ -2500,6 +2529,7 @@ impl Manager {
             return Err(ControlError::new(ErrorCode::NotPersisted, error));
         }
         strategy.setup_cancelled.store(false, Ordering::Release);
+        strategy.setup_interrupt.send_replace(false);
         let request = super::setup::Request {
             term: strategy.spec.mandate.term,
             policy,
@@ -2509,7 +2539,11 @@ impl Manager {
             chain,
             cancelled: strategy.setup_cancelled.clone(),
         };
-        Self::spawn_setup(strategy, request);
+        // The bounded worker publishes completion through Stats.
+        drop(Self::spawn_setup(
+            strategy,
+            async move { request.run().await },
+        ));
         Ok(())
     }
 
@@ -2549,22 +2583,47 @@ impl Manager {
         Ok(())
     }
 
-    fn spawn_setup(strategy: &Strategy, request: super::setup::Request) {
+    fn spawn_setup(
+        strategy: &Strategy,
+        work: impl std::future::Future<Output = Result<mtx_core::setup::Status, String>>
+        + Send
+        + 'static,
+    ) -> tokio::task::JoinHandle<()> {
         let inner = strategy.inner.clone();
         let stats = strategy.stats.clone();
+        // Subscribe before spawning so an immediately following pause cannot be lost.
+        let mut interrupted = strategy.setup_interrupt.subscribe();
+        let generation = lock(&strategy.stats).setup_generation;
         tokio::spawn(async move {
-            let _step_boundary = inner.lock().await;
-            let result = match tokio::time::timeout(super::setup::DEADLINE, request.run()).await {
-                Ok(Ok(status)) => status,
-                Ok(Err(why)) => mtx_core::setup::Status::Blocked { why },
-                Err(_) => mtx_core::setup::Status::Blocked {
-                    why: "setup timed out; reconcile before retry".into(),
+            // Retain the boundary until status is published, even when the RPC
+            // future is dropped. A following mandate cannot see old worker state.
+            let mut step_boundary = None;
+            let work = async {
+                step_boundary = Some(inner.lock().await);
+                work.await
+            };
+            let result = tokio::select! {
+                biased;
+                // A dropped strategy owner also cancels its worker.
+                _ = interrupted.changed() => mtx_core::setup::Status::Blocked {
+                    why: "setup interrupted; reconcile before retry".into(),
+                },
+                result = tokio::time::timeout(super::setup::DEADLINE, work) => match result {
+                    Ok(Ok(status)) => status,
+                    Ok(Err(why)) => mtx_core::setup::Status::Blocked { why },
+                    Err(_) => mtx_core::setup::Status::Blocked {
+                        why: "setup timed out; reconcile before retry".into(),
+                    },
                 },
             };
             let mut stats = lock(&stats);
-            stats.setup_result = Some(result);
-            stats.setup_running = false;
-        });
+            if stats.setup_generation == generation {
+                stats.setup_result = Some(result);
+                stats.setup_running = false;
+            }
+            drop(stats);
+            drop(step_boundary);
+        })
     }
 
     fn setup_status(&self, strategy: &Strategy) -> Option<mtx_core::setup::Status> {
@@ -3497,6 +3556,7 @@ mod tests {
         stats.life = Lifecycle::added(run, 0);
         Strategy {
             setup_cancelled: Arc::new(AtomicBool::new(false)),
+            setup_interrupt: watch::channel(false).0,
             spec: AddStrategy {
                 run,
                 shadow: true,
@@ -3538,6 +3598,101 @@ mod tests {
             StrategyState::Paused { holds, .. } => holds,
             other => panic!("{name} is {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn pause_interrupts_setup_without_waiting_for_the_network_deadline() {
+        let mut manager = manager();
+        let strategy = idle("setup-pause", false);
+        {
+            let mut stats = lock(&strategy.stats);
+            stats.life.hold(Hold::Setup, "deployment setup", 1);
+            stats.setup_running = true;
+        }
+        let (started, waiting) = oneshot::channel();
+        let worker = Manager::spawn_setup(&strategy, async move {
+            started.send(()).expect("test is waiting for setup");
+            std::future::pending().await
+        });
+        manager.strategies.insert("setup-pause".into(), strategy);
+        // This is a deadline for a local cancellation, not a sleep-based race.
+        let deadline = std::time::Duration::from_secs(1);
+        tokio::time::timeout(deadline, waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            tokio::time::timeout(deadline, manager.resume("setup-pause"))
+                .await
+                .unwrap()
+                .is_err()
+        );
+        tokio::time::timeout(
+            deadline,
+            manager.hold("setup-pause", Hold::Operator, OnPause::Keep, "pause".into()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tokio::time::timeout(deadline, worker)
+            .await
+            .unwrap()
+            .unwrap();
+        let strategy = manager.get("setup-pause").unwrap();
+        {
+            let stats = lock(&strategy.stats);
+            assert!(!stats.setup_running);
+            assert!(stats.life.is_held_by(Hold::Setup));
+            assert!(stats.life.is_held_by(Hold::Operator));
+        }
+        assert!(strategy.setup_cancelled.load(Ordering::Acquire));
+        // A new worker starts from a new version, not an old cancellation permit.
+        strategy.setup_interrupt.send_replace(false);
+        let (started, waiting) = oneshot::channel();
+        let replacement = Manager::spawn_setup(strategy, async move {
+            started.send(()).expect("test is waiting for replacement");
+            Ok(mtx_core::setup::Status::Checking)
+        });
+        tokio::time::timeout(deadline, waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(deadline, replacement)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_queued_setup_cannot_replace_a_new_mandates_result() {
+        let strategy = idle("setup-generation", false);
+        let old = Manager::spawn_setup(&strategy, async {
+            panic!("an interrupted queued worker must never run");
+        });
+        strategy.interrupt_setup();
+        strategy.invalidate_setup_result().unwrap();
+        strategy.setup_interrupt.send_replace(false);
+        let (started, waiting) = oneshot::channel();
+        let new = Manager::spawn_setup(&strategy, async move {
+            started.send(()).expect("waiting for the new worker");
+            Ok(mtx_core::setup::Status::Checking)
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), old)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), new)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            lock(&strategy.stats).setup_result,
+            Some(mtx_core::setup::Status::Checking)
+        ));
     }
 
     #[tokio::test]

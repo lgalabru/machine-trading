@@ -249,6 +249,12 @@ check canonical fingerprints on Linux, the verifier's platform. `mtx task sync`
 refuses changed fingerprints on other hosts before writing any generated file.
 Local tests still check the other generated files. Linux CI checks all files.
 
+Pause, kill, component replacement and mandate changes interrupt a setup
+worker instead of waiting for its network deadline. The worker retains its
+step boundary until it publishes completion. A generation check prevents a
+cancelled queued worker from replacing a new mandate's result. Cancellation
+retains any durable pending signature for reconciliation and lifts no hold.
+
 ## Human interaction
 
 `inbox` in `mtx-core` defines notifications, alerts, tasks and expiring
