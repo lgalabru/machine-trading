@@ -45,7 +45,9 @@ local arithmetic measurements do not establish end-to-end latency.
 Other runtime flows are documented in [the sidecar interface](sidecar.md) and
 [the transaction layer](tx-layer.md).
 
-The owner requires extremely fast execution. The implementation above remains a
-correctness baseline, not a performance-approved release. RFD 0009 specifies the
-hot-path redesign and measurement requirements. Durability remains mandatory;
-latency must not be reduced by releasing transactions before reservation commit.
+The ignored durable and warmed-admission benchmarks separate storage latency
+from full gate latency. Select the ledger filesystem explicitly with `TMPDIR`;
+a memory-backed temporary directory does not measure durable storage. Signing,
+background refresh and transport are excluded from the warmed-gate measurement.
+Deployment evidence belongs to each operator. Durability remains mandatory;
+no transaction is released before reservation commit.

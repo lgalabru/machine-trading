@@ -34,9 +34,10 @@ Limits are cumulative, not daily. Restart, strategy removal and reinstallation
 do not reset them. Configuration drift on an existing ledger is refused.
 The existing mandate still governs permitted instruments and strategy exposure.
 
-The guarded chain verifies the signed transaction and payer, reads the exact
-network fee for its message and blockhash, and checks native SOL after pending
-fee reservations. It atomically reserves portfolio, wallet and strategy budgets.
+The guarded chain verifies the signed transaction and payer. Hosted admission
+calculates the supported message fee from fresh blockhash-bound evidence and
+checks native SOL after settled costs and pending fee reservations. Explicit
+uncached clients request the exact message fee from RPC. It atomically reserves portfolio, wallet and strategy budgets.
 A synced reservation event precedes both RPC and TPU transmission.
 TPU fallback stays inside the guarded transport. No lock is held over network I/O.
 
@@ -44,7 +45,8 @@ Only finalized receipts release reservations. Confirmed receipts and transport
 acknowledgements are insufficient. Failed finalized transactions count their
 fees. Duplicate receipts are idempotent; conflicting receipts are refused.
 Timeouts, cancellation and missing receipts retain the full reservation.
-A bounded, rotating receipt check runs before each subsequent admission.
+A bounded, rotating receipt check runs in the hosted background refresh.
+Explicit uncached clients check a receipt before subsequent admission.
 There is no timer-based release of a transaction that may have landed.
 
 The ledger retains at most 4096 signatures per epoch and accepts snapshots up
