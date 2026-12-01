@@ -995,3 +995,16 @@ async fn confirmation_can_outlive_rpc_timeout_but_remains_bounded() {
         );
     }
 }
+
+#[test]
+fn impossible_retirement_count_is_rejected_during_recovery() {
+    let config = config();
+    let mut state = State::new(config.clone()).unwrap();
+    state.archived.records = u64::MAX;
+    assert!(
+        state
+            .validate(&config)
+            .unwrap_err()
+            .contains("retired record count")
+    );
+}

@@ -537,6 +537,9 @@ impl State {
                 return Err("unknown stored scope".into());
             }
         }
+        if self.archived.records > self.sequence {
+            return Err("retired record count exceeds durable event sequence".into());
+        }
         self.archived.validate(&self.config)?;
         self.validate_records()?;
         Ok(())
