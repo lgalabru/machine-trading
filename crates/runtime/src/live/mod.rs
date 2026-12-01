@@ -26,6 +26,7 @@ pub mod pooldesk;
 pub mod pools;
 pub mod reference;
 pub mod retry;
+pub mod risk;
 pub mod session;
 pub mod shadow;
 pub mod stopping;

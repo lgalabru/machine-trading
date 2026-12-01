@@ -264,3 +264,17 @@ It has no hand on a strategy's key, its orders or the enforcer. A
 strategy's mandate is audited inside the runtime, and a breach pauses it
 whatever the sidecar wants. The worst a sidecar can do is add, run, pause
 or remove strategies within what each mandate allows.
+
+## Shared fee admission
+
+Live hosted sends require explicit `control.risk` configuration. The public
+`mtx_core::risk::FeeRiskConfig` type lets an operator assemble budgets without
+linking the runtime. `risk_status` reports cumulative fee accounting;
+`risk_hold` controls a durable operator hold. See [contracts](CONTRACTS.md) for
+wire shapes, limits and recovery, and [design](DESIGN.md) for the trust boundary.
+
+`just risk-check` runs deterministic accounting and transport failure tests,
+including concurrent strategies, crash recovery, timeouts and receipt replay.
+`just risk-validator-check` additionally starts an isolated local validator and
+checks a real transfer, finalized fees, replay refusal and restart accounting.
+Neither suite certifies pool strategies for live trading.

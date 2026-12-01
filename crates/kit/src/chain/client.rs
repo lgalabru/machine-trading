@@ -198,6 +198,22 @@ pub trait ChainClient: Send + Sync {
         self.send_and_confirm(transaction).await
     }
 
+    /// Exact network fee for this message and blockhash. Unsupported readers
+    /// fail closed; this value excludes transfers, rent and trading losses.
+    async fn transaction_fee(&self, transaction: &VersionedTransaction) -> Result<u64, ChainError> {
+        let _ = transaction;
+        Err(ChainError::Rpc("transaction fee quotes unsupported".into()))
+    }
+
+    /// Finalized receipts are required before releasing a durable reservation.
+    async fn finalized_transaction(
+        &self,
+        signature: &Signature,
+    ) -> Result<Option<TransactionSummary>, ChainError> {
+        let _ = signature;
+        Err(ChainError::Rpc("finalized receipts unsupported".into()))
+    }
+
     /// Fetches a confirmed transaction's balance effects. `Ok(None)` if the
     /// node does not have it yet.
     async fn get_transaction(
@@ -272,6 +288,35 @@ impl RpcChainClient {
     /// The underlying RPC client, for calls outside [`ChainClient`].
     pub fn rpc(&self) -> &RpcClient {
         &self.rpc
+    }
+
+    async fn transaction_at(
+        &self,
+        signature: &Signature,
+        commitment: CommitmentConfig,
+    ) -> Result<Option<TransactionSummary>, ChainError> {
+        let config = RpcTransactionConfig {
+            encoding: Some(UiTransactionEncoding::Base64),
+            commitment: Some(commitment),
+            max_supported_transaction_version: Some(0),
+        };
+        match self
+            .rpc
+            .get_transaction_with_config(signature, config)
+            .await
+        {
+            Ok(encoded) => summarize(*signature, encoded).map(Some),
+            Err(err) => {
+                // "not found" surfaces as an RPC error with a null result;
+                // treat it as absence rather than failure.
+                let text = err.to_string();
+                if text.contains("not found") || text.contains("null") {
+                    Ok(None)
+                } else {
+                    Err(self.rpc_err(err))
+                }
+            }
+        }
     }
 
     /// Converts an RPC error, removing the endpoint URL (which often carries
@@ -635,32 +680,37 @@ impl ChainClient for RpcChainClient {
             .map_err(|e| self.rpc_err(e))
     }
 
+    async fn transaction_fee(&self, transaction: &VersionedTransaction) -> Result<u64, ChainError> {
+        use base64::Engine;
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(transaction.message.serialize());
+        let response: solana_rpc_client_api::response::Response<Option<u64>> = self
+            .rpc
+            .send(
+                solana_rpc_client_api::request::RpcRequest::GetFeeForMessage,
+                serde_json::json!([encoded, CommitmentConfig::confirmed()]),
+            )
+            .await
+            .map_err(|error| self.rpc_err(error))?;
+        response
+            .value
+            .ok_or_else(|| ChainError::Rpc("fee quote unavailable or blockhash expired".into()))
+    }
+
+    async fn finalized_transaction(
+        &self,
+        signature: &Signature,
+    ) -> Result<Option<TransactionSummary>, ChainError> {
+        self.transaction_at(signature, CommitmentConfig::finalized())
+            .await
+    }
+
     async fn get_transaction(
         &self,
         signature: &Signature,
     ) -> Result<Option<TransactionSummary>, ChainError> {
-        let config = RpcTransactionConfig {
-            encoding: Some(UiTransactionEncoding::Base64),
-            commitment: Some(CommitmentConfig::confirmed()),
-            max_supported_transaction_version: Some(0),
-        };
-        match self
-            .rpc
-            .get_transaction_with_config(signature, config)
+        self.transaction_at(signature, CommitmentConfig::confirmed())
             .await
-        {
-            Ok(encoded) => summarize(*signature, encoded).map(Some),
-            Err(err) => {
-                // "not found" surfaces as an RPC error with a null result;
-                // treat it as absence rather than failure.
-                let text = err.to_string();
-                if text.contains("not found") || text.contains("null") {
-                    Ok(None)
-                } else {
-                    Err(self.rpc_err(err))
-                }
-            }
-        }
     }
 
     async fn signatures_for_address(
@@ -995,6 +1045,75 @@ mod funding_rpc_tests {
             let error = funding::inspect(&client, &request()).await.unwrap_err();
             assert!(!error.to_string().contains("private-api-token"));
             assert!(matches!(error, funding::Error::Chain(_)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod risk_rpc_tests {
+    use base64::Engine;
+    use solana_rpc_client::{
+        rpc_client::RpcClientConfig,
+        rpc_sender::{RpcSender, RpcTransportStats},
+    };
+    use solana_rpc_client_api::request::RpcRequest;
+
+    use super::*;
+
+    struct Evidence {
+        fee: Option<u64>,
+    }
+    #[async_trait]
+    impl RpcSender for Evidence {
+        async fn send(
+            &self,
+            method: RpcRequest,
+            params: serde_json::Value,
+        ) -> solana_rpc_client_api::client_error::Result<serde_json::Value> {
+            match method {
+                RpcRequest::GetFeeForMessage => {
+                    assert_eq!(params[1]["commitment"], "confirmed");
+                    let message = base64::engine::general_purpose::STANDARD
+                        .decode(params[0].as_str().unwrap())
+                        .unwrap();
+                    assert!(!message.is_empty());
+                    Ok(serde_json::json!({"context":{"slot":1},"value":self.fee}))
+                }
+                RpcRequest::GetTransaction => {
+                    assert_eq!(params[1]["commitment"], "finalized");
+                    assert_eq!(params[1]["maxSupportedTransactionVersion"], 0);
+                    Err(std::io::Error::other("transaction not found").into())
+                }
+                other => panic!("risk evidence must not submit: {other}"),
+            }
+        }
+        fn get_transport_stats(&self) -> RpcTransportStats {
+            RpcTransportStats::default()
+        }
+        fn url(&self) -> String {
+            "http://synthetic.invalid".into()
+        }
+    }
+    #[tokio::test]
+    async fn fee_quotes_are_exact_and_absence_is_not_zero_cost() {
+        for fee in [Some(1234), None] {
+            let client = RpcChainClient {
+                rpc: RpcClient::new_sender(Evidence { fee }, RpcClientConfig::default()),
+                url: "http://synthetic.invalid".into(),
+            };
+            let transaction = VersionedTransaction::default();
+            let quote = client.transaction_fee(&transaction).await;
+            match fee {
+                Some(fee) => assert_eq!(quote.unwrap(), fee),
+                None => assert!(quote.is_err()),
+            }
+            assert!(
+                client
+                    .finalized_transaction(&Signature::default())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
 }

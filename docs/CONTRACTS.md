@@ -1,0 +1,95 @@
+# Contracts
+
+## Risk policy and budget enforcement
+
+`mtx_core::risk::RiskPolicy<Context>::assess` takes an immutable caller-defined
+context and returns `Result<(), Rejection>`. The rejection type belongs to the
+implementation. Policies must terminate promptly without I/O.
+`risk_checks::AllOf` composes policies without an override path.
+`risk_checks::check_price` checks integer price collars and slot freshness,
+including future observations and exact boundary equality.
+
+`RiskEnforcer::new(Budget, pending_max)` requires explicit integer units and
+capacity. `reserve` applies mandatory budget and hold checks before policy,
+then reserves under exclusive mutable access. `Reservation` is opaque and
+scoped to its originating enforcer. `reconcile` consumes a reservation once.
+Unknown outcomes retain it. Actual consumption exceeding the reservation
+latches an accounting fault. Operator resume cannot clear that fault.
+Serialized ledgers require `validate` before use.
+
+## Hosted fee admission
+
+`control.risk` takes `mtx_core::risk::FeeRiskConfig`:
+
+- `state`: the durable ledger path, with an existing parent directory.
+- `portfolio_fee_lamports`: aggregate fee budget for this ledger's lifetime.
+- `transaction_fee_lamports_max`: maximum network fee per transaction.
+- `pending_max`: maximum unresolved reservations, from 1 through 4096.
+- `wallets`: explicit payer public keys mapped to fee budgets in lamports.
+- `strategies`: explicit runtime strategy names mapped to fee budgets.
+
+No field has a production allocation default. Missing configuration or a
+missing scope refuses live strategy startup. Shadow strategies remain usable.
+Limits are cumulative, not daily. Restart, strategy removal and reinstallation
+do not reset them. Configuration drift on an existing ledger is refused.
+The existing mandate still governs permitted instruments and strategy exposure.
+
+The guarded chain verifies the signed transaction and payer, reads the exact
+network fee for its message and blockhash, and checks native SOL after pending
+fee reservations. It atomically reserves portfolio, wallet and strategy budgets.
+A synced reservation event precedes both RPC and TPU transmission.
+TPU fallback stays inside the guarded transport. No lock is held over network I/O.
+
+Only finalized receipts release reservations. Confirmed receipts and transport
+acknowledgements are insufficient. Failed finalized transactions count their
+fees. Duplicate receipts are idempotent; conflicting receipts are refused.
+Timeouts, cancellation and missing receipts retain the full reservation.
+A bounded, rotating receipt check runs before each subsequent admission.
+There is no timer-based release of a transaction that may have landed.
+
+The ledger retains at most 4096 signatures per epoch and accepts snapshots up
+to 8 MiB. A full epoch refuses additional sends. A storage fault stops writes
+until restart and recovery. A missing snapshot beside an existing authority
+lock is refused, rather than treated as a new budget. Operators retain the ledger and investigate
+unresolved evidence; deleting it or switching its path resets accounting and
+is not a supported recovery procedure. Automatic epoch migration is not provided.
+
+## Control socket
+
+- `{"command":"risk_status"}` returns `{"reply":"risk","risk":...}`.
+  It includes paid, reserved and limit lamports and effective holds for the
+  portfolio, wallets and strategies, plus record capacity.
+- `{"command":"risk_hold","held":true}` durably blocks new fee admission.
+- `{"command":"risk_hold","held":false}` clears only the operator hold.
+
+The CLI exposes `mtx live risk-status`, `risk-hold` and `risk-resume` through
+its existing socket selection. These are additive commands. Existing clients
+receive a new reply only when requesting risk status.
+
+A fee hold blocks every transaction, including cancellation and flattening.
+It is distinct from the existing kill command, which attempts cancellation.
+Neither control can recall an already submitted transaction.
+
+## Scope and trust boundary
+
+This is network-fee accounting, including priority fees. It does not account
+for tips, rent, token inventory, price impact, external flows or portfolio
+mark-to-market losses. A fee quote is not a position valuation. Hosted pool
+trading remains refused until RFD 0008 is complete.
+
+All strategies sharing a payer must use one authority and state file. The
+process lock prevents concurrent writers to that ledger; it does not coordinate
+independent state files, other machines or external wallet users. Native
+balances come from a trusted RPC and can change after observation. Missing
+or inconsistent evidence denies admission. Operator configuration, native
+runtime code, storage and RPC are trusted; the wasm strategy is not.
+
+## Durable event format
+
+Version 2 uses one initial snapshot and a sibling `.wal` event log under the
+same lifetime `.lock`. Each admission, receipt and hold appends a sequenced,
+checksummed frame and syncs before success. The log is limited to 16384 events,
+each at most 1024 payload bytes. Restart rejects missing logs, corrupt frames,
+torn tails and version 1 snapshots. Preserve the snapshot and log together;
+there is no automatic migration, truncation or reset. Checksums detect corruption,
+not malicious replacement of trusted storage.

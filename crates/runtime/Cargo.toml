@@ -17,7 +17,7 @@ solana-keypair.workspace = true
 solana-pubkey = { workspace = true, features = ["curve25519"] }
 solana-rpc-client-api.workspace = true
 solana-signer.workspace = true
-solana-transaction.workspace = true
+solana-transaction = { workspace = true, features = ["verify"] }
 # The live runtime's sends straight to the leaders' TPU, over QUIC
 # (docs/rfd/0004, step 5): Anza's client, already in the tree through
 # surfpool, with its cancellation token, slot stream and wire bytes.
@@ -65,6 +65,8 @@ rustls = { version = "0.23", optional = true, default-features = false, features
 webpki-roots = { version = "1", optional = true }
 
 [dev-dependencies]
+# Virtual time for deterministic transport timeout tests.
+tokio = { workspace = true, features = ["test-util"] }
 # Property tests (the step's tape, live/journal.rs).
 proptest = "1"
 # A chain held in memory, for the backfill's tests.

@@ -1,0 +1,401 @@
+//! Operator policy contracts and deterministic budget enforcement.
+//!
+//! This coordinator must be owned by one admission authority. Serialized state
+//! must be validated before use and durably committed before transmission.
+//! It is not a durable journal, transaction validator or signing boundary.
+
+use serde::{Deserialize, Serialize};
+
+/// Maximum outstanding reservations, bounding memory and admission work.
+/// 4,096 covers bursts while refusing an indefinitely stalled transport.
+pub const PENDING_MAX: u32 = 4_096;
+
+/// Private judgment over a caller-defined immutable snapshot.
+///
+/// Implementations must terminate promptly and perform no I/O. An approval
+/// cannot override the enforcer's limits. Errors deny admission.
+pub trait RiskPolicy<Context> {
+    type Rejection;
+
+    fn assess(&self, context: &Context) -> Result<(), Self::Rejection>;
+}
+
+/// Explicit operator fee budgets for one durable runtime epoch.
+/// These are fee limits, not inventory allocations or loss limits. No defaults
+/// are supplied. The runtime validates bounds and refuses configuration drift.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeeRiskConfig {
+    pub state: std::path::PathBuf,
+    pub portfolio_fee_lamports: u64,
+    pub transaction_fee_lamports_max: u64,
+    pub pending_max: u32,
+    pub wallets: std::collections::BTreeMap<String, u64>,
+    pub strategies: std::collections::BTreeMap<String, u64>,
+}
+
+/// Both quantities use caller-defined, consistent integer accounting units.
+/// Separate enforcers are required for different currencies or budgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Budget {
+    pub limit: u64,
+    pub committed: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Rejection {
+    Held,
+    Capacity,
+    Budget,
+    Overflow,
+    UnknownReservation,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AdmissionError<PolicyError> {
+    Enforcement(Rejection),
+    Policy(PolicyError),
+}
+
+/// Opaque identity, meaningful only within the enforcer that issued it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Reservation {
+    authority: uuid::Uuid,
+    id: u64,
+}
+
+/// A bounded, single-authority budget ledger. No production limit defaults.
+///
+/// All pending outcomes retain their reservations until the caller supplies
+/// definitive reconciliation. Dropping a reservation does not release it.
+/// Sharing a wallet across processes requires an external durable authority.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RiskEnforcer {
+    authority: uuid::Uuid,
+    budget: Budget,
+    pending: std::collections::BTreeMap<u64, u64>,
+    pending_max: u32,
+    reserved_total: u64,
+    next_id: u64,
+    held: bool,
+    faulted: bool,
+}
+
+impl RiskEnforcer {
+    /// The capacity bound prevents an unresponsive transport growing memory.
+    pub fn new(budget: Budget, pending_max: u32) -> Result<Self, Rejection> {
+        if pending_max == 0 || pending_max > PENDING_MAX {
+            return Err(Rejection::Capacity);
+        }
+        if budget.committed > budget.limit {
+            return Err(Rejection::Budget);
+        }
+        Ok(Self {
+            authority: uuid::Uuid::new_v4(),
+            budget,
+            pending: Default::default(),
+            pending_max,
+            reserved_total: 0,
+            next_id: 0,
+            held: false,
+            faulted: false,
+        })
+    }
+
+    /// Validate a persisted ledger before admitting work. Deserialization alone
+    /// is not validation and must never authorize submission.
+    pub fn validate(&self) -> Result<(), Rejection> {
+        if self.pending_max == 0
+            || self.pending_max > PENDING_MAX
+            || self.pending.len() > self.pending_max as usize
+        {
+            return Err(Rejection::Capacity);
+        }
+        if self.pending.keys().any(|id| *id >= self.next_id) {
+            return Err(Rejection::UnknownReservation);
+        }
+        let reserved = self.pending.values().try_fold(0_u64, |total, amount| {
+            total.checked_add(*amount).ok_or(Rejection::Overflow)
+        })?;
+        if reserved != self.reserved_total {
+            return Err(Rejection::Budget);
+        }
+        if !self.faulted {
+            let total = self
+                .budget
+                .committed
+                .checked_add(reserved)
+                .ok_or(Rejection::Overflow)?;
+            if total > self.budget.limit {
+                return Err(Rejection::Budget);
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate the journal's reference to an outstanding reservation.
+    pub fn contains(&self, reservation: Reservation, amount: u64) -> bool {
+        reservation.authority == self.authority
+            && self.pending.get(&reservation.id) == Some(&amount)
+    }
+
+    /// Worst-case outstanding consumption, excluding already settled costs.
+    pub fn reserved(&self) -> Result<u64, Rejection> {
+        Ok(self.reserved_total)
+    }
+
+    /// Broken accounting evidence must not be cleared by an operator resume.
+    pub fn latch_fault(&mut self) {
+        self.faulted = true;
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held || self.faulted
+    }
+
+    /// Holds affect new admission, never reconciliation of previous sends.
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
+    }
+
+    pub fn budget(&self) -> Budget {
+        self.budget
+    }
+
+    /// Check and reserve under exclusive access, with policy unable to mutate
+    /// the ledger. `amount` includes the maximum possible cost, not an estimate.
+    pub fn reserve<C, P: RiskPolicy<C>>(
+        &mut self,
+        policy: &P,
+        context: &C,
+        amount: u64,
+    ) -> Result<Reservation, AdmissionError<P::Rejection>> {
+        self.check(amount).map_err(AdmissionError::Enforcement)?;
+        policy.assess(context).map_err(AdmissionError::Policy)?;
+        let next = self
+            .next_id
+            .checked_add(1)
+            .ok_or(AdmissionError::Enforcement(Rejection::Overflow))?;
+        let id = self.next_id;
+        assert!(!self.pending.contains_key(&id));
+        self.reserved_total = self
+            .reserved_total
+            .checked_add(amount)
+            .expect("preflight bounded reservation");
+        self.pending.insert(id, amount);
+        self.next_id = next;
+        assert!(self.pending.len() <= self.pending_max as usize);
+        Ok(Reservation {
+            authority: self.authority,
+            id,
+        })
+    }
+
+    /// Preflight under the same exclusive authority used for reservation.
+    pub fn check(&self, amount: u64) -> Result<(), Rejection> {
+        self.next_id.checked_add(1).ok_or(Rejection::Overflow)?;
+        if self.held || self.faulted {
+            return Err(Rejection::Held);
+        }
+        if self.pending.len() >= self.pending_max as usize {
+            return Err(Rejection::Capacity);
+        }
+        let total = self
+            .budget
+            .committed
+            .checked_add(self.reserved_total)
+            .ok_or(Rejection::Overflow)?
+            .checked_add(amount)
+            .ok_or(Rejection::Overflow)?;
+        if total > self.budget.limit {
+            return Err(Rejection::Budget);
+        }
+        Ok(())
+    }
+
+    /// Preflight settlement while holding the same exclusive ledger access.
+    pub fn check_reconcile(
+        &self,
+        reservation: Reservation,
+        consumed: u64,
+    ) -> Result<(), Rejection> {
+        if reservation.authority != self.authority || !self.pending.contains_key(&reservation.id) {
+            return Err(Rejection::UnknownReservation);
+        }
+        self.budget
+            .committed
+            .checked_add(consumed)
+            .ok_or(Rejection::Overflow)?;
+        Ok(())
+    }
+
+    /// Resolve a definitive outcome, counting actual consumption once.
+    /// Unknown outcomes must not call this method. Failed transactions may
+    /// consume fees. Over-budget evidence is recorded and holds admission.
+    /// Duplicate or foreign identities return an error without changing state.
+    pub fn reconcile(&mut self, reservation: Reservation, consumed: u64) -> Result<(), Rejection> {
+        if reservation.authority != self.authority {
+            return Err(Rejection::UnknownReservation);
+        }
+        let reserved = *self
+            .pending
+            .get(&reservation.id)
+            .ok_or(Rejection::UnknownReservation)?;
+        let Some(committed) = self.budget.committed.checked_add(consumed) else {
+            self.faulted = true;
+            return Err(Rejection::Overflow);
+        };
+        self.reserved_total = self
+            .reserved_total
+            .checked_sub(reserved)
+            .expect("reservation included in total");
+        self.pending.remove(&reservation.id);
+        self.budget.committed = committed;
+        if consumed > reserved || committed > self.budget.limit {
+            self.faulted = true;
+        }
+        assert!(!self.pending.contains_key(&reservation.id));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persisted_reservation_total_is_independently_validated() {
+        let mut ledger = RiskEnforcer::new(
+            Budget {
+                limit: 10,
+                committed: 0,
+            },
+            2,
+        )
+        .unwrap();
+        ledger.reserve(&Policy(true), &(), 4).unwrap();
+        ledger.validate().unwrap();
+        ledger.reserved_total = 0;
+        assert_eq!(ledger.validate(), Err(Rejection::Budget));
+    }
+
+    struct Policy(bool);
+    impl RiskPolicy<()> for Policy {
+        type Rejection = ();
+        fn assess(&self, _: &()) -> Result<(), ()> {
+            if self.0 { Ok(()) } else { Err(()) }
+        }
+    }
+
+    #[test]
+    fn reservations_compete_and_receipts_count_once() {
+        let mut ledger = RiskEnforcer::new(
+            Budget {
+                limit: 10,
+                committed: 0,
+            },
+            2,
+        )
+        .unwrap();
+        let first = ledger.reserve(&Policy(true), &(), 7).unwrap();
+        assert_eq!(
+            ledger.reserve(&Policy(true), &(), 4),
+            Err(AdmissionError::Enforcement(Rejection::Budget))
+        );
+        assert!(ledger.reserve(&Policy(true), &(), 3).is_ok());
+        ledger.reconcile(first, 2).unwrap();
+        assert_eq!(
+            ledger.reconcile(first, 2),
+            Err(Rejection::UnknownReservation)
+        );
+        assert_eq!(ledger.budget().committed, 2);
+        assert!(ledger.reserve(&Policy(true), &(), 5).is_ok());
+    }
+
+    #[test]
+    fn foreign_receipts_cannot_release_another_budget() {
+        let budget = Budget {
+            limit: 10,
+            committed: 0,
+        };
+        let mut first = RiskEnforcer::new(budget, 1).unwrap();
+        let mut second = RiskEnforcer::new(budget, 1).unwrap();
+        let id = first.reserve(&Policy(true), &(), 10).unwrap();
+        let other = second.reserve(&Policy(true), &(), 10).unwrap();
+        assert_eq!(second.reconcile(id, 0), Err(Rejection::UnknownReservation));
+        second.reconcile(other, 0).unwrap();
+        first.reconcile(id, 0).unwrap();
+    }
+
+    #[test]
+    fn policy_denial_and_holds_do_not_spend() {
+        let mut ledger = RiskEnforcer::new(
+            Budget {
+                limit: 10,
+                committed: 0,
+            },
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            ledger.reserve(&Policy(false), &(), 10),
+            Err(AdmissionError::Policy(()))
+        );
+        let id = ledger.reserve(&Policy(true), &(), 10).unwrap();
+        ledger.set_held(true);
+        ledger.reconcile(id, 1).unwrap();
+        assert_eq!(
+            ledger.reserve(&Policy(true), &(), 1),
+            Err(AdmissionError::Enforcement(Rejection::Held))
+        );
+        assert_eq!(ledger.budget().committed, 1);
+    }
+
+    #[test]
+    fn overflow_capacity_and_excess_consumption_fail_closed() {
+        let mut ledger = RiskEnforcer::new(
+            Budget {
+                limit: u64::MAX,
+                committed: 1,
+            },
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            ledger.reserve(&Policy(true), &(), u64::MAX),
+            Err(AdmissionError::Enforcement(Rejection::Overflow))
+        );
+        let id = ledger.reserve(&Policy(true), &(), 1).unwrap();
+        assert_eq!(
+            ledger.reserve(&Policy(true), &(), 0),
+            Err(AdmissionError::Enforcement(Rejection::Capacity))
+        );
+        ledger.reconcile(id, 2).unwrap();
+        assert_eq!(
+            ledger.reserve(&Policy(true), &(), 0),
+            Err(AdmissionError::Enforcement(Rejection::Held))
+        );
+    }
+}
+
+/// Read-only operational accounting, with all amounts in lamports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeeScopeStatus {
+    pub limit_lamports: u64,
+    pub paid_lamports: u64,
+    pub reserved_lamports: u64,
+    pub held: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeeRiskStatus {
+    pub portfolio: FeeScopeStatus,
+    pub wallets: std::collections::BTreeMap<String, FeeScopeStatus>,
+    pub strategies: std::collections::BTreeMap<String, FeeScopeStatus>,
+    pub records: u32,
+    pub records_max: u32,
+}

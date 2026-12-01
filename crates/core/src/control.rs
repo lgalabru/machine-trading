@@ -108,6 +108,10 @@ fn default_trigger_bps() -> f64 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    /// Durably hold fee admission. Releasing cannot clear accounting faults.
+    RiskHold { held: bool },
+    /// Shared fee budgets, reservations and holds.
+    RiskStatus,
     /// Every strategy and how it is doing.
     Status,
     /// The markets the runtime watches (`control.watch`), as a survey
@@ -146,6 +150,8 @@ pub enum Command {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandKind {
+    RiskHold,
+    RiskStatus,
     Status,
     Markets,
     Pause,
@@ -160,6 +166,8 @@ pub enum CommandKind {
 impl Command {
     pub fn kind(&self) -> CommandKind {
         match self {
+            Command::RiskStatus => CommandKind::RiskStatus,
+            Command::RiskHold { .. } => CommandKind::RiskHold,
             Command::Status => CommandKind::Status,
             Command::Markets => CommandKind::Markets,
             Command::Pause { .. } => CommandKind::Pause,
@@ -185,13 +193,17 @@ impl CommandKind {
             CommandKind::Upgrade => "upgrade",
             CommandKind::Remove => "remove",
             CommandKind::Kill => "kill",
+            CommandKind::RiskStatus => "risk_status",
+            CommandKind::RiskHold => "risk_hold",
         }
     }
 
-    /// Whether it may change what runs: every command but `status` and
-    /// `markets`.
+    /// Whether it can mutate runtime or risk state.
     pub fn changes(self) -> bool {
-        !matches!(self, CommandKind::Status | CommandKind::Markets)
+        !matches!(
+            self,
+            CommandKind::Status | CommandKind::Markets | CommandKind::RiskStatus
+        )
     }
 }
 
@@ -325,6 +337,9 @@ pub struct FeedStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
+    Risk {
+        risk: crate::risk::FeeRiskStatus,
+    },
     /// Done: the feed, and every strategy as it stands after the command.
     Ok {
         feed: FeedStatus,
@@ -402,6 +417,21 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn risk_commands_round_trip_without_implicit_resume() {
+        assert!(!Command::RiskStatus.kind().changes());
+        assert!(Command::RiskHold { held: true }.kind().changes());
+        for command in [
+            Command::RiskStatus,
+            Command::RiskHold { held: true },
+            Command::RiskHold { held: false },
+        ] {
+            let encoded = serde_json::to_string(&command).unwrap();
+            assert_eq!(serde_json::from_str::<Command>(&encoded).unwrap(), command);
+        }
+        assert!(serde_json::from_str::<Command>(r#"{"command":"risk_hold"}"#).is_err());
+    }
 
     #[test]
     fn an_add_on_pools_names_them_and_a_perp_s_add_reads_as_ever() {

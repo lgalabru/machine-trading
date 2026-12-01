@@ -40,6 +40,17 @@ kit-chain-check:
     cargo clippy -p mtx-kit --no-default-features --features chain --all-targets -- -D warnings
     cargo test -p mtx-kit --no-default-features --features chain --lib chain::
 
+# Shared risk accounting, transport failure paths, and strict runtime checks.
+risk-check:
+    cargo test -p mtx-core
+    cargo test -p mtx-kit --no-default-features --features chain --lib chain::
+    cargo test -p mtx-runtime --features live --lib
+    cargo clippy -p mtx-runtime --features live --all-targets -- -D warnings
+
+# Real RPC quotes, finalized receipts and restart accounting on a local validator.
+risk-validator-check:
+    cargo test -p mtx-runtime --features live --test risk_live -- --ignored --nocapture
+
 # Run mtx from source, like `cargo run --release --`. Arguments keep their
 # quoting, and a leading `mtx` is optional: `just run mtx scenario play "..."`.
 [positional-arguments]

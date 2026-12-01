@@ -484,3 +484,19 @@ scripts are in `ops/research/atomic-arb/ordering/`; the conclusions are in
   and 32 of 40 Kamino winners are version 1 transactions, whose compute
   budget sits in the message's config rather than in instructions; both
   are read. The Kamino sample is one window of one drawdown day.
+
+## Automated trading risk controls (2026-11-30)
+
+FIA's [2024 best practices](https://www.fia.org/sites/default/files/2024-07/FIA_WP_AUTOMATED%20TRADING%20RISK%20CONTROLS_FINAL_0.pdf)
+separate pre-trade controls, post-trade monitoring and system safeguards.
+They recommend granular kill switches and preventing a trader from overriding
+a broker-imposed stop. We take independent enforcement and layered holds;
+we do not treat this document as proof of regulatory compliance.
+
+[Nasdaq pre-trade risk management](https://www.nasdaq.com/products/european-markets/pre-trade-risk-management)
+provides symbol restrictions, repeated-order detection and mass cancellation.
+We take scoped controls and bounded activity. Chain submissions cannot be
+recalled like resting exchange orders. Pending exposure therefore requires
+reservation and reconciliation, our design inference rather than a Nasdaq API.
+
+The proposed application is [RFD 0009](rfd/0009-shared-execution-risk.md).

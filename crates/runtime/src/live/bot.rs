@@ -263,7 +263,10 @@ pub async fn start(spec: BotSpec<'_>) -> Result<WasmBot, String> {
     // A seat whose sends go through a chain put in place of the RPC sends
     // every order through it, its cancels included: a shadow strategy must
     // send nothing, and a TPU one nothing by RPC.
-    let pooled = spec.sends.is_some();
+    let pooled = matches!(
+        spec.dispatch,
+        mtx_kit::protocols::phoenix::eternal::Dispatch::FireAndForget { .. }
+    );
     let trader = Arc::new(match spec.sends {
         Some(chain) => mtx_kit::Trader {
             inner: trader.inner.with_chain(chain).with_dispatch(spec.dispatch),

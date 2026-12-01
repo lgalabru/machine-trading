@@ -1,0 +1,643 @@
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use super::*;
+static NEXT: AtomicU64 = AtomicU64::new(0);
+fn signature() -> Signature {
+    let mut bytes = [0_u8; 64];
+    bytes[..8].copy_from_slice(&NEXT.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    Signature::from(bytes)
+}
+fn config() -> Config {
+    let directory = std::env::temp_dir().join(format!(
+        "mtx-risk-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    Config {
+        state: directory.join("ledger.json"),
+        portfolio_fee_lamports: 10,
+        transaction_fee_lamports_max: 10,
+        pending_max: 4,
+        wallets: [(Pubkey::default().to_string(), 10)].into(),
+        strategies: [("first".into(), 10), ("second".into(), 10)].into(),
+    }
+}
+#[test]
+fn reservations_survive_restart_and_duplicate_receipts_are_idempotent() {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let sent_signature = signature();
+    authority
+        .lock()
+        .unwrap()
+        .reserve("first", &Pubkey::default(), sent_signature, [1; 32], 7, 100)
+        .unwrap();
+    assert!(
+        Authority::open(config.clone()).is_err(),
+        "a second process cannot own the ledger"
+    );
+    drop(authority);
+    let authority = Authority::open(config).unwrap();
+    let mut ledger = authority.lock().unwrap();
+    assert!(
+        ledger
+            .reserve("second", &Pubkey::default(), signature(), [2; 32], 4, 100)
+            .is_err()
+    );
+    ledger.reconcile(sent_signature, 2).unwrap();
+    ledger.reconcile(sent_signature, 2).unwrap();
+    assert!(ledger.reconcile(sent_signature, 3).is_err());
+    assert_eq!(ledger.state.portfolio.budget().committed, 2);
+    ledger
+        .reserve("second", &Pubkey::default(), signature(), [2; 32], 8, 100)
+        .unwrap();
+}
+#[test]
+fn rejected_scope_does_not_consume_portfolio_budget() {
+    let authority = Authority::open(config()).unwrap();
+    let mut ledger = authority.lock().unwrap();
+    assert!(
+        ledger
+            .reserve("unknown", &Pubkey::default(), signature(), [0; 32], 10, 100)
+            .is_err()
+    );
+    ledger
+        .reserve("first", &Pubkey::default(), signature(), [1; 32], 10, 100)
+        .unwrap();
+}
+#[test]
+fn concurrent_strategies_cannot_spend_the_same_budget() {
+    let authority = Authority::open(config()).unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let jobs: Vec<_> = ["first", "second"]
+        .into_iter()
+        .map(|strategy| {
+            let authority = authority.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                authority
+                    .lock()
+                    .unwrap()
+                    .reserve(strategy, &Pubkey::default(), signature(), [0; 32], 10, 100)
+                    .is_ok()
+            })
+        })
+        .collect();
+    let admitted = jobs
+        .into_iter()
+        .map(|job| u32::from(job.join().unwrap()))
+        .sum::<u32>();
+    assert_eq!(admitted, 1);
+}
+#[test]
+fn config_changes_corruption_and_sticky_faults_fail_closed() {
+    let mut config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let sent_signature = signature();
+    {
+        let mut ledger = authority.lock().unwrap();
+        ledger
+            .reserve("first", &Pubkey::default(), sent_signature, [0; 32], 1, 100)
+            .unwrap();
+        ledger.reconcile(sent_signature, 2).unwrap();
+        ledger.hold(false).unwrap();
+        assert!(
+            ledger
+                .reserve("first", &Pubkey::default(), signature(), [1; 32], 1, 100)
+                .is_err()
+        );
+    }
+    drop(authority);
+    assert!(
+        Authority::open(config.clone())
+            .unwrap()
+            .lock()
+            .unwrap()
+            .state
+            .portfolio
+            .is_held()
+    );
+    config.portfolio_fee_lamports += 1;
+    assert!(Authority::open(config.clone()).is_err());
+    std::fs::write(&config.state, b"{broken").unwrap();
+    assert!(Authority::open(config).is_err());
+}
+
+use async_trait::async_trait;
+use mtx_kit::chain::{
+    ChainClient, ChainError, SimulationOutcome, TransactionSummary, mock::MockChainClient,
+};
+use solana_account::Account;
+use solana_keypair::Keypair;
+use solana_signer::Signer;
+use solana_transaction::{Hash, Transaction, versioned::VersionedTransaction};
+
+struct Wire {
+    mock: MockChainClient,
+    path: PathBuf,
+    calls: AtomicU64,
+    fail: bool,
+    fee: u64,
+    hang: bool,
+}
+
+#[async_trait]
+impl ChainClient for Wire {
+    async fn send_and_confirm(
+        &self,
+        transaction: &VersionedTransaction,
+    ) -> Result<Signature, ChainError> {
+        self.send(transaction).await
+    }
+    async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
+        let bytes = std::fs::read(&self.path).unwrap();
+        let mut persisted: State = serde_json::from_slice(&bytes).unwrap();
+        for event in wal::read(&self.path.with_extension("wal")).unwrap() {
+            persisted
+                .apply(serde_json::from_slice(&event).unwrap())
+                .unwrap();
+        }
+        persisted.validate(&persisted.config).unwrap();
+        assert!(
+            persisted
+                .records
+                .contains_key(&transaction.signatures[0].to_string()),
+            "disk admission precedes transport"
+        );
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        if self.fail {
+            return Err(ChainError::Rpc("connection lost after send".into()));
+        }
+        Ok(transaction.signatures[0])
+    }
+    async fn transaction_fee(&self, _: &VersionedTransaction) -> Result<u64, ChainError> {
+        Ok(self.fee)
+    }
+    async fn finalized_transaction(
+        &self,
+        signature: &Signature,
+    ) -> Result<Option<TransactionSummary>, ChainError> {
+        self.mock.get_transaction(signature).await
+    }
+    async fn get_account(&self, key: &Pubkey) -> Result<Option<Account>, ChainError> {
+        self.mock.get_account(key).await
+    }
+    async fn get_multiple_accounts(
+        &self,
+        keys: &[Pubkey],
+    ) -> Result<Vec<Option<Account>>, ChainError> {
+        self.mock.get_multiple_accounts(keys).await
+    }
+    async fn get_program_accounts(
+        &self,
+        program: &Pubkey,
+        filters: Vec<solana_rpc_client_api::filter::RpcFilterType>,
+    ) -> Result<Vec<(Pubkey, Account)>, ChainError> {
+        self.mock.get_program_accounts(program, filters).await
+    }
+    async fn get_token_accounts_by_owner(
+        &self,
+        owner: &Pubkey,
+        mint: &Pubkey,
+    ) -> Result<Vec<(Pubkey, Account)>, ChainError> {
+        self.mock.get_token_accounts_by_owner(owner, mint).await
+    }
+    async fn get_balance(&self, key: &Pubkey) -> Result<u64, ChainError> {
+        {
+            let _ = key;
+            Ok(100)
+        }
+    }
+    async fn get_slot(&self) -> Result<u64, ChainError> {
+        self.mock.get_slot().await
+    }
+    async fn get_latest_blockhash(&self) -> Result<Hash, ChainError> {
+        self.mock.get_latest_blockhash().await
+    }
+    async fn simulate(
+        &self,
+        transaction: &VersionedTransaction,
+        watch: &[Pubkey],
+    ) -> Result<SimulationOutcome, ChainError> {
+        self.mock.simulate(transaction, watch).await
+    }
+    async fn get_transaction(
+        &self,
+        signature: &Signature,
+    ) -> Result<Option<TransactionSummary>, ChainError> {
+        self.mock.get_transaction(signature).await
+    }
+}
+
+fn setup_wire(fail: bool) -> (Arc<Wire>, GuardedChain, Keypair, Config) {
+    let key = Keypair::new();
+    let mut config = config();
+    config.wallets = [(key.pubkey().to_string(), 10)].into();
+    let authority = Authority::open(config.clone()).unwrap();
+    let wire = Arc::new(Wire {
+        mock: MockChainClient::new(),
+        path: config.state.clone(),
+        calls: AtomicU64::new(0),
+        fail,
+        fee: 7,
+        hang: false,
+    });
+    let guard = GuardedChain::new(
+        wire.clone(),
+        wire.clone(),
+        authority,
+        "first".into(),
+        key.pubkey(),
+    );
+    (wire, guard, key, config)
+}
+fn transaction(key: &Keypair) -> VersionedTransaction {
+    Transaction::new_signed_with_payer(&[], Some(&key.pubkey()), &[key], Hash::new_unique()).into()
+}
+#[tokio::test]
+async fn both_send_methods_reserve_before_transport_and_unknown_outcomes_survive() {
+    for confirm in [false, true] {
+        let (wire, guard, key, config) = setup_wire(true);
+        let transaction = transaction(&key);
+        let result = if confirm {
+            guard.send_and_confirm(&transaction).await
+        } else {
+            guard.send(&transaction).await
+        };
+        assert!(result.is_err());
+        assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+        assert!(guard.send(&transaction).await.is_err());
+        drop(guard);
+        let authority = Authority::open(config).unwrap();
+        assert_eq!(
+            authority.lock().unwrap().pending(),
+            [transaction.signatures[0]]
+        );
+        let guard = GuardedChain::new(
+            wire.clone(),
+            wire.clone(),
+            authority,
+            "second".into(),
+            key.pubkey(),
+        );
+        assert!(guard.send(&super::tests::transaction(&key)).await.is_err());
+        assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    }
+}
+#[tokio::test]
+async fn malformed_modified_and_foreign_transactions_never_reach_transport() {
+    let (wire, guard, key, _) = setup_wire(false);
+    let mut changed = transaction(&key);
+    changed.message.set_recent_blockhash(Hash::new_unique());
+    assert!(guard.send(&changed).await.is_err());
+    assert!(guard.send(&transaction(&Keypair::new())).await.is_err());
+    changed.signatures.clear();
+    assert!(guard.send(&changed).await.is_err());
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
+}
+#[tokio::test]
+async fn storage_failure_never_reaches_transport_and_latches() {
+    let (wire, guard, key, config) = setup_wire(false);
+    std::fs::rename(
+        config.state.with_extension("wal"),
+        config.state.with_extension("backup"),
+    )
+    .unwrap();
+    std::fs::create_dir(config.state.with_extension("wal")).unwrap();
+    assert!(guard.send(&transaction(&key)).await.is_err());
+    std::fs::remove_dir(config.state.with_extension("wal")).unwrap();
+    std::fs::rename(
+        config.state.with_extension("backup"),
+        config.state.with_extension("wal"),
+    )
+    .unwrap();
+    assert!(guard.send(&transaction(&key)).await.is_err());
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
+}
+#[tokio::test]
+async fn failed_finalized_transactions_still_charge_fees() {
+    let (wire, guard, key, _) = setup_wire(false);
+    let sent = transaction(&key);
+    guard.send(&sent).await.unwrap();
+    wire.mock.set_receipt(TransactionSummary {
+        signature: sent.signatures[0],
+        slot: 1,
+        block_time: None,
+        fee_lamports: 7,
+        error: Some(solana_transaction::TransactionError::AccountNotFound),
+        logs: vec![],
+        account_keys: vec![key.pubkey()],
+        pre_balances: vec![100],
+        post_balances: vec![93],
+        token_balance_changes: vec![],
+        inner_instructions: vec![],
+    });
+    guard.reconcile_pending().await.unwrap();
+    guard.reconcile_pending().await.unwrap();
+    assert!(guard.send(&transaction(&key)).await.is_err());
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn snapshot_reservation_tampering_is_rejected() {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    authority
+        .lock()
+        .unwrap()
+        .reserve("first", &Pubkey::default(), signature(), [0; 32], 7, 100)
+        .unwrap();
+    drop(authority);
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config.state).unwrap()).unwrap();
+    json["portfolio"]["budget"]["committed"] = serde_json::json!(1);
+    std::fs::write(&config.state, serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(Authority::open(config).is_err());
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config { cases: 128,
+        rng_seed: proptest::test_runner::RngSeed::Fixed(20261130), ..Default::default() })]
+    #[test]
+    fn reservations_conserve_budget(operations in proptest::collection::vec((proptest::bool::ANY, 0_u64..=100), 0..128)) {
+        let mut ledger = RiskEnforcer::new(Budget { limit: 100, committed: 0 }, 128).unwrap();
+        let mut pending = std::collections::VecDeque::new();
+        let mut spent = 0_u64;
+        for (admit, amount) in operations {
+            if admit {
+                let reserved = pending.iter().map(|(_, value)| *value).sum::<u64>();
+                let result = ledger.reserve(&LimitsOnly, &(), amount);
+                proptest::prop_assert_eq!(result.is_ok(), spent + reserved + amount <= 100);
+                if let Ok(id) = result { pending.push_back((id, amount)); }
+            } else if let Some((id, reserved)) = pending.pop_front() {
+                let paid = amount.min(reserved);
+                ledger.reconcile(id, paid).unwrap();
+                spent += paid;
+                proptest::prop_assert!(ledger.reconcile(id, paid).is_err());
+            }
+            proptest::prop_assert_eq!(ledger.budget().committed, spent);
+            proptest::prop_assert_eq!(ledger.pending_count(), pending.len());
+            proptest::prop_assert!(ledger.validate().is_ok());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_retains_the_reservation_without_sleeping() {
+    let (wire, guard, key, config) = setup_wire(false);
+    drop(guard);
+    let mut wire = Arc::try_unwrap(wire)
+        .ok()
+        .expect("only test owns transport");
+    wire.hang = true;
+    let wire = Arc::new(wire);
+    let authority = Authority::open(config).unwrap();
+    let guard = GuardedChain::new(
+        wire.clone(),
+        wire.clone(),
+        authority.clone(),
+        "first".into(),
+        key.pubkey(),
+    );
+    let sent = transaction(&key);
+    assert!(
+        guard
+            .send(&sent)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("timeout")
+    );
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(authority.lock().unwrap().pending(), [sent.signatures[0]]);
+}
+#[test]
+fn native_balance_accounts_for_unsettled_transactions() {
+    let authority = Authority::open(config()).unwrap();
+    let mut ledger = authority.lock().unwrap();
+    ledger
+        .reserve("first", &Pubkey::default(), signature(), [0; 32], 7, 7)
+        .unwrap();
+    assert!(
+        ledger
+            .reserve("second", &Pubkey::default(), signature(), [1; 32], 1, 7)
+            .is_err()
+    );
+    assert_eq!(ledger.status().unwrap().portfolio.reserved_lamports, 7);
+}
+#[test]
+fn unresolved_receipt_does_not_starve_other_receipts() {
+    let authority = Authority::open(config()).unwrap();
+    let mut ledger = authority.lock().unwrap();
+    let first = signature();
+    let second = signature();
+    ledger
+        .reserve("first", &Pubkey::default(), first, [0; 32], 1, 100)
+        .unwrap();
+    ledger
+        .reserve("second", &Pubkey::default(), second, [1; 32], 1, 100)
+        .unwrap();
+    let one = ledger.next_pending().unwrap();
+    let two = ledger.next_pending().unwrap();
+    assert_ne!(one, two);
+    assert_eq!(ledger.next_pending().unwrap(), one);
+}
+
+#[test]
+fn a_hold_is_durable_and_an_accounting_fault_cannot_be_resumed() {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    authority.lock().unwrap().hold(true).unwrap();
+    drop(authority);
+    let authority = Authority::open(config).unwrap();
+    let mut ledger = authority.lock().unwrap();
+    assert!(ledger.status().unwrap().portfolio.held);
+    ledger.hold(false).unwrap();
+    assert!(!ledger.status().unwrap().portfolio.held);
+    let id = signature();
+    ledger
+        .reserve("first", &Pubkey::default(), id, [0; 32], 1, 100)
+        .unwrap();
+    ledger.reconcile(id, 2).unwrap();
+    ledger.hold(false).unwrap();
+    assert!(ledger.status().unwrap().portfolio.held);
+}
+
+#[test]
+fn an_oversized_snapshot_is_refused_before_deserialization() {
+    let config = config();
+    let file = std::fs::File::create(&config.state).unwrap();
+    file.set_len(8 * 1024 * 1024 + 1).unwrap();
+    assert!(
+        Authority::open(config)
+            .err()
+            .expect("oversized refused")
+            .contains("too large")
+    );
+}
+
+#[tokio::test]
+async fn receipt_with_wrong_payer_does_not_release_budget() {
+    let (wire, guard, key, _) = setup_wire(false);
+    let sent = transaction(&key);
+    guard.send(&sent).await.unwrap();
+    wire.mock.set_receipt(TransactionSummary {
+        signature: sent.signatures[0],
+        slot: 1,
+        block_time: None,
+        fee_lamports: 1,
+        error: None,
+        logs: vec![],
+        account_keys: vec![Pubkey::default()],
+        pre_balances: vec![10],
+        post_balances: vec![9],
+        token_balance_changes: vec![],
+        inner_instructions: vec![],
+    });
+    assert!(guard.reconcile_pending().await.is_err());
+    assert!(guard.send(&transaction(&key)).await.is_err());
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn deleting_a_snapshot_cannot_silently_reset_accounting() {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    drop(authority);
+    std::fs::remove_file(&config.state).unwrap();
+    assert!(
+        Authority::open(config)
+            .err()
+            .expect("missing snapshot refused")
+            .contains("refusing to reset")
+    );
+}
+
+/// Run with --release --ignored --nocapture on the deployment filesystem.
+/// This isolates durable admission; it excludes RPC, signing and transport.
+#[test]
+#[ignore = "explicit admission latency measurement on the target filesystem"]
+fn durable_admission_latency_distribution() {
+    // Cover small and populated journals without exceeding the 4096-record cap.
+    const RECORDS: u64 = 1024;
+    const WINDOW: usize = 128;
+    let mut config = config();
+    config.portfolio_fee_lamports = RECORDS;
+    config
+        .wallets
+        .values_mut()
+        .for_each(|limit| *limit = RECORDS);
+    config
+        .strategies
+        .values_mut()
+        .for_each(|limit| *limit = RECORDS);
+    config.pending_max = RECORDS as u32;
+    let authority = Authority::open(config).unwrap();
+    let mut timings_ns = Vec::with_capacity(RECORDS as usize);
+    for _ in 0..RECORDS {
+        let signature = signature();
+        let started = std::time::Instant::now();
+        authority
+            .lock()
+            .unwrap()
+            .reserve("first", &Pubkey::default(), signature, [0; 32], 1, RECORDS)
+            .unwrap();
+        timings_ns.push(started.elapsed().as_nanos());
+    }
+    let profile = if cfg!(debug_assertions) {
+        "debug, not a release baseline"
+    } else {
+        "release"
+    };
+    for (name, values) in [
+        ("first 128", &timings_ns[..WINDOW]),
+        ("last 128", &timings_ns[timings_ns.len() - WINDOW..]),
+    ] {
+        let mut sorted = values.to_vec();
+        sorted.sort_unstable();
+        eprintln!(
+            "durable admission ({profile}, {name}): p50={} ns p99={} ns max={} ns",
+            sorted[WINDOW / 2],
+            sorted[WINDOW * 99 / 100],
+            sorted[WINDOW - 1]
+        );
+    }
+    assert_eq!(
+        authority
+            .lock()
+            .unwrap()
+            .status()
+            .unwrap()
+            .portfolio
+            .reserved_lamports,
+        RECORDS
+    );
+}
+
+#[test]
+fn damaged_or_missing_event_log_refuses_restart() {
+    for damage in 0..4 {
+        let config = config();
+        let authority = Authority::open(config.clone()).unwrap();
+        authority
+            .lock()
+            .unwrap()
+            .reserve("first", &Pubkey::default(), signature(), [0; 32], 7, 100)
+            .unwrap();
+        drop(authority);
+        let path = config.state.with_extension("wal");
+        let mut bytes = std::fs::read(&path).unwrap();
+        match damage {
+            0 => {
+                bytes.pop();
+                std::fs::write(&path, bytes).unwrap();
+            }
+            1 => {
+                bytes[12] ^= 1;
+                std::fs::write(&path, bytes).unwrap();
+            }
+            2 => {
+                bytes[4] ^= 1;
+                std::fs::write(&path, bytes).unwrap();
+            }
+            3 => std::fs::remove_file(&path).unwrap(),
+            _ => unreachable!("bounded corruption cases"),
+        }
+        assert!(Authority::open(config).is_err());
+    }
+}
+
+#[test]
+fn admission_does_not_rewrite_initial_snapshot() {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let initial = std::fs::read(&config.state).unwrap();
+    let signature = signature();
+    {
+        let mut ledger = authority.lock().unwrap();
+        ledger
+            .reserve("first", &Pubkey::default(), signature, [0; 32], 7, 100)
+            .unwrap();
+        ledger.reconcile(signature, 5).unwrap();
+        ledger.hold(true).unwrap();
+    }
+    let status = authority.lock().unwrap().status().unwrap();
+    assert_eq!(std::fs::read(&config.state).unwrap(), initial);
+    assert_eq!(
+        wal::read(&config.state.with_extension("wal"))
+            .unwrap()
+            .len(),
+        3
+    );
+    drop(authority);
+    let reopened = Authority::open(config).unwrap();
+    assert_eq!(reopened.lock().unwrap().status().unwrap(), status);
+}

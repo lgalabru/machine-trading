@@ -1,0 +1,265 @@
+//! Both send methods pass through the same durable admission boundary.
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use mtx_kit::chain::{ChainClient, ChainError, SimulationOutcome, TransactionSummary};
+use sha2::{Digest, Sha256};
+use solana_account::Account;
+use solana_pubkey::Pubkey;
+use solana_transaction::{Hash, Signature, versioned::VersionedTransaction};
+
+use super::Authority;
+
+/// Solana's packet limit bounds validation, hashing and serialization work.
+const TRANSACTION_BYTES_MAX: usize = 1_232;
+/// Packet encoding limits bound each collection before allocating wire bytes.
+const SIGNATURES_MAX: usize = 16;
+const ACCOUNT_KEYS_MAX: usize = 256;
+const LOOKUPS_MAX: usize = 32;
+/// Hosted sheets need fewer than 64 instructions, including setup and compute.
+const INSTRUCTIONS_MAX: usize = 64;
+/// Bounds a fee quote, receipt read or transport call during admission.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// One receipt is attempted per send, keeping admission latency bounded.
+/// Reservations remain charged until their final receipts are available.
+const RECEIPTS_PER_SEND: usize = 1;
+
+pub struct GuardedChain {
+    reader: Arc<dyn ChainClient>,
+    transport: Arc<dyn ChainClient>,
+    authority: Arc<Mutex<Authority>>,
+    strategy: String,
+    wallet: Pubkey,
+}
+
+impl GuardedChain {
+    pub fn new(
+        reader: Arc<dyn ChainClient>,
+        transport: Arc<dyn ChainClient>,
+        authority: Arc<Mutex<Authority>>,
+        strategy: String,
+        wallet: Pubkey,
+    ) -> Self {
+        Self {
+            reader,
+            transport,
+            authority,
+            strategy,
+            wallet,
+        }
+    }
+
+    async fn admit(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
+        let (signature, digest) = validate_transaction(transaction, self.wallet)?;
+        self.reconcile_pending().await?;
+        let (fee, balance_lamports) = tokio::try_join!(
+            bounded(self.reader.transaction_fee(transaction)),
+            bounded(self.reader.get_balance(&self.wallet)),
+        )?;
+        self.authority
+            .lock()
+            .expect("risk authority poisoned")
+            .reserve(
+                &self.strategy,
+                &self.wallet,
+                signature,
+                digest,
+                fee,
+                balance_lamports,
+            )
+            .map_err(refused)?;
+        // No await between durable admission and invoking the transport.
+        Ok(signature)
+    }
+
+    pub async fn reconcile_pending(&self) -> Result<(), ChainError> {
+        let pending = self
+            .authority
+            .lock()
+            .expect("risk authority poisoned")
+            .next_pending();
+        for signature in pending.into_iter().take(RECEIPTS_PER_SEND) {
+            if let Some(receipt) = bounded(self.reader.finalized_transaction(&signature)).await? {
+                let authority = self.authority.lock().expect("risk authority poisoned");
+                let expected = &authority
+                    .state
+                    .records
+                    .get(&signature.to_string())
+                    .expect("pending record exists")
+                    .wallet;
+                if receipt.signature != signature
+                    || receipt
+                        .account_keys
+                        .first()
+                        .map(ToString::to_string)
+                        .as_ref()
+                        != Some(expected)
+                {
+                    return Err(refused("receipt identity mismatch"));
+                }
+                drop(authority);
+                self.authority
+                    .lock()
+                    .expect("risk authority poisoned")
+                    .reconcile(signature, receipt.fee_lamports)
+                    .map_err(refused)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_transaction(
+    transaction: &VersionedTransaction,
+    wallet: Pubkey,
+) -> Result<(Signature, [u8; 32]), ChainError> {
+    // Check vector bounds before serialization, including hostile callers.
+    if transaction.signatures.len() > SIGNATURES_MAX
+        || transaction.message.static_account_keys().len() > ACCOUNT_KEYS_MAX
+        || transaction.message.instructions().len() > INSTRUCTIONS_MAX
+        || transaction
+            .message
+            .instructions()
+            .iter()
+            .any(|instruction| {
+                instruction.data.len() > TRANSACTION_BYTES_MAX
+                    || instruction.accounts.len() > ACCOUNT_KEYS_MAX
+            })
+    {
+        return Err(refused("transaction exceeds validation bounds"));
+    }
+    let oversized_lookups = transaction
+        .message
+        .address_table_lookups()
+        .is_some_and(|lookups| {
+            lookups.len() > LOOKUPS_MAX
+                || lookups.iter().any(|lookup| {
+                    lookup.writable_indexes.len() > ACCOUNT_KEYS_MAX
+                        || lookup.readonly_indexes.len() > ACCOUNT_KEYS_MAX
+                })
+        });
+    if oversized_lookups {
+        return Err(refused("transaction lookup bounds exceeded"));
+    }
+    transaction
+        .sanitize()
+        .map_err(|_| refused("invalid transaction"))?;
+    let bytes =
+        wincode::serialize(transaction).map_err(|_| refused("transaction encoding failed"))?;
+    if bytes.len() > TRANSACTION_BYTES_MAX {
+        return Err(refused("transaction exceeds packet size"));
+    }
+    transaction
+        .verify_and_hash_message()
+        .map_err(|_| refused("invalid transaction signature"))?;
+    if transaction.message.static_account_keys().first() != Some(&wallet) {
+        return Err(refused("fee payer differs from strategy authority"));
+    }
+    let signature = *transaction
+        .signatures
+        .first()
+        .ok_or_else(|| refused("unsigned transaction"))?;
+    Ok((signature, Sha256::digest(&bytes).into()))
+}
+
+fn refused(reason: impl std::fmt::Display) -> ChainError {
+    ChainError::Rpc(format!("risk admission: {reason}"))
+}
+async fn bounded<T>(
+    future: impl std::future::Future<Output = Result<T, ChainError>>,
+) -> Result<T, ChainError> {
+    tokio::time::timeout(REQUEST_TIMEOUT, future)
+        .await
+        .map_err(|_| refused("request timeout; reservation retained"))?
+}
+
+#[async_trait]
+impl ChainClient for GuardedChain {
+    async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
+        let expected = self.admit(transaction).await?;
+        let signature = bounded(self.transport.send(transaction)).await?;
+        if signature != expected {
+            return Err(refused(
+                "transport signature mismatch; reservation retained",
+            ));
+        }
+        Ok(signature)
+    }
+    async fn send_and_confirm(
+        &self,
+        transaction: &VersionedTransaction,
+    ) -> Result<Signature, ChainError> {
+        let expected = self.admit(transaction).await?;
+        let signature = bounded(self.transport.send_and_confirm(transaction)).await?;
+        if signature != expected {
+            return Err(refused(
+                "transport signature mismatch; reservation retained",
+            ));
+        }
+        Ok(signature)
+    }
+    async fn get_account(&self, key: &Pubkey) -> Result<Option<Account>, ChainError> {
+        self.reader.get_account(key).await
+    }
+    async fn get_multiple_accounts(
+        &self,
+        keys: &[Pubkey],
+    ) -> Result<Vec<Option<Account>>, ChainError> {
+        self.reader.get_multiple_accounts(keys).await
+    }
+    async fn get_program_accounts(
+        &self,
+        program: &Pubkey,
+        filters: Vec<solana_rpc_client_api::filter::RpcFilterType>,
+    ) -> Result<Vec<(Pubkey, Account)>, ChainError> {
+        self.reader.get_program_accounts(program, filters).await
+    }
+    async fn get_token_accounts_by_owner(
+        &self,
+        owner: &Pubkey,
+        mint: &Pubkey,
+    ) -> Result<Vec<(Pubkey, Account)>, ChainError> {
+        self.reader.get_token_accounts_by_owner(owner, mint).await
+    }
+    async fn get_balance(&self, key: &Pubkey) -> Result<u64, ChainError> {
+        self.reader.get_balance(key).await
+    }
+    async fn get_slot(&self) -> Result<u64, ChainError> {
+        self.reader.get_slot().await
+    }
+    async fn get_latest_blockhash(&self) -> Result<Hash, ChainError> {
+        self.reader.get_latest_blockhash().await
+    }
+    async fn simulate(
+        &self,
+        transaction: &VersionedTransaction,
+        watch: &[Pubkey],
+    ) -> Result<SimulationOutcome, ChainError> {
+        self.reader.simulate(transaction, watch).await
+    }
+    async fn get_transaction(
+        &self,
+        signature: &Signature,
+    ) -> Result<Option<TransactionSummary>, ChainError> {
+        self.reader.get_transaction(signature).await
+    }
+    async fn transaction_fee(&self, transaction: &VersionedTransaction) -> Result<u64, ChainError> {
+        self.reader.transaction_fee(transaction).await
+    }
+    async fn finalized_transaction(
+        &self,
+        signature: &Signature,
+    ) -> Result<Option<TransactionSummary>, ChainError> {
+        self.reader.finalized_transaction(signature).await
+    }
+    async fn signatures_for_address(
+        &self,
+        address: &Pubkey,
+        slot: u64,
+    ) -> Result<Vec<(Signature, u64)>, ChainError> {
+        self.reader.signatures_for_address(address, slot).await
+    }
+}

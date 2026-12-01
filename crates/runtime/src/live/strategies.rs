@@ -64,6 +64,9 @@ pub struct ControlConfig {
     pub socket: PathBuf,
     /// The desired state, rewritten on every change and read at start.
     pub state: PathBuf,
+    /// Mandatory shared fee admission for live sends. Shadow runs need none.
+    #[serde(default)]
+    pub risk: Option<super::risk::Config>,
     /// The node strategies send through and read what the cache doesn't
     /// hold from, and new strategies' accounts are backfilled from.
     pub rpc_url: String,
@@ -523,6 +526,7 @@ impl Stats {
 /// node, its component) doesn't hold the other strategies' steps.
 #[derive(Clone)]
 struct Ctx {
+    risk: Result<Option<Arc<std::sync::Mutex<super::risk::Authority>>>, String>,
     config: ControlConfig,
     shared: Shared,
     tpu: Option<Arc<super::tpu::Tpu>>,
@@ -700,7 +704,7 @@ impl Ctx {
             .as_ref()
             .expect("a pool strategy has its pools' spec");
         let sends = self
-            .sends(spec)?
+            .sends(spec, solana_signer::Signer::pubkey(&strategy.keypair))?
             .ok_or("a strategy on pools sends through a shadow chain")?;
         // The wallet it starts with, from a reading of its own: the
         // strategy's lock may be held by whoever starts it.
@@ -822,7 +826,7 @@ impl Ctx {
             slot: strategy.slot.clone(),
             readings: self.shared.readings.clone(),
             log: Box::new(log),
-            sends: self.sends(spec)?,
+            sends: self.sends(spec, solana_signer::Signer::pubkey(&strategy.keypair))?,
             paper_position: paper_position.clone(),
             references: (!self.config.references.is_empty())
                 .then(|| self.shared.references.clone()),
@@ -897,6 +901,7 @@ impl Ctx {
     fn sends(
         &self,
         spec: &AddStrategy,
+        wallet: solana_pubkey::Pubkey,
     ) -> Result<Option<Arc<dyn mtx_kit::chain::ChainClient>>, String> {
         let rpc = || RpcChainClient::new(self.config.rpc_url.clone());
         if spec.shadow {
@@ -912,15 +917,35 @@ impl Ctx {
                 .scanning(self.config.rpc_scans),
             )));
         }
-        Ok(self.tpu.as_ref().map(|tpu| {
-            Arc::new(super::tpu::TpuChainClient::new(
+        let authority = self
+            .risk
+            .as_ref()
+            .map_err(Clone::clone)?
+            .as_ref()
+            .ok_or("live sends require control.risk and explicit fee budgets")?
+            .clone();
+        authority
+            .lock()
+            .expect("risk authority poisoned")
+            .check_scope(&spec.name, wallet)?;
+        let reader: Arc<dyn mtx_kit::chain::ChainClient> = Arc::new(rpc());
+        let transport: Arc<dyn mtx_kit::chain::ChainClient> = match &self.tpu {
+            Some(tpu) => Arc::new(super::tpu::TpuChainClient::new(
                 rpc(),
                 tpu.clone(),
                 &spec.name,
                 self.shared.blockhash.clone(),
                 self.shared.events.clone(),
-            )) as Arc<dyn mtx_kit::chain::ChainClient>
-        }))
+            )),
+            None => reader.clone(),
+        };
+        Ok(Some(Arc::new(super::risk::GuardedChain::new(
+            reader,
+            transport,
+            authority,
+            spec.name.clone(),
+            wallet,
+        ))))
     }
 
     /// Watch a new strategy's accounts, and read them once from the node:
@@ -1000,6 +1025,7 @@ struct Prepared {
 }
 
 struct Manager {
+    risk: Result<Option<Arc<std::sync::Mutex<super::risk::Authority>>>, String>,
     config: ControlConfig,
     shared: Shared,
     /// The TPU client strategies send through, if the runtime sends so.
@@ -1035,7 +1061,13 @@ struct Manager {
 
 impl Manager {
     fn new(config: ControlConfig, shared: Shared, tpu: Option<Arc<super::tpu::Tpu>>) -> Self {
+        let risk = config
+            .risk
+            .clone()
+            .map(super::risk::Authority::open)
+            .transpose();
         Self {
+            risk,
             config,
             shared,
             tpu,
@@ -1058,6 +1090,7 @@ impl Manager {
 
     fn ctx(&self) -> Ctx {
         Ctx {
+            risk: self.risk.clone(),
             config: self.config.clone(),
             shared: self.shared.clone(),
             tpu: self.tpu.clone(),
@@ -1802,7 +1835,7 @@ impl Manager {
         }
         let error = match reply {
             Reply::Error { error } => Some(error.clone()),
-            Reply::Ok { .. } | Reply::Markets { .. } => None,
+            Reply::Ok { .. } | Reply::Markets { .. } | Reply::Risk { .. } => None,
         };
         match &error {
             Some(error) => tracing::warn!(
@@ -1839,6 +1872,24 @@ impl Manager {
     }
 
     async fn handle_in_span(&mut self, command: Command) -> Reply {
+        if matches!(command, Command::RiskStatus) {
+            let status = self
+                .risk
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|authority| {
+                    authority
+                        .as_ref()
+                        .ok_or("risk admission not configured".into())
+                })
+                .and_then(|authority| authority.lock().expect("risk authority poisoned").status());
+            return match status {
+                Ok(risk) => Reply::Risk { risk },
+                Err(error) => Reply::Error {
+                    error: invalid(error),
+                },
+            };
+        }
         if matches!(command, Command::Markets) {
             return Reply::Markets {
                 markets: self
@@ -1849,9 +1900,25 @@ impl Manager {
             };
         }
         // Only a command that changes something rewrites the desired state.
-        let changes = !matches!(command, Command::Status);
+        let changes = !matches!(command, Command::Status | Command::RiskHold { .. });
         let done = match command {
-            Command::Status | Command::Markets => Ok(()),
+            Command::Status | Command::Markets | Command::RiskStatus => Ok(()),
+            Command::RiskHold { held } => self
+                .risk
+                .as_ref()
+                .map_err(|error| invalid(error.clone()))
+                .and_then(|authority| {
+                    authority
+                        .as_ref()
+                        .ok_or_else(|| invalid("risk admission not configured".into()))
+                })
+                .and_then(|authority| {
+                    authority
+                        .lock()
+                        .expect("risk authority poisoned")
+                        .hold(held)
+                        .map_err(invalid)
+                }),
             Command::Pause { name, orders } => {
                 self.each(name, |m, name| {
                     m.hold(name, Hold::Operator, orders, "paused".to_string())
@@ -2970,6 +3037,52 @@ mod tests {
             .check_add(&on_pools(spec("a"), false), false)
             .unwrap_err();
         assert_eq!(refused.code, ErrorCode::Invalid);
+    }
+
+    #[test]
+    fn live_rpc_cannot_start_without_risk_configuration() {
+        let manager = manager();
+        let result = manager.ctx().sends(&spec("test"), Pubkey::default());
+        assert!(
+            result
+                .err()
+                .expect("missing risk refused")
+                .contains("control.risk")
+        );
+    }
+
+    #[tokio::test]
+    async fn risk_control_reports_and_persists_operator_holds() {
+        let mut manager = manager();
+        let directory = std::env::temp_dir().join(format!(
+            "mtx-risk-control-{}-{}",
+            std::process::id(),
+            Pubkey::new_unique()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let config = mtx_core::risk::FeeRiskConfig {
+            state: directory.join("risk.json"),
+            portfolio_fee_lamports: 10,
+            transaction_fee_lamports_max: 10,
+            pending_max: 1,
+            wallets: [(Pubkey::default().to_string(), 10)].into(),
+            strategies: [("synthetic".into(), 10)].into(),
+        };
+        manager.risk = Ok(Some(
+            super::super::risk::Authority::open(config.clone()).unwrap(),
+        ));
+        assert!(matches!(
+            manager.handle(Command::RiskHold { held: true }).await,
+            Reply::Ok { .. }
+        ));
+        let Reply::Risk { risk } = manager.handle(Command::RiskStatus).await else {
+            panic!("risk status reply");
+        };
+        assert!(risk.portfolio.held);
+        assert!(risk.strategies["synthetic"].held);
+        drop(manager);
+        let authority = super::super::risk::Authority::open(config).unwrap();
+        assert!(authority.lock().unwrap().status().unwrap().portfolio.held);
     }
 
     fn manager() -> Manager {

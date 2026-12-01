@@ -35,8 +35,8 @@ use crate::core::order::Side;
 pub struct RiskLimits {
     /// Maximum single position notional as a fraction of total capital.
     ///
-    /// Hard ceiling that overrides any sizing model. Typical starting value:
-    /// `0.05` (5% of bankroll per position).
+    /// Hard ceiling that overrides any sizing model. Live callers supply
+    /// the operator's own limit.
     pub max_position_pct: Decimal,
 
     /// Kelly fraction multiplier for sizing models.
@@ -74,7 +74,9 @@ pub struct RiskLimits {
 }
 
 impl Default for RiskLimits {
-    /// Conservative default limits suitable for initial deployment.
+    /// Legacy example limits, retained for compatibility and benchmarks.
+    /// Live operators must supply their own policy; these are not deployment
+    /// recommendations or defaults for the runtime fee authority.
     fn default() -> Self {
         Self {
             max_position_pct: Decimal::new(5, 2),        // 5%

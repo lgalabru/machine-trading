@@ -14,6 +14,12 @@ use mtx_core::{
 
 #[derive(Subcommand)]
 pub enum LiveCommand {
+    /// Inspect shared fee budgets and unresolved reservations.
+    RiskStatus,
+    /// Durably block new fee admission, including cancellation transactions.
+    RiskHold,
+    /// Release the operator fee hold. Accounting faults remain held.
+    RiskResume,
     /// Every strategy: its state, position, PnL, steps and skipped steps.
     Status,
     /// The markets the runtime watches without trading them
@@ -146,6 +152,10 @@ pub fn run(socket: &Path, command: LiveCommand, json: bool) -> Result<()> {
                 );
                 print!("{}", table(&strategies));
             }
+            Ok(())
+        }
+        Reply::Risk { risk } => {
+            println!("{}", serde_json::to_string_pretty(&risk)?);
             Ok(())
         }
         Reply::Markets { markets } => {
@@ -529,6 +539,9 @@ fn to_request(command: LiveCommand) -> Result<Command> {
         }),
         LiveCommand::Remove { name } => Command::Remove { name },
         LiveCommand::Upgrade { name, component } => Command::Upgrade { name, component },
+        LiveCommand::RiskStatus => Command::RiskStatus,
+        LiveCommand::RiskHold => Command::RiskHold { held: true },
+        LiveCommand::RiskResume => Command::RiskHold { held: false },
         LiveCommand::Kill => Command::Kill,
     })
 }
