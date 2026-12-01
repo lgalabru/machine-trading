@@ -2543,7 +2543,8 @@ mod tests {
                 "rescore",
                 "scenario",
                 "snapshot",
-                "studio"
+                "studio",
+                "wallet"
             ]
         );
         assert_eq!(
