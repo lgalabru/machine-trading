@@ -119,7 +119,9 @@ It refuses unknown scopes and a missing async runtime before spawning work.
 `TpuConfig.delivery: DeliveryConfig` accepts `deadline_ms`, `retry_ms`,
 `attempts_max` and `rpc_fallback`. Missing fields default to 75000, 400, 8 and
 true. Valid ranges are 100..=75000 ms, 100..=5000 ms and 1..=16 attempts.
-Unknown fields fail configuration. These are delivery bounds, not blockhash
+Unknown fields and invalid bounds fail configuration before listeners start.
+A configured TPU that fails startup refuses live sends; it cannot silently
+bypass the delivery policy through the plain RPC client. These are delivery bounds, not blockhash
 lifetime estimates. `attempts_max=1` disables recovery submissions.
 
 `TpuChainClient::new` no longer takes a feed blockhash cache. Its direct hash

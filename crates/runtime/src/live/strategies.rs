@@ -233,6 +233,9 @@ pub struct Inputs {
 /// Start the strategies' thread: restore the desired state, then step the
 /// running strategies on `slots`, and serve commands on the socket.
 pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<std::thread::JoinHandle<()>, String> {
+    if let Some(tpu) = &config.tpu {
+        tpu.validate()?;
+    }
     let Inputs {
         shared,
         slots,
@@ -273,8 +276,8 @@ pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<std::thread::JoinH
                         match super::tpu::Tpu::start(tpu, &config.rpc_url, events).await {
                             Ok(tpu) => Some(Arc::new(tpu)),
                             Err(error) => {
-                                // Strategies still run, sending through the RPC.
-                                tracing::error!(%error, "the TPU client didn't start; sends go through the RPC");
+                                // Shadow work continues; live sends refuse missing transport.
+                                tracing::error!(%error, "the TPU client did not start; live sends are refused");
                                 None
                             }
                         }
@@ -916,6 +919,9 @@ impl Ctx {
                 )?
                 .scanning(self.config.rpc_scans),
             )));
+        }
+        if self.config.tpu.is_some() && self.tpu.is_none() {
+            return Err("configured TPU delivery is unavailable".into());
         }
         let authority = self
             .risk
@@ -3082,6 +3088,20 @@ mod tests {
         drop(manager);
         let authority = super::super::risk::Authority::open(config).unwrap();
         assert!(authority.lock().unwrap().status().unwrap().portfolio.held);
+    }
+
+    #[test]
+    fn failed_tpu_startup_cannot_bypass_the_configured_delivery_policy() {
+        let mut manager = manager();
+        manager.config.tpu = Some(serde_json::from_str("{}").unwrap());
+        let mut strategy = spec("synthetic");
+        strategy.shadow = false;
+        let error = manager
+            .ctx()
+            .sends(&strategy, Pubkey::default())
+            .err()
+            .expect("refused");
+        assert!(error.contains("TPU delivery is unavailable"), "{error}");
     }
 
     fn manager() -> Manager {

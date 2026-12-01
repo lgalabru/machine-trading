@@ -66,6 +66,19 @@ pub struct TpuConfig {
     pub delivery: DeliveryConfig,
 }
 
+impl TpuConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        self.delivery.validate()?;
+        if !(1..=FANOUT_MAX).contains(&self.fanout) {
+            return Err(format!(
+                "a TPU fanout of 1 to {FANOUT_MAX}, not {}",
+                self.fanout
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn default_fanout() -> usize {
     DEFAULT_FANOUT
 }
@@ -143,13 +156,7 @@ impl Tpu {
         rpc_url: &str,
         slots: mpsc::Receiver<SlotEvent>,
     ) -> Result<Self, String> {
-        config.delivery.validate()?;
-        if !(1..=FANOUT_MAX).contains(&config.fanout) {
-            return Err(format!(
-                "a TPU fanout of 1 to {FANOUT_MAX}, not {}",
-                config.fanout
-            ));
-        }
+        config.validate()?;
         let identity = match &config.identity {
             Some(path) => Some(super::read_keypair(path)?),
             None => None,
@@ -184,6 +191,13 @@ impl Tpu {
             )
             .build()
             .map_err(|e| format!("the TPU client: {e}"))?;
+        tracing::info!(
+            fanout = config.fanout,
+            attempts_max = config.delivery.attempts_max,
+            deadline_ms = config.delivery.deadline_ms,
+            rpc_fallback = config.delivery.rpc_fallback,
+            "TPU delivery ready"
+        );
         Ok(Self {
             sender,
             delivery: config.delivery,
@@ -458,7 +472,7 @@ impl Delivery for Pending {
     }
 
     async fn submit(&self, via_rpc: bool) -> Result<(), String> {
-        tracing::debug!(counter.mtx_delivery_attempts = 1_u64, via_rpc,
+        tracing::info!(counter.mtx_delivery_attempts = 1_u64, via_rpc,
             bytes = self.wire.len(), signature = %self.signature, "submitting identical signed transaction");
         if via_rpc {
             let config = solana_rpc_client_api::config::RpcSendTransactionConfig {
