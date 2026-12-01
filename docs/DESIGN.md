@@ -212,9 +212,9 @@ permission to bypass unsupported live venues or any other risk gate.
 
 `<logs>/<name>.setup.json` retains authority and the pending signature under a
 process lock. We sync a reservation before transmission. Restart, removal and
-reinstallation do not replenish it. Each attempt conservatively consumes its
-maximum token input and quoted native cost, including both possible ATA rents.
-Only a finalized receipt clears the pending signature. Unknown outcomes and
+reinstallation do not replenish it. Each submitted attempt conservatively consumes
+its maximum token input and quoted native cost, including both possible ATA rents.
+Only a finalized receipt clears a submitted pending signature. Unknown outcomes and
 receipt-limit violations retain it. Setup never blindly resends or treats a
 transport acknowledgement as settlement. A missing established ledger fails
 closed. Limits stop after 32 attempts, independent of spend ceilings.
@@ -234,6 +234,12 @@ Setup wallet exclusivity is checked both when acquisition starts and when an
 asynchronously prepared strategy is registered. A second live deployment cannot
 enter that wallet while its setup hold remains. Shadow observers do not acquire
 assets and do not take this exclusion. This check stays on the control path.
+
+Setup obtains admission evidence synchronously in its background worker. Trading
+keeps its warmed evidence cache. A risk hold prevents starting a new acquisition,
+but does not prevent reconciliation. A proven pre-send refusal releases the fresh
+setup reservation durably while retaining its attempt count. Unknown transport
+outcomes retain the reservation. Error text never establishes non-submission.
 
 ## Canonical benchmark generation
 

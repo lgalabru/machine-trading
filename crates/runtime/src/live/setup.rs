@@ -175,12 +175,7 @@ impl Request {
         store.save()?;
         tracing::info!(counter.mtx_setup_acquisitions = 1_u64, funding_mint = %self.policy.funding_mint,
             input_atoms_max = input, cost_lamports_max = cost, %signature, "setup acquisition reserved");
-        // Even admission or transport errors retain this signature. No blind retry.
-        self.chain
-            .send(&transaction)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(Status::Reconciling { signature })
+        submission_outcome(store, signature, self.chain.send(&transaction).await)
     }
 
     async fn reconcile(&self, store: &mut store::Store) -> Result<Option<Status>, String> {
@@ -350,6 +345,31 @@ impl Request {
             return Err("setup requires additional funding".into());
         }
         Ok(())
+    }
+}
+
+fn submission_outcome(
+    store: &mut store::Store,
+    signature: String,
+    result: Result<solana_transaction::Signature, mtx_kit::chain::ChainError>,
+) -> Result<Status, String> {
+    assert_eq!(
+        store.state.pending.as_ref().map(|p| &p.signature),
+        Some(&signature)
+    );
+    match result {
+        Ok(actual) if actual.to_string() == signature => Ok(Status::Reconciling { signature }),
+        Ok(_) => Err("setup transport signature mismatch; reservation retained".into()),
+        Err(mtx_kit::chain::ChainError::NotSubmitted(why)) => {
+            store.state.cancel_not_submitted(&signature)?;
+            assert!(store.state.pending.is_none());
+            store.save()?;
+            tracing::info!(counter.mtx_setup_refused = 1_u64, %signature, %why, "setup reservation released before submission");
+            Err(format!("setup was not submitted: {why}"))
+        }
+        // Only a typed pre-send refusal can release this fresh reservation.
+        // RPC diagnostics and transport failures have unknown outcomes.
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -589,6 +609,57 @@ mod tests {
         assert!(recovered.state.pending.is_some());
         assert_eq!(recovered.state.spent_atoms, 100);
     }
+    #[test]
+    fn proven_refusal_releases_the_fresh_reservation_durably() {
+        let (request, mut store, receipt) = fixture();
+        assert!(
+            submission_outcome(
+                &mut store,
+                receipt.signature.to_string(),
+                Err(ChainError::NotSubmitted("held".into()))
+            )
+            .is_err()
+        );
+        assert_eq!(
+            (store.state.spent_atoms, store.state.spent_lamports),
+            (0, 0)
+        );
+        assert_eq!(store.state.attempts, 1);
+        drop(store);
+        let recovered = store::Store::open(
+            &request.path,
+            &request.policy,
+            &request.signer.address().to_string(),
+        )
+        .unwrap();
+        assert!(recovered.state.pending.is_none());
+        assert_eq!(recovered.state.spent_atoms, 0);
+        assert_eq!(recovered.state.attempts, 1);
+    }
+
+    #[test]
+    fn rpc_wording_cannot_release_an_unknown_submission() {
+        let (request, mut store, receipt) = fixture();
+        assert!(
+            submission_outcome(
+                &mut store,
+                receipt.signature.to_string(),
+                Err(ChainError::Rpc("not submitted".into()))
+            )
+            .is_err()
+        );
+        drop(store);
+        let recovered = store::Store::open(
+            &request.path,
+            &request.policy,
+            &request.signer.address().to_string(),
+        )
+        .unwrap();
+        assert!(recovered.state.pending.is_some());
+        assert_eq!(recovered.state.spent_atoms, 100);
+        assert_eq!(recovered.state.spent_lamports, 10);
+    }
+
     #[tokio::test]
     async fn finalized_success_requires_inventory_at_or_after_receipt() {
         let (mut request, mut store, receipt) = fixture();

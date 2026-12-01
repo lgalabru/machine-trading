@@ -293,7 +293,7 @@ async fn both_send_methods_reserve_before_transport_and_unknown_outcomes_survive
         } else {
             guard.send(&transaction).await
         };
-        assert!(result.is_err());
+        assert!(matches!(result, Err(ChainError::Rpc(_))));
         assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
         assert!(guard.send(&transaction).await.is_err());
         drop(guard);
@@ -313,6 +313,39 @@ async fn both_send_methods_reserve_before_transport_and_unknown_outcomes_survive
         assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
     }
 }
+#[tokio::test]
+async fn held_admission_is_a_proven_pre_send_refusal() {
+    for confirm in [false, true] {
+        let (wire, guard, key, _) = setup_wire(false);
+        {
+            let mut authority = guard.authority.lock().unwrap();
+            assert!(
+                authority
+                    .check_setup_admission("first", key.pubkey())
+                    .is_ok()
+            );
+            authority.hold(true).unwrap();
+            assert!(
+                authority
+                    .check_setup_admission("first", key.pubkey())
+                    .is_err()
+            );
+        }
+        let transaction = transaction(&key);
+        let result = if confirm {
+            guard.send_and_confirm(&transaction).await
+        } else {
+            guard.send(&transaction).await
+        };
+        assert!(matches!(result, Err(ChainError::NotSubmitted(_))));
+        assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
+        assert!(guard.authority.lock().unwrap().pending().is_empty());
+        guard.authority.lock().unwrap().hold(false).unwrap();
+        assert!(guard.send(&transaction).await.is_ok());
+        assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    }
+}
+
 #[tokio::test]
 async fn malformed_modified_and_foreign_transactions_never_reach_transport() {
     let (wire, guard, key, _) = setup_wire(false);

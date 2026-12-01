@@ -169,6 +169,20 @@ impl State {
         Ok(())
     }
 
+    pub fn cancel_not_submitted(&mut self, signature: &str) -> Result<(), String> {
+        let pending = self.pending.as_ref().ok_or("setup reservation missing")?;
+        if pending.signature != signature {
+            return Err("setup refusal signature mismatch".into());
+        }
+        assert!(pending.input_atoms_max <= self.spent_atoms);
+        assert!(pending.cost_lamports_max <= self.spent_lamports);
+        self.spent_atoms -= pending.input_atoms_max;
+        self.spent_lamports -= pending.cost_lamports_max;
+        self.pending = None;
+        // Refusals still consume an attempt, bounding retries across restarts.
+        Ok(())
+    }
+
     pub fn reserve(&mut self, pending: Pending) -> Result<(), String> {
         if self.pending.is_some() || self.attempts >= super::ATTEMPTS_MAX {
             return Err("setup already pending or attempt limit exhausted".into());

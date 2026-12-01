@@ -294,3 +294,8 @@ through floating-point prices or assert a globally optimal route.
 The AMM setup adapter counts standard associated token accounts only. Other
 owner accounts remain visible in inventory but do not establish spendability
 for an AMM seat. Native SOL is never counted as wrapped-token inventory.
+
+`ChainError::NotSubmitted` guarantees that the current invocation did not call
+the transaction transport. It makes no claim about earlier submissions of the
+same signature. Setup releases only its fresh reservation on this typed refusal.
+An RPC error, timeout or signature mismatch retains the unresolved reservation.

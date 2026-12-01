@@ -948,6 +948,24 @@ impl Ctx {
                 exits: Some(chain),
             });
         }
+        let guarded = self.live_guard(spec, wallet)?.with_cached_evidence()?;
+        let exits = guarded.host_exits();
+        Ok(HostedTransports {
+            orders: Some(guarded),
+            exits: Some(exits),
+        })
+    }
+
+    fn live_guard(
+        &self,
+        spec: &AddStrategy,
+        wallet: Pubkey,
+    ) -> Result<super::risk::GuardedChain, String> {
+        assert!(
+            !spec.shadow,
+            "shadow execution must use its journal transport"
+        );
+        let rpc = || RpcChainClient::new(self.config.rpc_url.clone());
         if self.config.tpu.is_some() && self.tpu.is_none() {
             return Err("configured TPU delivery is unavailable".into());
         }
@@ -972,18 +990,13 @@ impl Ctx {
             )),
             None => reader.clone(),
         };
-        let guarded = super::risk::GuardedChain::cached(
+        Ok(super::risk::GuardedChain::new(
             reader,
             transport,
             authority,
             spec.name.clone(),
             wallet,
-        )?;
-        let exits = guarded.host_exits();
-        Ok(HostedTransports {
-            orders: Some(guarded),
-            exits: Some(exits),
-        })
+        ))
     }
 
     /// Watch a new strategy's accounts, and read them once from the node:
@@ -2443,10 +2456,8 @@ impl Manager {
             .clone()
             .ok_or_else(|| invalid("no setup mandate".into()))?;
         self.check_setup(strategy, &policy)?;
-        if matches!(
-            self.setup_status(strategy),
-            Some(mtx_core::setup::Status::Ready { .. })
-        ) {
+        let status = self.setup_status(strategy);
+        if matches!(status, Some(mtx_core::setup::Status::Ready { .. })) {
             let mut stats = lock(&strategy.stats);
             let changed = stats.life.lift(Hold::Setup, now_ms());
             tell(&self.shared.events, name, &stats.life, changed);
@@ -2455,6 +2466,15 @@ impl Manager {
                 .persist()
                 .map_err(|error| ControlError::new(ErrorCode::NotPersisted, error));
         }
+        if !matches!(status, Some(mtx_core::setup::Status::Reconciling { .. }))
+            && let Ok(Some(authority)) = &self.risk
+        {
+            authority
+                .lock()
+                .expect("risk poisoned")
+                .check_setup_admission(name, strategy.authority)
+                .map_err(invalid)?;
+        }
         let mut stats = lock(&strategy.stats);
         if stats.life.is_stopped() {
             return Err(invalid("stopped deployment cannot run setup".into()));
@@ -2462,12 +2482,13 @@ impl Manager {
         if stats.setup_running {
             return Err(invalid("setup already active".into()));
         }
-        let chain = self
-            .ctx()
-            .sends(&strategy.spec, strategy.authority)
-            .map_err(invalid)?
-            .orders
-            .ok_or_else(|| invalid("setup transport unavailable".into()))?;
+        // Setup has no warm fast path. Read admission evidence in this worker
+        // instead of racing a newly spawned trading-cache refresher.
+        let chain = Arc::new(
+            self.ctx()
+                .live_guard(&strategy.spec, strategy.authority)
+                .map_err(invalid)?,
+        );
         stats
             .life
             .hold(Hold::Setup, "deployment setup in progress", now_ms());

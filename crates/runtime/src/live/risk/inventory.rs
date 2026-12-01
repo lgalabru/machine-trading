@@ -11,6 +11,19 @@ use solana_pubkey::Pubkey;
 use super::{Authority, Event, State};
 
 impl Authority {
+    /// A held authority may reconcile setup, but must not start an acquisition.
+    pub fn check_setup_admission(&self, strategy: &str, wallet: Pubkey) -> Result<(), String> {
+        self.check_scope(strategy, wallet)?;
+        if self.store.is_failed()
+            || self.state.portfolio.is_held()
+            || self.state.wallets[&wallet.to_string()].is_held()
+            || self.state.strategies[strategy].is_held()
+        {
+            return Err("setup is held by risk authority".into());
+        }
+        Ok(())
+    }
+
     /// A setup wallet cannot have unrelated unresolved spending.
     pub fn check_setup_pending(&self, wallet: &str, allowed: Option<&str>) -> Result<(), String> {
         if self.state.records.iter().any(|(signature, record)| {

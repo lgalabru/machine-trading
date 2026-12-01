@@ -84,15 +84,20 @@ impl GuardedChain {
         strategy: String,
         wallet: Pubkey,
     ) -> Result<Arc<Self>, String> {
-        authority
+        Self::new(reader, transport, authority, strategy, wallet).with_cached_evidence()
+    }
+
+    /// Trading uses refreshed evidence; one-shot control work can stay uncached.
+    pub fn with_cached_evidence(mut self) -> Result<Arc<Self>, String> {
+        self.authority
             .lock()
             .expect("risk authority poisoned")
-            .check_scope(&strategy, wallet)?;
+            .check_scope(&self.strategy, self.wallet)?;
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| "cached risk transport requires an async runtime")?;
-        let mut chain = Self::new(reader, transport, authority, strategy, wallet);
-        chain.evidence = Some(Arc::new(Mutex::new(None)));
-        let chain = Arc::new(chain);
+        assert!(self.evidence.is_none(), "a transport starts one refresher");
+        self.evidence = Some(Arc::new(Mutex::new(None)));
+        let chain = Arc::new(self);
         let weak = Arc::downgrade(&chain);
         // The task owns no permanent strong reference and has no work queue.
         runtime.spawn(async move {
@@ -332,7 +337,10 @@ impl ChainClient for GuardedChain {
         self.reader.finalized_blockhash_valid(blockhash).await
     }
     async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
-        let expected = self.admit(transaction).await?;
+        let expected = self
+            .admit(transaction)
+            .await
+            .map_err(|error| ChainError::NotSubmitted(error.to_string()))?;
         let result = bounded(self.transport.send(transaction)).await;
         self.observe_transport(&result, expected);
         let signature = result?;
@@ -347,7 +355,10 @@ impl ChainClient for GuardedChain {
         &self,
         transaction: &VersionedTransaction,
     ) -> Result<Signature, ChainError> {
-        let expected = self.admit(transaction).await?;
+        let expected = self
+            .admit(transaction)
+            .await
+            .map_err(|error| ChainError::NotSubmitted(error.to_string()))?;
         let result = tokio::time::timeout(
             CONFIRM_TIMEOUT,
             self.transport.send_and_confirm(transaction),
