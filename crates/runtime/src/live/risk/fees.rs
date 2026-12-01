@@ -78,8 +78,9 @@ pub(super) fn calculate(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use solana_transaction::{Instruction, Message};
+
+    use super::*;
 
     fn transaction(instructions: Vec<Instruction>) -> VersionedTransaction {
         VersionedTransaction {

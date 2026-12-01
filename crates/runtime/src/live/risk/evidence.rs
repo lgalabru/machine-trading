@@ -1,11 +1,13 @@
 //! Fresh evidence, refreshed off the submission path. A cache is never credit.
-use super::transport::{GuardedChain, bounded, refused};
-use mtx_kit::chain::ChainError;
-use solana_transaction::{Hash, Message, Signature, versioned::VersionedTransaction};
 use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
+
+use mtx_kit::chain::ChainError;
+use solana_transaction::{Hash, Message, Signature, versioned::VersionedTransaction};
+
+use super::transport::{GuardedChain, bounded, refused};
 
 /// Refresh four times per second; refuse data older than one second.
 /// This bounds exposure to external wallet changes without blocking submission.
