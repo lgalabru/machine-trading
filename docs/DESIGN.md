@@ -13,6 +13,10 @@ defines the deliverables. [RFD 0012](rfd/0012-task-evidence-lifecycle.md)
 proposes separate task maturity, operating evidence and freshness dimensions;
 no maturity badge or evidence verifier is implemented yet.
 
+Repository skills live in `skills/`. `.claude/skills` is a relative symlink
+to that directory, so Claude discovers the same files without separate copies.
+Edit and add skills at the canonical root path.
+
 ## PumpSwap execution proposal
 
 PumpSwap execution is planned, not implemented. The first milestone is a

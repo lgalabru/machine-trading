@@ -1,10 +1,11 @@
 ---
 name: writing-guides
-description: Writes and revises the interactive guides on the Machine Trading Protocol site (specs/guides/): instrument guides such as perp, strategy guides such as arbitrage or market making, and the glossary. Covers the teaching approach (one running example, one idea at a time, story before formula, ELI5, history notes only when real), the components (::: callouts, ```lab blocks backed by pure models, glossary hovers), checking every number a guide claims with `npm run check`, and looking at the rendered page. Use when the user asks to "write a guide", "add a guide pages", "explain an instrument", "add a strategy guide", "write the market making guide", "add a lab", "add a widget", "add a glossary term", "this guide is confusing", "simplify this guide", or to review or restructure anything under specs/guides/.
+description: >-
+  Writes and revises the interactive guides on the Machine Trading Protocol site (specs/guides/): instrument guides such as perp, strategy guides such as arbitrage or market making, and the glossary. Covers the teaching approach (one running example, one idea at a time, story before formula, ELI5, history notes only when real), the components (::: callouts, ```lab blocks backed by pure models, glossary hovers), checking every number a guide claims with `npm run check`, and looking at the rendered page. Use when the user asks to "write a guide", "add a guide pages", "explain an instrument", "add a strategy guide", "write the market making guide", "add a lab", "add a widget", "add a glossary term", "this guide is confusing", "simplify this guide", or to review or restructure anything under specs/guides/.
 license: MIT
 metadata:
   author: Solana Foundation
-  version: 0.3.0
+  version: 0.3.1
   repo: lgalabru/machine-trading
 ---
 
@@ -154,7 +155,7 @@ memory so they can be checked before publishing.
 
 ### Mandates
 
-Every guide ends its mechanics with how a [mandate](specs/mandate.md)
+Every guide ends its mechanics with how a [mandate](../../specs/mandate.md)
 applies: which limits bind and how to size under them, with the running
 example ("50 SPCX under a $1,000 limit tolerates a $20 fall"). If v0 can't
 express the strategy yet, say so and point at the mandate's "Changes in

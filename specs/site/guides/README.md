@@ -175,4 +175,4 @@ to its venue profile. Before publishing, run `npm run check`, which prints
 every lab's readouts under each preset's claim, and make the two agree.
 
 The approach behind the guides, and how to check and publish one, is in the
-`writing-guides` skill (`.claude/skills/writing-guides/SKILL.md`).
+`writing-guides` skill (`skills/writing-guides/SKILL.md`).
