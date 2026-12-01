@@ -45,10 +45,14 @@ become mandate fields merely because a new venue needs them.
 
 ## What the tooling establishes
 
-`StepId` and `StepState` are closed enums. Every step has an exhaustive guide.
+`TaskStep` contains definition, implementation, evaluation and publication
+sub-enums. Every step has an exhaustive guide. CLI names are phase-qualified,
+for example `implementation.reference-strategy`; MCP takes a phase/step object.
+`StepState` remains a closed enum.
 `done` means the existing file check passed. `manual` means a review cannot be
-inferred from files. Mandate coverage, teaching quality, verification runs and
-deployment evidence require review; a placeholder file must not promote them.
+inferred from files. Mandate coverage, teaching quality, ladder runs, agent trials and execution
+parity require review; a placeholder file must not promote them. Deployment
+evidence lives in the separate operating lifecycle, not this checklist.
 `task status` suggests unfinished file work first, then manual reviews.
 
 Gate reports show manual reviews as `not_run`. Their aggregate pass flag means

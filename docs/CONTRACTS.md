@@ -2,12 +2,29 @@
 
 ## Task authoring checks
 
-`authoring::StepId` is the closed set of CLI and MCP authoring checks.
-`StepState` is `Done`, `Todo` or `Manual`, serialized as the existing lowercase
-strings. `guide_for(StepId)` is exhaustive; adding a step requires instructions.
-CLI arguments and MCP schemas accept only enum values; unknown IDs are rejected. The MCP status includes `mandate`,
-`guide` and `deployment` manual reviews. `next` selects the first `Todo`, then
-the first `Manual`; it returns none only when every reported step is `Done`.
+`authoring::TaskStep` groups checks by purpose:
+
+- `Definition(DefinitionStep)`: thesis/design, instrument/mandate, teaching guides.
+- `Implementation(ImplementationStep)`: family, reference, informed strategy,
+  image anchors and practice scenarios.
+- `Evaluation(EvaluationStep)`: scoring, probes, ladder, agent trials and execution parity.
+- `Publication(PublicationStep)`: agent instructions, README, registry and packaging.
+
+`guide_for(TaskStep)` is exhaustive. The CLI accepts dotted names such as
+`mtx task guide implementation.reference-strategy`. CLI help enumerates them.
+MCP `task_guide` accepts `{"step":{"phase":"implementation","step":"reference-strategy"}}`.
+Status `id` fields use the same phase/step object; gate IDs use dotted names.
+Unknown steps and phase/step mismatches are rejected. These replace the old
+flat names; `anchor`, `anchors`, `verify` and `deployment` are not aliases.
+MCP `next.guide` supplies the tool name and typed arguments; `next` is null
+when no unfinished check remains.
+
+`StepState` remains `Done`, `Todo` or `Manual`, serialized in lowercase.
+Status is ordered by phase and step. `next` selects the first `Todo`, then the
+first `Manual`. Definition coverage, ladder, agent trials and execution parity
+remain manual reviews. The old combined verification review is split so each
+evidence obligation is visible. Ordering is presentation, not a prerequisite
+engine. Deployment evidence belongs to the separate operating lifecycle.
 
 Gate reports retain manual reviews as `not_run`; the existing aggregate pass
 flag still means no automated failure, not release approval.

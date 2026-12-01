@@ -1882,7 +1882,9 @@ fn task_checks(root: &Path, task: &str) -> Result<Vec<Check>> {
             ));
             continue;
         }
-        if step.id == authoring::StepId::Lint && step.detail.contains("isn't installed") {
+        if step.id == authoring::TaskStep::Publication(authoring::PublicationStep::PackagingChecks)
+            && step.detail.contains("isn't installed")
+        {
             checks.push(Check::not_run(
                 COMPLETE,
                 step.id.as_str(),
@@ -3356,7 +3358,11 @@ mod tests {
         let steps = authoring::status(&root, "flash-crash-nvda").unwrap();
         let reference = steps
             .iter()
-            .find(|s| s.id == authoring::StepId::Reference)
+            .find(|s| {
+                s.id == authoring::TaskStep::Implementation(
+                    authoring::ImplementationStep::ReferenceStrategy,
+                )
+            })
             .unwrap();
         assert_eq!(
             reference.state,
@@ -3369,7 +3375,13 @@ mod tests {
     #[test]
     fn manual_reviews_are_visible_without_claiming_success() {
         let checks = task_checks(&authoring::repo_root(), "flash-crash-nvda").unwrap();
-        for id in ["mandate", "guide", "deployment", "verify"] {
+        for id in [
+            "definition.instrument-and-mandate",
+            "definition.teaching-guides",
+            "evaluation.strategy-ladder",
+            "evaluation.agent-trials",
+            "evaluation.execution-parity",
+        ] {
             let check = checks
                 .iter()
                 .find(|check| check.id == id)

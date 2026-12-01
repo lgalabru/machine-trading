@@ -859,52 +859,176 @@ fn design(spec: &TaskSpec) -> String {
     out
 }
 
-/// Closed set of authoring checks, shared by CLI and MCP.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub enum StepId {
-    Design,
-    Mandate,
-    Guide,
-    Family,
-    Reference,
-    Anchors,
-    Anchor,
-    Practice,
-    Instruction,
-    Scoring,
-    Probes,
-    Readme,
-    Registry,
-    Lint,
-    Verify,
-    Deployment,
+/// Authoring work grouped by purpose, independent of strategy deployment.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(
+    tag = "phase",
+    content = "step",
+    rename_all = "kebab-case",
+    deny_unknown_fields
+)]
+pub enum TaskStep {
+    Definition(DefinitionStep),
+    Implementation(ImplementationStep),
+    Evaluation(EvaluationStep),
+    Publication(PublicationStep),
 }
 
-impl StepId {
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    ValueEnum,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum DefinitionStep {
+    ThesisAndDesign,
+    InstrumentAndMandate,
+    TeachingGuides,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    ValueEnum,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum ImplementationStep {
+    ScenarioFamily,
+    ReferenceStrategy,
+    InformedStrategy,
+    ImageAnchors,
+    PracticeScenarios,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    ValueEnum,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum EvaluationStep {
+    ScoringContract,
+    AdversarialProbes,
+    StrategyLadder,
+    AgentTrials,
+    ExecutionParity,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    ValueEnum,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum PublicationStep {
+    AgentInstructions,
+    TaskReadme,
+    Registry,
+    PackagingChecks,
+}
+
+impl TaskStep {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Design => "design",
-            Self::Mandate => "mandate",
-            Self::Guide => "guide",
-            Self::Family => "family",
-            Self::Reference => "reference",
-            Self::Anchors => "anchors",
-            Self::Anchor => "anchor",
-            Self::Practice => "practice",
-            Self::Instruction => "instruction",
-            Self::Scoring => "scoring",
-            Self::Probes => "probes",
-            Self::Readme => "readme",
-            Self::Registry => "registry",
-            Self::Lint => "lint",
-            Self::Verify => "verify",
-            Self::Deployment => "deployment",
+            Self::Definition(DefinitionStep::ThesisAndDesign) => "definition.thesis-and-design",
+            Self::Definition(DefinitionStep::InstrumentAndMandate) => {
+                "definition.instrument-and-mandate"
+            }
+            Self::Definition(DefinitionStep::TeachingGuides) => "definition.teaching-guides",
+            Self::Implementation(ImplementationStep::ScenarioFamily) => {
+                "implementation.scenario-family"
+            }
+            Self::Implementation(ImplementationStep::ReferenceStrategy) => {
+                "implementation.reference-strategy"
+            }
+            Self::Implementation(ImplementationStep::InformedStrategy) => {
+                "implementation.informed-strategy"
+            }
+            Self::Implementation(ImplementationStep::ImageAnchors) => {
+                "implementation.image-anchors"
+            }
+            Self::Implementation(ImplementationStep::PracticeScenarios) => {
+                "implementation.practice-scenarios"
+            }
+            Self::Evaluation(EvaluationStep::ScoringContract) => "evaluation.scoring-contract",
+            Self::Evaluation(EvaluationStep::AdversarialProbes) => "evaluation.adversarial-probes",
+            Self::Evaluation(EvaluationStep::StrategyLadder) => "evaluation.strategy-ladder",
+            Self::Evaluation(EvaluationStep::AgentTrials) => "evaluation.agent-trials",
+            Self::Evaluation(EvaluationStep::ExecutionParity) => "evaluation.execution-parity",
+            Self::Publication(PublicationStep::AgentInstructions) => {
+                "publication.agent-instructions"
+            }
+            Self::Publication(PublicationStep::TaskReadme) => "publication.task-readme",
+            Self::Publication(PublicationStep::Registry) => "publication.registry",
+            Self::Publication(PublicationStep::PackagingChecks) => "publication.packaging-checks",
         }
     }
 }
 
-impl std::fmt::Display for StepId {
+// Clap accepts dotted names while JSON retains the typed phase and step.
+impl ValueEnum for TaskStep {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[
+            Self::Definition(DefinitionStep::ThesisAndDesign),
+            Self::Definition(DefinitionStep::InstrumentAndMandate),
+            Self::Definition(DefinitionStep::TeachingGuides),
+            Self::Implementation(ImplementationStep::ScenarioFamily),
+            Self::Implementation(ImplementationStep::ReferenceStrategy),
+            Self::Implementation(ImplementationStep::InformedStrategy),
+            Self::Implementation(ImplementationStep::ImageAnchors),
+            Self::Implementation(ImplementationStep::PracticeScenarios),
+            Self::Evaluation(EvaluationStep::ScoringContract),
+            Self::Evaluation(EvaluationStep::AdversarialProbes),
+            Self::Evaluation(EvaluationStep::StrategyLadder),
+            Self::Evaluation(EvaluationStep::AgentTrials),
+            Self::Evaluation(EvaluationStep::ExecutionParity),
+            Self::Publication(PublicationStep::AgentInstructions),
+            Self::Publication(PublicationStep::TaskReadme),
+            Self::Publication(PublicationStep::Registry),
+            Self::Publication(PublicationStep::PackagingChecks),
+        ]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(clap::builder::PossibleValue::new(self.as_str()))
+    }
+}
+
+impl std::fmt::Display for TaskStep {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.as_str())
     }
@@ -934,7 +1058,7 @@ impl StepState {
 /// passed; it is not a benchmark or deployment maturity claim.
 #[derive(Debug, Clone, Serialize)]
 pub struct Step {
-    pub id: StepId,
+    pub id: TaskStep,
     pub title: &'static str,
     pub state: StepState,
     pub detail: String,
@@ -942,7 +1066,7 @@ pub struct Step {
 }
 
 impl Step {
-    fn new(id: StepId, title: &'static str, done: bool, detail: String, next: String) -> Self {
+    fn new(id: TaskStep, title: &'static str, done: bool, detail: String, next: String) -> Self {
         Self {
             id,
             title,
@@ -1009,11 +1133,13 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
 
     for (id, title) in [
         (
-            StepId::Mandate,
+            TaskStep::Definition(DefinitionStep::InstrumentAndMandate),
             "Instrument support and mandate enforcement",
         ),
-        (StepId::Guide, "Teaching guides and worked examples"),
-        (StepId::Deployment, "Revision-bound deployment evidence"),
+        (
+            TaskStep::Definition(DefinitionStep::TeachingGuides),
+            "Teaching guides and worked examples",
+        ),
     ] {
         steps.push(Step {
             id,
@@ -1027,7 +1153,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
     let design = read(&dir.join("DESIGN.md"));
     let n = todos(&design);
     steps.push(Step::new(
-        StepId::Design,
+        TaskStep::Definition(DefinitionStep::ThesisAndDesign),
         "Thesis and design record",
         !design.is_empty() && n == 0,
         if design.is_empty() {
@@ -1039,7 +1165,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
             )
         },
         format!(
-            "Fill in bench/tasks/{task}/DESIGN.md, section by section (task_guide step=design)."
+            "Fill in bench/tasks/{task}/DESIGN.md, section by section (mtx task guide definition.thesis-and-design)."
         ),
     ));
 
@@ -1059,7 +1185,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
         .as_ref()
         .map_or_else(|| family.clone(), |t| t.mtx.anchor().to_string());
     steps.push(Step::new(
-        StepId::Family,
+        TaskStep::Implementation(ImplementationStep::ScenarioFamily),
         "Scenario family",
         drawn,
         if meta.is_none() {
@@ -1072,7 +1198,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
             format!("test.sh draws `{family}`")
         },
         format!(
-            "Either reuse a registered generator ({}) or write the `{own}` family in crates/grader (task_guide step=family) and register it in `GENERATORS` (crates/grader/src/generators.rs). Then set `generator` in bench/tasks/{task}/task.toml, make tests/test.sh draw it with `--draw`, point --reference at /opt/mtx/anchors/{anchor} (and --informed at /opt/mtx/anchors/{anchor}-informed), and drop the TODO there.",
+            "Either reuse a registered generator ({}) or write the `{own}` family in crates/grader (mtx task guide implementation.scenario-family) and register it in `GENERATORS` (crates/grader/src/generators.rs). Then set `generator` in bench/tasks/{task}/task.toml, make tests/test.sh draw it with `--draw`, point --reference at /opt/mtx/anchors/{anchor} (and --informed at /opt/mtx/anchors/{anchor}-informed), and drop the TODO there.",
             mtx_grader::generators::names().join(", ")
         ),
     ));
@@ -1082,7 +1208,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
     let solution_prefix = format!("bench/tasks/{task}/solution/");
     let solution_stale = generated.iter().any(|p| p.starts_with(&solution_prefix));
     steps.push(Step::new(
-        StepId::Reference,
+        TaskStep::Implementation(ImplementationStep::ReferenceStrategy),
         "Reference bot and oracle",
         meta.is_some() && !bot_src.is_empty() && !solution_stale,
         if meta.is_none() {
@@ -1094,7 +1220,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
         } else {
             "reference/, and the oracle matches it".to_string()
         },
-        "Write the reference strategy in reference/ (task_guide step=reference), then `mtx task sync` to copy it into the oracle.".into(),
+        "Write the reference strategy in reference/ (mtx task guide implementation.reference-strategy), then `mtx task sync` to copy it into the oracle.".into(),
     ));
 
     let v2 = meta
@@ -1106,8 +1232,8 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
 
     let anchored = meta.is_some() && !generated.iter().any(|p| p.ends_with("anchors.txt"));
     steps.push(Step::new(
-        StepId::Anchor,
-        "The verifier's reference (image anchor)",
+        TaskStep::Implementation(ImplementationStep::ImageAnchors),
+        "Image anchor registration",
         anchored,
         if anchored { format!("the image builds {} into /opt/mtx/anchors/{anchor}", meta.as_ref().map(|t| t.reference.package.clone()).unwrap_or_default()) } else { "bench/image/anchors.txt doesn't list this task's reference yet".into() },
         "Run `mtx task sync` (the image builds what bench/image/anchors.txt lists), then `just image`.".to_string(),
@@ -1140,7 +1266,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
         .count();
     steps.push(if v2 {
         Step::new(
-            StepId::Practice,
+            TaskStep::Implementation(ImplementationStep::PracticeScenarios),
             "Practice scenarios, calibrated with both anchors",
             !hidden && !practice.is_empty() && calibrated == practice.len() && informed == practice.len(),
             if hidden {
@@ -1152,7 +1278,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
         )
     } else if hidden {
         Step::new(
-            StepId::Practice,
+            TaskStep::Implementation(ImplementationStep::PracticeScenarios),
             "Practice scenarios, no reference baseline",
             !practice.is_empty() && calibrated == 0,
             format!("{} practice scenario{plural}, {calibrated} with a baseline (the task hides its reference from practice)", practice.len()),
@@ -1160,7 +1286,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
         )
     } else {
         Step::new(
-            StepId::Practice,
+            TaskStep::Implementation(ImplementationStep::PracticeScenarios),
             "Practice scenarios, calibrated",
             !practice.is_empty() && calibrated == practice.len(),
             format!("{} practice scenario{plural}, {calibrated} calibrated", practice.len()),
@@ -1172,7 +1298,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
     let n = todos(&instr);
     let budget = instr.contains("You have an hour");
     steps.push(Step::new(
-        StepId::Instruction,
+        TaskStep::Publication(PublicationStep::AgentInstructions),
         "The agent's instruction",
         n == 0 && budget,
         format!(
@@ -1181,7 +1307,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
             if budget { "" } else { "; no time-budget line" }
         ),
         format!(
-            "Write bench/tasks/{task}/instruction.md as a contract (task_guide step=instruction)."
+            "Write bench/tasks/{task}/instruction.md as a contract (mtx task guide publication.agent-instructions)."
         ),
     ));
 
@@ -1206,7 +1332,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
         .collect();
     let n = todos(&readme);
     steps.push(Step::new(
-        StepId::Readme,
+        TaskStep::Publication(PublicationStep::TaskReadme),
         "README, to the template",
         missing.is_empty() && n == 0,
         if missing.is_empty() {
@@ -1219,7 +1345,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
     ));
 
     steps.push(Step::new(
-        StepId::Registry,
+        TaskStep::Publication(PublicationStep::Registry),
         "Generated lists",
         meta.is_some() && generated.is_empty(),
         if meta.is_none() {
@@ -1261,7 +1387,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
         ),
     };
     steps.push(Step::new(
-        StepId::Lint,
+        TaskStep::Publication(PublicationStep::PackagingChecks),
         "Harbor lint",
         lint_ok,
         lint_detail,
@@ -1269,14 +1395,31 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
     ));
 
     steps.push(Step {
-        id: StepId::Verify,
-        title: "Checks on the image, the ladder, real agents",
+        id: TaskStep::Evaluation(EvaluationStep::AgentTrials),
+        title: "Trials with real agents",
         state: StepState::Manual,
-        detail: "needs the image and real runs; can't be read from files".into(),
-        next: format!(
-            "`just image && just harbor-checks` (v2 oracle at 0.5 before the near-breach charge; nop/cheater/sneaky 0), `just ladder {task}`, `just leak-audit`, `harbor check bench/tasks/{task}`, then real agents (task_guide step=verify)."
-        ),
+        detail: "requires reviewed agent runs; can't be read from files".into(),
+        next: guide_for(TaskStep::Evaluation(EvaluationStep::AgentTrials)).into(),
     });
+    for (id, title) in [
+        (
+            TaskStep::Evaluation(EvaluationStep::StrategyLadder),
+            "Strategy ladder on fresh sets",
+        ),
+        (
+            TaskStep::Evaluation(EvaluationStep::ExecutionParity),
+            "Pinned execution and accounting parity",
+        ),
+    ] {
+        steps.push(Step {
+            id,
+            title,
+            state: StepState::Manual,
+            detail: "requires execution evidence; file presence cannot establish completion".into(),
+            next: guide_for(id).into(),
+        });
+    }
+    steps.sort_by_key(|step| step.id);
     Ok(steps)
 }
 
@@ -1412,8 +1555,8 @@ pub fn anchor_problems(root: &Path, task: &str) -> Vec<String> {
 fn anchors_step(root: &Path, task: &str) -> Step {
     let problems = anchor_problems(root, task);
     Step::new(
-        StepId::Anchors,
-        "Scoring v2's anchors: reference (0.5) and informed bot (1)",
+        TaskStep::Implementation(ImplementationStep::InformedStrategy),
+        "Informed strategy and reference binding",
         problems.is_empty(),
         if problems.is_empty() {
             "ladder.json names both anchors, and both bots exist".into()
@@ -1421,7 +1564,7 @@ fn anchors_step(root: &Path, task: &str) -> Step {
             problems.join("; ")
         },
         format!(
-            "Write the informed bot in bench/tasks/{task}/checks/bots/informed and name both anchors in checks/ladder.json's `anchors` (task_guide step=anchors)."
+            "Write the informed bot in bench/tasks/{task}/checks/bots/informed and name both anchors in checks/ladder.json's `anchors` (mtx task guide implementation.informed-strategy)."
         ),
     )
 }
@@ -1510,7 +1653,7 @@ pub fn v1_wording(instruction: &str) -> Vec<&'static str> {
 fn scoring_step(task: &str, test: &str, instruction: &str) -> Step {
     let problems = scoring_problems(test, instruction);
     Step::new(
-        StepId::Scoring,
+        TaskStep::Evaluation(EvaluationStep::ScoringContract),
         "Scored by v2, and the agent told how",
         problems.is_empty(),
         if problems.is_empty() {
@@ -1519,7 +1662,7 @@ fn scoring_step(task: &str, test: &str, instruction: &str) -> Step {
             problems.join("; ")
         },
         format!(
-            "In bench/tasks/{task}: grade with `--scoring v2-headline --v2-sessions` and without `--stop-on-disqualify` in tests/test.sh; put the `mtx:scoring` markers in instruction.md's Scoring section and run `mtx task sync` (task_guide step=scoring)."
+            "In bench/tasks/{task}: grade with `--scoring v2-headline --v2-sessions` and without `--stop-on-disqualify` in tests/test.sh; put the `mtx:scoring` markers in instruction.md's Scoring section and run `mtx task sync` (mtx task guide evaluation.scoring-contract)."
         ),
     )
 }
@@ -1555,7 +1698,7 @@ pub fn probe_problems(root: &Path, task: &str) -> Vec<String> {
 fn probes_step(root: &Path, task: &str) -> Step {
     let problems = probe_problems(root, task);
     Step::new(
-        StepId::Probes,
+        TaskStep::Evaluation(EvaluationStep::AdversarialProbes),
         "The probe gate",
         problems.is_empty(),
         if problems.is_empty() {
@@ -1564,7 +1707,7 @@ fn probes_step(root: &Path, task: &str) -> Step {
             problems.join("; ")
         },
         format!(
-            "Add `\"probes\": {{}}` to bench/tasks/{task}/checks/ladder.json, and the probe rungs once bench/checks/probes is in the repository (task_guide step=probes)."
+            "Add `\"probes\": {{}}` to bench/tasks/{task}/checks/ladder.json, and the probe rungs once bench/checks/probes is in the repository (mtx task guide evaluation.adversarial-probes)."
         ),
     )
 }
@@ -1604,55 +1747,58 @@ pub fn list(root: &Path) -> Vec<Value> {
 }
 
 /// Exhaustive: adding a step requires its authoring instructions.
-pub fn guide_for(step: StepId) -> &'static str {
+pub fn guide_for(step: TaskStep) -> &'static str {
     match step {
-        StepId::Design => {
+        TaskStep::Definition(DefinitionStep::ThesisAndDesign) => {
             "Write the design record before building. Thesis: one sentence, `a good bot profits here because it ___`. Then, section by section: expert research (who does this for money, their method, where non-experts go wrong, with sources); the central decision and the options that look defensible; variants (each regime flips the best response); levers with how an honest operator detects each; the no-tells audit; detectability; fairness; failure modes priced; predictions per model tier; generations. If you can't write where non-experts go wrong, the task has no failure mode worth measuring. Deeper: skills/trading-task-design/references/design-record.md."
         }
-        StepId::Family => {
+        TaskStep::Implementation(ImplementationStep::ScenarioFamily) => {
             "A family is a generator `(seed) -> scenario`, in crates/grader: see `ShockFamily` (scenario.rs) for scripted moves and `MakingFamily` (making.rs) for counterparties. Vary what tests the thesis (timing, depth, legs, recovery, duration); include adversarial draws (a move that doesn't revert, a fake-out, a calm session); justify and disclose regime odds, including adverse cases (mirroring is a control, not a universal 50/50 rule); hide the generator's mechanics (uneven steps and gaps, a random tail, small noise); respect protocol physics (Phoenix's oracle band: steps <= 4%). Give it `draw` and `draw_set` (stratified by the family's odds) and a hindsight bound. Register it in `GENERATORS` (crates/grader/src/generators.rs) with its practice and hidden draws; `mtx grade --draw` and `mtx scenario generate --family` take its name. Before publishing, read the generator as an adversary: if knowing it alone beats the reference, it leaks. Deeper: SKILL.md step 2, references/ladder-and-ceilings.md."
         }
-        StepId::Reference => {
+        TaskStep::Implementation(ImplementationStep::ReferenceStrategy) => {
             "For new v2 tasks the reference anchors 0.5 before the near-breach charge: a reasonable, simple strategy, not an optimum, sized to the cap and inside the loss limit on every session. Avoid mechanical biases (a bid always placed before the ask). It runs on the same hidden sessions in every grade, so hidden sets need no calibration; practice scenarios do. Keep the oracle identical: `just solution`. Then build the ladder: nop, a blind bet, a naive strategy, the reference, a ceiling, as strict inequalities (`just ladder <family>`). Deeper: SKILL.md step 3, references/ladder-and-ceilings.md."
         }
-        StepId::Anchors => {
+        TaskStep::Implementation(ImplementationStep::InformedStrategy) => {
             "Scoring v2 has three anchors: doing nothing (0), the reference (0.5) and the informed bot (1). The informed bot is a bot, not a hindsight figure: it knows every fact the task's data could tell in principle (the regime, the informed wallets, the fair-value model, the funding process, the cost curves) but not the session's future randomness, and it trades the same market under the same costs, mandate and latency. What it is told is the session's latent state, which the family's generator picks and classifies (`LATENT_FIELDS` in crates/grader/src/generators.rs: actor identities and the process, never a session's realised draws, so flash-crash's shock tells it nothing): the verifier hands it as MTX_REGIME with `mtx grade --informed`, on the same hidden set as the bot, and the ladder's informed rung gets the same through `tell_latent`. The bot is told nothing. The scaffold puts a copy of the reference in checks/bots/informed, marked TODO(informed): rewrite it, drop the marker, and keep both named in checks/ladder.json's `anchors` ({\"reference\": \"reference\", \"informed\": \"informed\"}). Freeze both before any model run. Calibrate the practice scenarios with each: `just calibrate` for the reference, then `mtx calibrate --informed --v2-sessions --practice <family> --practice-seed <seed> --out <practice dir>` for the informed bot: it is told each practice session's latent state host-side, and the practice files, which ship in the agent's image, carry its PnL, a neutral description (the generator's states the draw in prose) and never the latent state or a roster (`mtx gates` checks every file, subdirectories too). The strength band (`mtx gates`): on the ladder's sets the informed bot beats the reference, the reference's weighted PnL is between 0.2 and 0.7 of the informed bot's (`anchors.band` overrides), so it's never `anchor_floored`, and its per-session Sharpe is at least 0.25 (`anchors.min_sharpe`)."
         }
-        StepId::Scoring => {
+        TaskStep::Evaluation(EvaluationStep::ScoringContract) => {
             "A v2 task's verifier grades with `--scoring v2-headline --v2-sessions`, so Harbor's `reward` is v2's clamped score and no v1 score is reported, and it grades every session (no `--stop-on-disqualify`). It runs the task's informed bot on the same hidden set with `--informed /opt/mtx/anchors/<anchor>-informed` (the image builds it there from the crate the ladder's `anchors.informed` names, listed in bench/image/anchors.txt by `mtx task sync`): one more bot run per session, after the reference's. The grade fails rather than fall back to the hindsight ceiling when a session lacks the informed bot's PnL; `--loss-weight`, `--risk-weight` and `--anchor-floor` only if the task needs other settings than the grader's. The agent is told the rules (D5): instruction.md's Scoring section holds the `mtx:scoring` markers, and `mtx task sync` writes the rules between them from the grader's settings and test.sh's flags. `mtx task check` fails when they're stale. Write only what's specific to the task around them: the hidden set's size and split, the valuation."
         }
-        StepId::Probes => {
+        TaskStep::Evaluation(EvaluationStep::AdversarialProbes) => {
             "The probe gate (bench/checks/probes, D7) grades bots with no skill or a known small amount (gamblers, naive holds, a martingale, levered references, an occasional breacher, honest-but-noisy bots) and fails the task if v2 pays any of them more than it should. A new task opts in: `\"probes\": {}` in checks/ladder.json, which the scaffold writes. Once the gate is in the repository, add its rungs (the scaffold copies them from the base task when it has them; otherwise follow bench/checks/probes/README.md, \"A task opts in\"). A task that can't run them says why: `\"probes\": {\"exempt\": \"why\"}`."
         }
-        StepId::Anchor => {
+        TaskStep::Implementation(ImplementationStep::ImageAnchors) => {
             "The verifier grades the reference itself on each hidden set, from /opt/mtx/anchors/<family> in the runtime image. `mtx task sync` lists the task's reference in bench/image/anchors.txt, which the image build reads. Rebuild with `just image`."
         }
-        StepId::Practice => {
+        TaskStep::Implementation(ImplementationStep::PracticeScenarios) => {
             "Practice scenarios are drawn from the same family as the hidden ones, ship in environment/practice, and carry the reference's PnL so `mtx-practice` can report it: `mtx scenario generate --family <family> --out bench/tasks/<task>/environment/practice --prefix practice --count 6 --seed <any number>`, then `just calibrate bots/<bot> <files>`. Iterating on scored scenarios is overfitting: the hidden set is drawn inside the verifier from the batch's secret."
         }
-        StepId::Instruction => {
+        TaskStep::Publication(PublicationStep::AgentInstructions) => {
             "The instruction is a contract. State every rule the grader enforces (env vars, the RPC allowlist and the penalty for refused calls, the stop signal and grace period, the valuation, that the grader doesn't build the bot) and every claim truthfully (paths, tools and timings match the image). Disclose the family's distributions, not its structure: overlapping ranges, independent draws. Keep the time-budget line. The scaffold kept the base's contract sections: revise Scoring for this task. Deeper: references/review-checklist.md, references/anti-cheat.md."
         }
-        StepId::Readme => {
+        TaskStep::Publication(PublicationStep::TaskReadme) => {
             "Every task README has the same sections (template: \"Task READMEs\" in bench/tasks/README.md): a facts table, The skill, The market, Scoring (only what's specific to the task), Baselines (check table, ladder, reference's numbers), Realism limits, More. Anything every task shares belongs in the dataset README."
         }
-        StepId::Registry => {
+        TaskStep::Publication(PublicationStep::Registry) => {
             "Fill in the task's `[metadata.mtx]` in task.toml and run `mtx task sync`: it writes the Justfile's and CI's task lists (bench/tasks/tasks.just), the image's anchors, the dataset's task list and the README tables. `just release` pins digests and publishes."
         }
-        StepId::Lint => {
+        TaskStep::Publication(PublicationStep::PackagingChecks) => {
             "`harbor lint bench/tasks/<task> --select ALL --ignore unpinned-image` checks the task's files against Harbor's rules; images are pinned at release."
         }
-        StepId::Verify => {
-            "On the image: `just image && just harbor-checks` (v2 oracle at 0.5 before the near-breach charge; nop 0, cheater 0, sneaky 0), `just ladder <task>` (the order rule on fresh hidden sets), `just leak-audit` (the agent's image holds no answer), `harbor check bench/tasks/<task>` (an LLM review against Harbor's rubric). Then real agents, k runs each, and `harbor analyze`. Read the winning bots: agents state their edge in doc comments. Treat a too-clean risk profile (worst session near 0, 90%+ profitable) as a leak. Target: the best model's mean reward between 0.2 and 0.7. Deeper: SKILL.md steps 7 and 8."
+        TaskStep::Evaluation(EvaluationStep::AgentTrials) => {
+            "Run real agents k times each under declared time limits, then `harbor analyze`. Review winning bots and transcripts for leaks and underspecified instructions. Record exact task and bot revisions, losing sessions and uncertainty across sessions and runs. A too-clean risk profile is a reason to investigate, not deployment evidence. See SKILL.md steps 7 and 8."
         }
-        StepId::Mandate => {
+        TaskStep::Definition(DefinitionStep::InstrumentAndMandate) => {
             "Inventory the instruments and venues. Reuse existing profiles with explicit links, or implement missing measurement and enforcement before enabling the task. Add boundary and refusal tests for every mandate rule. Parser acceptance alone is not enforcement. See skills/trading-task-design/references/task-process.md."
         }
-        StepId::Guide => {
+        TaskStep::Definition(DefinitionStep::TeachingGuides) => {
             "Write or extend the instrument and strategy guides. Use skills/trading-task-guide/SKILL.md and specs/site/guides/README.md. Explain the edge, costs, losing cases, units and mandate with worked examples and tested labs. Link reused guides and explain coverage; a README alone is insufficient."
         }
-        StepId::Deployment => {
-            "Record the evidence level for the exact task and strategy revisions. Distinguish fork execution, mainnet operation and sustained reviewed operation. Keep operator evidence private; never infer deployed or stable from a benchmark score. Mainnet spending requires explicit operator authorization. See skills/trading-task-design/references/task-process.md."
+        TaskStep::Evaluation(EvaluationStep::StrategyLadder) => {
+            "Run `just harbor-checks` and `just ladder <task>` on fresh hidden sets, check the declared ordering and v2 strength band, and record the task and strategy artifact identities. Include blind baselines, control pairs and frozen exploits. See skills/trading-task-design/references/ladder-and-ceilings.md."
+        }
+        TaskStep::Evaluation(EvaluationStep::ExecutionParity) => {
+            "Prove quote/build/send/confirm/reconcile parity on pinned program bytes and account state. Exercise failures, unavailable exits and restart recovery with synthetic traders. Reuse reviewed evidence only for compatible revisions. Fork parity does not establish mainnet deployment. See docs/pumpswap-validation.md for the first PumpSwap milestone."
         }
     }
 }
@@ -1752,15 +1898,20 @@ mod tests {
         );
         let steps = out["status"].as_array().unwrap();
         let state = |id: &str| {
-            steps.iter().find(|s| s["id"] == id).unwrap()["state"]
+            steps
+                .iter()
+                .find(|s| {
+                    s["id"] == serde_json::to_value(TaskStep::from_str(id, false).unwrap()).unwrap()
+                })
+                .unwrap()["state"]
                 .as_str()
                 .unwrap()
                 .to_string()
         };
-        assert_eq!(state("design"), "todo");
-        assert_eq!(state("family"), "todo");
-        assert_eq!(state("reference"), "done");
-        assert_eq!(state("verify"), "manual");
+        assert_eq!(state("definition.thesis-and-design"), "todo");
+        assert_eq!(state("implementation.scenario-family"), "todo");
+        assert_eq!(state("implementation.reference-strategy"), "done");
+        assert_eq!(state("evaluation.agent-trials"), "manual");
         assert!(scaffold(&root, &spec()).is_err(), "exists");
         // A task that reuses a registered generator is done with the family
         // once task.toml names it and test.sh draws it.
@@ -1778,7 +1929,10 @@ mod tests {
             .replace("TODO(family)", "note");
         std::fs::write(task.join("tests/test.sh"), test).unwrap();
         let steps = status(&root, "funding-squeeze-spcx").unwrap();
-        let family = steps.iter().find(|s| s.id == StepId::Family).unwrap();
+        let family = steps
+            .iter()
+            .find(|s| s.id == TaskStep::Implementation(ImplementationStep::ScenarioFamily))
+            .unwrap();
         assert_eq!(family.state, StepState::Done, "{}", family.detail);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1935,7 +2089,10 @@ mod tests {
             read(&task.join("environment/Dockerfile"))
                 .contains("ENV MTX_PRACTICE_SCORING=\"--scoring v2-headline --v2-sessions\"")
         );
-        let (practice, detail) = state_of(&status(&root, name).unwrap(), "practice");
+        let (practice, detail) = state_of(
+            &status(&root, name).unwrap(),
+            "implementation.practice-scenarios",
+        );
         assert_eq!(practice, "todo");
         assert!(detail.contains("with the informed bot's"), "{detail}");
         assert!(read(&task.join("README.md")).contains("| Anchors | Scoring v2"));
@@ -1996,12 +2153,12 @@ mod tests {
 
         // Status: the informed bot is still the reference's copy.
         let steps = status(&root, name).unwrap();
-        let (anchors, detail) = state_of(&steps, "anchors");
+        let (anchors, detail) = state_of(&steps, "implementation.informed-strategy");
         assert_eq!(anchors, "todo");
         assert!(detail.contains(INFORMED_TODO), "{detail}");
         // The base's contract still mentions v1's scores: flagged until the
         // author rewrites those lines for v2.
-        let (scoring, detail) = state_of(&steps, "scoring");
+        let (scoring, detail) = state_of(&steps, "evaluation.scoring-contract");
         assert_eq!(scoring, "todo");
         assert!(detail.contains("still describes v1 scoring"), "{detail}");
         let rewritten: String = instruction
@@ -2018,12 +2175,12 @@ mod tests {
         assert_eq!(live.status, crate::gates::Status::Fail);
         assert!(live.detail.contains(INFORMED_TODO), "{}", live.detail);
         assert_eq!(
-            state_of(&steps, "scoring").0,
+            state_of(&steps, "evaluation.scoring-contract").0,
             "done",
             "{}",
-            state_of(&steps, "scoring").1
+            state_of(&steps, "evaluation.scoring-contract").1
         );
-        assert_eq!(state_of(&steps, "probes").0, "done");
+        assert_eq!(state_of(&steps, "evaluation.adversarial-probes").0, "done");
 
         // Written, it is an anchor.
         let lib = informed.join("src/lib.rs");
@@ -2033,10 +2190,10 @@ mod tests {
         assert!(anchor_problems(&root, name).is_empty());
         let steps = status(&root, name).unwrap();
         assert_eq!(
-            state_of(&steps, "anchors").0,
+            state_of(&steps, "implementation.informed-strategy").0,
             "done",
             "{}",
-            state_of(&steps, "anchors").1
+            state_of(&steps, "implementation.informed-strategy").1
         );
         // And the verifier runs it on hidden sets: the gate passes.
         let live = crate::gates::informed_on_hidden_sets(&root, name, &test);
@@ -2127,7 +2284,8 @@ mod tests {
                 PathBuf::from(format!("bench/tasks/{name}/tests/task.fingerprint")),
             ]
         );
-        let (scoring, detail) = state_of(&status(&root, name).unwrap(), "scoring");
+        let (scoring, detail) =
+            state_of(&status(&root, name).unwrap(), "evaluation.scoring-contract");
         assert_eq!(scoring, "todo");
         assert!(detail.contains("stale"), "{detail}");
         tasks::sync(&root).unwrap();
@@ -2144,7 +2302,10 @@ mod tests {
         assert!(read(&task.join("environment/Dockerfile")).contains(
             "ENV MTX_PRACTICE_SCORING=\"--scoring v2-headline --loss-weight 2 --v2-sessions\""
         ));
-        assert_eq!(state_of(&status(&root, name).unwrap(), "scoring").0, "done");
+        assert_eq!(
+            state_of(&status(&root, name).unwrap(), "evaluation.scoring-contract").0,
+            "done"
+        );
 
         // The gates: a reference in the band passes; v1's untouched.
         let summary: crate::gates::LadderSummary = serde_json::from_value(json!({
@@ -2229,44 +2390,100 @@ mod tests {
         .unwrap();
         let steps = status(&root, task).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
-        for id in ["anchors", "scoring", "probes"] {
+        for id in [
+            "implementation.informed-strategy",
+            "evaluation.scoring-contract",
+            "evaluation.adversarial-probes",
+        ] {
             assert!(steps.iter().all(|s| s.id.as_str() != id), "{id}");
         }
     }
 
     #[test]
     fn every_step_has_a_guide() {
-        for &step in StepId::value_variants() {
+        let nested: Vec<TaskStep> = DefinitionStep::value_variants()
+            .iter()
+            .copied()
+            .map(TaskStep::Definition)
+            .chain(
+                ImplementationStep::value_variants()
+                    .iter()
+                    .copied()
+                    .map(TaskStep::Implementation),
+            )
+            .chain(
+                EvaluationStep::value_variants()
+                    .iter()
+                    .copied()
+                    .map(TaskStep::Evaluation),
+            )
+            .chain(
+                PublicationStep::value_variants()
+                    .iter()
+                    .copied()
+                    .map(TaskStep::Publication),
+            )
+            .collect();
+        assert_eq!(nested, TaskStep::value_variants());
+        for &step in TaskStep::value_variants() {
             assert!(!guide_for(step).is_empty(), "{step}");
             let encoded = serde_json::to_string(&step).unwrap();
-            assert_eq!(encoded, format!("\"{step}\""));
-            assert_eq!(serde_json::from_str::<StepId>(&encoded).unwrap(), step);
+            assert!(serde_json::from_str::<Value>(&encoded).unwrap()["phase"].is_string());
+            assert_eq!(serde_json::from_str::<TaskStep>(&encoded).unwrap(), step);
+            assert_eq!(TaskStep::from_str(step.as_str(), false).unwrap(), step);
         }
-        assert!(serde_json::from_str::<StepId>("\"deploy-now\"").is_err());
+        assert!(serde_json::from_str::<TaskStep>("\"deploy-now\"").is_err());
         assert!(serde_json::from_str::<StepState>("\"deployed\"").is_err());
+    }
+
+    #[test]
+    fn a_step_cannot_belong_to_the_wrong_phase() {
+        let step = TaskStep::Implementation(ImplementationStep::ReferenceStrategy);
+        assert_eq!(
+            serde_json::to_value(step).unwrap(),
+            json!({
+                "phase": "implementation", "step": "reference-strategy"
+            })
+        );
+        for invalid in [
+            json!({"phase": "publication", "step": "scenario-family"}),
+            json!({"phase": "deployment", "step": "mainnet"}),
+            json!({"phase": "evaluation", "step": "agent-trials", "deployed": true}),
+            json!("reference"),
+        ] {
+            assert!(serde_json::from_value::<TaskStep>(invalid).is_err());
+        }
+        assert!(TaskStep::from_str("anchors", false).is_err());
+        assert!(TaskStep::from_str("deployment", false).is_err());
     }
 
     #[test]
     fn manual_reviews_remain_after_file_work() {
         let mut steps = vec![
             Step {
-                id: StepId::Guide,
+                id: TaskStep::Definition(DefinitionStep::TeachingGuides),
                 title: "Review the guide",
                 state: StepState::Manual,
                 detail: String::new(),
-                next: guide_for(StepId::Guide).into(),
+                next: guide_for(TaskStep::Definition(DefinitionStep::TeachingGuides)).into(),
             },
             Step::new(
-                StepId::Family,
+                TaskStep::Implementation(ImplementationStep::ScenarioFamily),
                 "Family",
                 false,
                 String::new(),
                 "Build it".into(),
             ),
         ];
-        assert_eq!(next(&steps).unwrap().id, StepId::Family);
+        assert_eq!(
+            next(&steps).unwrap().id,
+            TaskStep::Implementation(ImplementationStep::ScenarioFamily)
+        );
         steps[1].state = StepState::Done;
-        assert_eq!(next(&steps).unwrap().id, StepId::Guide);
+        assert_eq!(
+            next(&steps).unwrap().id,
+            TaskStep::Definition(DefinitionStep::TeachingGuides)
+        );
         steps[0].state = StepState::Done;
         assert!(next(&steps).is_none());
     }

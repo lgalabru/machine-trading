@@ -610,12 +610,11 @@ enum TaskCommand {
     /// Where a task stands: each step to publication, done or not, with what
     /// to do next.
     Status { task: String },
-    /// The procedure for one step (design, family, reference, anchors,
-    /// anchor, practice, instruction, scoring, probes, readme, registry,
-    /// lint, verify, mandate, guide, deployment).
+    /// The procedure for one phase-qualified step, such as
+    /// implementation.reference-strategy.
     Guide {
         #[arg(value_enum)]
-        step: authoring::StepId,
+        step: authoring::TaskStep,
     },
     /// The repository's tasks.
     List,

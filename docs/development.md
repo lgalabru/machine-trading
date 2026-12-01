@@ -334,8 +334,10 @@ parity and evaluation evidence. Use the
 existing teaching material. A README alone does not complete that requirement.
 
 `mtx task status` reports typed checks, not a maturity badge. `done` means a
-file check passed; `manual` means evidence needs review. The `mandate`, `guide`
-and `deployment` steps explicitly expose those reviews. After unfinished file
+file check passed; `manual` means evidence needs review. Definition coverage,
+strategy-ladder, agent-trial and execution-parity reviews explicitly expose
+those obligations. Deployment
+evidence is separate from this authoring checklist. After unfinished file
 work, `next` points to a manual review instead of implying completion.
 The tool does not persist review decisions yet. Task evaluation and strategy
 deployment are separate evidence dimensions proposed in
@@ -387,10 +389,10 @@ instruction. `mtx task status <name>` says which steps are done;
 
 1. **Scaffold.** `mtx task new --name <skill>-<instrument> …` (or ask Claude
    Code), then `cargo update -w` to lock the new crates.
-2. **Design.** Fill in `DESIGN.md`, section by section (`guide design`).
+2. **Design.** Fill in `DESIGN.md`, section by section (`guide definition.thesis-and-design`).
 3. **Family.** Reuse a registered generator or write one; set it in
    `task.toml`, `tests/test.sh` (`--draw`) and `checks/ladder.json`
-   (`family`) (`guide family`).
+   (`family`) (`guide implementation.scenario-family`).
 4. **Anchors.** The reference (`reference/`) is the 0.5: a sound, simple
    strategy that uses its risk budget. The informed bot
    (`checks/bots/informed/`, a copy of the reference marked
@@ -399,7 +401,7 @@ instruction. `mtx task status <name>` says which steps are done;
    the verifier hands it with `mtx grade --informed` and the ladder with
    `tell_latent`) and nothing about the session's future randomness. Both stay named in `checks/ladder.json`'s `anchors`. Freeze
    both, and record their hashes in `DESIGN.md`, before any model run
-   (`guide anchors`).
+   (`guide implementation.informed-strategy`).
 5. **Calibrate.** Draw the practice scenarios, then calibrate them with the
    reference (`just calibrate`) and with the informed bot
    (`mtx calibrate --informed --v2-sessions --practice <family>
@@ -410,7 +412,7 @@ instruction. `mtx task status <name>` says which steps are done;
    is not a scenario, holds a latent or roster member, or has the generator's
    description, and warns for a v1 task's): every practice file carries
    both anchors' PnL, since `mtx-practice` scores practice by v2 too
-   (`guide practice`). `mtx task sync` writes the verifier's scoring flags
+   (`guide implementation.practice-scenarios`). `mtx task sync` writes the verifier's scoring flags
    into the task's `environment/Dockerfile` (`MTX_PRACTICE_SCORING`), which
    the image's `mtx-practice` passes to `mtx grade`, so the agent sees v2's
    score in practice and never v1's.
@@ -425,11 +427,11 @@ instruction. `mtx task status <name>` says which steps are done;
    any mention of the hindsight-bound reward or `skill`). Its Scoring
    section keeps the `mtx:scoring` markers: `mtx task sync` writes v2's rules
    between them from the grader's settings and the verifier's flags, and
-   `mtx task check` fails when they're stale (`guide scoring`).
+   `mtx task check` fails when they're stale (`guide evaluation.scoring-contract`).
 8. **Probe gate.** The ladder file's `"probes": {}` opts in; add the probe
-   rungs as `bench/checks/probes/README.md` says (`guide probes`).
+   rungs as `bench/checks/probes/README.md` says (`guide evaluation.adversarial-probes`).
 9. **README, registry, lint.** Write the README to the template, then
-   `mtx task sync` and `harbor lint` (`guide readme`, `guide lint`).
+   `mtx task sync` and `harbor lint` (`guide publication.task-readme`, `guide publication.packaging-checks`).
 10. **Gates.** `mtx gates <name> --fast` while building, then
     `mtx gates <name>` before a release: it refuses a v2 task without both
     anchors, with a reference outside the strength band (a floored one

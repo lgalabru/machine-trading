@@ -93,8 +93,11 @@ The loop:
 
 `task_status` uses typed step IDs and `done`, `todo`, `manual` states. `done`
 means the file check passed, not that the task is evaluated or deployed.
-Mandate, guide and deployment-evidence reviews remain manual and require
-recorded evidence; the tool cannot verify them from file presence.
+Definition coverage and evaluation reviews remain manual and require recorded
+evidence; the tool cannot verify them from file presence. Authoring is grouped
+into definition, implementation, evaluation and publication. Use phase-qualified
+CLI names such as `mtx task guide definition.teaching-guides`; MCP takes the
+phase/step object returned by status. Deployment evidence is separate.
 
 The scaffold starts the task as a copy of its base (`shocks`:
 flash-crash-nvda, `making`: market-making-cbrs), grading on the base's
