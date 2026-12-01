@@ -695,7 +695,8 @@ async fn warmed_admission_and_blockhash_perform_no_network_reads() {
 #[tokio::test]
 #[ignore = "explicit warmed admission latency measurement on the target filesystem"]
 async fn warmed_admission_latency_distribution() {
-    const SAMPLES: u32 = 1024;
+    // Cross a checkpoint so the maximum includes maintenance latency.
+    const SAMPLES: u32 = 2048;
     let key = Keypair::new();
     let mut config = config();
     config.portfolio_fee_lamports = u64::from(SAMPLES);
