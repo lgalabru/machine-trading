@@ -15,7 +15,7 @@ come from a treasury-unwind execution task.
 - Reporting results
 
 The numerical examples below are historical reference-normalized diagnostics.
-They are not the new-task headline: v2 anchors the reference at 0.5 and the
+They are not the new-task headline: the current scorer anchors the reference at 0.5 and the
 informed bot at 1 before penalties. Use `docs/grading.md` for scoring and
 retain the historical ratios only when comparing those experiments.
 

@@ -21,8 +21,8 @@ Skill is a rung's total PnL over the reference's on the same set: the
 reference is 1, doing nothing 0, and `hindsight` is the bound.
 
 - **The probe gate** (a task's `probes` section, see `../probes`): with it,
-  every rung is graded with `--scoring v2` against the reference's own run on
-  the same sessions, and the ladder checks where the probe bots land on the v2
+  every rung is graded with `--scoring diagnostic` against the reference's own run on
+  the same sessions, and the ladder checks where the probe bots land on the scoring
   score: gamblers and naive holds at most 0.02 over doing nothing, a breacher
   composed into runs of 1, 2 and 3 breach sessions no better than its clipped twin
   (the breach-rate penalty and the per-session floor), a crashing bot under the bot it wraps,

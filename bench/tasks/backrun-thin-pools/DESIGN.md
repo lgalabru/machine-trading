@@ -173,7 +173,7 @@ trigger's own slot, on chain, whenever it profits past its least. About a tenth 
   family, the searchers' rules and the ranges they are drawn from, SOL's
   reference price at the start and the ranges the other tokens' are drawn
   from (never their levels), the mandate, the transaction layer's ranking, the
-  limit's precision, and v2's scoring rules (`mtx task sync`).
+  limit's precision, and the scoring rules (`mtx task sync`).
 - **Learnable from practice:** eight practice sessions from a public seed,
   each with both anchors' PnL; their reports say what the best cycle after
   each trigger would have made and who took it.

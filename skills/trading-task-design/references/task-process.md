@@ -18,7 +18,7 @@ or not applicable with a reason. Link files and tests, not a check mark alone.
 | Teaching | Instrument and strategy guides, or reviewed reuse; worked examples, costs, risks, mandate mapping and tested labs |
 | Family | Seeded draws, justified odds, adverse and quiet regimes, no-tells audit and independent valuation |
 | Strategies | Frozen public reference and informed anchors, blind baselines, exploits and control pairs |
-| Evaluation | v2 gates, ladder order, uncertainty, agent runs, leakage review, reproducible artifact identities |
+| Evaluation | scoring gates, ladder order, uncertainty, agent runs, leakage review, reproducible artifact identities |
 | Publication | Agent instruction, README realism limits, site links, registry, image isolation and release checks |
 | Deployment | Separate evidence for the exact strategy, runtime, mandate and task revisions; never inferred from evaluation |
 
@@ -39,7 +39,7 @@ become mandate fields merely because a new venue needs them.
 4. Scaffold only from a compatible base. The current `shocks` and `making`
    bases are Phoenix tasks. Do not publish their generator under a PumpSwap name.
 5. Implement and calibrate family, anchors, mandate and failure cases together.
-   Follow the v2 checklist in `docs/development.md` and run the release gates.
+   Follow scoring checklist in `docs/development.md` and run the release gates.
 6. Record exact revisions and evidence. Open a PR describing capabilities and
    remaining gaps. Complete publication and deployment reviews independently.
 
@@ -56,7 +56,8 @@ evidence lives in the separate operating lifecycle, not this checklist.
 `task status` suggests unfinished file work first, then manual reviews.
 
 Gate reports show manual reviews as `not_run`. Their aggregate pass flag means
-no automated failure, not that every manual review passed.
+no automated failure, not that every manual review passed. Gate reports now
+make this explicit with `verdict: incomplete` until all checks are resolved.
 
 The current tool does not persist review decisions or verify evidence freshness.
 Do not call that limitation a completed lifecycle engine. The proposal is
@@ -72,3 +73,16 @@ No PumpSwap adapter, round-trip fixture, evaluated family or deployment is prove
 Before promotion, fill those gaps in order. A fork sell test cannot stand in for
 a buy/sell lifecycle. A guide cannot imply an implemented feature, and a mainnet
 success cannot repair a leaky benchmark. Keep operator records outside mtx.
+
+## Model new choices in types
+
+Use an enum for a closed set and group variants by their execution domain.
+Keep wire conversion at the boundary. Prefer `ScoringPlan::Headline` to a
+boolean combined with a freely chosen ceiling. Prefer `AuditOutcome` to
+calling both a missing measurement and a measured excess a breach.
+
+A submitted transaction is not execution evidence. An incomplete gate report
+is not a passed review. Add failure-path tests for these distinctions when a
+new task requires new infrastructure, and update `docs/CONTRACTS.md` before
+changing the public shape. Follow `docs/scoring-migration.md` for the one
+supported scorer; do not add another scoring implementation for a new task.

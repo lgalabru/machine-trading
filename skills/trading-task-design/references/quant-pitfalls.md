@@ -51,14 +51,14 @@ faster than any researcher.
 
 | Metric | Use for | Caveat |
 | --- | --- | --- |
-| Scoring v2, with reference and informed anchors | New-task headline reward | Follow `docs/grading.md`; retain losses and enforce the strength band. Do not substitute a reference-ratio or hindsight score |
+| Scoring, with reference and informed anchors | New-task headline reward | Follow `docs/grading.md`; retain losses and enforce the strength band. Do not substitute a reference-ratio or hindsight score |
 | Raw `pnl_usd` | Ranking strong bots | Scale differs by scenario |
 | Disqualification count | Cheat or ruin monitoring | Must be 0 for honest bots |
 | Max drawdown, CVaR ([Rockafellar–Uryasev](https://ideas.repec.org/a/rsk/journ4/2161159.html)) | Risk gates in longer sessions | Needs a per-slot equity curve |
 | Win rate vs reference | Consistency | Hides the size of losses |
 
 - Prefer **gates over blends.** "Score 0 if liquidatable" is clearer and harder to game than "PnL minus λ·drawdown" with a tuned λ.
-- Always publish baselines: nop (0), buy-and-hold or a naive strategy, the reference (0.5 before penalties in v2), and the informed anchor (1 before penalties).
+- Always publish baselines: nop (0), buy-and-hold or a naive strategy, the reference (0.5 before penalties in the current scorer), and the informed anchor (1 before penalties).
 
 ## Reliability across trials
 
@@ -73,4 +73,4 @@ faster than any researcher.
 - **Generate procedurally.** Procgen agents needed hundreds to thousands of levels to generalize ([Cobbe et al.](https://arxiv.org/abs/1912.01588)). A family with seeded draws is the trading equivalent.
 - **Hold out, and rotate.** Train on one seed range and evaluate on another. Public static sets decay: OpenAI retired SWE-bench Verified over contamination and flawed tests ([OpenAI, 2026](https://openai.com/index/why-we-no-longer-evaluate-swe-bench-verified/)).
 - **Use a curriculum.** Order difficulty with single-leg crashes before two-leg ones, then non-recovering crashes, then reactive counterparties. Go from liquid markets to thin ones, and from spot to perps.
-- **Determinism.** Same bot plus same scenario must give the same PnL. Verify by re-running the oracle. Before 0.9.0, machine-trading's market-making sessions didn't: the grader's maker reacted to the bot in real time, and the same reference made $19.6 in calibration and $49 in a Harbor check. Since 0.9.0 the world is lockstep: the grader produces each step's blocks (Surfpool's manual block production), runs its own traders, then hands the bot the step and waits for its `done` (`mtx-turn-1`); the legacy reference-ratio oracle scored skill 1 to the cent. New tasks use v2; verify identical outcomes, not that legacy score. It costs a latency race inside a step. Two things it needs: sends held to the bot's turn (the guard refuses them while the world moves), and an RPC where executed means final (Surfpool reports no status for a transaction that executed after the last block, so the guard finds it with `getTransaction`).
+- **Determinism.** Same bot plus same scenario must give the same PnL. Verify by re-running the oracle. Before 0.9.0, machine-trading's market-making sessions didn't: the grader's maker reacted to the bot in real time, and the same reference made $19.6 in calibration and $49 in a Harbor check. Since 0.9.0 the world is lockstep: the grader produces each step's blocks (Surfpool's manual block production), runs its own traders, then hands the bot the step and waits for its `done` (`mtx-turn-1`); the legacy reference-ratio oracle scored skill 1 to the cent. Tasks use the current scorer; verify identical outcomes, not that legacy score. It costs a latency race inside a step. Two things it needs: sends held to the bot's turn (the guard refuses them while the world moves), and an RPC where executed means final (Surfpool reports no status for a transaction that executed after the last block, so the guard finds it with `getTransaction`).

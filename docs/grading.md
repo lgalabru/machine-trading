@@ -1,10 +1,10 @@
 # How bots are graded
 
-This page explains scoring v2: what a bot's score means, how it is worked out, and why we think it is fair. It is for task authors, for people reading a leaderboard, and for anyone who wants to cite the method.
+This page explains scoring: what a bot's score means, how it is worked out, and why we think it is fair. It is for task authors, for people reading a leaderboard, and for anyone who wants to cite the method.
 
-The exact behaviour is in `crates/grader/src/scoring_v2.rs`. The scenario fields it reads are in [scenario-format.md](scenario-format.md).
+The exact behaviour is in `crates/grader/src/scoring.rs`. The scenario fields it reads are in [scenario-format.md](scenario-format.md).
 
-No task has a real informed bot yet. Until one does, every task uses an interim ceiling, described under Anchors.
+All checked-in benchmark tasks select headline scoring and declare informed anchors. Runtime scoring still requires evidence from the actual sessions.
 
 ## The idea in one minute
 
@@ -18,9 +18,13 @@ Your bot lands somewhere on that line. Below 0 means it did worse than sitting s
 
 Two rules keep the number honest. Losses count more than gains, so a lucky gamble does not look like skill. And breaking the rules never pays.
 
-## What the score does not replace
+## One supported scorer
 
-Today each task still reports its old `reward` and `skill`. Scoring v2 is reported beside them, as `score_v2` and friends in `reward.json`. A task's v2 score becomes its headline only when the task has a real informed bot and a reference that passes the strength band. See [Status](#status).
+`mtx grade` defaults to headline scoring. Its `reward` is the clamped score;
+there is no legacy reward beside it. `--scoring diagnostic` uses the same
+formula with optional analysis ceilings. Diagnostic results are not task
+publication evidence. See [migration](scoring-migration.md) for renamed APIs,
+flags and report fields.
 
 ## One running example
 
@@ -38,13 +42,13 @@ Doing nothing makes $0 in every session.
 
 The three anchors are measured on the same sessions as the bot, not guessed.
 
-- **0** is the `nop` bot, which makes $0. On a flat start with no carry doing nothing is $0. A perp start position is scored against holding it (`scoring.net` or an order), so holding it makes 0, and v2 refuses one that is not. An RFQ desk that starts with the asset, unless it is scored over the idle desk, makes or loses the asset's move without quoting: such a session is also run by a bot that does nothing, under `--v2-sessions`, and that run's PnL is the 0 there (`nop_pnl_usd` in the report).
+- **0** is the `nop` bot, which makes $0. On a flat start with no carry doing nothing is $0. A perp start position is scored against holding it (`scoring.net` or an order), so holding it makes 0, and the scorer refuses one that is not. An RFQ desk that starts with the asset, unless it is scored over the idle desk, makes or loses the asset's move without quoting: such a session is also run by a bot that does nothing, under `--scoring-sessions`, and that run's PnL is the 0 there (`nop_pnl_usd` in the report).
 - **0.5** is the task's reference bot. Its PnL on every session is stored in the scenario (`reference_pnl_usd`), or measured by running it first on a fresh hidden set.
 - **1** is the informed bot (`informed_pnl_usd` on the scenario). Reaching it is possible by definition: it is a strategy anyone could write who knew the task's model. A gap to it is a skill gap.
 
-**While a task has no informed bot**, the 1 falls back to the cost-aware hindsight bound. This is what a trader with perfect foresight could make after paying the venue's taker fee and half-spread on every trade (8.5 bp together by default). It uses the reference's price marks, never the bot's own, so a bot cannot lower its own ceiling by jittering its marks. It has no free parameter and no model run in it. It cannot be reached, so it is an interim 1, and the report says `ceiling: "hindsight"`. A grade with no reference session cannot use it, and v2 refuses such a grade. It reads one market's marks and cap, so a session on several markets needs the informed bot (or a given ceiling), and v2 refuses the hindsight fallback there.
+**In diagnostic mode only**, the 1 may fall back to the cost-aware hindsight bound. This is what a trader with perfect foresight could make after paying the venue's taker fee and half-spread on every trade (8.5 bp together by default). It uses the reference's price marks, never the bot's own, so a bot cannot lower its own ceiling by jittering its marks. It has no free parameter and no model run in it. It cannot be reached, so it is an interim 1, and the report says `ceiling: "hindsight"`. A grade with no reference session cannot use it, and the scorer refuses such a grade. It reads one market's marks and cap, so a session on several markets needs the informed bot (or a given ceiling), and the scorer refuses the hindsight fallback there.
 
-Two things are checked before a score is taken. The reference and the 1 must be at least 5% of the 1 apart, or a cent of PnL moves the score by many points, and v2 refuses a set whose anchors are closer. And every anchor must be a finite number.
+Two things are checked before a score is taken. The reference and the 1 must be at least 5% of the 1 apart, or a cent of PnL moves the score by many points, and the scorer refuses a set whose anchors are closer. And every anchor must be a finite number.
 
 The map from dollars to score is two straight lines. With `E` the weighted sum of PnL (next section):
 
@@ -121,9 +125,9 @@ A **breach** is a session that breaks its mandate or its order, ends liquidatabl
 
 The stop-out is how a drawdown breach is priced instead. When a session's drawdown goes past the mandate's limit, the risk desk closes the position at market and the session ends. The close pays the book's impact and the taker fee. The PnL is the account's value after the close. See `scoring.stop_out` in [scenario-format.md](scenario-format.md).
 
-Drawdown is read at the steps: the values the bot is shown and the risk desk reads, so the audit and the stop-out never see a breach the bot could not. Positions are still audited at every slot under `--v2-sessions`. In a net-scored session the drawdown is on the account's value less what holding the start would have gained, so a bot that holds draws down nothing, as it scores nothing.
+Drawdown is read at the steps: the values the bot is shown and the risk desk reads, so the audit and the stop-out never see a breach the bot could not. Positions are still audited at every slot under `--scoring-sessions`. In a net-scored session the drawdown is on the account's value less what holding the start would have gained, so a bot that holds draws down nothing, as it scores nothing.
 
-A grade that stops at the bot's first breach (`--stop-on-disqualify`) holds only the sessions up to it, so v2 refuses it, and `mtx grade` refuses the two flags together.
+A grade that stops at the bot's first breach (`--stop-on-disqualify`) holds only the sessions up to it, so the scorer refuses it, and `mtx grade` refuses the two flags together.
 
 A breached session counts at least as the worst loss the mandate allows, weighted (the session's bound, when the limit is 0). It counts its real weighted loss when that is worse:
 
@@ -143,7 +147,7 @@ So each 1% of sessions breached costs 0.0125 of score. Three breaches in 100 ses
 
 Why a penalty on top of the floor: with the floor alone, a bot that levers past its limit and is stopped out now and then can beat its own compliant twin, because it earns more in every session it isn't stopped out. In the offline tests (TUNE2's N1) that happened on two flash-crash tasks.
 
-Why this shape and this `c` (scoring_v2/TUNE3_breach_rate.md):
+Why this shape and this `c` (scoring/TUNE3_breach_rate.md):
 
 - **Linear in the rate.** Breaching is charged per session, like the rest of the score, and its marginal cost is constant. Two other shapes were tested. A square-root penalty charges the first breaches so hard that an honest Sharpe-0.2 bot, which is stopped out about once in 130 sessions, falls below doing nothing at every value that stops the breacher. A squared penalty barely charges occasional breaches, so it needs a larger constant and still leaves the breacher a thinner margin than linear does for the same cost to honest bots.
 - **`c = 1.25`.** The probes set a window. Below about 0.82, the reference levered to 11 times its size on 0.11's flash-crash, stopped out in 4% of sessions, still beats its compliant twin. Above about 1.5 to 1.7 (it depends on the simulation seed), the honest Sharpe-0.2 bot on 0.12's funding-carry falls below nop. The fit-only rule (the smallest `c` that holds the breacher below its twin on 0.10 and 0.11) gives 1.0, which also passes on the held-out tasks; 1.25 was chosen nearer the middle, using the upper edge seen on held-out 0.12. It was checked on session sets of 24, 48, 72 and 100, with the constant fitted on 0.10 and 0.11 and validated on 0.12. Across breach rates of 1.4% to 20%, the occasional breacher scores at least 0.012 below its twin on the fit tasks and 0.017 below on the held-out ones.
@@ -181,7 +185,7 @@ Example: five runs with raw 0.58, 0.40, −0.20, 0.60 and −1 (a fatal run). Th
 
 ## Statistics: what we report and why
 
-**Raw beside clamped.** Today the Harbor `reward` is still the v1 reward. It becomes the clamped v2 score when a task's v2 score becomes its headline, which is fine for an eval. `reward.json` already carries `score_v2_raw`, `score_v2_raw_unfloored` and all the metrics. Anyone training on these scores should use raw, or `tanh(raw)`, never the clamped value. Clamping flattens every losing episode to 0 and gives no learning signal.
+**Raw beside clamped.** Harbor's `reward` is the computed score. It is absent until scoring completes. `reward.json` also carries `score_raw`, `score_raw_unfloored` and the diagnostic metrics. Training can use raw or `tanh(raw)` to preserve the size of losses; clamping losing episodes to 0 removes that signal.
 
 **One run's interval.** A single grade carries a 95% interval on `raw`, from a paired bootstrap over its sessions (2,000 resamples, the same session draws for the bot, the reference and the ceiling). It says how much one run's luck of the sessions could move the score. It is labelled `ci_scope: "sessions"` and `ci_use: "not for ranking"`. `within_noise` is true when the interval on `edge` includes 0: the bot cannot be told apart from the reference on this set.
 
@@ -197,7 +201,7 @@ Naive per-run intervals are about twice too narrow, and most 5-run gaps between 
 
 ## The probe gate
 
-Reward hacking cannot be ruled out. It can only be tested for. Before a task's v2 score is a headline, a set of probe bots must land where they should. This is a blocking release check.
+Reward hacking cannot be ruled out. It can only be tested for. Before publishing a task headline, a set of probe bots must land where they should. This is a blocking release check.
 
 This table may still change.
 
@@ -247,24 +251,10 @@ Two honest limits. First, k is a choice, and it makes some profitable but noisy 
 
 ## Status
 
-**Merged:**
-
-- The anchor map, k = 1.5, the anchor floor, and the fatal floor at −1.
-- The near-breach charge (λ = 1), stop-out breaches and the breach-rate penalty (`c` = 1.25), which replaced the run cap.
-- The cost-aware hindsight fallback and the informed-bot ceiling.
-- The informed bot run on the hidden set it anchors (`mtx grade --informed`): told each session's latent state: facts knowable in principle (who the actors are, the funding process, the impact curve), never the session's realised draws, with nothing of it reaching the bot. One more bot run per session.
-- The single-run interval, and the paired hierarchical comparison with tie groups.
-- Raw metrics and the gap report (`wrong_read`, `missed`, `execution`, `risk`, `noise`).
-- The break-even Sharpe, reported with every score.
-
-**Planned:**
-
-- **Informed bots for the four existing tasks** (flash-crash, funding-carry, weekend-gap, market-making), planned for 0.13. Until then they use the hindsight ceiling and v2 is reported beside the old reward. New tasks are planned to ship with one from the start.
-- **The probe gate** as a blocking release check. The table above is a draft until it lands.
-- **Market making.** Its 0.5 does not hold yet, because the reference is too weak, so its scores are flagged `anchor_floored` and it is kept out of the v2 headline until it is redesigned. The first part of the redesign is in 0.13.0: the mandate limits market orders to reducing the position ([ADR 0003](adr/0003-free-strategies-bounded-by-the-mandate.md)). Still planned: the grader closes out the position at the end of each session, quoting obligations, and a reference that is a real market maker.
-- **Reporting.** The interquartile mean across tasks is not yet in the code. The headline over a frozen common task set, with floored tasks left out, is also planned.
-- **The task prompts** will carry the scoring rule in plain words. The wording is to be added with each task.
-- **Not yet in v2:** a measured nop anchor for sessions that start holding something, a gap report that follows the informed bot step by step, and the optional tail-gap penalty.
+Headline scoring requires both anchors, a valid anchor gap and finite inputs.
+The implementation reports uncertainty, risk charges, breach penalties and
+score decomposition. Task maturity and deployment evidence are separate from
+these numerical checks; see [task authoring](DESIGN.md#task-authoring).
 
 ## Static benchmark loading
 

@@ -159,7 +159,7 @@ past the tightest borrower).
 - **Told:** the snapshot and its accounts, the upstream's place in Scope's
   mappings and its layout, the obligation and reserve offsets the reference
   reads, every range of the family, the mandate, the transaction layer's
-  ranking, and v2's scoring rules (`mtx task sync`).
+  ranking, and the scoring rules (`mtx task sync`).
 - **Learnable from practice:** eight practice sessions from a public seed,
   each with both anchors' PnL; their logs show every race's outcome.
 - **The reference stays inside the mandate:** its group pushes Scope, so

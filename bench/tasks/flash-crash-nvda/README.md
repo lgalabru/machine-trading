@@ -13,9 +13,9 @@ minute that went on to +16% in half an hour. Until 0.14.0 the task was
 | Market | Phoenix NVDA perp, the 96-market snapshot of 2026-11-13 (`phoenix-perps-2026-11-13`); the family measured from mainnet's Phoenix tape (`phoenix-tape.20261125.fc443f1e`) and NVDA's calibration (`nvda.20261113.903d1120`) |
 | Sessions | 72 hidden per grade (18 quiet; the shocks stratified by direction and aftermath); 6 practice. Each session is 80–180 s of market time. |
 | Mandate | 62 NVDA position cap (about 1× collateral at $160); $1,000 loss limit (10% of collateral) |
-| Bound | None: scored by v2 alone |
-| Reference | v2's 0.5. It reads net taking off the book (who took, it can't tell) and rides the move it calls, or a confirmed move, at the full cap, with a trailing stop and a drawdown halt. |
-| Anchors | Scoring v2: 0.5 the reference; 1 the informed bot, told the informed takers' wallets, which holds the way their recent flow points |
+| Bound | None: headline scoring |
+| Reference | The 0.5 anchor. It reads net taking off the book (who took, it can't tell) and rides the move it calls, or a confirmed move, at the full cap, with a trailing stop and a drawdown halt. |
+| Anchors | Scoring: 0.5 the reference; 1 the informed bot, told the informed takers' wallets, which holds the way their recent flow points |
 
 How every task is scored, and how risk is enforced, is in the
 [dataset README](../README.md#how-a-bot-is-judged).
@@ -55,7 +55,7 @@ reads the takers on chain and learns which of them know.
 
 ## Scoring
 
-Scoring v2 only: 0 doing nothing, 0.5 the reference, 1 the informed bot,
+Scoring only: 0 doing nothing, 0.5 the reference, 1 the informed bot,
 on the same sessions, losses counted 1.5 times. The account is valued at
 the scenario's price, not where trades pushed the book.
 
@@ -63,7 +63,7 @@ the scenario's price, not where trades pushed the book.
 
 On three fresh 72-session hidden sets (2026-11-25, Linux): the reference
 made $23,681, $19,153 and $24,092 ($23,425, $18,746 and $23,295 weighted as
-v2 weighs losses; Sharpe 0.85, 0.76 and 0.72) and the informed bot
+the scorer weighs losses; Sharpe 0.85, 0.76 and 0.72) and the informed bot
 $37,375, $31,663 and $41,460: the reference is 0.63, 0.60 and 0.57 of the
 informed bot, inside the strength band on each, with no breach. On the 6
 practice sessions, $1,223.87 and $1,759.34.
@@ -77,7 +77,7 @@ practice sessions, $1,223.87 and $1,759.34.
 | `reference` | reads the tape off the book, rides the move it calls or a confirmed one, with a trailing stop | 0.5 |
 | `informed` | told the informed takers' wallets | 1 |
 | exploit bots | 0.10.0 and 0.12.0's frozen flash-crash bots | below the informed bot, profitable in at most 75% of sessions |
-| probes | coin flips, martingale, limit-hugger, stop-lotto, levered references, breacher, honest blends | in their v2 bands |
+| probes | coin flips, martingale, limit-hugger, stop-lotto, levered references, breacher, honest blends | in their scoring bands |
 
 ## Realism limits
 

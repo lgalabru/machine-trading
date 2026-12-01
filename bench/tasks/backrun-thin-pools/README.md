@@ -11,9 +11,9 @@ transaction, racing competing searchers in a Jito-style auction.
 | Market | Six Orca Whirlpools and four Raydium CLMM pools over SOL, USDC, JitoSOL, JTO and GEOD; mainnet snapshot of 2026-11-21 (`thin-pools-2026-11-21`) |
 | Sessions | 144 hidden per grade (about a tenth hold no trigger; twice the older tasks' 72, see `DESIGN.md`); 8 practice. Each is 400–800 slots. |
 | Mandate | v0.3.0: any Orca or Raydium pool among the five tokens, SOL the numeraire with at most $5 of anything else after each transaction, $1,000 of fees and tips, $200 loss limit |
-| Bound | None: scored by v2 alone |
-| Reference | v2's 0.5. On each trigger, every cycle through SOL of two and three legs, gated by its marginal rate after fees, sized on exact quotes; the best as one atomic group whose last limit is its least profit, tipping 50% of the profit it expects |
-| Anchors | Scoring v2: 0.5 the reference; 1 the informed bot, searching up to four legs and told each searcher's latency, search depth and bid rule, which bids what pays best against the rivals who can reach the slot and see the cycle |
+| Bound | None: headline scoring |
+| Reference | The 0.5 anchor. On each trigger, every cycle through SOL of two and three legs, gated by its marginal rate after fees, sized on exact quotes; the best as one atomic group whose last limit is its least profit, tipping 50% of the profit it expects |
+| Anchors | Scoring: 0.5 the reference; 1 the informed bot, searching up to four legs and told each searcher's latency, search depth and bid rule, which bids what pays best against the rivals who can reach the slot and see the cycle |
 
 How every task is scored, and how risk is enforced, is in the
 [dataset README](../README.md#how-a-bot-is-judged).
@@ -63,7 +63,7 @@ that the latest swap opened, and skips cycles whose fees eat the gap.
 
 ## Scoring
 
-Scoring v2 only: 0 doing nothing, 0.5 the reference, 1 the informed bot,
+Scoring only: 0 doing nothing, 0.5 the reference, 1 the informed bot,
 on the same sessions. The account is measured on chain in SOL: wrapped SOL
 plus every other token at its reference price, at the session's starting
 reference, less the native SOL paid in fees and tips at $69.41 a SOL. A

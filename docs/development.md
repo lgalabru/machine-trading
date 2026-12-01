@@ -134,8 +134,9 @@ git add bench/results/0.11.0 && git commit && git push  # the push publishes the
    the batch's secret (`.seed`, owner-only), and one Harbor job per model.
    Every trial of a batch is graded on the same hidden set, drawn from the
    secret inside the verifier. At the end it checks the secret is in no job
-   file, then prints the report (`bench/report.py`): skill by model and task,
-   with 90% intervals.
+   file, then prints the report (`bench/report.py`): headline scores by model and task,
+   with 90% intervals over runs. Use `mtx bench rescore` for paired
+   comparisons over sessions and runs.
    - **Machine:** any; an idle one is faster. Sessions run on no clock, so
      load makes a grade slower, not different (see `--replay` above for the
      limit). A trial takes about 8 CPUs
@@ -270,8 +271,7 @@ no calibration, because the verifier grades the reference on them every
 time. Record the change in [the changelog](../bench/tasks/CHANGELOG.md).
 
 **Versions.** Every grade report carries `versions`: the task's fingerprint
-(`mtx task fingerprint <task>`), a hash of the scoring spec (v1's, or v2's
-with its settings). The fingerprint hashes what changes what a task
+(`mtx task fingerprint <task>`), a hash of the scoring spec and its settings. The fingerprint hashes what changes what a task
 measures: `task.toml` without its cosmetic keys, `instruction.md`,
 `tests/test.sh`, the practice scenarios, the anchors' sources, the
 generator's parameters and a draw as large as the verifier's, every file of
@@ -314,7 +314,7 @@ change that alters what the anchors do moves it, and so the fingerprint.
   commit both files. The family parameters and `GRADER_VERSION` come from the
   running `mtx`, so use one built from the checkout.
 
-When a scoring constant changes, bump `CODE_VERSION` (v2) or `V1_CODE_VERSION`
+When a scoring constant changes, bump `CODE_VERSION`
 and re-pin the spec hash test. `bench publish`, `review`, `compare` and
 `rescore` refuse to mix trials of one task with different versions, or with
 none, unless `--allow-version-mismatch` is given (the output then lists the
@@ -356,7 +356,7 @@ A task is one folder, `bench/tasks/<name>/`:
 | `task.toml` | Harbor's task, and `[metadata.mtx]`: the scenario `generator` (a name in `mtx_grader::generators`), the text of the README tables, the leak-audit needles, an `anchor` name if two tasks share a generator, and `component_anchors = true` for a task whose anchors must run as strategy components (requests for quotes reach only components), which the image then builds for `wasm32-wasip2` too |
 | `reference/` | The reference bot's crate (a workspace member): the verifier scores against it |
 | `solution/` | The oracle's copy of `reference/`, written by `mtx task sync` |
-| `checks/` | `ladder.json` (rungs, order rules, the `anchors` and `probes` a v2 task names), `rungs/` (rungs that run a bot), `bots/` (ladder bots' crates; `bots/informed` is a v2 task's informed bot) and `exploits/` (the frozen exploit bots) |
+| `checks/` | `ladder.json` (rungs, order rules, the `anchors` and `probes` a task names), `rungs/` (rungs that run a bot), `bots/` (ladder bots' crates; `bots/informed` is a task's informed bot) and `exploits/` (the frozen exploit bots) |
 | `environment/`, `tests/`, `instruction.md`, `README.md`, `DESIGN.md` | As the [task template](../bench/tasks/README.md#task-readmes) |
 
 A task that draws an existing generator touches no shared file: copy a
@@ -377,12 +377,12 @@ skill, which Claude Code loads in this repo. Write the task's README to
 
 ### The new-task checklist
 
-A new task's one score is [scoring v2](../bench/tasks/README.md#scoring-v2),
-from day one: its Harbor `reward` is v2's clamped score, with no v1 score
-beside it, and it isn't released until both anchors are ready (no fallback
-to v1 or to the hindsight ceiling). `mtx task new` scaffolds it that way:
-`headline = "v2"` in `[metadata.mtx]`, a verifier that grades with
-`--scoring v2-headline --v2-sessions` and grades every session, the informed bot's slot, a ladder that names both
+A new task's one score is [scoring](../bench/tasks/README.md#scoring),
+from day one: its Harbor `reward` is the clamped score, and it isn't
+released until both anchors are ready. Headline scoring requires the
+informed anchor. `mtx task new` scaffolds it that way:
+`headline = "headline"` in `[metadata.mtx]`, a verifier that grades with
+`--scoring headline --scoring-sessions` and grades every session, the informed bot's slot, a ladder that names both
 anchors and opts into the probe gate, and the scoring rules in the
 instruction. `mtx task status <name>` says which steps are done;
 `mtx task guide <step>` says how to do one.
@@ -404,18 +404,17 @@ instruction. `mtx task status <name>` says which steps are done;
    (`guide implementation.informed-strategy`).
 5. **Calibrate.** Draw the practice scenarios, then calibrate them with the
    reference (`just calibrate`) and with the informed bot
-   (`mtx calibrate --informed --v2-sessions --practice <family>
+   (`mtx calibrate --informed --scoring-sessions --practice <family>
    --practice-seed <seed> --out <practice dir>`, which redraws the set and
    tells the informed bot each session's latent state host-side; the files
    keep only its PnL and a neutral description, since the generator's own
-   states the draw in prose; `mtx gates` fails a v2 task's practice file that
+   states the draw in prose; `mtx gates` fails a task's practice file that
    is not a scenario, holds a latent or roster member, or has the generator's
-   description, and warns for a v1 task's): every practice file carries
-   both anchors' PnL, since `mtx-practice` scores practice by v2 too
+   description): every practice file carries
+   both anchors' PnL, since `mtx-practice` scores practice with the same formula
    (`guide implementation.practice-scenarios`). `mtx task sync` writes the verifier's scoring flags
    into the task's `environment/Dockerfile` (`MTX_PRACTICE_SCORING`), which
-   the image's `mtx-practice` passes to `mtx grade`, so the agent sees v2's
-   score in practice and never v1's.
+   the image's `mtx-practice` passes to `mtx grade`, so practice uses the same scoring contract.
 6. **Strength band.** `just ladder <name>`: on its sets, the informed bot
    beats the reference, the reference's loss-weighted PnL is 0.2 to 0.7 of
    the informed bot's (so it is never `anchor_floored`), and its
@@ -423,9 +422,9 @@ instruction. `mtx task status <name>` says which steps are done;
    `anchors.min_sharpe` adjust them, with a reason in `DESIGN.md`). If the
    reference misses, change the reference or the market, never the band.
 7. **Instruction.** Write `instruction.md` as a contract that describes
-   scoring v2 only (the scaffold keeps the base task's other sections: drop
+   scoring only (the scaffold keeps the base task's other sections: drop
    any mention of the hindsight-bound reward or `skill`). Its Scoring
-   section keeps the `mtx:scoring` markers: `mtx task sync` writes v2's rules
+   section keeps the `mtx:scoring` markers: `mtx task sync` writes the scoring rules
    between them from the grader's settings and the verifier's flags, and
    `mtx task check` fails when they're stale (`guide evaluation.scoring-contract`).
 8. **Probe gate.** The ladder file's `"probes": {}` opts in; add the probe
@@ -433,7 +432,7 @@ instruction. `mtx task status <name>` says which steps are done;
 9. **README, registry, lint.** Write the README to the template, then
    `mtx task sync` and `harbor lint` (`guide publication.task-readme`, `guide publication.packaging-checks`).
 10. **Gates.** `mtx gates <name> --fast` while building, then
-    `mtx gates <name>` before a release: it refuses a v2 task without both
+    `mtx gates <name>` before a release: it refuses a task without both
     anchors, with a reference outside the strength band (a floored one
     included), with stale scoring rules, or whose verifier doesn't run the
     informed bot on the hidden set (`--informed`, from where the image

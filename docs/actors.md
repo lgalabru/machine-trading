@@ -77,7 +77,7 @@ the pool's, listed first in `Library::wallets` (role `pool`).
 
 ## Telling the informed bot who is who
 
-The task's informed bot (scoring v2's 1) may be told the session's identity
+The task's informed bot (scoring's 1) may be told the session's identity
 and process facts, never its realised draws (`docs/gates.md`). Who is who is
 the session's own addresses, which come from the grade's secret, so a hidden
 set can't write them down. Its latent state (`mtx_grader::latent::Latent`)

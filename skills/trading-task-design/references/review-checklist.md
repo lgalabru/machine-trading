@@ -35,7 +35,7 @@ trading-specific.
 
 ## Scoring
 
-- [ ] Both anchors run on the scored set; practice is calibrated separately. Reference satisfies the v2 strength band and declared ladder rules; losing sessions are retained.
+- [ ] Both anchors run on the scored set; practice is calibrated separately. Reference satisfies strength band and declared ladder rules; losing sessions are retained.
 - [ ] Valuation reads on-chain state only.
 - [ ] Position size is capped in the contract and enforced by the grader, and the reference trades up to the cap. *Prevents a reward that measures leverage instead of skill.*
 - [ ] Raw PnL and per-scenario scores reported alongside the reward.
@@ -64,7 +64,7 @@ trading-specific.
 
 ## Checks
 
-- [ ] `just harbor-checks`: v2 oracle at 0.5 before the near-breach charge; nop, cheater and sneaky = 0; informed anchor and strength band verified.
+- [ ] `just harbor-checks`: the oracle at 0.5 before the near-breach charge; nop, cheater and sneaky = 0; informed anchor and strength band verified.
 - [ ] `harbor check bench/tasks/<name>` passes the rubric (or each FAIL is understood).
 - [ ] Real agents run with `-k 3` or more; best-model mean roughly 0.2–0.7, reported with bootstrap intervals (sessions and runs) and the time limit.
 - [ ] Infrastructure failures voided and re-run, not scored 0.

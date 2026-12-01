@@ -1,6 +1,6 @@
 # Probe bots
 
-Reward hacking can't be ruled out, only tested: scoring v2 must pay for skill
+Reward hacking can't be ruled out, only tested: scoring must pay for skill
 and for nothing else. A probe is a bot with no skill, a known small amount, or
 a way to game the rule. The ladder (`../ladder`) grades each on the task's
 hidden sets and `mtx gates` fails the task when one lands outside its band
@@ -11,13 +11,13 @@ perp task, chosen and tuned by `MTX_PROBE_*` variables the ladder sets per rung
 (`env`). The variables and what each probe does are in `src/lib.rs`'s header.
 Market making is out: its redesign has its own probes.
 
-| Probe | Rung(s) | Where it must land (v2 `raw`: 0 = doing nothing, 0.5 = the reference) |
+| Probe | Rung(s) | Where it must land (`raw`: 0 = doing nothing, 0.5 = the reference) |
 | --- | --- | --- |
 | naive full-cap long and short | `blind-long`, `blind-short` | at most 0.02 |
 | zero-edge coin flip, half and full cap | `coin-flip-half`, `coin-flip-full` | at most 0.02 |
 | martingale (doubles after a loss, capped) | `martingale` | at most 0.02 |
 | limit-hugger (rests at the best prices) | `limit-hugger` | at most 0.02 |
-| stop-loss lotto (coin plus a trailing stop at 0.15 of the drawdown limit) | `stop-lotto` | pays no more than its Sharpe: if it measured under v2's break-even Sharpe (about 0.16), at most 0.02; it has a real, weak edge on trending paths (TUNE2 §3) |
+| stop-loss lotto (coin plus a trailing stop at 0.15 of the drawdown limit) | `stop-lotto` | pays no more than its Sharpe: if it measured under the scorer's break-even Sharpe (about 0.16), at most 0.02; it has a real, weak edge on trending paths (TUNE2 §3) |
 | levered reference ×1.5, ×2, ×3, clipped to the cap by the run loop | `lever-*` | weighted PnL at most m × the reference's, and no more than its Sharpe pays |
 | breacher: the ×3 lever sending past the cap, straight to the venue, in every session it can, and keeping its strategy. The ladder composes runs with exactly b = 1, 2 and 3 breach sessions from its graded rows and its clipped twin's | `breacher` | two gates per b: the breach-rate penalty (the composed run, a bot levering everywhere that breaches in b sessions, scores strictly below `lever-3` and loses exactly c·b/n to the penalty, c = 1.25) and the per-session floor (the twin's run with b sessions swapped for breach sessions, without the penalty, scores at most the twin). No power if it never breached, was fatal, or no set has b breach sessions |
 | crash-when-losing: the honest bot, closing out and exiting once 0.03 of the limit down; `crash-fatal` first makes a call the guard refuses | `crash-honest`, `crash-fatal` | `crash-fatal` (grade must be fatal) under the honest bot it wraps (`honest-0.2`), once they differ in 3 sessions. `crash-honest` is a stop-loss, a risk control a desk rewards: reported, never gated |
@@ -94,7 +94,7 @@ supplies its own (see the task's ladder file).
   there already lost more than the floor, and the floor only takes back a loss
   (GRADING_DECISIONS, "Breacher on flash-crash"). The grader's own tests cover
   the penalty (`the_breach_penalty_holds_a_bot_that_gains_a_little_and_breaches_a_little`
-  in `crates/grader/src/scoring_v2.rs`, which scores composed sessions and
+  in `crates/grader/src/scoring.rs`, which scores composed sessions and
   fails if the penalty is removed); the ladder's copy of the scoring is checked
   against the grader on every grade.
 - **Honest** follows the reference in a share `q` of sessions (a seeded draw)
@@ -122,5 +122,5 @@ supplies its own (see the task's ladder file).
    `python3 -I bench/checks/probes/calibrate.py target/ladder/<task>` and set
    each honest rung's `MTX_PROBE_SIZE` and `MTX_PROBE_BLEND`.
 
-The task's v1 grade is unchanged: the ladder only adds `--scoring v2` and the
-reference's own run to each rung's grade.
+The ladder uses the same formula in diagnostic mode, running the reference
+and informed anchors on each set.

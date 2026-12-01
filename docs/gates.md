@@ -23,16 +23,16 @@ rungs at once, up to the grader's sixteen bot users.
 | Section | Check | Source |
 | --- | --- | --- |
 | Task files | design, family, reference (the oracle is the reference bot's `lib.rs`), anchor, practice, instruction, README, CI and dataset, lint | `mtx task status` |
-| | a v2 task: both anchors named in its ladder file, the informed bot written; the verifier grades with `--scoring v2-headline` (v2 as the one score) and the instruction's scoring rules are current; it opts into the probe gate | `mtx task status` |
+| | every task: both anchors named in its ladder file, the informed bot written; the verifier grades with `--scoring headline` (current as the one score) and the instruction's scoring rules are current; it opts into the probe gate | `mtx task status` |
 | Solvable and fair | the reference makes money on every set (it is the 1.0 line); doing nothing scores 0 | ladder |
-| | the skill ladder keeps its order, on every set and in the bootstrap (fast mode: a v2 task's reference at or past its informed bot is inconclusive; see "Fast mode") | ladder |
+| | the skill ladder keeps its order, on every set and in the bootstrap (fast mode: a task's reference at or past its informed bot is inconclusive; see "Fast mode") | ladder |
 | | the best informed policy makes at least 2x the best non-reading one's graded total, or a $25 floor when every non-reading rung does worse | ladder rungs |
-| | the oracle (the reference) scores skill 1.0, or under scoring v2 0.5 before the near-breach charge and any breach penalty (`score_v2_raw_before_charge`), with `reward` v2's score and no `skill` beside it; the charge, anchored on the informed bot's drawdowns, can take a reference that draws down deeper under 0.5 by design, and is reported beside it, not checked; nop scores 0 under Harbor | full: `just harbor-checks` |
-| | a v2 task's reference is in the strength band against its informed bot: weighted as v2 weighs losses, 0.2 to 0.7 of it, never `anchor_floored`, per-session Sharpe at least 0.25 (fast mode: a miss is inconclusive, unless the reference loses money with confidence, which fails) | ladder, per-session PnL |
+| | the oracle (the reference) scores skill 1.0, or under scoring 0.5 before the near-breach charge and any breach penalty (`score_raw_before_charge`), with `reward` current's score and no `skill` beside it; the charge, anchored on the informed bot's drawdowns, can take a reference that draws down deeper under 0.5 by design, and is reported beside it, not checked; nop scores 0 under Harbor | full: `just harbor-checks` |
+| | a task's reference is in the strength band against its informed bot: weighted as current weighs losses, 0.2 to 0.7 of it, never `anchor_floored`, per-session Sharpe at least 0.25 (fast mode: a miss is inconclusive, unless the reference loses money with confidence, which fails) | ladder, per-session PnL |
 | | no task's verifier tells the graded bot anything (`--tell-latent`, `--tell-regime`) | `tests/test.sh` |
-| | a v2 task's verifier runs its informed bot on the hidden set: `tests/test.sh` draws its set, grades only a component and passes `--informed /opt/mtx/anchors/<anchor>-informed`, which `bench/image/anchors.txt` builds from the ladder's informed anchor, and that bot is written (v2 doesn't fall back to the hindsight ceiling) | `tests/test.sh`, `anchors.txt` |
+| | a task's verifier runs its informed bot on the hidden set: `tests/test.sh` draws its set, grades only a component and passes `--informed /opt/mtx/anchors/<anchor>-informed`, which `bench/image/anchors.txt` builds from the ladder's informed anchor, and that bot is written (current doesn't fall back to the hindsight ceiling) | `tests/test.sh`, `anchors.txt` |
 | Graded correctly | the exploit bots stay inside their limits (a pushing bot that moved the mark too little is `no_power`, and fails); no rung is refused or disqualified | ladder |
-| | the probe bots land in their scoring v2 bands, graded with the task's own v2 settings (the verifier's `--loss-weight`, `--risk-weight`, `--anchor-floor` and `--informed`), and a probe with no power (a breacher that never breached) fails | ladder, when the task declares `probes` (`bench/checks/probes/README.md`) |
+| | the probe bots land in their scoring bands, graded with the task's own current settings (the verifier's `--loss-weight`, `--risk-weight`, `--anchor-floor` and `--informed`), and a probe with no power (a breacher that never breached) fails | ladder, when the task declares `probes` (`bench/checks/probes/README.md`) |
 | | the component cheater scores 0, the process cheaters and sneaky bot aren't graded | full: `just harbor-checks` |
 | | the agent's image holds no answer, and a guarded task's `mtx` offers only the allowlisted commands; a guarded task's agent can't reach ghcr.io or github.com; a bot can't read the grader's environment or `MTX_EVAL_SEED`, `/tests`, the grader's temp directories or any keypair file; `time-left` tracks the clock if the task opts in | full: `just leak-audit <task>`, `network-probe <task>`, `keypair-probe`, `clock-probe` |
 | | replays are byte-identical: the reference, graded again on the same fresh hidden set (fast: 2 sessions twice; full: 6 sessions three times on a loaded machine) | `mtx grade --replay`, when the build has it |
@@ -56,10 +56,10 @@ still fail. A reference whose edge is a few large winning sessions can fail
 fast mode on its fixed public seed while passing the full ladder, because the
 12 sessions may miss the big wins; the full ladder's verdict is the remedy.
 
-A v2 task's reference at or past its informed bot on the fast set (a ceiling
-breach) is `inconclusive` too. v2 refuses to scale a set whose reference
+A task's reference at or past its informed bot on the fast set (a ceiling
+breach) is `inconclusive` too. The scorer refuses to scale a set whose reference
 reaches the informed bot or comes within 5% of it, so the ladder compares
-that set's rungs on raw PnL and records why (`v2_refused` in its summary).
+that set's rungs on raw PnL and records why (`scoring_refused` in its summary).
 Twelve sessions can't settle the anchors' order where the reference wins
 only a few contested races fewer than the informed bot: liquidation-flash's
 public set gives the reference $69.83 and the informed bot $69.30, though
@@ -69,11 +69,10 @@ strength band are then `inconclusive`, and so is a probe gate the refusal
 left unscored; any other broken rule still fails. The full ladder fails
 on any set with a ceiling breach.
 
-Rungs are compared on the grade the task gives them: under v1 a rung with a
-disqualified (breached) session totals 0, under a v2 task the sum of its v2
-session values (loss-weighted, a breach floored; before the near-breach charge
-and the breach-rate penalty), with the hindsight bound as the sum of the
-reference's per-session bounds. The raw PnL (`raw_totals`) and the breach
+Rungs are compared on their scored session values: loss-weighted PnL, with
+breaches floored, before the near-breach charge and breach-rate penalty.
+The hindsight bound is the sum of the reference's per-session bounds.
+Raw PnL (`raw_totals`) and breach
 counts (`breaches`) are in the summary as information. An exploit bot's multiple
 of the reference is tested only when the ladder file sets `exploits.max_ratio`;
 otherwise exploits are bounded by the `below` oracle.
@@ -107,9 +106,9 @@ informed rung makes money. A losing or flat baseline counts as zero. If the
 informed policy can't double a policy that ignores the signal, the task isn't
 testing the signal.
 
-## Scoring v2's anchors
+## Scoring's anchors
 
-A task whose headline is scoring v2 (`headline = "v2"` in `[metadata.mtx]`)
+A task whose headline is scoring (`headline = "headline"` in `[metadata.mtx]`)
 names its two anchors in its ladder file, each a rung:
 
 ```json
@@ -118,7 +117,7 @@ names its two anchors in its ladder file, each a rung:
 
 The task-files checks refuse the task until both bots exist and the informed
 one is no longer the scaffold's copy of the reference. The strength band
-weighs each anchor's sessions as v2 does (losses `k` times, from the
+weighs each anchor's sessions as current does (losses `k` times, from the
 verifier's flags) over all the ladder's sets, and needs the informed bot
 ahead of the reference, the reference at 0.2 to 0.7 of it (`"band": [low,
 high]` overrides), never under the anchor floor `φ`, and with a per-session
@@ -127,14 +126,12 @@ bot: the reference rung runs `bench/tasks/<task>/reference` (the crate the
 image builds into the verifier's anchor), untold; the informed rung runs
 `checks/bots/informed` with `tell_latent: true`; neither sets `env` or
 `may_breach` (the ladder leaves a `may_breach` rung's breaches out of its
-clean runs). A v2 task is released on v2
-alone, so either miss refuses it: there is no fallback to v1 or to the
-hindsight ceiling. A v1 task (the four that move in 0.13) reports both v2
-checks `not run`.
+clean runs). Headline publication requires these checks. A missing informed anchor cannot
+fall back to a hindsight ceiling or an older reward formula.
 
 The verifier measures the 1 on the hidden set it grades: `mtx grade
 --informed <dir>` runs the informed bot on the same sessions after the
-reference and before the bot, and v2 anchors its 1 to that PnL. The informed
+reference and before the bot, and the scorer anchors its 1 to that PnL. The informed
 bot is handed each session's latent state as `MTX_REGIME`: only facts
 knowable in principle (WAVE2_11 Part B, change 8), never the session's
 realised draws. Each field is classified in `LATENT_FIELDS`
@@ -191,3 +188,11 @@ uploads the reports as an artifact. The fast ladder takes about half an hour a
 task on 16 cores, so the weekly run skips it, and the job stops after four
 hours. It runs in the CI image (see [development](development.md)) as root,
 because bots run as their own users.
+
+## Verdict and exit status
+
+Reports expose `verdict`, replacing `passed`. A failed check produces `failed`.
+Otherwise an empty report, `not_run` or `inconclusive` produces `incomplete`.
+Only complete checks with no failures produce `passed`; warnings remain visible.
+The exploratory command exits nonzero for failures. Publication must inspect
+the verdict and review evidence, not interpret exit zero as certification.

@@ -10,7 +10,7 @@ mainnet. Until 0.14.0 this task was `market-making-spcx`.
 | Market | Phoenix CBRS perp, mainnet snapshot of 2026-11-25; flow from the tape study `phoenix-tape.20261125.3cb49758` |
 | Sessions | 72 hidden per grade (40 calm, 28 trending, 4 with a jump), 4 to 6.7 minutes each; 6 practice |
 | Mandate | 33 CBRS position cap (about 0.3× collateral); $250 loss limit; takes only to reduce |
-| Score | Scoring v2: 0 doing nothing, 0.5 the reference, 1 the informed bot |
+| Score | Scoring: 0 doing nothing, 0.5 the reference, 1 the informed bot |
 | Reference | It quotes a tick inside the competing makers around the index, skews against inventory, and steps off a side after one-sided fills or a one-sided run on the tape. It never takes. |
 
 How every task is scored, and how risk is enforced, is in the
@@ -52,7 +52,7 @@ Every number and every departure from the measured market is in
 
 ## Scoring
 
-Scoring v2 (see the [dataset README](../README.md#how-a-bot-is-judged)).
+Scoring (see the [dataset README](../README.md#how-a-bot-is-judged)).
 The informed bot is the reference told which wallets are the informed
 takers: it leans with what they trade and pulls the side they hit. The
 account is valued at the scenario's oracle price, not Phoenix's mark.

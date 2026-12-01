@@ -533,7 +533,7 @@ The grader disqualifies a session, whatever its PnL, when the bot:
 5. wrote a file the grader reports its grade in.
 
 On today's tasks, **one disqualified session scores the whole grade 0**. A
-task on scoring v2 (`docs/grading.md`) prices a breach instead: the session
+task on scoring (`docs/grading.md`) prices a breach instead: the session
 counts as at least the mandate's whole loss limit lost, and the run's score
 falls with its share of breached sessions. Each task's README gives its
 score, its account, its mandate and its market.
