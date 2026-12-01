@@ -124,3 +124,8 @@ Both admission paths reject durable nonce shapes. Maintenance adds no network
 call to warmed admission. A checkpoint occasionally adds a bounded snapshot sync.
 Old binaries cannot read the extended ledger; rollback requires a compatible
 binary, never restoration of an older accounting snapshot after live activity.
+
+Traits are not a process sandbox. An untrusted decision worker must not receive
+wallet keys or writable runtime control access. A trusted broker authenticates
+its proposals, records decisions and executes only validated actions. Parameter
+or model changes create new policy revisions and invalidate outstanding proposals.
