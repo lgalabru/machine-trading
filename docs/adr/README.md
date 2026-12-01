@@ -15,3 +15,4 @@ change a decision, supersede its record rather than editing it.
 | [0006](0006-append-risk-events.md) | Append durable risk events instead of rewriting the ledger | Accepted |
 
 | [0007](0007-cache-risk-evidence.md) | Refresh fee and balance evidence outside hosted submission | Accepted |
+| [0008](0008-bounded-identical-transaction-delivery.md) | Recover delivery with bounded identical signed transactions | Accepted |
