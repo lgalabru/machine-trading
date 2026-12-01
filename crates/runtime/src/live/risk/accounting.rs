@@ -1,0 +1,78 @@
+//! Receipt flows and fee settlement are one durable, idempotent event.
+use mtx_core::risk::accounting::Settlement;
+use sha2::{Digest, Sha256};
+use solana_transaction::Signature;
+
+use super::{Authority, Event, State};
+
+impl Authority {
+    pub(super) fn settle(
+        &mut self,
+        signature: Signature,
+        receipt: Settlement,
+    ) -> Result<(), String> {
+        let key = signature.to_string();
+        let record = self
+            .state
+            .records
+            .get(&key)
+            .ok_or("unreserved settlement")?;
+        let digest = digest(&receipt)?;
+        if let Some(previous) = record.settlement_digest {
+            return if previous == digest {
+                Ok(())
+            } else {
+                Err("conflicting accounting receipt".into())
+            };
+        }
+        if record.fee_paid_lamports.is_some() {
+            return Err("legacy fee settlement cannot establish economic provenance".into());
+        }
+        let validation = self
+            .state
+            .check_receipt(&key, receipt.network_fee_lamports)
+            .and_then(|()| {
+                self.state
+                    .accounting
+                    .settled(&record.wallet, &record.strategy, &receipt)
+                    .map(|_| ())
+                    .map_err(str::to_string)
+            });
+        if let Err(error) = validation {
+            self.persist(Event::Fault)?;
+            return Err(error);
+        }
+        self.persist(Event::Settlement {
+            signature: key,
+            receipt,
+        })
+    }
+}
+
+impl State {
+    pub(super) fn apply_settlement(
+        &mut self,
+        signature: &str,
+        receipt: &Settlement,
+    ) -> Result<(), String> {
+        let record = self.records.get(signature).ok_or("unreserved settlement")?;
+        if record.fee_paid_lamports.is_some() || record.settlement_digest.is_some() {
+            return Err("duplicate settlement in journal".into());
+        }
+        let next = self
+            .accounting
+            .settled(&record.wallet, &record.strategy, receipt)?;
+        let digest = digest(receipt)?;
+        self.apply_receipt(signature, receipt.network_fee_lamports)?;
+        self.accounting = next;
+        self.records
+            .get_mut(signature)
+            .expect("settled record")
+            .settlement_digest = Some(digest);
+        Ok(())
+    }
+}
+fn digest(receipt: &Settlement) -> Result<[u8; 32], String> {
+    let bytes = serde_json::to_vec(receipt).map_err(|error| error.to_string())?;
+    Ok(Sha256::digest(bytes).into())
+}

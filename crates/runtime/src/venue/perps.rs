@@ -325,12 +325,27 @@ impl Seat for PerpSeat {
             .inner
             .plan_cancel_all()
             .map_err(|e| e.to_string())?;
-        self.exits()
+        let signature = self
+            .exits()
             .inner
             .execute_confirmed(&plan, &self.exits().keypair)
             .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        *lock(&self.last) = Some(signature.to_string());
+        Ok(())
+    }
+
+    async fn verify_flat(&self) -> SeatResult {
+        let signature = lock(&self.last)
+            .clone()
+            .ok_or("no host exit receipt for recovery")?
+            .parse()
+            .map_err(|_| "invalid recovery signature")?;
+        self.exits()
+            .inner
+            .recovery_after(signature)
+            .await?
+            .require_flat()
     }
 
     async fn reduce_position(&self, side: Side, size: f64, limit: f64) -> SeatResult {

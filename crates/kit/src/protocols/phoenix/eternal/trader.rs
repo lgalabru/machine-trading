@@ -6,6 +6,8 @@
 //! [`TransactionSigner`], and every transaction is simulated right before it
 //! is signed ([`chain::execute`](crate::chain::execute)).
 
+#[path = "recovery.rs"]
+mod recovery;
 use std::sync::Arc;
 
 use phoenix_rise::{
@@ -16,6 +18,7 @@ use phoenix_rise::{
     },
     math::Side as PhoenixSide,
 };
+pub use recovery::RecoveryEvidence;
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 use solana_pubkey::Pubkey;
 use solana_transaction::Signature;

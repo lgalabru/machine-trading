@@ -428,6 +428,12 @@ pub trait Seat: Send + Sync {
     /// Reduce exposure with venue enforcement and confirmed execution. A
     /// stale position must never turn this into a new position in the other
     /// direction. Unsupported venues refuse instead of using an ordinary take.
+    /// Establish flat and order-free state from finalized venue evidence after
+    /// the last host exit. Unsupported venues must not infer proof from a float.
+    async fn verify_flat(&self) -> SeatResult {
+        Err("finalized venue recovery evidence unsupported".into())
+    }
+
     async fn reduce_position(&self, side: Side, size: f64, limit: f64) -> SeatResult {
         let _ = (side, size, limit);
         Err("venue-enforced position reduction unsupported".into())

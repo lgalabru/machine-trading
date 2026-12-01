@@ -494,6 +494,14 @@ fn merge_token_balances(
             .find(|b| b.account_index == index)
             .map(side)
             .transpose()?;
+        if let (Some((_, before)), Some((_, after))) = (&pre_side, &post_side)
+            && (before.mint != after.mint || before.owner != after.owner)
+        {
+            return Err(ChainError::Decode {
+                what: "token balance",
+                detail: "mint or owner changed within receipt".into(),
+            });
+        }
         let (mint, owner) = match (&pre_side, &post_side) {
             (_, Some((_, s))) | (Some((_, s)), None) => (s.mint, s.owner),
             (None, None) => unreachable!("index came from one of the lists"),

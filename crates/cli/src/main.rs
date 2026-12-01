@@ -1988,9 +1988,9 @@ async fn run() -> Result<()> {
         }
         #[cfg(feature = "host")]
         Command::Wallet(command) => {
-            let report = wallet::run(command).await?;
+            let (report, shortfall) = wallet::run(command).await?;
             let output = serde_json::to_string_pretty(&report)?;
-            if report.funding == mtx_kit::chain::funding::Funding::Shortfall {
+            if shortfall {
                 println!("{output}");
                 std::process::exit(2);
             }

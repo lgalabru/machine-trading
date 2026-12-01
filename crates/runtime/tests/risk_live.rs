@@ -120,6 +120,16 @@ async fn real_fees_are_reserved_finalized_and_preserved_on_restart() {
     let status = authority.lock().unwrap().status().unwrap();
     assert_eq!(status.portfolio.paid_lamports, fee);
     assert_eq!(status.portfolio.reserved_lamports, 0);
+    let accounting = status.accounting.unwrap();
+    assert_eq!(accounting.totals.receipts, 1);
+    assert_eq!(accounting.totals.network_fee_lamports, fee);
+    assert_eq!(accounting.totals.native_before_fee.debits, 1_000_000);
+    let inventory =
+        mtx_kit::chain::inventory::inspect(&format!("http://127.0.0.1:{RPC_PORT}"), payer.pubkey())
+            .await
+            .unwrap();
+    assert_eq!(inventory.native_lamports, 2_000_000_000 - 1_000_000 - fee);
+    assert!(inventory.tokens.is_empty());
     let guard = GuardedChain::new(
         reader.clone(),
         reader.clone(),

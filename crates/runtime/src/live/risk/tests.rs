@@ -10,7 +10,7 @@ fn signature() -> Signature {
     bytes[..8].copy_from_slice(&NEXT.fetch_add(1, Ordering::Relaxed).to_le_bytes());
     Signature::from(bytes)
 }
-fn config() -> Config {
+pub(super) fn config() -> Config {
     let directory = std::env::temp_dir().join(format!(
         "mtx-risk-{}-{}",
         std::process::id(),
@@ -1278,4 +1278,104 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
             .is_err()
     );
     state.validate(&state.config).unwrap();
+}
+
+#[test]
+fn economic_receipts_are_atomic_idempotent_and_survive_checkpoints() {
+    use mtx_core::risk::accounting::{Asset, BalanceChange, Settlement};
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let id = signature();
+    let wallet = Pubkey::default();
+    let receipt = Settlement {
+        slot: 50,
+        network_fee_lamports: 3,
+        succeeded: true,
+        changes: vec![BalanceChange {
+            account: wallet.to_string(),
+            asset: Asset::Native,
+            before: 100,
+            after: 90,
+        }],
+    };
+    {
+        let mut guard = authority.lock().unwrap();
+        guard
+            .reserve("first", &wallet, id, [1; 32], 4, 100)
+            .unwrap();
+        guard.settle(id, receipt.clone()).unwrap();
+        guard.settle(id, receipt.clone()).unwrap();
+        let mut conflict = receipt.clone();
+        conflict.changes[0].after = 89;
+        assert!(guard.settle(id, conflict).is_err());
+        assert_eq!(guard.state.accounting.totals.receipts, 1);
+        assert_eq!(guard.state.accounting.totals.native_before_fee.debits, 7);
+        assert_eq!(guard.status().unwrap().portfolio.paid_lamports, 3);
+        guard.checkpoint().unwrap();
+    }
+    drop(authority);
+    let restored = Authority::open(config).unwrap();
+    let mut guard = restored.lock().unwrap();
+    guard.settle(id, receipt).unwrap();
+    assert_eq!(guard.state.accounting.totals.receipts, 1);
+    guard.state.validate(&guard.state.config).unwrap();
+}
+
+#[test]
+fn fee_migration_preserves_paid_costs_requires_hold_and_exact_sequence() {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let mut next = config.clone();
+    next.portfolio_fee_lamports = 30;
+    next.wallets.values_mut().for_each(|v| *v = 30);
+    next.strategies.values_mut().for_each(|v| *v = 30);
+    next.exit_reserve = Some(mtx_core::risk::ExitReserve {
+        fee_lamports: 10,
+        pending: 1,
+    });
+    {
+        let mut guard = authority.lock().unwrap();
+        assert!(guard.configure(0, next.clone()).is_err());
+        let id = signature();
+        guard
+            .reserve("first", &Pubkey::default(), id, [1; 32], 5, 100)
+            .unwrap();
+        guard.hold(true).unwrap();
+        let sequence = guard.state.sequence;
+        assert!(guard.configure(sequence, next.clone()).is_err());
+        guard.reconcile(id, 4).unwrap();
+        assert!(guard.configure(0, next.clone()).is_err());
+        let sequence = guard.state.sequence;
+        guard.configure(sequence, next.clone()).unwrap();
+        assert_eq!(guard.state.portfolio.budget().committed, 4);
+        assert!(guard.state.portfolio.is_held());
+    }
+    drop(authority);
+    assert!(
+        Authority::open(config).is_err(),
+        "old external configuration must not revert funding"
+    );
+    let restored = Authority::open(next).unwrap();
+    let guard = restored.lock().unwrap();
+    assert_eq!(guard.state.portfolio.budget().committed, 4);
+    assert_eq!(guard.state.portfolio.budget().limit, 30);
+    assert!(guard.state.portfolio.is_held());
+}
+
+#[test]
+fn fee_migration_rejects_lost_scope_history_faults_and_insufficient_reserve() {
+    let authority = Authority::open(config()).unwrap();
+    let mut guard = authority.lock().unwrap();
+    guard.hold(true).unwrap();
+    let mut next = guard.state.config.clone();
+    next.wallets.clear();
+    let sequence = guard.state.sequence;
+    assert!(guard.configure(sequence, next).is_err());
+    let mut next = guard.state.config.clone();
+    next.state = next.state.with_file_name("reset.json");
+    assert!(guard.configure(sequence, next).is_err());
+    let next = guard.state.config.clone();
+    guard.persist(Event::Fault).unwrap();
+    let sequence = guard.state.sequence;
+    assert!(guard.configure(sequence, next).is_err());
 }

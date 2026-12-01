@@ -4,6 +4,7 @@
 //! must be validated before use and durably committed before transmission.
 //! It is not a durable journal, transaction validator or signing boundary.
 
+pub mod accounting;
 pub mod decision;
 
 use serde::{Deserialize, Serialize};
@@ -144,6 +145,33 @@ impl RiskEnforcer {
                 return Err(Rejection::Budget);
             }
         }
+        Ok(())
+    }
+
+    /// Change capacity without resetting receipts, reservation identity or faults.
+    /// The owning authority must authorize and durably journal this operation.
+    pub fn reconfigure(&mut self, limit: u64, pending_max: u32) -> Result<(), Rejection> {
+        if self.faulted {
+            return Err(Rejection::Held);
+        }
+        if pending_max == 0
+            || pending_max > PENDING_MAX
+            || self.pending.len() > pending_max as usize
+        {
+            return Err(Rejection::Capacity);
+        }
+        let used = self
+            .budget
+            .committed
+            .checked_add(self.reserved_total)
+            .ok_or(Rejection::Overflow)?;
+        if limit < used {
+            return Err(Rejection::Budget);
+        }
+        self.budget.limit = limit;
+        self.pending_max = pending_max;
+        self.validate()?;
+        assert_eq!(self.budget.limit, limit);
         Ok(())
     }
 
@@ -457,6 +485,11 @@ pub struct FeeScopeStatus {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeeRiskStatus {
+    /// Finalized receipt flows. Missing on older runtimes; not a wallet valuation.
+    #[serde(default)]
+    pub accounting: Option<Box<accounting::Summary>>,
+    #[serde(default)]
+    pub inventory: Option<Box<std::collections::BTreeMap<String, accounting::InventoryStatus>>>,
     pub portfolio: FeeScopeStatus,
     pub wallets: std::collections::BTreeMap<String, FeeScopeStatus>,
     pub strategies: std::collections::BTreeMap<String, FeeScopeStatus>,

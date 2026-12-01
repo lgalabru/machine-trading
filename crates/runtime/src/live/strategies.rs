@@ -112,6 +112,11 @@ pub struct ControlConfig {
     /// each such read makes the node read every account: refused.
     #[serde(default)]
     pub rpc_scans: bool,
+    /// Dedicated indexed endpoint for wallet inventory. This does not enable
+    /// the strategy's general account scans. No worker is started when absent
+    /// unless `rpc_scans` already declares the main endpoint indexed.
+    #[serde(default)]
+    pub inventory_rpc_url: Option<String>,
     /// Lending obligations watched without touching them, each told as an
     /// `obligation` and its reserves' prices as `reserve`
     /// (`live::lending`): none by default.
@@ -1089,7 +1094,17 @@ impl Manager {
             .risk
             .clone()
             .map(super::risk::Authority::open)
-            .transpose();
+            .transpose()
+            .and_then(|authority| {
+                let inventory_url = config
+                    .inventory_rpc_url
+                    .as_deref()
+                    .or_else(|| config.rpc_scans.then_some(config.rpc_url.as_str()));
+                if let (Some(authority), Some(url)) = (&authority, inventory_url) {
+                    super::risk::Authority::start_inventory(authority, url)?;
+                }
+                Ok(authority)
+            });
         Self {
             risk,
             config,
@@ -1925,7 +1940,10 @@ impl Manager {
             };
         }
         // Only a command that changes something rewrites the desired state.
-        let changes = !matches!(command, Command::Status | Command::RiskHold { .. });
+        let changes = !matches!(
+            command,
+            Command::Status | Command::RiskHold { .. } | Command::RiskConfigure { .. }
+        );
         let done = match command {
             Command::Status | Command::Markets | Command::RiskStatus => Ok(()),
             Command::RiskHold { held } => self
@@ -1942,6 +1960,25 @@ impl Manager {
                         .lock()
                         .expect("risk authority poisoned")
                         .hold(held)
+                        .map_err(invalid)
+                }),
+            Command::RiskConfigure {
+                expected_sequence,
+                config,
+            } => self
+                .risk
+                .as_ref()
+                .map_err(|error| invalid(error.clone()))
+                .and_then(|authority| {
+                    authority
+                        .as_ref()
+                        .ok_or_else(|| invalid("risk admission not configured".into()))
+                })
+                .and_then(|authority| {
+                    authority
+                        .lock()
+                        .expect("risk authority poisoned")
+                        .configure(expected_sequence, *config)
                         .map_err(invalid)
                 }),
             Command::Pause { name, orders } => {

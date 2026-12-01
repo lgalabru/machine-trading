@@ -112,6 +112,11 @@ pub enum Command {
     RiskHold { held: bool },
     /// Shared fee budgets, reservations and holds.
     RiskStatus,
+    /// Explicit fee limit migration. Requires held, reconciled state and exact sequence.
+    RiskConfigure {
+        expected_sequence: u64,
+        config: Box<crate::risk::FeeRiskConfig>,
+    },
     /// Every strategy and how it is doing.
     Status,
     /// The markets the runtime watches (`control.watch`), as a survey
@@ -152,6 +157,7 @@ pub enum Command {
 pub enum CommandKind {
     RiskHold,
     RiskStatus,
+    RiskConfigure,
     Status,
     Markets,
     Pause,
@@ -167,6 +173,7 @@ impl Command {
     pub fn kind(&self) -> CommandKind {
         match self {
             Command::RiskStatus => CommandKind::RiskStatus,
+            Command::RiskConfigure { .. } => CommandKind::RiskConfigure,
             Command::RiskHold { .. } => CommandKind::RiskHold,
             Command::Status => CommandKind::Status,
             Command::Markets => CommandKind::Markets,
@@ -194,6 +201,7 @@ impl CommandKind {
             CommandKind::Remove => "remove",
             CommandKind::Kill => "kill",
             CommandKind::RiskStatus => "risk_status",
+            CommandKind::RiskConfigure => "risk_configure",
             CommandKind::RiskHold => "risk_hold",
         }
     }

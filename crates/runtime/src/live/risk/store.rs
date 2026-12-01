@@ -6,10 +6,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// A full ledger is capped at 8 MiB, including completed signature evidence.
+/// Bound 4,096 receipts plus 128 scopes of 64 retained accounts and asset flows.
 // Checkpoint well before the 16,384-frame recovery bound, amortizing snapshots.
 const CHECKPOINT_EVENTS: u32 = 1_024;
-const SNAPSHOT_BYTES_MAX: u64 = 8 * 1024 * 1024;
+const SNAPSHOT_BYTES_MAX: u64 = 32 * 1024 * 1024;
+/// Checkpoint before the 32 MiB physical WAL bound, even for large settlements.
+const CHECKPOINT_BYTES: u64 = 8 * 1024 * 1024;
 
 pub(super) struct Store {
     path: PathBuf,
@@ -19,6 +21,7 @@ pub(super) struct Store {
     created: bool,
     sequence: u64,
     events_since_checkpoint: u32,
+    bytes_since_checkpoint: u64,
 }
 
 impl Store {
@@ -51,6 +54,7 @@ impl Store {
             created,
             sequence: 0,
             events_since_checkpoint: 0,
+            bytes_since_checkpoint: 0,
         })
     }
 
@@ -123,6 +127,7 @@ impl Store {
 
     pub fn checkpoint_due(&self) -> bool {
         self.events_since_checkpoint >= CHECKPOINT_EVENTS
+            || self.bytes_since_checkpoint >= CHECKPOINT_BYTES
     }
 
     pub fn checkpoint(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -150,6 +155,7 @@ impl Store {
             return Err(error.to_string());
         }
         self.events_since_checkpoint = 0;
+        self.bytes_since_checkpoint = 0;
         Ok(())
     }
 
@@ -171,6 +177,10 @@ impl Store {
             .checked_add(1)
             .expect("sequence checked before append");
         self.events_since_checkpoint += 1;
+        self.bytes_since_checkpoint = self
+            .bytes_since_checkpoint
+            .checked_add(event.len() as u64)
+            .expect("bounded WAL bytes");
         Ok(())
     }
 

@@ -158,3 +158,30 @@ an explicit risk resume in addition to strategy resume. Control holds are synced
 to the state file and parent directory before network exits. Exit failure does not
 undo the persisted hold. Automatic mandate holds retain their existing background
 persistence path; a failed write stays dirty for retry.
+
+### Shared wallet accounting and recovery evidence
+
+Finalized receipts now settle exact wallet and strategy flows in the same WAL
+event as network fees. Signature-bound digests make retries idempotent and reject
+conflicts. Retired signatures do not remove economic totals. Native movement
+before fees remains unclassified until a venue or instruction adapter establishes
+whether it is principal, rent, a tip or another cost. Receipt balances retain slot
+provenance; conflicting same-slot ordering is explicitly ambiguous.
+
+An explicitly indexed inventory endpoint enables a worker per wallet to read native and all plain token accounts at one
+finalized bank, including non-associated accounts. It is not a per-strategy scan
+and never runs in admission. Changed inventory persists; repeated identical
+balances update freshness without another disk write. Snapshot data does not
+supply spendable credit. Venue collateral, liabilities, valuation and pre-trade
+capital reservation remain separate requirements before live pool hosting.
+
+Fee migrations require an exact ledger sequence, a hold and no pending receipts.
+The durable event changes limits without resetting settled costs or signature
+identity. External startup configuration must then match. No migration resumes
+admission or clears a fault. New settlement events and inventory snapshots require
+compatible rollback binaries, never an older accounting snapshot.
+
+Host flattening needs a finalized exit receipt and a later finalized venue view
+with no position or orders. We validate the return program, asset, data size and
+bank slot. The proof is bounded and per market. A view from an earlier bank and a
+submission acknowledgement cannot establish recovery.

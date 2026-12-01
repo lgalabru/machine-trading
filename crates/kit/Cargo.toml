@@ -14,6 +14,7 @@ default = ["phoenix"]
 # protocol adapters. Off, the kit is the strategy and the trading model,
 # which build for wasm32-wasip2 (with `component`).
 chain = [
+    "dep:reqwest",
     "dep:tokio",
     "dep:solana-account",
     "dep:solana-account-decoder-client-types",
@@ -164,3 +165,10 @@ wincode = "0.6"
 # Checks the kit's own Token-2022 decoding against the program's crate.
 spl-token-2022-interface = "3.1"
 spl-token-metadata-interface = "1"
+
+# The RPC stack already uses reqwest. Direct access bounds inventory response bodies.
+[dependencies.reqwest]
+version = "0.12"
+optional = true
+default-features = false
+features = ["json", "rustls-tls"]

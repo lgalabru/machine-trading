@@ -624,3 +624,23 @@ The audit found two local distinctions that matter: confirmation must not inheri
 normal fire-and-forget dispatch, and a confirmed IOC may leave a partial position.
 It also found ordinary RPC cancellation could call a blocking client outside the
 guarded chain. All hosted cancellation now uses the configured chain.
+
+## Finalized economic and recovery evidence (2026-12-01)
+
+The existing `TransactionSummary` already exposes native pre/post balances and
+owned token changes. We retain exact movements rather than label every debit a
+fee. The decoder now refuses mint or owner transitions that cannot be represented
+by its single-owner change type. This is conservative for account reassignment.
+
+Pinned `phoenix-rise-core` 0.10.2 `hawkeye_client.rs` drops the RPC context from
+`HawkeyeSimulation`. Recovery therefore uses the SDK's instruction builder and
+return decoder with an explicit finalized simulation and `minContextSlot`.
+`ViewAssetReturn.has_position_or_orders` and `base_lots` establish absence only
+for the requested asset. A local RPC fixture checks the actual requested bank and
+commitment. This is protocol-bound evidence validation, not proof of all venues'
+production recovery behavior.
+
+Inventory uses bounded direct access to the RPC stack's existing `reqwest`
+dependency so response bodies are limited before JSON decoding. The native account
+and both token program scans must name one finalized slot. Accounts with token
+extensions refuse coverage rather than assuming classic token economics.

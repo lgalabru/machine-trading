@@ -234,13 +234,12 @@ impl GuardedChain {
             .next_pending();
         for signature in pending.into_iter().take(RECEIPTS_PER_SEND) {
             if let Some(receipt) = bounded(self.reader.finalized_transaction(&signature)).await? {
-                let authority = self.authority.lock().expect("risk authority poisoned");
-                let expected = &authority
-                    .state
-                    .records
-                    .get(&signature.to_string())
-                    .expect("pending record exists")
-                    .wallet;
+                let mut authority = self.authority.lock().expect("risk authority poisoned");
+                let Some(record) = authority.state.records.get(&signature.to_string()) else {
+                    // Another refresher already settled and retired this signature.
+                    continue;
+                };
+                let expected = &record.wallet;
                 if receipt.signature != signature
                     || receipt
                         .account_keys
@@ -251,12 +250,12 @@ impl GuardedChain {
                 {
                     return Err(refused("receipt identity mismatch"));
                 }
-                drop(authority);
-                self.authority
-                    .lock()
-                    .expect("risk authority poisoned")
-                    .reconcile(signature, receipt.fee_lamports)
-                    .map_err(refused)?;
+                let wallet = expected
+                    .parse()
+                    .map_err(|_| refused("invalid reserved wallet"))?;
+                let settlement =
+                    mtx_kit::chain::accounting::settlement(&receipt, wallet).map_err(refused)?;
+                authority.settle(signature, settlement).map_err(refused)?;
             }
         }
         Ok(())

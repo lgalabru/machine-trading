@@ -10,10 +10,11 @@ use sha2::{Digest, Sha256};
 
 /// More than three events per retained transaction, plus operator holds.
 const EVENTS_MAX: u64 = 16_384;
-/// Reservation events contain bounded names, a signature and integer amounts.
-const EVENT_BYTES_MAX: usize = 1_024;
+/// A settlement contains at most 256 bounded account changes.
+const EVENT_BYTES_MAX: usize = 128 * 1024;
 const HEADER_BYTES: usize = 44; // Length, sequence, SHA-256 of sequence and payload.
-const LOG_BYTES_MAX: u64 = EVENTS_MAX * (EVENT_BYTES_MAX + HEADER_BYTES) as u64;
+/// Checkpoints at 8 MiB leave room for a bounded event and a retained prefix.
+const LOG_BYTES_MAX: u64 = 32 * 1024 * 1024;
 
 pub(super) fn initialize(path: &Path) -> Result<(), String> {
     let file = OpenOptions::new()

@@ -20,9 +20,11 @@
 //! [`TransactionPlan`] to build transactions and send them with the blocking
 //! RPC client themselves.
 
+pub mod accounting;
 pub mod client;
 pub mod error;
 pub mod funding;
+pub mod inventory;
 pub mod lookup;
 #[cfg(any(test, feature = "test-util"))]
 pub mod mock;

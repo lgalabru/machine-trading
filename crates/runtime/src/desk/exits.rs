@@ -30,7 +30,7 @@ async fn flatten_inner(seat: &dyn Seat, slippage: f64) -> Result<(), String> {
         return Err("nonfinite position evidence".into());
     }
     if position == 0.0 {
-        return Ok(());
+        return seat.verify_flat().await;
     }
     let (bid, ask) = seat.top().await?;
     let (side, price, multiplier) = if position > 0.0 {
@@ -56,7 +56,7 @@ async fn flatten_inner(seat: &dyn Seat, slippage: f64) -> Result<(), String> {
             "position remains after confirmed reduction: {remaining}"
         ));
     }
-    Ok(())
+    seat.verify_flat().await
 }
 
 #[cfg(test)]
@@ -117,6 +117,9 @@ mod tests {
         }
         async fn top(&self) -> Result<(Option<f64>, Option<f64>), String> {
             Ok(self.top)
+        }
+        async fn verify_flat(&self) -> Result<(), String> {
+            Ok(())
         }
         async fn reduce_position(&self, side: Side, size: f64, limit: f64) -> Result<(), String> {
             if self.fail {

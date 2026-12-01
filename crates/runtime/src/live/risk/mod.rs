@@ -2,10 +2,13 @@
 //!
 //! This supplements mandate enforcement. It does not value positions or
 //! authorize pool trading. One state file is owned by one runtime process.
+mod accounting;
 mod evidence;
 mod exits;
 mod fees;
+mod inventory;
 mod maintenance;
+mod migration;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -63,6 +66,8 @@ fn validate_config(config: &Config) -> Result<(), String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
+    #[serde(default)]
+    settlement_digest: Option<[u8; 32]>,
     digest: [u8; 32],
     #[serde(default)]
     blockhash: Option<Hash>,
@@ -78,6 +83,10 @@ struct Record {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
+    #[serde(default)]
+    accounting: mtx_core::risk::accounting::Ledger,
+    #[serde(default)]
+    inventory: BTreeMap<String, mtx_core::risk::accounting::InventorySnapshot>,
     version: u32,
     #[serde(default)]
     sequence: u64,
@@ -109,8 +118,18 @@ enum Event {
         signature: String,
         fee: u64,
     },
+    Settlement {
+        signature: String,
+        receipt: mtx_core::risk::accounting::Settlement,
+    },
     Hold {
         held: bool,
+    },
+    Inventory {
+        snapshot: mtx_core::risk::accounting::InventorySnapshot,
+    },
+    Configure {
+        config: Config,
     },
     Fault,
     Retire {
@@ -122,6 +141,7 @@ enum Event {
 pub struct Authority {
     state: State,
     store: store::Store,
+    inventory_status: BTreeMap<String, mtx_core::risk::accounting::InventoryStatus>,
     receipt_cursor: usize,
     retirement_cursor: usize,
     monitoring: mtx_core::risk::FeeRiskMonitoring,
@@ -135,11 +155,11 @@ impl Authority {
             Some(bytes) => {
                 let state: State =
                     serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-                state.validate(&config)?;
+                state.validate(&state.config)?;
                 state
             }
             None => {
-                let state = State::new(config)?;
+                let state = State::new(config.clone())?;
                 store.write(&serde_json::to_vec(&state).map_err(|error| error.to_string())?)?;
                 store.initialize_log()?;
                 state
@@ -150,10 +170,11 @@ impl Authority {
             state.apply(event)?;
         }
         state.sequence = store.sequence();
-        state.validate(&state.config)?;
+        state.validate(&config)?;
         Ok(Arc::new(Mutex::new(Self {
             state,
             store,
+            inventory_status: BTreeMap::new(),
             receipt_cursor: 0,
             retirement_cursor: 0,
             monitoring: mtx_core::risk::FeeRiskMonitoring {
@@ -195,6 +216,7 @@ impl Authority {
         })
     }
 
+    #[cfg(test)]
     fn reconcile(&mut self, signature: Signature, fee: u64) -> Result<(), String> {
         let key = signature.to_string();
         let record = self.state.records.get(&key).ok_or("unreserved receipt")?;
@@ -269,6 +291,8 @@ impl Authority {
         monitoring.records_retired = Some(self.state.archived.records);
         monitoring.ledger_sequence = Some(self.state.sequence);
         Ok(FeeRiskStatus {
+            accounting: Some(Box::new(self.state.accounting.summary())),
+            inventory: Some(Box::new(self.inventory_status.clone())),
             portfolio,
             wallets: scopes(&self.state.wallets)?,
             strategies: scopes(&self.state.strategies)?,
@@ -382,11 +406,14 @@ impl State {
                 }
                 self.apply_receipt(&signature, fee)
             }
+            Event::Settlement { signature, receipt } => self.apply_settlement(&signature, &receipt),
             Event::Hold { held } => {
                 self.portfolio.set_held(held);
                 Ok(())
             }
             Event::Retire { signature } => self.apply_retirement(&signature),
+            Event::Inventory { snapshot } => self.apply_inventory(snapshot),
+            Event::Configure { config } => self.apply_configuration(config),
             Event::Fault => {
                 self.portfolio.latch_fault();
                 Ok(())
@@ -469,6 +496,7 @@ impl State {
         self.records.insert(
             signature.to_string(),
             Record {
+                settlement_digest: None,
                 digest: identity.digest,
                 blockhash: identity.blockhash,
                 purpose: identity.purpose,
@@ -541,6 +569,8 @@ impl State {
                 .collect::<Result<BTreeMap<_, _>, String>>()
         };
         Ok(Self {
+            inventory: BTreeMap::new(),
+            accounting: Default::default(),
             version: 2,
             sequence: 0,
             archived: Archived::default(),
@@ -593,6 +623,24 @@ impl State {
         }
         if self.archived.records > self.sequence {
             return Err("retired record count exceeds durable event sequence".into());
+        }
+        self.validate_inventory()?;
+        self.accounting.validate()?;
+        if self
+            .accounting
+            .wallets
+            .keys()
+            .any(|key| !self.wallets.contains_key(key))
+            || self
+                .accounting
+                .strategies
+                .keys()
+                .any(|key| !self.strategies.contains_key(key))
+        {
+            return Err("unknown accounting scope".into());
+        }
+        if self.accounting.totals.network_fee_lamports > self.portfolio.budget().committed {
+            return Err("accounted fees exceed durable fee payments".into());
         }
         self.archived.validate(&self.config)?;
         self.validate_records()?;

@@ -217,3 +217,37 @@ already-running step. Strategy `Resume` does not clear that shared hold; an
 operator must explicitly clear it through `RiskHold`. Lifecycle holds are synced
 before host exit attempts. An exit error preserves the hold and is not proof that
 nothing changed. `NotPersisted` reports a failure to establish durable state.
+
+### Economic receipt accounting
+
+`risk::accounting::Settlement` records integer native and token balance changes
+from a finalized receipt. Network fees and native movement before fees are
+separate. Transfers, margin deposits, tips and rent are not silently classified
+as trading costs. The enclosing authority deduplicates by reserved signature and
+settlement digest and persists economic and fee accounting atomically.
+
+`FeeRiskStatus.accounting` is an optional bounded summary. Missing means
+unavailable. Retained account balances describe touched accounts at their last
+receipt slots, not a complete wallet scan. Conflicting same-slot balances are
+ambiguous. They never supply available credit or authorize live trading.
+
+`FeeRiskStatus.inventory` contains wallet-only finalized inventory observations
+and their age/error evidence. With an indexed `control.inventory_rpc_url`, one worker per wallet scans both token
+programs and the native account. Every response must name the same bank; three
+attempts and ten seconds bound the operation. Non-associated token accounts are
+included. Extended token layouts refuse coverage. Venue collateral, debt and
+USD valuation are not implied. Changed balances persist; restart freshness is
+unavailable until a new observation completes.
+
+`RiskConfigure { expected_sequence, config }` changes explicit fee ceilings and
+exit reserves while the authority is held with no unresolved reservations.
+It preserves costs, signatures, faults and scope ownership. Scope names and
+ledger path cannot change. The caller must update its external launch config to
+match before restart; mismatched startup configuration fails closed. This does
+not allocate capital, transfer funds, change the charter or resume execution.
+
+Phoenix host flattening additionally calls `recovery_after`: the last exit must
+finalize successfully, and a finalized Hawkeye view at `minContextSlot` no earlier
+than the exit must report zero position and no position-or-order presence for
+the expected asset. Failed, stale or unsupported proof returns an error. Proof
+is per market, not cross-margin portfolio conformance.

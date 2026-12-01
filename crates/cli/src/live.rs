@@ -16,7 +16,14 @@ use mtx_core::{
 pub enum LiveCommand {
     /// Inspect shared fee budgets and unresolved reservations.
     RiskStatus,
-    /// Durably block new fee admission, including cancellation transactions.
+    /// Migrate fee budgets while held, retaining costs. Update launch configuration before restart.
+    RiskConfigure {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        expected_sequence: u64,
+    },
+    /// Durably block ordinary fee admission. Reserved host exits remain available.
     RiskHold,
     /// Release the operator fee hold. Accounting faults remain held.
     RiskResume,
@@ -540,6 +547,25 @@ fn to_request(command: LiveCommand) -> Result<Command> {
         LiveCommand::Remove { name } => Command::Remove { name },
         LiveCommand::Upgrade { name, component } => Command::Upgrade { name, component },
         LiveCommand::RiskStatus => Command::RiskStatus,
+        LiveCommand::RiskConfigure {
+            config,
+            expected_sequence,
+        } => {
+            use std::io::Read;
+            // 128 bounded scope names per map fit within 64 KiB.
+            const CONFIG_BYTES_MAX: u64 = 64 * 1024;
+            let mut bytes = Vec::new();
+            std::fs::File::open(&config)?
+                .take(CONFIG_BYTES_MAX + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > CONFIG_BYTES_MAX {
+                bail!("risk configuration exceeds 64 KiB");
+            }
+            Command::RiskConfigure {
+                expected_sequence,
+                config: Box::new(serde_json::from_slice(&bytes)?),
+            }
+        }
         LiveCommand::RiskHold => Command::RiskHold { held: true },
         LiveCommand::RiskResume => Command::RiskHold { held: false },
         LiveCommand::Kill => Command::Kill,
