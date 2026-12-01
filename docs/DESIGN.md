@@ -230,6 +230,11 @@ The AMM setup adapter counts standard associated token accounts only. Other
 owner accounts remain visible in inventory but do not establish spendability
 for an AMM seat. Native SOL is never counted as wrapped-token inventory.
 
+Setup wallet exclusivity is checked both when acquisition starts and when an
+asynchronously prepared strategy is registered. A second live deployment cannot
+enter that wallet while its setup hold remains. Shadow observers do not acquire
+assets and do not take this exclusion. This check stays on the control path.
+
 ## Canonical benchmark generation
 
 Scenario fingerprints include a fixed draw of generated scenarios. Floating

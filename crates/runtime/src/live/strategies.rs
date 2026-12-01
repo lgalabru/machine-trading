@@ -2279,6 +2279,7 @@ impl Manager {
         self.check_add(&spec, restored.is_some())?;
         let name = spec.name.clone();
         let strategy = self.ctx().prepare(spec, restored, self.slot).await?;
+        self.check_setup_wallet(&strategy)?;
         self.strategies.insert(name, strategy);
         Ok(())
     }
@@ -2363,6 +2364,12 @@ impl Manager {
             reply,
         } = prepared;
         self.adding.remove(&spec.name);
+        // Preparation is asynchronous. Recheck exclusivity at publication,
+        // before this strategy can take its first step.
+        let outcome = outcome.and_then(|strategy| {
+            self.check_setup_wallet(&strategy)?;
+            Ok(strategy)
+        });
         let answer = match outcome {
             Ok(strategy) => {
                 {
@@ -2383,6 +2390,26 @@ impl Manager {
         self.report(CommandKind::Add, &answer);
         // A client that hung up doesn't need the answer.
         let _ = reply.send(answer);
+    }
+
+    /// A setup hold owns its wallet until acquisition and reconciliation finish.
+    fn check_setup_wallet(&self, incoming: &Strategy) -> Done {
+        if incoming.spec.shadow {
+            return Ok(());
+        }
+        let incoming_setup = lock(&incoming.stats).life.is_held_by(Hold::Setup);
+        for existing in self.strategies.values() {
+            if existing.spec.name == incoming.spec.name
+                || existing.spec.shadow
+                || existing.authority != incoming.authority
+            {
+                continue;
+            }
+            if incoming_setup || lock(&existing.stats).life.is_held_by(Hold::Setup) {
+                return Err(invalid("setup requires an exclusive live wallet".into()));
+            }
+        }
+        Ok(())
     }
 
     /// Pause `name`, cancel its orders, `end` it and forget it.
@@ -2480,11 +2507,7 @@ impl Manager {
                 "setup is only available inside a held deployment".into(),
             ));
         }
-        if self.strategies.values().any(|other| {
-            other.spec.name != name && !other.spec.shadow && other.authority == strategy.authority
-        }) {
-            return Err(invalid("setup requires an exclusive live wallet".into()));
-        }
+        self.check_setup_wallet(strategy)?;
         let pending = super::setup::pending(
             &super::setup::path(&self.config.logs, name),
             policy,
@@ -3494,6 +3517,61 @@ mod tests {
             StrategyState::Paused { holds, .. } => holds,
             other => panic!("{name} is {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn asynchronous_add_cannot_enter_a_wallet_held_for_setup() {
+        let mut manager = manager();
+        let mut preparing = idle("preparing", true);
+        preparing.spec.shadow = false;
+        lock(&preparing.stats)
+            .life
+            .hold(Hold::Setup, "preparing inventory", 0);
+        let mut incoming = idle("late", true);
+        incoming.spec.shadow = false;
+        incoming.authority = preparing.authority;
+        // Both preparations completed before either was published.
+        for (strategy, accepted) in [(preparing, true), (incoming, false)] {
+            let (reply, receiver) = oneshot::channel();
+            manager.finish_add(Prepared {
+                spec: strategy.spec.clone(),
+                outcome: Ok(strategy),
+                reply,
+            });
+            assert_eq!(
+                matches!(receiver.await.unwrap(), Reply::Ok { .. }),
+                accepted
+            );
+        }
+        assert_eq!(manager.strategies.len(), 1);
+        assert!(!manager.strategies.contains_key("late"));
+        assert_eq!(holds(&manager, "preparing"), [Hold::Setup]);
+    }
+
+    #[test]
+    fn setup_wallet_exclusivity_is_symmetric_and_ends_with_the_hold() {
+        let mut manager = manager();
+        let mut existing = idle("existing", true);
+        existing.spec.shadow = false;
+        let mut incoming = idle("incoming", true);
+        incoming.spec.shadow = false;
+        incoming.authority = existing.authority;
+        manager.strategies.insert("existing".into(), existing);
+        assert!(manager.check_setup_wallet(&incoming).is_ok());
+        lock(&incoming.stats).life.hold(Hold::Setup, "setup", 0);
+        assert!(manager.check_setup_wallet(&incoming).is_err());
+        incoming.spec.shadow = true;
+        assert!(manager.check_setup_wallet(&incoming).is_ok());
+        incoming.spec.shadow = false;
+        lock(&incoming.stats).life.lift(Hold::Setup, 1);
+        let existing = &manager.strategies["existing"];
+        lock(&existing.stats).life.hold(Hold::Setup, "setup", 0);
+        assert!(manager.check_setup_wallet(&incoming).is_err());
+        incoming.authority = Pubkey::new_unique();
+        assert!(manager.check_setup_wallet(&incoming).is_ok());
+        incoming.authority = existing.authority;
+        lock(&existing.stats).life.lift(Hold::Setup, 1);
+        assert!(manager.check_setup_wallet(&incoming).is_ok());
     }
 
     #[tokio::test]
