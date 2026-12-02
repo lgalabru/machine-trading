@@ -29,3 +29,4 @@ change a decision, supersede its record rather than editing it.
 | [0015](0015-bound-live-pool-execution-to-atomic-round-trips.md) | Bound live pool execution to atomic round trips | accepted |
 
 | [0016](0016-share-declared-balance-observations.md) | Share declared balance observations | accepted |
+| [0018](0018-quote-host-exits-on-the-control-path.md) | Quote host exits on the control path | accepted |
