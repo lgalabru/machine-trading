@@ -305,7 +305,9 @@ See the [contract](CONTRACTS.md#scoring) and [migration](scoring-migration.md).
 Submission is separate from execution. The runtime keeps a submitted signature
 while awaiting a receipt, and never counts it as landed merely because the
 transport accepted it. Gate verdicts similarly separate absent failure from
-complete evidence: missing checks produce `incomplete`.
+complete evidence: missing checks produce `incomplete`. Fast ladder checks also report an
+inconclusive order when the sample does not establish a reversal at 95%
+confidence. Full ladders retain their strict ordering requirement.
 
 ## Positions and interaction mechanisms
 

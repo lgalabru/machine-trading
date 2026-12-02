@@ -64,6 +64,8 @@ const FAST_PUBLIC_SEED: &str = "gates-fast-v1";
 /// a paired bootstrap on its total against the `below` rung); otherwise the
 /// check is inconclusive at that size.
 const FAST_EXPLOIT_CONFIDENCE: f64 = 0.95;
+// Match the fast exploit check: require 95% evidence before rejecting an order.
+const FAST_ORDER_CONFIDENCE: f64 = 0.95;
 /// The snapshot when the Justfile doesn't name one.
 const DEFAULT_SNAPSHOT: &str = "phoenix-spcx-2026-10-29";
 /// How much of a failing command's output the report keeps.
@@ -1192,6 +1194,22 @@ pub fn ladder_checks(
                 format!("{order_detail}. {breach}"),
             )
         }
+    } else if fast
+        && reference.len() == sets
+        && reference.iter().all(|value| *value > 0.0)
+        && summary.scoring_refused.iter().all(Option::is_none)
+        && !broken.is_empty()
+        && summary.rules.iter().filter(|rule| !rule.ok).all(|rule| {
+            rule.odds.is_finite() && rule.odds > 1.0 - FAST_ORDER_CONFIDENCE
+        })
+    {
+        Check::new(
+            SOLVABLE,
+            "ladder-order",
+            "Skill ladder keeps its order",
+            Status::Inconclusive,
+            format!("{order_detail}. A fast set cannot establish the reversed order; run the full ladder"),
+        )
     } else {
         Check::from(
             SOLVABLE,
@@ -2723,6 +2741,42 @@ mod tests {
         fine.point_violated = false;
         s.probes = Some(vec![fine]);
         assert_eq!(probe_check(&s, false).status, Status::Inconclusive);
+    }
+
+    #[test]
+    fn fast_order_requires_confident_reversal_but_full_order_stays_strict() {
+        let mut sample = summary(&[&[
+            ("nop", 0.0),
+            ("reference", 29.0),
+            ("told", 172.0),
+            ("fade", 40.0),
+        ]]);
+        sample.rules.push(RuleResult {
+            rule: "fade < reference".into(),
+            ok: false,
+            sets_holding: 0,
+            sets: 1,
+            odds: 0.13,
+        });
+        let gate = gate(&["told"], &["nop"]);
+        for (odds, fast, expected) in [
+            (0.13, true, Status::Inconclusive),
+            (0.39, true, Status::Inconclusive),
+            (0.13, false, Status::Fail),
+            (0.01, true, Status::Fail),
+            (f64::NAN, true, Status::Fail),
+        ] {
+            sample.rules[0].odds = odds;
+            let checks = ladder_checks(&sample, &gate, None, fast);
+            assert_eq!(
+                checks
+                    .iter()
+                    .find(|check| check.id == "ladder-order")
+                    .unwrap()
+                    .status,
+                expected
+            );
+        }
     }
 
     #[test]
