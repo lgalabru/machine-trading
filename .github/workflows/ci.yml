@@ -401,6 +401,9 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - uses: extractions/setup-just@v2
       - uses: docker/setup-buildx-action@v3
+        with:
+          # Task images consume the base images loaded into this Docker daemon.
+          driver: docker
       - name: Install Harbor
         run: uv tool install harbor==0.25.0
       - name: Build the task image
@@ -408,10 +411,14 @@ jobs:
       - name: The oracle grades as the reference, on a fresh hidden set
         # The verifier grades the reference on the same drawn sessions, and
         # the world waits for each bot's turn, so the oracle (the reference
-        # itself) scores skill 1 exactly.
+        # itself) scores 0.5 before risk charges under the single scorer.
         run: |
           export MTX_EVAL_SEED="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
           harbor run -p bench/tasks/flash-crash-nvda -a oracle -o jobs
-          skill=$(jq '.skill' "$(find jobs -name reward.json | head -1)")
-          echo "oracle skill: $skill"
-          jq -en "$skill > 0.999 and $skill < 1.001" > /dev/null
+          reward_file="$(find jobs -name reward.json | head -1)"
+          jq -e '
+            (.score_raw_before_charge | type == "number" and . >= 0.499 and . <= 0.501)
+            and (.reward | type == "number")
+            and (.score == .reward)
+            and (has("skill") | not)
+          ' "$reward_file" > /dev/null
