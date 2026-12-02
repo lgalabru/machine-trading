@@ -1723,7 +1723,16 @@ fn replay_check(
     // loaded machine can't push it into its turn's time wall.
     let trusted = has_command(&["grade"], Some("trusted"));
     let output = Command::new(exe)
-        .args(["grade", "--draw", family, "--jobs", "4", "--bot", bot])
+        .args([
+            "grade",
+            "--evidence-only",
+            "--draw",
+            family,
+            "--jobs",
+            "4",
+            "--bot",
+            bot,
+        ])
         .args([
             "--count",
             &count.to_string(),
