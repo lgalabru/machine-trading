@@ -66,7 +66,7 @@ allowed_hosts = ["crates.io", "index.crates.io", "static.crates.io"]
 [verifier.environment]
 # The verifier's image, built by `just image` from tests/: the runtime
 # image with this task's tests in it. The rest as [environment].
-docker_image = "ghcr.io/solana-foundation/machine-trading:17.0.0-backrun-sol-usdc-verifier"
+docker_image = "ghcr.io/solana-foundation/machine-trading:17.0.0-backrun-sol-usdc-verifier@sha256:806eb058bf1e6d139f3f36b72e587ad6cd643fdf8b20e07fc0fa61601a46a9fe"
 network_mode = "public"
 build_timeout_sec = 1800.0
 cpus = 4
@@ -77,7 +77,7 @@ os = "linux"
 # Built by `just image` from environment/ (pinned by `just release`):
 # Harbor builds nothing when a trial starts. Building the tasks' images
 # there, at once, has put one task's files into another's image.
-docker_image = "ghcr.io/solana-foundation/machine-trading:17.0.0-backrun-sol-usdc"
+docker_image = "ghcr.io/solana-foundation/machine-trading:17.0.0-backrun-sol-usdc@sha256:88a4831d92663f7fce77f395b58c37ba27f79367b8e263b4488cf8950253c984"
 # Agents need package registries and their model API. The chain they trade
 # on is a local, offline sandbox either way.
 network_mode = "public"

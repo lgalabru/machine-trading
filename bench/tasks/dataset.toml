@@ -14,29 +14,29 @@ email = "ludo.galabru@solana.org"
 
 [[tasks]]
 name = "solana-foundation/backrun-sol-usdc"
-digest = "sha256:6479f269cc3c6b313a3ca4fd9c4f7cdfa46589079f3e4924b46c535ed15e84c4"
+digest = "sha256:b1c2277a39c9039efb656d11f8acb6010d8d0b2c9c9cd910446c8a60c898bb78"
 
 [[tasks]]
 name = "solana-foundation/backrun-thin-pools"
-digest = "sha256:fd2d69d09e78a90ca8fd1dc071f2731a50818bf50897dd6860afc5369449520f"
+digest = "sha256:f94a56755700a44b7de3a0545d0b741dc7a0ac5854c15f904a8c7920b28cce09"
 
 [[tasks]]
 name = "solana-foundation/flash-crash-nvda"
-digest = "sha256:a69c36cbe6dd9422f4210585f33654ca39d603e4032a9d6829c3762df54b749e"
+digest = "sha256:d282b09f4722c950c9a38a96da25aae183b6069094ac2c459a484c1da04c438a"
 
 [[tasks]]
 name = "solana-foundation/funding-carry-sol"
-digest = "sha256:08d13d6e5c4bf62dd204b401ac902d5eec204c9f87dac24f3de71e65dd2b7e27"
+digest = "sha256:92689095e62cc50c125bb4c3e4bf5a7e65386b9ce1939e13e1eb77023c0487e4"
 
 [[tasks]]
 name = "solana-foundation/liquidation-flash"
-digest = "sha256:dab2f791ee8ceb4f06301c646bad528f40725b06f9c565f410fd99f7dc4e5917"
+digest = "sha256:807a8ef9f0e8902468b62df327117c60c72956131461ab4155aaec49112b9df6"
 
 [[tasks]]
 name = "solana-foundation/market-making-cbrs"
-digest = "sha256:5349b0c7c31847799ad5b35b94654d9f5bd1f70d5d1dcc67472cd6dc0cdb01ba"
+digest = "sha256:a4156de848db682448291422f1a7504a89c898df02e5209c753156af37165f13"
 
 [[tasks]]
 name = "solana-foundation/weekend-gap-spcx"
-digest = "sha256:1a217e9f76a761c34c924092dccf7be9830fea7f5f1ff15c04b6c7226ed7127e"
+digest = "sha256:f3e72c37baf4eda1dd8cb342faf8d8468087337f8626ce207cd77513c5aca477"
 
