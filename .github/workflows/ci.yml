@@ -414,7 +414,7 @@ jobs:
         # itself) scores 0.5 before risk charges under the single scorer.
         run: |
           export MTX_EVAL_SEED="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-          harbor run -p bench/tasks/flash-crash-nvda -a oracle -o jobs
+          harbor run -y -p bench/tasks/flash-crash-nvda -a oracle -o jobs
           reward_file="$(find jobs -name reward.json | head -1)"
           jq -e '
             (.score_raw_before_charge | type == "number" and . >= 0.499 and . <= 0.501)
