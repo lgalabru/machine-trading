@@ -299,7 +299,19 @@ impl Seat for PerpSeat {
             }
             _ => None,
         };
-        self.trader.send_planned_at(planned, known_top).await
+        let mut sent = self.trader.send_planned_at(planned, known_top).await;
+        if self.pooled {
+            // The trader returns the signature before the pool builds a block.
+            // The desk must reconcile it before reporting execution or fees.
+            if let mtx_kit::SendState::Landed(signature) = sent.state {
+                assert!(
+                    sent.sent,
+                    "a pooled signature requires a submitted transaction"
+                );
+                sent.state = mtx_kit::SendState::Submitted(signature);
+            }
+        }
+        sent
     }
 
     async fn take(&self, side: Side, size: f64, limit: f64) -> SeatResult {
@@ -698,6 +710,55 @@ mod exit_tests {
             assert_reduce_only(&market, &key, &exits).await;
             exits.push_send_failure(solana_transaction::TransactionError::AccountNotFound);
             assert!(seat.cancel_all().await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn pooled_orders_report_submission_until_reconciled() {
+        for pooled in [false, true] {
+            let key = Keypair::new();
+            let market = market(&key);
+            let chain = Arc::new(MockChainClient::new());
+            let dispatch = if pooled {
+                Dispatch::FireAndForget { simulate: false }
+            } else {
+                Dispatch::Confirm
+            };
+            let seat = PerpSeat::new(
+                "synthetic".into(),
+                trader(&market, &key, chain.clone(), dispatch),
+            )
+            .pooled(pooled);
+            let planned = Planned {
+                line: 0,
+                venue: None,
+                client_id: None,
+                action: Action::Book(mtx_kit::BookAction::Market {
+                    side: Side::Bid,
+                    size: 1.0,
+                    limit: 150.0,
+                }),
+                reduce_only: false,
+                expires_slot: None,
+                tx: None,
+            };
+            let sent = seat.send(&planned).await;
+            assert!(sent.sent);
+            assert_eq!(chain.sent().len(), 1);
+            match sent.state {
+                mtx_kit::SendState::Submitted(signature) => {
+                    assert!(pooled);
+                    assert!(!signature.is_empty());
+                }
+                mtx_kit::SendState::Landed(signature) => {
+                    assert!(!pooled);
+                    assert!(!signature.is_empty());
+                }
+                state => panic!("unexpected send outcome: {state:?}"),
+            }
+            chain.push_send_failure(solana_transaction::TransactionError::AccountNotFound);
+            let failed = seat.send(&planned).await;
+            assert!(matches!(failed.state, mtx_kit::SendState::Failed { .. }));
         }
     }
 
