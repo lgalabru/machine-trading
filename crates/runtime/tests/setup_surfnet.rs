@@ -90,11 +90,12 @@ async fn deployment_acquires_exact_inventory_once_and_survives_restart() {
             },
         ],
     };
-    let request = Request {
+    let mut request = Request {
         term: None,
         policy,
         path: path(&directory, "synthetic"),
-        rpc_url: url,
+        rpc_url: url.clone(),
+        inventory: None,
         signer,
         chain,
         cancelled: Arc::new(AtomicBool::new(false)),
@@ -102,6 +103,14 @@ async fn deployment_acquires_exact_inventory_once_and_survives_restart() {
     let acquired = tokio::time::timeout(Duration::from_secs(90), async {
         // Bound confirmation polling independently of the runtime worker deadline.
         for _ in 0..80 {
+            let snapshot = mtx_kit::chain::inventory::inspect(&url, owner)
+                .await
+                .unwrap();
+            let observed_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
+            request.inventory = Some((snapshot, observed_ms));
             let status = match request.run().await {
                 Ok(status) => status,
                 Err(error) => {

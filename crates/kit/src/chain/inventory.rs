@@ -1,5 +1,8 @@
 //! One finalized wallet bank, including non-associated token accounts.
 //! Venue collateral and debt are outside this wallet-only observation.
+pub mod batch;
+pub mod service;
+
 use std::{collections::BTreeSet, time::Duration};
 
 use serde::de::DeserializeOwned;

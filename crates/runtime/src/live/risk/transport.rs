@@ -103,6 +103,7 @@ impl GuardedChain {
         runtime.spawn(async move {
             let mut interval = tokio::time::interval(super::evidence::REFRESH_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut failures: u32 = 0;
             loop {
                 interval.tick().await;
                 let Some(chain) = weak.upgrade() else {
@@ -120,10 +121,12 @@ impl GuardedChain {
                         authority.monitoring.evidence_errors.saturating_add(1);
                 }
                 if result.is_err() {
-                    let mut authority = chain.authority.lock().expect("risk authority poisoned");
-                    authority.monitoring.evidence_errors =
-                        authority.monitoring.evidence_errors.saturating_add(1);
-                    drop(authority);
+                    {
+                        let mut authority =
+                            chain.authority.lock().expect("risk authority poisoned");
+                        authority.monitoring.evidence_errors =
+                            authority.monitoring.evidence_errors.saturating_add(1);
+                    }
                     // Failed reads invalidate evidence; submission reports the
                     // unavailable state without logging in the hot path.
                     *chain
@@ -132,6 +135,14 @@ impl GuardedChain {
                         .expect("cached transport")
                         .lock()
                         .expect("risk evidence poisoned") = None;
+                    failures = failures.saturating_add(1).min(5);
+                    // A persistent endpoint failure must not create a 4 Hz retry
+                    // storm. Evidence stays invalid throughout the bounded backoff.
+                    tokio::time::sleep(std::time::Duration::from_secs((1_u64 << failures).min(30)))
+                        .await;
+                    interval.reset();
+                } else {
+                    failures = 0;
                 }
             }
         });

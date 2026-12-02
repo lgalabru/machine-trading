@@ -112,11 +112,16 @@ pub struct ControlConfig {
     /// each such read makes the node read every account: refused.
     #[serde(default)]
     pub rpc_scans: bool,
-    /// Dedicated indexed endpoint for wallet inventory. This does not enable
-    /// the strategy's general account scans. No worker is started when absent
-    /// unless `rpc_scans` already declares the main endpoint indexed.
+    /// Optional endpoint for declared balance accounts. Defaults to the main RPC.
+    /// Batched address reads require no account index or owner-wide scans.
     #[serde(default)]
     pub inventory_rpc_url: Option<String>,
+    /// Dedicated balance worker intervals, including idle portfolio refreshes.
+    #[serde(default)]
+    pub balance_polling: mtx_kit::chain::inventory::service::Config,
+    /// Optional transaction-history reader, separate from the low-latency send node.
+    #[serde(default)]
+    pub receipt_rpc_url: Option<String>,
     /// Lending obligations watched without touching them, each told as an
     /// `obligation` and its reserves' prices as `reserve`
     /// (`live::lending`): none by default.
@@ -458,6 +463,7 @@ fn stopped() -> Reply {
 
 /// One strategy the runtime runs.
 struct Strategy {
+    _balances: Option<watch::Receiver<Option<mtx_kit::chain::inventory::service::Update>>>,
     setup_cancelled: Arc<AtomicBool>,
     setup_interrupt: watch::Sender<bool>,
     spec: AddStrategy,
@@ -596,7 +602,12 @@ impl Ctx {
             Some(pools) => self.prepare_pools(&spec, pools, authority).await?,
             None => self.prepare_perp(&spec, &authority).await?,
         };
+        let balances = self
+            .subscribe_balances(&spec, authority)
+            .await
+            .map_err(invalid)?;
         let strategy = Strategy {
+            _balances: balances,
             component_sha256: component_sha256.clone(),
             setup_cancelled: Arc::new(AtomicBool::new(false)),
             setup_interrupt: watch::channel(false).0,
@@ -990,8 +1001,59 @@ impl Ctx {
         }
     }
 
-    /// The chain a strategy's orders go through: nowhere in a shadow run,
-    /// the leaders' TPU when the runtime sends so, else the node's RPC.
+    /// Live deployments declare their funding and target accounts once.
+    async fn subscribe_balances(
+        &self,
+        spec: &AddStrategy,
+        owner: Pubkey,
+    ) -> Result<Option<watch::Receiver<Option<mtx_kit::chain::inventory::service::Update>>>, String>
+    {
+        if spec.shadow {
+            return Ok(None);
+        }
+        let authority = self
+            .risk
+            .as_ref()
+            .map_err(Clone::clone)?
+            .as_ref()
+            .ok_or("live inventory requires risk authority")?;
+        let service = authority
+            .lock()
+            .expect("risk poisoned")
+            .balances
+            .clone()
+            .ok_or("balance worker unavailable")?;
+        let mut mints = std::collections::BTreeSet::new();
+        if let Some(policy) = &spec.mandate.setup {
+            for target in &policy.targets {
+                mints.insert(
+                    target
+                        .mint
+                        .parse::<Pubkey>()
+                        .map_err(|_| "invalid setup mint")?,
+                );
+            }
+            mints.insert(
+                policy
+                    .funding_mint
+                    .parse::<Pubkey>()
+                    .map_err(|_| "invalid funding mint")?,
+            );
+        }
+        let tokens = mints
+            .into_iter()
+            .map(|mint| mtx_kit::chain::inventory::batch::TokenAccount {
+                address: mtx_kit::chain::token::ata(&owner, &mint),
+                mint,
+                program: mtx_kit::token::TOKEN_PROGRAM_ID,
+            })
+            .collect();
+        service
+            .subscribe(mtx_kit::chain::inventory::batch::Wallet { owner, tokens })
+            .await
+            .map(Some)
+    }
+
     fn sends(
         &self,
         spec: &AddStrategy,
@@ -1047,7 +1109,8 @@ impl Ctx {
             .lock()
             .expect("risk authority poisoned")
             .check_scope(&spec.name, wallet)?;
-        let reader: Arc<dyn mtx_kit::chain::ChainClient> = Arc::new(rpc());
+        let reader: Arc<dyn mtx_kit::chain::ChainClient> =
+            Arc::new(rpc().with_receipt_endpoint(self.config.receipt_rpc_url.as_deref()));
         let transport: Arc<dyn mtx_kit::chain::ChainClient> = match &self.tpu {
             Some(tpu) => Arc::new(super::tpu::TpuChainClient::new(
                 rpc(),
@@ -1188,9 +1251,13 @@ impl Manager {
                 let inventory_url = config
                     .inventory_rpc_url
                     .as_deref()
-                    .or_else(|| config.rpc_scans.then_some(config.rpc_url.as_str()));
+                    .or(Some(config.rpc_url.as_str()));
                 if let (Some(authority), Some(url)) = (&authority, inventory_url) {
-                    super::risk::Authority::start_inventory(authority, url)?;
+                    super::risk::Authority::start_inventory(
+                        authority,
+                        url,
+                        config.balance_polling.clone(),
+                    )?;
                 }
                 Ok(authority)
             });
@@ -2580,6 +2647,15 @@ impl Manager {
             policy,
             path: super::setup::path(&self.config.logs, name),
             rpc_url: self.config.rpc_url.clone(),
+            inventory: self
+                .risk
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .and_then(|authority| {
+                    let authority = authority.lock().expect("risk poisoned");
+                    authority.setup_inventory(strategy.authority)
+                }),
             signer: strategy.keypair.clone(),
             chain,
             cancelled: strategy.setup_cancelled.clone(),
@@ -3621,6 +3697,7 @@ mod tests {
         let mut stats = Stats::added();
         stats.life = Lifecycle::added(run, 0);
         Strategy {
+            _balances: None,
             setup_cancelled: Arc::new(AtomicBool::new(false)),
             setup_interrupt: watch::channel(false).0,
             spec: AddStrategy {
