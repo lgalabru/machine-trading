@@ -329,12 +329,12 @@ async fn funded_usdc_roundtrip_preserves_intermediate_and_increases_settlement()
         venue: Some(raydium.instrument.to_string()),
         reduce_only: false,
         tx: None,
-        action: Action::Swap {
+        action: Action::Pool(mtx_kit::PoolAction::Swap {
             side: Side::Bid,
             amount: 100_000.0,
             unit: AmountUnit::Quote,
             limit: 1_000_000.0,
-        },
+        }),
     };
     let pushed = whale_seat.send(&push).await;
     assert!(
@@ -459,12 +459,12 @@ fn funded_route(buy: &Pool, sell: &Pool, atoms: u64) -> Vec<Planned> {
         line,
         venue: Some(pool.instrument.to_string()),
         reduce_only: false,
-        action: Action::Swap {
+        action: Action::Pool(mtx_kit::PoolAction::Swap {
             side,
             amount,
             unit: AmountUnit::Base,
             limit,
-        },
+        }),
         tx: Some(TxOptions {
             atomic: Some(1),
             ..TxOptions::default()
