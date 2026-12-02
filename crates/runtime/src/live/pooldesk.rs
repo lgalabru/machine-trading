@@ -186,17 +186,28 @@ pub struct PoolReads {
     spec: PoolsSpec,
     /// Each pool's price at the last step.
     mids: Vec<Option<f64>>,
+    live: Option<(Pubkey, Arc<std::sync::Mutex<super::risk::Authority>>)>,
 }
 
 impl PoolReads {
     pub fn new(pools: Arc<Vec<amm::Pool>>, chain: Arc<dyn ChainClient>, spec: PoolsSpec) -> Self {
         assert!(pools.len() <= POOLS_MAX, "validated: the pools are bounded");
         Self {
+            live: None,
             mids: vec![None; pools.len()],
             pools,
             chain,
             spec,
         }
+    }
+
+    pub fn funded(
+        mut self,
+        wallet: Pubkey,
+        risk: Arc<std::sync::Mutex<super::risk::Authority>>,
+    ) -> Self {
+        self.live = Some((wallet, risk));
+        self
     }
 
     /// Every pool's top now, from the node.
@@ -232,10 +243,17 @@ impl PoolReads {
             pools = self.pools.len(),
             "a pool strategy's pools were read"
         );
-        Ok((
-            wallet(&self.pools, &tops, self.spec.paper_base, price_usd),
-            trigger,
-        ))
+        let mut wallet = wallet(&self.pools, &tops, self.spec.paper_base, price_usd);
+        if let Some((owner, risk)) = &self.live {
+            let amounts = risk
+                .lock()
+                .expect("risk poisoned")
+                .pool_inventory(*owner, super::roundtrip::now_ms()?)?;
+            wallet.base = amounts[0] as f64 / 1_000_000_000.0;
+            wallet.quote = amounts[1] as f64 / 1_000_000.0;
+            wallet.value_usd = wallet.base * price_usd + wallet.quote;
+        }
+        Ok((wallet, trigger))
     }
 }
 
@@ -275,6 +293,7 @@ mod tests {
 
     fn spec(venues: usize) -> PoolsSpec {
         PoolsSpec {
+            roundtrip: None,
             venues: (0..venues)
                 .map(|_| InstrumentRef {
                     venue: "orca".into(),
@@ -297,6 +316,7 @@ mod tests {
         assert!(validate(&twice).is_err());
         for (paper_base, trigger_bps) in [(0.0, 10.0), (f64::NAN, 10.0), (1.0, 0.0), (1.0, -1.0)] {
             let bad = PoolsSpec {
+                roundtrip: None,
                 paper_base,
                 trigger_bps,
                 ..spec(2)

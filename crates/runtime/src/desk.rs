@@ -199,6 +199,9 @@ pub trait References: Send + Sync {
 
 /// How a component's market is read at each turn.
 pub enum Reader {
+    /// Deployment starts before funding. Establish equity from the first
+    /// verified trading-turn wallet, so its initial deposit is not profit.
+    FundedPools { price_usd: f64 },
     /// A Phoenix perp account, as a process bot's run loop reads it: the
     /// venue's mark, oracle and index, the position there, and a PnL
     /// estimated from the mark's moves.
@@ -329,6 +332,7 @@ impl<R: RawDesk> WasmBot<R> {
             step_deadline,
         } = clock;
         let (start_mark, start_oracle) = match &desk.reader {
+            Reader::FundedPools { price_usd } => (*price_usd, *price_usd),
             Reader::Perp(trader) => (trader.mark_usd().await?, trader.oracle_usd().await?),
             Reader::Live(reads) => {
                 let read =
@@ -458,7 +462,13 @@ impl<R: RawDesk> WasmBot<R> {
     ) -> Option<mtx_kit::Market> {
         let (k, slot, last) = (step.k, step.slot, step.last);
         self.resolve();
+        if matches!(self.desk.reader, Reader::FundedPools { .. }) {
+            self.desk.reader = Reader::Lending {
+                start: wallet?.clone(),
+            };
+        }
         let (mark, oracle, index, best_bid, best_ask, position) = match &self.desk.reader {
+            Reader::FundedPools { .. } => unreachable!("funded wallet initialized above"),
             Reader::Perp(_) | Reader::Live(_) => {
                 let read = match &self.desk.reader {
                     Reader::Perp(trader) => (

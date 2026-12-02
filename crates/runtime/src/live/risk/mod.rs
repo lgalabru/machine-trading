@@ -9,6 +9,7 @@ mod fees;
 mod inventory;
 mod maintenance;
 mod migration;
+mod roundtrip;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -83,6 +84,8 @@ struct Record {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    roundtrip_runs: BTreeMap<String, roundtrip::Run>,
     #[serde(default)]
     accounting: mtx_core::risk::accounting::Ledger,
     #[serde(default)]
@@ -103,6 +106,8 @@ struct State {
 #[serde(deny_unknown_fields)]
 enum Event {
     Reserve {
+        #[serde(default)]
+        roundtrip: Option<roundtrip::Run>,
         strategy: String,
         wallet: String,
         signature: String,
@@ -139,6 +144,7 @@ enum Event {
 
 /// One shared authority, including all strategies and all transports.
 pub struct Authority {
+    serial_wallets: BTreeMap<Pubkey, mtx_core::roundtrip::Policy>,
     state: State,
     store: store::Store,
     inventory_status: BTreeMap<String, mtx_core::risk::accounting::InventoryStatus>,
@@ -175,6 +181,7 @@ impl Authority {
             state,
             store,
             inventory_status: BTreeMap::new(),
+            serial_wallets: BTreeMap::new(),
             receipt_cursor: 0,
             retirement_cursor: 0,
             monitoring: mtx_core::risk::FeeRiskMonitoring {
@@ -195,6 +202,13 @@ impl Authority {
         fee: u64,
         balance_lamports: u64,
     ) -> Result<(), String> {
+        if self.serial_wallets.contains_key(wallet)
+            || self.state.roundtrip_runs.contains_key(&wallet.to_string())
+        {
+            // The durable fee reservation is also an exclusive wallet lease.
+            // Every transport shares this lock; unknown outcomes keep the lease.
+            self.check_setup_pending(&wallet.to_string(), None)?;
+        }
         let identity = identity.into();
         self.state.preflight(
             strategy,
@@ -204,7 +218,9 @@ impl Authority {
             balance_lamports,
             identity.purpose,
         )?;
+        let roundtrip = self.next_roundtrip(wallet, super::roundtrip::now_ms()?)?;
         self.persist(Event::Reserve {
+            roundtrip,
             strategy: strategy.into(),
             wallet: wallet.to_string(),
             signature: signature.to_string(),
@@ -369,6 +385,7 @@ impl State {
     fn apply(&mut self, event: Event) -> Result<(), String> {
         match event {
             Event::Reserve {
+                roundtrip,
                 strategy,
                 wallet,
                 signature,
@@ -388,6 +405,13 @@ impl State {
                     balance_lamports,
                     purpose,
                 )?;
+                if roundtrip.is_none() && self.roundtrip_runs.contains_key(&wallet.to_string()) {
+                    return Err("round trip reservation omitted durable run limits".into());
+                }
+                if let Some(run) = roundtrip {
+                    run.validate_successor(self.roundtrip_runs.get(&wallet.to_string()))?;
+                    self.roundtrip_runs.insert(wallet.to_string(), run);
+                }
                 self.apply_reservation(
                     &strategy,
                     &wallet,
@@ -569,6 +593,7 @@ impl State {
                 .collect::<Result<BTreeMap<_, _>, String>>()
         };
         Ok(Self {
+            roundtrip_runs: BTreeMap::new(),
             inventory: BTreeMap::new(),
             accounting: Default::default(),
             version: 2,
@@ -624,6 +649,7 @@ impl State {
         if self.archived.records > self.sequence {
             return Err("retired record count exceeds durable event sequence".into());
         }
+        self.validate_roundtrip_runs()?;
         self.validate_inventory()?;
         self.accounting.validate()?;
         if self

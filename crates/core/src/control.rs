@@ -84,6 +84,9 @@ fn is_no_path(path: &std::path::Path) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PoolsSpec {
+    /// Only this explicit profile permits live pool hosting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roundtrip: Option<Box<crate::roundtrip::Policy>>,
     /// The pools, as mandates name them: `orca:amm:<address>`,
     /// `raydium:amm:<address>`.
     pub venues: Vec<InstrumentRef>,

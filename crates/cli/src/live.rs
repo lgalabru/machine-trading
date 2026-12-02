@@ -541,6 +541,7 @@ fn to_request(command: LiveCommand) -> Result<Command> {
             close_on_breach,
             shadow,
             pools: paper_base.map(|paper_base| mtx_core::control::PoolsSpec {
+                roundtrip: None,
                 venues: pool,
                 paper_base,
                 trigger_bps,

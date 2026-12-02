@@ -153,6 +153,8 @@ pub struct BotSpec<'a> {
 
 /// Everything a strategy on pools is started with (`live::pooldesk`).
 pub struct PoolBotSpec<'a> {
+    pub guard: Option<Arc<dyn crate::venue::amm::ExecutionGuard>>,
+    pub lookup_tables: Vec<mtx_kit::chain::AddressLookupTableAccount>,
     pub component: &'a Path,
     /// The node its own reads go to.
     pub rpc_url: &'a str,
@@ -195,6 +197,11 @@ pub async fn start_pools(spec: PoolBotSpec<'_>) -> Result<WasmBot, String> {
                 spec.sends.clone(),
                 spec.keypair.insecure_clone(),
             );
+            let seat = seat.with_lookup_tables(spec.lookup_tables.clone());
+            let seat = match &spec.guard {
+                Some(guard) => seat.guarded(guard.clone()),
+                None => seat,
+            };
             Box::new(seat.pooled(true)) as Box<dyn Seat>
         })
         .collect();
@@ -224,7 +231,13 @@ pub async fn start_pools(spec: PoolBotSpec<'_>) -> Result<WasmBot, String> {
             symbol: spec.symbol.to_string(),
             venue: super::pooldesk::metadata(spec.pools),
             authority: authority.to_string(),
-            reader: Reader::Lending { start: spec.wallet },
+            reader: if spec.guard.is_some() {
+                Reader::FundedPools {
+                    price_usd: spec.wallet.price_usd,
+                }
+            } else {
+                Reader::Lending { start: spec.wallet }
+            },
             sends: None,
             rfqs: None,
             references: spec.references.map(|latest| {

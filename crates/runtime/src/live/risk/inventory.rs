@@ -11,6 +11,48 @@ use solana_pubkey::Pubkey;
 use super::{Authority, Event, State};
 
 impl Authority {
+    /// Cached finalized ATA holdings. No RPC or durable writes in this read.
+    pub fn pool_inventory(&self, wallet: Pubkey, now_ms: u64) -> Result<[u64; 2], String> {
+        use mtx_kit::{
+            protocols::USDC_MINT,
+            token::{TOKEN_PROGRAM_ID, associated_token_address},
+        };
+        let key = wallet.to_string();
+        self.check_setup_pending(&key, None)?;
+        let status = self
+            .inventory_status
+            .get(&key)
+            .ok_or("round trip inventory unavailable")?;
+        // Three inventory intervals permit ordinary finalized-bank latency.
+        const INVENTORY_AGE_MS_MAX: u64 = 15_000;
+        let age = now_ms
+            .checked_sub(status.observed_ms)
+            .ok_or("future wallet inventory")?;
+        if status.error.is_some() || age > INVENTORY_AGE_MS_MAX {
+            return Err("round trip inventory stale or failed".into());
+        }
+        let snapshot = self
+            .state
+            .inventory
+            .get(&key)
+            .ok_or("round trip inventory unpersisted")?;
+        let mints = [super::super::roundtrip::WRAPPED_SOL_MINT, USDC_MINT];
+        let mut amounts = [0; 2];
+        for (index, mint) in mints.iter().enumerate() {
+            let address = associated_token_address(&wallet, mint, &TOKEN_PROGRAM_ID).to_string();
+            let token = snapshot
+                .tokens
+                .iter()
+                .find(|token| token.account == address)
+                .ok_or("round trip requires both associated token accounts from setup")?;
+            if token.mint != mint.to_string() || token.frozen {
+                return Err("round trip inventory mint or frozen state invalid".into());
+            }
+            amounts[index] = token.atoms;
+        }
+        Ok(amounts)
+    }
+
     /// A held authority may reconcile setup, but must not start an acquisition.
     pub fn check_setup_admission(&self, strategy: &str, wallet: Pubkey) -> Result<(), String> {
         self.check_scope(strategy, wallet)?;
@@ -267,5 +309,46 @@ mod tests {
             "restart cannot present stale inventory as fresh"
         );
         assert!(restored.state.portfolio.is_held());
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use mtx_core::risk::accounting::TokenHolding;
+    use mtx_kit::{chain::token, protocols::USDC_MINT};
+
+    use super::*;
+
+    #[test]
+    fn live_pool_inventory_requires_fresh_unfrozen_associated_accounts() {
+        let wallet = Pubkey::default();
+        let authority = Authority::open(super::super::tests::config()).unwrap();
+        let mut ledger = authority.lock().unwrap();
+        assert!(ledger.pool_inventory(wallet, 1).is_err());
+        let mut snapshot = InventorySnapshot {
+            owner: wallet.to_string(),
+            slot: 1,
+            native_lamports: 100,
+            tokens: [super::super::super::roundtrip::WRAPPED_SOL_MINT, USDC_MINT]
+                .map(|mint| TokenHolding {
+                    account: token::ata(&wallet, &mint).to_string(),
+                    mint: mint.to_string(),
+                    atoms: 100,
+                    frozen: false,
+                    native_backing_and_rent_lamports: 0,
+                })
+                .to_vec(),
+        };
+        ledger.record_inventory(wallet, Ok(snapshot.clone()));
+        let observed = ledger.inventory_status[&wallet.to_string()].observed_ms;
+        assert_eq!(ledger.pool_inventory(wallet, observed).unwrap(), [100, 100]);
+        assert!(ledger.pool_inventory(wallet, observed - 1).is_err());
+        assert!(ledger.pool_inventory(wallet, observed + 15_001).is_err());
+        snapshot.slot += 1;
+        snapshot.tokens[1].frozen = true;
+        ledger.record_inventory(wallet, Ok(snapshot));
+        assert!(ledger.pool_inventory(wallet, observed + 1).is_err());
+        ledger.record_inventory(wallet, Err("RPC unavailable".into()));
+        assert!(ledger.pool_inventory(wallet, observed + 1).is_err());
     }
 }

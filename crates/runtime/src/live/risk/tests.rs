@@ -1262,6 +1262,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
     for _ in 0..RECORDS_MAX - 1 {
         state
             .apply(Event::Reserve {
+                roundtrip: None,
                 strategy: "first".into(),
                 wallet: Pubkey::default().to_string(),
                 signature: signature().to_string(),
@@ -1287,6 +1288,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
     );
     state
         .apply(Event::Reserve {
+            roundtrip: None,
             strategy: "second".into(),
             wallet: Pubkey::default().to_string(),
             signature: signature().to_string(),
@@ -1466,4 +1468,57 @@ fn one_funded_strategy_does_not_fund_other_scopes_or_erase_costs() {
     assert_eq!(status.strategies["second"].limit_lamports, 0);
     assert_eq!(status.strategies["first"].paid_lamports, 1);
     assert!(status.portfolio.held);
+}
+
+#[test]
+fn roundtrip_wallet_reservation_is_shared_and_survives_restart() {
+    let config = config();
+    let wallet = Pubkey::default();
+    let original = signature();
+    let authority = Authority::open(config.clone()).unwrap();
+    {
+        let mut ledger = authority.lock().unwrap();
+        ledger.serialize_wallet(wallet, roundtrip_policy()).unwrap();
+        ledger
+            .reserve("first", &wallet, original, [1; 32], 2, 100)
+            .unwrap();
+        assert!(
+            ledger
+                .reserve("second", &wallet, signature(), [2; 32], 2, 100)
+                .is_err()
+        );
+    }
+    drop(authority);
+    let authority = Authority::open(config).unwrap();
+    let mut ledger = authority.lock().unwrap();
+    ledger.serialize_wallet(wallet, roundtrip_policy()).unwrap();
+    assert!(
+        ledger
+            .reserve("first", &wallet, signature(), [3; 32], 2, 100)
+            .is_err()
+    );
+    ledger.reconcile(original, 1).unwrap();
+    let second = signature();
+    ledger
+        .reserve("second", &wallet, second, [4; 32], 2, 100)
+        .unwrap();
+    ledger.reconcile(second, 1).unwrap();
+    ledger.serial_wallets.clear();
+    assert!(
+        ledger
+            .reserve("first", &wallet, signature(), [5; 32], 2, 100)
+            .is_err()
+    );
+}
+
+fn roundtrip_policy() -> mtx_core::roundtrip::Policy {
+    mtx_core::roundtrip::Policy {
+        lookup_tables: Vec::new(),
+        input_atoms_max: 100,
+        cost_atoms_max: 2,
+        profit_atoms_min: 1,
+        quote_age_ms_max: 1000,
+        submissions_max: 2,
+        duration_ms_max: 300_000,
+    }
 }

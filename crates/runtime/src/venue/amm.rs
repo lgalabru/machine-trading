@@ -1254,7 +1254,21 @@ impl Limit {
 
 /// An account swapping through one pool, signed by its host, reading and
 /// sending through the client it is given.
+/// A host capability; guests never install or replace the execution guard.
+/// Observations are captured before the asynchronous quote read starts.
+pub trait ExecutionGuard: Send + Sync {
+    fn observed(
+        &self,
+        pool: &Pool,
+        order: SwapOrder,
+        instructions: &[Instruction],
+        started: std::time::Instant,
+    ) -> SeatResult;
+    fn authorize(&self, plan: &TransactionPlan) -> SeatResult<TransactionPlan>;
+}
+
 pub struct PoolSeat {
+    guard: Option<Arc<dyn ExecutionGuard>>,
     market: String,
     pool: Pool,
     chain: Arc<dyn ChainClient>,
@@ -1269,6 +1283,7 @@ pub struct PoolSeat {
 impl PoolSeat {
     pub fn new(pool: Pool, chain: Arc<dyn ChainClient>, signer: Keypair) -> Self {
         Self {
+            guard: None,
             market: pool.instrument.to_string(),
             pool,
             chain,
@@ -1276,6 +1291,12 @@ impl PoolSeat {
             pooled: false,
             lookup_tables: Vec::new(),
         }
+    }
+
+    pub fn guarded(mut self, guard: Arc<dyn ExecutionGuard>) -> Self {
+        assert!(self.guard.is_none(), "a seat has one execution guard");
+        self.guard = Some(guard);
+        self
     }
 
     /// This seat, its sends into a pool if `pooled` (see
@@ -1419,16 +1440,27 @@ impl Seat for PoolSeat {
                 };
             }
         };
-        sent_on(
-            self.chain.as_ref(),
-            &self.signer,
-            &built.plan(),
-            self.pooled,
-        )
-        .await
+        self.send_plan(&built.plan()).await
     }
 
     async fn send_plan(&self, plan: &TransactionPlan) -> Sent {
+        let authorized;
+        let plan = if let Some(guard) = &self.guard {
+            match guard.authorize(plan) {
+                Ok(plan) => {
+                    authorized = plan;
+                    &authorized
+                }
+                Err(reason) => {
+                    return Sent {
+                        state: SendState::NotSent(reason),
+                        sent: false,
+                    };
+                }
+            }
+        } else {
+            plan
+        };
         sent_on(self.chain.as_ref(), &self.signer, plan, self.pooled).await
     }
 
@@ -1449,6 +1481,21 @@ impl Seat for PoolSeat {
         else {
             return Err("a pool executes swaps only".into());
         };
+        if self.guard.is_some() {
+            let options = planned
+                .tx
+                .ok_or("live round trip requires atomic options")?;
+            if options.atomic.is_none()
+                || options
+                    != (mtx_kit::TxOptions {
+                        atomic: options.atomic,
+                        ..Default::default()
+                    })
+            {
+                return Err("live round trip accepts atomic grouping only".into());
+            }
+        }
+        let started = std::time::Instant::now();
         let order = SwapOrder::from_swap(&self.pool, side, amount, unit, limit)?;
         let state = State::read(self.chain.as_ref(), &self.pool)
             .await
@@ -1460,13 +1507,16 @@ impl Seat for PoolSeat {
             order.amount,
         )?;
         let grouped = planned.tx.is_some_and(|tx| tx.atomic.is_some());
-        if !grouped && !order.accepts(&quoted) {
+        if (!grouped || self.guard.is_some()) && !order.accepts(&quoted) {
             let price = quoted.price(&self.pool).unwrap_or(f64::NAN);
             return Err(format!(
                 "the pool fills it at {price}, past the limit {limit}"
             ));
         }
         let instructions = self.swap_instructions(&state, &order, &quoted);
+        if let Some(guard) = &self.guard {
+            guard.observed(&self.pool, order, &instructions, started)?;
+        }
         Ok(Built {
             instructions,
             lookup_tables: self.lookup_tables.clone(),
