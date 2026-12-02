@@ -297,6 +297,15 @@ but does not prevent reconciliation. A proven pre-send refusal releases the fres
 setup reservation durably while retaining its attempt count. Unknown transport
 outcomes retain the reservation. Error text never establishes non-submission.
 
+## Benchmark harness installation
+
+Hermes installation uses a pinned source archive cached once per worker under
+an exclusive lock. Each trial receives a fresh copy, verifies its digest and
+Git commit, then runs the pinned installer's dependency and configuration
+stages. We do not clone GitHub from every trial. The cache contains public
+source and the verified installer only, never sessions, credentials or a
+previous trial's home.
+
 ## Canonical benchmark generation
 
 Scenario fingerprints include a fixed draw of generated scenarios. Floating
