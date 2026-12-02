@@ -1,8 +1,8 @@
 {
   "package": "solana-foundation/machine-trading",
-  "name": "machine-trading-0-15",
-  "title": "Machine Trading 0.15",
-  "description": "Full 0.15.0 benchmark runs, five attempts per task. Each task score clamps the mean raw score across attempts to [0,1]; the overall score equally averages all seven task scores. Costs include all attempts, including void trials. Missing prices are unknown, never zero. Smoke trials and incomplete models are excluded. Results pending.",
+  "name": "machine-trading-17",
+  "title": "Machine Trading 17.0.0",
+  "description": "Full 17.0.0 benchmark runs, five attempts per task. Each task score clamps the mean raw score across attempts to [0,1]; the overall score equally averages all seven task scores. Costs include all attempts, including void trials. Missing prices are unknown, never zero. Smoke trials and incomplete models are excluded. Results pending.",
   "visibility": "public",
   "metadata_schema": {
     "type": "object",
@@ -30,7 +30,7 @@
       "version": {
         "type": "string",
         "enum": [
-          "0.15.0"
+          "17.0.0"
         ]
       }
     },

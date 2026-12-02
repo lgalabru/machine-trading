@@ -445,7 +445,9 @@ instruction. `mtx task status <name>` says which steps are done;
 
 ## Release
 
-Bump `tag` in the Justfile, build the images and run the checks on them
+Choose the next Harbor dataset revision as the product version. Update
+`bench/release.toml`, the CLI package, task metadata, images and leaderboard
+together. `just check-release` checks their agreement. Build the images and run the checks on them
 (`just image && just harbor-checks`), commit, then:
 
 ```sh
@@ -476,7 +478,7 @@ parallel.
 
 | What | How | Asks a reviewer |
 | --- | --- | --- |
-| Release X.Y.Z | Bump `tag` and `bench/tasks/dataset.toml`, merge, then `git tag vX.Y.Z origin/main && git push origin vX.Y.Z` | Before publishing (`release`) |
+| Release X.Y.Z | Align the release metadata with `bench/release.toml`, run `just check-release`, merge, then `git tag vX.Y.Z origin/main && git push origin vX.Y.Z` | Before publishing (`release`) |
 | Start a bench | `gh workflow run bench.yml -f action=start -f version=X.Y.Z -f models="…"` | Yes (`bench`) |
 | Follow it | `gh workflow run bench.yml -f action=status [-f batch=…]` | No (`bench-status`) |
 | Publish it | `gh workflow run bench.yml -f action=publish -f batch=… -f version=X.Y.Z` | Yes (`bench`) |
@@ -486,7 +488,8 @@ parallel.
   package, with the workflow's own token. Once approved, it copies them to
   `ghcr.io/solana-foundation/machine-trading`, refusing a tag that exists
   already, and runs `just release-publish`: pin, lint, sync, `mtx task
-  check`, publish to Harbor, tag the versions. It pushes the pins to
+  check`, publish to Harbor with the release tag, verify the revision and task
+  hashes, and bind the leaderboard to that dataset digest. It pushes the pins to
   `release/X.Y.Z` for a pull request. Run `just harbor-checks` on the
   images before tagging, as for a release from a laptop.
 - **`bench.yml`**, dispatched by hand. It reaches the bench machine over

@@ -64,6 +64,8 @@ jobs:
           echo "stage=ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/machine-trading-release" >> "$GITHUB_OUTPUT"
       - name: Each oracle is its task's reference bot
         run: just check-solution
+      - name: Release versions and tool pins agree
+        run: just check-release
 
   image:
     needs: check

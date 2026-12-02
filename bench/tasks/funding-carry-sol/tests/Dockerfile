@@ -1,7 +1,7 @@
 # The runtime image (bench/image/Dockerfile, target runtime): the grader and
 # the snapshots, without the agent's toolchain. Harbor copies the agent's
 # /app/bot in.
-FROM ghcr.io/solana-foundation/machine-trading:0.15.0-runtime
+FROM ghcr.io/solana-foundation/machine-trading:17.0.0-runtime
 ENV MTX_SNAPSHOT=/opt/mtx/snapshots/phoenix-perps-2026-11-13
 # The task's name, before anything is copied in: the tasks' Dockerfiles are
 # otherwise identical, and BuildKit building two at once has put one task's

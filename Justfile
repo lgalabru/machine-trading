@@ -10,7 +10,7 @@ spot_snapshot := "sol-usdc-spot-2026-11-11"
 registry := "ghcr.io/solana-foundation"
 image := "machine-trading"
 # Bump on every image change that tasks should pick up.
-tag := "0.15.0"
+tag := "17.0.0"
 tasks := "bench/tasks"
 # The harness versions `just bench` runs, pinned so results compare. Every
 # model runs in Hermes (NousResearch/hermes-agent): one harness for every
@@ -23,6 +23,10 @@ codex := "0.166.0"
 
 default:
     @just --list
+
+# Product metadata and independently versioned tools must agree before release.
+check-release:
+    python3 -I bench/check_release.py
 
 fmt:
     cargo +nightly fmt --all -- --check
@@ -574,7 +578,7 @@ pin-image:
 # Release: push the image, pin every task to it, check, and publish the
 # dataset. Bump `tag` first. Run `just harbor-checks` on the new image before
 # releasing it.
-release: check-solution
+release: check-release check-solution
     #!/usr/bin/env bash
     set -euo pipefail
     git diff --quiet && git diff --cached --quiet || { echo "commit or stash your changes first"; exit 1; }
@@ -594,6 +598,7 @@ release: check-solution
 release-publish:
     #!/usr/bin/env bash
     set -euo pipefail
+    just check-release
     just pin-image
     for task in {{tasks}}/*/; do harbor lint "$task" --select ALL; done
     harbor sync {{tasks}}
@@ -607,16 +612,18 @@ release-publish:
     # The dataset keeps the layout `mtx task sync` writes.
     cargo run --release -q -- task check
     # Publishing a dataset asks for confirmation, even with -y.
-    printf 'y\n' | harbor publish {{tasks}} --public
-    # Harbor addresses versions by revision; tag each with its declared version.
+    printf 'y\n' | harbor publish {{tasks}} --public --tag {{tag}}
+    # Apply the version tag during publication, never by moving an arbitrary latest.
     version_of() { awk -F'"' '/^version *=/ { print $2; exit }' "$1"; }
     name_of() { awk -F'"' '/^name *=/ { print $2; exit }' "$1"; }
-    for task in {{tasks}}/*/; do
-      harbor version tag "$(name_of "$task/task.toml")@latest" "$(version_of "$task/task.toml")" --force
-    done
-    harbor version tag "$(name_of {{tasks}}/dataset.toml)@latest" "$(version_of {{tasks}}/dataset.toml)" --force
+    python3 -I bench/check_release.py --published
     # What a bench will pull: every task of bench/tasks, at this version.
     check="$(mktemp -d)"
+    trap 'rm -rf "$check"' EXIT
+    harbor version show "$(name_of {{tasks}}/dataset.toml)@{{tag}}" --json > "$check/registry.json"
+    digest="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["content_hash"])' "$check/registry.json")"
+    board="$(python3 -c 'import tomllib; print(tomllib.load(open("bench/release.toml", "rb"))["leaderboard"])')"
+    harbor hub leaderboard update "$(name_of {{tasks}}/dataset.toml)/$board" --ref "$digest"
     harbor dataset download "$(name_of {{tasks}}/dataset.toml)@$(version_of {{tasks}}/dataset.toml)" -o "$check" > /dev/null
     want="$(ls -d {{tasks}}/*/ | wc -l | tr -d ' ')"
     got="$(find "$check" -mindepth 2 -maxdepth 3 -name task.toml | wc -l | tr -d ' ')"
@@ -647,6 +654,11 @@ release-publish:
 bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-2" k="5" n="3" version="" limit="1" together="0" effort="":
     #!/usr/bin/env bash
     set -euo pipefail
+    python3 -I bench/check_release.py
+    if [ -n "{{version}}" ]; then
+      [ "{{version}}" = "{{tag}}" ] || { echo "use the matching release checkout for {{version}}" >&2; exit 1; }
+      python3 -I bench/check_release.py --published
+    fi
     set -a
     [ -f .env ] && . ./.env
     [ -f ~/.machine-trading.env ] && . ~/.machine-trading.env

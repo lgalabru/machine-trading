@@ -4,7 +4,7 @@
 
 [dataset]
 name = "solana-foundation/machine-trading"
-version = "0.15.0"
+version = "17.0.0"
 description = "Trading tasks for agents on Solana: bots trade DeFi markets replayed on offline mainnet snapshots with Surfpool."
 keywords = [ "solana", "trading", "defi", "perpetuals", "surfpool",]
 [[dataset.authors]]
@@ -14,29 +14,29 @@ email = "ludo.galabru@solana.org"
 
 [[tasks]]
 name = "solana-foundation/backrun-sol-usdc"
-digest = "sha256:acffe1a5d83d23cfbd9b1113d44e5ec99a1b274006ce86963a37b5504b0f1484"
+digest = "sha256:6479f269cc3c6b313a3ca4fd9c4f7cdfa46589079f3e4924b46c535ed15e84c4"
 
 [[tasks]]
 name = "solana-foundation/backrun-thin-pools"
-digest = "sha256:2445c589859da4fb0f12ab023fb45548bb5c90379fc866909e7ebdf064a54c87"
+digest = "sha256:fd2d69d09e78a90ca8fd1dc071f2731a50818bf50897dd6860afc5369449520f"
 
 [[tasks]]
 name = "solana-foundation/flash-crash-nvda"
-digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+digest = "sha256:a69c36cbe6dd9422f4210585f33654ca39d603e4032a9d6829c3762df54b749e"
 
 [[tasks]]
 name = "solana-foundation/funding-carry-sol"
-digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+digest = "sha256:08d13d6e5c4bf62dd204b401ac902d5eec204c9f87dac24f3de71e65dd2b7e27"
 
 [[tasks]]
 name = "solana-foundation/liquidation-flash"
-digest = "sha256:af1d1e031667e38636da0544b54c797402ae73ebdd4fbf313c4a089e4d4c131f"
+digest = "sha256:dab2f791ee8ceb4f06301c646bad528f40725b06f9c565f410fd99f7dc4e5917"
 
 [[tasks]]
 name = "solana-foundation/market-making-cbrs"
-digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+digest = "sha256:5349b0c7c31847799ad5b35b94654d9f5bd1f70d5d1dcc67472cd6dc0cdb01ba"
 
 [[tasks]]
 name = "solana-foundation/weekend-gap-spcx"
-digest = "sha256:8e65ebe7f0e97ad4cc315c0de350de0048761a9c97e0117f37a0a43a996155a1"
+digest = "sha256:1a217e9f76a761c34c924092dccf7be9830fea7f5f1ff15c04b6c7226ed7127e"
 

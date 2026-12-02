@@ -1,5 +1,20 @@
 # Design
 
+## Release identity
+
+`bench/release.toml` names the product release and its independently versioned
+build tools. The `mtx` CLI, task metadata, image tags, Harbor dataset tag and
+leaderboard use the product version. `just check-release` checks those copies
+before CI, release publication and benchmark launch. Library crate versions
+describe their Rust APIs and do not name benchmark releases.
+
+Harbor assigns a monotonically increasing dataset revision and exposes revision
+17 as `17.0.0`. Product release 17.0.0 skips the unpublished 0.15 and 0.16 labels
+to match that revision. Historical tags remain unchanged. Publication applies
+the explicit product tag to the content being uploaded and verifies the returned
+revision and every task digest. A leaderboard is associated with that immutable
+dataset digest, never with an arbitrary `latest` revision.
+
 ## Task authoring
 
 CLI and MCP share `TaskStep`, its four purpose-specific sub-enums, states

@@ -61,6 +61,10 @@ jobs:
       - name: Install Harbor
         run: uv tool install harbor==0.25.0
       - uses: extractions/setup-just@v2
+      - name: Release versions and tool pins agree
+        run: |
+          just check-release
+          python3 -I bench/test_release.py
       - name: Each oracle is its task's reference bot
         # The Justfile's `check-solution`: every source file, and the model
         # the bot reads, if any, for each task in bench/tasks/tasks.just.

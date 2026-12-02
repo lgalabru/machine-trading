@@ -1,17 +1,18 @@
 # Harbor leaderboard
 
-`leaderboard-0.15.json` defines the public `machine-trading-0-15`
+`leaderboard-17.json` defines the public `machine-trading-17`
 leaderboard for `solana-foundation/machine-trading`. It has no rows until
 the full benchmark completes. The shortened trajectory smoke is not a
 leaderboard submission.
 
 Publish the dataset before launching the full jobs. Run against
-`solana-foundation/machine-trading@0.15.0`, with the same hidden draw on
-both workers. After publication, associate only that dataset version:
+`solana-foundation/machine-trading@17.0.0`, with the same hidden draw on
+both workers. Verify publication with `python3 -I bench/check_release.py
+--published`. After publication, associate only its returned immutable digest:
 
 ```sh
 harbor hub leaderboard update \
-  solana-foundation/machine-trading/machine-trading-0-15 --ref 0.15.0
+  solana-foundation/machine-trading/machine-trading-17 --ref sha256:<published-digest>
 ```
 
 Finalize trajectories and costs with `bench/harness/finish_trials.py`
@@ -36,13 +37,13 @@ including void attempts. If any cost is missing, omit `total_cost_usd`
 and report the number in `unpriced_trials`; never publish a partial total.
 
 Create rows with `harbor hub leaderboard row create
-solana-foundation/machine-trading/machine-trading-0-15 --config <rows.json>`.
+solana-foundation/machine-trading/machine-trading-17 --config <rows.json>`.
 Each row holds `metadata`, `metrics`, `status: "display"`, and `trial_ids`.
 The definition specifies the required metadata and metrics. Keep model
 names and harness versions explicit, link the uploaded jobs in
 `metadata.jobs`, and record the benchmark source commit in `metadata.commit`.
 
 Read the leaderboard back with `harbor hub leaderboard show
-solana-foundation/machine-trading/machine-trading-0-15 --json` and compare
+solana-foundation/machine-trading/machine-trading-17 --json` and compare
 every row to the local summary before declaring publication complete.
 Remove "Results pending." from the description when full results exist.
