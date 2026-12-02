@@ -241,12 +241,16 @@ valuation. Missing token accounts are absent, not reported as initialized.
 needed. One thread batches up to 100 addresses per request, at most 128 wallets
 and 63 token accounts per wallet. Requests never split a wallet across banks.
 The polling pass has a ten-second deadline. Unsupported layouts fail closed.
-`control.balance_polling.active_interval_ms` defaults to 5000, bounded 250..5000.
+`control.balance_polling.active_interval_ms` defaults to 500, bounded 250..5000.
 `idle_interval_ms` defaults to 60000, bounded active interval..3600000.
 The command channel and subscription count are bounded at 128. Dropping the
 watch receiver unsubscribes. Declared accounts remain available to idle polls.
 The runtime declares setup target and funding ATAs for live deployments.
 Changed balances persist; restart freshness requires a new observation.
+Native fee admission uses the same cache with a stricter one-second age limit.
+A balance bank older than the latest settled receipt refuses admission. Fee
+settlements after a cache read are subtracted before reservation. Configuring
+active polls slower than one second can therefore suspend fee admission.
 
 `control.receipt_rpc_url` optionally routes finalized receipt reads to a separate
 history-capable endpoint. It does not change submission or balance reads. The

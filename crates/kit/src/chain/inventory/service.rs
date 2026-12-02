@@ -25,14 +25,14 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            active_interval_ms: 5_000,
+            active_interval_ms: 500,
             idle_interval_ms: 60_000,
         }
     }
 }
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
-        // Active data must refresh within the runtime's 15-second freshness gate.
+        // Inventory permits 15 seconds; native fee admission independently requires one second.
         if !(250..=5_000).contains(&self.active_interval_ms)
             || !(self.active_interval_ms..=3_600_000).contains(&self.idle_interval_ms)
         {
@@ -275,10 +275,7 @@ mod tests {
         );
         let second = result.await.unwrap().unwrap();
         assert_eq!(known[&owner].tokens.len(), 1);
-        assert_eq!(
-            polling_interval(&Config::default(), subscribers.len()),
-            5_000
-        );
+        assert_eq!(polling_interval(&Config::default(), subscribers.len()), 500);
         let mut conflict = wallet.clone();
         conflict.tokens[0].mint = solana_pubkey::Pubkey::new_unique();
         assert!(merge(&known, &conflict).is_err());

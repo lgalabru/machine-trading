@@ -175,10 +175,12 @@ A single `mtx-balances` thread owns declared wallet balance reads. Strategies
 subscribe through a bounded channel and receive coalesced balance changes.
 `getMultipleAccounts` batches up to 100 addresses without splitting a wallet
 across finalized banks. Native accounts and the union of declared token accounts
-are read every five seconds while subscribed, or every minute when idle.
+are read every 500 milliseconds while subscribed, or every minute when idle.
 Both intervals are configurable. Dropping a subscription restores idle polling;
 retained declarations keep the Portfolio view useful. No model runs per poll.
-Setup and trading consume the same cache. Changed balances persist; unchanged
+Setup and trading consume the same cache, including native fee evidence.
+Native fee admission retains its one-second age limit and refuses a bank older
+than its latest settled receipt. Settled fees after a cache read are deducted. Changed balances persist; unchanged
 balances refresh freshness without another disk write. Missing accounts do not
 become invented holdings. This is declared-account coverage, not a complete
 wallet scan, venue collateral, liabilities or valuation.
