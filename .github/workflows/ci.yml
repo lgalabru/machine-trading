@@ -78,6 +78,8 @@ jobs:
         run: |
           sed -n '/<script>/,/<\/script>/p' crates/cli/src/viewer.html | sed '1d;$d' > "$RUNNER_TEMP/viewer.js"
           node --check "$RUNNER_TEMP/viewer.js"
+      - name: Benchmark viewer preserves historical scores
+        run: node bench/test_review.mjs
       - name: Scenarios carry a reference baseline
         # The rest of a scenario, its mandate included, is checked by
         # crates/grader/tests/files.rs. A task that keeps its reference out of

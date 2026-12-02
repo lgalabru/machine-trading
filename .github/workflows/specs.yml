@@ -38,6 +38,7 @@ jobs:
         run: |
           npm ci
           npm run build
+          node ../../bench/test_review.mjs
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y libudev-dev clang libclang-dev
       - name: Install the Rust toolchain
@@ -48,6 +49,7 @@ jobs:
         run: |
           cargo build --release --locked -p mtx-cli
           target/release/mtx bench export specs/site/_site/bench --site https://lgalabru.github.io/machine-trading
+          python3 bench/check_export.py specs/site/_site/bench
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:

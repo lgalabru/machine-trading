@@ -585,6 +585,32 @@ pub(crate) fn summary_of(root: &Root, n: usize, dir: &FsPath) -> Value {
     summary(root, n, dir)
 }
 
+/// Read saved scores without rerunning or substituting a scoring formula.
+fn recorded_grade(report: Option<&Value>, rewards: &Value) -> (Value, Value, Value) {
+    let pick = |key: &str| {
+        report
+            .map(|r| &r[key])
+            .filter(|v| v.is_number())
+            .unwrap_or(&rewards[key])
+            .clone()
+    };
+    let headline = report.and_then(|r| r["headline"].as_str());
+    match headline {
+        Some("headline") => (
+            json!("headline"),
+            pick("reward"),
+            report
+                .map(|r| r["scoring"]["raw"].clone())
+                .unwrap_or(Value::Null),
+        ),
+        Some("v2") => (json!("v2"), pick("reward"), pick("reward")),
+        Some("v1") => (json!("v1"), pick("skill"), pick("skill")),
+        None if pick("skill").is_number() => (json!("v1"), pick("skill"), pick("skill")),
+        // Evidence-only, diagnostic, unknown and failed reports are not grades.
+        _ => (Value::Null, Value::Null, Value::Null),
+    }
+}
+
 fn summary(root: &Root, n: usize, dir: &FsPath) -> Value {
     let result = read_json(&dir.join("result.json")).unwrap_or(Value::Null);
     let config = read_json(&dir.join("config.json")).unwrap_or(Value::Null);
@@ -612,18 +638,14 @@ fn summary(root: &Root, n: usize, dir: &FsPath) -> Value {
             .filter(|v| !v.is_null())
             .unwrap_or_else(|| rewards[key].clone())
     };
-    // Only current headlines participate in ranking.
-    let headline = report
-        .as_ref()
-        .map(|r| r["headline"].clone())
-        .filter(|h| !h.is_null());
-    let score = if headline.as_ref().is_some_and(|h| h == "headline") {
-        pick("reward")
-    } else {
-        Value::Null
-    };
+    let display = recorded_grade(report.as_ref(), &rewards);
+    let headline = display.0;
+    let score = display.1;
+    let raw = display.2;
     let agent = &result["agent_result"];
-    let graded = !score.is_null();
+    // Historical grades remain grades. Their schema controls comparison,
+    // independently of whether the current scorer can produce them.
+    let graded = score.is_number();
     let finished = !result["finished_at"].is_null();
     // success: graded (a timed-out agent's bot is still graded); error:
     // finished without a grade; pending: still running.
@@ -717,7 +739,8 @@ fn summary(root: &Root, n: usize, dir: &FsPath) -> Value {
         "pnls": pnls,
         "reference_pnls": reference_pnls,
         "reward": pick("reward"),
-        "raw": report.as_ref().filter(|_| headline.as_ref().is_some_and(|h| h == "headline")).map(|r| r["scoring"]["raw"].clone()),
+        "raw": raw,
+        "skill": pick("skill"),
         "headline": headline,
         "score": score,
         "pnl_usd": pick("pnl_usd"),
@@ -1049,7 +1072,10 @@ fn scores(root: &Root, trials: &[Value]) -> Value {
                     json!({
                         "trials": ts.len(),
                         "graded": graded.len(),
-                        "score": pick("raw").map(|raw| raw.clamp(0.0, 1.0)),
+                        "score": if graded.iter().all(|t| t["headline"] == "headline") {
+                            pick("raw").map(|raw| raw.clamp(0.0, 1.0))
+                        } else { pick("score") },
+                        "skill": pick("skill"),
                         "raw": pick("raw"),
                         "reward": pick("reward"),
                         "pnl_usd": pick("pnl_usd"),
@@ -1068,8 +1094,13 @@ fn scores(root: &Root, trials: &[Value]) -> Value {
             .unwrap_or(Value::Null);
         let short = name.rsplit('/').next().unwrap_or(name);
         // Unsupported reports remain visible without a current ranking.
-        let headline = if mine.iter().any(|t| t["headline"] == json!("headline")) {
-            "headline"
+        let kinds: std::collections::BTreeSet<&str> = mine
+            .iter()
+            .filter(|t| t["graded"] == true)
+            .filter_map(|t| t["headline"].as_str())
+            .collect();
+        let headline = if kinds.len() == 1 {
+            kinds.first().copied().expect("one recorded scoring schema")
         } else {
             "unsupported"
         };
@@ -1733,6 +1764,56 @@ mod tests {
         let model = &result["tasks"]["synthetic"]["models"]["example"];
         assert_eq!(model["score"], 0.0);
         assert_eq!(model["raw"], -0.2);
+    }
+
+    #[test]
+    fn historical_grades_keep_their_recorded_scale_without_current_fallbacks() {
+        let cases = [
+            (
+                json!({"skill": 3.2, "reward": 0.4}),
+                json!("v1"),
+                json!(3.2),
+            ),
+            (
+                json!({"headline": "v1", "skill": 0.0}),
+                json!("v1"),
+                json!(0.0),
+            ),
+            (
+                json!({"headline": "v2", "reward": 0.75}),
+                json!("v2"),
+                json!(0.75),
+            ),
+            (
+                json!({"headline": "headline", "reward": 0.5}),
+                json!("headline"),
+                json!(0.5),
+            ),
+            (
+                json!({"headline": "headline", "skill": 3.2}),
+                json!("headline"),
+                Value::Null,
+            ),
+            (
+                json!({"headline": "diagnostic", "reward": 0.5}),
+                Value::Null,
+                Value::Null,
+            ),
+            (
+                json!({"headline": "unknown", "skill": 3.2}),
+                Value::Null,
+                Value::Null,
+            ),
+            (json!({"scenarios": []}), Value::Null, Value::Null),
+        ];
+        for (report, expected_kind, expected_score) in cases {
+            let (kind, score, _) = recorded_grade(Some(&report), &Value::Null);
+            assert_eq!(kind, expected_kind, "{report}");
+            assert_eq!(score, expected_score, "{report}");
+        }
+        let (_, score, raw) = recorded_grade(None, &json!({"skill": 2.5}));
+        assert_eq!(score, 2.5);
+        assert_eq!(raw, 2.5);
     }
 
     #[test]

@@ -734,14 +734,26 @@ const usd = (x, d = 2) => isNum(x) ? (x < 0 ? "−$" : "$") + fix(Math.abs(x), d
 const susd = (x, d = 2) => isNum(x) ? (x > 0 ? "+" : x < 0 ? "−" : "") + "$" + fix(Math.abs(x), d) : "–";
 const cls = (x) => isNum(x) ? (x > 0 ? "pos" : x < 0 ? "neg" : "") : "";
 const times = (x) => fix(x, 2);
-// Only current headline reports participate in ranking.
-const scoreOf = (t) => t.headline === "headline" ? t.reward : null;
-const rawOf = (t) => t.headline === "headline" ? t.raw : null;
+// Saved experiments retain their own scale; never reinterpret them as current scores.
+// BEGIN RECORDED SCORE HELPERS
+const scoreOf = (t) => ["headline", "v2"].includes(t.headline) ? t.reward : t.headline === "v1" ? t.skill : null;
+const rawOf = (t) => t.headline === "headline" ? t.raw : scoreOf(t);
 const clampScore = (x) => isNum(x) ? Math.max(0, Math.min(1, x)) : null;
-const meanScore = (trials) => clampScore(mean(trials.map(rawOf)));
-const hasHeadline = (name) => !!index?.trials?.some((t) => t.task === name && t.headline === "headline");
-const fmtScore = (x) => fix(x, 2);
-const atRef = (x) => x >= 0.5;
+const meanScore = (trials) => {
+  const scored = trials.filter((t) => isNum(rawOf(t)));
+  if (!scored.length || new Set(scored.map((t) => t.headline)).size !== 1) return null;
+  const value = mean(scored.map(rawOf));
+  return scored[0].headline === "headline" ? clampScore(value) : value;
+};
+const scoreInterval = (trials) => {
+  if (!isNum(meanScore(trials))) return null;
+  const interval = ci90(trials.map(rawOf));
+  return trials.some((t) => t.headline === "headline") ? interval?.map(clampScore) : interval;
+};
+const hasHeadline = (name) => !!index?.trials?.some((t) => t.task === name && ["headline", "v2"].includes(t.headline));
+const fmtScore = (x, anchored = true) => fix(x, 2) + (!anchored && isNum(x) ? "×" : "");
+const atRef = (x, anchored = true) => x >= (anchored ? 0.5 : 1);
+// END RECORDED SCORE HELPERS
 const pct = (x, d = 1) => isNum(x) ? fix(x * 100, d) + "%" : "–";
 const int = (x) => isNum(x) ? Math.round(x).toLocaleString("en-US") : "–";
 const compact = (x) => !isNum(x) ? "–" : Math.abs(x) >= 1e9 ? fix(x / 1e9, 1) + "B" : Math.abs(x) >= 1e6 ? fix(x / 1e6, 1) + "M" : Math.abs(x) >= 1e3 ? fix(x / 1e3, 1) + "k" : String(Math.round(x));
@@ -1297,7 +1309,7 @@ function equity(taskName) {
       model: m, trials: all.length, graded: mine.length,
       running: all.filter((t) => t.status === "pending").length,
       skill: meanScore(mine),
-      ci: ci90(mine.map(rawOf))?.map(clampScore),
+      ci: scoreInterval(mine),
       cost: fullCost(all),
       per: mine.length ? each(mine, "pnls") : null,
       curve: mine.length ? curve(each(mine, "pnls")) : null,
@@ -1592,15 +1604,15 @@ function renderOverview() {
     card("Agent time", dur(agentMs), `${dur(trials.length ? agentMs / trials.length : null)} a trial`),
   ].join(""), "ov-stats");
   // The leaderboard: mean skill by model and task.
-  section("Leaderboard", "headline scores; the reference anchors 0.5; intervals describe variation over attempts");
+  section("Leaderboard", "Scores recorded for this release, on its original scale. Intervals describe variation over attempts.");
   // Each task on its one score (scoring's reward for a scoring task, else skill); the
   // mean only over tasks on one scale.
   const headlines = index.tasks.map((t) => hasHeadline(t.name));
-  const oneScale = headlines.every((v) => v === headlines[0]);
+  const oneScale = new Set(index.trials.filter((t) => t.graded).map((t) => t.headline)).size === 1;
   const rows = modelOrder.map((m) => {
-    const skills = index.tasks.map((t) => index.trials.filter((x) => x.task === t.name && x.model === m && x.graded).map(rawOf));
-    const per = skills.map((xs) => clampScore(mean(xs)));
-    return { model: m, per, cis: skills.map((xs) => ci90(xs)?.map(clampScore)), mean: oneScale ? mean(per) : null };
+    const runs = index.tasks.map((t) => index.trials.filter((x) => x.task === t.name && x.model === m && x.graded));
+    const per = runs.map(meanScore);
+    return { model: m, per, cis: runs.map(scoreInterval), mean: oneScale ? mean(per) : null };
   }).sort((x, y) => (y.mean ?? -Infinity) - (x.mean ?? -Infinity));
   const chipFor = (v, ci, scoring) => isNum(v) ? `<span class="delta ${atRef(v, scoring) ? "up" : "down"}">${fmtScore(v, scoring)}</span>${ci ? `<div class="muted ci">${ciText(ci)}</div>` : ""}` : `<span class="muted">–</span>`;
   div(`<table class="cmp-table lb"><thead><tr><th>Model</th>${index.tasks.map((t) => `<th class="num">${esc(taskTitle(t.short))}</th>`).join("")}<th class="num">Mean</th></tr></thead><tbody>${rows.map((r) => `<tr><td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(shortModel(r.model))}</td>${r.per.map((v, i) => `<td class="num cell" data-task="${esc(index.tasks[i].name)}">${chipFor(v, r.cis[i], headlines[i])}</td>`).join("")}<td class="num">${chipFor(r.mean, null, headlines[0])}</td></tr>`).join("")}</tbody></table>`, "cmp-card");
@@ -2324,7 +2336,7 @@ function runStats(t, trial) {
   const vsRef = isNum(t.pnl_usd) && isNum(t.reference_pnl_usd) && scenarios ? (t.pnl_usd - t.reference_pnl_usd) / scenarios : null;
   const r = t.risk || {};
   return `<div class="runstats">
-    ${item("Score", `<span class="${isNum(scoreOf(t)) ? (scoreOf(t) >= 0.5 ? "pos" : "neg") : ""}">${times(scoreOf(t))}</span>`, `reward ${fix(t.reward, 4)}`)}
+    ${item("Score", `<span class="${isNum(scoreOf(t)) ? (atRef(scoreOf(t), t.headline !== "v1") ? "pos" : "neg") : ""}">${fmtScore(scoreOf(t), t.headline !== "v1")}</span>`, `reward ${fix(t.reward, 4)}`)}
     ${item("PnL a scenario", `<span class="${cls(t.pnl_usd)}" title="total ${susd(t.pnl_usd)} over ${scenarios} scenarios">${scenarios ? susd(t.pnl_usd / scenarios) : susd(t.pnl_usd)}</span>`, t.disqualified ? `<span class="neg">${t.disqualified} disqualifying</span>` : isNum(vsRef) ? `vs ref <span class="${Math.abs(vsRef) < 0.005 ? "" : cls(vsRef)}">${Math.abs(vsRef) < 0.005 ? "even" : susd(vsRef)}</span>${won ? ` · won ${won.won} of ${won.n}` : ""}` : "")}
     ${item("Worst scenario", susd(r.worst_pnl_usd), `drawdown ${usd(r.max_drawdown_usd, 0)} · Sharpe ${fix(r.sharpe)}`)}
     ${item("Agent", dur(span(t.agent_execution)), `${usd(t.cost_usd)} · ${compact(t.tokens?.output)} tokens out`)}

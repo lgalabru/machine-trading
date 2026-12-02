@@ -30,6 +30,8 @@ Old CLI values are rejected. Rescoring preserves a current headline report's
 saved settings unless explicit overrides are supplied. It refuses legacy reports;
 rerun their scenarios and anchors with the current scorer. Historical files
 remain readable as records of their original experiment, not as current scores.
+The viewer preserves their recorded grades and original score scales within
+each release. It does not rescore them or average them with current scores.
 
 The scoring-spec hash remains. Its representation changes for both scoring
 purposes because it no longer incorporates the removed legacy scorer. Compare results only
