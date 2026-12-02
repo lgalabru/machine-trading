@@ -593,7 +593,7 @@ impl Ctx {
             .map_err(|e| ControlError::new(ErrorCode::Unreadable, e))?;
         let authority = solana_signer::Signer::pubkey(&keypair);
         let market = match &spec.pools {
-            Some(pools) => self.prepare_pools(&spec, pools).await?,
+            Some(pools) => self.prepare_pools(&spec, pools, authority).await?,
             None => self.prepare_perp(&spec, &authority).await?,
         };
         let strategy = Strategy {
@@ -704,12 +704,21 @@ impl Ctx {
         })
     }
 
+    fn risk_authority(&self) -> Result<Arc<Mutex<super::risk::Authority>>, ControlError> {
+        self.risk
+            .as_ref()
+            .map_err(|error| invalid(error.clone()))?
+            .clone()
+            .ok_or_else(|| invalid("live pools require risk authority".into()))
+    }
+
     /// A pool strategy's market: its pools, read once from the node, and
     /// what reads them each step. It holds `paper_base` on paper.
     async fn prepare_pools(
         &self,
         spec: &AddStrategy,
         pools_spec: &mtx_core::control::PoolsSpec,
+        wallet: Pubkey,
     ) -> Result<PreparedMarket, ControlError> {
         let chain: Arc<dyn mtx_kit::chain::ChainClient> = Arc::new(RpcChainClient::with_timeout(
             &self.config.rpc_url,
@@ -718,7 +727,14 @@ impl Ctx {
         let pools = super::pooldesk::pools(&*chain, &pools_spec.venues)
             .await
             .map_err(|e| ControlError::new(ErrorCode::StartFailed, e))?;
+        if !spec.shadow {
+            super::roundtrip::validate_pools(&pools).map_err(invalid)?;
+        }
         let pools = Arc::new(pools);
+        let mut reads = super::pooldesk::PoolReads::new(pools.clone(), chain, pools_spec.clone());
+        if !spec.shadow {
+            reads = reads.funded(wallet, self.risk_authority()?);
+        }
         let (cap, max_drawdown) = spec_limits(spec).map_err(invalid)?;
         Ok(PreparedMarket {
             cap,
@@ -726,11 +742,7 @@ impl Ctx {
             reader: None,
             pools: Some(pools.clone()),
             tape: None,
-            pool_reads: Some(super::pooldesk::PoolReads::new(
-                pools,
-                chain,
-                pools_spec.clone(),
-            )),
+            pool_reads: Some(reads),
         })
     }
 
@@ -763,13 +775,46 @@ impl Ctx {
             .pools
             .clone()
             .expect("a pool strategy has its pools");
+        let table_addresses = pools_spec
+            .roundtrip
+            .as_ref()
+            .map(|policy| policy.lookup_tables.as_slice())
+            .unwrap_or_default();
+        let mut lookup_tables = Vec::with_capacity(table_addresses.len());
+        for address in table_addresses {
+            let address = address
+                .parse::<Pubkey>()
+                .map_err(|_| "invalid pool lookup table")?;
+            lookup_tables.push(
+                mtx_kit::chain::lookup::lookup_table(&*chain, &address)
+                    .await
+                    .map_err(|e| e.to_string())?,
+            );
+        }
         let mut reads = super::pooldesk::PoolReads::new(shared, chain, pools_spec.clone());
-        let (wallet, _) = reads.step(strategy.slot.load(Ordering::Acquire)).await?;
-        assert_eq!(
-            wallet.base, pools_spec.paper_base,
-            "the paper wallet is the spec's"
-        );
+        let (mut wallet, _) = reads.step(strategy.slot.load(Ordering::Acquire)).await?;
+        let guard = if spec.shadow {
+            None
+        } else {
+            // Startup occurs before setup. Zero spendable inventory prevents
+            // treating the paper allocation as live funding during initialization.
+            wallet.base = 0.0;
+            wallet.quote = 0.0;
+            wallet.value_usd = 0.0;
+            let policy = pools_spec
+                .roundtrip
+                .clone()
+                .ok_or("missing round trip policy")?;
+            Some(super::roundtrip::Guard::new(
+                *policy,
+                pools,
+                strategy.authority,
+                self.risk_authority().map_err(|e| e.error)?,
+            )? as Arc<dyn crate::venue::amm::ExecutionGuard>)
+        };
         bot::start_pools(bot::PoolBotSpec {
+            guard,
+            lookup_tables,
             component: &spec.component,
             rpc_url: &self.config.rpc_url,
             keypair: &strategy.keypair,
@@ -3160,17 +3205,37 @@ fn limits(mandate: &Mandate, symbol: &str) -> Result<(f64, f64), String> {
 
 /// A strategy's position cap and drawdown limit under its mandate, or why
 /// it can't be hosted. A perp strategy's are its market's allowance; a
-/// strategy on pools holds its paper wallet, in a shadow run only.
+/// pool planner uses a base-size ceiling, while live admission independently
+/// enforces integer settlement limits against finalized wallet inventory.
 fn spec_limits(spec: &AddStrategy) -> Result<(f64, f64), String> {
     let Some(pools) = &spec.pools else {
         return limits(&spec.mandate, &spec.symbol);
     };
     if !spec.shadow {
-        return Err(
-            "a strategy on pools runs in shadow only: the runtime has no way to send an atomic \
-             group to a block builder yet"
-                .into(),
-        );
+        let policy = pools
+            .roundtrip
+            .as_ref()
+            .ok_or("pools are shadow only without explicit round trip limits")?;
+        policy.validate()?;
+        if pools.venues.len() != 2 || spec.mandate.setup.is_none() {
+            return Err("live round trip requires two pools and deployment setup".into());
+        }
+        let setup = spec.mandate.setup.as_ref().expect("setup checked above");
+        setup.validate()?;
+        let settlement = mtx_kit::protocols::USDC_MINT.to_string();
+        let intermediate = super::roundtrip::WRAPPED_SOL_MINT.to_string();
+        if setup.funding_mint != settlement
+            || !setup
+                .targets
+                .iter()
+                .any(|target| target.mint == settlement && target.atoms >= policy.input_atoms_max)
+            || !setup
+                .targets
+                .iter()
+                .any(|target| target.mint == intermediate)
+        {
+            return Err("live round trip setup must fund its USDC ceiling and WSOL account".into());
+        }
     }
     super::pooldesk::validate(pools)?;
     Ok((
@@ -3434,6 +3499,7 @@ mod tests {
         let pool = |address: &str| -> MarketRef { format!("orca:amm:{address}").parse().unwrap() };
         spec.shadow = shadow;
         spec.pools = Some(mtx_core::control::PoolsSpec {
+            roundtrip: None,
             venues: vec![
                 pool("Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE"),
                 pool("Hp53XEtt4S8SvPCXarsLSdGfZBuUr5mMmZmX2DRNXQKp"),

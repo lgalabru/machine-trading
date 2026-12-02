@@ -439,3 +439,23 @@ and `Market::market_ref()` replace their `instruments()` and `instrument()`
 accessors. WIT names and payloads stay
 unchanged. Neither a market reference nor an interface tag is a holding identity.
 See the [concept definitions](../specs/concepts.md).
+
+## Live atomic pool profile
+
+`PoolsSpec.roundtrip: Option<Box<roundtrip::Policy>>` is absent for existing
+shadow strategies. Live pools require it plus a setup policy that retains
+at least `input_atoms_max` USDC and a positive WSOL target. The two pools
+must be distinct, classic SPL WSOL/USDC pools in canonical order.
+
+The policy supplies `input_atoms_max`, `cost_atoms_max`, `profit_atoms_min`
+in USDC atoms, `quote_age_ms_max` in 1..=1000, `submissions_max` in 1..=4096,
+`duration_ms_max` in 1..=86400000, and at most four `lookup_tables`.
+Every admitted route must return at least its encoded input ceiling plus
+cost and profit allowances. The second leg must use Raydium CLMM full-input
+enforcement. Only atomic grouping is accepted in guest transaction options.
+The host rejects extra instructions, incomplete routes, unmatched quotes,
+stale or frozen inventory, and unresolved wallet reservations.
+
+Run limits include setup and persist per allocated wallet. This initial
+contract deliberately has no reset API. New runs require an explicit future
+migration contract, never removal of accounting history.

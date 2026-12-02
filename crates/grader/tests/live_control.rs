@@ -51,6 +51,32 @@ fn ask(socket: &Path, command: Command) -> Vec<StrategyStatus> {
     }
 }
 
+/// Kill and remove can build the same cancel transaction under a cached
+/// blockhash. Admission correctly refuses to charge or submit it twice.
+/// Only that transient refusal is retried; every other control error fails.
+async fn remove_after_cancel(socket: &Path, name: &str) -> Vec<StrategyStatus> {
+    let deadline = Instant::now() + WITHIN;
+    loop {
+        let command = Command::Remove { name: name.into() };
+        match control::request(socket, &command).expect("the runtime answers") {
+            Reply::Ok { strategies, .. } => return strategies,
+            Reply::Error { error }
+                if error.code == ErrorCode::OrdersNotCancelled
+                    && error.error.contains(
+                        "transaction already admitted; reconcile its original signature",
+                    ) =>
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "cleanup remained blocked: {error}"
+                );
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            reply => panic!("{command:?} returned an unexpected reply: {reply:?}"),
+        }
+    }
+}
+
 fn one<'a>(strategies: &'a [StrategyStatus], name: &str) -> &'a StrategyStatus {
     strategies
         .iter()
@@ -412,7 +438,7 @@ async fn a_live_runtime_is_controlled_while_it_runs() {
     }
 
     // Removed, it's gone, and stays gone after a restart.
-    let removed = ask(&socket, Command::Remove { name: "b".into() });
+    let removed = remove_after_cancel(&socket, "b").await;
     assert_eq!(removed.len(), 1);
     unload(&rpc, &name);
     let name = load(&rpc, &config);

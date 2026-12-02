@@ -61,6 +61,21 @@ impl Policy {
         Ok(())
     }
 
+    /// Missing non-funding assets require acquisition fees and account rent
+    /// in addition to the reserve that must remain after installation.
+    pub fn native_required(&self, deficits: &[Target]) -> Result<u64, String> {
+        if deficits
+            .iter()
+            .any(|target| target.mint != self.funding_mint)
+        {
+            self.native_reserve_lamports
+                .checked_add(self.cost_lamports_max)
+                .ok_or_else(|| "setup native funding overflow".into())
+        } else {
+            Ok(self.native_reserve_lamports)
+        }
+    }
+
     /// Confirm spendable wallet inventory. Frozen balances never count.
     pub fn deficits(&self, inventory: &InventorySnapshot) -> Result<Vec<Target>, String> {
         self.validate()?;
@@ -146,9 +161,11 @@ pub fn assess(
     match policy.deficits(inventory) {
         Err(why) => Status::Blocked { why },
         Ok(deficits) => {
-            let native_deficit_lamports = policy
-                .native_reserve_lamports
-                .saturating_sub(inventory.native_lamports);
+            let required = match policy.native_required(&deficits) {
+                Ok(required) => required,
+                Err(why) => return Status::Blocked { why },
+            };
+            let native_deficit_lamports = required.saturating_sub(inventory.native_lamports);
             if deficits.is_empty() && native_deficit_lamports == 0 {
                 Status::Ready {
                     slot: inventory.slot,
@@ -228,7 +245,7 @@ mod tests {
                     mint: "2".repeat(32),
                     atoms: 10
                 }],
-                native_deficit_lamports: 1,
+                native_deficit_lamports: 11,
             }
         );
     }

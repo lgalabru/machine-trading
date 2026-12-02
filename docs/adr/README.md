@@ -22,5 +22,8 @@ change a decision, supersede its record rather than editing it.
 | [0012](0012-preserve-economic-evidence-without-inventing-costs.md) | Preserve economic evidence without inventing costs | accepted |
 | [0013](0013-prepare-inventory-inside-deployment.md) | Prepare inventory inside deployment | Accepted |
 | [0014](0014-keep-human-decisions-outside-execution-authority.md) | Keep human decisions outside execution authority | Accepted |
-| [0015](0015-use-one-benchmark-scorer.md) | We support one benchmark scorer | accepted |
+| [0017](0017-use-one-benchmark-scorer.md) | We support one benchmark scorer | accepted |
 | [0016](0016-separate-positions-from-interaction-endpoints.md) | Separate positions from interaction endpoints | Accepted |
+
+
+| [0015](0015-bound-live-pool-execution-to-atomic-round-trips.md) | Bound live pool execution to atomic round trips | accepted |

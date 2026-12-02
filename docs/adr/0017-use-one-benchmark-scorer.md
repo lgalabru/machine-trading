@@ -1,4 +1,4 @@
-# ADR 0015: We support one benchmark scorer
+# ADR 0017: We support one benchmark scorer
 
 Status: accepted (2026-12-01)
 

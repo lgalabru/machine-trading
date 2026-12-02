@@ -51,6 +51,7 @@ pub mod order;
 pub mod position;
 pub mod risk;
 pub mod risk_checks;
+pub mod roundtrip;
 pub mod session;
 pub mod setup;
 pub mod turns;

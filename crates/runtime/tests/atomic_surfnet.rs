@@ -149,6 +149,8 @@ async fn a_flash_funded_cycle_lands_whole_or_not_at_all() {
         ..loose[1].clone()
     };
     let push = Planned {
+        client_id: None,
+        expires_slot: None,
         line: 1,
         action: Action::Lending(mtx_kit::LendingAction::PushPrice),
         ..loose[0].clone()
@@ -301,4 +303,202 @@ async fn cheat(client: &RpcChainClient, method: &'static str, params: serde_json
         .send(RpcRequest::Custom { method }, params)
         .await
         .unwrap_or_else(|err| panic!("{method}: {err:?}"));
+}
+
+/// Exercise the production authorization boundary on a disposable fork.
+#[cfg(feature = "live")]
+#[tokio::test]
+#[ignore = "needs a fresh Surfpool fork of mainnet at MTX_SURFNET_URL"]
+async fn funded_usdc_roundtrip_preserves_intermediate_and_increases_settlement() {
+    use mtx_runtime::live::{risk, roundtrip};
+    let url = std::env::var("MTX_SURFNET_URL").expect("MTX_SURFNET_URL");
+    let client = Arc::new(RpcChainClient::new(&url));
+    let chain: Arc<dyn ChainClient> = client.clone();
+    let trader = Keypair::new();
+    fund(&client, &trader.pubkey()).await;
+    fork_usdc(&client, &trader.pubkey(), 1_000_000_000).await;
+    let whale = Keypair::new();
+    fund(&client, &whale.pubkey()).await;
+    fork_usdc(&client, &whale.pubkey(), 1_000_000_000_000).await;
+    let (orca, _) = pool(&chain, "orca", whirlpool::SOL_USDC_POOL, &trader).await;
+    let (raydium, whale_seat) = pool(&chain, "raydium", clmm::SOL_USDC_POOL, &whale).await;
+    let push = Planned {
+        client_id: None,
+        expires_slot: None,
+        line: 0,
+        venue: Some(raydium.instrument.to_string()),
+        reduce_only: false,
+        tx: None,
+        action: Action::Swap {
+            side: Side::Bid,
+            amount: 100_000.0,
+            unit: AmountUnit::Quote,
+            limit: 1_000_000.0,
+        },
+    };
+    let pushed = whale_seat.send(&push).await;
+    assert!(
+        pushed.sent,
+        "fork price perturbation failed: {:?}",
+        pushed.state
+    );
+    let directory = std::env::temp_dir().join(format!("roundtrip-fork-{}", trader.pubkey()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let authority = risk::Authority::open(mtx_core::risk::FeeRiskConfig {
+        state: directory.join("risk.json"),
+        portfolio_fee_lamports: 1_000_000,
+        transaction_fee_lamports_max: 100_000,
+        pending_max: 2,
+        exit_reserve: None,
+        wallets: [(trader.pubkey().to_string(), 1_000_000)].into(),
+        strategies: [("synthetic-roundtrip".into(), 1_000_000)].into(),
+    })
+    .unwrap();
+    risk::Authority::start_inventory(&authority, &url).unwrap();
+    let guarded: Arc<dyn ChainClient> = risk::GuardedChain::cached(
+        chain.clone(),
+        chain.clone(),
+        authority.clone(),
+        "synthetic-roundtrip".into(),
+        trader.pubkey(),
+    )
+    .unwrap();
+    let policy = mtx_core::roundtrip::Policy {
+        lookup_tables: Vec::new(),
+        input_atoms_max: 100_000_000,
+        cost_atoms_max: 50_000,
+        profit_atoms_min: 10_000,
+        quote_age_ms_max: 1000,
+        submissions_max: 4,
+        duration_ms_max: 60_000,
+    };
+    let guard = roundtrip::Guard::new(
+        policy,
+        &[orca.clone(), raydium.clone()],
+        trader.pubkey(),
+        authority.clone(),
+    )
+    .unwrap();
+    fork_inventory_ready(&authority, trader.pubkey()).await;
+    let bought = State::read(&*chain, &orca)
+        .await
+        .unwrap()
+        .quote(
+            &orca.address,
+            mtx_runtime::venue::amm::Direction::QuoteIn,
+            mtx_runtime::venue::amm::Mode::ExactIn,
+            99_900_000,
+        )
+        .unwrap()
+        .amount_out;
+    let group = funded_route(&orca, &raydium, bought);
+    let seats: Vec<Box<dyn Seat>> = [&orca, &raydium]
+        .into_iter()
+        .map(|pool| {
+            Box::new(
+                PoolSeat::new(pool.clone(), guarded.clone(), trader.insecure_clone())
+                    .guarded(guard.clone()),
+            ) as Box<dyn Seat>
+        })
+        .collect();
+    let before = balances(&chain, &trader.pubkey()).await;
+    // Deliberately bypass host authorization only on this disposable fork:
+    // force the closing instruction to fail after the purchase executes.
+    // This checks the protocol's atomic rollback, not just host rejection.
+    let seat = |venue: Option<&str>| {
+        seats
+            .iter()
+            .find(|seat| Some(seat.market()) == venue)
+            .map(|seat| seat.as_ref())
+    };
+    let (plan, _) = atomic::build(&group, seat, None).await.unwrap();
+    use mtx_runtime::venue::amm::ExecutionGuard;
+    let mut impossible = guard.authorize(&plan).unwrap();
+    impossible.instructions[1].data[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
+    let failed = mtx_runtime::venue::sent_on(&*chain, &trader, &impossible, false).await;
+    let SendState::Failed { reason, .. } = &failed.state else {
+        panic!("closing leg unexpectedly succeeded: {failed:?}");
+    };
+    assert!(reason.contains("TooLittleOutputReceived"), "{reason}");
+    assert_eq!(
+        balances(&chain, &trader.pubkey()).await,
+        before,
+        "a failing closing leg must roll back the preceding purchase"
+    );
+    let result = send(&seats, &group).await;
+    assert!(
+        matches!(result, SendState::Landed(_) | SendState::Delayed),
+        "{result:?}"
+    );
+    let after = landed(&chain, &trader.pubkey(), before).await;
+    assert_eq!(
+        after.0, before.0,
+        "the entire acquired intermediate was sold"
+    );
+    assert!(
+        after.1 >= before.1 + 60_000,
+        "settlement covers bounded costs and profit"
+    );
+    // A standalone leg cannot pass the same signer boundary.
+    let refused = seats[0].send(&group[0]).await;
+    assert!(!refused.sent, "a partial route must never leave the host");
+}
+
+#[cfg(feature = "live")]
+fn funded_route(buy: &Pool, sell: &Pool, atoms: u64) -> Vec<Planned> {
+    let amount = atoms as f64 / 1e9;
+    [
+        (buy, Side::Bid, 99.999_998 / amount),
+        (sell, Side::Ask, 100.060_002 / amount),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(line, (pool, side, limit))| Planned {
+        client_id: None,
+        expires_slot: None,
+        line,
+        venue: Some(pool.instrument.to_string()),
+        reduce_only: false,
+        action: Action::Swap {
+            side,
+            amount,
+            unit: AmountUnit::Base,
+            limit,
+        },
+        tx: Some(TxOptions {
+            atomic: Some(1),
+            ..TxOptions::default()
+        }),
+    })
+    .collect()
+}
+
+#[cfg(feature = "live")]
+async fn fork_usdc(client: &RpcChainClient, owner: &Pubkey, amount: u64) {
+    cheat(client, "surfnet_setTokenAccount", serde_json::json!([
+        owner.to_string(), USDC_MINT.to_string(), {"amount":amount}, TOKEN_PROGRAM_ID.to_string()
+    ])).await;
+}
+
+#[cfg(feature = "live")]
+async fn fork_inventory_ready(
+    authority: &Arc<std::sync::Mutex<mtx_runtime::live::risk::Authority>>,
+    wallet: Pubkey,
+) {
+    for _ in 0..LANDING_POLLS_MAX {
+        let now = mtx_runtime::live::roundtrip::now_ms().unwrap();
+        if authority
+            .lock()
+            .unwrap()
+            .pool_inventory(wallet, now)
+            .is_ok()
+        {
+            return;
+        }
+        tokio::time::sleep(LANDING_POLL_INTERVAL).await;
+    }
+    panic!(
+        "finalized inventory did not become available: {:?}",
+        authority.lock().unwrap().status()
+    );
 }

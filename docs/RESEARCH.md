@@ -666,3 +666,20 @@ program instead of assuming every example in the documentation is current.
 
 We reuse state preparation and require independent buy/sell parity before
 execution support. The open proposal is [RFD 0011](rfd/0011-bounded-pumpswap-execution.md).
+
+## Atomic AMM completion semantics, 2026-12-01
+
+Orca `programs/whirlpool/src/manager/swap_manager.rs` rejects partial
+exact-output swaps when `sqrt_price_limit` is zero. Its exact-input tests
+permit partial input consumption at the extreme price boundary when the
+output threshold is satisfied. Raydium `programs/amm/src/instructions/swap_v2.rs`
+requires the specified input or output amount to be fully consumed when
+`sqrt_price_limit_x64` is zero, then checks the other-amount threshold.
+
+We use an exact-output first leg and require Raydium for the exact-input
+closing leg. Equal encoded WSOL amounts then prevent retained intermediate
+exposure on successful atomic execution with classic SPL tokens. We exclude
+token extensions and nonzero price limits from this profile.
+
+Sources: [Orca](https://github.com/orca-so/whirlpools/blob/main/programs/whirlpool/src/manager/swap_manager.rs),
+[Raydium](https://github.com/raydium-io/raydium-clmm/blob/master/programs/amm/src/instructions/swap_v2.rs).

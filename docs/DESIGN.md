@@ -322,3 +322,33 @@ categories. LP and staking documents remain explicit proposals, not evidence
 that execution, valuation or enforcement exists. Existing mandate wire names
 stay stable; the [contract](CONTRACTS.md#positions-and-interaction-endpoints)
 lists the Rust API changes.
+
+## Funded atomic pool round trips
+
+Live pool strategies opt into `PoolsSpec.roundtrip` and deployment setup.
+The first profile settles in classic SPL USDC and uses classic WSOL only
+as an intermediate asset. A host guard matches both complete instructions
+to fresh host-built quotes. It accepts an exact-output purchase followed
+by a Raydium exact-input sale of the identical WSOL amount, in one atomic
+transaction. Setup creates the accounts. Trading strips account creation
+instructions and cannot spend rent implicitly.
+
+The settlement ceiling is checked against finalized associated-account
+inventory. A wallet has at most one unresolved transaction across every
+strategy sharing it. Durable fee reservations retain this exclusion through
+transport errors and restart. Submission count and elapsed-time limits are
+journaled with the reservation. Their clock starts at the first admitted
+setup or trading transaction. Restarting or replacing a strategy cannot
+reset them. Expiry refuses further admission; it does not undo pending work.
+
+Quote validation and inventory admission use cached evidence with no new
+RPC on the signing path. Pool quote acquisition remains network-bound.
+The first verified wallet snapshot establishes the live mark baseline;
+paper capital is never spendable live inventory. Token receipts and native
+fee accounting remain separate evidence. A caller-supplied USDC cost allowance
+is not an independent SOL/USD price oracle or a promise of net profit.
+
+Older ledgers load with no round-trip runs. After the first such reservation,
+rollback requires a reader that understands the new run records. Never erase
+the ledger to roll back or renew a run. Public infrastructure supplies the
+profile; private operators choose routes, capital, components and run limits.
