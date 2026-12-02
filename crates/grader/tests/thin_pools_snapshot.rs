@@ -22,7 +22,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-use mtx_core::mandate::{InstrumentRef, Kind};
+use mtx_core::mandate::{MarketKind, MarketRef};
 use mtx_grader::{
     snapshot::{self, Access},
     venue::amm::{Direction, Mode, Pool, PoolSeat, Quoted, State, SwapOrder},
@@ -128,9 +128,9 @@ async fn the_thin_pools_snapshot_swaps_every_pool_and_routes_atomically() {
 async fn read_pools(chain: &dyn ChainClient) -> Vec<Pool> {
     let mut pools = Vec::with_capacity(POOLS.len());
     for (venue, address) in POOLS {
-        let instrument = InstrumentRef {
+        let instrument = MarketRef {
             venue: venue.into(),
-            kind: Kind::Amm,
+            kind: MarketKind::Amm,
             symbol: address.into(),
         };
         pools.push(Pool::read(chain, &instrument).await.expect("a pool"));

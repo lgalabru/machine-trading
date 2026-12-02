@@ -77,7 +77,7 @@ the pool's, listed first in `Library::wallets` (role `pool`).
 
 ## Telling the informed bot who is who
 
-The task's informed bot (scoring v2's 1) may be told the session's identity
+The task's informed bot (scoring's 1) may be told the session's identity
 and process facts, never its realised draws (`docs/gates.md`). Who is who is
 the session's own addresses, which come from the grade's secret, so a hidden
 set can't write them down. Its latent state (`mtx_grader::latent::Latent`)
@@ -124,7 +124,7 @@ without the real one's extensions (transfer hook, frozen-by-default
 accounts, pausing, permanent delegate), and funds each client with the
 token and USDC. The bot's wallet holds what it trades, outside its perp
 account: the session values it as the spot profile does
-(specs/instruments/spot.md), USDC at 1 and the token at its reference price,
+(specs/positions/spot.md), USDC at 1 and the token at its reference price,
 Phoenix's index for the perp. The USDC is in the perp account's metered
 value already, which counts the wallet's USDC; the token is added to it. The
 start value is read once setup has funded the desk, so an idle desk's PnL is

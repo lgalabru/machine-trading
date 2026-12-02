@@ -14,7 +14,7 @@
 //! pool and tick arrays, quotes a swap exactly as its program executes it,
 //! and builds the swap instruction. Neither is an `ExecutionDriver` yet: a
 //! route is several swaps in one transaction, which the instrument model
-//! doesn't have (`specs/instruments/amm.md`).
+//! doesn't have (`specs/markets/amm.md`).
 //!
 //! An adapter maps its program onto the [`core`](crate::core) model, as
 //! `docs/rfd/0001-instrument-traits.md` lays out: its markets become

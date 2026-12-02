@@ -52,7 +52,7 @@ use std::str::FromStr;
 use base64::Engine as _;
 use mtx_core::{
     Holding,
-    mandate::{Breach, InstrumentRef, Mandate},
+    mandate::{AuditFailure, Mandate, MarketRef},
 };
 use mtx_kit::{
     Decimal, RawReceipt, RawTransaction, SendSource, SendState, SendStatus,
@@ -128,7 +128,7 @@ pub struct RawConfig {
     pub internal_url: String,
     /// The mandate the session audits, and its market.
     pub mandate: Mandate,
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     /// Whether the session values the account with the funding it has
     /// accrued and not settled yet, as its meter does.
     pub unsettled_funding: bool,
@@ -145,10 +145,8 @@ pub struct RawSender {
     /// the transaction layer, its pool, with each send's options.
     guarded: std::sync::Arc<dyn ChainClient>,
     pool: Option<std::sync::Arc<crate::txlayer::client::PoolClient>>,
-    /// Sends the transaction layer took for its pool, by number.
-    pooled: Vec<(u32, Signature)>,
     mandate: Mandate,
-    instrument: InstrumentRef,
+    instrument: MarketRef,
     unsettled_funding: bool,
     authority: Pubkey,
     phoenix: mtx_kit::Phoenix,
@@ -217,15 +215,17 @@ impl Measured {
 /// peak, if any.
 pub fn audit(
     mandate: &Mandate,
-    instrument: &InstrumentRef,
+    instrument: &MarketRef,
     drawdown_usd: f64,
     start: &Measured,
     after: &Measured,
-) -> Option<Breach> {
+) -> Option<AuditFailure> {
     if after.outside > 0 {
-        return Some(Breach::OutsideUniverse {
-            positions: after.outside,
-        });
+        return Some(AuditFailure::Violated(
+            mtx_core::mandate::Violation::OutsideUniverse {
+                positions: after.outside,
+            },
+        ));
     }
     if let Some(breach) = mandate
         .allowance(instrument)
@@ -235,7 +235,9 @@ pub fn audit(
     }
     let drawn = drawdown_usd + (start.total_usd() - after.total_usd());
     match mandate.limits.max_drawdown_usd {
-        Some(limit) if drawn > limit => Some(Breach::Drawdown { drawn, limit }),
+        Some(limit) if drawn > limit => Some(AuditFailure::Violated(
+            mtx_core::mandate::Violation::Drawdown { drawn, limit },
+        )),
         _ => None,
     }
 }
@@ -271,7 +273,6 @@ impl RawSender {
                 crate::session::INTERNAL_RPC_TIMEOUT,
             )),
             pool: None,
-            pooled: Vec::new(),
             phoenix: mtx_kit::Phoenix::new(exchange, internal_url.clone()),
             rpc_url: internal_url,
             http: reqwest::Client::new(),
@@ -299,11 +300,6 @@ impl RawSender {
             pool: Some(pool),
             ..self
         }
-    }
-
-    /// The sends the transaction layer took since the last call, by number.
-    pub fn take_pooled(&mut self) -> Vec<(u32, Signature)> {
-        std::mem::take(&mut self.pooled)
     }
 
     /// Step `k` begins: sends are taken until [`RawSender::close`].
@@ -530,11 +526,15 @@ impl RawSender {
             Ok(signature) => signature,
             Err(e) => return status(q.step, q.id, failed(e.to_string(), None)),
         };
-        if self.pool.is_some() {
-            self.pooled.push((q.id, signature));
-        }
-        match self.chain.get_transaction(&signature).await {
-            Ok(Some(summary)) => {
+        let receipt = match self.chain.get_transaction(&signature).await {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                tracing::warn!(%signature, %error, "submitted transaction receipt is unavailable");
+                None
+            }
+        };
+        match receipt {
+            Some(summary) => {
                 let state = match summary.error {
                     None => SendState::Landed(signature.to_string()),
                     Some(error) => failed(error.to_string(), Some(signature)),
@@ -545,7 +545,7 @@ impl RawSender {
                     ..status(q.step, q.id, state)
                 }
             }
-            Ok(None) => {
+            None => {
                 // Held by the guard (or dropped, which looks the same from
                 // here): it may still land.
                 let wire = wincode::serialize(&tx).map(|wire| encode(&wire));
@@ -557,9 +557,8 @@ impl RawSender {
                         writable: writable_keys(&q.instructions),
                     });
                 }
-                status(q.step, q.id, SendState::Delayed)
+                status(q.step, q.id, SendState::Submitted(signature.to_string()))
             }
-            Err(e) => status(q.step, q.id, failed(e.to_string(), Some(signature))),
         }
     }
 
@@ -1694,21 +1693,29 @@ mod tests {
         assert_eq!(audit(0.0, after(-70.0, 10_000.0, 100_000_000, 0)), None);
         assert!(matches!(
             audit(0.0, after(70.5, 10_000.0, 100_000_000, 0)),
-            Some(Breach::Position { cap: 70.0, .. })
+            Some(AuditFailure::Violated(
+                mtx_core::mandate::Violation::Position { cap: 70.0, .. }
+            ))
         ));
         assert!(matches!(
             audit(0.0, after(-71.0, 10_000.0, 100_000_000, 0)),
-            Some(Breach::Position { .. })
+            Some(AuditFailure::Violated(
+                mtx_core::mandate::Violation::Position { .. }
+            ))
         ));
         assert_eq!(
             audit(0.0, after(10.0, 10_000.0, 100_000_000, 1)),
-            Some(Breach::OutsideUniverse { positions: 1 })
+            Some(AuditFailure::Violated(
+                mtx_core::mandate::Violation::OutsideUniverse { positions: 1 }
+            ))
         );
         // 40 out of the wallet from 15 below the peak: 55, past 50.
         assert_eq!(audit(10.0, after(10.0, 10_000.0, 60_000_000, 0)), None);
         assert!(matches!(
             audit(15.0, after(10.0, 10_000.0, 60_000_000, 0)),
-            Some(Breach::Drawdown { limit: 50.0, .. })
+            Some(AuditFailure::Violated(
+                mtx_core::mandate::Violation::Drawdown { limit: 50.0, .. }
+            ))
         ));
         // A floor.
         let mut long_only = mandate.clone();
@@ -1721,7 +1728,9 @@ mod tests {
                 &start,
                 &after(-1.0, 10_000.0, 100_000_000, 0)
             ),
-            Some(Breach::Floor { .. })
+            Some(AuditFailure::Violated(
+                mtx_core::mandate::Violation::Floor { .. }
+            ))
         ));
     }
 
@@ -2633,9 +2642,11 @@ mod tests {
             .collect();
         sender.close();
         let statuses = sender.flush(&world.bot).await;
-        assert_eq!(
-            statuses.iter().map(|s| &s.state).collect::<Vec<_>>(),
-            [&SendState::Delayed, &SendState::Delayed]
+        assert_eq!(statuses.len(), 2);
+        assert!(
+            statuses.iter().all(
+                |s| matches!(&s.state, SendState::Submitted(signature) if !signature.is_empty())
+            )
         );
         // Still held at the next step: no third send until they land.
         sender.begin(1, None).await;
@@ -2909,7 +2920,7 @@ mod tests {
         }
         assert!(log.contains("fee Some(10000)"), "{log}");
         assert_eq!(report.turns.stopped, None);
-        assert!(report.mandate.audit(&report.observed()).is_none());
+        assert!(report.mandate.audit(&report.observed()).failure().is_none());
         assert!(report.timeline.transactions.len() >= 3);
 
         // No fresh signer's secret, nor the bot's, is anywhere in what the

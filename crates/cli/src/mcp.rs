@@ -88,9 +88,9 @@ struct TaskParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 struct GuideParams {
     #[schemars(
-        description = "The step: design, family, reference, anchors, anchor, practice, instruction, scoring, probes, readme, registry, lint or verify (the ids task_status returns)."
+        description = "The authoring step as a phase and step object, exactly as task_status returns. For example: {phase: implementation, step: reference-strategy}."
     )]
-    step: String,
+    step: authoring::TaskStep,
 }
 
 fn ok(value: Value) -> Result<CallToolResult, McpError> {
@@ -101,12 +101,15 @@ fn ok(value: Value) -> Result<CallToolResult, McpError> {
 
 /// A step list with the one to do now on top.
 fn report(task: &str, steps: Vec<authoring::Step>) -> Value {
-    let next = authoring::next(&steps).map(|s| json!({ "id": s.id, "title": s.title, "do": s.next, "guide": format!("task_guide step={}", s.id) }));
-    let done = steps.iter().filter(|s| s.state == "done").count();
+    let next = authoring::next(&steps).map(|s| json!({ "id": s.id, "title": s.title, "do": s.next, "guide": { "tool": "task_guide", "arguments": { "step": s.id } } }));
+    let done = steps
+        .iter()
+        .filter(|s| s.state == authoring::StepState::Done)
+        .count();
     json!({
         "task": task,
         "progress": format!("{done} of {} steps done", steps.len()),
-        "next": next.unwrap_or_else(|| json!({ "id": "verify", "do": "Every file-level step is done: run the checks on the image and real agents (task_guide step=verify)." })),
+        "next": next,
         "steps": steps,
     })
 }
@@ -227,18 +230,13 @@ impl Server {
     }
 
     #[tool(
-        description = "The procedure for one step of making a task, from the trading-task-design skill, with where it goes deeper. Steps: design, family, reference, anchors, anchor, practice, instruction, scoring, probes, readme, registry, lint, verify."
+        description = "The procedure for one step of making a task, from the trading-task-design skill, with where it goes deeper. Steps are grouped into definition, implementation, evaluation and publication. Deployment evidence is separate."
     )]
     async fn task_guide(
         &self,
         Parameters(p): Parameters<GuideParams>,
     ) -> Result<CallToolResult, McpError> {
-        match authoring::guide(p.step.trim()) {
-            Some(text) => ok(json!({ "step": p.step.trim(), "guide": text })),
-            None => ok(
-                json!({ "error": format!("no step `{}`. Steps: {}.", p.step.trim(), authoring::STEPS.join(", ")) }),
-            ),
-        }
+        ok(json!({ "step": p.step, "guide": authoring::guide_for(p.step) }))
     }
 
     #[tool(description = "The repository's tasks, with their versions and scenario families.")]
@@ -255,5 +253,42 @@ impl ServerHandler for Server {
             .with_instructions(
                 "Guides the making of a machine-trading task. Start with task_new (it interviews the author), then call task_status after every step and follow `next`; task_guide explains a step. The trading-task-design skill has the reasoning behind each.",
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_supplies_valid_guide_arguments() {
+        let id = authoring::TaskStep::Definition(authoring::DefinitionStep::TeachingGuides);
+        let report = report(
+            "synthetic-task",
+            vec![authoring::Step {
+                id,
+                title: "Teaching guides",
+                state: authoring::StepState::Manual,
+                detail: "Needs review".into(),
+                next: authoring::guide_for(id).into(),
+            }],
+        );
+        let guide = &report["next"]["guide"];
+        assert_eq!(guide["tool"], "task_guide");
+        let arguments: GuideParams = serde_json::from_value(guide["arguments"].clone()).unwrap();
+        assert_eq!(arguments.step, id);
+        assert_eq!(report["steps"][0]["id"], report["next"]["id"]);
+    }
+
+    #[test]
+    fn completed_checks_do_not_invent_an_untyped_next_step() {
+        let report = report("synthetic-task", vec![]);
+        assert!(report["next"].is_null());
+        assert!(
+            serde_json::from_value::<GuideParams>(json!({
+                "step": {"phase": "publication", "step": "scenario-family"}
+            }))
+            .is_err()
+        );
     }
 }

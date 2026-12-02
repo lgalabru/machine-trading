@@ -81,6 +81,31 @@ pub struct Refused {
     pub reason: String,
 }
 
+/// Terminal or pending state of a transaction-layer send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendRecordState {
+    Landed,
+    Failed,
+    Expired,
+    Lost,
+    Pending,
+    Merged,
+}
+
+impl SendRecordState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Landed => "landed",
+            Self::Failed => "failed",
+            Self::Expired => "expired",
+            Self::Lost => "lost",
+            Self::Pending => "pending",
+            Self::Merged => "merged",
+        }
+    }
+}
+
 /// One of the bot's entries.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SendRecord {
@@ -93,7 +118,7 @@ pub struct SendRecord {
     pub bundle: bool,
     /// `landed`, `failed`, `expired`, `lost`, `pending`, or `merged` (signed
     /// again into another of its sends).
-    pub state: String,
+    pub state: SendRecordState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
     pub fee: u64,
@@ -112,6 +137,26 @@ fn is_zero(value: &u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_states_preserve_wire_values_and_reject_unknown_states() {
+        for state in [
+            SendRecordState::Landed,
+            SendRecordState::Failed,
+            SendRecordState::Expired,
+            SendRecordState::Lost,
+            SendRecordState::Pending,
+            SendRecordState::Merged,
+        ] {
+            let json = serde_json::to_string(&state).unwrap();
+            assert_eq!(json, format!("\"{}\"", state.as_str()));
+            assert_eq!(
+                serde_json::from_str::<SendRecordState>(&json).unwrap(),
+                state
+            );
+        }
+        assert!(serde_json::from_str::<SendRecordState>("\"executed\"").is_err());
+    }
 
     /// A grade's report reads back (see [`crate::grade::rescore`]), fields
     /// it leaves out included.
@@ -141,7 +186,7 @@ mod tests {
                 route: RouteKind::Rpc,
                 transactions: 1,
                 bundle: false,
-                state: "landed".into(),
+                state: SendRecordState::Landed,
                 at: Some(3),
                 fee: 5_000,
                 tip: 0,

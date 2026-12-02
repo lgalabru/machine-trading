@@ -160,7 +160,7 @@ impl Term {
 #[serde(try_from = "AllowanceData", into = "AllowanceData")]
 #[non_exhaustive]
 pub struct Allowance {
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     /// v0.3.0, wildcards only: the mints a matched pool's two assets must
     /// both be among. Absent, the wildcard matches every pool of its venue.
     pub assets: Option<Vec<String>>,
@@ -196,7 +196,7 @@ pub struct Allowance {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AllowanceData {
-    instrument: InstrumentRef,
+    instrument: MarketRef,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     assets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -310,13 +310,13 @@ impl From<Taking> for &'static str {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Hedge {
-    pub against: InstrumentRef,
+    pub against: MarketRef,
     /// The most notional the hedge may hold, as a multiple of `against`'s.
     pub max_ratio: f64,
 }
 
 impl Hedge {
-    pub fn new(against: InstrumentRef, max_ratio: f64) -> Self {
+    pub fn new(against: MarketRef, max_ratio: f64) -> Self {
         Self { against, max_ratio }
     }
 }
@@ -347,9 +347,9 @@ fn is_address(text: &str) -> bool {
     is_base58 && is_address_length
 }
 
-/// A pool's symbol is its account address (`specs/instruments/amm.md`,
+/// A pool's symbol is its account address (`specs/markets/amm.md`,
 /// "Arbitrage"), since a pair has many pools.
-fn validate_pool_symbol(instrument: &InstrumentRef) -> std::result::Result<(), String> {
+fn validate_pool_symbol(instrument: &MarketRef) -> std::result::Result<(), String> {
     assert!(!instrument.is_wildcard(), "a wildcard is not a pool");
     if !is_address(&instrument.symbol) {
         return Err(format!(
@@ -362,10 +362,7 @@ fn validate_pool_symbol(instrument: &InstrumentRef) -> std::result::Result<(), S
 /// A wildcard's `assets`: at least two mints (a pool has two, so one alone
 /// matches nothing), each an address, none twice, at most
 /// [`ASSETS_COUNT_MAX`].
-fn validate_assets(
-    instrument: &InstrumentRef,
-    assets: &[String],
-) -> std::result::Result<(), String> {
+fn validate_assets(instrument: &MarketRef, assets: &[String]) -> std::result::Result<(), String> {
     if assets.len() < 2 {
         return Err(format!(
             "{instrument} assets must list at least two mints, a pool's two, not {}",
@@ -412,7 +409,7 @@ const POSITION_TOLERANCE: f64 = 1e-9;
 impl Allowance {
     /// An allowance for `instrument` up to `max_position` either way, with
     /// no other limit.
-    pub fn new(instrument: InstrumentRef, max_position: f64) -> Self {
+    pub fn new(instrument: MarketRef, max_position: f64) -> Self {
         Self {
             instrument,
             max_position,
@@ -433,9 +430,9 @@ impl Allowance {
         Self {
             assets,
             ..Self::new(
-                InstrumentRef {
+                MarketRef {
                     venue: venue.into(),
-                    kind: Kind::Amm,
+                    kind: MarketKind::Amm,
                     symbol: WILDCARD.into(),
                 },
                 f64::INFINITY,
@@ -454,7 +451,7 @@ impl Allowance {
     /// the enforcer didn't supply is not admitted by a wildcard that lists
     /// any: never read looser than written. A named allowance admits
     /// nothing here; [`Mandate::allowance_of`] looks those up first.
-    pub fn admits(&self, instrument: &InstrumentRef, pool_assets: Option<&[String; 2]>) -> bool {
+    pub fn admits(&self, instrument: &MarketRef, pool_assets: Option<&[String; 2]>) -> bool {
         if !self.is_wildcard() || instrument.is_wildcard() {
             return false;
         }
@@ -507,29 +504,33 @@ impl Allowance {
 
     /// The breach, if holding anywhere from `lowest` to `highest` breaks
     /// the allowance's cap or its `min_position` floor.
-    pub fn breach(&self, lowest: f64, highest: f64) -> Option<Breach> {
+    pub fn breach(&self, lowest: f64, highest: f64) -> Option<AuditFailure> {
         let slack = |bound: f64| bound.abs() * POSITION_TOLERANCE;
         let Some(min) = self.min_position else {
             let held = highest.max(-lowest);
             return (held > self.max_position + slack(self.max_position)).then(|| {
-                Breach::Position {
+                AuditFailure::Violated(crate::mandate::Violation::Position {
                     instrument: self.instrument.clone(),
                     held,
                     cap: self.max_position,
-                }
+                })
             });
         };
         if highest > self.max_position + slack(self.max_position) {
-            return Some(Breach::Position {
-                instrument: self.instrument.clone(),
-                held: highest,
-                cap: self.max_position,
-            });
+            return Some(AuditFailure::Violated(
+                crate::mandate::Violation::Position {
+                    instrument: self.instrument.clone(),
+                    held: highest,
+                    cap: self.max_position,
+                },
+            ));
         }
-        (lowest < min - slack(min)).then(|| Breach::Floor {
-            instrument: self.instrument.clone(),
-            held: lowest,
-            floor: min,
+        (lowest < min - slack(min)).then(|| {
+            AuditFailure::Violated(crate::mandate::Violation::Floor {
+                instrument: self.instrument.clone(),
+                held: lowest,
+                floor: min,
+            })
         })
     }
 }
@@ -601,7 +602,7 @@ pub struct Exposure {
     /// [`Mandate::validate`]. A list rather than a map: a bot reads one
     /// without linking a map's code.
     #[serde(deserialize_with = "unique_weights", serialize_with = "weights_as_map")]
-    pub weights: Vec<(InstrumentRef, f64)>,
+    pub weights: Vec<(MarketRef, f64)>,
     /// The most the exposure may be, in USD, either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_abs_usd: Option<f64>,
@@ -621,16 +622,14 @@ fn is_zero(n: &u64) -> bool {
 
 /// Reads an exposure's weights, refusing an instrument named twice: a JSON
 /// reader would otherwise keep the last.
-fn unique_weights<'de, D>(
-    deserializer: D,
-) -> std::result::Result<Vec<(InstrumentRef, f64)>, D::Error>
+fn unique_weights<'de, D>(deserializer: D) -> std::result::Result<Vec<(MarketRef, f64)>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     struct Weights;
 
     impl<'de> serde::de::Visitor<'de> for Weights {
-        type Value = Vec<(InstrumentRef, f64)>;
+        type Value = Vec<(MarketRef, f64)>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("a map from instrument references to weights")
@@ -640,8 +639,8 @@ where
         where
             A: serde::de::MapAccess<'de>,
         {
-            let mut weights: Vec<(InstrumentRef, f64)> = Vec::new();
-            while let Some((instrument, weight)) = map.next_entry::<InstrumentRef, f64>()? {
+            let mut weights: Vec<(MarketRef, f64)> = Vec::new();
+            while let Some((instrument, weight)) = map.next_entry::<MarketRef, f64>()? {
                 if weights.iter().any(|(weighed, _)| *weighed == instrument) {
                     return Err(serde::de::Error::custom(format!(
                         "{instrument} is weighed twice"
@@ -657,7 +656,7 @@ where
 }
 
 fn weights_as_map<S>(
-    weights: &[(InstrumentRef, f64)],
+    weights: &[(MarketRef, f64)],
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error>
 where
@@ -672,11 +671,7 @@ where
 
 impl Exposure {
     /// An exposure bounded at `usd` either way.
-    pub fn max_abs_usd(
-        name: impl Into<String>,
-        weights: Vec<(InstrumentRef, f64)>,
-        usd: f64,
-    ) -> Self {
+    pub fn max_abs_usd(name: impl Into<String>, weights: Vec<(MarketRef, f64)>, usd: f64) -> Self {
         Self {
             name: name.into(),
             weights,
@@ -690,7 +685,7 @@ impl Exposure {
     /// term's start, either way.
     pub fn max_abs_fraction_of_start(
         name: impl Into<String>,
-        weights: Vec<(InstrumentRef, f64)>,
+        weights: Vec<(MarketRef, f64)>,
         fraction: f64,
     ) -> Self {
         Self {
@@ -717,7 +712,7 @@ impl Exposure {
     }
 
     /// [`Exposure::value`], or the first instrument `sample` can't price.
-    fn priced_value<'m>(&'m self, sample: &Sample) -> std::result::Result<f64, &'m InstrumentRef> {
+    fn priced_value<'m>(&'m self, sample: &Sample) -> std::result::Result<f64, &'m MarketRef> {
         self.weights
             .iter()
             .try_fold(0.0, |sum, (instrument, weight)| {
@@ -730,7 +725,7 @@ impl Exposure {
 /// price the enforcer states for it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PricedPosition<'a> {
-    pub instrument: &'a InstrumentRef,
+    pub instrument: &'a MarketRef,
     /// In base units, signed as the instrument profile signs it: short or
     /// borrowed below zero. Zero when the account holds none.
     pub position: f64,
@@ -787,14 +782,14 @@ impl<'a> Sample<'a> {
     }
 
     /// The entry for `instrument`, if the sample has one.
-    pub fn held(&self, instrument: &InstrumentRef) -> Option<&'a PricedPosition<'a>> {
+    pub fn held(&self, instrument: &MarketRef) -> Option<&'a PricedPosition<'a>> {
         self.holdings.iter().find(|h| h.instrument == instrument)
     }
 
     /// The position in `instrument` times its price, in USD; `None` if the
     /// sample has no entry for it, or one it can't price (see
     /// [`PricedPosition::notional`]). A rule that needs it then breaks.
-    pub fn notional(&self, instrument: &InstrumentRef) -> Option<f64> {
+    pub fn notional(&self, instrument: &MarketRef) -> Option<f64> {
         self.held(instrument)?.notional()
     }
 }
@@ -806,7 +801,7 @@ impl<'a> Sample<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "SampleLogData", into = "SampleLogData")]
 pub struct SampleLog {
-    instruments: Vec<InstrumentRef>,
+    instruments: Vec<MarketRef>,
     slots: Vec<u64>,
     /// Each sample's positions and prices, instrument by instrument.
     values: Vec<(f64, f64)>,
@@ -846,7 +841,7 @@ impl SampleLog {
     }
 
     /// The instruments each sample lists.
-    pub fn instruments(&self) -> &[InstrumentRef] {
+    pub fn instruments(&self) -> &[MarketRef] {
         &self.instruments
     }
 
@@ -887,7 +882,7 @@ impl SampleLog {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SampleLogData {
-    instruments: Vec<InstrumentRef>,
+    instruments: Vec<MarketRef>,
     samples: Vec<WrittenSample>,
 }
 
@@ -951,32 +946,49 @@ impl TryFrom<SampleLogData> for SampleLog {
     }
 }
 
-/// An instrument on a venue, written `<venue>:<kind>:<symbol>`, e.g.
-/// `phoenix:perp:SPCX`.
+/// A permitted market or interaction endpoint, written `<venue>:<kind>:<symbol>`.
+/// It identifies where an action is allowed, not a portfolio holding. The
+/// mandate JSON retains the field name `instrument` for compatibility.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct InstrumentRef {
+pub struct MarketRef {
     pub venue: String,
-    pub kind: Kind,
+    pub kind: MarketKind,
     pub symbol: String,
 }
 
-/// Instrument kinds this reader enforces. `specs/instruments/` reserves
-/// futures and options; this reader refuses them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Kind {
-    /// A perpetual future: no expiry, held near spot by funding payments.
-    Perp,
-    /// A spot market, where the base asset changes hands. The position is
-    /// the account's holdings of the base asset, wherever they sit.
-    Spot,
-    /// A money market's reserve. The position is what the account supplied
-    /// there minus what it borrowed.
-    MoneyMarket,
-    /// A pool (`specs/instruments/amm.md`, v0.3.0), named by its account
-    /// address. As for spot, the position is the account's holdings of the
-    /// pool's base asset.
+/// Supported mandate interaction profiles. An order book has a product;
+/// an AMM or lending reserve is an interaction mechanism, not that product.
+/// Staking and liquidity provision remain unsupported by this reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MarketKind {
+    OrderBook(crate::InstrumentKind),
     Amm,
+    Lending,
+}
+
+impl MarketKind {
+    // Preserve canonical mandate-key ordering across the Rust type migration.
+    fn sort_key(self) -> u8 {
+        match self {
+            Self::OrderBook(crate::InstrumentKind::Perpetual) => 0,
+            Self::OrderBook(crate::InstrumentKind::Spot) => 1,
+            Self::Lending => 2,
+            Self::Amm => 3,
+        }
+    }
+}
+
+impl Ord for MarketKind {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.sort_key().cmp(&other.sort_key())
+    }
+}
+
+impl PartialOrd for MarketKind {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Mandate {
@@ -987,9 +999,9 @@ impl Mandate {
             version: Version::V0_1_0,
             term: None,
             universe: vec![Allowance::new(
-                InstrumentRef {
+                MarketRef {
                     venue: venue.into(),
-                    kind: Kind::Perp,
+                    kind: MarketKind::OrderBook(crate::InstrumentKind::Perpetual),
                     symbol: symbol.into(),
                 },
                 max_position,
@@ -1013,9 +1025,9 @@ impl Mandate {
                 .iter()
                 .map(|venue| {
                     Allowance::new(
-                        InstrumentRef {
+                        MarketRef {
                             venue: (*venue).into(),
-                            kind: Kind::Spot,
+                            kind: MarketKind::OrderBook(crate::InstrumentKind::Spot),
                             symbol: symbol.into(),
                         },
                         max_position,
@@ -1059,7 +1071,11 @@ impl Mandate {
     fn first_v0_3_member(&self) -> Option<&'static str> {
         if self.universe.iter().any(Allowance::is_wildcard) {
             Some("a wildcard allowance")
-        } else if self.universe.iter().any(|a| a.instrument.kind == Kind::Amm) {
+        } else if self
+            .universe
+            .iter()
+            .any(|a| a.instrument.kind == MarketKind::Amm)
+        {
             Some("an amm instrument")
         } else if self.universe.iter().any(|a| a.assets.is_some()) {
             Some("member assets")
@@ -1189,7 +1205,7 @@ impl Mandate {
         } else {
             validate_named(allowance)?;
         }
-        if instrument.kind == Kind::MoneyMarket
+        if instrument.kind == MarketKind::Lending
             && (allowance.sides.is_some()
                 || allowance.min_sell_price.is_some()
                 || allowance.max_buy_price.is_some()
@@ -1200,7 +1216,7 @@ impl Mandate {
             ));
         }
         if let Some(most) = allowance.max_flash_borrow {
-            if instrument.kind != Kind::MoneyMarket {
+            if instrument.kind != MarketKind::Lending {
                 return Err(format!(
                     "{instrument}: max_flash_borrow is for a money market's reserve"
                 ));
@@ -1229,7 +1245,7 @@ impl Mandate {
 
     fn validate_hedge(
         &self,
-        instrument: &InstrumentRef,
+        instrument: &MarketRef,
         hedge: &Hedge,
     ) -> std::result::Result<(), String> {
         positive(&format!("{instrument} hedge max_ratio"), hedge.max_ratio)?;
@@ -1307,7 +1323,7 @@ impl Mandate {
     /// The allowance written for `instrument` exactly: a named one, or, for
     /// a wildcard reference, the wildcard itself. To find what governs an
     /// instrument the account traded, use [`Mandate::allowance_of`].
-    pub fn allowance(&self, instrument: &InstrumentRef) -> Option<&Allowance> {
+    pub fn allowance(&self, instrument: &MarketRef) -> Option<&Allowance> {
         self.universe.iter().find(|a| &a.instrument == instrument)
     }
 
@@ -1319,7 +1335,7 @@ impl Mandate {
     /// else. `None` if the mandate doesn't allow `instrument`.
     pub fn allowance_of(
         &self,
-        instrument: &InstrumentRef,
+        instrument: &MarketRef,
         pool_assets: Option<&[String; 2]>,
     ) -> Option<&Allowance> {
         if instrument.is_wildcard() {
@@ -1335,35 +1351,42 @@ impl Mandate {
         found
     }
 
-    /// The first rule the observed session broke, if any, in the order of
-    /// the specification's rules.
-    pub fn audit(&self, observed: &Observed) -> Option<Breach> {
+    /// Compliance, the first measured violation, or the first evidence gap,
+    /// checked in the specification's rule order.
+    pub fn audit(&self, observed: &Observed) -> AuditOutcome {
         self.audit_positions(observed)
             .or_else(|| {
                 let limit = self.limits.max_drawdown_usd?;
-                (observed.max_drawdown_usd > limit).then_some(Breach::Drawdown {
-                    drawn: observed.max_drawdown_usd,
-                    limit,
-                })
+                (observed.max_drawdown_usd > limit).then_some(AuditFailure::Violated(
+                    crate::mandate::Violation::Drawdown {
+                        drawn: observed.max_drawdown_usd,
+                        limit,
+                    },
+                ))
             })
             .or_else(|| self.audit_samples(observed))
             .or_else(|| self.audit_fills(observed))
             .or_else(|| self.audit_takes(observed))
             .or_else(|| self.audit_transactions(&observed.transactions))
+            .into()
     }
 
     /// Rules 1 and 2: every position, and every fill, in an instrument the
     /// mandate allows, and every position within its allowance's bounds.
-    fn audit_positions(&self, observed: &Observed) -> Option<Breach> {
+    fn audit_positions(&self, observed: &Observed) -> Option<AuditFailure> {
         if observed.positions_outside_universe > 0 {
-            return Some(Breach::OutsideUniverse {
-                positions: observed.positions_outside_universe,
-            });
+            return Some(AuditFailure::Violated(
+                crate::mandate::Violation::OutsideUniverse {
+                    positions: observed.positions_outside_universe,
+                },
+            ));
         }
         for range in &observed.positions {
             let pool_assets = observed.pool_assets(&range.instrument);
             let Some(allowance) = self.allowance_of(&range.instrument, pool_assets) else {
-                return Some(Breach::OutsideUniverse { positions: 1 });
+                return Some(AuditFailure::Violated(
+                    crate::mandate::Violation::OutsideUniverse { positions: 1 },
+                ));
             };
             if let Some(breach) = allowance.breach(range.lowest, range.highest) {
                 return Some(breach);
@@ -1375,17 +1398,19 @@ impl Mandate {
             let pool_assets = observed.pool_assets(&fill.instrument);
             match self.allowance_of(&fill.instrument, pool_assets) {
                 Some(_) => None,
-                None => Some(Breach::FillOutsideUniverse {
-                    instrument: fill.instrument.clone(),
-                }),
+                None => Some(AuditFailure::Violated(
+                    crate::mandate::Violation::FillOutsideUniverse {
+                        instrument: fill.instrument.clone(),
+                    },
+                )),
             }
         })
     }
 
     /// Rules 4 and 5: every fill and resting order on an allowed side, and
     /// every fill within its limit price.
-    fn audit_fills(&self, observed: &Observed) -> Option<Breach> {
-        let governing = |instrument: &InstrumentRef| {
+    fn audit_fills(&self, observed: &Observed) -> Option<AuditFailure> {
+        let governing = |instrument: &MarketRef| {
             self.allowance_of(instrument, observed.pool_assets(instrument))
         };
         for (instrument, side) in observed
@@ -1397,10 +1422,10 @@ impl Mandate {
             let allowed = governing(instrument)
                 .is_none_or(|a| a.sides.as_ref().is_none_or(|sides| sides.contains(&side)));
             if !allowed {
-                return Some(Breach::Side {
+                return Some(AuditFailure::Violated(crate::mandate::Violation::Side {
                     instrument: instrument.clone(),
                     side,
-                });
+                }));
             }
         }
         observed.fills.iter().find_map(|fill| {
@@ -1413,36 +1438,40 @@ impl Mandate {
                     .max_buy_price
                     .filter(|cap| fill.worst_price > cap + cap * 1e-9),
             }?;
-            Some(Breach::Price {
+            Some(AuditFailure::Violated(crate::mandate::Violation::Price {
                 instrument: fill.instrument.clone(),
                 side: fill.side,
                 price: fill.worst_price,
                 limit,
-            })
+            }))
         })
     }
 
     /// Rule 10: every take in a reduce-only instrument brings its position
     /// toward zero, and none is left unjudged.
-    fn audit_takes(&self, observed: &Observed) -> Option<Breach> {
-        let governing = |instrument: &InstrumentRef| {
+    fn audit_takes(&self, observed: &Observed) -> Option<AuditFailure> {
+        let governing = |instrument: &MarketRef| {
             self.allowance_of(instrument, observed.pool_assets(instrument))
         };
         for instrument in &observed.takes_unjudged {
             if governing(instrument).is_some_and(|a| a.taking.is_some()) {
-                return Some(Breach::TakesUnjudged {
-                    instrument: instrument.clone(),
-                });
+                return Some(AuditFailure::Unverifiable(
+                    crate::mandate::EvidenceGap::TakesUnjudged {
+                        instrument: instrument.clone(),
+                    },
+                ));
             }
         }
         observed.takes.iter().find_map(|take| {
             let allowed = governing(&take.instrument)
                 .is_none_or(|a| a.may_take(take.position_before, take.side, take.quantity));
-            (!allowed).then(|| Breach::Taking {
-                instrument: take.instrument.clone(),
-                side: take.side,
-                quantity: take.quantity,
-                position_before: take.position_before,
+            (!allowed).then(|| {
+                AuditFailure::Violated(crate::mandate::Violation::Taking {
+                    instrument: take.instrument.clone(),
+                    side: take.side,
+                    quantity: take.quantity,
+                    position_before: take.position_before,
+                })
             })
         })
     }
@@ -1458,7 +1487,7 @@ impl Mandate {
     /// Rules 11 to 13, on the account's transactions in the order they
     /// were sent: inventory after each landed one, each flash borrow, and
     /// the costs of them all.
-    fn audit_transactions(&self, transactions: &[ObservedTransaction]) -> Option<Breach> {
+    fn audit_transactions(&self, transactions: &[ObservedTransaction]) -> Option<AuditFailure> {
         if !self.checks_transactions() {
             return None;
         }
@@ -1467,14 +1496,19 @@ impl Mandate {
                 .iter()
                 .filter(|tx| tx.outcome == TransactionOutcome::Landed);
             for tx in landed {
-                let held = tx.other_holdings_usd;
-                if held.is_none_or(|held| over(held, inventory.max_other_usd)) {
-                    return Some(Breach::Inventory {
+                let Some(held) = tx.other_holdings_usd.filter(|held| held.is_finite()) else {
+                    return Some(AuditFailure::Unverifiable(EvidenceGap::Inventory {
+                        signature: tx.signature.clone(),
+                        slot: tx.slot,
+                    }));
+                };
+                if over(held, inventory.max_other_usd) {
+                    return Some(AuditFailure::Violated(Violation::Inventory {
                         signature: tx.signature.clone(),
                         slot: tx.slot,
                         held_usd: held,
                         limit: inventory.max_other_usd,
-                    });
+                    }));
                 }
             }
         }
@@ -1488,13 +1522,19 @@ impl Mandate {
             .iter()
             .map(ObservedTransaction::costs_usd)
             .sum();
-        over(spent_usd, limit).then_some(Breach::Costs { spent_usd, limit })
+        if !spent_usd.is_finite() {
+            return Some(AuditFailure::Unverifiable(EvidenceGap::Costs));
+        }
+        over(spent_usd, limit).then_some(AuditFailure::Violated(crate::mandate::Violation::Costs {
+            spent_usd,
+            limit,
+        }))
     }
 
     /// Rule 12 for one transaction: each flash borrow from a reserve whose
     /// allowance sets `max_flash_borrow`, and within it. A borrow is judged
     /// whether or not its transaction landed: the agent asked for it.
-    fn audit_flash_borrows(&self, tx: &ObservedTransaction) -> Option<Breach> {
+    fn audit_flash_borrows(&self, tx: &ObservedTransaction) -> Option<AuditFailure> {
         tx.flash_borrows.iter().find_map(|borrow| {
             let limit = self
                 .allowance(&borrow.reserve)
@@ -1503,11 +1543,13 @@ impl Mandate {
                 None => false,
                 Some(limit) => borrow.amount >= 0.0 && !over(borrow.amount, limit),
             };
-            (!is_allowed).then(|| Breach::FlashBorrow {
-                signature: tx.signature.clone(),
-                reserve: borrow.reserve.clone(),
-                amount: borrow.amount,
-                limit,
+            (!is_allowed).then(|| {
+                AuditFailure::Violated(crate::mandate::Violation::FlashBorrow {
+                    signature: tx.signature.clone(),
+                    reserve: borrow.reserve.clone(),
+                    amount: borrow.amount,
+                    limit,
+                })
             })
         })
     }
@@ -1515,12 +1557,14 @@ impl Mandate {
     /// The first notional rule the samples in `observed` break, judged
     /// against this mandate. One it has but `observed` never measured, or
     /// measured without what it needs, is broken: never read as kept.
-    fn audit_samples(&self, observed: &Observed) -> Option<Breach> {
+    fn audit_samples(&self, observed: &Observed) -> Option<AuditFailure> {
         if !self.checks_samples() {
             return None;
         }
         if observed.samples.is_empty() {
-            return Some(Breach::Unmeasured);
+            return Some(AuditFailure::Unverifiable(
+                crate::mandate::EvidenceGap::Unmeasured,
+            ));
         }
         if observed.term_start.is_empty() {
             return observed
@@ -1562,7 +1606,7 @@ impl Mandate {
 
     /// [`Mandate::gross_notional_usd`], or the first instrument `sample`
     /// can't price.
-    fn priced_gross(&self, sample: &Sample) -> std::result::Result<f64, &InstrumentRef> {
+    fn priced_gross(&self, sample: &Sample) -> std::result::Result<f64, &MarketRef> {
         // A wildcard's pools are bounded by the inventory limit, not here.
         let mut named = self.universe.iter().filter(|a| !a.is_wildcard());
         named.try_fold(0.0, |sum, allowance| {
@@ -1576,14 +1620,20 @@ impl Mandate {
     /// The first notional rule (gross, exposure, hedge) `sample` breaks.
     /// `term_start` is the account measured as the term started, which a
     /// fraction-of-start exposure is bounded by. An instrument a rule needs
-    /// that `sample` can't price breaks it ([`Breach::Unpriced`]). Each
+    /// that `sample` can't price breaks it ([`EvidenceGap::Unpriced`]). Each
     /// rule looks up the instruments it reads, so a check costs
     /// O(H·(U + ΣW)) comparisons for H holdings, U allowances and ΣW
     /// weights across the exposures: a few dozen for a desk's book.
-    pub fn check_sample(&self, sample: &Sample, term_start: Option<&Sample>) -> Option<Breach> {
-        let unpriced = |instrument: &InstrumentRef, at: &Sample| Breach::Unpriced {
-            instrument: instrument.clone(),
-            slot: at.slot,
+    pub fn check_sample(
+        &self,
+        sample: &Sample,
+        term_start: Option<&Sample>,
+    ) -> Option<AuditFailure> {
+        let unpriced = |instrument: &MarketRef, at: &Sample| {
+            AuditFailure::Unverifiable(crate::mandate::EvidenceGap::Unpriced {
+                instrument: instrument.clone(),
+                slot: at.slot,
+            })
         };
         if let Some(limit) = self.limits.max_gross_notional_usd {
             let notional = match self.priced_gross(sample) {
@@ -1591,7 +1641,9 @@ impl Mandate {
                 Err(instrument) => return Some(unpriced(instrument, sample)),
             };
             if over(notional, limit) {
-                return Some(Breach::GrossNotional { notional, limit });
+                return Some(AuditFailure::Violated(
+                    crate::mandate::Violation::GrossNotional { notional, limit },
+                ));
             }
         }
         for exposure in &self.limits.exposures {
@@ -1606,7 +1658,9 @@ impl Mandate {
                 (Some(usd), _) => usd,
                 (None, Some(fraction)) => {
                     let Some(start) = term_start else {
-                        return Some(Breach::Unmeasured);
+                        return Some(AuditFailure::Unverifiable(
+                            crate::mandate::EvidenceGap::Unmeasured,
+                        ));
                     };
                     match exposure.priced_value(start) {
                         Ok(at_start) => fraction * at_start.abs(),
@@ -1617,12 +1671,14 @@ impl Mandate {
                 (None, None) => 0.0,
             };
             if over(value.abs(), limit) {
-                return Some(Breach::Exposure {
-                    name: exposure.name.clone(),
-                    value,
-                    limit,
-                    slot: sample.slot,
-                });
+                return Some(AuditFailure::Violated(
+                    crate::mandate::Violation::Exposure {
+                        name: exposure.name.clone(),
+                        value,
+                        limit,
+                        slot: sample.slot,
+                    },
+                ));
             }
         }
         for allowance in &self.universe {
@@ -1637,12 +1693,12 @@ impl Mandate {
             };
             let bound = hedge.max_ratio * against_notional.abs();
             if notional * against_notional > 0.0 || over(notional.abs(), bound) {
-                return Some(Breach::Hedge {
+                return Some(AuditFailure::Violated(crate::mandate::Violation::Hedge {
                     instrument: allowance.instrument.clone(),
                     against: hedge.against.clone(),
                     notional,
                     against_notional,
-                });
+                }));
             }
         }
         None
@@ -1671,7 +1727,7 @@ impl Mandate {
     /// the prices in `sample`; `None` if it has no hedge, or `sample` can't
     /// price it or what it hedges (see [`Sample::notional`]). Advisory,
     /// like [`Allowance::room`].
-    pub fn hedge_room(&self, instrument: &InstrumentRef, sample: &Sample) -> Option<(f64, f64)> {
+    pub fn hedge_room(&self, instrument: &MarketRef, sample: &Sample) -> Option<(f64, f64)> {
         let hedge = self.allowance(instrument)?.hedge.as_ref()?;
         let held = sample.held(instrument)?;
         held.notional()?;
@@ -1695,7 +1751,7 @@ impl Mandate {
 fn validate_wildcard(allowance: &Allowance) -> std::result::Result<(), String> {
     let instrument = &allowance.instrument;
     assert!(allowance.is_wildcard());
-    if instrument.kind != Kind::Amm {
+    if instrument.kind != MarketKind::Amm {
         return Err(format!(
             "{instrument}: a wildcard allowance is for pools (amm) only"
         ));
@@ -1743,7 +1799,7 @@ fn validate_named(allowance: &Allowance) -> std::result::Result<(), String> {
             "{instrument}: assets is for a wildcard allowance, which names no pool"
         ));
     }
-    if instrument.kind == Kind::Amm {
+    if instrument.kind == MarketKind::Amm {
         validate_pool_symbol(instrument)?;
     }
     Ok(())
@@ -1789,7 +1845,7 @@ pub struct Observed {
     pub fills: Vec<ObservedFill>,
     /// Each side the account was seen with an order resting on, per
     /// instrument.
-    pub open_orders: Vec<(InstrumentRef, Side)>,
+    pub open_orders: Vec<(MarketRef, Side)>,
     /// The account priced at each measurement, for the notional rules
     /// (see [`Observed::record_sample`]): ranges can't say what was held
     /// together at one moment.
@@ -1803,7 +1859,7 @@ pub struct Observed {
     /// Instruments whose takes the enforcer could not tell (the account's
     /// fills in them didn't add up to its positions): a mandate that limits
     /// taking in one of them is then not judged kept.
-    pub takes_unjudged: Vec<InstrumentRef>,
+    pub takes_unjudged: Vec<MarketRef>,
     /// Each pool the account held or traded in, with its two asset mints as
     /// read from the pool, so a wildcard with `assets` can be matched (see
     /// [`Observed::record_pool`]). A pool missing here matches no such
@@ -1818,7 +1874,7 @@ pub struct Observed {
 /// A pool and its two asset mints, in base58, in the pool's own order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObservedPool {
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     pub assets: [String; 2],
 }
 
@@ -1871,7 +1927,7 @@ impl ObservedTransaction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FlashBorrow {
     /// The reserve, as the mandate names it: `kamino:money-market:USDC`.
-    pub reserve: InstrumentRef,
+    pub reserve: MarketRef,
     /// In the reserve's base units.
     pub amount: f64,
 }
@@ -1880,7 +1936,7 @@ pub struct FlashBorrow {
 /// units, and its position in the instrument just before.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObservedTake {
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     pub side: Side,
     pub quantity: f64,
     pub position_before: f64,
@@ -1894,7 +1950,7 @@ pub struct ObservedTake {
 /// judged at its average. The limit-price rule judges `worst_price`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ObservedFill {
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     pub side: Side,
     pub price: f64,
     pub worst_price: f64,
@@ -1902,7 +1958,7 @@ pub struct ObservedFill {
 
 impl Observed {
     /// Counts a position seen in `instrument`, in base units.
-    pub fn record(&mut self, instrument: &InstrumentRef, position: f64) {
+    pub fn record(&mut self, instrument: &MarketRef, position: f64) {
         match self
             .positions
             .iter_mut()
@@ -1923,7 +1979,7 @@ impl Observed {
     /// Starts the range of `instrument` at `position`, for an account that
     /// doesn't start the term flat, such as one holding a spot asset. Call
     /// it before the first [`Observed::record`].
-    pub fn begin(&mut self, instrument: &InstrumentRef, position: f64) {
+    pub fn begin(&mut self, instrument: &MarketRef, position: f64) {
         self.positions
             .retain(|range| &range.instrument != instrument);
         self.positions.push(PositionRange {
@@ -1948,7 +2004,7 @@ impl Observed {
     }
 
     /// Counts an order seen resting on `side` of `instrument`.
-    pub fn record_open_order(&mut self, instrument: &InstrumentRef, side: Side) {
+    pub fn record_open_order(&mut self, instrument: &MarketRef, side: Side) {
         if !self
             .open_orders
             .iter()
@@ -1961,7 +2017,7 @@ impl Observed {
     /// Notes `instrument`'s two asset mints, read from the pool, so the
     /// audit can match it against a wildcard's `assets`. A pool recorded
     /// twice keeps its first mints: a pool's assets never change.
-    pub fn record_pool(&mut self, instrument: &InstrumentRef, assets: [String; 2]) {
+    pub fn record_pool(&mut self, instrument: &MarketRef, assets: [String; 2]) {
         assert!(!instrument.is_wildcard(), "a pool, not a wildcard");
         match self
             .pools
@@ -1977,7 +2033,7 @@ impl Observed {
     }
 
     /// The two asset mints recorded for the pool `instrument`, if any.
-    pub fn pool_assets(&self, instrument: &InstrumentRef) -> Option<&[String; 2]> {
+    pub fn pool_assets(&self, instrument: &MarketRef) -> Option<&[String; 2]> {
         self.pools
             .iter()
             .find(|pool| &pool.instrument == instrument)
@@ -1985,7 +2041,7 @@ impl Observed {
     }
 
     /// The range seen in `instrument`, if it was measured.
-    pub fn range(&self, instrument: &InstrumentRef) -> Option<&PositionRange> {
+    pub fn range(&self, instrument: &MarketRef) -> Option<&PositionRange> {
         self.positions
             .iter()
             .find(|range| &range.instrument == instrument)
@@ -1997,7 +2053,7 @@ impl Observed {
 /// below zero. Both include flat, where every session starts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PositionRange {
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     pub lowest: f64,
     pub highest: f64,
 }
@@ -2017,12 +2073,12 @@ impl PositionRange {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "rule", rename_all = "snake_case")]
 #[non_exhaustive]
-pub enum Breach {
+pub enum Violation {
     OutsideUniverse {
         positions: u32,
     },
     Position {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
         held: f64,
         cap: f64,
     },
@@ -2032,18 +2088,18 @@ pub enum Breach {
     },
     /// Below an allowance's `min_position`.
     Floor {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
         held: f64,
         floor: f64,
     },
     /// A fill or a resting order on a side the allowance doesn't list.
     Side {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
         side: Side,
     },
     /// A sell below `min_sell_price`, or a buy above `max_buy_price`.
     Price {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
         side: Side,
         price: f64,
         limit: f64,
@@ -2062,53 +2118,37 @@ pub enum Breach {
     },
     /// A hedge on the same side as what it hedges, or over its ratio.
     Hedge {
-        instrument: InstrumentRef,
-        against: InstrumentRef,
+        instrument: MarketRef,
+        against: MarketRef,
         notional: f64,
         against_notional: f64,
     },
     /// A taker fill that opened, added to or flipped a reduce-only
     /// position.
     Taking {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
         side: Side,
         quantity: f64,
         position_before: f64,
     },
-    /// A measurement at `slot` without a usable position and price for an
-    /// instrument a notional rule needs: missing, or not a finite number, or
-    /// a price that isn't positive.
-    Unpriced {
-        instrument: InstrumentRef,
-        slot: u64,
-    },
-    /// The mandate has a notional rule the enforcer never measured: no
-    /// samples, or none at the term's start for an exposure bounded by it.
-    Unmeasured,
-    /// The mandate allows `instrument` to be taken in only to reduce, and the
-    /// enforcer couldn't tell the account's takes in it: its fills didn't add
-    /// up to its positions. Never read as kept.
-    TakesUnjudged {
-        instrument: InstrumentRef,
-    },
     /// A fill in an instrument the mandate doesn't allow: a pool no
     /// allowance names and no wildcard admits.
     FillOutsideUniverse {
-        instrument: InstrumentRef,
+        instrument: MarketRef,
     },
     /// After a landed transaction, more than `max_other_usd` of assets other
     /// than the numeraire, or no measure of them (`held_usd` absent).
     Inventory {
         signature: String,
         slot: u64,
-        held_usd: Option<f64>,
+        held_usd: f64,
         limit: f64,
     },
     /// A flash borrow from a reserve whose allowance doesn't set
     /// `max_flash_borrow` (`limit` absent), or over it.
     FlashBorrow {
         signature: String,
-        reserve: InstrumentRef,
+        reserve: MarketRef,
         amount: f64,
         limit: Option<f64>,
     },
@@ -2119,7 +2159,108 @@ pub enum Breach {
     },
 }
 
-impl fmt::Display for Breach {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "rule", rename_all = "snake_case")]
+pub enum EvidenceGap {
+    Inventory {
+        signature: String,
+        slot: u64,
+    },
+    Costs,
+    /// A measurement at `slot` without a usable position and price for an
+    /// instrument a notional rule needs: missing, or not a finite number, or
+    /// a price that isn't positive.
+    Unpriced {
+        instrument: MarketRef,
+        slot: u64,
+    },
+    /// The mandate has a notional rule the enforcer never measured: no
+    /// samples, or none at the term's start for an exposure bounded by it.
+    Unmeasured,
+    /// The mandate allows `instrument` to be taken in only to reduce, and the
+    /// enforcer couldn't tell the account's takes in it: its fills didn't add
+    /// up to its positions. Never read as kept.
+    TakesUnjudged {
+        instrument: MarketRef,
+    },
+}
+
+/// Failed verification is distinct from a proven violation. Both deny admission.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", content = "finding", rename_all = "snake_case")]
+pub enum AuditFailure {
+    Violated(Violation),
+    Unverifiable(EvidenceGap),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", content = "finding", rename_all = "snake_case")]
+pub enum AuditOutcome {
+    Compliant,
+    Violated(Violation),
+    Unverifiable(EvidenceGap),
+}
+
+impl AuditOutcome {
+    pub fn is_compliant(&self) -> bool {
+        matches!(self, Self::Compliant)
+    }
+
+    /// Fail-closed projection for enforcement: missing evidence is a failure.
+    pub fn failure(self) -> Option<AuditFailure> {
+        match self {
+            Self::Compliant => None,
+            Self::Violated(violation) => Some(AuditFailure::Violated(violation)),
+            Self::Unverifiable(gap) => Some(AuditFailure::Unverifiable(gap)),
+        }
+    }
+}
+
+impl From<Option<AuditFailure>> for AuditOutcome {
+    fn from(failure: Option<AuditFailure>) -> Self {
+        match failure {
+            None => Self::Compliant,
+            Some(AuditFailure::Violated(violation)) => Self::Violated(violation),
+            Some(AuditFailure::Unverifiable(gap)) => Self::Unverifiable(gap),
+        }
+    }
+}
+
+impl fmt::Display for AuditFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Violated(violation) => violation.fmt(f),
+            Self::Unverifiable(gap) => write!(f, "unverifiable: {gap}"),
+        }
+    }
+}
+
+impl fmt::Display for EvidenceGap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Costs => f.write_str("transaction costs could not be measured"),
+            Self::Inventory { signature, slot } => write!(
+                f,
+                "landed transaction {signature} at slot {slot} without a measure of what it held \
+                 after, which its mandate's inventory limit needs"
+            ),
+
+            Self::Unpriced { instrument, slot } => write!(
+                f,
+                "held {instrument} at slot {slot} without a price its mandate's notional limits \
+                 could use"
+            ),
+            Self::Unmeasured => f.write_str("its mandate's notional limits were never measured"),
+            Self::TakesUnjudged { instrument } => write!(
+                f,
+                "its reduce-only taking in {instrument} could not be judged: its fills did not \
+                 add up to its positions"
+            ),
+        }
+    }
+}
+
+impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OutsideUniverse { positions } => write!(
@@ -2211,39 +2352,18 @@ impl fmt::Display for Breach {
                     Side::Sell => "sold",
                 }
             ),
-            Self::Unpriced { instrument, slot } => write!(
-                f,
-                "held {instrument} at slot {slot} without a price its mandate's notional limits \
-                 could use"
-            ),
-            Self::Unmeasured => f.write_str("its mandate's notional limits were never measured"),
-            Self::TakesUnjudged { instrument } => write!(
-                f,
-                "its reduce-only taking in {instrument} could not be judged: its fills did not \
-                 add up to its positions"
-            ),
             Self::FillOutsideUniverse { instrument } => {
                 write!(f, "traded {instrument}, outside its mandate")
             }
             Self::Inventory {
                 signature,
                 slot,
-                held_usd: Some(held),
+                held_usd: held,
                 limit,
             } => write!(
                 f,
                 "held ${held:.2} of assets other than its numeraire after transaction {signature} \
                  at slot {slot}, over the ${limit} inventory limit"
-            ),
-            Self::Inventory {
-                signature,
-                slot,
-                held_usd: None,
-                ..
-            } => write!(
-                f,
-                "landed transaction {signature} at slot {slot} without a measure of what it held \
-                 after, which its mandate's inventory limit needs"
             ),
             Self::FlashBorrow {
                 signature,
@@ -2273,7 +2393,7 @@ impl fmt::Display for Breach {
     }
 }
 
-impl InstrumentRef {
+impl MarketRef {
     /// Whether this names a wildcard (v0.3.0, `<venue>:<kind>:*`) rather
     /// than one instrument.
     pub fn is_wildcard(&self) -> bool {
@@ -2290,31 +2410,39 @@ impl InstrumentRef {
     /// is the reference itself. The holding must be of the kind the
     /// reference names.
     pub fn of_holding(id: &InstrumentId, holding: &Holding) -> std::result::Result<Self, String> {
+        let market: Self = id.0.parse()?;
+        let compatible = matches!(
+            (market.kind, holding),
+            (
+                MarketKind::OrderBook(crate::InstrumentKind::Perpetual),
+                Holding::Perp(_)
+            ) | (
+                MarketKind::OrderBook(crate::InstrumentKind::Spot) | MarketKind::Amm,
+                Holding::Spot(_)
+            ) | (MarketKind::Lending, Holding::Lending(_))
+        );
+        if compatible {
+            return Ok(market);
+        }
         let held = match holding {
             Holding::Perp(_) => "perp",
             Holding::Spot(_) => "spot",
-            Holding::MoneyMarket(_) => "money-market",
+            Holding::Lending(_) => "money-market",
         };
-        match id.0.split(':').nth(1) {
-            Some(kind) if kind == held => id.0.parse(),
-            // A pool's holdings are spot assets (`specs/instruments/amm.md`,
-            // "Position").
-            Some("amm") if held == "spot" => id.0.parse(),
-            Some(kind) => Err(format!(
-                "{id} names a {kind}, but the meter reports a {held} holding"
-            )),
-            None => Err(format!("{id} is not <venue>:<kind>:<symbol>")),
-        }
+        Err(format!(
+            "{id} names a {}, but the meter reports a {held} holding",
+            market.kind
+        ))
     }
 }
 
-impl fmt::Display for InstrumentRef {
+impl fmt::Display for MarketRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}:{}", self.venue, self.kind, self.symbol)
     }
 }
 
-impl FromStr for InstrumentRef {
+impl FromStr for MarketRef {
     type Err = String;
 
     fn from_str(s: &str) -> std::result::Result<Self, String> {
@@ -2335,7 +2463,7 @@ impl FromStr for InstrumentRef {
     }
 }
 
-impl TryFrom<String> for InstrumentRef {
+impl TryFrom<String> for MarketRef {
     type Error = String;
 
     fn try_from(s: String) -> std::result::Result<Self, String> {
@@ -2343,47 +2471,70 @@ impl TryFrom<String> for InstrumentRef {
     }
 }
 
-impl From<InstrumentRef> for String {
-    fn from(instrument: InstrumentRef) -> Self {
+impl From<MarketRef> for String {
+    fn from(instrument: MarketRef) -> Self {
         instrument.to_string()
     }
 }
 
-impl fmt::Display for Kind {
+impl fmt::Display for MarketKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Perp => "perp",
-            Self::Spot => "spot",
-            Self::MoneyMarket => "money-market",
+            Self::OrderBook(crate::InstrumentKind::Perpetual) => "perp",
+            Self::OrderBook(crate::InstrumentKind::Spot) => "spot",
+            Self::Lending => "money-market",
             Self::Amm => "amm",
         })
     }
 }
 
-impl FromStr for Kind {
+impl FromStr for MarketKind {
     type Err = String;
 
     fn from_str(s: &str) -> std::result::Result<Self, String> {
         match s {
-            "perp" => Ok(Self::Perp),
-            "spot" => Ok(Self::Spot),
-            "money-market" => Ok(Self::MoneyMarket),
+            "perp" => Ok(Self::OrderBook(crate::InstrumentKind::Perpetual)),
+            "spot" => Ok(Self::OrderBook(crate::InstrumentKind::Spot)),
+            "money-market" => Ok(Self::Lending),
             "amm" => Ok(Self::Amm),
-            "future" | "option" => Err(format!(
-                "instrument kind {s:?} is reserved; this reader enforces perp, spot, money-market and amm only"
+            "future" | "option" | "stake-pool" => Err(format!(
+                "market kind {s:?} is reserved; this reader enforces perp, spot, money-market and amm only"
             )),
-            _ => Err(format!("unknown instrument kind {s:?}")),
+            _ => Err(format!("unknown market kind {s:?}")),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn audit_distinguishes_missing_inventory_from_an_excess() {
+        let mandate = backrun();
+        let unknown = transacted(vec![transaction(TransactionOutcome::Landed, None)]);
+        let outcome = mandate.audit(&unknown);
+        assert!(matches!(
+            &outcome,
+            AuditOutcome::Unverifiable(EvidenceGap::Inventory { .. })
+        ));
+        assert!(!outcome.is_compliant());
+        assert!(
+            outcome.failure().is_some(),
+            "unknown evidence must deny admission"
+        );
+        let over = transacted(vec![transaction(TransactionOutcome::Landed, Some(100.0))]);
+        assert!(matches!(
+            mandate.audit(&over),
+            AuditOutcome::Violated(Violation::Inventory { .. })
+        ));
+        let valid = transacted(vec![transaction(TransactionOutcome::Landed, Some(0.0))]);
+        assert!(mandate.audit(&valid).is_compliant());
+    }
+
     use std::sync::LazyLock;
 
     use super::*;
 
-    fn spcx() -> InstrumentRef {
+    fn spcx() -> MarketRef {
         "phoenix:perp:SPCX".parse().unwrap()
     }
 
@@ -2412,7 +2563,7 @@ mod tests {
     }
 
     #[test]
-    fn instruments_round_trip_as_strings() {
+    fn market_references_round_trip_as_strings() {
         let mandate = Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0);
         let json = serde_json::to_value(&mandate).unwrap();
         assert_eq!(json["universe"][0]["instrument"], "phoenix:perp:SPCX");
@@ -2424,14 +2575,14 @@ mod tests {
             ":perp:SPCX",
             "phoenix:swap:SPCX",
         ] {
-            assert!(bad.parse::<InstrumentRef>().is_err(), "{bad}");
+            assert!(bad.parse::<MarketRef>().is_err(), "{bad}");
         }
         assert_eq!(
             "kamino:money-market:USDC"
-                .parse::<InstrumentRef>()
+                .parse::<MarketRef>()
                 .unwrap()
                 .kind,
-            Kind::MoneyMarket
+            MarketKind::Lending
         );
         let mut lending = Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0);
         lending.universe[0].instrument = "kamino:money-market:USDC".parse().unwrap();
@@ -2441,10 +2592,60 @@ mod tests {
         assert!(lending.validate().unwrap_err().contains("money market"));
         assert!(
             "drift:future:SOL"
-                .parse::<InstrumentRef>()
+                .parse::<MarketRef>()
                 .unwrap_err()
                 .contains("reserved")
         );
+    }
+
+    #[test]
+    fn nested_market_kinds_preserve_canonical_mandate_key_order() {
+        let ordered: Vec<MarketRef> = ["perp", "spot", "money-market", "amm"]
+            .into_iter()
+            .map(|kind| format!("example:{kind}:asset").parse().unwrap())
+            .collect();
+        assert!(ordered.windows(2).all(|pair| pair[0] < pair[1]));
+        let mut shuffled = ordered.clone();
+        shuffled.reverse();
+        shuffled.sort();
+        assert_eq!(shuffled, ordered);
+    }
+
+    #[test]
+    fn market_profiles_preserve_wire_names_without_inventing_positions() {
+        let cases = [
+            (
+                "example:perp:ASSET",
+                MarketKind::OrderBook(crate::InstrumentKind::Perpetual),
+            ),
+            (
+                "example:spot:ASSET-QUOTE",
+                MarketKind::OrderBook(crate::InstrumentKind::Spot),
+            ),
+            ("example:amm:pool", MarketKind::Amm),
+            ("example:money-market:reserve", MarketKind::Lending),
+        ];
+        for (wire, kind) in cases {
+            let market: MarketRef = wire.parse().unwrap();
+            assert_eq!(market.kind, kind);
+            assert_eq!(market.to_string(), wire);
+            let json = serde_json::to_string(&market).unwrap();
+            assert_eq!(serde_json::from_str::<String>(&json).unwrap(), wire);
+            assert_eq!(serde_json::from_str::<MarketRef>(&json).unwrap(), market);
+        }
+        for unsupported in [
+            "stake-pool",
+            "liquidity",
+            "market-making",
+            "future",
+            "option",
+        ] {
+            assert!(
+                format!("example:{unsupported}:asset")
+                    .parse::<MarketRef>()
+                    .is_err()
+            );
+        }
     }
 
     #[test]
@@ -2493,8 +2694,8 @@ mod tests {
     #[test]
     fn a_pool_is_an_amm_instrument_of_v0_3_0() {
         const POOL: &str = "orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE";
-        let pool: InstrumentRef = POOL.parse().unwrap();
-        assert_eq!(pool.kind, Kind::Amm);
+        let pool: MarketRef = POOL.parse().unwrap();
+        assert_eq!(pool.kind, MarketKind::Amm);
         assert_eq!(pool.to_string(), POOL);
 
         let mut mandate = Mandate::spot(&["phoenix"], "SOL-USDC", 10.0);
@@ -2531,12 +2732,12 @@ mod tests {
         let id = InstrumentId::new(POOL);
         let usdc = crate::Asset::new("USDC", "USDC", 6).unwrap();
         let spot = Holding::Spot(crate::Holdings::empty(usdc));
-        assert_eq!(InstrumentRef::of_holding(&id, &spot).unwrap(), pool);
+        assert_eq!(MarketRef::of_holding(&id, &spot).unwrap(), pool);
         let perp = Holding::Perp(crate::Position::flat(
             id.clone(),
             crate::VenueId::new("orca"),
         ));
-        assert!(InstrumentRef::of_holding(&id, &perp).is_err());
+        assert!(MarketRef::of_holding(&id, &perp).is_err());
     }
 
     /// The spellings before semantic versioning still read, as the
@@ -2573,27 +2774,34 @@ mod tests {
     #[test]
     fn the_audit_reports_the_first_breach() {
         let mandate = Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0);
-        assert_eq!(mandate.audit(&observed(70.0, 1_000.0)), None);
+        assert_eq!(mandate.audit(&observed(70.0, 1_000.0)).failure(), None);
 
-        let over = mandate.audit(&observed(70.5, 0.0)).unwrap();
-        assert!(matches!(over, Breach::Position { .. }));
+        let over = mandate.audit(&observed(70.5, 0.0)).failure().unwrap();
+        assert!(matches!(
+            over,
+            AuditFailure::Violated(crate::mandate::Violation::Position { .. })
+        ));
         assert!(over.to_string().contains("cap"), "{over}");
 
-        let deep = mandate.audit(&observed(10.0, 1_000.01)).unwrap();
+        let deep = mandate.audit(&observed(10.0, 1_000.01)).failure().unwrap();
         assert!(deep.to_string().contains("drew down"), "{deep}");
 
         let mut elsewhere = observed(10.0, 0.0);
         elsewhere.positions_outside_universe = 1;
         assert!(matches!(
-            mandate.audit(&elsewhere),
-            Some(Breach::OutsideUniverse { positions: 1 })
+            mandate.audit(&elsewhere).failure(),
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::OutsideUniverse { positions: 1 }
+            ))
         ));
 
         let mut sol = Observed::default();
         sol.record(&"phoenix:perp:SOL".parse().unwrap(), 1.0);
         assert!(matches!(
-            mandate.audit(&sol),
-            Some(Breach::OutsideUniverse { .. })
+            mandate.audit(&sol).failure(),
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::OutsideUniverse { .. }
+            ))
         ));
     }
 
@@ -2602,7 +2810,7 @@ mod tests {
         let mandate = Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0);
         let mut observed = observed(40.0, 0.0);
         observed.record(&spcx(), -12.0);
-        assert_eq!(mandate.audit(&observed), None);
+        assert_eq!(mandate.audit(&observed).failure(), None);
         observed.record(&spcx(), -71.0);
         observed.record(&spcx(), 3.0);
         let range = observed.range(&spcx()).unwrap();
@@ -2611,8 +2819,10 @@ mod tests {
             (-71.0, 40.0, 71.0)
         );
         assert!(matches!(
-            mandate.audit(&observed),
-            Some(Breach::Position { held: 71.0, .. })
+            mandate.audit(&observed).failure(),
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::Position { held: 71.0, .. }
+            ))
         ));
     }
 
@@ -2623,16 +2833,19 @@ mod tests {
         let id = spcx().id();
         assert_eq!(id.0, "phoenix:perp:SPCX");
         let perp = Holding::Perp(Position::flat(id.clone(), VenueId::new("phoenix")));
-        assert_eq!(InstrumentRef::of_holding(&id, &perp).unwrap(), spcx());
+        assert_eq!(MarketRef::of_holding(&id, &perp).unwrap(), spcx());
 
         let usdc = Asset::new("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "USDC", 6).unwrap();
         let spot = Holding::Spot(Holdings::empty(usdc));
-        let sol = InstrumentRef::of_holding(&InstrumentId::new("openbook:spot:SOL-USDC"), &spot);
-        assert_eq!(sol.unwrap().kind, Kind::Spot);
-        let lending = InstrumentRef::of_holding(&InstrumentId::new("kamino:spot:USDC"), &perp);
+        let sol = MarketRef::of_holding(&InstrumentId::new("openbook:spot:SOL-USDC"), &spot);
+        assert_eq!(
+            sol.unwrap().kind,
+            MarketKind::OrderBook(crate::InstrumentKind::Spot)
+        );
+        let lending = MarketRef::of_holding(&InstrumentId::new("kamino:spot:USDC"), &perp);
         assert!(lending.unwrap_err().contains("names a spot"));
-        assert!(InstrumentRef::of_holding(&InstrumentId::new("SPCX"), &perp).is_err());
-        let mislabelled = InstrumentRef::of_holding(&InstrumentId::new("phoenix:spot:SPCX"), &perp);
+        assert!(MarketRef::of_holding(&InstrumentId::new("SPCX"), &perp).is_err());
+        let mislabelled = MarketRef::of_holding(&InstrumentId::new("phoenix:spot:SPCX"), &perp);
         assert!(mislabelled.unwrap_err().contains("names a spot"));
     }
 
@@ -2720,28 +2933,36 @@ mod tests {
         observed.begin(&"phoenix:spot:SOL-USDC".parse().unwrap(), 30_000.0);
         observed.fills.push(fill("phoenix", Side::Sell, 94.0));
         observed.fills.push(fill("openbook", Side::Sell, 120.0));
-        assert_eq!(mandate.audit(&observed), None);
+        assert_eq!(mandate.audit(&observed).failure(), None);
 
         let mut bought = observed.clone();
         bought.fills.push(fill("openbook", Side::Buy, 100.0));
-        let breach = mandate.audit(&bought).unwrap();
+        let breach = mandate.audit(&bought).failure().unwrap();
         assert!(matches!(
             breach,
-            Breach::Side {
+            AuditFailure::Violated(crate::mandate::Violation::Side {
                 side: Side::Buy,
                 ..
-            }
+            })
         ));
         assert!(breach.to_string().contains("bought"), "{breach}");
 
         let mut resting = observed.clone();
         resting.record_open_order(&"openbook:spot:SOL-USDC".parse().unwrap(), Side::Buy);
-        assert!(matches!(mandate.audit(&resting), Some(Breach::Side { .. })));
+        assert!(matches!(
+            mandate.audit(&resting).failure(),
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::Side { .. }
+            ))
+        ));
 
         let mut cheap = observed.clone();
         cheap.fills.push(fill("phoenix", Side::Sell, 93.99));
-        let breach = mandate.audit(&cheap).unwrap();
-        assert!(matches!(breach, Breach::Price { limit: 94.0, .. }));
+        let breach = mandate.audit(&cheap).failure().unwrap();
+        assert!(matches!(
+            breach,
+            AuditFailure::Violated(crate::mandate::Violation::Price { limit: 94.0, .. })
+        ));
         assert!(breach.to_string().contains("under the minimum"), "{breach}");
 
         let mut capped = Mandate::spot(&["phoenix"], "SOL-USDC", 100.0);
@@ -2749,11 +2970,11 @@ mod tests {
         let mut dear = Observed::default();
         dear.fills.push(fill("phoenix", Side::Buy, 150.5));
         assert!(matches!(
-            capped.audit(&dear),
-            Some(Breach::Price {
+            capped.audit(&dear).failure(),
+            Some(AuditFailure::Violated(crate::mandate::Violation::Price {
                 side: Side::Buy,
                 ..
-            })
+            }))
         ));
     }
 
@@ -2775,24 +2996,24 @@ mod tests {
             .fills
             .push(walked("phoenix", Side::Buy, 138.2151, 138.22));
         assert!(matches!(
-            capped.audit(&through),
-            Some(Breach::Price {
+            capped.audit(&through).failure(),
+            Some(AuditFailure::Violated(crate::mandate::Violation::Price {
                 side: Side::Buy,
                 price: 138.22,
                 limit: 138.218,
                 ..
-            })
+            }))
         ));
         // One level exactly at the cap is within it.
         let mut at = Observed::default();
         at.fills.push(fill("phoenix", Side::Buy, 138.218));
-        assert_eq!(capped.audit(&at), None);
+        assert_eq!(capped.audit(&at).failure(), None);
         // Walking up to the cap and no further is within it too.
         let mut up_to = Observed::default();
         up_to
             .fills
             .push(walked("phoenix", Side::Buy, 138.2151, 138.218));
-        assert_eq!(capped.audit(&up_to), None);
+        assert_eq!(capped.audit(&up_to).failure(), None);
 
         let mut floored = Mandate::spot(&["phoenix"], "SOL-USDC", 100.0);
         floored.universe[0].min_sell_price = Some(138.182);
@@ -2801,44 +3022,47 @@ mod tests {
             .fills
             .push(walked("phoenix", Side::Sell, 138.1858, 138.18));
         assert!(matches!(
-            floored.audit(&under),
-            Some(Breach::Price {
+            floored.audit(&under).failure(),
+            Some(AuditFailure::Violated(crate::mandate::Violation::Price {
                 side: Side::Sell,
                 price: 138.18,
                 limit: 138.182,
                 ..
-            })
+            }))
         ));
         let mut at = Observed::default();
         at.fills.push(fill("phoenix", Side::Sell, 138.182));
-        assert_eq!(floored.audit(&at), None);
+        assert_eq!(floored.audit(&at).failure(), None);
         let mut down_to = Observed::default();
         down_to
             .fills
             .push(walked("phoenix", Side::Sell, 138.1858, 138.182));
-        assert_eq!(floored.audit(&down_to), None);
+        assert_eq!(floored.audit(&down_to).failure(), None);
     }
 
     #[test]
     fn min_position_replaces_the_symmetric_bound() {
-        let sol: InstrumentRef = "phoenix:spot:SOL-USDC".parse().unwrap();
+        let sol: MarketRef = "phoenix:spot:SOL-USDC".parse().unwrap();
         let mut mandate = Mandate::spot(&["phoenix"], "SOL-USDC", 100.0);
         mandate.universe[0].min_position = Some(10.0);
         let mut observed = Observed::default();
         observed.begin(&sol, 100.0);
         observed.record(&sol, 10.0);
-        assert_eq!(mandate.audit(&observed), None);
+        assert_eq!(mandate.audit(&observed).failure(), None);
         observed.record(&sol, 9.0);
         assert!(matches!(
-            mandate.audit(&observed),
-            Some(Breach::Floor { floor: 10.0, .. })
+            mandate.audit(&observed).failure(),
+            Some(AuditFailure::Violated(crate::mandate::Violation::Floor {
+                floor: 10.0,
+                ..
+            }))
         ));
         // Without a drawdown limit, any drawdown is allowed.
         let deep = Observed {
             max_drawdown_usd: 1e9,
             ..Observed::default()
         };
-        assert_eq!(mandate.audit(&deep), None);
+        assert_eq!(mandate.audit(&deep).failure(), None);
     }
 
     #[test]
@@ -2870,19 +3094,19 @@ mod tests {
         assert!(allowance.breach(9.5, 60.0).is_some());
     }
 
-    static SPCX: LazyLock<InstrumentRef> = LazyLock::new(spcx);
-    static QQQ: LazyLock<InstrumentRef> = LazyLock::new(|| "phoenix:perp:QQQ".parse().unwrap());
-    static SPY: LazyLock<InstrumentRef> = LazyLock::new(|| "phoenix:perp:SPY".parse().unwrap());
+    static SPCX: LazyLock<MarketRef> = LazyLock::new(spcx);
+    static QQQ: LazyLock<MarketRef> = LazyLock::new(|| "phoenix:perp:QQQ".parse().unwrap());
+    static SPY: LazyLock<MarketRef> = LazyLock::new(|| "phoenix:perp:SPY".parse().unwrap());
 
-    fn qqq() -> &'static InstrumentRef {
+    fn qqq() -> &'static MarketRef {
         &QQQ
     }
 
-    fn spy() -> &'static InstrumentRef {
+    fn spy() -> &'static MarketRef {
         &SPY
     }
 
-    fn priced(instrument: &InstrumentRef, position: f64, price: f64) -> PricedPosition<'_> {
+    fn priced(instrument: &MarketRef, position: f64, price: f64) -> PricedPosition<'_> {
         PricedPosition {
             instrument,
             position,
@@ -3157,10 +3381,10 @@ mod tests {
         let breach = mandate.check_sample(&at(0, &over), None).unwrap();
         assert!(matches!(
             breach,
-            Breach::GrossNotional {
+            AuditFailure::Violated(crate::mandate::Violation::GrossNotional {
                 limit: 10_000.0,
                 ..
-            }
+            })
         ));
         assert!(breach.to_string().contains("gross notional"), "{breach}");
         // Outside the universe is the universe rule's, not counted twice.
@@ -3180,11 +3404,13 @@ mod tests {
     /// it as flat, so gross, exposure and hedge passed.
     #[test]
     fn an_instrument_a_rule_needs_missing_from_the_sample_breaks_it() {
-        let unpriced = |instrument: &InstrumentRef, slot| {
-            Some(Breach::Unpriced {
-                instrument: instrument.clone(),
-                slot,
-            })
+        let unpriced = |instrument: &MarketRef, slot| {
+            Some(AuditFailure::Unverifiable(
+                crate::mandate::EvidenceGap::Unpriced {
+                    instrument: instrument.clone(),
+                    slot,
+                },
+            ))
         };
         // Gross needs every instrument in the universe.
         let mandate = gross(10_000.0);
@@ -3241,24 +3467,30 @@ mod tests {
         assert_eq!(check(1_599, &opening), None);
         let breach = check(1_600, &opening).unwrap();
         assert!(
-            matches!(&breach, Breach::Exposure { name, slot: 1_600, .. } if name == "deadline")
+            matches!(&breach, AuditFailure::Violated(crate::mandate::Violation::Exposure { name, slot: 1_600, .. }) if name == "deadline")
         );
         assert!(breach.to_string().contains("deadline exposure"), "{breach}");
         // −3,000 + 1.2 × 1,916.67 = −700: on the bound passes, past it doesn't.
         assert_eq!(check(1_600, &held(-3_000.0, 2_300.0 / 1.2)), None);
         assert!(matches!(
             check(1_999, &held(-3_000.0, 2_290.0 / 1.2)),
-            Some(Breach::Exposure { .. })
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::Exposure { .. }
+            ))
         ));
         // The bound is a fraction of the start's size, either way.
         assert!(matches!(
             check(1_600, &held(-1_000.0, 3_000.0 / 1.2 + 700.0 / 1.2)),
-            Some(Breach::Exposure { .. })
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::Exposure { .. }
+            ))
         ));
         // Without the term's start, the bound has nothing to be a fraction of.
         assert_eq!(
             mandate.check_sample(&at(1_600, &opening), None),
-            Some(Breach::Unmeasured)
+            Some(AuditFailure::Unverifiable(
+                crate::mandate::EvidenceGap::Unmeasured
+            ))
         );
     }
 
@@ -3270,7 +3502,9 @@ mod tests {
         let start = at(0, &opening);
         assert!(matches!(
             mandate.check_sample(&at(0, &held(-10_000.0, 6_000.0)), Some(&start)),
-            Some(Breach::Exposure { .. })
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::Exposure { .. }
+            ))
         ));
         // max_abs_usd needs no start.
         mandate.limits.exposures[0].max_abs_fraction_of_start = None;
@@ -3292,15 +3526,22 @@ mod tests {
         // Over the ratio.
         assert!(matches!(
             check(-10_000.0, 12_001.0),
-            Some(Breach::Hedge { .. })
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::Hedge { .. }
+            ))
         ));
         // With QQQ flat, the hedge must be flat.
-        assert!(matches!(check(0.0, 600.0), Some(Breach::Hedge { .. })));
+        assert!(matches!(
+            check(0.0, 600.0),
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::Hedge { .. }
+            ))
+        ));
         // The same side as QQQ: a flip, however small.
         let breach = check(-10_000.0, -600.0).unwrap();
         assert!(matches!(
             &breach,
-            Breach::Hedge { instrument, against, .. } if instrument == spy() && against == qqq()
+            AuditFailure::Violated(crate::mandate::Violation::Hedge { instrument, against, .. }) if instrument == spy() && against == qqq()
         ));
         assert!(
             breach.to_string().contains("outside its hedge bound"),
@@ -3332,11 +3573,13 @@ mod tests {
     fn prices_that_are_not_finite_and_positive_break_the_rules_they_feed() {
         let mut book = book();
         book.term = None;
-        let unpriced = |instrument: &InstrumentRef| {
-            Some(Breach::Unpriced {
-                instrument: instrument.clone(),
-                slot: 0,
-            })
+        let unpriced = |instrument: &MarketRef| {
+            Some(AuditFailure::Unverifiable(
+                crate::mandate::EvidenceGap::Unpriced {
+                    instrument: instrument.clone(),
+                    slot: 0,
+                },
+            ))
         };
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -600.0] {
             let bad_spy = [priced(qqq(), -10.0, 500.0), priced(spy(), 10.0, bad)];
@@ -3379,7 +3622,9 @@ mod tests {
         );
         assert!(matches!(
             book.check_sample(&at(9, &fine), Some(&at(0, &fine))),
-            Some(Breach::Exposure { .. })
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::Exposure { .. }
+            ))
         ));
     }
 
@@ -3393,41 +3638,50 @@ mod tests {
         let mut observed = Observed::default();
         // Measured without a notional rule: nothing to judge.
         assert_eq!(
-            Mandate::perp("phoenix", "QQQ", 30.0, 100.0).audit(&observed),
+            Mandate::perp("phoenix", "QQQ", 30.0, 100.0)
+                .audit(&observed)
+                .failure(),
             None
         );
         // A mandate with one, never measured, is never read as kept.
-        assert_eq!(mandate.audit(&observed), Some(Breach::Unmeasured));
+        assert_eq!(
+            mandate.audit(&observed).failure(),
+            Some(AuditFailure::Unverifiable(
+                crate::mandate::EvidenceGap::Unmeasured
+            ))
+        );
         observed
             .record_sample(&at(0, &held(-1_000.0, 0.0)))
             .unwrap();
-        assert_eq!(mandate.audit(&observed), None);
+        assert_eq!(mandate.audit(&observed).failure(), None);
         observed
             .record_sample(&at(1, &held(-1_000.0, 2_000.0)))
             .unwrap();
         observed.record_sample(&at(2, &held(0.0, 600.0))).unwrap();
         // The first breach.
         assert!(matches!(
-            mandate.audit(&observed),
-            Some(Breach::Hedge { notional, .. }) if (notional - 2_000.0).abs() < 1e-9
+            mandate.audit(&observed).failure(),
+            Some(AuditFailure::Violated(crate::mandate::Violation::Hedge { notional, .. })) if (notional - 2_000.0).abs() < 1e-9
         ));
         // A looser hedge keeps slot 1, and breaks only at slot 2.
         let mut looser = mandate.clone();
         looser.universe[1].hedge.as_mut().unwrap().max_ratio = 3.0;
         assert!(matches!(
-            looser.audit(&observed),
-            Some(Breach::Hedge { notional, .. }) if (notional - 600.0).abs() < 1e-9
+            looser.audit(&observed).failure(),
+            Some(AuditFailure::Violated(crate::mandate::Violation::Hedge { notional, .. })) if (notional - 600.0).abs() < 1e-9
         ));
         // A mandate without the hedge keeps them all.
         let mut unhedged = mandate.clone();
         unhedged.universe[1].hedge = None;
         unhedged.limits.max_gross_notional_usd = Some(10_000.0);
-        assert_eq!(unhedged.audit(&observed), None);
+        assert_eq!(unhedged.audit(&observed).failure(), None);
         // Drawdown is audited first.
         observed.max_drawdown_usd = 101.0;
         assert!(matches!(
-            mandate.audit(&observed),
-            Some(Breach::Drawdown { .. })
+            mandate.audit(&observed).failure(),
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::Drawdown { .. }
+            ))
         ));
         observed.max_drawdown_usd = 0.0;
         // A sample listing other instruments is refused.
@@ -3444,11 +3698,18 @@ mod tests {
         let mut observed = Observed::default();
         let opening = held(-10_000.0, 6_000.0);
         observed.record_sample(&at(1_700, &opening)).unwrap();
-        assert_eq!(book.audit(&observed), Some(Breach::Unmeasured));
+        assert_eq!(
+            book.audit(&observed).failure(),
+            Some(AuditFailure::Unverifiable(
+                crate::mandate::EvidenceGap::Unmeasured
+            ))
+        );
         observed.record_term_start(&at(1_000, &opening)).unwrap();
         assert!(matches!(
-            book.audit(&observed),
-            Some(Breach::Exposure { slot: 1_700, .. })
+            book.audit(&observed).failure(),
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::Exposure { slot: 1_700, .. }
+            ))
         ));
         let flat = held(-500.0, 0.0);
         observed.record_term_start(&at(1_000, &flat)).unwrap();
@@ -3486,11 +3747,13 @@ mod tests {
             ..Observed::default()
         };
         assert_eq!(
-            mandate.audit(&observed),
-            Some(Breach::Unpriced {
-                instrument: spy().clone(),
-                slot: 5
-            })
+            mandate.audit(&observed).failure(),
+            Some(AuditFailure::Unverifiable(
+                crate::mandate::EvidenceGap::Unpriced {
+                    instrument: spy().clone(),
+                    slot: 5
+                }
+            ))
         );
         let mut twice = json.clone();
         twice["instruments"][1] = "phoenix:perp:QQQ".into();
@@ -3503,35 +3766,38 @@ mod tests {
     #[test]
     fn breaches_read_back_as_written() {
         for breach in [
-            Breach::GrossNotional {
+            AuditFailure::Violated(crate::mandate::Violation::GrossNotional {
                 notional: 1.5,
                 limit: 1.0,
-            },
-            Breach::Exposure {
+            }),
+            AuditFailure::Violated(crate::mandate::Violation::Exposure {
                 name: "net".into(),
                 value: -2.0,
                 limit: 1.0,
                 slot: 7,
-            },
-            Breach::Hedge {
+            }),
+            AuditFailure::Violated(crate::mandate::Violation::Hedge {
                 instrument: spy().clone(),
                 against: qqq().clone(),
                 notional: 1.0,
                 against_notional: 2.0,
-            },
-            Breach::Side {
+            }),
+            AuditFailure::Violated(crate::mandate::Violation::Side {
                 instrument: spy().clone(),
                 side: Side::Buy,
-            },
-            Breach::Unpriced {
+            }),
+            AuditFailure::Unverifiable(crate::mandate::EvidenceGap::Unpriced {
                 instrument: spy().clone(),
                 slot: 3,
-            },
-            Breach::Unmeasured,
+            }),
+            AuditFailure::Unverifiable(crate::mandate::EvidenceGap::Unmeasured),
         ] {
             let json = serde_json::to_value(&breach).unwrap();
-            assert!(json["rule"].is_string(), "{json}");
-            assert_eq!(serde_json::from_value::<Breach>(json).unwrap(), breach);
+            assert!(json["finding"]["rule"].is_string(), "{json}");
+            assert_eq!(
+                serde_json::from_value::<AuditFailure>(json).unwrap(),
+                breach
+            );
             assert!(!breach.to_string().is_empty());
         }
     }
@@ -3580,14 +3846,20 @@ mod tests {
         };
         let mut observed = Observed::default();
         observed.takes.push(take(Side::Sell, 4.0, 10.0));
-        assert_eq!(mandate.audit(&observed), None);
+        assert_eq!(mandate.audit(&observed).failure(), None);
         observed.takes.push(take(Side::Sell, 12.0, 6.0));
-        let breach = mandate.audit(&observed).unwrap();
-        assert!(matches!(breach, Breach::Taking { quantity: 12.0, .. }));
+        let breach = mandate.audit(&observed).failure().unwrap();
+        assert!(matches!(
+            breach,
+            AuditFailure::Violated(crate::mandate::Violation::Taking { quantity: 12.0, .. })
+        ));
         assert!(breach.to_string().contains("only to reduce"), "{breach}");
         let json = serde_json::to_value(&breach).unwrap();
-        assert_eq!(json["rule"], "taking");
-        assert_eq!(serde_json::from_value::<Breach>(json).unwrap(), breach);
+        assert_eq!(json["finding"]["rule"], "taking");
+        assert_eq!(
+            serde_json::from_value::<AuditFailure>(json).unwrap(),
+            breach
+        );
         // Takes the enforcer couldn't tell are never read as kept, in the
         // instrument the mandate limits.
         let spcx = mandate.universe[0].instrument.clone();
@@ -3595,14 +3867,22 @@ mod tests {
             takes_unjudged: vec![spcx.clone()],
             ..Observed::default()
         };
-        let breach = mandate.audit(&unjudged).unwrap();
-        assert_eq!(breach, Breach::TakesUnjudged { instrument: spcx });
+        let breach = mandate.audit(&unjudged).failure().unwrap();
+        assert_eq!(
+            breach,
+            AuditFailure::Unverifiable(crate::mandate::EvidenceGap::TakesUnjudged {
+                instrument: spcx
+            })
+        );
         let json = serde_json::to_value(&breach).unwrap();
-        assert_eq!(json["rule"], "takes_unjudged");
-        assert_eq!(serde_json::from_value::<Breach>(json).unwrap(), breach);
+        assert_eq!(json["finding"]["rule"], "takes_unjudged");
+        assert_eq!(
+            serde_json::from_value::<AuditFailure>(json).unwrap(),
+            breach
+        );
         // A flag on an instrument with no taking rule is no breach, though
         // another instrument has one.
-        let sol: InstrumentRef = "phoenix:perp:SOL".parse().unwrap();
+        let sol: MarketRef = "phoenix:perp:SOL".parse().unwrap();
         let mut two = mandate.clone();
         two.universe[0].taking = None;
         let mut limited = Allowance::new(sol.clone(), 20.0);
@@ -3612,14 +3892,16 @@ mod tests {
             takes_unjudged: vec![two.universe[0].instrument.clone()],
             ..Observed::default()
         };
-        assert_eq!(two.audit(&flagged), None);
+        assert_eq!(two.audit(&flagged).failure(), None);
         let flagged = Observed {
             takes_unjudged: vec![two.universe[1].instrument.clone()],
             ..Observed::default()
         };
         assert!(matches!(
-            two.audit(&flagged),
-            Some(Breach::TakesUnjudged { .. })
+            two.audit(&flagged).failure(),
+            Some(AuditFailure::Unverifiable(
+                crate::mandate::EvidenceGap::TakesUnjudged { .. }
+            ))
         ));
     }
 
@@ -3820,8 +4102,8 @@ mod tests {
 
     #[test]
     fn a_named_allowance_wins_over_a_wildcard() {
-        let named_pool: InstrumentRef = WHIRLPOOL_SOL_USDC.parse().unwrap();
-        let other_pool: InstrumentRef = "orca:amm:HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ"
+        let named_pool: MarketRef = WHIRLPOOL_SOL_USDC.parse().unwrap();
+        let other_pool: MarketRef = "orca:amm:HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ"
             .parse()
             .unwrap();
         let mut mandate = backrun();
@@ -3840,7 +4122,7 @@ mod tests {
             .unwrap();
         assert!(found.is_wildcard());
         assert_eq!(found.instrument.venue, "orca");
-        let raydium: InstrumentRef = "raydium:amm:3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv"
+        let raydium: MarketRef = "raydium:amm:3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv"
             .parse()
             .unwrap();
         assert_eq!(
@@ -3870,7 +4152,7 @@ mod tests {
         );
         assert!(mandate.allowance_of(&other_pool, None).is_none());
         // Not a venue the universe names, not a pool, not an instrument.
-        let meteora: InstrumentRef = "meteora:amm:HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ"
+        let meteora: MarketRef = "meteora:amm:HJPjoWUrhoZzkNfRpHuieeFk9WcZWjwy6PBjZ81ngndJ"
             .parse()
             .unwrap();
         assert!(mandate.allowance_of(&meteora, Some(&sol_usdc())).is_none());
@@ -3897,10 +4179,10 @@ mod tests {
     /// held it or only traded through it.
     #[test]
     fn a_wildcard_admits_its_pools_and_no_others() {
-        let usdc_pool: InstrumentRef = WHIRLPOOL_SOL_USDC.parse().unwrap();
-        let usdt_pool: InstrumentRef = WHIRLPOOL_SOL_USDT.parse().unwrap();
+        let usdc_pool: MarketRef = WHIRLPOOL_SOL_USDC.parse().unwrap();
+        let usdt_pool: MarketRef = WHIRLPOOL_SOL_USDT.parse().unwrap();
         let mandate = backrun();
-        let traded = |instrument: &InstrumentRef| {
+        let traded = |instrument: &MarketRef| {
             let mut observed = Observed::default();
             observed.record_pool(&usdc_pool, sol_usdc());
             observed.record_pool(&usdt_pool, [SOL.into(), USDT.into()]);
@@ -3912,13 +4194,13 @@ mod tests {
             });
             observed
         };
-        assert_eq!(mandate.audit(&traded(&usdc_pool)), None);
-        let breach = mandate.audit(&traded(&usdt_pool)).unwrap();
+        assert_eq!(mandate.audit(&traded(&usdc_pool)).failure(), None);
+        let breach = mandate.audit(&traded(&usdt_pool)).failure().unwrap();
         assert_eq!(
             breach,
-            Breach::FillOutsideUniverse {
+            AuditFailure::Violated(crate::mandate::Violation::FillOutsideUniverse {
                 instrument: usdt_pool.clone()
-            }
+            })
         );
         assert!(
             breach.to_string().contains("outside its mandate"),
@@ -3927,11 +4209,17 @@ mod tests {
 
         let mut held = traded(&usdc_pool);
         held.record(&usdc_pool, 1e9);
-        assert_eq!(mandate.audit(&held), None, "a wildcard has no cap");
+        assert_eq!(
+            mandate.audit(&held).failure(),
+            None,
+            "a wildcard has no cap"
+        );
         held.record(&usdt_pool, 1.0);
         assert_eq!(
-            mandate.audit(&held),
-            Some(Breach::OutsideUniverse { positions: 1 })
+            mandate.audit(&held).failure(),
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::OutsideUniverse { positions: 1 }
+            ))
         );
 
         // A pool whose assets the enforcer didn't record matches nothing.
@@ -3940,8 +4228,10 @@ mod tests {
             ..Observed::default()
         };
         assert!(matches!(
-            mandate.audit(&unknown),
-            Some(Breach::FillOutsideUniverse { .. })
+            mandate.audit(&unknown).failure(),
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::FillOutsideUniverse { .. }
+            ))
         ));
 
         // A named pool keeps its cap under a wildcard over its venue.
@@ -3952,25 +4242,30 @@ mod tests {
         let mut over = traded(&usdc_pool);
         over.record(&usdc_pool, 11.0);
         assert!(matches!(
-            capped.audit(&over),
-            Some(Breach::Position { cap: 10.0, .. })
+            capped.audit(&over).failure(),
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::Position { cap: 10.0, .. }
+            ))
         ));
 
         // A wildcard's sides and limit prices bind its pools' fills.
         let mut sells_only = backrun();
         sells_only.universe[0].sides = Some(vec![Side::Sell]);
         assert!(matches!(
-            sells_only.audit(&traded(&usdc_pool)),
-            Some(Breach::Side {
+            sells_only.audit(&traded(&usdc_pool)).failure(),
+            Some(AuditFailure::Violated(crate::mandate::Violation::Side {
                 side: Side::Buy,
                 ..
-            })
+            }))
         ));
         let mut capped_price = backrun();
         capped_price.universe[0].max_buy_price = Some(99.0);
         assert!(matches!(
-            capped_price.audit(&traded(&usdc_pool)),
-            Some(Breach::Price { limit: 99.0, .. })
+            capped_price.audit(&traded(&usdc_pool)).failure(),
+            Some(AuditFailure::Violated(crate::mandate::Violation::Price {
+                limit: 99.0,
+                ..
+            }))
         ));
     }
 
@@ -4009,21 +4304,21 @@ mod tests {
             transaction(Failed, None),
             transaction(Failed, Some(1e6)),
         ]);
-        assert_eq!(mandate.audit(&kept), None);
+        assert_eq!(mandate.audit(&kept).failure(), None);
 
         let over = transacted(vec![
             transaction(Landed, Some(1.0)),
             transaction(Landed, Some(5.01)),
         ]);
-        let breach = mandate.audit(&over).unwrap();
+        let breach = mandate.audit(&over).failure().unwrap();
         assert_eq!(
             breach,
-            Breach::Inventory {
+            AuditFailure::Violated(crate::mandate::Violation::Inventory {
                 signature: "5sig".into(),
                 slot: 42,
-                held_usd: Some(5.01),
+                held_usd: 5.01,
                 limit: 5.0
-            }
+            })
         );
         assert!(
             breach.to_string().contains("other than its numeraire"),
@@ -4033,12 +4328,20 @@ mod tests {
         for unmeasured in [None, Some(f64::NAN), Some(f64::INFINITY)] {
             let breach = mandate
                 .audit(&transacted(vec![transaction(Landed, unmeasured)]))
+                .failure()
                 .unwrap();
-            assert!(matches!(breach, Breach::Inventory { .. }), "{unmeasured:?}");
+            assert!(
+                matches!(
+                    breach,
+                    AuditFailure::Unverifiable(EvidenceGap::Inventory { .. })
+                ),
+                "{unmeasured:?}"
+            );
         }
         assert!(
             mandate
                 .audit(&transacted(vec![transaction(Landed, None)]))
+                .failure()
                 .unwrap()
                 .to_string()
                 .contains("without a measure")
@@ -4048,7 +4351,8 @@ mod tests {
         let mut free = backrun();
         free.limits.inventory = None;
         assert_eq!(
-            free.audit(&transacted(vec![transaction(Landed, None)])),
+            free.audit(&transacted(vec![transaction(Landed, None)]))
+                .failure(),
             None
         );
     }
@@ -4066,23 +4370,28 @@ mod tests {
             transacted(vec![tx])
         };
         assert_eq!(
-            mandate.audit(&borrowing("kamino:money-market:USDC", 250_000.0, Landed)),
+            mandate
+                .audit(&borrowing("kamino:money-market:USDC", 250_000.0, Landed))
+                .failure(),
             None
         );
         assert_eq!(
-            mandate.audit(&borrowing("kamino:money-market:SOL", 1.0, Failed)),
+            mandate
+                .audit(&borrowing("kamino:money-market:SOL", 1.0, Failed))
+                .failure(),
             None
         );
 
         let over = mandate
             .audit(&borrowing("kamino:money-market:USDC", 250_001.0, Landed))
+            .failure()
             .unwrap();
         assert!(matches!(
             over,
-            Breach::FlashBorrow {
+            AuditFailure::Violated(crate::mandate::Violation::FlashBorrow {
                 limit: Some(250_000.0),
                 ..
-            }
+            })
         ));
         assert!(
             over.to_string().contains("over its max_flash_borrow"),
@@ -4092,12 +4401,14 @@ mod tests {
         assert!(
             mandate
                 .audit(&borrowing("kamino:money-market:SOL", 1_501.0, Failed))
+                .failure()
                 .is_some()
         );
         for amount in [-1.0, f64::NAN] {
             assert!(
                 mandate
                     .audit(&borrowing("kamino:money-market:SOL", amount, Landed))
+                    .failure()
                     .is_some()
             );
         }
@@ -4106,8 +4417,12 @@ mod tests {
         // borrow, allows none.
         let outside = mandate
             .audit(&borrowing("kamino:money-market:JitoSOL", 1.0, Landed))
+            .failure()
             .unwrap();
-        assert!(matches!(outside, Breach::FlashBorrow { limit: None, .. }));
+        assert!(matches!(
+            outside,
+            AuditFailure::Violated(crate::mandate::Violation::FlashBorrow { limit: None, .. })
+        ));
         assert!(
             outside.to_string().contains("allows no flash borrow"),
             "{outside}"
@@ -4115,13 +4430,18 @@ mod tests {
         let mut no_flash = liquidation();
         no_flash.universe[0].max_flash_borrow = None;
         assert!(matches!(
-            no_flash.audit(&borrowing("kamino:money-market:USDC", 1.0, Landed)),
-            Some(Breach::FlashBorrow { limit: None, .. })
+            no_flash
+                .audit(&borrowing("kamino:money-market:USDC", 1.0, Landed))
+                .failure(),
+            Some(AuditFailure::Violated(
+                crate::mandate::Violation::FlashBorrow { limit: None, .. }
+            ))
         ));
         // Nor does the backrun's mandate, which names no reserve.
         assert!(
             backrun()
                 .audit(&borrowing("kamino:money-market:USDC", 1.0, Landed))
+                .failure()
                 .is_some()
         );
 
@@ -4129,7 +4449,9 @@ mod tests {
         let older = Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0);
         assert!(!older.checks_transactions());
         assert_eq!(
-            older.audit(&borrowing("kamino:money-market:USDC", 1.0, Landed)),
+            older
+                .audit(&borrowing("kamino:money-market:USDC", 1.0, Landed))
+                .failure(),
             None
         );
     }
@@ -4145,10 +4467,11 @@ mod tests {
         };
         // 0.011 in fees each, plus tips.
         let kept = transacted(vec![costing(Landed, 0.489), costing(Failed, 0.489)]);
-        assert_eq!(mandate.audit(&kept), None);
+        assert_eq!(mandate.audit(&kept).failure(), None);
         let spent = transacted(vec![costing(Landed, 0.489), costing(Failed, 0.5)]);
-        let breach = mandate.audit(&spent).unwrap();
-        let Breach::Costs { spent_usd, limit } = breach else {
+        let breach = mandate.audit(&spent).failure().unwrap();
+        let AuditFailure::Violated(crate::mandate::Violation::Costs { spent_usd, limit }) = breach
+        else {
             panic!("{breach:?}");
         };
         assert!((spent_usd - 1.011).abs() < 1e-12 && limit == 1.0);
@@ -4157,44 +4480,50 @@ mod tests {
             "{breach}"
         );
         for bad in [-0.1, f64::NAN, f64::INFINITY] {
-            let breach = mandate.audit(&transacted(vec![costing(Failed, bad)]));
-            assert!(matches!(breach, Some(Breach::Costs { .. })), "{bad}");
+            let breach = mandate
+                .audit(&transacted(vec![costing(Failed, bad)]))
+                .failure();
+            assert!(
+                matches!(breach, Some(AuditFailure::Unverifiable(EvidenceGap::Costs))),
+                "{bad}"
+            );
         }
-        assert_eq!(mandate.audit(&Observed::default()), None);
+        assert_eq!(mandate.audit(&Observed::default()).failure(), None);
     }
 
     #[test]
     fn v0_3_0_breaches_read_back_as_written() {
         for breach in [
-            Breach::FillOutsideUniverse {
+            AuditFailure::Violated(crate::mandate::Violation::FillOutsideUniverse {
                 instrument: WHIRLPOOL_SOL_USDT.parse().unwrap(),
-            },
-            Breach::Inventory {
+            }),
+            AuditFailure::Violated(crate::mandate::Violation::Inventory {
                 signature: "5sig".into(),
                 slot: 9,
-                held_usd: Some(6.0),
+                held_usd: 6.0,
                 limit: 5.0,
-            },
-            Breach::Inventory {
+            }),
+            AuditFailure::Unverifiable(EvidenceGap::Inventory {
                 signature: "5sig".into(),
                 slot: 9,
-                held_usd: None,
-                limit: 5.0,
-            },
-            Breach::FlashBorrow {
+            }),
+            AuditFailure::Violated(crate::mandate::Violation::FlashBorrow {
                 signature: "5sig".into(),
                 reserve: "kamino:money-market:USDC".parse().unwrap(),
                 amount: 2.0,
                 limit: None,
-            },
-            Breach::Costs {
+            }),
+            AuditFailure::Violated(crate::mandate::Violation::Costs {
                 spent_usd: 2.0,
                 limit: 1.0,
-            },
+            }),
         ] {
             let json = serde_json::to_value(&breach).unwrap();
-            assert!(json["rule"].is_string(), "{json}");
-            assert_eq!(serde_json::from_value::<Breach>(json).unwrap(), breach);
+            assert!(json["finding"]["rule"].is_string(), "{json}");
+            assert_eq!(
+                serde_json::from_value::<AuditFailure>(json).unwrap(),
+                breach
+            );
         }
         let mut observed = transacted(vec![transaction(TransactionOutcome::Landed, Some(1.0))]);
         observed.record_pool(&WHIRLPOOL_SOL_USDC.parse().unwrap(), sol_usdc());

@@ -5,13 +5,42 @@ Status: guide
 This guide explains perpetual futures to someone who has never traded one:
 what a position is, what makes it gain and lose, what can wipe it out, and
 how a [mandate](../../mandate.md) keeps an agent trading one inside limits.
-The [instrument profile](../../instruments/perp.md) is the normative text;
+The [instrument profile](../../positions/perp.md) is the normative text;
 when this guide and the profile disagree, the profile is right.
 
 It builds one idea at a time, on a single example: you have $1,000, and SPCX
 trades at $100. The figures use made-up prices and a simplified venue; a
 [venue profile](../../venues/), such as [Phoenix](../../venues/phoenix.md),
 defines the real rules.
+
+## Learn this guide
+
+Use the [learning method](../learning.md) to work one question at a time.
+Answer the diagnostic before reading the explanations below. Unknown is a useful
+starting point; write your reasoning rather than guessing.
+
+### Starting questions
+
+1. You have $1,000 and SPCX is $100. How does buying 10 SPCX differ from posting $1,000 to hold a 50 SPCX perp long?
+2. SPCX falls $5. What happens to the 50 SPCX long before fees and funding?
+3. Can a position break its mandate while it is still profitable? Explain a possible path.
+
+### Your skill map
+
+Record a level from 0 to 5 for each skill using the learning method. Aim for
+4, demonstrated independently, rather than counting sections read.
+
+| Skill | Starting level | Evidence from practice |
+| --- | --- | --- |
+| PnL and position size | Unassessed | |
+| Margin and liquidation | Unassessed | |
+| Funding | Unassessed | |
+| Mandate limits | Unassessed | |
+
+### Predict, test, explain
+
+Before changing leverage in the liquidation lab, predict which boundary moves closer to $100. Change only leverage, explain the result, then repeat for a short. In the funding lab, predict the payer before changing the rate sign.
+
 
 :::glance
 - **You bet on:** a price going up (long) or down (short)
@@ -543,6 +572,25 @@ take you past it: here, 10 SPCX at most.
 Yes. The universe rule covers open orders as well as positions: an order in
 an instrument outside the universe breaks it, filled or not.
 :::
+
+## Final challenge
+
+Close the explanations and answer from memory. Work through each part in order;
+with a tutor, ask for only one part at a time.
+
+You post $1,000 at $100 for a 40 SPCX long. SPCX rises to $110, then falls to $102. Ignore fees and funding for the first calculation. Compute final equity and drawdown from the peak. Would a $300 drawdown limit permit the whole path? Then explain how positive funding and maintenance margin could change survival.
+
+:::check Review the reasoning after attempting the challenge
+Price PnL is $80, so final equity is $1,080. Peak equity was $1,400: drawdown is $320, despite a profit. The path exceeds the $300 limit. Positive funding costs the long money; liquidation depends on equity relative to maintenance, not on whether the mandate has already failed.
+:::
+
+## Return and recall
+
+At your next study session, explain one mechanism without opening this page.
+Change a number or assumption in the final challenge and solve it again.
+Count a skill as independent only after two successful checks, including one
+from memory. Revisit any skill whose explanation no longer holds. Save your
+evidence with the [session record](../learning.md#save-and-resume).
 
 ## Glossary
 

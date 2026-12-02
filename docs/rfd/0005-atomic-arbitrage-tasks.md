@@ -198,7 +198,7 @@ than [RFD 0004](0004-strategies-on-mainnet.md)'s event steps, and enough
 for these tasks.
 
 **Instruments and mandates.** These are drafted in the specs:
-[`instruments/amm.md`](../../specs/instruments/amm.md#arbitrage) and
+[`instruments/amm.md`](../../specs/markets/amm.md#arbitrage) and
 [mandate v0.3.0, proposed](../../specs/mandate.md#proposed-v030-atomic-routes).
 
 - An arbitrage route touches long-tail tokens that a per-instrument

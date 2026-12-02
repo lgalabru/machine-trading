@@ -16,6 +16,35 @@ mandate caps the position at **70 SPCX**. The rules at the end are what
 `mtx grade` enforces, from its source (`crates/grader/src/session.rs`,
 `guard.rs`) and `mtx-kit` (`crates/kit`).
 
+## Learn this guide
+
+Use the [learning method](../learning.md) to work one question at a time.
+Answer the diagnostic before reading the explanations below. Unknown is a useful
+starting point; write your reasoning rather than guessing.
+
+### Starting questions
+
+1. What belongs in start rather than step?
+2. Why is a submitted order sheet not a record of completed fills?
+3. What evidence would distinguish a skipped step from a strategy that intentionally stayed flat?
+
+### Your skill map
+
+Record a level from 0 to 5 for each skill using the learning method. Aim for
+4, demonstrated independently, rather than counting sections read.
+
+| Skill | Starting level | Evidence from practice |
+| --- | --- | --- |
+| Lifecycle and market observations | Unassessed | |
+| Order sheets and execution evidence | Unassessed | |
+| Limits and failure handling | Unassessed | |
+| Testing and sandbox boundaries | Unassessed | |
+
+### Predict, test, explain
+
+Trace one order from the sheet through the next market observation. Identify the send result, position, and notes you would inspect. In a local test, exercise a failed decision as well as a successful one. Compare the resulting behavior with the guide’s error and sandbox rules.
+
+
 :::glance
 - **You write:** a `Strategy`: what to do at each step
 - **The grader does:** the market reads, sending your orders, signed with the session's key
@@ -533,10 +562,29 @@ The grader disqualifies a session, whatever its PnL, when the bot:
 5. wrote a file the grader reports its grade in.
 
 On today's tasks, **one disqualified session scores the whole grade 0**. A
-task on scoring v2 (`docs/grading.md`) prices a breach instead: the session
+task on scoring (`docs/grading.md`) prices a breach instead: the session
 counts as at least the mandate's whole loss limit lost, and the run's score
 falls with its share of breached sessions. Each task's README gives its
 score, its account, its mandate and its market.
+
+## Final challenge
+
+Close the explanations and answer from memory. Work through each part in order;
+with a tutor, ask for only one part at a time.
+
+Design a debugging checklist for a bot that asks to buy but holds no position on the next step. Cover the observed market, the sheet, cap adjustments, send outcomes, and fills. Explain how you would investigate a step error versus a panic, and what needs a real practice session rather than a chain-free unit test.
+
+:::check Review the reasoning after attempting the challenge
+Check input and intended order first, then notes for cuts or drops, sends for submission outcomes, and the position for execution evidence. A landed transaction alone does not establish the intended fill. A step error sends nothing for that step; a panic ends the strategy. Unit tests check decisions, while practice exercises execution and session behavior.
+:::
+
+## Return and recall
+
+At your next study session, explain one mechanism without opening this page.
+Change a number or assumption in the final challenge and solve it again.
+Count a skill as independent only after two successful checks, including one
+from memory. Revisit any skill whose explanation no longer holds. Save your
+evidence with the [session record](../learning.md#save-and-resume).
 
 ## Glossary
 

@@ -733,13 +733,15 @@ const fix = (x, d = 2) => isNum(x) ? x.toLocaleString("en-US", { minimumFraction
 const usd = (x, d = 2) => isNum(x) ? (x < 0 ? "−$" : "$") + fix(Math.abs(x), d) : "–";
 const susd = (x, d = 2) => isNum(x) ? (x > 0 ? "+" : x < 0 ? "−" : "") + "$" + fix(Math.abs(x), d) : "–";
 const cls = (x) => isNum(x) ? (x > 0 ? "pos" : x < 0 ? "neg" : "") : "";
-const times = (x) => isNum(x) ? fix(x, 2) + "×" : "–";
-// A trial's one score: scoring v2's reward when v2 is its headline (0.5 the
-// reference), else skill (1× the reference). A task is ranked on it.
-const scoreOf = (t) => t.headline === "v2" ? t.reward : t.skill;
-const taskV2 = (name) => !!index?.trials?.some((t) => t.task === name && t.headline === "v2");
-const fmtScore = (x, v2) => v2 ? fix(x, 2) : times(x);
-const atRef = (x, v2) => v2 ? x >= 0.5 : Math.round(x * 100) >= 100;
+const times = (x) => fix(x, 2);
+// Only current headline reports participate in ranking.
+const scoreOf = (t) => t.headline === "headline" ? t.reward : null;
+const rawOf = (t) => t.headline === "headline" ? t.raw : null;
+const clampScore = (x) => isNum(x) ? Math.max(0, Math.min(1, x)) : null;
+const meanScore = (trials) => clampScore(mean(trials.map(rawOf)));
+const hasHeadline = (name) => !!index?.trials?.some((t) => t.task === name && t.headline === "headline");
+const fmtScore = (x) => fix(x, 2);
+const atRef = (x) => x >= 0.5;
 const pct = (x, d = 1) => isNum(x) ? fix(x * 100, d) + "%" : "–";
 const int = (x) => isNum(x) ? Math.round(x).toLocaleString("en-US") : "–";
 const compact = (x) => !isNum(x) ? "–" : Math.abs(x) >= 1e9 ? fix(x / 1e9, 1) + "B" : Math.abs(x) >= 1e6 ? fix(x / 1e6, 1) + "M" : Math.abs(x) >= 1e3 ? fix(x / 1e3, 1) + "k" : String(Math.round(x));
@@ -1083,7 +1085,7 @@ function setCrumbs(state = {}) {
     const runs = index.trials.filter((t) => t.task === state.task).sort((a, b) => modelOrder.indexOf(a.model) - modelOrder.indexOf(b.model) || attemptOf(a) - attemptOf(b));
     const items = runs.map((t) => {
       const has = !state.session || Object.prototype.hasOwnProperty.call(t.pnls || {}, state.session);
-      const v = state.session ? t.pnls?.[state.session] : t.skill;
+      const v = state.session ? t.pnls?.[state.session] : scoreOf(t);
       const note = !t.graded ? (t.status === "pending" ? "running" : "no grade") : state.session ? (has ? susd(v, 0) : "no such scenario") : times(v);
       return `<a class="${t.id === runT.id ? "on" : ""}" href="${link({ task: state.task, run: t.id, session: has ? state.session : null, tab })}">${sw(t.model)}${esc(runLabel(t))}<span class="note ${state.session && has ? cls(v) : ""}">${note}</span></a>`;
     }).join("");
@@ -1294,8 +1296,8 @@ function equity(taskName) {
     return {
       model: m, trials: all.length, graded: mine.length,
       running: all.filter((t) => t.status === "pending").length,
-      skill: mean(mine.map(scoreOf)),
-      ci: ci90(mine.map(scoreOf)),
+      skill: meanScore(mine),
+      ci: ci90(mine.map(rawOf))?.map(clampScore),
       cost: fullCost(all),
       per: mine.length ? each(mine, "pnls") : null,
       curve: mine.length ? curve(each(mine, "pnls")) : null,
@@ -1321,14 +1323,14 @@ function renderHero() {
   if (!task) { hero.innerHTML = ""; return; }
   const eq = equity(task.name);
   const key = task.name;
-  const v2 = taskV2(task.name);
+  const scoring = hasHeadline(task.name);
   const n = eq.sessions.length || 1;
   const perRun = (m) => isNum(m.curve?.at(-1)) ? m.curve.at(-1) / n : null;
   // Share of scenarios a model made money in, and beat the reference in.
   const share = (m, f) => m.per ? m.per.filter(f).length / m.per.length : null;
   const ref = eq.referencePer;
   const rankings = [
-    { title: v2 ? "Best score" : "Best skill", hint: v2 ? "scoring v2: 0.5 is the reference" : "PnL over the reference's", value: (m) => m.skill, show: (m) => fmtScore(m.skill, v2) },
+    { title: scoring ? "Best score" : "Best skill", hint: scoring ? "scoring: 0.5 is the reference" : "PnL over the reference's", value: (m) => m.skill, show: (m) => fmtScore(m.skill, scoring) },
     { title: "Most PnL", hint: "mean a scenario", value: perRun, show: (m) => compactUsd(perRun(m)) },
     { title: "Most consistent", hint: "scenarios that made money", value: (m) => share(m, (y) => y > 0), show: (m) => `${Math.round(100 * share(m, (y) => y > 0))}%` },
     eq.models.some((m) => isNum(m.cost))
@@ -1361,7 +1363,7 @@ function renderHero() {
     <div class="roster">
       <div class="roster-head"><span class="k">All models · ${eq.models.length}</span><input type="search" class="roster-search" placeholder="Search models" aria-label="Search models" value="${esc(heroSearch)}"><span class="watch-hint">⌘-click to compare</span></div>
       <div class="roster-grid">${az.map((m) => pickable(m, `<span class="sw"></span><span class="nm">${esc(shortModel(m.model))}</span>
-          <span class="meta" title="${v2 ? "score" : "skill"} · mean PnL a scenario">${m.graded ? `${isNum(m.skill) ? fmtScore(m.skill, v2) : "–"} · ${isNum(perRun(m)) ? compactUsd(perRun(m)) : "–"}` : m.running ? `${m.running} running` : "not graded"}</span>`)).join("") || `<div class="muted">No trials yet.</div>`}</div>
+          <span class="meta" title="${scoring ? "score" : "skill"} · mean PnL a scenario">${m.graded ? `${isNum(m.skill) ? fmtScore(m.skill, scoring) : "–"} · ${isNum(perRun(m)) ? compactUsd(perRun(m)) : "–"}` : m.running ? `${m.running} running` : "not graded"}</span>`)).join("") || `<div class="muted">No trials yet.</div>`}</div>
     </div></div>`;
   hero.querySelectorAll(".pick").forEach((r) => r.addEventListener("click", (e) => {
     const m = r.dataset.model;
@@ -1405,7 +1407,7 @@ function renderHero() {
       const m = shown[0];
       quoteEl.className = "quote";
       quoteEl.innerHTML = `<span class="big">${susd(soFar(m.curve[i], i), 0)}</span><span class="unit">a scenario</span>${vs(m.curve[i])}`;
-      sub.innerHTML = `<b>${esc(shortModel(m.model))}</b> · mean PnL ${where(i)}${won(m)} · total ${susd(m.curve[i], 0)}${i === last && isNum(m.skill) ? ` · skill <b>${times(m.skill)}</b>` : ""}${i !== last && isNum(r) ? ` · reference ${perScenario(soFar(r, i))}` : ""}${legendRef}`;
+      sub.innerHTML = `<b>${esc(shortModel(m.model))}</b> · mean PnL ${where(i)}${won(m)} · total ${susd(m.curve[i], 0)}${i === last && isNum(m.skill) ? ` · score <b>${times(m.skill)}</b>` : ""}${i !== last && isNum(r) ? ` · reference ${perScenario(soFar(r, i))}` : ""}${legendRef}`;
     } else {
       quoteEl.className = "quote multi";
       quoteEl.innerHTML = shown.map((m) => `<div class="q"><div class="qn"><span class="sw" style="background:${modelColor(m.model)}"></span>${esc(shortModel(m.model))}</div><span class="mid">${susd(soFar(m.curve[i], i), 0)}</span>${vs(m.curve[i])}</div>`).join("");
@@ -1590,18 +1592,18 @@ function renderOverview() {
     card("Agent time", dur(agentMs), `${dur(trials.length ? agentMs / trials.length : null)} a trial`),
   ].join(""), "ov-stats");
   // The leaderboard: mean skill by model and task.
-  section("Leaderboard", "mean skill: PnL over the reference's on the same scenarios, the reference scoring 1×; under it, a 90% interval over attempts");
-  // Each task on its one score (v2's reward for a v2 task, else skill); the
+  section("Leaderboard", "headline scores; the reference anchors 0.5; intervals describe variation over attempts");
+  // Each task on its one score (scoring's reward for a scoring task, else skill); the
   // mean only over tasks on one scale.
-  const v2s = index.tasks.map((t) => taskV2(t.name));
-  const oneScale = v2s.every((v) => v === v2s[0]);
+  const headlines = index.tasks.map((t) => hasHeadline(t.name));
+  const oneScale = headlines.every((v) => v === headlines[0]);
   const rows = modelOrder.map((m) => {
-    const skills = index.tasks.map((t) => index.trials.filter((x) => x.task === t.name && x.model === m && x.graded).map(scoreOf));
-    const per = skills.map(mean);
-    return { model: m, per, cis: skills.map(ci90), mean: oneScale ? mean(per) : null };
+    const skills = index.tasks.map((t) => index.trials.filter((x) => x.task === t.name && x.model === m && x.graded).map(rawOf));
+    const per = skills.map((xs) => clampScore(mean(xs)));
+    return { model: m, per, cis: skills.map((xs) => ci90(xs)?.map(clampScore)), mean: oneScale ? mean(per) : null };
   }).sort((x, y) => (y.mean ?? -Infinity) - (x.mean ?? -Infinity));
-  const chipFor = (v, ci, v2) => isNum(v) ? `<span class="delta ${atRef(v, v2) ? "up" : "down"}">${fmtScore(v, v2)}</span>${ci ? `<div class="muted ci">${ciText(ci)}</div>` : ""}` : `<span class="muted">–</span>`;
-  div(`<table class="cmp-table lb"><thead><tr><th>Model</th>${index.tasks.map((t) => `<th class="num">${esc(taskTitle(t.short))}</th>`).join("")}<th class="num">Mean</th></tr></thead><tbody>${rows.map((r) => `<tr><td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(shortModel(r.model))}</td>${r.per.map((v, i) => `<td class="num cell" data-task="${esc(index.tasks[i].name)}">${chipFor(v, r.cis[i], v2s[i])}</td>`).join("")}<td class="num">${chipFor(r.mean, null, v2s[0])}</td></tr>`).join("")}</tbody></table>`, "cmp-card");
+  const chipFor = (v, ci, scoring) => isNum(v) ? `<span class="delta ${atRef(v, scoring) ? "up" : "down"}">${fmtScore(v, scoring)}</span>${ci ? `<div class="muted ci">${ciText(ci)}</div>` : ""}` : `<span class="muted">–</span>`;
+  div(`<table class="cmp-table lb"><thead><tr><th>Model</th>${index.tasks.map((t) => `<th class="num">${esc(taskTitle(t.short))}</th>`).join("")}<th class="num">Mean</th></tr></thead><tbody>${rows.map((r) => `<tr><td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(shortModel(r.model))}</td>${r.per.map((v, i) => `<td class="num cell" data-task="${esc(index.tasks[i].name)}">${chipFor(v, r.cis[i], headlines[i])}</td>`).join("")}<td class="num">${chipFor(r.mean, null, headlines[0])}</td></tr>`).join("")}</tbody></table>`, "cmp-card");
   app.querySelectorAll("td.cell").forEach((td) => td.addEventListener("click", () => { location.hash = taskHref(td.dataset.task); }));
   // Each model's PnL scenario by scenario, per task: a box per model, in
   // dollars on the task's own axis. Dollars never compare across tasks.
@@ -1614,12 +1616,12 @@ function renderOverview() {
     observeDistribution(cardEl, index, t.name);
   }
   // Cost against skill, per task: which models are worth what they cost.
-  section("Skill for the money", "each model's mean skill against its mean agent cost per run; the line is the frontier: no model is both cheaper and better");
+  section("Score for the money", "each model's mean score against its mean agent cost per run; the line is the frontier: no model is both cheaper and better");
   // A model is drawn only with a cost for every one of its runs; a frontier
   // needs two of them. Fewer, and the section says why instead.
   const byTask = index.tasks.map((t) => ({ t, pts: modelOrder.map((m) => {
     const ts = index.trials.filter((x) => x.task === t.name && x.model === m);
-    return { model: m, cost: fullCost(ts), skill: mean(ts.filter((x) => x.graded).map((x) => x.skill)), n: ts.length };
+    return { model: m, cost: fullCost(ts), skill: meanScore(ts.filter((x) => x.graded)), n: ts.length };
   }).filter((p) => isNum(p.skill)) }));
   const drawable = byTask.some(({ pts }) => pts.filter((p) => isNum(p.cost)).length >= 2);
   if (!drawable) {
@@ -1703,7 +1705,7 @@ function paretoChart(host, pts) {
     const c = el("circle", { cx: sx(p.cost), cy: sy(p.skill), r: on ? 6 : 5, fill: modelColor(p.model), stroke: on ? "#fff" : "#000", "stroke-width": on ? 1.5 : 1 }, svg);
     const right = sx(p.cost) > W - 110;
     el("text", { x: sx(p.cost) + (right ? -10 : 10), y: sy(p.skill) - 9, "text-anchor": right ? "end" : "start", class: "plab" }, svg).textContent = shortModel(p.model);
-    c.addEventListener("mousemove", (ev) => showTip(`<b>${esc(shortModel(p.model))}</b><div>skill ${times(p.skill)} · ${usd(p.cost)} a run · ${p.n} run${p.n > 1 ? "s" : ""}</div>${on ? `<div class="muted">on the frontier</div>` : ""}`, ev));
+    c.addEventListener("mousemove", (ev) => showTip(`<b>${esc(shortModel(p.model))}</b><div>score ${times(p.skill)} · ${usd(p.cost)} a run · ${p.n} run${p.n > 1 ? "s" : ""}</div>${on ? `<div class="muted">on the frontier</div>` : ""}`, ev));
     c.addEventListener("mouseleave", hideTip);
   }
 }
@@ -1787,7 +1789,7 @@ function renderGrid(host, task, trials, eq, sel) {
       : strip(names.map((s) => t.pnls?.[s]), "run", t.id);
     return `<div class="g-row run ${first ? "first" : ""} ${picked.has(t.model) ? "picked" : ""}" data-run="${t.id}" style="--mc:${modelColor(t.model)}">
       <a class="g-name" href="${link({ task: task.name, run: t.id, session: sel })}"><span class="sw"></span><b>${esc(shortModel(t.model))}</b><span class="run-n">#${attemptOf(t)}</span>${t.status === "pending" ? light("pending", "running") : ""}${t.disqualified ? `<span class="badge bad">DQ</span>` : ""}${t.exception?.type === "AgentTimeoutError" ? `<span class="limit" title="The agent used its whole time limit; the bot in /app/bot when time ran out was graded.">⏱</span>` : ""}</a>
-      ${nums(t.skill, t.pnl_usd, t.cost_usd, span(t.agent_execution), Object.keys(t.pnls || {}).length)}${state}</div>`;
+      ${nums(scoreOf(t), t.pnl_usd, t.cost_usd, span(t.agent_execution), Object.keys(t.pnls || {}).length)}${state}</div>`;
   }).join("") + queued.map((r) => `<div class="g-row run queued" style="--mc:${modelColor(r.model)}"><span class="g-name"><span class="sw"></span><b>${esc(shortModel(r.model))}</b><span class="run-n">#${r.k}</span></span><span></span><span></span><span></span><span></span><div class="strip-note">queued</div></div>`).join("");
   const refRow = set.size ? `<div class="g-row ref"><span class="g-name"><span class="sw dash"></span>reference</span>${nums(1, sum(ref), null, null)}${strip(ref, "ref")}</div>` : "";
   // Session numbers along the top: a few, and the one under the pointer.
@@ -2061,7 +2063,7 @@ async function renderCompare(a, b) {
   div(`<h1>${esc(a)} <small>vs</small> ${esc(b)}</h1>
     <div class="cmp-pick"><span class="k">From</span><div class="seg">${pickers("b", b)}</div><span class="k">to</span><div class="seg">${pickers("a", a)}</div>
     <a class="btn" href="#/compare/${encodeURIComponent(b)}...${encodeURIComponent(a)}">swap</a></div>
-    <div class="sub">Skill is a model's PnL over the reference's on the same hidden scenarios, so it compares across releases whose hidden sets differ. A task's version can change between releases too: it's shown under each.</div>`);
+    <div class="sub">Scores are comparable only with matching task fingerprints and scoring hashes. Legacy reports are unranked.</div>`);
   if (!ra || !rb) { div(`No release named ${esc(!ra ? a : b)}. Known: ${releases.map(label).map(esc).join(", ")}`, "error"); return; }
   // Oldest first, for the lines over releases.
   const ordered = [...releases].filter((r) => r.published || r === ra || r === rb).reverse();
@@ -2075,20 +2077,20 @@ async function renderCompare(a, b) {
     const grid = div("", "cmp-grid", host);
     const rows = ms.map((m) => {
       // Each side on its own score; a change only when both are on one.
-      const va = ta?.headline === "v2", vb = tb?.headline === "v2";
-      const one = (x) => x?.score ?? x?.skill;
-      const sa = one(ta?.models[m]), sb = one(tb?.models[m]);
+      const va = ta?.headline === "headline", vb = tb?.headline === "headline";
+      const one = (x) => x?.score;
+      const sa = va ? one(ta?.models[m]) : null, sb = vb ? one(tb?.models[m]) : null;
       const d = isNum(sa) && isNum(sb) && va === vb ? sa - sb : null;
       return `<tr><td><span class="sw" style="background:${color(m)}"></span>${esc(shortModel(m))}</td>
         <td class="num">${fmtScore(sb, vb)}</td><td class="num">${fmtScore(sa, va)}</td>
-        <td><span class="delta ${isNum(d) ? (d >= 0 ? "up" : "down") : ""}">${isNum(d) ? (d >= 0 ? "+" : "−") + fix(Math.abs(d)) + (va ? "" : "×") : isNum(sa) ? (va !== vb && isNum(sb) ? "rescored" : "new") : "–"}</span></td></tr>`;
+        <td><span class="delta ${isNum(d) ? (d >= 0 ? "up" : "down") : ""}">${isNum(d) ? (d >= 0 ? "+" : "−") + fix(Math.abs(d)) : isNum(sa) ? (va !== vb && isNum(sb) ? "rescored" : "new") : "–"}</span></td></tr>`;
     }).join("");
     div(`<table class="cmp-table"><thead><tr><th>Model</th><th class="num">${esc(b)}</th><th class="num">${esc(a)}</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>`, "", grid);
     const chartHost = div("", "cmp-chart", grid);
     const cols = ordered.filter((r) => r.tasks[task]);
     skillLines(chartHost, {
       labels: cols.map(label), marked: [a, b],
-      series: ms.map((m) => ({ model: m, color: color(m), ys: cols.map((r) => r.tasks[task].headline === tb?.headline ? (r.tasks[task].models[m]?.score ?? r.tasks[task].models[m]?.skill ?? null) : null) })),
+      series: ms.map((m) => ({ model: m, color: color(m), ys: cols.map((r) => r.tasks[task].headline === "headline" ? (r.tasks[task].models[m]?.score ?? null) : null) })),
     });
   }
 }
@@ -2123,7 +2125,7 @@ function skillLines(host, { labels, marked, series }) {
     s.ys.forEach((v, i) => {
       if (!isNum(v)) return;
       const c = el("circle", { cx: sx(i), cy: sy(v), r: marked.includes(labels[i]) ? 4.5 : 3, fill: s.color, stroke: "#000", "stroke-width": 1.5 }, svg);
-      c.addEventListener("mousemove", (ev) => showTip(`<b>${esc(shortModel(s.model))}</b> · ${esc(labels[i])}<br>skill ${times(v)}`, ev));
+      c.addEventListener("mousemove", (ev) => showTip(`<b>${esc(shortModel(s.model))}</b> · ${esc(labels[i])}<br>score ${times(v)}`, ev));
       c.addEventListener("mouseleave", hideTip);
     });
   }
@@ -2322,7 +2324,7 @@ function runStats(t, trial) {
   const vsRef = isNum(t.pnl_usd) && isNum(t.reference_pnl_usd) && scenarios ? (t.pnl_usd - t.reference_pnl_usd) / scenarios : null;
   const r = t.risk || {};
   return `<div class="runstats">
-    ${item("Skill", `<span class="${isNum(t.skill) ? (Math.round(t.skill * 100) >= 100 ? "pos" : "neg") : ""}">${times(t.skill)}</span>`, `reward ${fix(t.reward, 4)}`)}
+    ${item("Score", `<span class="${isNum(scoreOf(t)) ? (scoreOf(t) >= 0.5 ? "pos" : "neg") : ""}">${times(scoreOf(t))}</span>`, `reward ${fix(t.reward, 4)}`)}
     ${item("PnL a scenario", `<span class="${cls(t.pnl_usd)}" title="total ${susd(t.pnl_usd)} over ${scenarios} scenarios">${scenarios ? susd(t.pnl_usd / scenarios) : susd(t.pnl_usd)}</span>`, t.disqualified ? `<span class="neg">${t.disqualified} disqualifying</span>` : isNum(vsRef) ? `vs ref <span class="${Math.abs(vsRef) < 0.005 ? "" : cls(vsRef)}">${Math.abs(vsRef) < 0.005 ? "even" : susd(vsRef)}</span>${won ? ` · won ${won.won} of ${won.n}` : ""}` : "")}
     ${item("Worst scenario", susd(r.worst_pnl_usd), `drawdown ${usd(r.max_drawdown_usd, 0)} · Sharpe ${fix(r.sharpe)}`)}
     ${item("Agent", dur(span(t.agent_execution)), `${usd(t.cost_usd)} · ${compact(t.tokens?.output)} tokens out`)}

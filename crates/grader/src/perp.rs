@@ -24,7 +24,7 @@ use std::{
 use async_trait::async_trait;
 use mtx_core::{
     AccountMeter, FillId, InstrumentId, Measurement, MeterError, Side as CoreSide,
-    mandate::{InstrumentRef, Mandate, Observed, PositionRange, PricedPosition, Sample},
+    mandate::{Mandate, MarketRef, Observed, PositionRange, PricedPosition, Sample},
     turns::Step,
 };
 use mtx_kit::{
@@ -82,7 +82,7 @@ const SEED_LIMIT: f64 = 0.02;
 #[derive(Clone)]
 struct MarketState {
     scenario: MarketScenario,
-    instrument: InstrumentRef,
+    instrument: MarketRef,
     id: InstrumentId,
     market: ExchangeMarketConfig,
     perp: Arc<PerpMarket>,
@@ -1003,7 +1003,7 @@ impl Seed<'_> {
             &patiently("the meter", || meter.measure(universe)).await?,
             self.market_id,
         );
-        let market = self.phoenix.market(&self.perp.instrument().symbol)?;
+        let market = self.phoenix.market(&self.perp.market_ref().symbol)?;
         let lot = mtx_kit::venue::lots_to_base_units(market, 1);
         if (held - position).abs() > lot / 2.0 {
             return Err(failed(format!(
@@ -1032,9 +1032,9 @@ impl Seed<'_> {
 fn session_vars(scenario: &Scenario) -> Result<Vec<(String, String)>> {
     // The scenario keys its start positions and close-outs by the perp's
     // symbol on its own venue.
-    let perp = |symbol: &String| InstrumentRef {
+    let perp = |symbol: &String| MarketRef {
         venue: crate::scenario::VENUE.into(),
-        kind: mtx_core::mandate::Kind::Perp,
+        kind: mtx_core::mandate::MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
         symbol: symbol.clone(),
     };
     let mut vars = Vec::new();
@@ -1102,7 +1102,7 @@ fn session_vars(scenario: &Scenario) -> Result<Vec<(String, String)>> {
 pub struct PerpFillRecord {
     /// Slots into the session it landed at.
     pub at: u64,
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     /// The bot's side, as the taker or the maker.
     pub side: CoreSide,
     /// Price in USDC per base unit, before fees, and size in base units.
@@ -1133,7 +1133,7 @@ struct PerpFills {
     fills: Vec<PerpFillRecord>,
     /// Each fill's id, as Phoenix's events give it, in the same order.
     ids: Vec<FillId>,
-    open_orders: Vec<(InstrumentRef, CoreSide)>,
+    open_orders: Vec<(MarketRef, CoreSide)>,
 }
 
 /// Where a session is in the market's fills: every match on the market,
@@ -2192,7 +2192,7 @@ impl Account for PerpAccount {
         let venue = std::fs::read_to_string(&env.exchange_path)
             .map_err(crate::error::io_error(&env.exchange_path))?;
         let mut seats: Vec<Box<dyn Seat>> = vec![Box::new(
-            crate::venue::perps::PerpSeat::new(own.perp.instrument().to_string(), trader.clone())
+            crate::venue::perps::PerpSeat::new(own.perp.market_ref().to_string(), trader.clone())
                 .pooled(pool.is_some()),
         )];
         for (i, market) in self.markets.iter().enumerate() {
@@ -2200,7 +2200,7 @@ impl Account for PerpAccount {
                 let trader = pooled(market.perp.trader(bot.insecure_clone(), host_url)?);
                 seats.push(Box::new(
                     crate::venue::perps::PerpSeat::new(
-                        market.perp.instrument().to_string(),
+                        market.perp.market_ref().to_string(),
                         Arc::new(trader),
                     )
                     .pooled(pool.is_some()),
@@ -2699,7 +2699,7 @@ fn settle(
 /// ranges, under the mandate's names for them.
 fn record(observed: &mut Observed, measurement: &Measurement) -> Result<()> {
     for (id, holding) in &measurement.holdings {
-        let instrument = InstrumentRef::of_holding(id, holding).map_err(MeterError::Unsupported)?;
+        let instrument = MarketRef::of_holding(id, holding).map_err(MeterError::Unsupported)?;
         observed.record(&instrument, grader_f64(holding.position()));
     }
     Ok(())

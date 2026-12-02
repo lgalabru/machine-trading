@@ -1,5 +1,55 @@
 # Contracts
 
+## Task authoring checks
+
+`authoring::TaskStep` groups checks by purpose:
+
+- `Definition(DefinitionStep)`: thesis/design, instrument/mandate, teaching guides.
+- `Implementation(ImplementationStep)`: family, reference, informed strategy,
+  image anchors and practice scenarios.
+- `Evaluation(EvaluationStep)`: scoring, probes, ladder, agent trials and execution parity.
+- `Publication(PublicationStep)`: agent instructions, README, registry and packaging.
+
+`guide_for(TaskStep)` is exhaustive. The CLI accepts dotted names such as
+`mtx task guide implementation.reference-strategy`. CLI help enumerates them.
+MCP `task_guide` accepts `{"step":{"phase":"implementation","step":"reference-strategy"}}`.
+Status `id` fields use the same phase/step object; gate IDs use dotted names.
+Unknown steps and phase/step mismatches are rejected. These replace the old
+flat names; `anchor`, `anchors`, `verify` and `deployment` are not aliases.
+MCP `next.guide` supplies the tool name and typed arguments; `next` is null
+when no unfinished check remains.
+
+`StepState` remains `Done`, `Todo` or `Manual`, serialized in lowercase.
+Status is ordered by phase and step. `next` selects the first `Todo`, then the
+first `Manual`. Definition coverage, ladder, agent trials and execution parity
+remain manual reviews. The old combined verification review is split so each
+evidence obligation is visible. Ordering is presentation, not a prerequisite
+engine. Deployment evidence belongs to the separate operating lifecycle.
+
+Gate reports retain manual reviews as `not_run`. `GateVerdict` is `passed`,
+`failed` or `incomplete`. Any failure wins; otherwise empty reports, unrun checks
+and inconclusive checks are incomplete. Warnings are disclosed exceptions.
+The CLI exits nonzero on failures so exploratory runs remain useful. A zero
+exit status is not publication approval: publication requires `passed` plus
+its evidence reviews.
+
+These are authoring checks, not verified task maturity. Manual decisions are
+not persisted, and file presence cannot mark them done. Deployment review does
+not authorize spending. The future evidence contract is proposed in
+[RFD 0012](rfd/0012-task-evidence-lifecycle.md).
+
+## PumpSwap proposal boundary
+
+There is no PumpSwap execution API in this revision. The
+[proposed venue profile](../specs/venues/pump.md) uses existing mandate
+v0.3.0 references and limits. The
+[synthetic example](../specs/examples/pumpswap-bounded-position.json)
+tests parsing and auditing; it is not a runtime configuration.
+No quote-age, slippage or per-order spending fields are added to the
+mandate. The adapter's typed input and output contract must be recorded
+here before implementation, following
+[RFD 0011](rfd/0011-bounded-pumpswap-execution.md).
+
 ## Risk policy and budget enforcement
 
 `mtx_core::risk::RiskPolicy<Context>::assess` takes an immutable caller-defined
@@ -315,6 +365,80 @@ before acknowledging them, and bind responses to immutable message IDs.
 rejects every human response to it, including completion and cancellation.
 A host resolves it through an independently authenticated evidence path.
 This avoids treating a person's acknowledgement as proof of wallet funding.
+
+## Scoring
+
+There is one scorer, `mtx_grader::scoring`. `ScoringPlan::Headline` requires
+informed anchors in every session. `ScoringPlan::Diagnostic(Ceiling)` permits
+analysis ceilings. Both use the same formula. A headline cannot carry an
+alternate ceiling. `Params::headline()` constructs the benchmark defaults.
+
+`mtx grade --evidence-only` collects unscored execution evidence and refuses
+scoring flags or a reward-file destination. Anchor digests and infrastructure
+smokes use it; it cannot produce publication scores.
+
+`mtx grade` defaults to `--scoring headline`. Diagnostic runs use
+`--scoring diagnostic`. Reports expose `scoring`; `reward` is absent before scoring completes.
+Numeric rewards use `score`
+and `score_*`. A failed headline writes no grade report or reward. A failed diagnostic may
+retain session evidence with `scoring_refused` and no score fields. Old report
+formats are refused by rescoring with an explicit migration error. The
+scoring-spec hash identifies the formula and parameters; it is not a selector
+for an older implementation. See [migration](scoring-migration.md).
+
+## Submission and report states
+
+`SendState::Submitted(signature)` means submission was accepted but execution
+has not been observed. Only a successful receipt produces `Landed(signature)`.
+A missing receipt retains the submitted signature. The transaction pool tracks
+that signature until landing, failure or expiry. Older WASM interfaces receive
+`delayed` for submitted transactions because they cannot carry pending signatures or off-chain RFQ responses. RFQ acceptance is
+`SendState::Responded(request_id)`, never a fabricated transaction receipt.
+
+`SendRecordState` and `TapeAction` replace report strings. Their existing
+lowercase JSON values are preserved. Deserialization rejects unknown values.
+
+## Mandate audit outcomes
+
+`Mandate::audit` returns `AuditOutcome::Compliant`, `Violated(Violation)` or
+`Unverifiable(EvidenceGap)`. Missing prices, samples, judged takes, inventory
+measurements or usable costs are evidence gaps, not proof of a violation.
+`failure()` projects both unsuccessful outcomes into `AuditFailure`; live
+admission and grading use that projection to remain fail closed. A measured
+inventory violation carries a finite `held_usd`, not an optional measurement.
+
+Audit findings serialize with `outcome` and `finding`; the finding's `rule`
+names the specific rule or gap. This changes diagnostic output, not the
+mandate document schema or its version. Consumers of the former `Breach`
+API must match the two failure categories explicitly.
+
+## Order families
+
+`Action` groups `Book(BookAction)`, `Pool(PoolAction)`,
+`Lending(LendingAction)` and `Rfq(RfqAction)`. Each family owns its vocabulary.
+For example, `Action::Book(BookAction::CancelAll)` cannot be confused with
+closing a lending position. Planning and venue dispatch match these enums.
+The existing component wire orders remain flat and are converted at the
+boundary; historical WASM interfaces are not rewritten.
+
+## Positions and interaction endpoints
+
+`mandate::MarketRef` replaces `InstrumentRef`. Its `MarketKind` replaces the
+ambiguous `Kind`: `OrderBook(InstrumentKind::Spot | Perpetual)`, `Amm` or
+`Lending`. Only order books carry a traded product in this model. The parser
+and display retain `perp`, `spot`, `amm` and `money-market`, and mandate JSON
+retains its `instrument` key. This is a Rust API change, not a mandate-version
+change. Staking and LP actions remain unsupported.
+
+`Holding::Lending` replaces `Holding::MoneyMarket`; supplied assets and debt
+remain separate in `LendingBalance`. `position()` still returns their net.
+`mtx_kit::InterfaceKind` replaces the kit's `MarketKind`. It names the existing
+flat strategy-interface profiles, including reserved wire vocabulary, and is
+converted exhaustively at the component boundary. Runtime `Venue::markets()`
+and `Market::market_ref()` replace their `instruments()` and `instrument()`
+accessors. WIT names and payloads stay
+unchanged. Neither a market reference nor an interface tag is a holding identity.
+See the [concept definitions](../specs/concepts.md).
 
 ## Live atomic pool profile
 

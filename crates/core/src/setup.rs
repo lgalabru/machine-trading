@@ -1,7 +1,7 @@
 //! Deployment prerequisites and bounded acquisition plans. No network I/O.
 use serde::{Deserialize, Serialize};
 
-use crate::{mandate::InstrumentRef, risk::accounting::InventorySnapshot};
+use crate::{mandate::MarketRef, risk::accounting::InventorySnapshot};
 
 /// Setup is a small installation task, not a portfolio rebalance.
 pub const TARGETS_MAX: usize = 16;
@@ -26,7 +26,7 @@ pub struct Policy {
     pub cost_lamports_max: u64,
     pub native_reserve_lamports: u64,
     pub slippage_bps_max: u16,
-    pub venues: Vec<InstrumentRef>,
+    pub venues: Vec<MarketRef>,
     pub targets: Vec<Target>,
 }
 
@@ -51,7 +51,7 @@ impl Policy {
         for (index, venue) in self.venues.iter().enumerate() {
             valid_mint(&venue.symbol)?;
             if venue.venue.len() > 64
-                || venue.kind != crate::mandate::Kind::Amm
+                || venue.kind != crate::mandate::MarketKind::Amm
                 || venue.is_wildcard()
                 || self.venues[..index].contains(venue)
             {

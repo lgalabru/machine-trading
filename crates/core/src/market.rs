@@ -9,13 +9,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::mandate::InstrumentRef;
+use crate::mandate::MarketRef;
 
 /// One market a venue lists.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MarketInfo {
     /// As mandates name it: `phoenix:perp:SOL`.
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     /// Its account on chain, where it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,

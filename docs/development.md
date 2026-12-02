@@ -1,5 +1,8 @@
 # Development
 
+For the proposed PumpSwap adapter and its fork evidence requirements, see
+[Validating bounded PumpSwap execution](pumpswap-validation.md).
+
 ## Prerequisites
 
 - Rust 1.97.1 (pinned in `rust-toolchain`), [`just`](https://github.com/casey/just),
@@ -24,7 +27,9 @@ just snapshot=phoenix-perps-2026-11-13 grade bench/tasks/flash-crash-nvda/refere
 just test lint                                     # unit tests and clippy
 ```
 
-`mtx grade` runs exactly what the verifier runs, and bot logs land in
+`mtx grade` uses the verifier's headline scorer on the calibrated practice
+files. Ad hoc execution checks without calibrated anchors use
+`mtx grade --evidence-only`, which emits no score. Bot logs land in
 `target/logs/`. Don't run heavy builds while grading: a starved machine
 slows the grade.
 
@@ -67,8 +72,8 @@ the same secret, scenarios, snapshot and anchor components (`bot.wasm`), and
 under the same session rules. The verifier never reuses anchors.
 
 ```sh
-MTX_EVAL_SEED=... mtx grade --draw flash-crash-nvda --count 6 --components-only \
-  --reference /opt/mtx/anchors/flash-crash-nvda --bot bench/tasks/flash-crash-nvda/reference \
+MTX_EVAL_SEED=... mtx grade --evidence-only --draw flash-crash-nvda --count 6 --components-only \
+  --reference bench/tasks/flash-crash-nvda/reference --bot bench/tasks/flash-crash-nvda/reference \
   --snapshot snapshots/phoenix-perps-2026-11-13 --replay 3 --replay-load 16
 ```
 
@@ -79,13 +84,10 @@ report and scenario from the grade's detail files (`--details`; by default
 the grader's current rules, prints the new report, and says on stderr where
 it differs from the old one. With nothing changed it is the same report
 (`--check` fails otherwise). `mtx bench rescore <batch or version>` does it
-for every trial of a batch or published release. Compacting 0.11.0 parsed
-its session files with serde_json's default float parsing, which can land
-a last bit off, so some of its sessions read back a last bit away from the
-report: 38 of its 40 trials rescore to exactly the same reward and skill,
-the other two differ in the last bit. Floats now parse exactly, so a
-release compacted from now on rescores bit for bit. 0.10.0's sessions
-predate the reports' present shape and don't read back.
+for every trial of a batch or published release. Current reports preserve
+exact floating-point values so an unchanged rescore can reproduce them.
+Legacy reports use unsupported scoring contracts and must be rerun; see
+[the migration guide](scoring-migration.md).
 
 ## Write a bot
 
@@ -131,8 +133,9 @@ git add bench/results/0.11.0 && git commit && git push  # the push publishes the
    the batch's secret (`.seed`, owner-only), and one Harbor job per model.
    Every trial of a batch is graded on the same hidden set, drawn from the
    secret inside the verifier. At the end it checks the secret is in no job
-   file, then prints the report (`bench/report.py`): skill by model and task,
-   with 90% intervals.
+   file, then prints the report (`bench/report.py`): headline scores by model and task,
+   with 90% intervals over runs. Use `mtx bench rescore` for paired
+   comparisons over sessions and runs.
    - **Machine:** any; an idle one is faster. Sessions run on no clock, so
      load makes a grade slower, not different (see `--replay` above for the
      limit). A trial takes about 8 CPUs
@@ -267,8 +270,7 @@ no calibration, because the verifier grades the reference on them every
 time. Record the change in [the changelog](../bench/tasks/CHANGELOG.md).
 
 **Versions.** Every grade report carries `versions`: the task's fingerprint
-(`mtx task fingerprint <task>`), a hash of the scoring spec (v1's, or v2's
-with its settings). The fingerprint hashes what changes what a task
+(`mtx task fingerprint <task>`), a hash of the scoring spec and its settings. The fingerprint hashes what changes what a task
 measures: `task.toml` without its cosmetic keys, `instruction.md`,
 `tests/test.sh`, the practice scenarios, the anchors' sources, the
 generator's parameters and a draw as large as the verifier's, every file of
@@ -311,7 +313,7 @@ change that alters what the anchors do moves it, and so the fingerprint.
   commit both files. The family parameters and `GRADER_VERSION` come from the
   running `mtx`, so use one built from the checkout.
 
-When a scoring constant changes, bump `CODE_VERSION` (v2) or `V1_CODE_VERSION`
+When a scoring constant changes, bump `CODE_VERSION`
 and re-pin the spec hash test. `bench publish`, `review`, `compare` and
 `rescore` refuse to mix trials of one task with different versions, or with
 none, unless `--allow-version-mismatch` is given (the output then lists the
@@ -323,6 +325,22 @@ The scenario file format, v1 and v2, is in [scenario-format.md](scenario-format.
 How bots are scored is in [grading.md](grading.md).
 
 ## Add a task
+
+Start with the [complete task contract](../skills/trading-task-design/references/task-process.md):
+instrument and venue support, mandate measurement, teaching guides, execution
+parity and evaluation evidence. Use the
+[guide-writing skill](../skills/trading-task-guide/SKILL.md) to extend the
+existing teaching material. A README alone does not complete that requirement.
+
+`mtx task status` reports typed checks, not a maturity badge. `done` means a
+file check passed; `manual` means evidence needs review. Definition coverage,
+strategy-ladder, agent-trial and execution-parity reviews explicitly expose
+those obligations. Deployment
+evidence is separate from this authoring checklist. After unfinished file
+work, `next` points to a manual review instead of implying completion.
+The tool does not persist review decisions yet. Task evaluation and strategy
+deployment are separate evidence dimensions proposed in
+[RFD 0012](rfd/0012-task-evidence-lifecycle.md).
 
 It's guided. In Claude Code, in this repository, ask for a new task: the
 `mtx` MCP server (`.mcp.json`; `just install mtx` first) interviews you
@@ -337,7 +355,7 @@ A task is one folder, `bench/tasks/<name>/`:
 | `task.toml` | Harbor's task, and `[metadata.mtx]`: the scenario `generator` (a name in `mtx_grader::generators`), the text of the README tables, the leak-audit needles, an `anchor` name if two tasks share a generator, and `component_anchors = true` for a task whose anchors must run as strategy components (requests for quotes reach only components), which the image then builds for `wasm32-wasip2` too |
 | `reference/` | The reference bot's crate (a workspace member): the verifier scores against it |
 | `solution/` | The oracle's copy of `reference/`, written by `mtx task sync` |
-| `checks/` | `ladder.json` (rungs, order rules, the `anchors` and `probes` a v2 task names), `rungs/` (rungs that run a bot), `bots/` (ladder bots' crates; `bots/informed` is a v2 task's informed bot) and `exploits/` (the frozen exploit bots) |
+| `checks/` | `ladder.json` (rungs, order rules, the `anchors` and `probes` a task names), `rungs/` (rungs that run a bot), `bots/` (ladder bots' crates; `bots/informed` is a task's informed bot) and `exploits/` (the frozen exploit bots) |
 | `environment/`, `tests/`, `instruction.md`, `README.md`, `DESIGN.md` | As the [task template](../bench/tasks/README.md#task-readmes) |
 
 A task that draws an existing generator touches no shared file: copy a
@@ -358,22 +376,22 @@ skill, which Claude Code loads in this repo. Write the task's README to
 
 ### The new-task checklist
 
-A new task's one score is [scoring v2](../bench/tasks/README.md#scoring-v2),
-from day one: its Harbor `reward` is v2's clamped score, with no v1 score
-beside it, and it isn't released until both anchors are ready (no fallback
-to v1 or to the hindsight ceiling). `mtx task new` scaffolds it that way:
-`headline = "v2"` in `[metadata.mtx]`, a verifier that grades with
-`--scoring v2-headline --v2-sessions` and grades every session, the informed bot's slot, a ladder that names both
+A new task's one score is [scoring](../bench/tasks/README.md#scoring),
+from day one: its Harbor `reward` is the clamped score, and it isn't
+released until both anchors are ready. Headline scoring requires the
+informed anchor. `mtx task new` scaffolds it that way:
+`headline = "headline"` in `[metadata.mtx]`, a verifier that grades with
+`--scoring headline --scoring-sessions` and grades every session, the informed bot's slot, a ladder that names both
 anchors and opts into the probe gate, and the scoring rules in the
 instruction. `mtx task status <name>` says which steps are done;
 `mtx task guide <step>` says how to do one.
 
 1. **Scaffold.** `mtx task new --name <skill>-<instrument> …` (or ask Claude
    Code), then `cargo update -w` to lock the new crates.
-2. **Design.** Fill in `DESIGN.md`, section by section (`guide design`).
+2. **Design.** Fill in `DESIGN.md`, section by section (`guide definition.thesis-and-design`).
 3. **Family.** Reuse a registered generator or write one; set it in
    `task.toml`, `tests/test.sh` (`--draw`) and `checks/ladder.json`
-   (`family`) (`guide family`).
+   (`family`) (`guide implementation.scenario-family`).
 4. **Anchors.** The reference (`reference/`) is the 0.5: a sound, simple
    strategy that uses its risk budget. The informed bot
    (`checks/bots/informed/`, a copy of the reference marked
@@ -382,21 +400,20 @@ instruction. `mtx task status <name>` says which steps are done;
    the verifier hands it with `mtx grade --informed` and the ladder with
    `tell_latent`) and nothing about the session's future randomness. Both stay named in `checks/ladder.json`'s `anchors`. Freeze
    both, and record their hashes in `DESIGN.md`, before any model run
-   (`guide anchors`).
+   (`guide implementation.informed-strategy`).
 5. **Calibrate.** Draw the practice scenarios, then calibrate them with the
    reference (`just calibrate`) and with the informed bot
-   (`mtx calibrate --informed --v2-sessions --practice <family>
+   (`mtx calibrate --informed --scoring-sessions --practice <family>
    --practice-seed <seed> --out <practice dir>`, which redraws the set and
    tells the informed bot each session's latent state host-side; the files
    keep only its PnL and a neutral description, since the generator's own
-   states the draw in prose; `mtx gates` fails a v2 task's practice file that
+   states the draw in prose; `mtx gates` fails a task's practice file that
    is not a scenario, holds a latent or roster member, or has the generator's
-   description, and warns for a v1 task's): every practice file carries
-   both anchors' PnL, since `mtx-practice` scores practice by v2 too
-   (`guide practice`). `mtx task sync` writes the verifier's scoring flags
+   description): every practice file carries
+   both anchors' PnL, since `mtx-practice` scores practice with the same formula
+   (`guide implementation.practice-scenarios`). `mtx task sync` writes the verifier's scoring flags
    into the task's `environment/Dockerfile` (`MTX_PRACTICE_SCORING`), which
-   the image's `mtx-practice` passes to `mtx grade`, so the agent sees v2's
-   score in practice and never v1's.
+   the image's `mtx-practice` passes to `mtx grade`, so practice uses the same scoring contract.
 6. **Strength band.** `just ladder <name>`: on its sets, the informed bot
    beats the reference, the reference's loss-weighted PnL is 0.2 to 0.7 of
    the informed bot's (so it is never `anchor_floored`), and its
@@ -404,17 +421,17 @@ instruction. `mtx task status <name>` says which steps are done;
    `anchors.min_sharpe` adjust them, with a reason in `DESIGN.md`). If the
    reference misses, change the reference or the market, never the band.
 7. **Instruction.** Write `instruction.md` as a contract that describes
-   scoring v2 only (the scaffold keeps the base task's other sections: drop
+   scoring only (the scaffold keeps the base task's other sections: drop
    any mention of the hindsight-bound reward or `skill`). Its Scoring
-   section keeps the `mtx:scoring` markers: `mtx task sync` writes v2's rules
+   section keeps the `mtx:scoring` markers: `mtx task sync` writes the scoring rules
    between them from the grader's settings and the verifier's flags, and
-   `mtx task check` fails when they're stale (`guide scoring`).
+   `mtx task check` fails when they're stale (`guide evaluation.scoring-contract`).
 8. **Probe gate.** The ladder file's `"probes": {}` opts in; add the probe
-   rungs as `bench/checks/probes/README.md` says (`guide probes`).
+   rungs as `bench/checks/probes/README.md` says (`guide evaluation.adversarial-probes`).
 9. **README, registry, lint.** Write the README to the template, then
-   `mtx task sync` and `harbor lint` (`guide readme`, `guide lint`).
+   `mtx task sync` and `harbor lint` (`guide publication.task-readme`, `guide publication.packaging-checks`).
 10. **Gates.** `mtx gates <name> --fast` while building, then
-    `mtx gates <name>` before a release: it refuses a v2 task without both
+    `mtx gates <name>` before a release: it refuses a task without both
     anchors, with a reference outside the strength band (a floored one
     included), with stale scoring rules, or whose verifier doesn't run the
     informed bot on the hidden set (`--informed`, from where the image

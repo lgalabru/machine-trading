@@ -275,9 +275,11 @@ impl Liquidator {
         bidding: &dyn Bidding,
     ) -> BotResult {
         for send in market.sends.iter().filter(|s| s.step + 1 == market.k) {
-            if let Some(mtx_kit::Action::Liquidate {
-                obligation, repay, ..
-            }) = &send.order
+            if let Some(mtx_kit::Action::Lending(mtx_kit::LendingAction::Liquidate {
+                obligation,
+                repay,
+                ..
+            })) = &send.order
             {
                 let state = format!("{:?}", send.state);
                 log(&format!(

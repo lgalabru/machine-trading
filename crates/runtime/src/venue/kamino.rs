@@ -1,6 +1,6 @@
 //! Kamino Lending as a [`Venue`] (`specs/venues/kamino.md`): the reserves of
 //! its lending markets, each a money-market instrument
-//! (`specs/instruments/money-market.md`).
+//! (`specs/positions/lending.md`).
 //!
 //! An account's holding at a reserve is what its obligation supplied there
 //! less what it borrowed, read the way the profile requires: from an
@@ -24,7 +24,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
 use mtx_core::{
     Asset, Decimal, Holding, LendingBalance, VenueId,
-    mandate::{InstrumentRef, Kind},
+    mandate::{MarketKind, MarketRef},
 };
 use mtx_kit::{
     Action, Planned, SendState, Sent,
@@ -115,7 +115,7 @@ const PUSH_PRICE_COMPUTE_UNIT_LIMIT: u32 = 150_000;
 /// One reserve of a session's: its instrument, its keys and its asset.
 #[derive(Debug, Clone)]
 pub struct Book {
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     pub keys: ReserveKeys,
     pub asset: Asset,
     pub decimals: u32,
@@ -222,13 +222,13 @@ fn venue_error(label: impl Into<String>, reason: impl ToString) -> Error {
 impl Kamino {
     /// The venue with the reserves `instruments` name, read from the chain
     /// at `rpc_url`.
-    pub async fn connect(rpc_url: &str, instruments: &[InstrumentRef]) -> Result<Self> {
+    pub async fn connect(rpc_url: &str, instruments: &[MarketRef]) -> Result<Self> {
         let id = VenueId::new("kamino");
         let chain: Arc<dyn ChainClient> =
             Arc::new(RpcChainClient::with_timeout(rpc_url, INTERNAL_RPC_TIMEOUT));
         let mut books = Books::default();
         for instrument in instruments {
-            if instrument.venue != id.0 || instrument.kind != Kind::MoneyMarket {
+            if instrument.venue != id.0 || instrument.kind != MarketKind::Lending {
                 return Err(not_offered(&id, instrument));
             }
             let address =
@@ -516,18 +516,18 @@ impl Venue for Kamino {
         &self.id
     }
 
-    fn instruments(&self) -> Vec<InstrumentRef> {
+    fn markets(&self) -> Vec<MarketRef> {
         NAMED
             .iter()
-            .map(|n| InstrumentRef {
+            .map(|n| MarketRef {
                 venue: self.id.0.clone(),
-                kind: Kind::MoneyMarket,
+                kind: MarketKind::Lending,
                 symbol: n.symbol.into(),
             })
             .collect()
     }
 
-    async fn market(&self, instrument: &InstrumentRef) -> Result<Box<dyn Market>> {
+    async fn market(&self, instrument: &MarketRef) -> Result<Box<dyn Market>> {
         let book = self
             .books
             .get(&instrument.to_string())
@@ -563,7 +563,7 @@ impl ReserveMarket {
 
 #[async_trait]
 impl Market for ReserveMarket {
-    fn instrument(&self) -> &InstrumentRef {
+    fn market_ref(&self) -> &MarketRef {
         &self.book.instrument
     }
 
@@ -578,7 +578,7 @@ impl Market for ReserveMarket {
 
     async fn holdings(&self, owner: &Pubkey) -> Result<Vec<Holding>> {
         let (supplied, borrowed) = self.reading(owner).await?.balance(&self.book);
-        Ok(vec![Holding::MoneyMarket(LendingBalance {
+        Ok(vec![Holding::Lending(LendingBalance {
             asset: self.book.asset.clone(),
             supplied: decimal(supplied, &self.book.instrument, "supply")?,
             borrowed: decimal(borrowed, &self.book.instrument, "debt")?,
@@ -601,7 +601,7 @@ impl Market for ReserveMarket {
             .ok_or_else(|| venue_error(self.book.instrument.to_string(), "not a reserve"))?;
         let mut value = Decimal::ZERO;
         for holding in holdings {
-            let Holding::MoneyMarket(balance) = holding else {
+            let Holding::Lending(balance) = holding else {
                 return Ok(None);
             };
             value += balance.net() * decimal(reserve.price, &self.book.instrument, "price")?;
@@ -630,7 +630,7 @@ impl Market for ReserveMarket {
 /// `value` as a decimal, for `what` on `instrument`: an error if it isn't a
 /// finite number (a reserve that decoded wrong), never a silent zero that
 /// would value a holding at nothing.
-fn decimal(value: f64, instrument: &InstrumentRef, what: &str) -> Result<Decimal> {
+fn decimal(value: f64, instrument: &MarketRef, what: &str) -> Result<Decimal> {
     Decimal::from_f64_retain(value).ok_or_else(|| {
         venue_error(
             instrument.to_string(),
@@ -735,7 +735,12 @@ impl LendingSeat {
                 .ok_or("an amount that rounds to nothing")
         };
         let mut out = Vec::new();
-        if stored.is_none() && !matches!(action, Action::Liquidate { .. }) {
+        if stored.is_none()
+            && !matches!(
+                action,
+                Action::Lending(mtx_kit::LendingAction::Liquidate { .. })
+            )
+        {
             out.extend(
                 obligation_setup(chain, books, &market, &owner)
                     .await
@@ -743,7 +748,7 @@ impl LendingSeat {
             );
         }
         match action {
-            Action::Deposit { amount: units } => {
+            Action::Lending(mtx_kit::LendingAction::Deposit { amount: units }) => {
                 let atoms = match units {
                     Some(units) => amount(*units)?,
                     None => self.wallet_atoms(&owner).await?,
@@ -754,7 +759,7 @@ impl LendingSeat {
                 out.extend(refresh(vec![keys.address]).await?);
                 out.push(klend::deposit(&owner, keys, atoms));
             }
-            Action::Withdraw { amount: units } => {
+            Action::Lending(mtx_kit::LendingAction::Withdraw { amount: units }) => {
                 let collateral = match units {
                     None => u64::MAX,
                     Some(units) => {
@@ -766,12 +771,12 @@ impl LendingSeat {
                 out.extend(refresh(vec![keys.address]).await?);
                 out.push(klend::withdraw(&owner, keys, collateral));
             }
-            Action::Borrow { amount: units } => {
+            Action::Lending(mtx_kit::LendingAction::Borrow { amount: units }) => {
                 let units = units.ok_or("a borrow names its amount")?;
                 out.extend(refresh(vec![keys.address]).await?);
                 out.push(klend::borrow(&owner, keys, amount(units)?));
             }
-            Action::Repay { amount: units } => {
+            Action::Lending(mtx_kit::LendingAction::Repay { amount: units }) => {
                 let atoms = match units {
                     None => u64::MAX,
                     Some(units) => amount(*units)?,
@@ -779,12 +784,12 @@ impl LendingSeat {
                 out.extend(refresh(vec![keys.address]).await?);
                 out.push(klend::repay(&owner, keys, atoms));
             }
-            Action::Liquidate {
+            Action::Lending(mtx_kit::LendingAction::Liquidate {
                 obligation,
                 collateral,
                 repay,
                 min_received,
-            } => {
+            }) => {
                 let target: Pubkey = obligation
                     .parse()
                     .map_err(|_| format!("{obligation} is not an address"))?;
@@ -869,13 +874,13 @@ impl Seat for LendingSeat {
     fn executes(&self, action: &Action) -> bool {
         matches!(
             action,
-            Action::Deposit { .. }
-                | Action::Withdraw { .. }
-                | Action::Borrow { .. }
-                | Action::Repay { .. }
-                | Action::Liquidate { .. }
-                | Action::Flash { .. }
-                | Action::PushPrice
+            Action::Lending(mtx_kit::LendingAction::Deposit { .. })
+                | Action::Lending(mtx_kit::LendingAction::Withdraw { .. })
+                | Action::Lending(mtx_kit::LendingAction::Borrow { .. })
+                | Action::Lending(mtx_kit::LendingAction::Repay { .. })
+                | Action::Lending(mtx_kit::LendingAction::Liquidate { .. })
+                | Action::Lending(mtx_kit::LendingAction::Flash { .. })
+                | Action::Lending(mtx_kit::LendingAction::PushPrice)
         )
     }
 
@@ -905,10 +910,10 @@ impl Seat for LendingSeat {
             return Err("reduce-only doesn't apply to lending".into());
         }
         match planned.action {
-            Action::Flash { .. } => {
+            Action::Lending(mtx_kit::LendingAction::Flash { .. }) => {
                 return Err("a flash loan lives only inside an atomic group".into());
             }
-            Action::PushPrice => {
+            Action::Lending(mtx_kit::LendingAction::PushPrice) => {
                 let reserve = self.reserve().await?;
                 let refresh = scope::refresh_reserve(self.chain.as_ref(), &reserve).await?;
                 return Ok(Built {
@@ -927,7 +932,7 @@ impl Seat for LendingSeat {
     /// (made if it isn't there), and its repay, which klend checks follows
     /// it in the same transaction and returns the reserve's flash fee too.
     async fn flash(&self, planned: &Planned, at: u8) -> SeatResult<Flash> {
-        let Action::Flash { amount } = planned.action else {
+        let Action::Lending(mtx_kit::LendingAction::Flash { amount }) = planned.action else {
             return Err("not a flash loan".into());
         };
         let atoms = self

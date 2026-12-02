@@ -419,8 +419,10 @@ mod tests {
             .collect();
         let mut observed = mtx_core::mandate::Observed::default();
         observed.transactions = transactions;
-        match mandate.audit(&observed) {
-            Some(mtx_core::mandate::Breach::Inventory { signature, .. }) => {
+        match mandate.audit(&observed).failure() {
+            Some(mtx_core::mandate::AuditFailure::Violated(
+                mtx_core::mandate::Violation::Inventory { signature, .. },
+            )) => {
                 assert_eq!(signature, "buy")
             }
             other => panic!("expected an inventory breach at the buy, got {other:?}"),

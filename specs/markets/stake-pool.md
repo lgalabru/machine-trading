@@ -1,4 +1,4 @@
-# Instrument profile: stake pool (`stake-pool`), v0.1.0
+# Market profile: staking deposits and withdrawals (`stake-pool`), v0.1.0
 
 Status: draft, proposed (not yet agreed)
 
@@ -13,9 +13,10 @@ or as a stake account that unlocks at the end of the epoch.
 
 ## Position
 
-The position in a `stake-pool` instrument is the account's **holdings of
-the pool's token**, in its base units, wherever the account holds it: the
-wallet, and withdrawals not yet settled.
+The wallet holds an LST as spot inventory. Once a withdrawal burns or locks
+that token, the account may instead hold a redemption claim. Record that claim
+separately with its asset, amount, settlement condition and availability. Do not
+count both the original tokens and the claim for the same value.
 
 ## Sides
 
@@ -24,10 +25,11 @@ exchange rate (SOL per token) as the deposit or withdrawal recorded it.
 
 ## Value
 
-The token at the pool's exchange rate times the SOL reference price
-([spot](spot.md#value)), not at a market's price for it: a stake pool's own
-rate is what a redemption returns. A withdrawal waiting for the epoch counts
-at the SOL it will return.
+Market value, redemption value and immediately realizable exit value may differ.
+The proposed adapter must state which value each mandate rule uses and expose
+redemption delays. An exchange rate alone cannot establish an executable exit.
+These valuation and settlement rules are not implemented. The mandate reader
+rejects `stake-pool`; a component interface tag does not enable staking.
 
 ## Open questions
 

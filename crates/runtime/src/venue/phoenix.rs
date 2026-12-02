@@ -8,7 +8,7 @@ use std::{path::PathBuf, sync::Arc};
 use async_trait::async_trait;
 use mtx_core::{
     VenueId,
-    mandate::{InstrumentRef, Kind},
+    mandate::{MarketKind, MarketRef},
 };
 use mtx_kit::{
     chain::{ChainClient, RpcChainClient},
@@ -59,9 +59,9 @@ impl Phoenix {
         let Some((exchange, path, reader)) = &self.exchange else {
             return Err(not_offered(
                 &self.id,
-                &InstrumentRef {
+                &MarketRef {
                     venue: self.id.0.clone(),
-                    kind: Kind::Perp,
+                    kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
                     symbol: symbol.into(),
                 },
             ));
@@ -91,31 +91,42 @@ impl Venue for Phoenix {
         &self.id
     }
 
-    fn instruments(&self) -> Vec<InstrumentRef> {
-        let at = |kind, symbol: &str| InstrumentRef {
+    fn markets(&self) -> Vec<MarketRef> {
+        let at = |kind, symbol: &str| MarketRef {
             venue: self.id.0.clone(),
             kind,
             symbol: symbol.into(),
         };
         let perps = self.exchange.iter().flat_map(|(exchange, _, _)| {
-            exchange
-                .markets
-                .iter()
-                .map(move |m| at(Kind::Perp, &m.symbol))
+            exchange.markets.iter().map(move |m| {
+                at(
+                    MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
+                    &m.symbol,
+                )
+            })
         });
         perps
-            .chain(phoenix_v1::MARKETS.iter().map(|m| at(Kind::Spot, m.symbol)))
+            .chain(phoenix_v1::MARKETS.iter().map(|m| {
+                at(
+                    MarketKind::OrderBook(mtx_core::InstrumentKind::Spot),
+                    m.symbol,
+                )
+            }))
             .collect()
     }
 
-    async fn market(&self, instrument: &InstrumentRef) -> Result<Box<dyn Market>> {
+    async fn market(&self, instrument: &MarketRef) -> Result<Box<dyn Market>> {
         if instrument.venue != self.id.0 {
             return Err(not_offered(&self.id, instrument));
         }
         Ok(match instrument.kind {
-            Kind::Perp => Box::new(self.perp(&instrument.symbol)?),
-            Kind::Spot => Box::new(self.book(&instrument.symbol).await?),
-            Kind::MoneyMarket | Kind::Amm => return Err(not_offered(&self.id, instrument)),
+            MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual) => {
+                Box::new(self.perp(&instrument.symbol)?)
+            }
+            MarketKind::OrderBook(mtx_core::InstrumentKind::Spot) => {
+                Box::new(self.book(&instrument.symbol).await?)
+            }
+            MarketKind::Lending | MarketKind::Amm => return Err(not_offered(&self.id, instrument)),
         })
     }
 }

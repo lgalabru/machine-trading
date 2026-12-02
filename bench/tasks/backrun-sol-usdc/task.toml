@@ -30,7 +30,7 @@ summary = "backruns large swaps on two SOL/USDC concentrated pools with an atomi
 skill = "reacts in the trigger's slot, sizes the cycle to the fee band through both curves, and bids only what it must to beat the other searchers"
 # Lines only the answers hold, for `just leak-audit`.
 leak_needles = ["weighs the chance no rival above it reaches the slot", "half outbids every searcher that tips less, whoever reaches the slot"]
-headline = "v2"
+headline = "headline"
 
 [verifier]
 # Seventy-two hidden sessions drawn from the batch's secret, graded with

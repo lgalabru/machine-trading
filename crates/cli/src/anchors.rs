@@ -136,7 +136,10 @@ pub fn inputs(
         ("format".into(), FORMAT.into()),
         ("secret".into(), SECRET.into()),
         ("sessions".into(), SESSIONS.to_string().into_bytes()),
-        ("v2 sessions".into(), vec![u8::from(meta.v2_sessions)]),
+        (
+            "scoring sessions".into(),
+            vec![u8::from(meta.scoring_sessions)],
+        ),
         ("generator".into(), meta.generator.clone().into_bytes()),
         (
             "parameters".into(),
@@ -164,7 +167,7 @@ struct Meta {
     snapshot: String,
     /// The informed bot's crate, from the repository's root.
     informed: Option<String>,
-    v2_sessions: bool,
+    scoring_sessions: bool,
     /// The anchors run as strategy components (`component_anchors`), as the
     /// image ships them: their `bot.wasm` beside `bin/bot`.
     component_anchors: bool,
@@ -186,7 +189,7 @@ impl Meta {
             .with_context(|| format!("{task}: no [metadata] snapshot"))?
             .to_string();
         let script = read(&folder.join("tests/test.sh")).unwrap_or_default();
-        let v2_sessions = String::from_utf8_lossy(&script).contains("--v2-sessions");
+        let scoring_sessions = String::from_utf8_lossy(&script).contains("--scoring-sessions");
         let component_anchors = toml["metadata"]["mtx"]
             .get("component_anchors")
             .and_then(toml::Value::as_bool)
@@ -199,7 +202,7 @@ impl Meta {
             generator,
             snapshot,
             informed,
-            v2_sessions,
+            scoring_sessions,
             component_anchors,
         })
     }
@@ -290,7 +293,7 @@ fn play(root: &Path, folder: &Path, meta: &Meta, work: &Path) -> Result<()> {
         .current_dir(root)
         .env("MTX_EVAL_SEED", SECRET)
         .env_remove("MTX_JOBS")
-        .args(["grade", "--draw", &meta.generator])
+        .args(["grade", "--evidence-only", "--draw", &meta.generator])
         .args(["--count", &SESSIONS.to_string()])
         .arg("--reference")
         .arg(&reference);
@@ -309,8 +312,8 @@ fn play(root: &Path, folder: &Path, meta: &Meta, work: &Path) -> Result<()> {
         .arg(work.join("logs"))
         .arg("--details")
         .arg(work.join("details"));
-    if meta.v2_sessions {
-        command.arg("--v2-sessions");
+    if meta.scoring_sessions {
+        command.arg("--scoring-sessions");
     }
     // As the verifier grades them: the graded bot (the reference itself) is
     // a component too.

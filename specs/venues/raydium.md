@@ -7,11 +7,13 @@ version profiles one, its **concentrated-liquidity market maker** (CLMM),
 program `CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK`. A CLMM pool trades
 two tokens over a curve split into ticks; liquidity providers supply it
 over tick ranges, and a swap walks the ticks it crosses. Each pool is an
-[`amm`](../instruments/amm.md) instrument. Raydium's constant-product
+[`amm`](../markets/amm.md) market. Raydium's constant-product
 programs, AMM v4 and CPMM, are listed by the pool profile but not specified
 here yet.
 
-## Instruments
+<a id="instruments"></a>
+
+## Markets
 
 | Reference | Meaning |
 | --- | --- |
@@ -20,7 +22,7 @@ here yet.
 
 A pool is named by its address, since a pair has a pool per fee config. An
 account the CLMM program doesn't own, or that isn't a `PoolState`, is no
-instrument of this venue. Once Raydium's other programs are profiled, a
+market of this venue. Once Raydium's other programs are profiled, a
 `raydium:amm:` reference will name a pool of any of them, and the account's
 owner will say which; a wildcard will match all of them.
 
@@ -58,7 +60,7 @@ doesn't measure (see [Not covered](#not-covered)).
   swaps before its `open_time`.
 - **Top.** The price of a small swap each way, fees included, quoted
   exactly over the pool's tick arrays, as the
-  [pool profile](../instruments/amm.md#prices) defines it.
+  [pool profile](../markets/amm.md#prices) defines it.
 - **Fills.** One per transaction that moved the pool's two vaults
   (`token_vault_0`, `token_vault_1`) in opposite directions, read from the
   transaction's token balances: the side is the base vault's direction (the

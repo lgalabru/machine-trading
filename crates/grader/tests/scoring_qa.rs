@@ -8,7 +8,7 @@ use mtx_grader::{
     keys::SessionKeys,
     orders::NetScoring,
     scenario::{CloseMode, Scenario, StopOut, StopRule, Waypoint},
-    scoring_v2::{Ceiling, Params},
+    scoring::{Ceiling, Params},
 };
 
 fn root() -> PathBuf {
@@ -50,7 +50,7 @@ fn base() -> Scenario {
     .unwrap()
 }
 
-async fn grade_nop(scenarios: &[Scenario], v2_sessions: bool) -> GradeReport {
+async fn grade_nop(scenarios: &[Scenario], scoring_sessions: bool) -> GradeReport {
     let work = std::env::temp_dir().join(format!("mtx-qa-{}", uuid::Uuid::new_v4()));
     let bot = work.join("bot");
     nop(&bot);
@@ -72,7 +72,7 @@ async fn grade_nop(scenarios: &[Scenario], v2_sessions: bool) -> GradeReport {
         trusted: true,
         observer: None,
         keys: &SessionKeys::from_eval_seed(b"scoring-qa-fixed-secret-0123456789"),
-        v2_sessions,
+        scoring_sessions,
         host: None,
         anchors_from: None,
     })
@@ -196,7 +196,7 @@ async fn holding_the_start_through_a_dip_that_heals_is_no_drawdown_with_a_fair_p
 /// An RFQ desk that starts with the asset: by default the asset's move is
 /// the desk's PnL, so a desk that quotes nothing makes or loses it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_desk_that_quotes_nothing_scores_zero_under_v2_with_inventory_it_started_with() {
+async fn a_desk_that_quotes_nothing_scores_zero_with_inventory_it_started_with() {
     let mut scenario = Scenario::load(&root().join("bench/checks/actors/rfq-dust.json")).unwrap();
     scenario.reference_pnl_usd = Some(100.0);
     scenario.informed_pnl_usd = Some(1000.0);
@@ -204,12 +204,12 @@ async fn a_desk_that_quotes_nothing_scores_zero_under_v2_with_inventory_it_start
     scenario.informed_max_drawdown_usd = Some(0.0);
     let mut report = grade_nop(&[scenario], true).await;
     let params = Params::new(Ceiling::Informed { eta_override: None });
-    report.score_v2(&params).unwrap();
-    let v2 = report.v2.as_ref().unwrap();
+    report.apply_score(&params).unwrap();
+    let scoring = report.scoring.as_ref().unwrap();
     let pnl = report.scenarios[0].session.pnl_usd;
     assert!(
-        v2.raw.abs() < 0.005,
+        scoring.raw.abs() < 0.005,
         "a desk that quoted nothing made {pnl} and scored {}",
-        v2.raw
+        scoring.raw
     );
 }

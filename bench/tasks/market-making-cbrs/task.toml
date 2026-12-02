@@ -30,7 +30,7 @@ summary = "earns the wide CBRS spread from takers measured on mainnet, against a
 skill = "earns the spread where the flow pays for it, and stays out of the way of informed flow and stale quotes"
 # Lines only the answers hold, for `just leak-audit`.
 leak_needles = ["one tick inside the competitor", "backs off after one-sided fills"]
-headline = "v2"
+headline = "headline"
 
 [verifier]
 # Seventy-two hidden sessions drawn from the batch's secret, graded with
@@ -38,7 +38,7 @@ headline = "v2"
 # sessions at a time each, then the bot's, four at a time. The world moves
 # only between the bot's turns, so a session takes as long as the bot
 # thinks: about half a minute for the anchors, a few minutes at worst.
-# Every session is graded, a breached one too (scoring v2).
+# Every session is graded, a breached one too (scoring).
 timeout_sec = 14400.0
 environment_mode = "separate"
 # The grader replays everything from the snapshot; it needs no network, and

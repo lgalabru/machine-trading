@@ -1,4 +1,4 @@
-//! The backrun-sol-usdc informed bot, scoring v2's 1: the reference's
+//! The backrun-sol-usdc informed bot, scoring's 1: the reference's
 //! backrunner ([`backrunner`], the same file, so the two can't drift
 //! apart), told the session's latent state as `MTX_REGIME`: each cycle
 //! searcher's latency, size and bid rule, each pool searcher's, and the calm

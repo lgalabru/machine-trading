@@ -1551,7 +1551,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_sessions_are_longer_and_the_mix_is_calmer() {
+    fn scoring_sessions_are_longer_and_the_mix_is_calmer() {
         let family = MakingFamily::v2();
         let mut counts = [0usize; 3];
         for seed in 0..600 {

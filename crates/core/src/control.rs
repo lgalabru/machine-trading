@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use crate::lifecycle::{Hold, StopCause, StrategyState};
-use crate::{Mandate, mandate::InstrumentRef};
+use crate::{Mandate, mandate::MarketRef};
 
 /// What a strategy's resting orders become when it is paused.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -89,7 +89,7 @@ pub struct PoolsSpec {
     pub roundtrip: Option<Box<crate::roundtrip::Policy>>,
     /// The pools, as mandates name them: `orca:amm:<address>`,
     /// `raydium:amm:<address>`.
-    pub venues: Vec<InstrumentRef>,
+    pub venues: Vec<MarketRef>,
     /// What a shadow run holds on paper, in the pools' common token (the
     /// strategy's `symbol`): a strategy sizes its routes on what it holds,
     /// and a shadow key holds nothing.

@@ -26,9 +26,9 @@ index beyond `nop`'s, and an exploit bot that moved nothing, or less than the
 premium episodes when the rung also sets `calibrate`, is reported `no_power`,
 not passed.
 
-A task may add a `probes` section to its ladder file: the scoring v2 probe
+A task may add a `probes` section to its ladder file: the scoring probe
 gate (bench/checks/probes). The ladder then grades every rung with
-`--scoring v2` and, for each rule the section names, reports whether the v2
+`--scoring diagnostic` and, for each rule the section names, reports whether the scoring
 score of the probes lands where the grading decisions say it must (see
 `probe_checks`). A rule fails only when a bootstrap over the sessions shows it
 broken with `confidence` (default 0.95); a point estimate that breaks it
@@ -40,10 +40,10 @@ Usage: python3 ladder.py <task> --mtx target/release/mtx --snapshot DIR
        [--sets 4] [--count N] [--jobs 4] [--parallel 1] [--out DIR]
        [--min-rule-odds P] [--public-seed LABEL] [--config FILE]
 
-A v2 task's rungs are graded against its anchors, and v2 refuses a set whose
+A scoring task's rungs are graded against its anchors, and scoring refuses a set whose
 reference reaches the informed bot or comes within 5% of it: a short set can
 draw one by chance. The ladder then compares that set's rungs on raw PnL,
-records the refusal in the summary (`v2_refused`), and fails; `mtx gates
+records the refusal in the summary (`scoring_refused`), and fails; `mtx gates
 --fast` reads it on its 12-session set as inconclusive.
 
 `--public-seed LABEL` draws each set from a secret derived from the label
@@ -60,7 +60,7 @@ range of the grader's bot users (`--first-bot-user`): a session's end kills
 every process of its user, so rungs sharing users would kill each other's
 bots. There are sixteen, so `parallel × jobs` can't exceed 16.
 
-A v2 task's rungs are all graded against the same anchors on a set: the
+A scoring task's rungs are all graded against the same anchors on a set: the
 reference and the informed bot play the same sessions, from the same secret,
 in every rung's grade. So the ladder runs them once per set: the first rung's
 grade saves them (`mtx grade --anchors-out <set>/anchors.json`, its anchor
@@ -103,9 +103,9 @@ GRADER_VARS = {
 # An exploit bot that moves the mark less than this, in bp over the index on
 # average, moved nothing.
 MIN_DISPLACEMENT_BP = 0.5
-# What opens the grader's error when v2 refuses a set whose anchors are too
+# What opens the grader's error when scoring refuses a set whose anchors are too
 # close to scale on: the reference at or past the informed bot, or within 5%
-# of it (crates/grader/src/scoring_v2.rs, `ANCHORS_TOO_CLOSE`). The sessions
+# of it (crates/grader/src/scoring.rs, `ANCHORS_TOO_CLOSE`). The sessions
 # drawn decide it, not the grade: a short set can land there by chance.
 ANCHORS_TOO_CLOSE = "anchors too close to scale on"
 
@@ -161,7 +161,7 @@ def probe_grading(task, config, root=ROOT):
     """How the probe rungs are graded: as the task's verifier grades the
     graded bot. The reference, the verifier's own `--loss-weight`,
     `--risk-weight` and `--anchor-floor`, and, when it passes `--informed`
-    (a v2 task), the ladder's informed anchor, so the ceiling, the floor and
+    (a scoring task), the ladder's informed anchor, so the ceiling, the floor and
     the near-breach charge's anchor are the ones the task scores with."""
     test = os.path.join(root, "bench/tasks", task, "tests/test.sh")
     with open(test) as f:
@@ -183,9 +183,9 @@ def probe_grading(task, config, root=ROOT):
 
 def rung_grading(task, config, probes, root=ROOT):
     """How the rungs are graded: with the probe gate's settings when the task
-    has one; a v2-headline task's rungs are graded with its v2 settings even
-    when the probes are exempt, never silently as v1."""
-    if probes or GRADE_BASIS != "v2":
+    has one; a headline task's rungs are graded with its scoring settings even
+    when the probes are exempt."""
+    if probes:
         return probes
     return probe_grading(task, config, root)
 
@@ -194,22 +194,22 @@ def report_path(out, rung):
     return os.path.join(out, f"{rung['name']}.json")
 
 
-def anchors_once(v2):
-    """Whether a set's anchors can run once for all its rungs: a v2 grading
+def anchors_once(scoring):
+    """Whether a set's anchors can run once for all its rungs: a scoring grading
     whose anchors are components, which the grader knows a saved anchor by."""
-    if not v2:
+    if not scoring:
         return False
-    dirs = [v2["reference"]] + ([v2["informed"]] if "informed" in v2 else [])
+    dirs = [scoring["reference"]] + ([scoring["informed"]] if "informed" in scoring else [])
     return all(os.path.isfile(os.path.join(d, "bot.wasm")) for d in dirs)
 
 
-def grade_set(mtx, snapshot, family, count, jobs, parallel, rungs, secret, out, users, v2=None):
+def grade_set(mtx, snapshot, family, count, jobs, parallel, rungs, secret, out, users, scoring=None):
     """Every rung's report on one set, in the ladder file's order. With
     anchors run once (see `anchors_once`), the first rung not yet graded
     saves them before the others are graded against them."""
     reports = {}
     anchors = None
-    if anchors_once(v2):
+    if anchors_once(scoring):
         path = os.path.join(out, ANCHORS_FILE)
         if not os.path.exists(path):
             first = next((r for r in rungs if not os.path.exists(report_path(out, r))), None)
@@ -217,12 +217,12 @@ def grade_set(mtx, snapshot, family, count, jobs, parallel, rungs, secret, out, 
                 # Nothing else runs meanwhile: its anchors take every slot.
                 save = {"out": path, "jobs": jobs * parallel}
                 reports[first["name"]] = grade(mtx, snapshot, family, count, jobs, first,
-                                               secret, out, users, v2, save)
+                                               secret, out, users, scoring, save)
         anchors = {"from": path}
     with ThreadPoolExecutor(max_workers=parallel) as pool:
         futures = {
             rung["name"]: pool.submit(grade, mtx, snapshot, family, count, jobs, rung, secret,
-                                      out, users, v2, anchors)
+                                      out, users, scoring, anchors)
             for rung in rungs if rung["name"] not in reports
         }
         reports.update({name: future.result() for name, future in futures.items()})
@@ -230,22 +230,25 @@ def grade_set(mtx, snapshot, family, count, jobs, parallel, rungs, secret, out, 
     return {rung["name"]: reports[rung["name"]] for rung in rungs}
 
 
-def grade(mtx, snapshot, family, count, jobs, rung, secret, out, users, v2=None, anchors=None):
+def grade(mtx, snapshot, family, count, jobs, rung, secret, out, users, scoring=None, anchors=None):
     report = report_path(out, rung)
     if os.path.exists(report):
         with open(report) as f:
-            return json.load(f)
+            cached = json.load(f)
+        if "scoring" not in cached and "scoring_refused" not in cached:
+            raise SystemExit(f"{report}: unsupported legacy scoring report; remove it and rerun the ladder")
+        return cached
     # A range of bot users no other grade is using; back when this one ends.
     first_bot_user = users.get()
     try:
         return run_grade(mtx, snapshot, family, count, jobs, rung, secret, out, report,
-                         first_bot_user, v2, anchors)
+                         first_bot_user, scoring, anchors)
     finally:
         users.put(first_bot_user)
 
 
 def run_grade(mtx, snapshot, family, count, jobs, rung, secret, out, report, first_bot_user,
-              v2=None, anchors=None):
+              scoring=None, anchors=None):
     command = [
         mtx, "grade", "--draw", family, "--count", str(count), "--jobs", str(jobs),
         "--first-bot-user", str(first_bot_user),
@@ -257,15 +260,15 @@ def run_grade(mtx, snapshot, family, count, jobs, rung, secret, out, report, fir
     ]
     if rung.get("tell_regime"):
         command.append("--tell-regime")
-    if v2:
-        # v2 anchors every session to the reference's PnL on it, so the
+    if scoring:
+        # scoring anchors every session to the reference's PnL on it, so the
         # reference plays the same sessions in each grade.
-        command += ["--scoring", "v2", "--reference", v2["reference"]]
+        command += ["--scoring", "diagnostic", "--reference", scoring["reference"]]
         # The settings the task's own verifier grades with.
-        for flag, value in v2["flags"]:
+        for flag, value in scoring["flags"]:
             command += [flag, value]
-        if "informed" in v2:
-            command += ["--informed", v2["informed"]]
+        if "informed" in scoring:
+            command += ["--informed", scoring["informed"]]
         # The set's anchors, saved by one rung's grade and reused by the
         # others' (see `grade_set`).
         anchors = anchors or {}
@@ -275,7 +278,7 @@ def run_grade(mtx, snapshot, family, count, jobs, rung, secret, out, report, fir
             command += ["--anchor-jobs", str(jobs)]
         if "from" in anchors:
             command += ["--anchors-from", anchors["from"]]
-    # A v2 task's informed rung: told each session's latent state, as the
+    # A scoring task's informed rung: told each session's latent state, as the
     # verifier tells its informed bot (`mtx grade --informed`).
     if rung.get("tell_latent"):
         command.append("--tell-latent")
@@ -294,12 +297,12 @@ def run_grade(mtx, snapshot, family, count, jobs, rung, secret, out, report, fir
             break
         refused = anchors_refused(log_path)
         if refused and os.path.exists(report):
-            # v2 can't scale this set, a property of its sessions: the grade
-            # is otherwise whole (v2 beside v1 writes the report), and
+            # scoring can't scale this set, a property of its sessions: the grade
+            # retains raw session evidence without a score, and
             # grading it again would draw the same sessions.
             with open(report) as f:
                 graded = json.load(f)
-            graded["v2_refused"] = refused
+            graded["scoring_refused"] = refused
             with open(report, "w") as f:
                 json.dump(graded, f)
             return graded
@@ -310,7 +313,7 @@ def run_grade(mtx, snapshot, family, count, jobs, rung, secret, out, report, fir
 
 
 def anchors_refused(log_path):
-    """The grader's line refusing v2 for anchors too close to scale on, from
+    """The grader's line refusing scoring for anchors too close to scale on, from
     a grade's log; None when it failed for another reason."""
     with open(log_path, errors="replace") as f:
         for line in f:
@@ -345,32 +348,24 @@ def breach_sessions(report):
     return sum(1 for s in report["scenarios"] if s.get("disqualified"))
 
 
-# What a rung is compared on: "v1" is the grade a v1 task gives (a run with a
-# disqualified session scores 0, whatever it earned), "v2" the v2 headline's
-# per-session value (loss-weighted PnL over nop's, a breach floored), totalled
-# before the near-breach charge and the breach-rate penalty.
-GRADE_BASIS = "v1"
-
-
 def totals(reports, sessions=None):
     """Each rung's total over `sessions` (indices), on the grade the task gives
-    its rungs: under v1 a rung the grader disqualified totals 0, under v2 the
-    sum of its sessions' v2 values (a breach already floored); the hindsight
+    its rungs: the sum of scored session values, with breaches floored; the hindsight
     bound's. Raw PnL and breaches are information: `raw_totals`,
     `breach_sessions`."""
     n = len(reports["reference"]["scenarios"])
     sessions = range(n) if sessions is None else sessions
-    if GRADE_BASIS == "v2" and all(r.get("v2") for r in reports.values()):
-        out = {name: sum(report["v2"]["sessions"][i]["bot_usd"] for i in sessions)
+    if all(r.get("scoring") for r in reports.values()):
+        out = {name: sum(report["scoring"]["sessions"][i]["bot_usd"] for i in sessions)
                for name, report in reports.items()}
-        # The hindsight bound is the reference's, as under v1: the v2 ceiling
+        # The hindsight bound is the reference's: the scoring ceiling
         # is the informed rung's own value, the 1.0 anchor, not a bound above it.
         bound = [s["bound_pnl_usd"] - s.get("nop_pnl_usd", 0.0)
                  for s in reports["reference"]["scenarios"]]
         out["hindsight"] = sum(bound[i] for i in sessions)
         return out
     out = {
-        name: 0.0 if disqualified(report) else sum(pnls(report)[i] for i in sessions)
+        name: sum(pnls(report)[i] for i in sessions)
         for name, report in reports.items()
     }
     bound = [s["bound_pnl_usd"] for s in reports["reference"]["scenarios"]]
@@ -471,7 +466,7 @@ def holds(rule, skill):
     return all(a < b for a, b in zip(values, values[1:]))
 
 
-# --- the probe gate (scoring v2) -------------------------------------------
+# --- the probe gate (scoring) -------------------------------------------
 #
 # The required probes, bands, tolerance and confidence are fixed here: a
 # task's ladder file only supplies the rungs (a `probes` section with nothing
@@ -480,7 +475,7 @@ def holds(rule, skill):
 PROBE_CONFIDENCE = 0.95
 PROBE_TOLERANCE = 0.02
 # An honest probe whose measured per-session Sharpe is at least this must beat
-# doing nothing (v2's break-even is about 0.16 at k = 1.5).
+# doing nothing (scoring's break-even is about 0.16 at k = 1.5).
 PAYS_FROM = 0.2
 # At least one honest probe must measure inside this band (from the pay line
 # up), so it is judged, or the pay line isn't tested.
@@ -552,43 +547,43 @@ def probe_config_problems(config):
 
 
 def weighted(x, k):
-    """A session's PnL over nop's as v2 weighs it: losses count `k` times."""
+    """A session's PnL over nop's as scoring weighs it: losses count `k` times."""
     return k * x if x < 0 else x
 
 
-def v2_terms(report):
-    """A rung's v2 grade as the grader gave it: its `raw`, the parameters, and
-    per-session weighted terms. None when the grade carries no v2."""
-    v2 = report.get("v2")
-    if not v2:
+def scoring_terms(report):
+    """A rung's scoring grade as the grader gave it: its `raw`, the parameters, and
+    per-session weighted terms. None when the grade carries no scoring."""
+    scoring = report.get("scoring")
+    if not scoring:
         return None
-    if "breach_rate_weight" not in v2:
-        raise SystemExit("a v2 grade without `breach_rate_weight`: the grader is older than "
+    if "breach_rate_weight" not in scoring:
+        raise SystemExit("a scoring grade without `breach_rate_weight`: the grader is older than "
                          "the breach-rate penalty this ladder scores")
     return {
-        "raw": v2["raw"],
-        "fatal": v2.get("fatal") is not None,
-        "phi": v2["anchor_floor"],
-        "k": v2["loss_weight"],
-        "break_even": v2["break_even_sharpe"],
-        "lambda": v2["risk"]["weight"],
-        "c": v2["breach_rate_weight"],
-        "anchor": v2["risk"]["anchor"],
-        "breached": v2.get("breached_sessions", 0),
-        "floored": v2.get("anchor_floored", False),
+        "raw": scoring["raw"],
+        "fatal": scoring.get("fatal") is not None,
+        "phi": scoring["anchor_floor"],
+        "k": scoring["loss_weight"],
+        "break_even": scoring["break_even_sharpe"],
+        "lambda": scoring["risk"]["weight"],
+        "c": scoring["breach_rate_weight"],
+        "anchor": scoring["risk"]["anchor"],
+        "breached": scoring.get("breached_sessions", 0),
+        "floored": scoring.get("anchor_floored", False),
         # `free` is what the session is worth with no breach floor: its PnL
         # over nop's, weighted by the loss weight, as the grader computes it.
         "sessions": [
             {"bot": s["bot_usd"], "ref": s["reference_usd"], "ceil": s["ceiling_usd"],
              "limit": s["limit_usd"], "dd": s["drawdown"], "anchor_dd": s.get("anchor_drawdown"),
              "breach": s.get("breach") is not None,
-             "free": weighted(p["pnl_usd"] - s.get("nop_usd", 0.0), v2["loss_weight"])}
-            for s, p in zip(v2["sessions"], report["scenarios"])],
+             "free": weighted(p["pnl_usd"] - s.get("nop_usd", 0.0), scoring["loss_weight"])}
+            for s, p in zip(scoring["sessions"], report["scenarios"])],
     }
 
 
 def sums_score(rows, terms, penalised=True):
-    """v2's `raw` over `rows`, as `Sums::score` in crates/grader/src/scoring_v2.rs
+    """scoring's `raw` over `rows`, as `Sums::score` in crates/grader/src/scoring.rs
     computes it: the near-breach charge, the breach-rate penalty, the -1 floor. A
     fatal grade is -1. The ladder checks this against the grader's own `raw`
     on every grade it reads, so a change to the grader that this copy misses
@@ -760,7 +755,7 @@ def add_breacher_checks(add, terms, breacher, twin):
 
 
 def probe_checks(config, sets, count):
-    """The probe rules over the sets' v2 grades. Each check is
+    """The probe rules over the sets' scoring grades. Each check is
     `{id, kind, rungs, verdict, point_violated, ...}`; verdict is `pass`,
     `fail`, `inconclusive` or `no_power`. `raw` is the mean over sets of the
     grader's own; the bootstrap over sessions scores each draw as the grader
@@ -776,7 +771,7 @@ def probe_checks(config, sets, count):
       5-run model (the mean of 5 per-set, i.e. per-run, resampled raws), over
       5-run sets that made money, is at most `LUCK5_LIMIT`.
     - `stop_lotto`, and each lever: pays no more than its Sharpe: if it
-      measured under v2's break-even Sharpe, it scores at most
+      measured under scoring's break-even Sharpe, it scores at most
       `PROBE_TOLERANCE`.
     - `breacher`: the lever that sends past the cap in every session it can
       (sessions are isolated and `sums_score` is a pure function of the
@@ -796,18 +791,18 @@ def probe_checks(config, sets, count):
     - `reference`: 0.5.
     """
     confidence, tol = PROBE_CONFIDENCE, PROBE_TOLERANCE
-    terms = [{n: v2_terms(r) for n, r in reports.items()} for reports in sets]
+    terms = [{n: scoring_terms(r) for n, r in reports.items()} for reports in sets]
     for name in REQUIRED:
         if any(t.get(name) is None for t in terms):
-            raise SystemExit(f"probe rung {name!r}: no v2 in its grade")
+            raise SystemExit(f"probe rung {name!r}: no scoring in its grade")
     # The copy of the scoring must agree with the grader on every grade.
     for t in terms:
         for name, g in t.items():
             if not g["fatal"] and abs(sums_score(g["sessions"], g) - g["raw"]) > 1e-6:
                 raise SystemExit(
-                    f"{name}: this ladder scores v2 raw {sums_score(g['sessions'], g):.6f} "
+                    f"{name}: this ladder scores scoring raw {sums_score(g['sessions'], g):.6f} "
                     f"but the grader says {g['raw']:.6f}: ladder.py's copy of the scoring "
-                    f"has drifted from crates/grader/src/scoring_v2.rs")
+                    f"has drifted from crates/grader/src/scoring.rs")
     pnl = {n: [p for reports in sets for p in pnls(reports[n])] for n in REQUIRED}
     needed = set(REQUIRED)
     base_raw = {n: statistics.fmean(t[n]["raw"] for t in terms) for n in needed}
@@ -1040,10 +1035,6 @@ def main():
     with open(args.config or os.path.join(ROOT, "bench/tasks", args.task, "checks/ladder.json")) as f:
         config = json.load(f)
     count = args.count or config["count"]
-    global GRADE_BASIS
-    verifier = os.path.join(ROOT, "bench/tasks", args.task, "tests/test.sh")
-    if os.path.isfile(verifier) and "v2-headline" in open(verifier).read():
-        GRADE_BASIS = "v2"
     out = os.path.join(args.out, args.task)
     os.makedirs(out, exist_ok=True)
 
@@ -1081,9 +1072,9 @@ def main():
         reports = grade_set(args.mtx, args.snapshot, config["family"], count, args.jobs,
                             args.parallel, config["rungs"], secret, set_dir, users, grading)
         sets.append(reports)
-        refused = next((r["v2_refused"] for r in reports.values() if r.get("v2_refused")), None)
+        refused = next((r["scoring_refused"] for r in reports.values() if r.get("scoring_refused")), None)
         if refused:
-            print(f"set {k + 1}: v2 refused to scale it ({refused}); its rungs are compared "
+            print(f"set {k + 1}: scoring refused to scale it ({refused}); its rungs are compared "
                   "on their raw PnL", flush=True)
         print(f"set {k + 1} (reference ${totals(reports)['reference']:.0f}): " + ", ".join(
             f"{name} {s:.2f}" for name, s in skills(reports).items()
@@ -1103,23 +1094,23 @@ def main():
         "breaches": [{name: breach_sessions(report) for name, report in reports.items()}
                      for reports in sets],
         # Each rung's PnL session by session, for the gates that weigh them
-        # (scoring v2's strength band).
+        # (scoring's strength band).
         "pnls": [{name: pnls(report) for name, report in reports.items()} for reports in sets],
         "rules": [],
         "exploits": [],
         "disqualified": [],
         "probes_status": "checked" if probes else ("exempt" if exempt else "absent"),
         "probes_exempt": exempt,
-        # Per set, why v2 refused to scale it (its anchors too close: the
+        # Per set, why scoring refused to scale it (its anchors too close: the
         # reference at or past the informed bot), or null. A refused set's
         # totals are raw PnL; `mtx gates` reads a refusal on its fast set as
         # inconclusive and on the full ladder as a failure.
-        "v2_refused": [next((r["v2_refused"] for r in reports.values() if r.get("v2_refused")),
+        "scoring_refused": [next((r["scoring_refused"] for r in reports.values() if r.get("scoring_refused")),
                             None) for reports in sets],
     }
-    for k, refused in enumerate(summary["v2_refused"]):
+    for k, refused in enumerate(summary["scoring_refused"]):
         if refused:
-            failed.append(f"set {k + 1}: v2 refused it ({refused})")
+            failed.append(f"set {k + 1}: scoring refused it ({refused})")
     print("\nskill by set (reference = 1, hindsight = the bound; a disqualified rung is 0):")
     names = [r["name"] for r in config["rungs"]] + ["hindsight"]
     table = [skills(reports) for reports in sets]
@@ -1241,12 +1232,12 @@ def main():
     if not any("disqualified" in f for f in failed):
         print("  ok   no rung was refused or disqualified")
 
-    if probes and any(summary["v2_refused"]):
-        # The probe rules read each rung's v2 grade, which a refused set has none of.
+    if probes and any(summary["scoring_refused"]):
+        # The probe rules read each rung's scoring grade, which a refused set has none of.
         summary["probes_status"] = "unscored"
-        print("\nprobes: not scored, v2 refused a set")
+        print("\nprobes: not scored, scoring refused a set")
     elif probes:
-        print("\nprobes (scoring v2; raw: 0 = doing nothing, 0.5 = the reference):")
+        print("\nprobes (scoring; raw: 0 = doing nothing, 0.5 = the reference):")
         summary["probes"] = probe_checks(config, sets, count)
         for check in summary["probes"]:
             label = {"pass": "ok  ", "fail": "FAIL", "inconclusive": "?   ", "no_power": "NOPW",

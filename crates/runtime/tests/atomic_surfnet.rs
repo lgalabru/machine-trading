@@ -19,7 +19,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use mtx_core::mandate::{InstrumentRef, Kind};
+use mtx_core::mandate::{MarketKind, MarketRef};
 use mtx_kit::{
     Action, AmountUnit, Planned, SendState, Side, TxOptions,
     chain::{ChainClient, RpcChainClient, token},
@@ -60,9 +60,9 @@ async fn a_flash_funded_cycle_lands_whole_or_not_at_all() {
     fund(&client, &trader.pubkey()).await;
     let chain: Arc<dyn ChainClient> = client.clone();
 
-    let reserve = InstrumentRef {
+    let reserve = MarketRef {
         venue: "kamino".into(),
-        kind: Kind::MoneyMarket,
+        kind: MarketKind::Lending,
         symbol: "SOL".into(),
     };
     let kamino = Kamino::connect(&url, std::slice::from_ref(&reserve))
@@ -117,7 +117,10 @@ async fn a_flash_funded_cycle_lands_whole_or_not_at_all() {
     let loose = route(&orca, &raydium, usdc, usdc / LOAN_SOL * 1.05);
     let state = send(&seats, &loose).await;
     assert!(
-        matches!(state, SendState::Landed(_) | SendState::Delayed),
+        matches!(
+            state,
+            SendState::Landed(_) | SendState::Submitted(_) | SendState::Delayed
+        ),
         "a loose route lands: {state:?}"
     );
     let after = landed(&chain, &trader.pubkey(), before).await;
@@ -137,24 +140,27 @@ async fn a_flash_funded_cycle_lands_whole_or_not_at_all() {
     // table of the pools' accounts.)
     let sale = Planned {
         line: 0,
-        action: Action::Swap {
+        action: Action::Pool(mtx_kit::PoolAction::Swap {
             side: Side::Ask,
             amount: 0.1,
             unit: AmountUnit::Base,
             limit: 1.0,
-        },
+        }),
         ..loose[1].clone()
     };
     let push = Planned {
         client_id: None,
         expires_slot: None,
         line: 1,
-        action: Action::PushPrice,
+        action: Action::Lending(mtx_kit::LendingAction::PushPrice),
         ..loose[0].clone()
     };
     let state = send(&seats, &[sale, push]).await;
     assert!(
-        matches!(state, SendState::Landed(_) | SendState::Delayed),
+        matches!(
+            state,
+            SendState::Landed(_) | SendState::Submitted(_) | SendState::Delayed
+        ),
         "a push and a swap land: {state:?}"
     );
     let pushed = landed(&chain, &trader.pubkey(), after).await;
@@ -181,27 +187,27 @@ fn route(orca: &Pool, raydium: &Pool, usdc: f64, limit: f64) -> Vec<Planned> {
         line(
             0,
             "kamino:money-market:SOL".into(),
-            Action::Flash { amount: LOAN_SOL },
+            Action::Lending(mtx_kit::LendingAction::Flash { amount: LOAN_SOL }),
         ),
         line(
             1,
             orca.instrument.to_string(),
-            Action::Swap {
+            Action::Pool(mtx_kit::PoolAction::Swap {
                 side: Side::Ask,
                 amount: LOAN_SOL,
                 unit: AmountUnit::Base,
                 limit: 1.0,
-            },
+            }),
         ),
         line(
             2,
             raydium.instrument.to_string(),
-            Action::Swap {
+            Action::Pool(mtx_kit::PoolAction::Swap {
                 side: Side::Bid,
                 amount: usdc,
                 unit: AmountUnit::Quote,
                 limit,
-            },
+            }),
         ),
     ]
 }
@@ -231,9 +237,9 @@ async fn pool(
     address: Pubkey,
     trader: &Keypair,
 ) -> (Pool, PoolSeat) {
-    let instrument = InstrumentRef {
+    let instrument = MarketRef {
         venue: venue.into(),
-        kind: Kind::Amm,
+        kind: MarketKind::Amm,
         symbol: address.to_string(),
     };
     let amm = Amm::connect(venue, chain.clone(), std::slice::from_ref(&instrument))

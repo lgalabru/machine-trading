@@ -786,7 +786,7 @@ pub(crate) mod tests {
                 .to_string(),
             )
             .unwrap();
-            let mut report = json!({"reward": 0.5, "scenarios": []});
+            let mut report = json!({"headline": "headline", "reward": 0.5, "scoring": {"raw": 0.5}, "scenarios": []});
             report["versions"] = json!({"task_fingerprint": fp, "scoring_hash": sc});
             std::fs::write(trial.join("verifier/report.json"), report.to_string()).unwrap();
         }

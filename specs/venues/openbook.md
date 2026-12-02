@@ -7,7 +7,9 @@ permissionless central limit order book on Solana, program
 `opnb2LAfJYbRMAHHvqjCwQxanZn7ReEHp1k81EohpZb`. Anyone can create a
 market, so a market is identified by its address, not its name.
 
-## Instruments
+<a id="instruments"></a>
+
+## Markets
 
 | Reference | Meaning |
 | --- | --- |

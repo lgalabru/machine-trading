@@ -9,6 +9,6 @@ ENV MTX_SNAPSHOT=/opt/mtx/snapshots/atomic-arb-2026-11-21
 ENV MTX_TASK=liquidation-flash
 # mtx-practice grades practice with the verifier's scoring (tests/test.sh),
 # written by `mtx task sync`.
-ENV MTX_PRACTICE_SCORING="--scoring v2-headline --v2-sessions"
+ENV MTX_PRACTICE_SCORING="--scoring headline --scoring-sessions"
 COPY practice/ /opt/mtx/practice/
 WORKDIR /app

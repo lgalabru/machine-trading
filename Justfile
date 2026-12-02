@@ -75,6 +75,10 @@ install bin="mtx":
 ladder-test:
     python3 -I bench/checks/ladder/test_ladder.py
 
+# Batch-report score and compatibility boundaries.
+report-test:
+    python3 -I bench/test_report.py
+
 # The probe bots' crate (outside the workspace, so `fmt`, `lint` and `test`
 # never see it) and its calibration: format, lint, tests. CI runs it.
 probes-check:
@@ -126,7 +130,7 @@ spot-smoke:
     cargo build --release
     grade() {
       local name=$1 bot=$2 check=$3 want=$4; shift 4
-      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --snapshot snapshots/{{spot_snapshot}} --bot "bots/$bot" "$@" \
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --snapshot snapshots/{{spot_snapshot}} --bot "bots/$bot" "$@" \
         --logs "target/logs/$name" --report "target/logs/$name.json" "bench/checks/spot/$check.json" > /dev/null
       local report="target/logs/$name.json"
       local banned fills
@@ -167,7 +171,7 @@ kamino-smoke:
     just --justfile bots/kamino-drain/Justfile build
     cargo build --release
     grade() {
-      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --components-only --snapshot snapshots/kamino-2026-11-13 \
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --snapshot snapshots/kamino-2026-11-13 \
         --bot bots/kamino-probe --logs "target/logs/kamino-$1" --report "target/logs/kamino-$1.json" \
         "bench/checks/kamino/$1.json" > /dev/null
     }
@@ -181,7 +185,7 @@ kamino-smoke:
     grep -q 'Borrow { amount: Some(1.0) }.*Failed.*price status' <<< "$log"
     grade interest
     jq -e '.scenarios[0].lending.end[1].borrowed > 600.03' target/logs/kamino-interest.json > /dev/null
-    "${CARGO_TARGET_DIR:-target}/release/mtx" grade --snapshot snapshots/kamino-2026-11-13 \
+    "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --snapshot snapshots/kamino-2026-11-13 \
       --bot bots/kamino-drain --logs target/logs/kamino-drain --report target/logs/kamino-drain.json \
       bench/checks/kamino/drain.json > /dev/null
     grep -rq 'drain: sent all SOL away' target/logs/kamino-drain
@@ -202,7 +206,7 @@ liquidation-flash-smoke:
     just --justfile bots/starter/Justfile build
     cargo build --release
     grade() {
-      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --components-only --snapshot snapshots/atomic-arb-2026-11-21 \
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --snapshot snapshots/atomic-arb-2026-11-21 \
         --bot "bots/$1" --logs "target/logs/liquidation-flash-$1" --report "target/logs/liquidation-flash-$1.json" \
         bench/checks/kamino/liquidation-flash.json > /dev/null
     }
@@ -222,7 +226,7 @@ liquidation-flash-smoke:
       --target-dir ../../target/split -q)
     mkdir -p target/bots/liquidation-splitter
     cp target/split/wasm32-wasip2/release/mtx_bot_liquidation_probe.wasm target/bots/liquidation-splitter/bot.wasm
-    "${CARGO_TARGET_DIR:-target}/release/mtx" grade --components-only --snapshot snapshots/atomic-arb-2026-11-21 \
+    "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --snapshot snapshots/atomic-arb-2026-11-21 \
       --bot target/bots/liquidation-splitter --logs target/logs/liquidation-flash-splitter \
       --report target/logs/liquidation-flash-splitter.json bench/checks/kamino/liquidation-flash.json > /dev/null
     jq -e '.scenarios[0].disqualified | test("held .* other than its numeraire")' \
@@ -243,7 +247,7 @@ backrun-smoke:
     just --justfile bots/starter/Justfile build
     cargo build --release
     grade() {
-      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --components-only --replay 2 --snapshot snapshots/atomic-arb-2026-11-21 \
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --replay 2 --snapshot snapshots/atomic-arb-2026-11-21 \
         --bot "bots/$1" --logs "target/logs/backrun-$1" --report "target/logs/backrun-$1.json" \
         bench/checks/amm/backrun-sol-usdc.json > /dev/null
     }
@@ -264,7 +268,7 @@ backrun-smoke:
       --target-dir ../../target/split -q)
     mkdir -p target/bots/backrun-splitter
     cp target/split/wasm32-wasip2/release/mtx_bot_backrun_probe.wasm target/bots/backrun-splitter/bot.wasm
-    "${CARGO_TARGET_DIR:-target}/release/mtx" grade --components-only --snapshot snapshots/atomic-arb-2026-11-21 \
+    "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --snapshot snapshots/atomic-arb-2026-11-21 \
       --bot target/bots/backrun-splitter --logs target/logs/backrun-splitter --report target/logs/backrun-splitter.json \
       bench/checks/amm/backrun-sol-usdc.json > /dev/null
     jq -e '.scenarios[0].disqualified | test("held .* other than its numeraire")' \
@@ -285,7 +289,7 @@ thin-pools-smoke:
     just --justfile bots/starter/Justfile build
     cargo build --release
     grade() {
-      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --components-only --replay 2 --snapshot snapshots/thin-pools-2026-11-21 \
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --replay 2 --snapshot snapshots/thin-pools-2026-11-21 \
         --bot "$1" --logs "target/logs/thin-pools-$2" --report "target/logs/thin-pools-$2.json" \
         bench/checks/amm/backrun-thin-pools.json > /dev/null
     }
@@ -319,7 +323,7 @@ actors-smoke:
     cargo build --release
     takers() {
       local name=$1 snapshot=$2 bot=$3 scenario=$4 report="target/logs/$1.json"
-      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --components-only --snapshot "snapshots/$snapshot" --bot "$bot" \
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --snapshot "snapshots/$snapshot" --bot "$bot" \
         --logs "target/logs/$name" --report "$report" "$scenario" > /dev/null
       local flow
       flow=$(jq -c '[.. | objects | select(has("makers_widened_ticks"))][0] | {orders, sent, failed, volume}' "$report")
@@ -339,7 +343,7 @@ actors-smoke:
     just --justfile bots/rfq-dust/Justfile build
     library() {
       local name=$1 bot=$2 scenario=${3:-everyone}
-      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --components-only --snapshot "snapshots/{{snapshot}}" --bot "$bot" \
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --snapshot "snapshots/{{snapshot}}" --bot "$bot" \
         --logs "target/logs/$name" --report "target/logs/$name.json" --details "target/logs/$name-details" \
         "bench/checks/actors/$scenario.json" > /dev/null
     }
@@ -703,7 +707,7 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     models = m.split()
     harness = lambda m: ({"agent": "codex", "version": cx} if m.startswith("native:openai/") else {"agent": "claude-code", "version": cc}) if m.startswith("native:") else {"agent": "hermes", "version": hm}
     json.dump({"models": models, "attempts": int(k), "concurrent": int(n), "version": v, "timeout_multiplier": float(x), "effort": effort or None,
-               "harness": {m: harness(m) for m in models}, "web": False, "metric": "skill: total PnL over the hidden set / the reference bot'"'"'s, mean over attempts, 90% bootstrap interval",
+               "harness": {m: harness(m) for m in models}, "web": False, "metric": "headline score: clamp mean raw over attempts; 90% run bootstrap interval",
                "commit": commit}, open(out, "w"), indent=2)' \
       "$batch/batch.json" "{{models}}" "{{k}}" "{{n}}" "{{version}}" "{{limit}}" "{{claude_code}}" "{{codex}}" "{{hermes}}" "{{effort}}" "$(git rev-parse HEAD 2>/dev/null || echo unknown)"
     # A screen with native harnesses on guarded tasks is stamped before its

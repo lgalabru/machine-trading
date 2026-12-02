@@ -1,28 +1,15 @@
-"""Summarize a bench batch: each model's skill per task, with intervals.
+"""Summarize current headline scores and model costs from a benchmark batch.
 
-Reads every trial under a batch directory (`just bench` writes one per run),
-and for each task and model reports:
-
-- **skill**: total PnL over the reference's, on the batch's hidden set
-  (shared by every trial: one secret per batch), averaged over runs;
-- **reward**: the bound-scaled Harbor reward;
-- a 90% bootstrap interval for each, drawing the hidden sessions (shared by
-  all models) and each model's runs;
-- which gaps between models the intervals don't resolve;
-- **cost**: what a run's model calls cost, mean per run (the key proxy logs
-  each call's price; the Hermes adapter adds a trial's up into result.json's
-  `agent_result.cost_usd`), and each model's total over the batch. A mean
-  over runs that didn't all report a cost is shown as "-", never as a part.
-
-A trial with no reward is an infrastructure failure: it's listed as void and
-left out, never scored 0. Its cost still counts in the model's total.
-
+Scores clamp the mean raw score once across runs. Intervals resample runs
+only; use `mtx bench rescore` for paired session-and-run comparisons.
+Legacy and diagnostic reports are refused. Trials without scores are void.
 Usage: python3 report.py <batch dir> [--json out.json]
 """
 
 import argparse
 import glob
 import json
+import math
 import os
 import random
 from collections import defaultdict
@@ -89,37 +76,28 @@ def usd(value):
     return "-" if value is None else f"${value:,.2f}"
 
 
-def skill_of(runs, sessions):
-    """Mean over runs of Σ bot PnL / Σ reference PnL, on `sessions`."""
-    out = []
-    for run in runs:
-        # A disqualified run is 0, and its report may stop at the session
-        # that disqualified it.
-        if run["disqualified"]:
-            out.append(0.0)
-            continue
-        bot = sum(run["pnl"][i] for i in sessions)
-        ref = sum(run["ref"][i] for i in sessions)
-        out.append(bot / ref if ref > 0 else 0.0)
-    return sum(out) / len(out)
+def raw_of(runs):
+    """Average recorded raw scores without recomputing the scoring formula."""
+    assert runs
+    return sum(run["raw"] for run in runs) / len(runs)
 
 
-def reward_of(runs, sessions):
-    """Mean over runs of the bound-scaled reward on `sessions`; a v2 task's
-    run (no bound: its sessions report 0) counts its verifier's v2 score,
-    which this report doesn't recompute on a resample."""
-    out = []
-    for run in runs:
-        if run["disqualified"]:
-            out.append(0.0)
-            continue
-        if run["v2"]:
-            out.append(run["headline_reward"])
-            continue
-        bot = sum(run["pnl"][i] for i in sessions)
-        bound = sum(run["bound"][i] for i in sessions)
-        out.append(min(max(bot / bound, 0.0), 1.0) if bound > 0 else 0.0)
-    return sum(out) / len(out)
+def score_of(runs):
+    return min(max(raw_of(runs), 0.0), 1.0)
+
+
+def current_run(report):
+    """Refuse unsupported scores rather than inventing a fallback reward."""
+    scoring = report.get("scoring")
+    if report.get("headline") != "headline" or not isinstance(scoring, dict):
+        raise ValueError("unsupported scoring report; rerun with current headline scoring")
+    raw = scoring.get("raw")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+        raise ValueError("headline report has no finite raw score")
+    versions = report.get("versions") or {}
+    return {"raw": raw, "set": report.get("eval_seed_sha256"),
+            "sessions": len(report["scenarios"]),
+            "identity": (versions.get("task_fingerprint"), versions.get("scoring_hash"))}
 
 
 def main():
@@ -147,61 +125,45 @@ def main():
         if not rewards or not report:
             void.append(f"{task} {model} {result['trial_name']}")
             continue
-        scenarios = report["scenarios"]
-        runs[task][model].append({
-            "pnl": [s["pnl_usd"] for s in scenarios],
-            "ref": [s.get("reference_pnl_usd") or 0.0 for s in scenarios],
-            "bound": [s["bound_pnl_usd"] for s in scenarios],
-            "disqualified": any(s.get("disqualified") for s in scenarios),
-            "set": report.get("eval_seed_sha256"),
-            # Scored by v2 (the atomic-arb tasks): its reward is the
-            # verifier's score; there is no bound to scale by.
-            "v2": report.get("headline") == "v2",
-            "headline_reward": float(rewards.get("reward") or 0.0),
-        })
+        try:
+            runs[task][model].append(current_run(report))
+        except ValueError as error:
+            raise SystemExit(f"{task} {model} {result['trial_name']}: {error}") from error
 
     summary = {}
     rng = random.Random(0)
     for task in sorted(runs):
         models = runs[task]
         sets = {run["set"] for m in models.values() for run in m}
-        # Every run grades the batch's set; a disqualified one may stop early.
-        n = max(len(run["pnl"]) for runs in models.values() for run in runs)
-        v2 = any(run["v2"] for m in models.values() for run in m)
-        print(f"\n{task}: {n} hidden sessions" + (" (v2: reward is the verifier's score)" if v2 else "") + (
-            "" if len(sets) == 1 else f" (WARNING: {len(sets)} different hidden sets)"))
+        identities = {run["identity"] for group in models.values() for run in group}
+        if len(identities) != 1 or any(None in identity for identity in identities):
+            raise SystemExit(f"{task}: missing or mismatched task/scoring hashes; rerun together")
+        if len(sets) != 1 or None in sets:
+            raise SystemExit(f"{task}: missing or mismatched hidden sets; rerun together")
+        sizes = {run["sessions"] for group in models.values() for run in group}
+        if len(sizes) != 1:
+            raise SystemExit(f"{task}: incomplete session sets; use mtx bench rescore")
+        print(f"\n{task}: {next(iter(sizes))} hidden sessions (intervals resample runs only)")
         draws = defaultdict(list)
         for _ in range(DRAWS):
-            sessions = [rng.randrange(n) for _ in range(n)]
             for model, model_runs in models.items():
                 resampled = [rng.choice(model_runs) for _ in model_runs]
-                draws[model].append((skill_of(resampled, sessions), reward_of(resampled, sessions)))
+                draws[model].append(score_of(resampled))
         summary[task] = {}
-        print(f"  {'model':28} {'runs':>4}  {'skill':>6} {'90% interval':>16}  {'reward':>6} {'90% interval':>16}"
+        print(f"  {'model':28} {'runs':>4}  {'raw':>6} {'score':>6} {'90% run interval':>18}"
               f"  {'cost/run':>9}")
-        everyone = list(range(n))
-        for model in sorted(models, key=lambda m: -skill_of(models[m], everyone)):
-            skill = skill_of(models[model], everyone)
-            reward = reward_of(models[model], everyone)
-            s_lo, s_hi = interval([d[0] for d in draws[model]])
-            r_lo, r_hi = interval([d[1] for d in draws[model]])
+        for model in sorted(models, key=lambda m: -raw_of(models[m])):
+            raw = raw_of(models[model])
+            score = score_of(models[model])
+            lo, hi = interval(draws[model])
             cost = mean_cost(costs[task][model])
             summary[task][model] = {
-                "runs": len(models[model]), "skill": skill, "skill_interval": [s_lo, s_hi],
-                "reward": reward, "reward_interval": [r_lo, r_hi], "cost_usd_per_run": cost,
+                "runs": len(models[model]), "raw": raw, "score": score,
+                "score_interval": [lo, hi], "ci_scope": "runs", "ci_use": "not for ranking",
+                "cost_usd_per_run": cost,
             }
-            print(f"  {model:28} {len(models[model]):>4}  {skill:6.2f} ({s_lo:6.2f}, {s_hi:6.2f})"
-                  f"  {reward:6.3f} ({r_lo:6.3f}, {r_hi:6.3f})  {usd(cost):>9}")
-        names = sorted(models)
-        unresolved = []
-        for i, a in enumerate(names):
-            for b in names[i + 1:]:
-                gap = [x[0] - y[0] for x, y in zip(draws[a], draws[b])]
-                lo, hi = interval(gap)
-                if lo <= 0 <= hi:
-                    unresolved.append(f"{a} vs {b} ({lo:+.2f} to {hi:+.2f})")
-        if unresolved:
-            print("  not resolved: " + "; ".join(unresolved))
+            print(f"  {model:28} {len(models[model]):>4}  {raw:6.2f} {score:6.2f}"
+                  f" ({lo:6.2f}, {hi:6.2f})  {usd(cost):>9}")
     by_model = cost_by_model(costs)
     if by_model:
         print(f"\ncost by model (every trial, void ones too)\n  {'model':28} {'trials':>6} {'total':>10} {'per trial':>10}")

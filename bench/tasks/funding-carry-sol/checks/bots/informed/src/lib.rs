@@ -1,4 +1,4 @@
-//! Informed bot (scoring v2's 1): the reference's carry desk, told the
+//! Informed bot (scoring's 1): the reference's carry desk, told the
 //! session's latent state (`MTX_REGIME`): the premium's process (its level
 //! for the session, its spread around it and its half-life), funding's
 //! settings, the flow's pace and the arbitrageur's.
@@ -9,7 +9,7 @@
 //! the session (the level times the seconds left over the period, plus what
 //! the premium's distance from the level still pays while it fades), takes
 //! off what getting in costs, and weighs what is left against the index's
-//! risk as scoring v2 weighs losses (1.5 times): it holds the cap when that
+//! risk as scoring weighs losses (1.5 times): it holds the cap when that
 //! pays, less as it thins, nothing when it doesn't, against a discount the
 //! other way. It only adds, like the reference, and flattens past the same
 //! drawdown. Its loss budget is what the carry pays plus one standard
@@ -34,7 +34,7 @@ pub const ENTRY_COST_BPS: f64 = 7.0;
 /// The index's sd a second, bp: SOL's calibration
 /// (`fair_value.per_second_sd`, 8.22e-5), for the median session.
 pub const INDEX_SD_BPS_PER_S: f64 = 0.822;
-/// How scoring v2 weighs a loss against a gain.
+/// How scoring weighs a loss against a gain.
 pub const LOSS_WEIGHT: f64 = 1.5;
 /// The loss-weighted edge, bp, at which it holds the whole cap.
 pub const FULL_EDGE_BPS: f64 = 4.0;

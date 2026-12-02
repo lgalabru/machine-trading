@@ -313,7 +313,7 @@ pub async fn start(spec: BotSpec<'_>) -> Result<WasmBot, String> {
     // own read simulates against its account, which a shadow strategy's
     // key may not have yet.
     let seats: Vec<Box<dyn Seat>> = vec![Box::new(
-        PerpSeat::new(market.instrument().to_string(), trader)
+        PerpSeat::new(market.market_ref().to_string(), trader)
             .host_exits(exit_trader)
             .pooled(pooled)
             .reading_top(reads.clone()),
@@ -321,7 +321,7 @@ pub async fn start(spec: BotSpec<'_>) -> Result<WasmBot, String> {
     let markets = mtx_kit::VenueInfo::of_perp_markets(
         spec.mandate,
         [(
-            market.instrument().clone(),
+            market.market_ref().clone(),
             Some(market.address().to_string()),
         )],
     );

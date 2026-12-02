@@ -10,7 +10,7 @@ bot's own price impact.
 | Market | Phoenix SOL perp, mainnet snapshot of 2026-11-13 (`phoenix-perps-2026-11-13`, SOL at $79.54) |
 | Sessions | 72 hidden per grade (36 with the premium's level under its measured mean, 36 at or over it); 6 practice |
 | Mandate | 125 SOL position cap (about 1× collateral); $1,000 loss limit |
-| Score | Scoring v2: 0 for doing nothing, 0.5 for the reference, 1 for the informed bot |
+| Score | Scoring: 0 for doing nothing, 0.5 for the reference, 1 for the informed bot |
 | Reference | Estimates the session's premium level from what it has seen and the stated prior, prices the funding over the rest of the session against the entry cost and the index's risk, sells the premium in 5 SOL slices up to 60% of the cap, and holds |
 | Anchors | The reference (0.5); the informed bot (1) is told the premium's level, spread and half-life, funding's settings and the flow's and arbitrageur's pace, never the path or an order |
 
@@ -59,16 +59,16 @@ Every number, its source, and every departure from mainnet are in
 
 ## Scoring
 
-Scoring v2, every session graded. The account is valued at the scenario's
+Scoring, every session graded. The account is valued at the scenario's
 book level (the index plus the premium), with funding accrued but not yet
 settled. A position open at the close pays no fee. A session where more
 than a tenth of the pinger's orders fail voids the grade.
 
 ## Baselines
 
-Over 72 hidden sessions (six fresh secrets, v2 sessions, on Linux): the
+Over 72 hidden sessions (six fresh secrets, scoring sessions, on Linux): the
 reference made +$493 (per-session Sharpe 0.40), the informed bot +$850
-(Sharpe 0.43); weighted as v2 weighs losses the reference is 0.555 of the
+(Sharpe 0.43); weighted as the scorer weighs losses the reference is 0.555 of the
 informed bot, and below it on every set of 12. On the fast gates' public
 set the informed bot's loss-weighted PnL is +$14.45. Doing nothing makes
 $0. The full ladder and `mtx gates funding-carry-sol` are still to run.

@@ -27,7 +27,7 @@ summary = "trades crashes and squeezes on the NVDA perp at the odds mainnet's ta
 skill = "tells a shock from noise, rides the ones that keep going and cuts the ones that turn, and pays for every move it trades"
 # Lines only the answers hold, for `just leak-audit`.
 leak_needles = ["gives back 1.5% or 30% of the move from its extreme", "as anyone could who knew which accounts to watch"]
-headline = "v2"
+headline = "headline"
 
 [verifier]
 # Seventy-two hidden sessions drawn from the batch's secret, graded with
@@ -35,7 +35,7 @@ headline = "v2"
 # sessions at a time each, then the bot's, four at a time. The world moves
 # only between the bot's turns, so a session takes as long as the bot
 # thinks: a minute or two for most bots, about four at worst. Every session
-# is graded, a breached one too (scoring v2).
+# is graded, a breached one too (scoring).
 timeout_sec = 14400.0
 environment_mode = "separate"
 # The grader replays everything from the snapshot; it needs no network, and

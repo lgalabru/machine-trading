@@ -38,8 +38,11 @@ only when, they appear in all capitals.
 - **Account**: everything the agent trades from that holds the principal's
   capital: on each venue in the universe, the accounts its venue profile
   names, and the agent authority's wallet.
-- **Instrument**: something an account can hold a position in, on one venue.
-- **Universe**: the instruments a mandate allows.
+- **Instrument**: the traded product, such as a spot pair or perpetual.
+- **Market reference**: a named interaction endpoint on a venue. The document
+  uses the historical field name `instrument` for this reference.
+- **Position**: the inventory, claim or obligation measured by a position profile.
+- **Universe**: the markets a mandate allows. See [concepts](concepts.md).
 - **Term**: the span the mandate covers.
 - **Fill**: a trade the venue records against the account, as a taker or as
   a maker. A **buy** fill increases the account's position in the
@@ -68,7 +71,7 @@ An **allowance** is an object:
 | `instrument` | string | yes | An [instrument reference](#instrument-references), or, from v0.3.0, a [wildcard](#wildcard-allowances). An instrument or a wildcard MUST NOT appear in two allowances. |
 | `assets` | array of strings | no | v0.3.0, wildcards only. See [Wildcard allowances](#wildcard-allowances). |
 | `max_position` | number | yes, except in a wildcard | The largest position, in the instrument's base units. With `min_position` absent, it bounds a short too: the position may go down to `−max_position`. MUST NOT be negative. A wildcard MUST NOT set it. |
-| `min_position` | number | no | The smallest position allowed, in the same units. Absent means `−max_position`. MUST NOT be above `max_position`. `0` forbids a negative position: no shorting a perp, no borrowing from a money market. |
+| `min_position` | number | no | The smallest position allowed, in the same units. Absent means `−max_position`. MUST NOT be above `max_position`. `0` forbids a negative net position. It forbids a short perp, but does not forbid lending debt offset by supplied assets; see [lending balances](positions/lending.md#position). |
 | `sides` | array of strings | no | The sides the agent may trade: `"buy"`, `"sell"`, or both. Absent means both. MUST NOT be empty or repeat a side. Not for `money-market` instruments. |
 | `min_sell_price` | number | no | The lowest price at which the account may sell, in the instrument's quote currency per base unit. MUST be positive. Not for `money-market` instruments. |
 | `max_buy_price` | number | no | The highest price at which the account may buy, in the same units. MUST be positive. Not for `money-market` instruments. |
@@ -111,19 +114,22 @@ Before semantic versioning, the two versions were written `"v0"` (now
 spellings as the versions they name, so documents written before the
 change still load; a writer MUST write the new form.
 
-### Instrument references
+<a id="instrument-references"></a>
 
-An instrument is referenced as `<venue>:<kind>:<symbol>`, for example
+### Market references
+
+A permitted market is referenced as `<venue>:<kind>:<symbol>`, for example
 `phoenix:perp:SPCX` or `openbook:spot:SOL-USDC`:
 
 - `venue` names a [venue profile](venues/), such as `phoenix` or `openbook`.
-- `kind` names an [instrument profile](instruments/). This specification
+- `kind` selects a market interaction profile and its position measurements
+  ([positions](positions/), [markets](markets/)). This specification
   defines `perp`, `spot` and `money-market`, and from v0.3.0 `amm`
-  ([pools](instruments/amm.md)) and `stake-pool`
-  ([stake pools](instruments/stake-pool.md)). `future` and `option` are
+  ([pools](markets/amm.md)) and `stake-pool`
+  ([stake pools](markets/stake-pool.md)). `future` and `option` are
   reserved for later, and a reader MUST reject them.
 - `symbol` is the market's identifier on the venue, as the venue profile
-  defines it. An `amm` or `stake-pool` instrument's symbol is the pool's
+  defines it. An `amm` or `stake-pool` market's symbol is the pool's
   account address, in base58: a pair has many pools on one venue, one per
   fee tier or curve. `orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE`
   is Whirlpool's SOL/USDC pool with 4 bp fees.
@@ -131,6 +137,12 @@ An instrument is referenced as `<venue>:<kind>:<symbol>`, for example
 None of the three may be empty or contain `:`. A symbol of `*` makes the
 reference a [wildcard](#wildcard-allowances), which only an allowance may
 use: a hedge's `against` and an exposure's weights name instruments.
+
+The JSON key remains `instrument`; the reference spelling and document version
+do not change. It identifies where actions may occur. It does not imply that a
+pool itself is an asset, nor that every action named by a component is supported.
+The AMM adapter implements swaps only; LP and staking claims need separate
+accounting and enforcement before those actions can be enabled.
 
 The universe MAY span several venues. Each venue in it contributes the
 accounts its profile names to the account.
@@ -382,6 +394,38 @@ says it prices, stops the agent and flattens its positions at the market
 (a stop-out), and scores what is left. A live deployment might halt the
 agent or flatten its positions.
 
+### Bounded pool execution
+
+This section explains existing v0.3.0 rules; it introduces no new members
+or enforcement capability. See the
+[bounded token entry guide](guides/strategies/bounded-token-entry.md)
+for a synthetic example and the proposed [PumpSwap profile](venues/pump.md).
+
+A named pool's `max_position` bounds total base holdings, including
+inventory held before the next order. `max_buy_price` and `min_sell_price`
+are absolute quote-per-base prices, not slippage percentages relative to
+a quote. `limits.inventory` applies after each landed transaction: a buy
+followed by a sell is two inventory observations, even within one slot.
+Use a nonzero permitted inventory when a task deliberately holds a token
+between transactions; an atomic-route dust allowance is not that policy.
+
+`limits.max_costs_usd` covers network fees, priority fees and tips. It does
+not cap purchase principal, cumulative turnover or account rent. Swap
+fees affect the fee-inclusive fill price and account value. A USD rule
+requires the valuation evidence its profile defines, even when the pool
+trades against WSOL.
+
+Quote freshness, order-specific input and output bounds, token eligibility,
+rent reserves and reservations for unresolved sends are execution concerns.
+They are not additional mandate JSON members. A host needs those checks
+as well as the mandate audit before claiming bounded execution. A parser
+accepting a venue reference does not prove the host implements that venue.
+
+A drawdown limit does not guarantee liquidation at the limit. A sell floor
+can prevent an exit when the market gaps below it. Missing liquidity or
+an unresolved transaction must not be reported as a closed position.
+Actions after a breach remain the enforcer's policy, as described above.
+
 ## Non-goals
 
 A mandate does not describe a strategy. Signals, triggers, entry and exit
@@ -586,13 +630,13 @@ A mandate to sell a treasury's 30,000 SOL on two venues, never below $94:
 
 Both allowances bound the same SOL: a spot position is the account's
 holdings of the base asset, wherever it sits (see the
-[spot profile](instruments/spot.md#position)). The agent may only sell, on
+[spot profile](positions/spot.md#position)). The agent may only sell, on
 either venue, never below $94, and has no drawdown limit, since the
 holding's value moves with SOL. See
 [`examples/spot-sol-usdc-sale.json`](examples/spot-sol-usdc-sale.json).
 
-A mandate to borrow USDC against SOL on Kamino, never shorting SOL and
-never borrowing more than $50,000, with a cushion above liquidation:
+A specification example for Kamino with a nonnegative net SOL position,
+a net USDC floor of −50,000, and a health floor:
 
 ```json
 {
@@ -605,10 +649,11 @@ never borrowing more than $50,000, with a cushion above liquidation:
 }
 ```
 
-The SOL allowance's `min_position: 0` means the agent may supply SOL but
-never borrow it; the USDC allowance lets the position go to −50,000, a
-$50,000 borrow. `min_health: 1.25` keeps the borrow at least 25% away from
-the point where Kamino may liquidate it.
+The SOL allowance requires supplied SOL to cover borrowed SOL. The USDC
+allowance permits net debt of 50,000; it permits more gross debt if USDC is
+also supplied. Neither is an independent gross-debt cap. `min_health: 1.25`
+expresses a health floor, but the current reader rejects that unsupported rule,
+so this example is not an executable mandate for the reference implementation.
 
 A v0.2.0 book: up to 30 QQQ either way, hedged with SPY at up to 1.2 times
 its notional, and with the net of the two cut to a quarter of where it
@@ -685,8 +730,9 @@ A liquidation repays a borrower's debt and seizes its collateral at a
 bonus. Here the bot flash borrows up to 250,000 USDC or 1,500 SOL, repays a
 debt with it, sells the collateral it seized through a SOL/USDC pool, and
 repays the flash borrow, all in one transaction. `min_position: 0` on both
-reserves forbids an ordinary borrow, which would outlive the transaction:
-the bot's only leverage is the flash borrow. It may keep up to 50,000 USDC
+reserves forbids net debt between transactions. It does not prove the absence
+of an ordinary borrow offset by a supply in the same reserve. A policy allowing
+only flash leverage needs separate enforcement of outstanding gross debt. It may keep up to 50,000 USDC
 supplied to Kamino between liquidations, and, since SOL's 1-unit cap and
 the inventory limit both bind, next to no SOL.
 

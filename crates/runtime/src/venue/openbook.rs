@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mtx_core::{
     VenueId,
-    mandate::{InstrumentRef, Kind},
+    mandate::{MarketKind, MarketRef},
 };
 use mtx_kit::{
     chain::{ChainClient, RpcChainClient},
@@ -37,19 +37,21 @@ impl Venue for OpenBook {
         &self.id
     }
 
-    fn instruments(&self) -> Vec<InstrumentRef> {
+    fn markets(&self) -> Vec<MarketRef> {
         openbook_v2::MARKETS
             .iter()
-            .map(|m| InstrumentRef {
+            .map(|m| MarketRef {
                 venue: self.id.0.clone(),
-                kind: Kind::Spot,
+                kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Spot),
                 symbol: m.symbol.into(),
             })
             .collect()
     }
 
-    async fn market(&self, instrument: &InstrumentRef) -> Result<Box<dyn Market>> {
-        if instrument.venue != self.id.0 || instrument.kind != Kind::Spot {
+    async fn market(&self, instrument: &MarketRef) -> Result<Box<dyn Market>> {
+        if instrument.venue != self.id.0
+            || instrument.kind != MarketKind::OrderBook(mtx_core::InstrumentKind::Spot)
+        {
             return Err(not_offered(&self.id, instrument));
         }
         let chain: Arc<dyn ChainClient> = Arc::new(RpcChainClient::with_timeout(

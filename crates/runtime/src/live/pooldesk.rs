@@ -20,7 +20,7 @@ use std::sync::Arc;
 use mtx_core::{
     Side,
     control::PoolsSpec,
-    mandate::InstrumentRef,
+    mandate::MarketRef,
     session::{VenueReading, Wallet},
     turns::Trigger,
 };
@@ -45,7 +45,7 @@ pub fn validate(spec: &PoolsSpec) -> Result<(), String> {
             spec.venues.len()
         ));
     }
-    let mut seen: Vec<&InstrumentRef> = spec.venues.iter().collect();
+    let mut seen: Vec<&MarketRef> = spec.venues.iter().collect();
     seen.sort();
     if seen.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err("a pool named twice".into());
@@ -62,7 +62,7 @@ pub fn validate(spec: &PoolsSpec) -> Result<(), String> {
 /// `venues` read once from `chain` for what never changes about each.
 pub async fn pools(
     chain: &dyn ChainClient,
-    venues: &[InstrumentRef],
+    venues: &[MarketRef],
 ) -> Result<Vec<amm::Pool>, String> {
     assert!(
         venues.len() <= POOLS_MAX,
@@ -259,7 +259,7 @@ impl PoolReads {
 
 #[cfg(test)]
 mod tests {
-    use mtx_core::{Asset, mandate::Kind};
+    use mtx_core::{Asset, mandate::MarketKind};
 
     use super::*;
 
@@ -271,9 +271,9 @@ mod tests {
             asset: Asset::new(mint.to_string(), "T", 9).expect("an asset"),
         };
         amm::Pool {
-            instrument: InstrumentRef {
+            instrument: MarketRef {
                 venue: "orca".into(),
-                kind: Kind::Amm,
+                kind: MarketKind::Amm,
                 symbol: address.to_string(),
             },
             address,
@@ -295,9 +295,9 @@ mod tests {
         PoolsSpec {
             roundtrip: None,
             venues: (0..venues)
-                .map(|_| InstrumentRef {
+                .map(|_| MarketRef {
                     venue: "orca".into(),
-                    kind: Kind::Amm,
+                    kind: MarketKind::Amm,
                     symbol: Pubkey::new_unique().to_string(),
                 })
                 .collect(),

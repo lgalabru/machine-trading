@@ -1,10 +1,10 @@
 # Guides: how to write one
 
-A guide explains one instrument to people: what it is, how it gains
+A guide explains one position or strategy to people: what it is, how it gains
 and loses, its parameters, its risks, and when to use it. Guides live in
-`specs/guides/instruments/<kind>.md`, next to the spec they explain
-(`specs/instruments/<kind>.md`), and are published at
-`guides/instruments/<kind>.html`. The specs are normative; a guide teaches
+`specs/guides/positions/<kind>.md`, next to the spec they explain
+(`specs/positions/<kind>.md`), and are published at
+`guides/positions/<kind>.html`. The specs are normative; a guide teaches
 them and never adds a rule.
 
 A guide is two files:
@@ -16,9 +16,13 @@ A guide is two files:
 table of contents, and loads `mt.js` and `mt.css` (this folder) and the
 guide's own script on the page.
 
+Read [concepts](../../concepts.md) before selecting a guide category. Separate
+what the account holds from the market mechanism used to change it. Market-making
+belongs under strategies. A staking or LP proposal must not imply working execution.
+
 ## Kinds of guide
 
-- **Instruments**, in `specs/guides/instruments/<kind>.md`: what a thing
+- **Positions**, in `specs/guides/positions/<kind>.md`: what a thing
   you can hold is, and how it gains and loses. The outline below.
 - **Strategies**, in `specs/guides/strategies/<name>.md`: a repeatable way
   of trading instruments. Same outline, with "What it is" explaining where
@@ -27,12 +31,32 @@ guide's own script on the page.
   whether the mandate can express it yet. Use the instrument guides' running
   example ($1,000, SPCX at $100) so readers can carry their numbers across.
 
+## Learning process
+
+Every teaching guide follows [the learning method](../../guides/learning.md).
+Before its overview callouts, include three diagnostic questions, a map of
+four topic-specific skills, and a predict/test/explain exercise. Keep the
+existing mechanics, examples and labs as the material readers consult
+when a question exposes a gap.
+
+After the existing checks, add a final challenge covering all four skills,
+with reasoning hidden in a `:::check` callout. End with a recall task using
+changed numbers or assumptions and a link to the shared session record.
+Bot guides use execution traces and failure cases in place of chart labs.
+The glossary remains a reference; it does not need a diagnostic or score.
+
+Questions should require a prediction, explanation, or transfer to a new
+case. Do not award levels for opening answers or reading a section. The
+shared method defines assessment, spaced review, and tutor behavior; link
+to it rather than repeating those rules in every guide.
+
 ## The outline
 
-Copy `specs/guides/instruments/perp.md` and keep its sections, in order, so
-every instrument reads the same:
+Copy `specs/guides/positions/perp.md` and keep its sections, in order, so
+every position guide reads the same:
 
-1. `:::glance`, then `:::eli5`, before the first section.
+1. **Learn this guide**: diagnostic, skill map and practice task, then
+   `:::glance` and `:::eli5`.
 2. **What it is**: the mechanics, with a lab for how it gains and loses.
 3. One section per mechanism that can hurt: margin, funding, expiry, and so
    on, each with a lab.
@@ -44,7 +68,8 @@ every instrument reads the same:
    mandate.
 8. **Trading it under a mandate**: how the mandate's limits apply to it.
 9. **Check yourself**: `:::check` questions.
-10. **Glossary**: a pointer to the [glossary](../../guides/glossary.md), not a table.
+10. **Final challenge** and **Return and recall**: assess transfer, then revisit.
+11. **Glossary**: a pointer to the [glossary](../../guides/glossary.md), not a table.
 
 Start the title with `Guide: `, and set `Status: guide`.
 
@@ -175,4 +200,4 @@ to its venue profile. Before publishing, run `npm run check`, which prints
 every lab's readouts under each preset's claim, and make the two agree.
 
 The approach behind the guides, and how to check and publish one, is in the
-`writing-guides` skill (`.claude/skills/writing-guides/SKILL.md`).
+`writing-guides` skill (`skills/writing-guides/SKILL.md`).

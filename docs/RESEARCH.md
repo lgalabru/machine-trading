@@ -645,6 +645,28 @@ dependency so response bodies are limited before JSON decoding. The native accou
 and both token program scans must name one finalized slot. Accounts with token
 extensions refuse coverage rather than assuming classic token economics.
 
+## PumpSwap execution (2026-12-01)
+
+Surfpool checkout `9be726da6456b58a3b39c099885c6c5904da4543` includes
+`crates/core/src/scenarios/protocols/pump` and `pump-amm`. Its Pump README
+describes real `buy_v2` and `migrate_v2` graduation execution. Its
+`crates/core/src/tests/pump/mod.rs` includes an established-pool sell test
+and explicitly leaves newly migrated pool fee wiring as a follow-up.
+These tests were inspected, not executed in this investigation.
+
+The upstream protocol documentation was checked at
+`e244b35ba70864c029411e81ed1bbd4dee4d2926`. The relevant sources are
+[`NEGATIVE_VIRTUAL_QUOTE_RESERVES.md`](https://github.com/pump-fun/pump-public-docs/blob/e244b35ba70864c029411e81ed1bbd4dee4d2926/docs/NEGATIVE_VIRTUAL_QUOTE_RESERVES.md),
+[`BREAKING_FEE_RECIPIENT.md`](https://github.com/pump-fun/pump-public-docs/blob/e244b35ba70864c029411e81ed1bbd4dee4d2926/docs/BREAKING_FEE_RECIPIENT.md)
+and [`PUMP_SWAP_README.md`](https://github.com/pump-fun/pump-public-docs/blob/e244b35ba70864c029411e81ed1bbd4dee4d2926/docs/PUMP_SWAP_README.md).
+The negative-reserve note supersedes assumptions that virtual quote
+reserves are always zero or positive. We must validate against a pinned
+program instead of assuming every example in the documentation is current.
+
+
+We reuse state preparation and require independent buy/sell parity before
+execution support. The open proposal is [RFD 0011](rfd/0011-bounded-pumpswap-execution.md).
+
 ## Atomic AMM completion semantics, 2026-12-01
 
 Orca `programs/whirlpool/src/manager/swap_manager.rs` rejects partial

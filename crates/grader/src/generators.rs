@@ -6,7 +6,7 @@
 //! to [`GENERATORS`].
 //!
 //! A hidden set says each session's latent state ([`Hidden::latent`]): what
-//! the task's informed bot, scoring v2's 1, is told. It is the session's
+//! the task's informed bot, scoring's 1, is told. It is the session's
 //! regime as a perfect reader of the task's data could know it, never the
 //! session's future (where a move ends, when an order comes): the generator
 //! picks those fields, so the informed bot is held to them by construction.
@@ -70,7 +70,7 @@ impl Generator {
             .scenarios
     }
 
-    /// The description a shipped practice file of a v2 or guarded task
+    /// The description a shipped practice file of a guarded task
     /// carries: the symbol and nothing the generator knows of the session,
     /// not even the family's name (`funding-carry` holds a latent field's
     /// name). A generator's own description states the session's latent

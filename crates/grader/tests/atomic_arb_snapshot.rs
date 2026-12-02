@@ -20,7 +20,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use mtx_core::{
     Decimal, Holding,
-    mandate::{InstrumentRef, Kind},
+    mandate::{MarketKind, MarketRef},
 };
 use mtx_grader::{
     chain, lending,
@@ -93,9 +93,9 @@ async fn swaps_match_their_quotes(surfnet: &Surfnet) {
         ("orca", whirlpool::SOL_USDC_POOL),
         ("raydium", clmm::SOL_USDC_POOL),
     ] {
-        let instrument = InstrumentRef {
+        let instrument = MarketRef {
             venue: venue.into(),
-            kind: Kind::Amm,
+            kind: MarketKind::Amm,
             symbol: address.to_string(),
         };
         let amm = Amm::connect(venue, chain.clone(), std::slice::from_ref(&instrument))
@@ -118,12 +118,12 @@ async fn swaps_match_their_quotes(surfnet: &Surfnet) {
                 line: 0,
                 venue: None,
                 client_id: None,
-                action: Action::Swap {
+                action: Action::Pool(mtx_kit::PoolAction::Swap {
                     side: Side::Ask,
                     amount: SWAP_SOL,
                     unit: AmountUnit::Base,
                     limit,
-                },
+                }),
                 reduce_only: false,
                 expires_slot: None,
                 tx: None,

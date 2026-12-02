@@ -909,7 +909,12 @@ async fn a_send_signed_again_as_the_bots_own_copy_runs_once() {
     }
     w.slots(10).await;
     let report = reconciled(&w, start, &[q]);
-    assert_eq!(report.sends[0].state, "merged", "{:?}", report.sends[0]);
+    assert_eq!(
+        report.sends[0].state,
+        super::report::SendRecordState::Merged,
+        "{:?}",
+        report.sends[0]
+    );
     let Some(Fate::Landed {
         signature: landed_as,
         ok: true,
@@ -1255,8 +1260,11 @@ async fn a_stop_out_drops_the_bots_pooled_sends_and_lands_nothing_more() {
     assert_eq!((w.balance(&q), w.balance(&r), w.balance(&b)), (0, 0, 0));
     let report = reconciled(&w, start, &[]);
     assert!(
-        report.sends.iter().all(|s| s.state == "failed"
-            && s.reason.as_deref() == Some("the risk desk closed the account")),
+        report
+            .sends
+            .iter()
+            .all(|s| s.state == super::report::SendRecordState::Failed
+                && s.reason.as_deref() == Some("the risk desk closed the account")),
         "{:?}",
         report.sends
     );

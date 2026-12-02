@@ -51,7 +51,7 @@ use async_trait::async_trait;
 use mtx_core::{
     Side,
     mandate::{
-        InstrumentRef, Mandate, Observed, ObservedFill, ObservedPool, ObservedTransaction,
+        Mandate, MarketRef, Observed, ObservedFill, ObservedPool, ObservedTransaction,
         TransactionOutcome,
     },
     turns::Step,
@@ -143,7 +143,7 @@ pub struct AmmReport {
 pub struct AmmFill {
     pub signature: String,
     pub at: u64,
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     /// The bot's side: `buy` bought the pool's base.
     pub side: Side,
     /// Base units, and quote units per base unit, the pool's fee included.

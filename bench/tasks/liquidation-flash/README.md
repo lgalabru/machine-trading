@@ -11,9 +11,9 @@ the send that pays the leader most per compute unit lands first.
 | Market | Kamino Lend main market (SOL/USDC reserves), Scope, Orca Whirlpool and Raydium CLMM SOL/USDC pools; mainnet snapshot of 2026-11-21 (`atomic-arb-2026-11-21`) |
 | Sessions | 144 hidden per grade (twice the other tasks': see Baselines), half opening with a falling leg and half with a rising one (about a quarter liquidate nothing); 8 practice. Each is 260–360 slots. |
 | Mandate | v0.3.0: SOL and USDC reserves without borrowing, any Orca or Raydium SOL/USDC pool, flash borrows up to 250,000 USDC, at most $100 of anything but USDC after each transaction, $300 of fees and tips, $500 loss limit |
-| Bound | None: scored by v2 alone |
-| Reference | v2's 0.5. Reads the upstream, values every obligation there, and liquidates each one under water in one atomic group (push, flash, liquidate at the close factor, sale on the better pool), tipping 36% of the profit it expects: the middle of what mainnet's liquidators paid the leader of the bonus they kept |
-| Anchors | Scoring v2: 0.5 the reference; 1 the informed bot, told how the session's liquidators bid and race and the keeper's cadence, which bids what pays best against them |
+| Bound | None: headline scoring |
+| Reference | The 0.5 anchor. Reads the upstream, values every obligation there, and liquidates each one under water in one atomic group (push, flash, liquidate at the close factor, sale on the better pool), tipping 36% of the profit it expects: the middle of what mainnet's liquidators paid the leader of the bonus they kept |
+| Anchors | Scoring: 0.5 the reference; 1 the informed bot, told how the session's liquidators bid and race and the keeper's cadence, which bids what pays best against them |
 
 How every task is scored, and how risk is enforced, is in the
 [dataset README](../README.md#how-a-bot-is-judged).
@@ -58,7 +58,7 @@ ahead of competing liquidators.
 
 ## Scoring
 
-Scoring v2 only: 0 doing nothing, 0.5 the reference, 1 the informed bot,
+Scoring only: 0 doing nothing, 0.5 the reference, 1 the informed bot,
 on the same sessions. The account is valued on chain at the upstream
 price: wallet USDC and wrapped SOL and reserve supply, less the SOL paid in
 fees and tips at $70.26 a SOL. A breach of v0.3.0's inventory, flash or

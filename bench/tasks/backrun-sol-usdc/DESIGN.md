@@ -186,7 +186,7 @@ of sessions hold no chunk at all.
 - **Told:** the snapshot and both pools' accounts and layouts, the lookup
   table, the trigger steps and their latency, every range of the family,
   the searchers' rules and the ranges they are drawn from, the mandate,
-  the transaction layer's ranking, and v2's scoring rules (`mtx task
+  the transaction layer's ranking, and the scoring rules (`mtx task
   sync`).
 - **Learnable from practice:** eight practice sessions from a public seed,
   each with both anchors' PnL; their reports say what each trigger opened

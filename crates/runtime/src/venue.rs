@@ -1,28 +1,27 @@
 //! Venues and their markets, behind one interface.
 //!
 //! A [`Venue`] is a protocol, as `mtx_core`'s [`VenueId`] names one
-//! (`phoenix`, `openbook`, `kamino`): it offers instruments, each named by
-//! the mandate's reference `<venue>:<kind>:<symbol>` ([`InstrumentRef`]).
+//! (`phoenix`, `openbook`, `kamino`): it offers markets, each named by
+//! the mandate's reference `<venue>:<kind>:<symbol>` ([`MarketRef`]).
 //! Phoenix offers perpetuals and spot books; OpenBook, spot books. A
-//! [`Market`] is one of those instruments as a session trades it: its top,
+//! [`Market`] is one of those endpoints as a session trades it: its top,
 //! its depth, the matches it recorded, and what an account holds there, as
 //! a core [`Holding`]. A [`Seat`] is one account trading a market, signed by
 //! its host: a strategy component's, or, in a grade, one of the grader's
 //! actors'.
 //!
-//! What a market does follows its instrument's kind, as
-//! `specs/instruments/` defines each kind, not its venue: a perp margins, so
-//! the session meters its account and [`Market::holdings`] is its signed
-//! position; a spot market holds the assets themselves, wherever they sit.
-//! Kinds and `mtx:strategy@0.2.0`'s market kinds ([`MarketKind`]) map as:
+//! The interaction profile chooses execution; the position profile chooses
+//! accounting. A perpetual holds signed exposure. Both spot order books and
+//! AMM swaps change spot inventory. Lending keeps supplied assets and debt.
+//! The component boundary preserves its existing flat tags:
 //!
-//! | WIT `market-kind` | Instrument kind (`specs/instruments/`) | Holding |
+//! | WIT `market-kind` | Position profile | Holding |
 //! |---|---|---|
-//! | `perp` | `perp` | [`Holding::Perp`] |
-//! | `spot` | `spot` | [`Holding::Spot`] |
-//! | `lending` | `money-market` | [`Holding::MoneyMarket`] |
-//! | `amm` | `amm` (draft profile) | [`Holding::Spot`], both assets |
-//! | `stake-pool` | `stake-pool` (draft profile) | none yet |
+//! | `perp` | perpetual | [`Holding::Perp`] |
+//! | `spot` | spot inventory | [`Holding::Spot`] |
+//! | `lending` | lending balance | [`Holding::Lending`] |
+//! | `amm` | spot inventory for swaps | [`Holding::Spot`] |
+//! | `stake-pool` | proposed claims | unsupported |
 //!
 //! A market answers what it can and leaves the rest at the defaults. Its
 //! seat says which of the sheet's actions it executes ([`Seat::executes`]);
@@ -30,7 +29,7 @@
 //! A new venue (Meteora, Raydium's constant-product pools) is one more
 //! [`Venue`] offering its markets: a pool's top is the price of a small
 //! trade each way, its fills come from its vaults, and its seat executes
-//! swaps, liquidity or deposits.
+//! only the actions for which construction and enforcement are implemented.
 //!
 //! A seat that can say what it would send without sending it
 //! ([`Seat::instructions`], a [`Built`]) can have its line joined with
@@ -57,10 +56,10 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use mtx_core::{
     Decimal, Holding, MeterError, VenueId,
-    mandate::{InstrumentRef, Kind},
+    mandate::{MarketKind, MarketRef},
     turns::BookLevels,
 };
-pub use mtx_kit::MarketKind;
+pub use mtx_kit::InterfaceKind;
 use mtx_kit::{
     Action, Planned, SendState, Sent, Side, Signature, VenueInfo,
     chain::{AddressLookupTableAccount, ChainClient, InstructionGroup, TransactionPlan},
@@ -76,17 +75,17 @@ use crate::{Error, Result};
 /// What a seat's own orders come to: the venue's error, as text.
 pub type SeatResult<T = ()> = std::result::Result<T, String>;
 
-/// A protocol, and the instruments it offers.
+/// A protocol, and the markets it offers.
 #[async_trait]
 pub trait Venue: Send + Sync {
     fn id(&self) -> &VenueId;
 
-    /// Every instrument it offers that a session can trade, by the
+    /// Every market it offers that a session can trade, by the
     /// mandate's reference.
-    fn instruments(&self) -> Vec<InstrumentRef>;
+    fn markets(&self) -> Vec<MarketRef>;
 
-    /// The market of one of its instruments.
-    async fn market(&self, instrument: &InstrumentRef) -> Result<Box<dyn Market>>;
+    /// The market for a permitted endpoint.
+    async fn market(&self, instrument: &MarketRef) -> Result<Box<dyn Market>>;
 }
 
 /// The venue `name` names, for spot sessions: its books read through
@@ -102,29 +101,29 @@ pub fn spot_venue(name: &str, rpc_url: &str) -> Result<Box<dyn Venue>> {
     }
 }
 
-/// An instrument a venue doesn't offer.
-fn not_offered(venue: &VenueId, instrument: &InstrumentRef) -> Error {
+/// A market a venue does not offer.
+fn not_offered(venue: &VenueId, instrument: &MarketRef) -> Error {
     Error::UnknownMarket(format!("{venue} offers no {instrument}"))
 }
 
-/// One instrument of a venue's, as a session trades it.
+/// One market of a venue, as a session trades it.
 #[async_trait]
 pub trait Market: Send + Sync {
-    /// The instrument, as the mandate's universe names it.
-    fn instrument(&self) -> &InstrumentRef;
+    /// The market reference, as the mandate universe names it.
+    fn market_ref(&self) -> &MarketRef;
 
     /// The market's account: the perp's or the book's market, the pool.
     fn address(&self) -> Pubkey;
 
-    /// The instrument's kind: what holding it means.
-    fn kind(&self) -> Kind {
-        self.instrument().kind
+    /// The interaction profile, including the product for an order book.
+    fn kind(&self) -> MarketKind {
+        self.market_ref().kind
     }
 
     /// The market as a strategy's session lists it.
     fn info(&self, tradable: bool) -> VenueInfo {
         VenueInfo {
-            id: self.instrument().to_string(),
+            id: self.market_ref().to_string(),
             kind: self.kind().into(),
             address: Some(self.address().to_string()),
             tradable,
@@ -147,7 +146,7 @@ pub trait Market: Send + Sync {
         Ok(None)
     }
 
-    /// What `owner` holds in this market, as its instrument's profile
+    /// What `owner` holds in this market, as its position profile
     /// counts it: the market's own holding first (a perp's position, a spot
     /// market's base asset), then any other asset the account's value
     /// counts there (a spot market's quote, also a [`Holding::Spot`]).
@@ -188,7 +187,7 @@ pub trait Market: Send + Sync {
     async fn seat_on(&self, signer: Keypair, on: SeatChain) -> Result<Box<dyn Seat>> {
         let _ = (signer, on);
         Err(Error::Transaction {
-            label: self.instrument().to_string(),
+            label: self.market_ref().to_string(),
             reason: "this market's seats send through their own client only".into(),
         })
     }
@@ -200,7 +199,7 @@ pub trait Market: Send + Sync {
 pub struct SeatChain {
     pub chain: std::sync::Arc<dyn ChainClient>,
     /// The chain pools sends rather than landing them: a send reports
-    /// [`SendState::Landed`] with its signature at once, which the desk
+    /// [`SendState::Submitted`] with its signature at once, which the desk
     /// then follows to its fate, as a perp seat's under the transaction
     /// layer does.
     pub pooled: bool,
@@ -319,7 +318,7 @@ pub async fn sent_plan(chain: &dyn ChainClient, signer: &Keypair, plan: &Transac
 }
 
 /// Sign and send `plan` as `signer` ([`send_plan`]) into a pool that lands
-/// it later: its signature as [`SendState::Landed`], which the desk follows
+/// it later: its signature as [`SendState::Submitted`], which the desk follows
 /// to its fate, or why it wasn't sent.
 pub async fn pooled_plan(
     chain: &dyn ChainClient,
@@ -328,7 +327,7 @@ pub async fn pooled_plan(
 ) -> Sent {
     match send_plan(chain, signer, plan).await {
         Ok(signature) => Sent {
-            state: SendState::Landed(signature.to_string()),
+            state: SendState::Submitted(signature.to_string()),
             sent: true,
         },
         Err(reason) => Sent {
@@ -365,7 +364,7 @@ pub async fn landed(chain: &dyn ChainClient, signature: Signature) -> SendState 
             },
         },
         // Not yet in a block, or not readable yet: the step after says.
-        Ok(None) | Err(_) => SendState::Delayed,
+        Ok(None) | Err(_) => SendState::Submitted(signature.to_string()),
     }
 }
 
@@ -397,7 +396,7 @@ pub trait Seat: Send + Sync {
         Err(NOT_BUILT.into())
     }
 
-    /// The flash loan `planned` (an [`Action::Flash`]) asks for, for an
+    /// The flash loan `planned` (an [`LendingAction::Flash`]) asks for, for an
     /// atomic group whose transaction will hold [`Flash::borrow`]'s first
     /// instruction at index `at`, so the repay can name the borrow. A seat
     /// that lends nothing answers [`NOT_BUILT`].
@@ -562,10 +561,10 @@ mod tests {
 
     use super::*;
 
-    fn spot(symbol: &str) -> InstrumentRef {
-        InstrumentRef {
+    fn spot(symbol: &str) -> MarketRef {
+        MarketRef {
             venue: "phoenix".into(),
-            kind: Kind::Spot,
+            kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Spot),
             symbol: symbol.into(),
         }
     }
@@ -574,21 +573,22 @@ mod tests {
     async fn a_venue_offers_instruments_by_kind() {
         let phoenix = spot_venue("phoenix", "http://127.0.0.1:1").unwrap();
         assert_eq!(phoenix.id(), &VenueId::new("phoenix"));
-        assert!(phoenix.instruments().contains(&spot("SOL-USDC")));
+        assert!(phoenix.markets().contains(&spot("SOL-USDC")));
         // Without the snapshot's exchange, no perps.
-        assert!(phoenix.instruments().iter().all(|i| i.kind == Kind::Spot));
-        let perp = InstrumentRef {
-            kind: Kind::Perp,
+        assert!(
+            phoenix
+                .markets()
+                .iter()
+                .all(|i| i.kind == MarketKind::OrderBook(mtx_core::InstrumentKind::Spot))
+        );
+        let perp = MarketRef {
+            kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
             ..spot("SPCX")
         };
         assert!(phoenix.market(&perp).await.is_err());
         let openbook = spot_venue("openbook", "http://127.0.0.1:1").unwrap();
-        assert!(
-            openbook
-                .instruments()
-                .iter()
-                .all(|i| i.venue == "openbook" && i.kind == Kind::Spot)
-        );
+        assert!(openbook.markets().iter().all(|i| i.venue == "openbook"
+            && i.kind == MarketKind::OrderBook(mtx_core::InstrumentKind::Spot)));
         assert!(
             openbook.market(&spot("SOL-USDC")).await.is_err(),
             "Phoenix's"

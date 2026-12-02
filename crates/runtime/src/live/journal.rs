@@ -441,17 +441,19 @@ fn step_line(trace: &StepTrace, unix_ms: u64) -> Value {
 
 fn action_json(action: &Action) -> Value {
     match action {
-        Action::Market { side, size, limit } => {
+        Action::Book(mtx_kit::BookAction::Market { side, size, limit }) => {
             json!({ "kind": "market", "side": side, "size": size, "limit": limit })
         }
-        Action::Limit { side, price, size } => {
+        Action::Book(mtx_kit::BookAction::Limit { side, price, size }) => {
             json!({ "kind": "limit", "side": side, "price": price, "size": size })
         }
-        Action::PostOnly { side, price, size } => {
+        Action::Book(mtx_kit::BookAction::PostOnly { side, price, size }) => {
             json!({ "kind": "post_only", "side": side, "price": price, "size": size })
         }
-        Action::CancelAll => json!({ "kind": "cancel_all" }),
-        Action::Cancel { client_id } => json!({ "kind": "cancel", "client_id": client_id }),
+        Action::Book(mtx_kit::BookAction::CancelAll) => json!({ "kind": "cancel_all" }),
+        Action::Book(mtx_kit::BookAction::Cancel { client_id }) => {
+            json!({ "kind": "cancel", "client_id": client_id })
+        }
         other => json!({ "kind": "other", "debug": format!("{other:?}") }),
     }
 }
@@ -459,6 +461,8 @@ fn action_json(action: &Action) -> Value {
 fn state_json(state: &SendState) -> Value {
     match state {
         SendState::Landed(signature) => json!({ "landed": signature }),
+        SendState::Submitted(signature) => json!({ "submitted": signature }),
+        SendState::Responded(request) => json!({ "responded": request }),
         SendState::Failed { reason, signature } => {
             json!({ "failed": reason, "signature": signature })
         }
@@ -471,12 +475,15 @@ fn state_json(state: &SendState) -> Value {
 /// An order in a few characters, for a log line: `bid 0.1@142.31`.
 fn action_brief(action: &Action) -> String {
     match action {
-        Action::Market { side, size, .. } => format!("{}-market {size}", side_name(*side)),
-        Action::Limit { side, price, size } | Action::PostOnly { side, price, size } => {
+        Action::Book(mtx_kit::BookAction::Market { side, size, .. }) => {
+            format!("{}-market {size}", side_name(*side))
+        }
+        Action::Book(mtx_kit::BookAction::Limit { side, price, size })
+        | Action::Book(mtx_kit::BookAction::PostOnly { side, price, size }) => {
             format!("{} {size}@{price}", side_name(*side))
         }
-        Action::CancelAll => "cancel-all".into(),
-        Action::Cancel { client_id } => format!("cancel {client_id}"),
+        Action::Book(mtx_kit::BookAction::CancelAll) => "cancel-all".into(),
+        Action::Book(mtx_kit::BookAction::Cancel { client_id }) => format!("cancel {client_id}"),
         _ => "other".into(),
     }
 }
@@ -919,8 +926,8 @@ impl PaperBook {
         events: &mut Vec<PaperEvent>,
     ) {
         match *action {
-            Action::CancelAll => self.resting.clear(),
-            Action::PostOnly { side, price, size } => {
+            Action::Book(mtx_kit::BookAction::CancelAll) => self.resting.clear(),
+            Action::Book(mtx_kit::BookAction::PostOnly { side, price, size }) => {
                 if !crosses(side, price, top) {
                     self.rest(Resting {
                         side,
@@ -930,27 +937,29 @@ impl PaperBook {
                     });
                 }
             }
-            Action::Limit { side, price, size } => match crosses(side, price, top) {
-                true => {
-                    let at = touch(side, top).unwrap_or(price);
-                    events.push(PaperEvent::Fill(self.fill(
+            Action::Book(mtx_kit::BookAction::Limit { side, price, size }) => {
+                match crosses(side, price, top) {
+                    true => {
+                        let at = touch(side, top).unwrap_or(price);
+                        events.push(PaperEvent::Fill(self.fill(
+                            side,
+                            at,
+                            size,
+                            Liquidity::Taker,
+                            slot,
+                            unix_ms,
+                            mid,
+                        )));
+                    }
+                    false => self.rest(Resting {
                         side,
-                        at,
+                        price,
                         size,
-                        Liquidity::Taker,
                         slot,
-                        unix_ms,
-                        mid,
-                    )));
+                    }),
                 }
-                false => self.rest(Resting {
-                    side,
-                    price,
-                    size,
-                    slot,
-                }),
-            },
-            Action::Market { side, size, limit } => {
+            }
+            Action::Book(mtx_kit::BookAction::Market { side, size, limit }) => {
                 if let Some(at) = touch(side, top).filter(|at| !worse_than(side, *at, limit)) {
                     events.push(PaperEvent::Fill(self.fill(
                         side,
@@ -1025,7 +1034,10 @@ impl PaperBook {
 /// Whether an order sent at a step went out, so it would be on the book:
 /// a shadow chain lands what it writes down.
 fn went_out(state: &SendState) -> bool {
-    matches!(state, SendState::Landed(_) | SendState::Delayed)
+    matches!(
+        state,
+        SendState::Landed(_) | SendState::Submitted(_) | SendState::Delayed
+    )
 }
 
 fn crosses(side: Side, price: f64, top: Top) -> bool {
@@ -1159,9 +1171,9 @@ mod tape_tests {
     #[test]
     fn the_tape_reaches_the_strategys_market() {
         let mandate = mtx_core::Mandate::perp("phoenix", "SOL", 2.5, 300.0);
-        let sol = mtx_core::mandate::InstrumentRef {
+        let sol = mtx_core::mandate::MarketRef {
             venue: crate::venue::perps::VENUE.into(),
-            kind: mtx_core::mandate::Kind::Perp,
+            kind: mtx_core::mandate::MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
             symbol: "SOL".into(),
         };
         let venues = mtx_kit::VenueInfo::of_perp_markets(&mandate, [(sol.clone(), None)]);
@@ -1233,11 +1245,11 @@ mod position_tests {
     fn a_shadow_reads_its_paper_fills() {
         let mut book = PaperBook::new(FillModel::Through);
         let take = vec![(
-            Action::Limit {
+            Action::Book(mtx_kit::BookAction::Limit {
                 side: Side::Bid,
                 price: 102.0,
                 size: 0.3,
-            },
+            }),
             SendState::Landed("sig".into()),
         )];
         book.step(
@@ -1273,21 +1285,21 @@ mod tests {
 
     fn quote(bid: f64, ask: f64) -> Vec<(Action, SendState)> {
         vec![
-            (Action::CancelAll, LANDED()),
+            (Action::Book(mtx_kit::BookAction::CancelAll), LANDED()),
             (
-                Action::PostOnly {
+                Action::Book(mtx_kit::BookAction::PostOnly {
                     side: Side::Bid,
                     price: bid,
                     size: 1.0,
-                },
+                }),
                 LANDED(),
             ),
             (
-                Action::PostOnly {
+                Action::Book(mtx_kit::BookAction::PostOnly {
                     side: Side::Ask,
                     price: ask,
                     size: 1.0,
-                },
+                }),
                 LANDED(),
             ),
         ]
@@ -1415,20 +1427,20 @@ mod tests {
     fn orders_that_never_went_out_and_crossing_post_onlys_rest_nowhere() {
         let mut book = PaperBook::default();
         let refused = vec![(
-            Action::PostOnly {
+            Action::Book(mtx_kit::BookAction::PostOnly {
                 side: Side::Bid,
                 price: 99.5,
                 size: 1.0,
-            },
+            }),
             SendState::NotSent("over the cap".into()),
         )];
         book.step(100, 0, top(99.0, 101.0), &[], &refused);
         let crossing = vec![(
-            Action::PostOnly {
+            Action::Book(mtx_kit::BookAction::PostOnly {
                 side: Side::Bid,
                 price: 101.0,
                 size: 1.0,
-            },
+            }),
             LANDED(),
         )];
         book.step(101, 0, top(99.0, 101.0), &[], &crossing);
@@ -1440,11 +1452,11 @@ mod tests {
     fn a_crossing_limit_takes_at_the_touch_and_cancel_all_clears() {
         let mut book = PaperBook::default();
         let take = vec![(
-            Action::Limit {
+            Action::Book(mtx_kit::BookAction::Limit {
                 side: Side::Ask,
                 price: 98.0,
                 size: 2.0,
-            },
+            }),
             LANDED(),
         )];
         let events = book.step(100, 0, top(99.0, 101.0), &[], &take);
@@ -1460,7 +1472,7 @@ mod tests {
             0,
             top(99.0, 101.0),
             &[],
-            &[(Action::CancelAll, LANDED())],
+            &[(Action::Book(mtx_kit::BookAction::CancelAll), LANDED())],
         );
         assert!(!book.at_touch(top(99.0, 101.0)));
     }
@@ -1470,11 +1482,11 @@ mod tests {
         let mut book = PaperBook::default();
         for i in 0..(PAPER_RESTING_MAX as u64 + 10) {
             let bid = vec![(
-                Action::PostOnly {
+                Action::Book(mtx_kit::BookAction::PostOnly {
                     side: Side::Bid,
                     price: 50.0,
                     size: 1.0,
-                },
+                }),
                 LANDED(),
             )];
             book.step(i, 0, top(99.0, 101.0), &[], &bid);
@@ -1482,11 +1494,11 @@ mod tests {
         assert_eq!(book.resting.len(), PAPER_RESTING_MAX);
         for i in 0..(PENDING_MARKOUTS_MAX as u64 + 10) {
             let take = vec![(
-                Action::Market {
+                Action::Book(mtx_kit::BookAction::Market {
                     side: Side::Bid,
                     size: 0.1,
                     limit: 200.0,
-                },
+                }),
                 LANDED(),
             )];
             book.step(1000, i, top(99.0, 101.0), &[], &take);

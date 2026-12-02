@@ -11,6 +11,35 @@ assumes the [guide to writing a bot](writing-a-bot.md).
 `mtx-kit` has three helpers for it. None changes what a strategy is: use
 one, all, or your own code.
 
+## Learn this guide
+
+Use the [learning method](../learning.md) to work one question at a time.
+Answer the diagnostic before reading the explanations below. Unknown is a useful
+starting point; write your reasoning rather than guessing.
+
+### Starting questions
+
+1. May a training target use a future price? May a feature use it?
+2. Why can a random split of rows overstate performance?
+3. What should the strategy do before a rolling feature has enough history?
+
+### Your skill map
+
+Record a level from 0 to 5 for each skill using the learning method. Aim for
+4, demonstrated independently, rather than counting sections read.
+
+| Skill | Starting level | Evidence from practice |
+| --- | --- | --- |
+| Causal features and targets | Unassessed | |
+| Session splits and validation | Unassessed | |
+| Training and runtime parity | Unassessed | |
+| Embedding and resource costs | Unassessed | |
+
+### Predict, test, explain
+
+Write down the expected feature values for a short price sequence before running the feature code. Compare training and runtime rows, including warm-up and a flat window. Then compare exported predictions on identical inputs before inspecting strategy returns.
+
+
 :::glance
 - **Features:** `mtx_kit::features`, rolling windows fed one value a step
 - **Trees:** `mtx_kit::trees`, `Trees::from_bytes(include_bytes!("../model.bin"))`
@@ -205,6 +234,25 @@ what limits a model: the data is.
 - **Overfitting.** Five hundred sessions are few. Prefer a small model, test
   on sessions drawn with another seed, and trust the grade on those over the
   training loss.
+
+## Final challenge
+
+Close the explanations and answer from memory. Work through each part in order;
+with a tutor, ask for only one part at a time.
+
+A model has excellent test accuracy after randomly splitting steps, but loses on new sessions. Propose checks for session leakage, future information, feature warm-up, numeric precision, and exported prediction parity. Explain what a low instruction count proves and what evidence you still need before claiming useful predictions.
+
+:::check Review the reasoning after attempting the challenge
+Split by session and reserve unseen sessions. Audit each feature’s information at the decision time, fit preprocessing only on training data, match missing-feature behavior, and compare identical inputs and predictions across training and runtime. Low fuel use establishes resource fit, not predictive value or trading performance.
+:::
+
+## Return and recall
+
+At your next study session, explain one mechanism without opening this page.
+Change a number or assumption in the final challenge and solve it again.
+Count a skill as independent only after two successful checks, including one
+from memory. Revisit any skill whose explanation no longer holds. Save your
+evidence with the [session record](../learning.md#save-and-resume).
 
 ## Glossary
 

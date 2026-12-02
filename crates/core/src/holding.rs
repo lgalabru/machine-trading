@@ -1,34 +1,27 @@
-//! What an account holds in one instrument, as its instrument profile
-//! defines it.
+//! Assets, claims and obligations held by an account.
 //!
-//! Instruments differ in what holding them means, not in how they trade:
-//! perpetuals and spot markets both trade through an
-//! `ExecutionDriver` (in `mtx-kit`), but a perp is a signed
-//! position, a spot market is a balance of the base asset wherever it sits,
-//! and a money market is what was supplied and what was borrowed. A
-//! [`Holding`] is one of the three, each the shape its profile in
-//! `specs/instruments/` gives it, so the mandate's rules read one
-//! [`Holding::position`] whatever the instrument.
-//!
-//! Every venue fills in the same type: a Phoenix v1 and an OpenBook spot
-//! market both report [`Holdings`].
+//! A holding describes economic state, independently of the interaction
+//! mechanism. Spot inventory can be reached through an order book or an AMM.
+//! A lending balance retains both supplied assets and debt; its net is only
+//! the projection that existing mandate position limits consume.
+//! Position profiles live in `specs/positions/`.
 
 use rust_decimal::Decimal;
 
 use crate::{Asset, Position};
 
-/// What the account holds in one instrument.
+/// Economic state measured by a position profile.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Holding {
-    /// A perpetual (`specs/instruments/perp.md`): a signed position and its
+    /// A perpetual (`specs/positions/perp.md`): a signed position and its
     /// entry.
     Perp(Position),
-    /// A spot market (`specs/instruments/spot.md`): the base asset, wherever
+    /// A spot market (`specs/positions/spot.md`): the base asset, wherever
     /// it sits.
     Spot(Holdings),
-    /// A money market (`specs/instruments/money-market.md`): supplied and
+    /// A lending balance (`specs/positions/lending.md`): supplied and
     /// borrowed.
-    MoneyMarket(LendingBalance),
+    Lending(LendingBalance),
 }
 
 impl Holding {
@@ -39,7 +32,7 @@ impl Holding {
         match self {
             Holding::Perp(position) => position.quantity,
             Holding::Spot(holdings) => holdings.total(),
-            Holding::MoneyMarket(balance) => balance.net(),
+            Holding::Lending(balance) => balance.net(),
         }
     }
 }
@@ -134,6 +127,18 @@ mod tests {
     }
 
     #[test]
+    fn a_positive_net_position_does_not_mean_there_is_no_debt() {
+        let balance = LendingBalance {
+            asset: usdc(),
+            supplied: dec!(1000),
+            borrowed: dec!(900),
+        };
+        assert_eq!(balance.net(), dec!(100));
+        assert_eq!(balance.borrowed, dec!(900));
+        assert_eq!(Holding::Lending(balance).position(), dec!(100));
+    }
+
+    #[test]
     fn each_kind_reports_its_profiles_position() {
         let mut perp = Position::flat(
             InstrumentId::new("phoenix:perp:SPCX"),
@@ -156,12 +161,12 @@ mod tests {
             supplied: dec!(1000),
             borrowed: dec!(0),
         };
-        assert_eq!(Holding::MoneyMarket(lent).position(), dec!(1000));
+        assert_eq!(Holding::Lending(lent).position(), dec!(1000));
         let owed = LendingBalance {
             asset: usdc(),
             supplied: dec!(0),
             borrowed: dec!(500),
         };
-        assert_eq!(Holding::MoneyMarket(owed).position(), dec!(-500));
+        assert_eq!(Holding::Lending(owed).position(), dec!(-500));
     }
 }

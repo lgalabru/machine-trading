@@ -1125,11 +1125,7 @@ pub fn split_range(range: &str) -> Result<(String, String)> {
     Ok((a.to_string(), b.to_string()))
 }
 
-/// Each task's models on both sides: the mean of the task's one score (v2's
-/// reward for a task headlined by v2, else skill), and the change from `b`
-/// to `a`. A task whose score differs between the sides (it moved to v2)
-/// has no change: the two aren't on one scale. `skill_delta` is only ever
-/// a v1 task's.
+/// Compare mean headline scores. Unsupported reports have no score or delta.
 pub fn compare(a: &Root, b: &Root) -> Value {
     let (sa, sb) = (review::scores_of(a), review::scores_of(b));
     let mut tasks: Vec<String> = Vec::new();
@@ -1144,7 +1140,7 @@ pub fn compare(a: &Root, b: &Root) -> Value {
         .iter()
         .map(|task| {
             let (ta, tb) = (&sa["tasks"][task], &sb["tasks"][task]);
-            let headline = |t: &Value| t["headline"].as_str().unwrap_or("v1").to_string();
+            let headline = |t: &Value| t["headline"].as_str().unwrap_or("unsupported").to_string();
             let (ha, hb) = (headline(ta), headline(tb));
             let one = (ta.is_null() || tb.is_null() || ha == hb)
                 .then(|| if ta.is_null() { hb.clone() } else { ha.clone() });
@@ -1160,16 +1156,12 @@ pub fn compare(a: &Root, b: &Root) -> Value {
                 .iter()
                 .map(|model| {
                     let (ma, mb) = (&ta["models"][model], &tb["models"][model]);
-                    let score = |m: &Value| m["score"].as_f64().or(m["skill"].as_f64());
+                    let score = |m: &Value| m["score"].as_f64();
                     let delta = match (&one, score(ma), score(mb)) {
                         (Some(_), Some(x), Some(y)) => json!(x - y),
                         _ => Value::Null,
                     };
-                    let mut row = json!({ "model": model, "a": ma, "b": mb, "score_delta": delta });
-                    if one.as_deref() == Some("v1") {
-                        row["skill_delta"] = delta;
-                    }
-                    row
+                    json!({ "model": model, "a": ma, "b": mb, "score_delta": delta })
                 })
                 .collect();
             json!({
@@ -1205,17 +1197,9 @@ pub fn compare_checked(a: &Root, b: &Root, allow: bool) -> Result<Value> {
 
 /// The comparison as a table on stderr.
 pub fn print_compare(cmp: &Value) {
-    // Skill is a multiple of the reference (1×); v2 is a score (0.5 the
-    // reference).
-    let show = |v: &Value, v2: bool| {
+    let show = |v: &Value| {
         v.as_f64()
-            .map(|x| {
-                if v2 {
-                    format!("{x:.2}")
-                } else {
-                    format!("{x:.2}×")
-                }
-            })
+            .map(|x| format!("{x:.2}"))
             .unwrap_or_else(|| "–".to_string())
     };
     let (a, b) = (
@@ -1223,7 +1207,10 @@ pub fn print_compare(cmp: &Value) {
         cmp["b"].as_str().unwrap_or("b"),
     );
     for task in cmp["tasks"].as_array().into_iter().flatten() {
-        let (va, vb) = (task["headline"]["a"] == "v2", task["headline"]["b"] == "v2");
+        let (va, vb) = (
+            task["headline"]["a"] == "headline",
+            task["headline"]["b"] == "headline",
+        );
         eprintln!(
             "\n{}  {}",
             crate::ui::bold(task["task"].as_str().unwrap_or("?")),
@@ -1232,7 +1219,7 @@ pub fn print_compare(cmp: &Value) {
                 task["versions"]["a"].as_str().unwrap_or("–"),
                 task["versions"]["b"].as_str().unwrap_or("–"),
                 match (va, vb) {
-                    (true, true) => " · scoring v2",
+                    (true, true) => " · scoring",
                     (false, false) => "",
                     _ => " · scored differently: no change shown",
                 }
@@ -1243,11 +1230,7 @@ pub fn print_compare(cmp: &Value) {
             let delta = m["score_delta"]
                 .as_f64()
                 .map(|d| {
-                    let text = if va {
-                        format!("{d:+.2}")
-                    } else {
-                        format!("{d:+.2}×")
-                    };
+                    let text = format!("{d:+.2}");
                     if d >= 0.0 {
                         crate::ui::accent(text)
                     } else {
@@ -1255,21 +1238,14 @@ pub fn print_compare(cmp: &Value) {
                     }
                 })
                 .unwrap_or_else(|| "–".to_string());
-            let score = |side: &Value| {
-                if side["score"].is_null() {
-                    side["skill"].clone()
-                } else {
-                    side["score"].clone()
-                }
-            };
             eprintln!(
                 "  {:<22} {:>10} {:>10} {:>9}",
                 m["model"]
                     .as_str()
                     .unwrap_or("?")
                     .trim_start_matches("claude-"),
-                show(&score(&m["a"]), va),
-                show(&score(&m["b"]), vb),
+                show(&m["a"]["score"]),
+                show(&m["b"]["score"]),
                 delta
             );
         }
@@ -1314,7 +1290,7 @@ mod tests {
         let big = dir.join("big.json");
         std::fs::write(
             &big,
-            json!({"headline": "v2", "reward": 0.4, "scenarios": sessions}).to_string(),
+            json!({"headline": "headline", "reward": 0.4, "scenarios": sessions}).to_string(),
         )
         .unwrap();
         assert!(std::fs::metadata(&big).unwrap().len() > MAX_FILE_BYTES);
@@ -1322,7 +1298,7 @@ mod tests {
         copy_report(&big, &out, &mut skipped).unwrap();
         assert!(skipped.is_empty(), "{skipped:?}");
         let slim: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
-        assert_eq!(slim["headline"], "v2");
+        assert_eq!(slim["headline"], "headline");
         assert_eq!(slim["slimmed"], json!(["amm", "tx_layer"]));
         assert_eq!(slim["scenarios"].as_array().unwrap().len(), 40);
         assert_eq!(slim["scenarios"][7]["pnl_usd"], 7.0);
@@ -1357,10 +1333,14 @@ mod tests {
     }
 
     #[test]
-    fn a_v2_task_is_compared_on_its_reward_never_on_skill() {
-        let a = root_with(r#"{"headline": "v2", "reward": 0.6, "scenarios": []}"#);
-        let b = root_with(r#"{"headline": "v2", "reward": 0.4, "scenarios": []}"#);
-        let v1 = root_with(r#"{"reward": 0.1, "skill": 1.2, "scenarios": []}"#);
+    fn a_headline_task_is_compared_on_its_reward_never_on_skill() {
+        let a = root_with(
+            r#"{"headline": "headline", "reward": 0.6, "scoring": {"raw": 0.6}, "scenarios": []}"#,
+        );
+        let b = root_with(
+            r#"{"headline": "headline", "reward": 0.4, "scoring": {"raw": 0.4}, "scenarios": []}"#,
+        );
+        let legacy = root_with(r#"{"reward": 0.1, "skill": 1.2, "scenarios": []}"#);
         let cmp = compare(&a, &b);
         let row = &cmp["tasks"][0]["models"][0];
         assert!(
@@ -1368,20 +1348,20 @@ mod tests {
             "{row}"
         );
         assert!(row.get("skill_delta").is_none());
-        assert_eq!(cmp["tasks"][0]["headline"]["a"], "v2");
-        // A task that moved to v2 isn't compared across the switch.
-        let moved = compare(&a, &v1);
+        assert_eq!(cmp["tasks"][0]["headline"]["a"], "headline");
+        // A task that moved to the current scorer isn't compared across the switch.
+        let moved = compare(&a, &legacy);
         assert!(moved["tasks"][0]["models"][0]["score_delta"].is_null());
-        // A v1 task keeps its skill comparison.
-        let both_v1 = compare(&v1, &v1);
-        assert_eq!(both_v1["tasks"][0]["models"][0]["skill_delta"], 0.0);
-        // The leaderboard's scores rank a v2 task on reward.
+        // Legacy reports remain unranked even when compared with each other.
+        let both_legacy = compare(&legacy, &legacy);
+        assert!(both_legacy["tasks"][0]["models"][0]["score_delta"].is_null());
+        // The leaderboard's scores rank a headline task on reward.
         let scores = review::scores_of(&a);
         let task = &scores["tasks"]["new-thing"];
-        assert_eq!(task["headline"], "v2");
+        assert_eq!(task["headline"], "headline");
         assert_eq!(task["models"]["m"]["score"], 0.6);
         assert!(task["models"]["m"]["skill"].is_null());
-        for r in [a, b, v1] {
+        for r in [a, b, legacy] {
             std::fs::remove_dir_all(&r.path).unwrap();
         }
     }

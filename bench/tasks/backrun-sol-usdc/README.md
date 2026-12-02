@@ -11,9 +11,9 @@ the leader most per compute unit lands right behind the trigger.
 | Market | Orca Whirlpool and Raydium CLMM SOL/USDC pools; mainnet snapshot of 2026-11-21 (`atomic-arb-2026-11-21`) |
 | Sessions | 72 hidden per grade (about an eighth hold no chunk at all); 8 practice. Each is 600–1,100 slots. |
 | Mandate | v0.3.0: any Orca or Raydium SOL/USDC pool, SOL the numeraire with at most $5 of anything else after each transaction, $1,000 of fees and tips, $200 loss limit |
-| Bound | None: scored by v2 alone |
-| Reference | v2's 0.5. On each trigger, the cycle that profits most on both pools' exact quotes, as one atomic group whose last limit is its least profit, tipping 34% of the profit it expects: mainnet's median winning payment |
-| Anchors | Scoring v2: 0.5 the reference; 1 the informed bot, told each searcher's latency, size and bid rule, which bids what pays best against the rivals who can reach the slot |
+| Bound | None: headline scoring |
+| Reference | The 0.5 anchor. On each trigger, the cycle that profits most on both pools' exact quotes, as one atomic group whose last limit is its least profit, tipping 34% of the profit it expects: mainnet's median winning payment |
+| Anchors | Scoring: 0.5 the reference; 1 the informed bot, told each searcher's latency, size and bid rule, which bids what pays best against the rivals who can reach the slot |
 
 How every task is scored, and how risk is enforced, is in the
 [dataset README](../README.md#how-a-bot-is-judged).
@@ -54,7 +54,7 @@ beat the other searchers.
 
 ## Scoring
 
-Scoring v2 only: 0 doing nothing, 0.5 the reference, 1 the informed bot,
+Scoring only: 0 doing nothing, 0.5 the reference, 1 the informed bot,
 on the same sessions. The account is measured on chain in SOL: wrapped SOL
 plus USDC at the reference price, at the session's starting reference,
 less the native SOL paid in fees and tips at $70.24 a SOL. A breach of

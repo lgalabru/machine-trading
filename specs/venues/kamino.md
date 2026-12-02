@@ -9,7 +9,9 @@ peer-to-pool money market on Solana, program
 fixed-rate borrowing), and the reserves of one market back each other as
 collateral.
 
-## Instruments
+<a id="instruments"></a>
+
+## Markets
 
 | Reference | Meaning |
 | --- | --- |
@@ -98,11 +100,13 @@ program's `max_liquidatable_borrowed_amount` agree on its shape:
   and the end of a fixed-rate borrow's term. They are the venue's, and this
   profile does not count them as the agent's breach.
 
-## Instrument mapping
+<a id="instrument-mapping"></a>
 
-Every reserve is a [money-market](../instruments/money-market.md)
-instrument, and Kamino offers no other kind. Where Kamino's reserves
-differ from the profile, or the profile leaves the venue to say:
+## Market and position mapping
+
+Every reserve is a [lending endpoint](../markets/lending.md). Its supplies
+and borrows form a [lending balance](../positions/lending.md). This profile
+covers Kamino Lending. Its venue-specific rules are:
 
 - **Collateral and borrowing are per reserve.** A reserve with a
   loan-to-value of 0 (Backpack's and the Main market's USDC, among others)

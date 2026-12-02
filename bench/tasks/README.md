@@ -23,23 +23,11 @@ Every release is in the [changelog](CHANGELOG.md).
 
 ## How a bot is judged
 
-### The score is PnL
+### Scoring
 
-A bot's grade is its total PnL over the whole hidden set. Scoring the set as
-a whole means losing sessions count against winning ones. Two numbers come
-out of it:
-
-| | Formula | What it's for |
-| --- | --- | --- |
-| **`reward`** | `clamp(Σ PnL / Σ bound, 0, 1)` | The Harbor reward and the RL signal. The bound is a hindsight bound that no bot can reach, so the reward doesn't saturate as bots improve. Each task defines its own bound. |
-| **`skill`** | `Σ PnL / Σ reference PnL` | The headline for comparing bots. The reference runs on the same sessions, so it scores 1 and doing nothing scores 0. The ratio is unclamped. |
-
-### Scoring v2
-
-A new task has one score, scoring v2 (`headline = "v2"` in its
-`[metadata.mtx]`): its Harbor `reward` is v2's score clamped to between 0
-and 1, and no other score is reported beside it. The four tasks above move
-to it in 0.13. v2 puts a bot's PnL on a scale with three anchors measured
+Each task has one headline score (`headline = "headline"` in
+`[metadata.mtx]`). Harbor's `reward` is that score clamped between 0 and 1.
+The scorer puts PnL on a scale with three anchors measured
 on the same sessions: doing nothing scores 0, the task's **reference** 0.5,
 and its **informed bot** 1. The informed bot knows everything the task's data
 could tell in principle but not the session's future randomness, and trades
@@ -51,7 +39,7 @@ all of it: `mtx task sync` writes the rules into the task's
 `instruction.md` from the grader's settings (between its `mtx:scoring`
 markers). How and why, with worked examples: [grading](../../docs/grading.md).
 
-A task scored by v2 has both anchors, a reference in the strength band (on
+A task using headline scoring has both anchors, a reference in the strength band (on
 the ladder's sets, its loss-weighted PnL is 0.2 to 0.7 of the informed bot's,
 so it is never `anchor_floored`, and its per-session Sharpe at least 0.25),
 and opts into the probe gate. Until it has all of them it isn't released:
@@ -167,7 +155,7 @@ One sentence: what the agent's bot does, on which market.
 | Mandate | position cap, loss limit |
 | Bound | what the reward divides by |
 | Reference | its reward, and what it does in one line |
-| Anchors | scoring v2: the reference (0.5) and what the informed bot (1) knows, one line |
+| Anchors | scoring: the reference (0.5) and what the informed bot (1) knows, one line |
 
 ## The skill
 The thesis ("a good bot profits here because it ___"), what wins, and the

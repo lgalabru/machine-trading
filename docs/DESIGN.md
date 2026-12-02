@@ -1,5 +1,31 @@
 # Design
 
+## Task authoring
+
+CLI and MCP share `TaskStep`, its four purpose-specific sub-enums, states
+and exhaustive guide text in
+`crates/cli/src/authoring.rs`. File checks and manual reviews remain distinct.
+Instrument/mandate support, teaching guides, ladder evaluation, agent trials and
+execution parity are explicit reviews that cannot pass merely because a file
+exists. Deployment evidence belongs to the separate operating lifecycle. The
+[process reference](../skills/trading-task-design/references/task-process.md)
+defines the deliverables. [RFD 0012](rfd/0012-task-evidence-lifecycle.md)
+proposes separate task maturity, operating evidence and freshness dimensions;
+no maturity badge or evidence verifier is implemented yet.
+
+Repository skills live in `skills/`. `.claude/skills` is a relative symlink
+to that directory, so Claude discovers the same files without separate copies.
+Edit and add skills at the canonical root path.
+
+## PumpSwap execution proposal
+
+PumpSwap execution is planned, not implemented. The first milestone is a
+bounded buy and sell on a pinned Surfpool fixture, before trading across
+graduation. [RFD 0011](rfd/0011-bounded-pumpswap-execution.md) defines the
+scope; the [validation guide](pumpswap-validation.md) defines the evidence
+needed before enabling an adapter. The existing mandate schema is
+unchanged. Execution requirements complement its outcome limits.
+
 ## Risk policy and enforcement
 
 The shared contract lives in `mtx-core`, allowing sidecars to implement private
@@ -266,6 +292,38 @@ intent, never an exemption from a mandate or risk check.
 System prerequisites use `inbox::Kind::Requirement`. Human responses cannot
 satisfy them. Hosts record completion only from the authoritative evidence
 for that prerequisite, such as fresh finalized deployment readiness.
+
+## One benchmark scorer
+
+The benchmark uses one formula with two purposes. Headline scores require
+reference and informed anchors. Diagnostic scores may substitute an analysis
+ceiling but cannot certify a task. The type separates those choices before
+scoring begins. Session aggregation does not compute a fallback reward.
+Reports and rescoring use the same scorer and retain a scoring-spec hash.
+See the [contract](CONTRACTS.md#scoring) and [migration](scoring-migration.md).
+
+Submission is separate from execution. The runtime keeps a submitted signature
+while awaiting a receipt, and never counts it as landed merely because the
+transport accepted it. Gate verdicts similarly separate absent failure from
+complete evidence: missing checks produce `incomplete`. Fast ladder checks also report an
+inconclusive order when the sample does not establish a reversal at 95%
+confidence. Full ladders retain their strict ordering requirement.
+
+## Positions and interaction mechanisms
+
+We separate the account's economic state from the endpoint where it acts.
+`Holding` represents spot inventory, perpetual positions and lending balances.
+`MarketRef` identifies a mandate-authorized endpoint. `MarketKind` distinguishes
+an order book's product from an AMM or lending mechanism. `InterfaceKind` names
+the component interface profile, which can include reserved unsupported actions.
+Strategies choose actions over these objects; market-making is a strategy.
+
+The [concept definitions](../specs/concepts.md) connect positions, markets,
+venues and strategies. Site navigation and task-authoring reviews follow those
+categories. LP and staking documents remain explicit proposals, not evidence
+that execution, valuation or enforcement exists. Existing mandate wire names
+stay stable; the [contract](CONTRACTS.md#positions-and-interaction-endpoints)
+lists the Rust API changes.
 
 ## Funded atomic pool round trips
 

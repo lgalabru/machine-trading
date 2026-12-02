@@ -860,21 +860,27 @@ impl TxEngine {
             .filter(|e| e.sender == BOT)
             .map(|e| {
                 let (state_name, at, reason) = match &e.state {
-                    EntryState::Pending => ("pending", None, None),
-                    EntryState::Lost => ("lost", None, None),
+                    EntryState::Pending => (super::report::SendRecordState::Pending, None, None),
+                    EntryState::Lost => (super::report::SendRecordState::Lost, None, None),
                     EntryState::Landed { slot, ok, .. } => (
-                        if *ok { "landed" } else { "failed" },
+                        if *ok {
+                            super::report::SendRecordState::Landed
+                        } else {
+                            super::report::SendRecordState::Failed
+                        },
                         Some(slot - base),
                         None,
                     ),
                     EntryState::Failed { slot, reason } => (
-                        "failed",
+                        super::report::SendRecordState::Failed,
                         Some(slot.saturating_sub(base)),
                         Some(reason.clone()),
                     ),
-                    EntryState::Expired { .. } => ("expired", None, None),
+                    EntryState::Expired { .. } => {
+                        (super::report::SendRecordState::Expired, None, None)
+                    }
                     EntryState::Merged { into } => (
-                        "merged",
+                        super::report::SendRecordState::Merged,
                         None,
                         Some(format!(
                             "signed again, it became the transactions of pool entry {into}"
@@ -888,7 +894,7 @@ impl TxEngine {
                     route: e.route,
                     transactions: e.txs.len(),
                     bundle: e.is_bundle(),
-                    state: state_name.to_string(),
+                    state: state_name,
                     at,
                     fee: if landed { e.fee() } else { 0 },
                     tip: if matches!(e.state, EntryState::Landed { ok: true, .. }) {

@@ -3,7 +3,7 @@
 //! default is the research's (`docs/RESEARCH.md`, "SOL/USDC backruns on
 //! concentrated pools", and `ops/research/atomic-arb/clmm-backrun/NOTES.md`).
 
-use mtx_core::mandate::InstrumentRef;
+use mtx_core::mandate::MarketRef;
 use serde::{Deserialize, Serialize};
 
 /// Most accounts a whale works its orders from: the research's bursts came
@@ -92,12 +92,12 @@ impl Whale {
     /// One to [`WHALE_ACCOUNTS_MAX`] accounts; orders on the session's
     /// pools; chunks of a positive size up to [`CHUNK_SOL_MAX`], each in a
     /// slot of its own inside the session (which the steps check again).
-    pub fn validate(&self, pools: &[InstrumentRef], duration_slots: u64) -> Result<(), String> {
+    pub fn validate(&self, pools: &[MarketRef], duration_slots: u64) -> Result<(), String> {
         if self.accounts == 0 || self.accounts > WHALE_ACCOUNTS_MAX {
             return Err(format!("amm.whale: accounts is 1 to {WHALE_ACCOUNTS_MAX}"));
         }
         for order in &self.orders {
-            let pool: InstrumentRef = order.pool.parse().map_err(|e| format!("amm.whale: {e}"))?;
+            let pool: MarketRef = order.pool.parse().map_err(|e| format!("amm.whale: {e}"))?;
             if !pools.contains(&pool) {
                 return Err(format!(
                     "amm.whale: {} isn't one of the session's pools",
@@ -155,9 +155,9 @@ pub struct PoolFlow {
 }
 
 impl Background {
-    pub fn validate(&self, pools: &[InstrumentRef]) -> Result<(), String> {
+    pub fn validate(&self, pools: &[MarketRef]) -> Result<(), String> {
         for (i, flow) in self.pools.iter().enumerate() {
-            let pool: InstrumentRef = flow
+            let pool: MarketRef = flow
                 .pool
                 .parse()
                 .map_err(|e| format!("amm.background: {e}"))?;

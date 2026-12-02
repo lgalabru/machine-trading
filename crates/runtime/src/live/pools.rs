@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use mtx_core::{
     events::{Event, PoolRung},
-    mandate::InstrumentRef,
+    mandate::MarketRef,
 };
 use serde::Deserialize;
 use solana_pubkey::Pubkey;
@@ -70,7 +70,7 @@ fn default_rungs_bps() -> Vec<u32> {
 pub struct PoolsConfig {
     /// The pools, as mandates name them: `orca:amm:<address>` and
     /// `raydium:amm:<address>`.
-    pub pools: Vec<InstrumentRef>,
+    pub pools: Vec<MarketRef>,
     /// A pool nobody wrote is read again after this many slots.
     #[serde(default = "default_every_slots")]
     pub every_slots: u64,
@@ -358,7 +358,7 @@ mod tests {
     use std::io::Read as _;
 
     use base64::Engine as _;
-    use mtx_core::{Asset, feed::AccountWrite, mandate::Kind};
+    use mtx_core::{Asset, feed::AccountWrite, mandate::MarketKind};
     use mtx_kit::protocols::{USDC_MINT, orca::whirlpool, raydium::clmm};
 
     use super::*;
@@ -416,9 +416,9 @@ mod tests {
             amm::Program::RaydiumClmm => clmm::VENUE,
         };
         let pool = amm::Pool {
-            instrument: InstrumentRef {
+            instrument: MarketRef {
                 venue: venue.into(),
-                kind: Kind::Amm,
+                kind: MarketKind::Amm,
                 symbol: fixture.pool,
             },
             address,

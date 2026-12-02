@@ -1,11 +1,12 @@
-# Instrument profile: pool (`amm`), v0.1.0
+# Market profile: AMM pools (`amm`), v0.1.0
 
 Status: draft
 
 The bot interface's `amm` market kind (`mtx:strategy@0.2.0` and later),
-and mandate v0.3.0's `amm` instruments. The venues that implement it have
+and mandate v0.3.0's `amm` market references. The venues that implement it have
 their own profiles: [Orca](../venues/orca.md) and
-[Raydium](../venues/raydium.md).
+[Raydium](../venues/raydium.md). The [PumpSwap profile](../venues/pump.md)
+is proposed and has no execution adapter yet.
 
 A pool trades an asset for another against a curve rather than an order
 book: constant product (Raydium CPMM), concentrated liquidity (Raydium
@@ -14,24 +15,22 @@ receives the other at the curve's price, and moves it. A **liquidity
 position** supplies both assets over a price range (the whole curve, a tick
 range or a bin range) and earns the fees swaps through it pay.
 
-A pool is two instruments in one: as a market it is spot (a swap is a spot
-trade), and as a liquidity position it is a holding of its own.
+A pool is an interaction endpoint. Swaps change [spot inventory](../positions/spot.md).
+Liquidity provision creates a different [position](../positions/liquidity.md),
+whose accounting and execution are not implemented by the current adapter.
 
 ## Position
 
-The position in an `amm` instrument is the account's **holdings of the
-base asset**, as for [spot](spot.md): in the wallet, and inside each of the
-account's liquidity positions in the pool, at the amounts a withdrawal now
-would return, uncollected fees included. A mandate's `max_position` bounds
-that total.
+For supported swaps, the mandate's `max_position` bounds the account's holdings
+of the base asset. The same wallet inventory is not counted again for every
+pool through which it can trade. LP claims must not be silently treated as
+wallet inventory; they need their own accounting before support is enabled.
 
 ## Sides
 
-A swap that receives the base asset is a **buy**, one that gives it up a
-**sell**. Adding liquidity is neither until the curve moves: a position's
-base grows as the price falls through its range (it buys) and shrinks as the
-price rises (it sells). This profile counts those as fills of the position,
-at the price they happened at, so `sides` and the price limits audit them.
+A swap that receives the base asset is a **buy**; one that gives it up is a
+**sell**. Depositing or withdrawing liquidity is a different action, outside
+this adapter's supported swap contract.
 
 ## Prices
 
@@ -41,8 +40,8 @@ swap each way.
 
 ## Value
 
-Both assets, wherever the account holds them (wallet and every liquidity
-position, fees included), at the [spot](spot.md#value) reference prices.
+Wallet assets at the [spot](../positions/spot.md#value) reference prices.
+Liquidity claims require the separate proposed position profile.
 
 ## Arbitrage
 
@@ -85,7 +84,7 @@ This profile treats it as follows:
 - **Price for valuation.** Pools are moved by the trades they price, so a
   pool's own price is never the price an account is valued at. A session
   values every asset at the scenario's reference price for it, as for
-  [spot](spot.md#value).
+  [spot](../positions/spot.md#value).
 
 ## Implementation status
 
@@ -112,9 +111,8 @@ What the grader and the kit implement of this profile (2026-11-21):
   profit. Mandate v0.3.0's inventory rule is judged after each of the
   account's transactions from that transaction's own token balances.
 
-## Open questions
+## Liquidity provision
 
-- A new `Holding` variant (`Holding::Liquidity`: range, base, quote, fees),
-  or liquidity counted into `Holding::Spot`'s `locked`.
-- Whether a range order (a concentrated position entirely on one side of the
-  price) is audited as a resting order.
+The [proposed liquidity position profile](../positions/liquidity.md) records the
+accounting work needed before LP actions can be enabled. Pool discovery and
+swap support do not establish that capability.

@@ -13,7 +13,7 @@ use std::{sync::Arc, time::Duration};
 
 use mtx_core::{
     Decimal, Holding, Side as CoreSide,
-    mandate::{InstrumentRef, Kind},
+    mandate::{MarketKind, MarketRef},
 };
 use mtx_kit::{
     Action, AmountUnit, Planned, Side,
@@ -55,9 +55,9 @@ async fn a_seat_swaps_on_a_mainnet_fork_exactly_as_quoted() {
         ("orca", whirlpool::SOL_USDC_POOL),
         ("raydium", clmm::SOL_USDC_POOL),
     ] {
-        let instrument = InstrumentRef {
+        let instrument = MarketRef {
             venue: venue.into(),
-            kind: Kind::Amm,
+            kind: MarketKind::Amm,
             symbol: address.to_string(),
         };
         let amm = Amm::connect(venue, chain.clone(), std::slice::from_ref(&instrument))
@@ -85,12 +85,12 @@ async fn a_seat_swaps_on_a_mainnet_fork_exactly_as_quoted() {
                     line: 0,
                     venue: None,
                     client_id: None,
-                    action: Action::Swap {
+                    action: Action::Pool(mtx_kit::PoolAction::Swap {
                         side,
                         amount,
                         unit,
                         limit,
-                    },
+                    }),
                     reduce_only: false,
                     expires_slot: None,
                     tx: None,

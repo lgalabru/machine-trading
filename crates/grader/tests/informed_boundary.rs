@@ -82,7 +82,7 @@ async fn run(
         trusted: true,
         observer: None,
         keys,
-        v2_sessions: true,
+        scoring_sessions: true,
         host: None,
         anchors_from: None,
     })

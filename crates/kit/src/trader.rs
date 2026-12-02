@@ -271,10 +271,10 @@ impl Trader {
     pub fn executes(action: &Action) -> bool {
         matches!(
             action,
-            Action::Market { .. }
-                | Action::Limit { .. }
-                | Action::PostOnly { .. }
-                | Action::CancelAll
+            Action::Book(crate::BookAction::Market { .. })
+                | Action::Book(crate::BookAction::Limit { .. })
+                | Action::Book(crate::BookAction::PostOnly { .. })
+                | Action::Book(crate::BookAction::CancelAll)
         )
     }
 
@@ -298,22 +298,26 @@ impl Trader {
             last_valid_slot: planned.expires_slot,
         };
         let order = match planned.action {
-            Action::Market { side, size, limit } => self.order(size, |quantity| {
-                Ok(PhoenixOrder::Market {
-                    side: core_side(side),
-                    quantity,
-                    worst_price: Some(self.price(side, limit)?),
-                    all_or_none: false,
+            Action::Book(crate::BookAction::Market { side, size, limit }) => {
+                self.order(size, |quantity| {
+                    Ok(PhoenixOrder::Market {
+                        side: core_side(side),
+                        quantity,
+                        worst_price: Some(self.price(side, limit)?),
+                        all_or_none: false,
+                    })
                 })
-            }),
-            Action::Limit { side, price, size } => self.order(size, |quantity| {
-                Ok(PhoenixOrder::Limit {
-                    side: core_side(side),
-                    price: self.price(side, price)?,
-                    quantity,
+            }
+            Action::Book(crate::BookAction::Limit { side, price, size }) => {
+                self.order(size, |quantity| {
+                    Ok(PhoenixOrder::Limit {
+                        side: core_side(side),
+                        price: self.price(side, price)?,
+                        quantity,
+                    })
                 })
-            }),
-            Action::PostOnly { side, price, size } => {
+            }
+            Action::Book(crate::BookAction::PostOnly { side, price, size }) => {
                 let crosses = |top: Top| {
                     let price = self.price(side, price)?.to_string();
                     let price: f64 = price.parse().unwrap_or(f64::NAN);
@@ -342,10 +346,10 @@ impl Trader {
                     }
                 }
             }
-            Action::CancelAll => {
+            Action::Book(crate::BookAction::CancelAll) => {
                 return Sent::reached(self.cancel_all());
             }
-            Action::Respond { .. } => {
+            Action::Rfq(crate::RfqAction::Respond { .. }) => {
                 return Sent::not_sent("no requests for quotes in this session");
             }
             _ => return Sent::not_sent("unsupported in this session"),

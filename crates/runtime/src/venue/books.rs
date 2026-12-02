@@ -1,4 +1,4 @@
-//! Spot order books as [`Market`]s (`specs/instruments/spot.md`): the
+//! Spot order books as [`Market`]s (`specs/positions/spot.md`): the
 //! markets the venue profiles name on Phoenix v1 and OpenBook v2
 //! (`specs/venues/`), which [`super::phoenix`] and [`super::openbook`]
 //! offer.
@@ -18,7 +18,7 @@ use std::sync::{
 use async_trait::async_trait;
 use mtx_core::{
     Decimal, Holding, Side as CoreSide,
-    mandate::{InstrumentRef, Kind},
+    mandate::{MarketKind, MarketRef},
     turns::{BookLevels, Level},
 };
 use mtx_kit::{
@@ -58,7 +58,7 @@ enum Decoded {
 
 /// A spot book a venue profile names.
 pub struct BookMarket {
-    instrument: InstrumentRef,
+    instrument: MarketRef,
     named: NamedMarket,
     chain: Arc<dyn ChainClient>,
     market: Decoded,
@@ -101,9 +101,9 @@ impl BookMarket {
             )),
         };
         Ok(Self {
-            instrument: InstrumentRef {
+            instrument: MarketRef {
                 venue: venue.into(),
-                kind: Kind::Spot,
+                kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Spot),
                 symbol: symbol.into(),
             },
             named,
@@ -157,7 +157,7 @@ impl BookMarket {
 
 #[async_trait]
 impl Market for BookMarket {
-    fn instrument(&self) -> &InstrumentRef {
+    fn market_ref(&self) -> &MarketRef {
         &self.instrument
     }
 
@@ -273,7 +273,7 @@ pub struct BookSeat {
 
 impl BookSeat {
     async fn connect(
-        instrument: &InstrumentRef,
+        instrument: &MarketRef,
         named: &NamedMarket,
         chain: Arc<dyn ChainClient>,
         signer: Keypair,
@@ -473,7 +473,7 @@ impl BookSeat {
     ) -> std::result::Result<SeatResult<mtx_kit::Signature>, Sent> {
         let (tick, lot) = self.grid();
         match planned.action {
-            Action::Market { side, size, limit } => {
+            Action::Book(mtx_kit::BookAction::Market { side, size, limit }) => {
                 let (Some(size), Some(limit)) = (
                     on_grid(size, lot, false),
                     on_grid(limit, tick, side == Side::Ask),
@@ -485,10 +485,11 @@ impl BookSeat {
                 }
                 Ok(self.take_exact(core_side(side), size, limit).await)
             }
-            Action::Limit { side, price, size } | Action::PostOnly { side, price, size } => {
+            Action::Book(mtx_kit::BookAction::Limit { side, price, size })
+            | Action::Book(mtx_kit::BookAction::PostOnly { side, price, size }) => {
                 self.dispatch_rest(planned, side, price, size).await
             }
-            Action::CancelAll => match self.cancel_exact().await {
+            Action::Book(mtx_kit::BookAction::CancelAll) => match self.cancel_exact().await {
                 Ok(Some(signature)) => Ok(Ok(signature)),
                 Ok(None) => Err(not_sent("nothing rests: no account yet")),
                 Err(error) => Ok(Err(error)),
@@ -508,7 +509,10 @@ impl BookSeat {
         size: f64,
     ) -> std::result::Result<SeatResult<mtx_kit::Signature>, Sent> {
         let (tick, lot) = self.grid();
-        let post_only = matches!(planned.action, Action::PostOnly { .. });
+        let post_only = matches!(
+            planned.action,
+            Action::Book(mtx_kit::BookAction::PostOnly { .. })
+        );
         if post_only && planned.expires_slot.is_some() && matches!(self.trader, Trader::OpenBook(_))
         {
             return Err(not_sent("OpenBook orders expire by the clock, not by slot"));
@@ -544,7 +548,7 @@ impl BookSeat {
                     signature: Some(signature.to_string()),
                 },
             },
-            Ok(None) | Err(_) => SendState::Delayed,
+            Ok(None) | Err(_) => SendState::Submitted(signature.to_string()),
         }
     }
 }
@@ -558,10 +562,10 @@ impl Seat for BookSeat {
     fn executes(&self, action: &Action) -> bool {
         matches!(
             action,
-            Action::Market { .. }
-                | Action::Limit { .. }
-                | Action::PostOnly { .. }
-                | Action::CancelAll
+            Action::Book(mtx_kit::BookAction::Market { .. })
+                | Action::Book(mtx_kit::BookAction::Limit { .. })
+                | Action::Book(mtx_kit::BookAction::PostOnly { .. })
+                | Action::Book(mtx_kit::BookAction::CancelAll)
         )
     }
 

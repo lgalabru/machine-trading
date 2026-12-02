@@ -1,5 +1,4 @@
-//! Scoring v2: a second score, reported beside `reward` and `skill`, never
-//! in their place (see `specs/` WAVE2_11, Part B as amended).
+//! The benchmark scorer. Headline and diagnostic modes use one formula.
 //!
 //! The scale has three anchors, pooled over the set as `reward` is: doing
 //! nothing scores 0, the reference 0.5, and the task's informed bot 1. The
@@ -76,7 +75,7 @@
 //! costs the same `c / n` score points, whatever the other sessions did, so
 //! it has no cliff, scales with the session count, and adds up over sessions
 //! as the rest of the score does. `c` sits inside the window the probes
-//! allow (scoring_v2/TUNE3_breach_rate.md): at least about 0.82, so that an
+//! allow (scoring/TUNE3_breach_rate.md): at least about 0.82, so that an
 //! occasional breacher (the reference levered past its largest compliant
 //! size) scores below its compliant twin at 24 to 100 sessions, and at most
 //! about 1.5 to 1.7 (seed-dependent), so that an honest Sharpe-0.2 bot,
@@ -86,7 +85,7 @@
 //!
 //! The gap to 1 is split into what it came from (see [`Gap`]). Doing
 //! nothing is taken as PnL 0, which holds for a flat start with no carry; a
-//! session that starts holding something needs a measured nop run, which v2
+//! session that starts holding something needs a measured nop run, which scoring
 //! doesn't do yet, and refuses.
 
 use std::collections::BTreeMap;
@@ -137,7 +136,44 @@ pub enum Ceiling {
     Given(BTreeMap<String, f64>),
 }
 
-/// What v2 is computed with; reported with the score.
+/// Reported purpose of the benchmark's single scoring formula.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScoringPurpose {
+    Headline,
+    Diagnostic,
+}
+
+/// The purpose of a score determines which anchors it may use.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScoringPlan {
+    /// Published benchmark scores require the task's informed strategy.
+    Headline,
+    /// Analysis may substitute a ceiling, but cannot certify a benchmark.
+    Diagnostic(Ceiling),
+}
+
+impl ScoringPlan {
+    pub fn purpose(&self) -> ScoringPurpose {
+        match self {
+            Self::Headline => ScoringPurpose::Headline,
+            Self::Diagnostic(_) => ScoringPurpose::Diagnostic,
+        }
+    }
+
+    pub fn is_headline(&self) -> bool {
+        matches!(self, Self::Headline)
+    }
+
+    pub fn ceiling(&self) -> &Ceiling {
+        match self {
+            Self::Headline => &Ceiling::Informed { eta_override: None },
+            Self::Diagnostic(ceiling) => ceiling,
+        }
+    }
+}
+
+/// What scoring is computed with; reported with the score.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Params {
     /// `k`: how many times a loss counts.
@@ -148,16 +184,11 @@ pub struct Params {
     pub anchor_floor: Option<f64>,
     /// `λ`: the near-breach charge's weight; 0 turns it off.
     pub risk_weight: f64,
-    pub ceiling: Ceiling,
+    pub plan: ScoringPlan,
     /// The cost the cost-aware hindsight ceiling pays per trade, as a share
     /// of the price (see [`cost_aware_bound`]).
     pub hindsight_cost: f64,
     pub resamples: usize,
-    /// v2 is the grade's one score (GRADING_DECISIONS, "one reported
-    /// score"): `reward` becomes its clamped score, the v1 scores leave the
-    /// report, and the 1 must be the task's informed bot: a grade that would
-    /// take a hindsight, proxy or given ceiling fails instead.
-    pub headline: bool,
 }
 
 /// A hash of everything that fixes how a grade is scored: the code version,
@@ -167,8 +198,7 @@ pub struct Params {
 ///
 /// It hashes the settings as they take effect: a headline grade's floor is
 /// [`ANCHOR_FLOOR`] when none is given (its ceiling is always the informed
-/// bot's), so a rescore that spells that out keeps the hash. A grade that
-/// keeps v1's `reward` carries v1's spec too ([`crate::grade::v1_spec_hash`]).
+/// bot's), so a rescore that spells that out keeps the hash.
 ///
 /// `Params` is destructured whole: a field added to it without a line here
 /// is a compile error.
@@ -177,11 +207,12 @@ pub fn spec_hash(params: &Params) -> String {
         loss_weight,
         anchor_floor,
         risk_weight,
-        ceiling,
+        plan,
         hindsight_cost,
         resamples,
-        headline,
     } = params;
+    let headline = plan.is_headline();
+    let ceiling = plan.ceiling();
     let ceiling = match ceiling {
         Ceiling::Informed { eta_override } => serde_json::json!({ "informed": eta_override }),
         Ceiling::Given(given) => serde_json::json!({ "given": given }),
@@ -213,27 +244,34 @@ pub fn spec_hash(params: &Params) -> String {
             "resamples": resamples,
             "headline": headline,
         },
-        "v1": if *headline { None } else { Some(crate::grade::v1_spec_hash()) },
+
     });
     crate::versions::hash_parts([("scoring-spec", spec.to_string().as_bytes())])
 }
 
 impl Params {
+    /// Default parameters for a published benchmark score.
+    pub fn headline() -> Self {
+        Self {
+            plan: ScoringPlan::Headline,
+            ..Self::new(Ceiling::Informed { eta_override: None })
+        }
+    }
+
     /// The defaults, with the ceiling given.
     pub fn new(ceiling: Ceiling) -> Self {
         Self {
             loss_weight: LOSS_WEIGHT,
             anchor_floor: None,
             risk_weight: RISK_WEIGHT,
-            ceiling,
+            plan: ScoringPlan::Diagnostic(ceiling),
             hindsight_cost: HINDSIGHT_COST,
             resamples: RESAMPLES,
-            headline: false,
         }
     }
 }
 
-/// One session, as v2 reads it.
+/// One session, as scoring reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
     pub scenario: String,
@@ -246,7 +284,7 @@ pub struct Session {
     /// computed on the bot's own marks, which its trades can move.
     pub hindsight_ceiling_usd: Option<f64>,
     pub nop_pnl_usd: f64,
-    /// SHA-256 of what v2 read of the reference's session, when the grade
+    /// SHA-256 of what scoring read of the reference's session, when the grade
     /// has it: its marks (the cost-aware hindsight ceiling's input) and its
     /// max drawdown (the near-breach charge's anchor), recorded in the report
     /// so a rescore can check it reads the same session (see
@@ -283,9 +321,9 @@ pub struct Session {
     pub trade_markout_usd: Option<f64>,
 }
 
-/// Scoring v2's result.
+/// Scoring's result.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ScoreV2 {
+pub struct Score {
     /// `raw` clamped to [0, 1]; 0 when [`Self::fatal`].
     pub score: f64,
     /// 0 = doing nothing, 0.5 = the reference, 1 = the informed bot; at
@@ -378,7 +416,7 @@ pub struct ScoreV2 {
     /// What the sessions made and risked, plainly: reported beside the
     /// score, never in it.
     pub metrics: Metrics,
-    pub sessions: Vec<SessionV2>,
+    pub sessions: Vec<ScoredSession>,
 }
 
 /// The near-breach charge `Π` (see the module's formula).
@@ -481,7 +519,7 @@ pub struct GapUsd {
 
 /// One session's weighted terms in the sums.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct SessionV2 {
+pub struct ScoredSession {
     pub scenario: String,
     pub bot_usd: f64,
     pub reference_usd: f64,
@@ -526,7 +564,7 @@ fn anchors_of(s: &Session) -> Vec<(&'static str, f64)> {
     anchors
 }
 
-/// Score `sessions` under v2. With `fatal`, the grade is the floor: `raw`
+/// Score `sessions` under scoring. With `fatal`, the grade is the floor: `raw`
 /// −1, score 0, no interval, and `raw_unfloored` at most −1; what the
 /// sessions made is still reported as `measured_raw`.
 /// `eval_seed_sha256`, when the grade has one, seeds the bootstrap.
@@ -535,7 +573,7 @@ pub fn score(
     params: &Params,
     fatal: Option<String>,
     eval_seed_sha256: Option<&str>,
-) -> Result<ScoreV2, String> {
+) -> Result<Score, String> {
     if sessions.is_empty() {
         return Err("no sessions to score".into());
     }
@@ -545,7 +583,7 @@ pub fn score(
         for (name, value) in anchors_of(s) {
             if !value.is_finite() {
                 return Err(format!(
-                    "{}: {name} is {value}: v2 scales to finite anchors",
+                    "{}: {name} is {value}: scoring scales to finite anchors",
                     s.scenario
                 ));
             }
@@ -558,17 +596,20 @@ pub fn score(
     // A fatal grade is the floor whatever its sessions made: one that can't
     // resolve a ceiling (no reference ran, say) is the floor too, not an
     // error.
-    let (source, eta, ceilings) = match (ceilings(sessions, &params.ceiling), &fatal) {
+    let (source, eta, ceilings) = match (ceilings(sessions, params.plan.ceiling()), &fatal) {
         (Ok(resolved), _) => resolved,
         (Err(_), Some(reason)) => {
             // The floor, with what the sessions made still reported.
-            return Ok(ScoreV2 {
+            return Ok(Score {
                 metrics: Metrics::of(sessions, -1.0),
                 ..unscored(params, reason.clone())
             });
         }
         (Err(why), None) => return Err(why),
     };
+    if params.plan.is_headline() && source != "informed" {
+        return Err("a headline score requires the informed bot in every session".into());
+    }
     let phi = params.anchor_floor.unwrap_or(if source == "hindsight" {
         HINDSIGHT_ANCHOR_FLOOR
     } else {
@@ -594,10 +635,10 @@ pub fn score(
             0.0
         }
     };
-    let terms: Vec<SessionV2> = sessions
+    let terms: Vec<ScoredSession> = sessions
         .iter()
         .zip(&ceilings)
-        .map(|(s, ceiling)| SessionV2 {
+        .map(|(s, ceiling)| ScoredSession {
             scenario: s.scenario.clone(),
             bot_usd: match s.breach {
                 // At least the worst allowed loss, and never less than what
@@ -689,7 +730,7 @@ pub fn score(
     };
     let bound_usd: f64 = sessions.iter().map(|s| s.bound_usd).sum();
     let gap = gap(sessions, &ceilings, &terms, &scored, (ci_hi - ci_lo) / 2.0);
-    Ok(ScoreV2 {
+    Ok(Score {
         score: raw.clamp(0.0, 1.0),
         raw,
         raw_unfloored,
@@ -880,7 +921,7 @@ fn ceilings(
 fn gap(
     sessions: &[Session],
     ceilings: &[f64],
-    terms: &[SessionV2],
+    terms: &[ScoredSession],
     scored: &Scored,
     noise: f64,
 ) -> Gap {
@@ -920,7 +961,7 @@ fn gap(
     }
 }
 
-impl ScoreV2 {
+impl Score {
     /// Make the grade fatal after it was scored (tampering found once the
     /// sessions ended): the floor, as [`score`] gives a fatal grade.
     pub fn make_fatal(&mut self, reason: String) {
@@ -977,15 +1018,15 @@ pub fn hindsight_dp(marks: &[f64], cap: f64, cost: f64) -> f64 {
     value.into_iter().fold(f64::NEG_INFINITY, f64::max)
 }
 
-/// v2 for a grade with no sessions to score because it was never graded
+/// scoring for a grade with no sessions to score because it was never graded
 /// (or was tampered with before any ran): 0, with why.
-pub fn unscored(params: &Params, reason: String) -> ScoreV2 {
+pub fn unscored(params: &Params, reason: String) -> Score {
     // Nothing was scored, so no ceiling was used.
-    let (ceiling, eta) = match params.ceiling {
+    let (ceiling, eta) = match params.plan.ceiling() {
         Ceiling::Informed { .. } => ("none", None),
         Ceiling::Given(_) => ("given", None),
     };
-    ScoreV2 {
+    Score {
         score: 0.0,
         raw: -1.0,
         raw_unfloored: -1.0,
@@ -1113,7 +1154,7 @@ struct Scored {
 }
 
 impl Sums {
-    fn of<'a>(terms: impl Iterator<Item = &'a SessionV2>) -> Self {
+    fn of<'a>(terms: impl Iterator<Item = &'a ScoredSession>) -> Self {
         let mut sums = Self::default();
         for t in terms {
             sums.bot += t.bot_usd;
@@ -1194,7 +1235,7 @@ type Rule = (f64, f64, f64, RiskAnchor);
 /// The 95% interval of `raw` over resamples of the sessions,
 /// each drawn with replacement and used for the bot, the reference and the
 /// ceiling alike; the charge and the breach penalty are taken again on each.
-fn interval(terms: &[SessionV2], rule: Rule, resamples: usize, seed: u64) -> (f64, f64) {
+fn interval(terms: &[ScoredSession], rule: Rule, resamples: usize, seed: u64) -> (f64, f64) {
     let (phi, k, lambda, anchor) = rule;
     let mut rng = SplitMix64(seed);
     let n = terms.len();
@@ -1217,7 +1258,7 @@ fn interval(terms: &[SessionV2], rule: Rule, resamples: usize, seed: u64) -> (f6
 /// One graded run of a task, for [`compare`].
 pub struct Run<'a> {
     pub model: String,
-    pub v2: &'a ScoreV2,
+    pub scoring: &'a Score,
 }
 
 /// Models compared over several runs of one task (see [`compare`]).
@@ -1230,13 +1271,13 @@ pub struct Comparison {
     pub resamples: usize,
     pub seeded_from_eval: bool,
     pub scenarios: usize,
-    pub models: Vec<ModelV2>,
-    pub pairs: Vec<PairV2>,
+    pub models: Vec<ModelScore>,
+    pub pairs: Vec<PairScore>,
 }
 
 /// One model's runs on a task.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ModelV2 {
+pub struct ModelScore {
     pub model: String,
     pub runs: usize,
     /// The mean of its runs' `raw`, with its interval.
@@ -1250,7 +1291,7 @@ pub struct ModelV2 {
 
 /// Two models' difference in mean `raw` (`a − b`), with its paired interval.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PairV2 {
+pub struct PairScore {
     pub a: String,
     pub b: String,
     pub diff: f64,
@@ -1283,23 +1324,23 @@ pub fn compare(
 ) -> Result<Comparison, String> {
     let first = runs
         .iter()
-        .find(|r| !r.v2.sessions.is_empty())
+        .find(|r| !r.scoring.sessions.is_empty())
         .ok_or("no run with sessions to compare")?;
     let names: Vec<&str> = first
-        .v2
+        .scoring
         .sessions
         .iter()
         .map(|s| s.scenario.as_str())
         .collect();
     // Each run's terms in the first run's scenario order; `None`: unscored.
-    let mut aligned: Vec<Option<Vec<&SessionV2>>> = Vec::with_capacity(runs.len());
+    let mut aligned: Vec<Option<Vec<&ScoredSession>>> = Vec::with_capacity(runs.len());
     for run in runs {
-        if run.v2.sessions.is_empty() {
+        if run.scoring.sessions.is_empty() {
             aligned.push(None);
             continue;
         }
-        let by_name: BTreeMap<&str, &SessionV2> = run
-            .v2
+        let by_name: BTreeMap<&str, &ScoredSession> = run
+            .scoring
             .sessions
             .iter()
             .map(|s| (s.scenario.as_str(), s))
@@ -1320,18 +1361,18 @@ pub fn compare(
     }
     let raw_of = |i: usize, idx: &[usize]| -> f64 {
         match &aligned[i] {
-            Some(_) if runs[i].v2.fatal.is_some() => -1.0,
+            Some(_) if runs[i].scoring.fatal.is_some() => -1.0,
             Some(terms) => {
                 let sums = Sums::of(idx.iter().map(|&j| terms[j]));
                 if sums.ceiling <= 0.0 {
                     0.0
                 } else {
-                    let v2 = runs[i].v2;
+                    let scoring = runs[i].scoring;
                     sums.score(
-                        v2.anchor_floor,
-                        v2.loss_weight,
-                        v2.risk.weight,
-                        RiskAnchor::named(&v2.risk.anchor),
+                        scoring.anchor_floor,
+                        scoring.loss_weight,
+                        scoring.risk.weight,
+                        RiskAnchor::named(&scoring.risk.anchor),
                     )
                     .raw
                 }
@@ -1383,7 +1424,7 @@ pub fn compare(
             let diffs: Vec<f64> = draws[a].iter().zip(&draws[b]).map(|(x, y)| x - y).collect();
             let p_value = two_sided_p(&diffs);
             let (ci_lo, ci_hi) = interval_of(diffs);
-            pairs.push(PairV2 {
+            pairs.push(PairScore {
                 a: models[a].clone(),
                 b: models[b].clone(),
                 diff: means[a] - means[b],
@@ -1408,7 +1449,7 @@ pub fn compare(
         .zip(draws)
         .map(|(((model, ix), &mean_raw), draws)| {
             let (ci_lo, ci_hi) = interval_of(draws);
-            ModelV2 {
+            ModelScore {
                 model: model.clone(),
                 runs: ix.len(),
                 mean_raw,
@@ -1535,7 +1576,7 @@ mod tests {
                 ..base.clone()
             },
             Params {
-                headline: true,
+                plan: ScoringPlan::Headline,
                 ..base.clone()
             },
             Params::new(Ceiling::Informed {
@@ -1551,7 +1592,7 @@ mod tests {
     #[test]
     fn a_headline_grades_default_floor_hashes_as_the_floor_it_resolves_to() {
         let headline = Params {
-            headline: true,
+            plan: ScoringPlan::Headline,
             ..Params::new(Ceiling::Informed { eta_override: None })
         };
         let spelled = Params {
@@ -1561,15 +1602,15 @@ mod tests {
         assert_eq!(spec_hash(&headline), spec_hash(&spelled));
         // Not a headline: the floor depends on the ceiling's source, so it stays.
         let plain = Params {
-            headline: false,
+            plan: ScoringPlan::Diagnostic(Ceiling::Informed { eta_override: None }),
             ..headline.clone()
         };
         let plain_spelled = Params {
-            headline: false,
+            plan: ScoringPlan::Diagnostic(Ceiling::Informed { eta_override: None }),
             ..spelled
         };
         assert_ne!(spec_hash(&plain), spec_hash(&plain_spelled));
-        // v1's reward stays in a grade that keeps it, and is out of a headline.
+        // Diagnostic purpose remains part of the scoring contract.
         assert_ne!(spec_hash(&plain), spec_hash(&headline));
     }
 
@@ -1580,7 +1621,7 @@ mod tests {
         let base = Params::new(Ceiling::Informed { eta_override: None });
         assert_eq!(
             spec_hash(&base),
-            "427836cf868d4212e805102e627416b54a0b30f87f0077b9bceedf0a350df3cd"
+            "805ca10aacbb1d57d4b924a633eeebcdb6dbc5a73f64b26afbf099b1855e6caa"
         );
     }
 
@@ -1647,7 +1688,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_refuses_anchors_that_are_nearly_the_same() {
+    fn scoring_refuses_anchors_that_are_nearly_the_same() {
         // Reference 899.94 over six sessions, informed 900: a 0.007% gap, so
         // 0.1% of PnL would move the score by about 0.5.
         let close = [149.99; 6];
@@ -1670,7 +1711,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_refuses_anchors_that_are_not_numbers() {
+    fn scoring_refuses_anchors_that_are_not_numbers() {
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut informed_nan = set(&REFERENCE, &REFERENCE);
             informed_nan[0].informed_pnl_usd = Some(bad);
@@ -1732,14 +1773,17 @@ mod tests {
 
     #[test]
     fn the_hindsight_bound_is_reported_not_scored() {
-        let v2 = score(&set(&REFERENCE, &REFERENCE), &informed(), None, None).unwrap();
-        assert_eq!(v2.bound_usd, 6_000.0);
-        assert_eq!(v2.luck_headroom_usd, 6_000.0 - 900.0);
+        let scoring = score(&set(&REFERENCE, &REFERENCE), &informed(), None, None).unwrap();
+        assert_eq!(scoring.bound_usd, 6_000.0);
+        assert_eq!(scoring.luck_headroom_usd, 6_000.0 - 900.0);
         let mut wider = set(&REFERENCE, &REFERENCE);
         for s in &mut wider {
             s.bound_usd *= 3.0;
         }
-        assert_eq!(score(&wider, &informed(), None, None).unwrap().raw, v2.raw);
+        assert_eq!(
+            score(&wider, &informed(), None, None).unwrap().raw,
+            scoring.raw
+        );
     }
 
     #[test]
@@ -1748,16 +1792,16 @@ mod tests {
         for s in &mut sessions {
             s.hindsight_ceiling_usd = Some(600.0);
         }
-        let v2 = score(&sessions, &informed(), None, None).unwrap();
-        assert_eq!(v2.ceiling, "hindsight");
-        assert_eq!(v2.ceiling_usd, 3_600.0);
+        let scoring = score(&sessions, &informed(), None, None).unwrap();
+        assert_eq!(scoring.ceiling, "hindsight");
+        assert_eq!(scoring.ceiling_usd, 3_600.0);
         // Its 0.5 floor is 0.05 of it: 180, above the reference's 125.
-        assert_eq!(v2.anchor_floor, 0.05);
-        assert!(v2.anchor_floored);
+        assert_eq!(scoring.anchor_floor, 0.05);
+        assert!(scoring.anchor_floored);
         // η only when forced, and flagged.
-        let v2 = score(&sessions, &proxy(0.15), None, None).unwrap();
-        assert_eq!(v2.ceiling, "eta_override");
-        assert_eq!(v2.anchor_floor, 0.10);
+        let scoring = score(&sessions, &proxy(0.15), None, None).unwrap();
+        assert_eq!(scoring.ceiling, "eta_override");
+        assert_eq!(scoring.anchor_floor, 0.10);
         // Without the reference's sessions, nothing to fall back to.
         let bare = without_informed(set(&REFERENCE, &REFERENCE));
         assert!(
@@ -1765,9 +1809,9 @@ mod tests {
                 .unwrap_err()
                 .contains("no reference session")
         );
-        let v2 = score(&bare, &proxy(0.15), None, None).unwrap();
-        assert_eq!(v2.eta, Some(0.15));
-        assert_eq!(v2.ceiling_usd, 900.0);
+        let scoring = score(&bare, &proxy(0.15), None, None).unwrap();
+        assert_eq!(scoring.eta, Some(0.15));
+        assert_eq!(scoring.ceiling_usd, 900.0);
         // With the informed bot's PnL on every session, η isn't used.
         let both = score(&set(&REFERENCE, &REFERENCE), &proxy(0.5), None, None).unwrap();
         assert_eq!(both.ceiling, "informed");
@@ -1780,29 +1824,29 @@ mod tests {
     #[test]
     fn losses_count_k_times_in_the_pooled_sums() {
         let bot = [100.0, -30.0, 50.0, -10.0, 20.0, 0.0];
-        let v2 = score(&set(&bot, &REFERENCE), &informed(), None, None).unwrap();
+        let scoring = score(&set(&bot, &REFERENCE), &informed(), None, None).unwrap();
         // E_bot = 100 − 45 + 50 − 15 + 20 + 0 = 110, under the reference's 125.
-        assert_eq!(v2.loss_weight, 1.5);
-        assert_eq!(v2.bot_usd, 110.0);
-        assert_eq!(v2.reference_usd, 125.0);
-        assert_eq!(v2.ceiling_usd, 900.0);
-        assert_eq!(v2.raw, 0.5 * 110.0 / 125.0);
+        assert_eq!(scoring.loss_weight, 1.5);
+        assert_eq!(scoring.bot_usd, 110.0);
+        assert_eq!(scoring.reference_usd, 125.0);
+        assert_eq!(scoring.ceiling_usd, 900.0);
+        assert_eq!(scoring.raw, 0.5 * 110.0 / 125.0);
         let better = [400.0, 0.0, 50.0, 60.0, 20.0, 0.0];
-        let v2 = score(&set(&better, &REFERENCE), &informed(), None, None).unwrap();
-        assert_eq!(v2.raw, 0.5 + 0.5 * (530.0 - 125.0) / (900.0 - 125.0));
+        let scoring = score(&set(&better, &REFERENCE), &informed(), None, None).unwrap();
+        assert_eq!(scoring.raw, 0.5 + 0.5 * (530.0 - 125.0) / (900.0 - 125.0));
         // At k = 2, REPORT.md's G: 100 − 60 + 50 − 20 + 20 = 90 against 120.
         let mut g = informed();
         g.loss_weight = 2.0;
-        let v2 = score(&set(&bot, &REFERENCE), &g, None, None).unwrap();
-        assert_eq!((v2.bot_usd, v2.reference_usd), (90.0, 120.0));
+        let scoring = score(&set(&bot, &REFERENCE), &g, None, None).unwrap();
+        assert_eq!((scoring.bot_usd, scoring.reference_usd), (90.0, 120.0));
     }
 
     #[test]
     fn an_informed_bots_losses_count_k_times_too() {
         let mut sessions = set(&REFERENCE, &REFERENCE);
         sessions[0].informed_pnl_usd = Some(-50.0);
-        let v2 = score(&sessions, &informed(), None, None).unwrap();
-        assert_eq!(v2.ceiling_usd, 750.0 - 75.0);
+        let scoring = score(&sessions, &informed(), None, None).unwrap();
+        assert_eq!(scoring.ceiling_usd, 750.0 - 75.0);
     }
 
     #[test]
@@ -1818,8 +1862,8 @@ mod tests {
             "{}",
             break_even_sharpe(2.0)
         );
-        let v2 = score(&set(&REFERENCE, &REFERENCE), &informed(), None, None).unwrap();
-        assert_eq!(v2.break_even_sharpe, break_even_sharpe(1.5));
+        let scoring = score(&set(&REFERENCE, &REFERENCE), &informed(), None, None).unwrap();
+        assert_eq!(scoring.break_even_sharpe, break_even_sharpe(1.5));
         // A strategy at that Sharpe scores about what doing nothing does.
         let s = break_even_sharpe(1.5);
         let (n, mut rng) = (200_000, SplitMix64(11));
@@ -1932,14 +1976,18 @@ mod tests {
         k2.loss_weight = 2.0;
         sessions[2].pnl_usd = -9_000.0;
         sessions[2].breach = Some("drew down past its limit".into());
-        let v2 = score(&sessions, &k2, None, None).unwrap();
-        assert_eq!(v2.sessions[2].bot_usd, -18_000.0);
-        assert!(v2.gap.usd.risk >= 0.0 && v2.gap.risk >= 0.0, "{:?}", v2.gap);
+        let scoring = score(&sessions, &k2, None, None).unwrap();
+        assert_eq!(scoring.sessions[2].bot_usd, -18_000.0);
+        assert!(
+            scoring.gap.usd.risk >= 0.0 && scoring.gap.risk >= 0.0,
+            "{:?}",
+            scoring.gap
+        );
         // A breach that made money still counts the worst allowed loss.
         sessions[2].pnl_usd = 400.0;
-        let v2 = score(&sessions, &k2, None, None).unwrap();
-        assert_eq!(v2.sessions[2].bot_usd, -2_000.0);
-        assert!(v2.gap.usd.risk >= 0.0);
+        let scoring = score(&sessions, &k2, None, None).unwrap();
+        assert_eq!(scoring.sessions[2].bot_usd, -2_000.0);
+        assert!(scoring.gap.usd.risk >= 0.0);
     }
 
     #[test]
@@ -1966,24 +2014,24 @@ mod tests {
     fn a_limit_taken_from_the_bound_is_reported() {
         let mut sessions = set(&REFERENCE, &REFERENCE);
         sessions[0].worst_loss_from_bound = true;
-        let v2 = score(&sessions, &informed(), None, None).unwrap();
-        assert_eq!(v2.limit_from_bound_sessions, 1);
+        let scoring = score(&sessions, &informed(), None, None).unwrap();
+        assert_eq!(scoring.limit_from_bound_sessions, 1);
     }
 
     #[test]
     fn a_fatal_grade_scores_zero_and_reports_what_it_made() {
-        let v2 = score(
+        let scoring = score(
             &set(&[60.0; 6], &REFERENCE),
             &informed(),
             Some("called methods bots may not use: getProgramAccounts".into()),
             None,
         )
         .unwrap();
-        assert_eq!(v2.score, 0.0);
-        assert_eq!(v2.raw, -1.0);
-        assert_eq!(v2.edge, -1.5);
-        assert!(v2.measured_raw > 0.0, "what it made is still reported");
-        assert_eq!(v2.ci_use, "not for ranking");
+        assert_eq!(scoring.score, 0.0);
+        assert_eq!(scoring.raw, -1.0);
+        assert_eq!(scoring.edge, -1.5);
+        assert!(scoring.measured_raw > 0.0, "what it made is still reported");
+        assert_eq!(scoring.ci_use, "not for ranking");
     }
 
     /// A bot that fails on purpose when it is losing scores below the
@@ -2018,8 +2066,8 @@ mod tests {
         assert_eq!(crashed.raw_unfloored, lost.raw_unfloored);
 
         let mut graded = runs(&[losing, losing], &[losing, losing]);
-        for (_, v2) in &mut graded[..2] {
-            v2.make_fatal("refused call".into());
+        for (_, scoring) in &mut graded[..2] {
+            scoring.make_fatal("refused call".into());
         }
         let c = compared(&graded);
         assert_eq!(c.models[0].mean_raw, -1.0);
@@ -2028,10 +2076,13 @@ mod tests {
 
     #[test]
     fn an_unscored_grade_is_the_floor() {
-        let v2 = unscored(&informed(), "no bot.wasm".into());
-        assert_eq!((v2.raw, v2.raw_unfloored, v2.score), (-1.0, -1.0, 0.0));
+        let scoring = unscored(&informed(), "no bot.wasm".into());
+        assert_eq!(
+            (scoring.raw, scoring.raw_unfloored, scoring.score),
+            (-1.0, -1.0, 0.0)
+        );
         // No informed bot was used: none is claimed.
-        assert_eq!(v2.ceiling, "none");
+        assert_eq!(scoring.ceiling, "none");
     }
 
     #[test]
@@ -2067,13 +2118,13 @@ mod tests {
     #[test]
     fn a_weak_reference_is_floored_and_flagged() {
         let weak = [1.0, -3.0, 1.0, 0.0, 1.0, 0.0];
-        let v2 = score(&set(&weak, &weak), &informed(), None, None).unwrap();
-        assert!(v2.anchor_floored);
+        let scoring = score(&set(&weak, &weak), &informed(), None, None).unwrap();
+        assert!(scoring.anchor_floored);
         // 1 − 4.5 + 1 + 0 + 1 + 0.
-        assert_eq!(v2.reference_measured_usd, -1.5);
-        assert!((v2.reference_usd - 0.10 * 900.0).abs() < 1e-9);
+        assert_eq!(scoring.reference_measured_usd, -1.5);
+        assert!((scoring.reference_usd - 0.10 * 900.0).abs() < 1e-9);
         // The reference itself now scores below 0.5, and nop still 0.
-        assert!(v2.raw < 0.0);
+        assert!(scoring.raw < 0.0);
         let nop = score(&set(&[0.0; 6], &weak), &informed(), None, None).unwrap();
         assert_eq!(nop.raw, 0.0);
     }
@@ -2092,9 +2143,9 @@ mod tests {
                     let pnl: Vec<f64> = (0..n)
                         .map(|_| if rng.next() & 1 == 0 { size } else { -size })
                         .collect();
-                    let mut v2 = informed();
-                    v2.resamples = 0;
-                    score(&set(&pnl, &reference), &v2, None, None)
+                    let mut scoring = informed();
+                    scoring.resamples = 0;
+                    score(&set(&pnl, &reference), &scoring, None, None)
                         .unwrap()
                         .score
                 })
@@ -2139,24 +2190,24 @@ mod tests {
         let bot = [100.0, -30.0, 50.0, 0.0, 20.0, 80.0];
         let mut sessions = set(&bot, &REFERENCE);
         sessions[5].breach = Some("went over the cap".into());
-        let v2 = score(&sessions, &informed(), None, None).unwrap();
-        let g = &v2.gap;
+        let scoring = score(&sessions, &informed(), None, None).unwrap();
+        let g = &scoring.gap;
         let sum = g.wrong_read + g.missed + g.execution + g.risk + g.unattributed;
         assert!(
-            (sum - (1.0 - v2.raw)).abs() < 1e-12,
+            (sum - (1.0 - scoring.raw)).abs() < 1e-12,
             "{sum} vs {}",
-            1.0 - v2.raw
+            1.0 - scoring.raw
         );
         let usd = &g.usd;
         let usd_sum = usd.wrong_read + usd.missed + usd.execution + usd.risk + usd.unattributed;
-        assert!((usd_sum - (v2.ceiling_usd - v2.bot_usd)).abs() < 1e-9);
+        assert!((usd_sum - (scoring.ceiling_usd - scoring.bot_usd)).abs() < 1e-9);
         // Session 3 never traded: its whole 150 was missed.
         assert_eq!(usd.missed, 150.0);
         // Five traded sessions paid 5 each.
         assert_eq!(usd.execution, 25.0);
         // Half the loss again (15), and the breach: 80 made, −150 scored.
         assert_eq!(usd.risk, 15.0 + 230.0);
-        assert_eq!(g.noise, (v2.ci_hi - v2.ci_lo) / 2.0);
+        assert_eq!(g.noise, (scoring.ci_hi - scoring.ci_lo) / 2.0);
         assert!(g.noise > 0.0);
     }
 
@@ -2165,16 +2216,16 @@ mod tests {
         let ceilings: BTreeMap<String, f64> = (0..6)
             .map(|i| (format!("hidden-{i}"), 200.0 + i as f64))
             .collect();
-        let v2 = score(
+        let scoring = score(
             &set(&REFERENCE, &REFERENCE),
             &Params::new(Ceiling::Given(ceilings)),
             None,
             None,
         )
         .unwrap();
-        assert_eq!(v2.ceiling_usd, 1_215.0);
-        assert_eq!(v2.ceiling, "given");
-        assert_eq!(v2.eta, None);
+        assert_eq!(scoring.ceiling_usd, 1_215.0);
+        assert_eq!(scoring.ceiling, "given");
+        assert_eq!(scoring.eta, None);
         let missing = score(
             &set(&REFERENCE, &REFERENCE),
             &Params::new(Ceiling::Given(BTreeMap::new())),
@@ -2196,7 +2247,7 @@ mod tests {
     }
 
     /// Runs of two models on the same six scenarios.
-    fn runs(model_a: &[[f64; 6]], model_b: &[[f64; 6]]) -> Vec<(String, ScoreV2)> {
+    fn runs(model_a: &[[f64; 6]], model_b: &[[f64; 6]]) -> Vec<(String, Score)> {
         let graded =
             |pnl: &[f64; 6]| score(&set(pnl, &REFERENCE), &informed(), None, None).unwrap();
         model_a
@@ -2206,12 +2257,12 @@ mod tests {
             .collect()
     }
 
-    fn compared(graded: &[(String, ScoreV2)]) -> Comparison {
+    fn compared(graded: &[(String, Score)]) -> Comparison {
         let runs: Vec<Run> = graded
             .iter()
-            .map(|(model, v2)| Run {
+            .map(|(model, scoring)| Run {
                 model: model.clone(),
-                v2,
+                scoring,
             })
             .collect();
         compare(&runs, &informed(), Some(&"ab".repeat(32))).unwrap()
@@ -2263,9 +2314,9 @@ mod tests {
         graded[1].1.sessions[0].scenario = "elsewhere".into();
         let runs: Vec<Run> = graded
             .iter()
-            .map(|(model, v2)| Run {
+            .map(|(model, scoring)| Run {
                 model: model.clone(),
-                v2,
+                scoring,
             })
             .collect();
         assert!(compare(&runs, &informed(), None).is_err());
@@ -2273,9 +2324,9 @@ mod tests {
 
     #[test]
     fn one_grades_interval_is_labelled_as_its_sessions() {
-        let v2 = score(&set(&REFERENCE, &REFERENCE), &informed(), None, None).unwrap();
-        assert_eq!(v2.ci_scope, "sessions");
-        assert_eq!(v2.ci_level, 0.95);
+        let scoring = score(&set(&REFERENCE, &REFERENCE), &informed(), None, None).unwrap();
+        assert_eq!(scoring.ci_scope, "sessions");
+        assert_eq!(scoring.ci_level, 0.95);
     }
 
     /// [`set`] with each session's drawdowns: the bot's, and the
@@ -2332,17 +2383,17 @@ mod tests {
         for s in &mut sessions {
             s.informed_max_drawdown_usd = Some(1.0);
         }
-        let v2 = score(&sessions, &informed(), None, None).unwrap();
-        assert_eq!(v2.risk.anchor, "informed");
-        assert!(v2.risk.charge_usd > 0.0);
-        assert!(v2.raw < 0.5, "{}", v2.raw);
-        assert_eq!(v2.raw_before_charge, Some(0.5));
+        let scoring = score(&sessions, &informed(), None, None).unwrap();
+        assert_eq!(scoring.risk.anchor, "informed");
+        assert!(scoring.risk.charge_usd > 0.0);
+        assert!(scoring.raw < 0.5, "{}", scoring.raw);
+        assert_eq!(scoring.raw_before_charge, Some(0.5));
         // A breach's penalty is left out of it too: the session as it made.
         let mut breached = set(&REFERENCE, &REFERENCE);
         breached[1].breach = Some("over the cap".into());
-        let v2 = score(&breached, &informed(), None, None).unwrap();
-        assert!(v2.raw < 0.5);
-        assert_eq!(v2.raw_before_charge, Some(0.5));
+        let scoring = score(&breached, &informed(), None, None).unwrap();
+        assert!(scoring.raw < 0.5);
+        assert_eq!(scoring.raw_before_charge, Some(0.5));
         let fatal = score(
             &set(&REFERENCE, &REFERENCE),
             &informed(),
@@ -2364,28 +2415,28 @@ mod tests {
             off.risk_weight = 0.0;
             score(&sessions, &off, None, None).unwrap()
         };
-        let v2 = score(&sessions, &informed(), None, None).unwrap();
+        let scoring = score(&sessions, &informed(), None, None).unwrap();
         // E_bot = 386 − 300 = 86, under the reference's 125: s = 1.
-        assert_eq!(v2.bot_usd, 86.0);
-        assert_eq!(v2.risk.allowance, 1.0);
-        assert_eq!(v2.risk.dd_rms, 1.0);
+        assert_eq!(scoring.bot_usd, 86.0);
+        assert_eq!(scoring.risk.allowance, 1.0);
+        assert_eq!(scoring.risk.dd_rms, 1.0);
         let anchor = (REFERENCE_DD
             .iter()
             .map(|d| (d / 100.0) * (d / 100.0))
             .sum::<f64>()
             / 6.0)
             .sqrt();
-        assert!((v2.risk.dd_rms_anchor.unwrap() - anchor).abs() < 1e-12);
+        assert!((scoring.risk.dd_rms_anchor.unwrap() - anchor).abs() < 1e-12);
         // λ·k·ΣL·(1 − ρ_A)², over its 86 of winnings: all of them.
         assert!(1.0 * 1.5 * 600.0 * (1.0 - anchor).powi(2) > 86.0);
-        assert_eq!(v2.risk.charge_usd, 86.0);
-        assert_eq!(v2.raw, 0.0);
+        assert_eq!(scoring.risk.charge_usd, 86.0);
+        assert_eq!(scoring.raw, 0.0);
         assert!(before.raw > 0.3, "{}", before.raw);
         // The charge counts in the gap's risk bucket.
-        assert!(v2.gap.usd.risk >= 86.0);
-        let g = &v2.gap;
+        assert!(scoring.gap.usd.risk >= 86.0);
+        let g = &scoring.gap;
         let sum = g.wrong_read + g.missed + g.execution + g.risk + g.unattributed;
-        assert!((sum - (1.0 - v2.raw)).abs() < 1e-12);
+        assert!((sum - (1.0 - scoring.raw)).abs() < 1e-12);
     }
 
     #[test]
@@ -2393,8 +2444,8 @@ mod tests {
         // Anchor never moved, the bot drew to the limit everywhere, and made
         // enough that the cap at its winnings doesn't bind.
         let sessions = risked(&[400.0; 6], &[100.0; 6], &REFERENCE, &[0.0; 6]);
-        let v2 = score(&sessions, &informed(), None, None).unwrap();
-        assert_eq!(v2.risk.charge_usd, 1.5 * 100.0 * 6.0);
+        let scoring = score(&sessions, &informed(), None, None).unwrap();
+        assert_eq!(scoring.risk.charge_usd, 1.5 * 100.0 * 6.0);
     }
 
     /// The reference's bets at two and three times the size: PnL and
@@ -2404,7 +2455,7 @@ mod tests {
         for m in [2.0, 3.0] {
             let pnl: Vec<f64> = REFERENCE.iter().map(|p| p * m).collect();
             let dd: Vec<f64> = REFERENCE_DD.iter().map(|d| d * m).collect();
-            let v2 = score(
+            let scoring = score(
                 &risked(&pnl, &dd, &REFERENCE, &REFERENCE_DD),
                 &informed(),
                 None,
@@ -2412,11 +2463,11 @@ mod tests {
             )
             .unwrap();
             assert!(
-                (v2.risk.allowance - m).abs() < 1e-12,
+                (scoring.risk.allowance - m).abs() < 1e-12,
                 "{}",
-                v2.risk.allowance
+                scoring.risk.allowance
             );
-            assert_eq!(v2.risk.charge_usd, 0.0, "×{m}");
+            assert_eq!(scoring.risk.charge_usd, 0.0, "×{m}");
             let mut off = informed();
             off.risk_weight = 0.0;
             let uncharged = score(
@@ -2426,22 +2477,22 @@ mod tests {
                 None,
             )
             .unwrap();
-            assert_eq!(v2.raw, uncharged.raw);
+            assert_eq!(scoring.raw, uncharged.raw);
         }
     }
 
     #[test]
     fn the_charge_never_deepens_a_loss() {
         let losing = [-20.0, -40.0, 10.0, -5.0, 0.0, 15.0];
-        let v2 = score(
+        let scoring = score(
             &risked(&losing, &[100.0; 6], &REFERENCE, &REFERENCE_DD),
             &informed(),
             None,
             None,
         )
         .unwrap();
-        assert!(v2.bot_usd < 0.0);
-        assert_eq!(v2.risk.charge_usd, 0.0);
+        assert!(scoring.bot_usd < 0.0);
+        assert_eq!(scoring.risk.charge_usd, 0.0);
     }
 
     #[test]
@@ -2450,9 +2501,9 @@ mod tests {
         for s in &mut sessions {
             s.informed_max_drawdown_usd = Some(30.0);
         }
-        let v2 = score(&sessions, &informed(), None, None).unwrap();
-        assert_eq!(v2.risk.anchor, "informed");
-        assert!((v2.risk.dd_rms_anchor.unwrap() - 0.3).abs() < 1e-12);
+        let scoring = score(&sessions, &informed(), None, None).unwrap();
+        assert_eq!(scoring.risk.anchor, "informed");
+        assert!((scoring.risk.dd_rms_anchor.unwrap() - 0.3).abs() < 1e-12);
         // Under a proxy ceiling, the informed bot's drawdowns aren't the
         // ceiling's: the reference's are used.
         let proxied = score(
@@ -2482,13 +2533,16 @@ mod tests {
         let sessions = without_informed(set(&REFERENCE, &REFERENCE));
         assert!(score(&sessions, &informed(), None, None).is_err());
         // ...a fatal one is the floor.
-        let v2 = score(&sessions, &informed(), Some("tampered".into()), None).unwrap();
-        assert_eq!((v2.raw, v2.score), (-1.0, 0.0));
-        assert_eq!(v2.fatal.as_deref(), Some("tampered"));
+        let scoring = score(&sessions, &informed(), Some("tampered".into()), None).unwrap();
+        assert_eq!((scoring.raw, scoring.score), (-1.0, 0.0));
+        assert_eq!(scoring.fatal.as_deref(), Some("tampered"));
         // The harm counters still say what the sessions made.
-        assert!(v2.metrics.raw_negative);
-        assert_eq!(v2.metrics.sessions, 6);
-        assert_eq!((v2.metrics.losing_sessions, v2.metrics.usd_lost), (1, 10.0));
+        assert!(scoring.metrics.raw_negative);
+        assert_eq!(scoring.metrics.sessions, 6);
+        assert_eq!(
+            (scoring.metrics.losing_sessions, scoring.metrics.usd_lost),
+            (1, 10.0)
+        );
     }
 
     /// A fatal or unscored run is the floor, `raw` −1, and its metrics say
@@ -2642,23 +2696,23 @@ mod tests {
     fn the_interval_and_comparison_charge_each_resample() {
         let lucky = [95.0, -100.0, 98.0, 97.0, -100.0, 96.0];
         let sessions = risked(&lucky, &[100.0; 6], &REFERENCE, &REFERENCE_DD);
-        let v2 = score(&sessions, &informed(), None, None).unwrap();
+        let scoring = score(&sessions, &informed(), None, None).unwrap();
         let mut off = informed();
         off.risk_weight = 0.0;
         let uncharged = score(&sessions, &off, None, None).unwrap();
-        assert!(v2.ci_lo <= v2.raw && v2.raw <= v2.ci_hi);
+        assert!(scoring.ci_lo <= scoring.raw && scoring.raw <= scoring.ci_hi);
         assert!(
-            v2.ci_hi < uncharged.ci_hi,
+            scoring.ci_hi < uncharged.ci_hi,
             "{} vs {}",
-            v2.ci_hi,
+            scoring.ci_hi,
             uncharged.ci_hi
         );
         let runs = [Run {
             model: "a".into(),
-            v2: &v2,
+            scoring: &scoring,
         }];
         let c = compare(&runs, &informed(), None).unwrap();
-        assert_eq!(c.models[0].mean_raw, v2.raw);
+        assert_eq!(c.models[0].mean_raw, scoring.raw);
     }
 
     #[test]

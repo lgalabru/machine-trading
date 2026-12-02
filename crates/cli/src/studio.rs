@@ -949,7 +949,7 @@ async fn launch(studio: &Arc<Studio>, args: &Value) -> Result<Value> {
                     trusted: false,
                     observer: Some(control.clone() as Arc<dyn StepObserver>),
                     keys: &keys,
-                    v2_sessions: false,
+                    scoring_sessions: false,
                     host: None,
                     anchors_from: None,
                 }) => Some(report),
@@ -1247,10 +1247,9 @@ impl StepObserver for Control {
         let hit = b.steps.contains(&(k + 1))
             || (b.on_orders && !trace.intents.is_empty())
             || (b.on_fill
-                && trace
-                    .sent
-                    .iter()
-                    .any(|(a, r)| r.landed() && !matches!(a, Action::CancelAll)))
+                && trace.sent.iter().any(|(a, r)| {
+                    r.landed() && !matches!(a, Action::Book(mtx_kit::BookAction::CancelAll))
+                }))
             || (b.on_trap && trapped);
         match state.mode {
             Mode::Step => self.stop(state, "step", Some(k)),
@@ -1329,24 +1328,24 @@ fn intent_json(intent: &Intent) -> Value {
 
 fn action_json(action: &Action) -> Value {
     match action {
-        Action::Market {
+        Action::Book(mtx_kit::BookAction::Market {
             side: s,
             size,
             limit,
-        } => json!({ "kind": "market", "side": side(*s), "size": size, "limit": limit }),
-        Action::Limit {
+        }) => json!({ "kind": "market", "side": side(*s), "size": size, "limit": limit }),
+        Action::Book(mtx_kit::BookAction::Limit {
             side: s,
             price,
             size,
-        } => json!({ "kind": "limit", "side": side(*s), "price": price, "size": size }),
-        Action::PostOnly {
+        }) => json!({ "kind": "limit", "side": side(*s), "price": price, "size": size }),
+        Action::Book(mtx_kit::BookAction::PostOnly {
             side: s,
             price,
             size,
-        } => json!({
+        }) => json!({
             "kind": "limit", "side": side(*s), "price": price, "size": size, "postOnly": true,
         }),
-        Action::CancelAll => json!({ "kind": "cancelAll" }),
+        Action::Book(mtx_kit::BookAction::CancelAll) => json!({ "kind": "cancelAll" }),
         other => json!({ "kind": "other", "text": format!("{other:?}") }),
     }
 }
@@ -1375,10 +1374,10 @@ fn trace_json(trace: &StepTrace) -> Value {
             "action": action_json(a),
             "ok": r.landed(),
             // Held, to land in a later step: not a failure.
-            "pending": matches!(r, mtx_kit::SendState::Delayed),
+            "pending": matches!(r, mtx_kit::SendState::Submitted(_) | mtx_kit::SendState::Delayed),
             "error": r.reason(),
             "signature": match r {
-                mtx_kit::SendState::Landed(signature) => Some(signature.as_str()),
+                mtx_kit::SendState::Landed(signature) | mtx_kit::SendState::Submitted(signature) => Some(signature.as_str()),
                 mtx_kit::SendState::Failed { signature, .. } => signature.as_deref(),
                 _ => None,
             },

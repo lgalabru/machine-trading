@@ -13,7 +13,7 @@
 //! funding a short collects over the rest of the session (the level over
 //! the period, each second), takes off what getting in costs
 //! ([`ENTRY_COST_BPS`]), and weighs what is left against the index's risk
-//! over the same time as scoring v2 weighs losses (1.5 times). It holds a
+//! over the same time as scoring weighs losses (1.5 times). It holds a
 //! share of [`CAP_SHARE`] of the cap when that edge reaches [`FULL_EDGE_BPS`],
 //! less as it thins, nothing when it doesn't.
 //!
@@ -48,7 +48,7 @@ pub const WANDER_HALF_LIFE_INTERVALS: f64 = 3.64;
 pub const ENTRY_COST_BPS: f64 = 7.0;
 /// The index's sd a second, bp: SOL's calibration (`per_second_sd`).
 pub const INDEX_SD_BPS_PER_S: f64 = 0.822;
-/// How scoring v2 weighs a loss against a gain.
+/// How scoring weighs a loss against a gain.
 pub const LOSS_WEIGHT: f64 = 1.5;
 /// The loss-weighted edge, bp, at which it holds its whole share.
 pub const FULL_EDGE_BPS: f64 = 6.0;

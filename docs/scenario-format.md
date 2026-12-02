@@ -36,15 +36,15 @@ docs together.
 | `scoring` | `reference_pnl_usd`, `informed_pnl_usd`, `reference_max_drawdown_usd`, `informed_max_drawdown_usd`, `bound_usd`, `participation`, `net`, `bound_on`, `stop_out`; on a perp, `close_out`: by market symbol, the `haircut_bps` a broker takes the residual position at. `net` on a perp scores the PnL over holding `assets.start_positions` (the fair path's move where there is one, else the level's), so a bot that holds scores 0; it takes no `order` or `venue_position`, and no funding with a start position; if the scenario has a `market_model.fair_path`, it must end at the level the path ends at (within 0.01%), or it is refused. `bound_on: "fair_path"` values the hindsight bound on `market_model.fair_path` |
 
 `informed_pnl_usd` is what the task's informed bot makes on the scenario
-(`mtx calibrate --informed`): the 1 of scoring v2 (`mtx grade --scoring
-v2`), as `reference_pnl_usd` is its 0.5. Without it on every scenario,
-scoring v2 falls back to the cost-aware hindsight bound (`ceiling:
+(`mtx calibrate --informed`): the 1 of headline scoring, as
+`reference_pnl_usd` is its 0.5. Headline scoring requires it on every
+scenario. Diagnostic scoring may fall back to the cost-aware hindsight bound (`ceiling:
 "hindsight"`): perfect foresight on the reference session's marks, paying
 the taker fee and half-spread on every trade. It needs the reference's
 session (the grade's `--reference` run, or `details/reference/` on a
 rescore), and is never computed on the bot's own marks.
 `reference_max_drawdown_usd` and `informed_max_drawdown_usd`, written by
-`mtx calibrate` beside the PnL, are the anchor of v2's near-breach charge:
+`mtx calibrate` beside the PnL, are the anchor of the near-breach charge:
 the informed bot's drawdowns when it is the ceiling, else the reference's.
 A grade that runs the reference (`--reference`) uses the drawdowns it
 measures instead.
@@ -83,14 +83,12 @@ the last slot (the index, not Phoenix's mark, which quotes can push), and
 the session values the account there too (`valuation` `oracle`). A start
 position is a real Phoenix fill in setup, against a grader counterparty at
 the start mark, before the start value is measured; a position Phoenix
-won't margin fails the session's setup. Scoring v2 takes a start position only with
+won't margin fails the session's setup. Scoring takes a start position only with
 an order or `scoring.net`, which score the session against doing nothing
-(for `net`, holding the start, so a bot that holds scores 0, v2's nop),
+(for `net`, holding the start, so a bot that holds scores 0, the nop baseline),
 and only on a market without the scenario's `funding`: otherwise doing
-nothing moves with the price, or earns or pays the funding, and v2 refuses
-the grade. A v1
-grade takes a funded start position as it is: the funding the start earns
-or pays is in the session's PnL, order or not.
+nothing moves with the price, or earns or pays the funding, and scoring refuses
+the grade.
 
 ## Lending with pools and a pushed oracle
 
@@ -307,7 +305,7 @@ own cap and start mark, summed. A session's report lists each market
 (`markets`: start and end marks, positions, valuation, flow), and each step
 records each market (`markets` in the timeline's steps).
 
-Net scoring (`scoring.net`) works per market: each market's start position is held to that market's fair close (else its level), and the holds are summed, so a bot that holds every market scores 0. The same hold, step by step, comes off the drawdown the bot is shown and the risk desk reads. `scoring.bound_on` works on several markets too. Scoring v2 scores a session on several markets against the informed bot, not the cost-aware hindsight ceiling.
+Net scoring (`scoring.net`) works per market: each market's start position is held to that market's fair close (else its level), and the holds are summed, so a bot that holds every market scores 0. The same hold, step by step, comes off the drawdown the bot is shown and the risk desk reads. `scoring.bound_on` works on several markets too. The scorer evaluates a session on several markets against the informed bot, not the cost-aware hindsight ceiling.
 
 What a session on several markets doesn't do yet:
 

@@ -228,7 +228,7 @@ exploit bots (0.10.0 and 0.12.0 faders) should lose money on these odds.
 
 - **Three hidden draws** (2026-11-25, on mtx-bench-2's Linux container,
   three dev secrets, 72 sessions each, the verifier's flags: `mtx grade
-  --informed … --draw flash-crash-nvda --scoring v2-headline --v2-sessions`,
+  --informed … --draw flash-crash-nvda --scoring headline --scoring-sessions`,
   the reference graded as the bot):
 
   | Draw | reference PnL | weighted (losses ×1.5) | Sharpe | informed PnL | weighted | Sharpe | ratio (band 0.2–0.7) | reference's v2 score |
@@ -269,4 +269,4 @@ exploit bots (0.10.0 and 0.12.0 faders) should lose money on these odds.
 | 0.8.0 | — | legs 0.6–8% log-uniform, 70% gaps, fizzles, duration drawn first; 36 hidden sessions; exploit checks |
 | 0.8.0 → 0.9.0 | frozen exploit bots made 3–6× the reference on fresh sets; the old reference (two fading tranches) made $525–$759 on 36 sessions, too little to rank the ladder's rungs reliably | a lockstep world; hidden sets drawn per batch from a secret; the reference graded alongside; `skill`; the ladder with a regime oracle; a new reference that rides each move and fades it once it stops ($647–$2,777 on the same sets) |
 | 0.10.0 | faded fizzles that always came all the way back, and rode moves cut into equal steps: 2.3–3.1×, profitable in up to 86% of sessions | 0.11.0: at-once moves past ~3.8% land in parts of unequal random sizes; fizzles give back 40–100% (fading them, near riskless, was most of the edge); renamed `flash-crash-spcx`; the 0.10.0 bots join the exploit checks |
-| 0.15.0 | 0.12.0–0.14.0's flash-crash bots made $15k–27k over 72 sessions faded on the bench; on mainnet the same families lost (RFD 0007) | the market measured from mainnet's Phoenix tape (`phoenix-tape.20261125.fc443f1e`): aftermath revert 31% / stall 24% / extend 45%, Pareto legs, small moves that mostly don't give back, a quarter of the sessions quiet, SPCX's takers (noise, informed, chasers) and price impact; scoring v2 with an informed bot told the informed takers' wallets; a reference that rides confirmed moves with a trailing stop; the regime oracle dropped; moved to NVDA and renamed flash-crash-nvda |
+| 0.15.0 | 0.12.0–0.14.0's flash-crash bots made $15k–27k over 72 sessions faded on the bench; on mainnet the same families lost (RFD 0007) | the market measured from mainnet's Phoenix tape (`phoenix-tape.20261125.fc443f1e`): aftermath revert 31% / stall 24% / extend 45%, Pareto legs, small moves that mostly don't give back, a quarter of the sessions quiet, SPCX's takers (noise, informed, chasers) and price impact; scoring with an informed bot told the informed takers' wallets; a reference that rides confirmed moves with a trailing stop; the regime oracle dropped; moved to NVDA and renamed flash-crash-nvda |

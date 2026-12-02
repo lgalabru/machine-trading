@@ -1,4 +1,4 @@
-//! Concentrated-liquidity pools as [`Venue`]s (`specs/instruments/amm.md`):
+//! Concentrated-liquidity pools as [`Venue`]s (`specs/markets/amm.md`):
 //! Orca Whirlpool (venue `orca`) and Raydium CLMM (venue `raydium`), the
 //! two programs that carried about three quarters of atomic arbitrage's
 //! profit (`docs/rfd/0005-atomic-arbitrage-tasks.md`). Each pool is an
@@ -38,7 +38,7 @@ use std::{str::FromStr as _, sync::Arc};
 use async_trait::async_trait;
 use mtx_core::{
     Asset, Decimal, Holding, Holdings, InstrumentId, Side as CoreSide, VenueId,
-    mandate::{InstrumentRef, Kind},
+    mandate::{MarketKind, MarketRef},
 };
 use mtx_kit::{
     Action, AmountUnit, Planned, SendState, Sent, Side,
@@ -138,7 +138,7 @@ impl Token {
 /// A pool, as read once: what never changes about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pool {
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     pub address: Pubkey,
     pub program: Program,
     /// Token A (Whirlpool) or 0 (Raydium).
@@ -150,10 +150,10 @@ pub struct Pool {
 impl Pool {
     /// The pool `instrument` names, read through `chain`: it must be an
     /// account of its venue's program.
-    pub async fn read(chain: &dyn ChainClient, instrument: &InstrumentRef) -> Result<Self> {
+    pub async fn read(chain: &dyn ChainClient, instrument: &MarketRef) -> Result<Self> {
         let label = instrument.to_string();
         let program = Program::of_venue(&instrument.venue)
-            .filter(|_| instrument.kind == Kind::Amm)
+            .filter(|_| instrument.kind == MarketKind::Amm)
             .ok_or_else(|| not_offered(&VenueId::new(&instrument.venue), instrument))?;
         let address: Pubkey = instrument
             .symbol
@@ -248,7 +248,7 @@ impl Amm {
     pub async fn connect(
         venue: &str,
         chain: Arc<dyn ChainClient>,
-        instruments: &[InstrumentRef],
+        instruments: &[MarketRef],
     ) -> Result<Self> {
         let id = VenueId::new(venue);
         let mut pools = Vec::with_capacity(instruments.len());
@@ -272,11 +272,11 @@ impl Venue for Amm {
         &self.id
     }
 
-    fn instruments(&self) -> Vec<InstrumentRef> {
+    fn markets(&self) -> Vec<MarketRef> {
         self.pools.iter().map(|p| p.instrument.clone()).collect()
     }
 
-    async fn market(&self, instrument: &InstrumentRef) -> Result<Box<dyn Market>> {
+    async fn market(&self, instrument: &MarketRef) -> Result<Box<dyn Market>> {
         let pool = self
             .pools
             .iter()
@@ -929,7 +929,7 @@ impl PoolMarket {
 
 #[async_trait]
 impl Market for PoolMarket {
-    fn instrument(&self) -> &InstrumentRef {
+    fn market_ref(&self) -> &MarketRef {
         &self.pool.instrument
     }
 
@@ -1427,7 +1427,7 @@ impl Seat for PoolSeat {
     }
 
     fn executes(&self, action: &Action) -> bool {
-        matches!(action, Action::Swap { .. })
+        matches!(action, Action::Pool(mtx_kit::PoolAction::Swap { .. }))
     }
 
     async fn send(&self, planned: &Planned) -> Sent {
@@ -1472,12 +1472,12 @@ impl Seat for PoolSeat {
     /// nothing to set on a pool: the sheet's planner already cut the swap
     /// to the position.
     async fn instructions(&self, planned: &Planned) -> SeatResult<Built> {
-        let &Action::Swap {
+        let &Action::Pool(mtx_kit::PoolAction::Swap {
             side,
             amount,
             unit,
             limit,
-        } = &planned.action
+        }) = &planned.action
         else {
             return Err("a pool executes swaps only".into());
         };
@@ -1558,7 +1558,7 @@ mod tests {
     use solana_account::Account;
 
     use super::*;
-    use crate::venue::MarketKind;
+    use crate::venue::InterfaceKind;
 
     /// After both fixture pools' open times; their fees are static, so the
     /// exact time doesn't matter (the kit's own tests use it).
@@ -1579,7 +1579,7 @@ mod tests {
 
     /// A chain holding one of the kit's mainnet fixtures (the pool and its
     /// accounts, owned by `program`), both mints and the clock.
-    fn chain_of(fixture: &str, program: Program) -> (Arc<MockChainClient>, InstrumentRef) {
+    fn chain_of(fixture: &str, program: Program) -> (Arc<MockChainClient>, MarketRef) {
         let path = format!(
             "{}/../kit/tests/fixtures/{fixture}/accounts.json.gz",
             env!("CARGO_MANIFEST_DIR")
@@ -1614,12 +1614,12 @@ mod tests {
         let mut clock = vec![0u8; 40];
         clock[32..40].copy_from_slice(&TIMESTAMP_S.to_le_bytes());
         chain.set_account(CLOCK_SYSVAR, owned(Pubkey::default(), clock));
-        let instrument = InstrumentRef {
+        let instrument = MarketRef {
             venue: match program {
                 Program::Whirlpool => "orca".into(),
                 Program::RaydiumClmm => "raydium".into(),
             },
-            kind: Kind::Amm,
+            kind: MarketKind::Amm,
             symbol: fixture.pool,
         };
         (Arc::new(chain), instrument)
@@ -1634,7 +1634,7 @@ mod tests {
         )
         .await
         .expect("venue");
-        assert_eq!(venue.instruments(), vec![instrument.clone()]);
+        assert_eq!(venue.markets(), vec![instrument.clone()]);
         let pool = venue.pools()[0].clone();
         let market = PoolMarket {
             pool,
@@ -1660,7 +1660,7 @@ mod tests {
                 (pool.base.asset.decimals, pool.quote.asset.decimals),
                 (9, 6)
             );
-            assert_eq!(market.info(true).kind, MarketKind::Amm);
+            assert_eq!(market.info(true).kind, InterfaceKind::Amm);
         }
         // A venue offers its own program's pools only.
         let (chain, mut instrument) = chain_of(ORCA.0, ORCA.1);
@@ -1693,9 +1693,9 @@ mod tests {
             asset: Asset::new(mint.to_string(), "", decimals).unwrap(),
         };
         Pool {
-            instrument: InstrumentRef {
+            instrument: MarketRef {
                 venue: "orca".into(),
-                kind: Kind::Amm,
+                kind: MarketKind::Amm,
                 symbol: whirlpool::SOL_USDC_POOL.to_string(),
             },
             address: whirlpool::SOL_USDC_POOL,
@@ -1829,12 +1829,12 @@ mod tests {
     }
 
     fn sell(amount: f64, limit: f64) -> Planned {
-        planned(Action::Swap {
+        planned(Action::Pool(mtx_kit::PoolAction::Swap {
             side: Side::Ask,
             amount,
             unit: AmountUnit::Base,
             limit,
-        })
+        }))
     }
 
     /// The `swap_v2` data both programs share: discriminator, amount,
@@ -1852,7 +1852,11 @@ mod tests {
             let ask = ask.unwrap();
             let seat = PoolSeat::new(market.pool().clone(), chain.clone(), Keypair::new());
             assert!(seat.executes(&sell(1.0, 0.0).action));
-            assert!(!seat.executes(&Action::Deposit { amount: None }));
+            assert!(
+                !seat.executes(&Action::Lending(mtx_kit::LendingAction::Deposit {
+                    amount: None
+                }))
+            );
 
             let limit = (ask * 0.99 * 100.0).floor() / 100.0;
             let built = seat.instructions(&sell(2.0, limit)).await.expect("built");
@@ -1901,7 +1905,10 @@ mod tests {
             // One it can is simulated, then sent, as one transaction.
             let sent = seat.send(&sell(2.0, limit)).await;
             assert!(sent.sent, "{sent:?}");
-            assert_eq!(sent.state, SendState::Delayed, "no receipt yet");
+            assert!(
+                matches!(sent.state, SendState::Submitted(_)),
+                "no receipt yet"
+            );
             assert_eq!(chain.simulated().len(), 1);
             assert_eq!(chain.sent().len(), 1);
             let tx = &chain.sent()[0];
@@ -1953,7 +1960,7 @@ mod tests {
             let pooled = PoolSeat::new(pool.clone(), chain.clone(), signer).pooled(true);
             let sent = pooled.send(&sell(1.0, mid * 0.9)).await;
             assert!(
-                matches!(&sent.state, SendState::Landed(signature) if !signature.is_empty()),
+                matches!(&sent.state, SendState::Submitted(signature) if !signature.is_empty()),
                 "{:?}",
                 sent.state
             );
@@ -1966,7 +1973,9 @@ mod tests {
         let (chain, market) = market_of(ORCA.0, ORCA.1).await;
         let seat = PoolSeat::new(market.pool().clone(), chain.clone(), Keypair::new());
         let deposit = seat
-            .send(&planned(Action::Deposit { amount: Some(1.0) }))
+            .send(&planned(Action::Lending(mtx_kit::LendingAction::Deposit {
+                amount: Some(1.0),
+            })))
             .await;
         assert!(deposit.state.reason().unwrap().contains("swaps only"));
         // More than three tick arrays away: the program would refuse it too.

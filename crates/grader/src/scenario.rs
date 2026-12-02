@@ -8,7 +8,7 @@
 
 use std::{collections::BTreeMap, path::Path};
 
-use mtx_core::mandate::{InstrumentRef, Kind, Mandate};
+use mtx_core::mandate::{Mandate, MarketKind, MarketRef};
 use serde::{Deserialize, Serialize};
 use solana_pubkey::Pubkey;
 
@@ -130,8 +130,8 @@ pub struct Scenario {
     /// Written by `mtx calibrate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_pnl_usd: Option<f64>,
-    /// PnL the task's informed bot makes on this scenario: scoring v2's 1
-    /// (see [`crate::scoring_v2`]). It knows everything the task's data could
+    /// PnL the task's informed bot makes on this scenario: scoring's 1
+    /// (see [`crate::scoring`]). It knows everything the task's data could
     /// tell (the informed takers, the regime, the fair-value model, the
     /// funding process, the costs) but not the session's randomness. Written
     /// by `mtx calibrate --informed`.
@@ -139,7 +139,7 @@ pub struct Scenario {
     pub informed_pnl_usd: Option<f64>,
     /// The deepest the reference's and the informed bot's accounts fell
     /// below their running peaks on this scenario: the anchor of scoring
-    /// v2's near-breach charge. Written by `mtx calibrate` (`--informed`)
+    /// the near-breach charge. Written by `mtx calibrate` (`--informed`)
     /// with the PnL; a grade that runs the reference measures its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_max_drawdown_usd: Option<f64>,
@@ -483,8 +483,8 @@ impl Scenario {
     /// takes off: an RFQ desk starts with the asset, and its move is the
     /// desk's PnL unless the session is scored over the idle desk. (A perp
     /// start position is scored against holding it by `scoring.net` or an
-    /// order.) The 0 of scoring v2's scale is then what doing nothing makes,
-    /// measured (see [`crate::grade::GradeOptions::v2_sessions`]).
+    /// order.) The 0 of scoring's scale is then what doing nothing makes,
+    /// measured (see [`crate::grade::GradeOptions::scoring_sessions`]).
     pub fn nop_may_pay(&self) -> bool {
         self.actors
             .as_ref()
@@ -554,10 +554,10 @@ impl Scenario {
     }
 
     /// The market the scenario moves, as the mandate names it.
-    pub fn instrument(&self) -> InstrumentRef {
-        InstrumentRef {
+    pub fn instrument(&self) -> MarketRef {
+        MarketRef {
             venue: VENUE.into(),
-            kind: Kind::Perp,
+            kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
             symbol: self.symbol.clone(),
         }
     }
@@ -695,8 +695,8 @@ impl Scenario {
     }
 
     /// The market the flat fields describe, borrowed.
-    fn flat_market(&self) -> MarketRef<'_> {
-        MarketRef {
+    fn flat_market(&self) -> ScenarioMarketView<'_> {
+        ScenarioMarketView {
             symbol: &self.symbol,
             path: &self.path,
             fair_path: self.fair_path.as_deref(),
@@ -717,10 +717,10 @@ impl Scenario {
 }
 
 /// The perp `symbol`, as the mandate names it.
-pub fn perp_instrument(symbol: &str) -> InstrumentRef {
-    InstrumentRef {
+pub fn perp_instrument(symbol: &str) -> MarketRef {
+    MarketRef {
         venue: VENUE.into(),
-        kind: Kind::Perp,
+        kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
         symbol: symbol.into(),
     }
 }
@@ -728,7 +728,7 @@ pub fn perp_instrument(symbol: &str) -> InstrumentRef {
 /// One market's part of a scenario, borrowed: from the flat fields of a
 /// one-market scenario, or a [`MarketScenario`].
 #[derive(Clone, Copy)]
-struct MarketRef<'a> {
+struct ScenarioMarketView<'a> {
     symbol: &'a str,
     path: &'a [Waypoint],
     fair_path: Option<&'a [Waypoint]>,
@@ -739,7 +739,7 @@ struct MarketRef<'a> {
     market_model: Option<&'a crate::market::MarketModelRecord>,
 }
 
-impl MarketRef<'_> {
+impl ScenarioMarketView<'_> {
     fn into_owned(self) -> MarketScenario {
         MarketScenario {
             symbol: self.symbol.to_string(),
@@ -867,8 +867,8 @@ fn quote_lot_usd_per_base_unit(base_lots_decimals: i8) -> f64 {
 }
 
 impl MarketScenario {
-    fn as_ref(&self) -> MarketRef<'_> {
-        MarketRef {
+    fn as_ref(&self) -> ScenarioMarketView<'_> {
+        ScenarioMarketView {
             symbol: &self.symbol,
             path: &self.path,
             fair_path: self.fair_path.as_deref(),
@@ -881,7 +881,7 @@ impl MarketScenario {
     }
 
     /// The market as the mandate names it.
-    pub fn instrument(&self) -> InstrumentRef {
+    pub fn instrument(&self) -> MarketRef {
         perp_instrument(&self.symbol)
     }
 
