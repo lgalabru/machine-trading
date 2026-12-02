@@ -159,7 +159,10 @@ binary, never restoration of an older accounting snapshot after live activity.
 ### Host exits and risk holds
 
 A runtime creates separate ordinary and host-exit transports over one durable
-risk authority and one shared evidence cache. Only host cancellation and
+risk authority. Ordinary orders use the refreshed fee cache. Host exits quote
+their exact transaction on the control path and wait at most ten seconds for
+fresh shared balance evidence that includes prior settlement. They add no balance
+RPC scan and cannot use stale evidence during trading-cache backoff. Only host cancellation and
 native reduce-only builders receive the exit capability. Guest orders, including
 guest cancellation requests, retain the ordinary guarded transport. Neither a
 sheet flag nor an agent proposal can select the host capability.
