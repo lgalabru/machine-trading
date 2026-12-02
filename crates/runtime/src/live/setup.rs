@@ -106,7 +106,7 @@ impl Request {
         let deficits = self.policy.deficits(&inventory)?;
         let native_deficit_lamports = self
             .policy
-            .native_reserve_lamports
+            .native_required(&deficits)?
             .saturating_sub(inventory.native_lamports);
         if native_deficit_lamports > 0 {
             return Ok(Status::FundingRequired {
