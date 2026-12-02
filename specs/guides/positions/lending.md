@@ -15,6 +15,35 @@ illustrative: its limits are Kamino's SOL reserve's at the time of writing,
 and the rate curve Kamino's USDC reserve's. The
 [Kamino](../../venues/kamino.md) venue profile names the real reserves.
 
+## Learn this guide
+
+Use the [learning method](../learning.md) to work one question at a time.
+Answer the diagnostic before reading the explanations below. Unknown is a useful
+starting point; write your reasoning rather than guessing.
+
+### Starting questions
+
+1. Who owes whom after you supply USDC? What changes when you borrow it?
+2. You borrow $500 against 10 SPCX at $100. What happens to the debt-to-collateral ratio if SPCX falls?
+3. Can a loan become less healthy while the collateral price stays flat? Why?
+
+### Your skill map
+
+Record a level from 0 to 5 for each skill using the learning method. Aim for
+4, demonstrated independently, rather than counting sections read.
+
+| Skill | Starting level | Evidence from practice |
+| --- | --- | --- |
+| Supply and borrow balances | Unassessed | |
+| LTV and health | Unassessed | |
+| Interest and liquidity | Unassessed | |
+| Liquidation and mandate limits | Unassessed | |
+
+### Predict, test, explain
+
+Predict whether health improves when you repay debt or add collateral, then test each separately in the labs. Next hold price fixed and increase elapsed time with interest. Explain why a stable price does not imply a stable liquidation boundary.
+
+
 :::glance
 - **Supply:** lend an asset to a pool, and earn interest on it
 - **Borrow:** take an asset from the pool, and pay interest on it
@@ -372,6 +401,25 @@ Because liquidation costs a bonus every round, and a fast fall can skip past
 the line. `min_health` makes the agent act, by repaying or adding
 collateral, while there's still room.
 :::
+
+## Final challenge
+
+Close the explanations and answer from memory. Work through each part in order;
+with a tutor, ask for only one part at a time.
+
+Use 10 SPCX of collateral, $500 debt, an 80% liquidation LTV, and a mandate minimum health of 1.25. At SPCX $75, calculate LTV and health. Which boundary failed first as price fell from $100? Give two ways to restore health without waiting for a price recovery.
+
+:::check Review the reasoning after attempting the challenge
+Collateral is $750. LTV is 500/750, about 66.7%; health is 0.8 × 750/500 = 1.2. The mandate boundary is $78.125 and the liquidation boundary is $62.50 before interest. At $75 the mandate has failed but liquidation health is still above 1. Repay debt or add collateral.
+:::
+
+## Return and recall
+
+At your next study session, explain one mechanism without opening this page.
+Change a number or assumption in the final challenge and solve it again.
+Count a skill as independent only after two successful checks, including one
+from memory. Revisit any skill whose explanation no longer holds. Save your
+evidence with the [session record](../learning.md#save-and-resume).
 
 ## Glossary
 

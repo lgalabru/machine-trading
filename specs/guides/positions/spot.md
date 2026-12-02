@@ -17,6 +17,35 @@ way. The figures use made-up prices and
 a simplified book; the [OpenBook](../../venues/openbook.md) and
 [Phoenix](../../venues/phoenix.md) venue profiles define the real ones.
 
+## Learn this guide
+
+Use the [learning method](../learning.md) to work one question at a time.
+Answer the diagnostic before reading the explanations below. Unknown is a useful
+starting point; write your reasoning rather than guessing.
+
+### Starting questions
+
+1. At $100 per SPCX, how many SPCX does $1,000 buy before costs?
+2. Why might buying and immediately selling leave you with less money even if the mid price never moves?
+3. Does moving SPCX from a wallet to a venue change how much you own?
+
+### Your skill map
+
+Record a level from 0 to 5 for each skill using the learning method. Aim for
+4, demonstrated independently, rather than counting sections read.
+
+| Skill | Starting level | Evidence from practice |
+| --- | --- | --- |
+| Ownership and PnL | Unassessed | |
+| Order execution and costs | Unassessed | |
+| Inventory across accounts | Unassessed | |
+| Mandate limits | Unassessed | |
+
+### Predict, test, explain
+
+In the order-book lab, predict how average price changes when size exceeds the first level. Compare a market order with a resting limit order. Explain both the cost saved and the risk introduced; then test a larger size without looking back at your first explanation.
+
+
 :::glance
 - **You buy:** the thing itself, such as SPCX, and it's yours
 - **You pay:** the full price, in another token, such as USDC
@@ -375,6 +404,25 @@ Yes. The limit applies to every fill, not the average.
 Because the holding's value falls with SOL whatever the agent does. A
 drawdown limit would measure the market, not the agent.
 :::
+
+## Final challenge
+
+Close the explanations and answer from memory. Work through each part in order;
+with a tutor, ask for only one part at a time.
+
+You hold 10 SPCX bought at $100: 6 in a wallet and 4 resting for sale on a venue. The best bid is $95, and your sell floor is $94. Explain your total position, its value at that bid before costs, and whether a sale averaging $94.50 is necessarily allowed. Explain what changes if the resting order fills.
+
+:::check Review the reasoning after attempting the challenge
+The total is 10 SPCX, worth $950 at the stated bid before costs. An average above the floor does not prove every fill meets it. After the 4 SPCX sell, exposure falls to 6 SPCX; settlement can affect where proceeds are available. Resting inventory was already part of the position.
+:::
+
+## Return and recall
+
+At your next study session, explain one mechanism without opening this page.
+Change a number or assumption in the final challenge and solve it again.
+Count a skill as independent only after two successful checks, including one
+from memory. Revisit any skill whose explanation no longer holds. Save your
+evidence with the [session record](../learning.md#save-and-resume).
 
 ## Glossary
 

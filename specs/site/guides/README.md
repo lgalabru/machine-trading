@@ -31,12 +31,32 @@ belongs under strategies. A staking or LP proposal must not imply working execut
   whether the mandate can express it yet. Use the instrument guides' running
   example ($1,000, SPCX at $100) so readers can carry their numbers across.
 
+## Learning process
+
+Every teaching guide follows [the learning method](../../guides/learning.md).
+Before its overview callouts, include three diagnostic questions, a map of
+four topic-specific skills, and a predict/test/explain exercise. Keep the
+existing mechanics, examples and labs as the material readers consult
+when a question exposes a gap.
+
+After the existing checks, add a final challenge covering all four skills,
+with reasoning hidden in a `:::check` callout. End with a recall task using
+changed numbers or assumptions and a link to the shared session record.
+Bot guides use execution traces and failure cases in place of chart labs.
+The glossary remains a reference; it does not need a diagnostic or score.
+
+Questions should require a prediction, explanation, or transfer to a new
+case. Do not award levels for opening answers or reading a section. The
+shared method defines assessment, spaced review, and tutor behavior; link
+to it rather than repeating those rules in every guide.
+
 ## The outline
 
 Copy `specs/guides/positions/perp.md` and keep its sections, in order, so
 every position guide reads the same:
 
-1. `:::glance`, then `:::eli5`, before the first section.
+1. **Learn this guide**: diagnostic, skill map and practice task, then
+   `:::glance` and `:::eli5`.
 2. **What it is**: the mechanics, with a lab for how it gains and loses.
 3. One section per mechanism that can hurt: margin, funding, expiry, and so
    on, each with a lab.
@@ -48,7 +68,8 @@ every position guide reads the same:
    mandate.
 8. **Trading it under a mandate**: how the mandate's limits apply to it.
 9. **Check yourself**: `:::check` questions.
-10. **Glossary**: a pointer to the [glossary](../../guides/glossary.md), not a table.
+10. **Final challenge** and **Return and recall**: assess transfer, then revisit.
+11. **Glossary**: a pointer to the [glossary](../../guides/glossary.md), not a table.
 
 Start the title with `Guide: `, and set `Status: guide`.
 

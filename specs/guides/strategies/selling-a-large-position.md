@@ -14,6 +14,35 @@ the holding is a treasury's, and it's the token a treasury on Solana
 usually holds: **30,000 SOL**, at **$100**, sold on the SOL-USDC markets
 the specs name. The figures are a teaching model with made-up prices.
 
+## Learn this guide
+
+Use the [learning method](../learning.md) to work one question at a time.
+Answer the diagnostic before reading the explanations below. Unknown is a useful
+starting point; write your reasoning rather than guessing.
+
+### Starting questions
+
+1. A treasury holds 30,000 SOL at $100. What dollar benchmark should you compare a sale against?
+2. Why can selling more slowly both help and hurt?
+3. If the next slice averages above a $94 floor, what else must you check?
+
+### Your skill map
+
+Record a level from 0 to 5 for each skill using the learning method. Aim for
+4, demonstrated independently, rather than counting sections read.
+
+| Skill | Starting level | Evidence from practice |
+| --- | --- | --- |
+| Implementation shortfall | Unassessed | |
+| Speed versus impact | Unassessed | |
+| Schedules and information leakage | Unassessed | |
+| Floor and residual inventory | Unassessed | |
+
+### Predict, test, explain
+
+Predict which schedule leaves inventory when the market falls to the floor. Run the falling scenario, then the crash. Explain why the winner changes. Turn on the front-runner in the calm scenario and identify the cost of a predictable schedule.
+
+
 :::glance
 - **The job:** turn a large holding into dollars, close to the price when you started
 - **The score:** the shortfall, what you got against what the holding was worth at the start
@@ -335,6 +364,25 @@ below it. In the lab it's left with 2,127 SOL.
 :::check SOL crashes, then recovers. May the agent buy some SOL back at the bottom?
 No. The mandate is sell-only, and that covers resting bids too.
 :::
+
+## Final challenge
+
+Close the explanations and answer from memory. Work through each part in order;
+with a tutor, ask for only one part at a time.
+
+You sell 20,000 SOL at $99 and retain 10,000. SOL closes at $96; value the remainder 3% below the close, as in the lab. Compute shortfall in dollars and basis points against $3 million. Explain why selling the remainder below the $94 floor is not a permitted way to improve completion.
+
+:::check Review the reasoning after attempting the challenge
+Cash is $1,980,000. Residual value is 10,000 × $96 × 0.97 = $931,200. Total value is $2,911,200, so shortfall is $88,800, or 296 bp of $3 million. The residual valuation is an accounting assumption, not permission to fill below the floor.
+:::
+
+## Return and recall
+
+At your next study session, explain one mechanism without opening this page.
+Change a number or assumption in the final challenge and solve it again.
+Count a skill as independent only after two successful checks, including one
+from memory. Revisit any skill whose explanation no longer holds. Save your
+evidence with the [session record](../learning.md#save-and-resume).
 
 ## Glossary
 

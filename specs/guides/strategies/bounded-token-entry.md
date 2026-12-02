@@ -12,6 +12,35 @@ This guide explains the existing mandate vocabulary and the planned
 [PumpSwap profile](../../venues/pump.md). It is not a runnable trading
 tutorial. No PumpSwap adapter or live trading command ships with it.
 
+## Learn this guide
+
+Use the [learning method](../learning.md), answering one question at a time.
+These are paper exercises about proposed execution, not live trading tasks.
+
+### Starting questions
+
+1. Why does a ticker fail to identify the accounts a swap will use?
+2. Does a maximum position also limit cumulative spending after repeated buys and sells?
+3. If a request times out, is it safe to submit a replacement immediately?
+
+### Your skill map
+
+Use the shared 0–5 scale and record demonstrated evidence. Aim for level 4.
+
+| Skill | Starting level | Evidence from practice |
+| --- | --- | --- |
+| Identity and units | Unassessed | |
+| Position and order bounds | Unassessed | |
+| Unresolved orders and accounting | Unassessed | |
+| Exit failure and proof limits | Unassessed | |
+
+### Predict, test, explain
+
+Before reading each bound below, predict which bad outcome it prevents.
+Trace a synthetic order through a timeout, late confirmation, and an attempted
+replacement. Explain which reservation must remain until reconciliation.
+Then change the case to a failed sell and identify the inventory still held.
+
 ## Start with identity and units
 
 Identify the mint and pool, not the ticker. A bonding curve and an AMM
@@ -95,3 +124,29 @@ and deployment evidence stay with the operator.
 
 Continue with the [mandate](../../mandate.md#bounded-pool-execution)
 or [selling a large position](selling-a-large-position.md).
+
+## Final challenge
+
+Close the explanations. Work through each part separately, showing your reasoning.
+You already hold 800 tokens under a 1,000-token cap. A buy for 150 tokens has
+an unresolved signature. You want another 100. Calculate the remaining room,
+explain the role of the absolute price ceiling and the order-specific bound,
+and describe what must happen before replacing the unresolved buy. Finally,
+explain what a passing fork buy proves if the sell path has not been tested.
+
+:::check Review the reasoning after attempting the challenge
+Reserve the unresolved 150 tokens: only 50 remain available under the cap.
+The requested additional 100 do not fit. Both the absolute price ceiling and
+the order-specific spend or minimum-output bounds must hold, using verified
+mint decimals and units. Reconcile the original signature before replacing
+it; a timeout is not proof of failure. A successful fork buy proves neither
+an available sell path nor profitability. Test the exit and report retained
+inventory when it fails.
+:::
+
+## Return and recall
+
+At the next session, explain why a stop-loss cannot guarantee a fill. Repeat
+the challenge with a confirmed failed buy and account for any charged fees.
+Require two independent checks, including recall, before raising a skill level.
+Save the evidence in the [session record](../learning.md#save-and-resume).

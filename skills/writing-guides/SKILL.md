@@ -1,11 +1,11 @@
 ---
 name: writing-guides
 description: >-
-  Writes and revises the interactive guides on the Machine Trading Protocol site (specs/guides/): instrument guides such as perp, strategy guides such as arbitrage or market making, and the glossary. Covers the teaching approach (one running example, one idea at a time, story before formula, ELI5, history notes only when real), the components (::: callouts, ```lab blocks backed by pure models, glossary hovers), checking every number a guide claims with `npm run check`, and looking at the rendered page. Use when the user asks to "write a guide", "add a guide pages", "explain an instrument", "add a strategy guide", "write the market making guide", "add a lab", "add a widget", "add a glossary term", "this guide is confusing", "simplify this guide", or to review or restructure anything under specs/guides/.
+  Writes and revises the interactive guides on the Machine Trading Protocol site (specs/guides/): instrument guides such as perp, strategy guides such as arbitrage or market making, and the glossary. Covers Socratic diagnostics, skill maps, prediction exercises, final assessments and spaced recall, plus the teaching approach (one running example, one idea at a time, story before formula, ELI5, history notes only when real), the components (::: callouts, ```lab blocks backed by pure models, glossary hovers), checking every number a guide claims with `npm run check`, and looking at the rendered page. Use when the user asks to "write a guide", "add a guide pages", "explain an instrument", "add a strategy guide", "write the market making guide", "add a lab", "add a widget", "add a glossary term", "this guide is confusing", "simplify this guide", or to review or restructure anything under specs/guides/.
 license: MIT
 metadata:
   author: Solana Foundation
-  version: 0.3.2
+  version: 0.4.0
   repo: lgalabru/machine-trading
 ---
 
@@ -43,6 +43,33 @@ claim. Keep market-making under strategies. Reserved interface vocabulary does
 not prove that the runtime supports an action or its accounting.
 
 ## The approach
+
+### Teach through evidence
+
+Use [the shared learning method](../../specs/guides/learning.md) as the
+source of truth for tutoring, level definitions, review and saved state.
+Apply it to position, strategy and bot guides. The glossary stays a reference.
+
+- Before overview callouts or worked answers, write three diagnostic
+  questions spanning the topic. Unknown is a valid starting response.
+- Name four concrete skills, each with an unassessed starting level and
+  space for evidence. Do not infer mastery from reading or opening an answer.
+- Add a topic-specific predict/test/explain exercise. Have readers predict
+  before moving a control, then change one assumption and explain the result.
+  Bot guides use actual observations, order outcomes and failure traces.
+- Keep existing walkthroughs as explanations to consult after attempting
+  the questions. A tutor asks one question at a time and waits; a static
+  page tells readers to answer sequentially and does not pretend to grade.
+- End with a fresh challenge covering every mapped skill. Hide its reasoning
+  in `:::check`, and include a failure case or changed assumption. Verify
+  numerical answers independently, with costs and simplifications explicit.
+- Add recall at the next session and a link to the shared session record.
+  Level 4 requires independent performance, with two checks including recall.
+  Level 5 also needs teaching and an edge case. Record hints honestly.
+
+For proposed capabilities, use reasoning exercises against the stated
+contract. Do not invent runnable commands or imply that a passing paper
+exercise proves runtime support. Keep operator decisions and identities private.
 
 ### One running example, everywhere
 
@@ -172,7 +199,8 @@ Instruments and strategies use the same outline, in this order:
 
 1. Title `Guide: <name>`, `Status: guide`, a two-paragraph intro naming the
    running example and the teaching-model caveat.
-2. `:::glance`, then `:::eli5`.
+2. **Learn this guide**: starting questions, skill map, and a practice task;
+   then `:::glance` and `:::eli5`.
 3. **What it is**, then a first trade, step by step, with a table, then the
    formula, then the first lab.
 4. One section per mechanism, each with its walkthrough and lab.
@@ -183,7 +211,8 @@ Instruments and strategies use the same outline, in this order:
 8. **Under a mandate**, then **Scenarios**: the capstone lab, playing a
    position through made-up markets under the mandate's limits.
 9. **Check yourself**: `:::check` questions in the running example.
-10. **Glossary**: one paragraph pointing to the glossary page.
+10. **Final challenge**, with hidden reasoning, then **Return and recall**.
+11. **Glossary**: one paragraph pointing to the glossary page.
 
 ## The glossary
 

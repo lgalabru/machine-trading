@@ -9,6 +9,10 @@ paragraph of each entry is what the hover shows.
 Where a mandate defines a term, the [mandate](../mandate.md) is
 normative and this page only explains it.
 
+Use this reference alongside the [learning method](learning.md). Try to explain
+a term in your own words before looking it up, then apply it to a guide’s
+example. Remembering a definition alone does not demonstrate the skill.
+
 ## Positions
 
 ### Instrument
