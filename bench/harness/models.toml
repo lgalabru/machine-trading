@@ -149,10 +149,10 @@ key = "OPENROUTER_API_KEY"
 
 [amazon-ergo]
 api = "chat"
-upstream = "https://openrouter.ai/api/v1"
+upstream = "https://inference-api.nousresearch.com/v1"
 reasoning = "openrouter"
 model = "amazon/ergo-1.0"
-key = "OPENROUTER_API_KEY"
+key = "HERMES_API_KEY"
 
 [gemini-neon]
 api = "chat"
