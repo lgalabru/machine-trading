@@ -144,6 +144,7 @@ enum Event {
 
 /// One shared authority, including all strategies and all transports.
 pub struct Authority {
+    pub balances: Option<mtx_kit::chain::inventory::service::Service>,
     serial_wallets: BTreeMap<Pubkey, mtx_core::roundtrip::Policy>,
     state: State,
     store: store::Store,
@@ -181,6 +182,7 @@ impl Authority {
             state,
             store,
             inventory_status: BTreeMap::new(),
+            balances: None,
             serial_wallets: BTreeMap::new(),
             receipt_cursor: 0,
             retirement_cursor: 0,

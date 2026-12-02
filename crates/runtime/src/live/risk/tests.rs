@@ -706,6 +706,63 @@ fn admission_does_not_rewrite_initial_snapshot() {
 }
 
 #[tokio::test]
+async fn shared_native_evidence_removes_balance_rpc_and_refuses_stale_cache() {
+    use mtx_kit::chain::inventory::service::{Config as Polling, Service};
+    let (wire, mut guard, key, _) = setup_wire(false);
+    guard.evidence = Some(Arc::new(Mutex::new(None)));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    {
+        let mut authority = guard.authority.lock().unwrap();
+        // No configured wallets means this worker performs no RPC; test evidence
+        // is injected explicitly, so any get_balance call is visible on Wire.
+        authority.balances = Some(
+            Service::start(
+                "http://synthetic.invalid".into(),
+                vec![],
+                Polling::default(),
+                Arc::new(|_, _| panic!("no wallets")),
+            )
+            .unwrap(),
+        );
+        authority.inventory_status.insert(
+            key.pubkey().to_string(),
+            mtx_core::risk::accounting::InventoryStatus {
+                observed_ms: now,
+                slot: 1,
+                native_lamports: 100,
+                native_lamports_exact: "100".into(),
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(guard.balance_evidence().await.unwrap().0, 100);
+    assert_eq!(wire.reads.load(Ordering::Relaxed), 0);
+    guard.refresh_evidence().await.unwrap();
+    assert_eq!(
+        wire.reads.load(Ordering::Relaxed),
+        2,
+        "only blockhash and fee quote use RPC"
+    );
+    guard
+        .authority
+        .lock()
+        .unwrap()
+        .inventory_status
+        .get_mut(&key.pubkey().to_string())
+        .unwrap()
+        .observed_ms = now - 1_000;
+    assert!(guard.balance_evidence().await.is_err());
+    assert_eq!(
+        wire.reads.load(Ordering::Relaxed),
+        2,
+        "stale cache never silently falls back to per-strategy RPC"
+    );
+}
+
+#[tokio::test]
 async fn warmed_admission_and_blockhash_perform_no_network_reads() {
     let (wire, mut guard, key, _) = setup_wire(false);
     guard.evidence = Some(Arc::new(Mutex::new(None)));

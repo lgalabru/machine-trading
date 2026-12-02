@@ -281,13 +281,31 @@ unavailable. Retained account balances describe touched accounts at their last
 receipt slots, not a complete wallet scan. Conflicting same-slot balances are
 ambiguous. They never supply available credit or authorize live trading.
 
-`FeeRiskStatus.inventory` contains wallet-only finalized inventory observations
-and their age/error evidence. With an indexed `control.inventory_rpc_url`, one worker per wallet scans both token
-programs and the native account. Every response must name the same bank; three
-attempts and ten seconds bound the operation. Non-associated token accounts are
-included. Extended token layouts refuse coverage. Venue collateral, debt and
-USD valuation are not implied. Changed balances persist; restart freshness is
-unavailable until a new observation completes.
+`FeeRiskStatus.inventory` contains finalized declared wallet balances and
+freshness/error evidence. `tokens` includes account, mint, decimal-string `atoms`
+and frozen state. `native_lamports_exact` is the exact decimal string alongside
+the legacy numeric native amount. Neither field implies venue positions or USD
+valuation. Missing token accounts are absent, not reported as initialized.
+
+`control.inventory_rpc_url` defaults to the main endpoint. No account index is
+needed. One thread batches up to 100 addresses per request, at most 128 wallets
+and 63 token accounts per wallet. Requests never split a wallet across banks.
+The polling pass has a ten-second deadline. Unsupported layouts fail closed.
+`control.balance_polling.active_interval_ms` defaults to 500, bounded 250..5000.
+`idle_interval_ms` defaults to 60000, bounded active interval..3600000.
+The command channel and subscription count are bounded at 128. Dropping the
+watch receiver unsubscribes. Declared accounts remain available to idle polls.
+The runtime declares setup target and funding ATAs for live deployments.
+Changed balances persist; restart freshness requires a new observation.
+Native fee admission uses the same cache with a stricter one-second age limit.
+A balance bank older than the latest settled receipt refuses admission. Fee
+settlements after a cache read are subtracted before reservation. Configuring
+active polls slower than one second can therefore suspend fee admission.
+
+`control.receipt_rpc_url` optionally routes finalized receipt reads to a separate
+history-capable endpoint. It does not change submission or balance reads. The
+operator must configure an endpoint for the same cluster. Errors retain pending
+reservations and invalidate admission evidence.
 
 `RiskConfigure { expected_sequence, config }` changes explicit fee ceilings and
 exit reserves while the authority is held with no unresolved reservations.

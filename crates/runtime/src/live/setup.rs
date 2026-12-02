@@ -81,6 +81,7 @@ pub struct Request {
     pub policy: Policy,
     pub path: PathBuf,
     pub rpc_url: String,
+    pub inventory: Option<(InventorySnapshot, u64)>,
     pub signer: Arc<Keypair>,
     pub chain: Arc<dyn ChainClient>,
     pub cancelled: Arc<AtomicBool>,
@@ -98,8 +99,21 @@ impl Request {
         if let Some(status) = self.reconcile(&mut store).await? {
             return Ok(status);
         }
-        let inventory =
-            associated_inventory(&mtx_kit::chain::inventory::inspect(&self.rpc_url, owner).await?)?;
+        let (snapshot, observed_ms) = self
+            .inventory
+            .as_ref()
+            .ok_or("setup balance evidence unavailable")?;
+        // Three active polling intervals, matching trading inventory admission.
+        if now_ms()
+            .checked_sub(*observed_ms)
+            .is_none_or(|age| age > 15_000)
+        {
+            return Ok(Status::Checking);
+        }
+        if snapshot.owner != owner.to_string() {
+            return Err("setup balance owner mismatch".into());
+        }
+        let inventory = associated_inventory(snapshot)?;
         if inventory.slot < store.state.finalized_slot {
             return Ok(Status::Checking);
         }
@@ -550,6 +564,7 @@ mod tests {
             policy,
             path,
             rpc_url: "http://synthetic.invalid".into(),
+            inventory: None,
             signer,
             chain: Arc::new(ReceiptOnly(None)),
             cancelled: Arc::new(AtomicBool::new(false)),

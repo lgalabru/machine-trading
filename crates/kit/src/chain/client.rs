@@ -261,6 +261,7 @@ const SIGNATURE_PAGES_MAX: usize = 100;
 /// validator or surfnet, waiting for finality costs seconds per transaction
 /// for no added safety.
 pub struct RpcChainClient {
+    receipts: Option<Box<RpcChainClient>>,
     rpc: RpcClient,
     url: String,
 }
@@ -270,6 +271,7 @@ impl RpcChainClient {
     pub fn new(url: impl Into<String>) -> Self {
         let url = url.into();
         Self {
+            receipts: None,
             rpc: RpcClient::new_with_commitment(url.clone(), CommitmentConfig::confirmed()),
             url,
         }
@@ -280,6 +282,7 @@ impl RpcChainClient {
     pub fn with_timeout(url: impl Into<String>, timeout: std::time::Duration) -> Self {
         let url = url.into();
         Self {
+            receipts: None,
             rpc: RpcClient::new_with_timeout_and_commitment(
                 url.clone(),
                 timeout,
@@ -287,6 +290,14 @@ impl RpcChainClient {
             ),
             url,
         }
+    }
+
+    /// Read transaction receipts from a history-capable endpoint. All account
+    /// reads, simulation, and submission keep their original endpoint.
+    pub fn with_receipt_endpoint(mut self, url: Option<&str>) -> Self {
+        self.receipts =
+            url.map(|url| Box::new(Self::with_timeout(url, std::time::Duration::from_secs(10))));
+        self
     }
 
     /// The endpoint URL.
@@ -740,7 +751,10 @@ impl ChainClient for RpcChainClient {
         &self,
         signature: &Signature,
     ) -> Result<Option<TransactionSummary>, ChainError> {
-        self.transaction_at(signature, CommitmentConfig::finalized())
+        self.receipts
+            .as_deref()
+            .unwrap_or(self)
+            .transaction_at(signature, CommitmentConfig::finalized())
             .await
     }
 
@@ -1040,6 +1054,7 @@ mod funding_rpc_tests {
             response,
         };
         let client = RpcChainClient {
+            receipts: None,
             rpc: RpcClient::new_sender(sender, RpcClientConfig::default()),
             url: URL.into(),
         };
@@ -1133,10 +1148,60 @@ mod risk_rpc_tests {
             "http://synthetic.invalid".into()
         }
     }
+    struct History(std::sync::Arc<std::sync::atomic::AtomicU32>);
+    #[async_trait]
+    impl RpcSender for History {
+        async fn send(
+            &self,
+            method: RpcRequest,
+            params: serde_json::Value,
+        ) -> solana_rpc_client_api::client_error::Result<serde_json::Value> {
+            assert_eq!(method, RpcRequest::GetTransaction);
+            assert_eq!(params[1]["commitment"], "finalized");
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(serde_json::Value::Null)
+        }
+        fn get_transport_stats(&self) -> RpcTransportStats {
+            RpcTransportStats::default()
+        }
+        fn url(&self) -> String {
+            "http://history.synthetic.invalid".into()
+        }
+    }
+    #[tokio::test]
+    async fn history_routing_does_not_move_fee_admission() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let client = RpcChainClient {
+            receipts: Some(Box::new(RpcChainClient {
+                receipts: None,
+                rpc: RpcClient::new_sender(History(calls.clone()), RpcClientConfig::default()),
+                url: "http://history.synthetic.invalid".into(),
+            })),
+            rpc: RpcClient::new_sender(Evidence { fee: Some(42) }, RpcClientConfig::default()),
+            url: "http://submission.synthetic.invalid".into(),
+        };
+        assert!(
+            client
+                .finalized_transaction(&Signature::default())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            client
+                .transaction_fee(&VersionedTransaction::default())
+                .await
+                .unwrap(),
+            42
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(client.url(), "http://submission.synthetic.invalid");
+    }
     #[tokio::test]
     async fn fee_quotes_are_exact_and_absence_is_not_zero_cost() {
         for fee in [Some(1234), None] {
             let client = RpcChainClient {
+                receipts: None,
                 rpc: RpcClient::new_sender(Evidence { fee }, RpcClientConfig::default()),
                 url: "http://synthetic.invalid".into(),
             };
@@ -1215,6 +1280,7 @@ mod send_recovery_tests {
             (serde_json::Value::Null, false),
         ] {
             let chain = RpcChainClient {
+                receipts: None,
                 rpc: RpcClient::new_sender(AlreadySent { receipt }, RpcClientConfig::default()),
                 url: "http://synthetic.invalid".into(),
             };

@@ -453,9 +453,25 @@ pub struct InventorySnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InventoryStatus {
+    /// Exact native amount for clients whose JSON numbers cannot hold every u64.
+    #[serde(default)]
+    pub native_lamports_exact: String,
+    /// Finalized declared token accounts, retained with freshness/error evidence.
+    #[serde(default)]
+    pub tokens: Vec<InventoryTokenStatus>,
     pub observed_ms: u64,
     pub slot: u64,
     pub native_lamports: u64,
     pub token_accounts: u32,
     pub error: Option<String>,
+}
+
+/// Wire balances are decimal strings, preserving every atom in browser clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InventoryTokenStatus {
+    pub account: String,
+    pub mint: String,
+    pub atoms: String,
+    pub frozen: bool,
 }

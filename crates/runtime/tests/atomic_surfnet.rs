@@ -354,7 +354,22 @@ async fn funded_usdc_roundtrip_preserves_intermediate_and_increases_settlement()
         strategies: [("synthetic-roundtrip".into(), 1_000_000)].into(),
     })
     .unwrap();
-    risk::Authority::start_inventory(&authority, &url).unwrap();
+    risk::Authority::start_inventory(&authority, &url, Default::default()).unwrap();
+    let balance_service = authority.lock().unwrap().balances.clone().unwrap();
+    let _subscription = balance_service
+        .subscribe(mtx_kit::chain::inventory::batch::Wallet {
+            owner: trader.pubkey(),
+            tokens: [orca.base.mint, orca.quote.mint]
+                .into_iter()
+                .map(|mint| mtx_kit::chain::inventory::batch::TokenAccount {
+                    address: mtx_kit::chain::token::ata(&trader.pubkey(), &mint),
+                    mint,
+                    program: mtx_kit::token::TOKEN_PROGRAM_ID,
+                })
+                .collect(),
+        })
+        .await
+        .unwrap();
     let guarded: Arc<dyn ChainClient> = risk::GuardedChain::cached(
         chain.clone(),
         chain.clone(),

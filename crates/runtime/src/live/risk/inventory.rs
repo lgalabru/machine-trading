@@ -1,8 +1,8 @@
-//! One bounded inventory worker per configured wallet, shared by all strategies.
+//! One bounded balance thread for all configured wallets and strategy subscriptions.
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use mtx_core::risk::accounting::{InventorySnapshot, InventoryStatus};
@@ -11,6 +11,55 @@ use solana_pubkey::Pubkey;
 use super::{Authority, Event, State};
 
 impl Authority {
+    /// Native fee evidence must be fresh and include every settled receipt.
+    pub(super) fn native_inventory(
+        &self,
+        wallet: Pubkey,
+        now_ms: u64,
+    ) -> Result<(u64, u64, u64), String> {
+        let key = wallet.to_string();
+        let status = self
+            .inventory_status
+            .get(&key)
+            .ok_or("native balance warming")?;
+        let age_ms = now_ms
+            .checked_sub(status.observed_ms)
+            .ok_or("native balance from future")?;
+        if status.error.is_some() || age_ms >= 1_000 {
+            return Err("native balance stale or failed".into());
+        }
+        let receipt_slot = self
+            .state
+            .accounting
+            .wallets
+            .get(&key)
+            .and_then(|wallet| wallet.accounts.get(&key))
+            .map_or(0, |account| account.slot);
+        if status.slot < receipt_slot {
+            return Err("native balance predates settlement".into());
+        }
+        let paid = self
+            .state
+            .wallets
+            .get(&key)
+            .ok_or("unknown balance wallet")?
+            .budget()
+            .committed;
+        Ok((status.native_lamports, paid, age_ms))
+    }
+
+    /// Setup consumes the same evidence as trading, without another RPC scan.
+    pub fn setup_inventory(&self, wallet: Pubkey) -> Option<(InventorySnapshot, u64)> {
+        let key = wallet.to_string();
+        let status = self.inventory_status.get(&key)?;
+        if status.error.is_some() {
+            return None;
+        }
+        let mut snapshot = self.state.inventory.get(&key)?.clone();
+        snapshot.slot = status.slot;
+        Some((snapshot, status.observed_ms))
+    }
+
     /// Cached finalized ATA holdings. No RPC or durable writes in this read.
     pub fn pool_inventory(&self, wallet: Pubkey, now_ms: u64) -> Result<[u64; 2], String> {
         use mtx_kit::{
@@ -112,43 +161,40 @@ impl Authority {
         }
     }
 
-    pub fn start_inventory(authority: &Arc<Mutex<Self>>, rpc_url: &str) -> Result<(), String> {
-        let runtime =
-            tokio::runtime::Handle::try_current().map_err(|_| "inventory requires runtime")?;
-        let wallets: Vec<Pubkey> = authority
+    pub fn start_inventory(
+        authority: &Arc<Mutex<Self>>,
+        rpc_url: &str,
+        config: mtx_kit::chain::inventory::service::Config,
+    ) -> Result<(), String> {
+        use mtx_kit::chain::inventory::{batch::Wallet, service::Service};
+        let wallets = authority
             .lock()
             .expect("risk poisoned")
             .state
             .config
             .wallets
             .keys()
-            .map(|key| key.parse().expect("validated wallet"))
+            .map(|key| Wallet {
+                owner: key.parse().expect("validated wallet"),
+                tokens: Vec::new(),
+            })
             .collect();
-        assert!(wallets.len() <= super::SCOPES_MAX);
-        for wallet in wallets {
-            let weak = Arc::downgrade(authority);
-            let url = rpc_url.to_string();
-            runtime.spawn(async move {
-                // Inventory scans are slower than fee evidence; separate tasks
-                // prevent a 10-second scan from stalling 250-ms fee refreshes.
-                let mut interval = tokio::time::interval(Duration::from_secs(5));
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    interval.tick().await;
-                    if weak.strong_count() == 0 {
-                        return;
-                    }
-                    let result = mtx_kit::chain::inventory::inspect(&url, wallet).await;
-                    let Some(authority) = weak.upgrade() else {
-                        return;
-                    };
-                    authority
-                        .lock()
-                        .expect("risk poisoned")
-                        .record_inventory(wallet, result);
-                }
-            });
-        }
+        let weak = Arc::downgrade(authority);
+        let observer = Arc::new(move |wallet, result| {
+            if let Some(authority) = weak.upgrade() {
+                authority
+                    .lock()
+                    .expect("risk poisoned")
+                    .record_inventory(wallet, result);
+            }
+        });
+        let service = Service::start(rpc_url.to_string(), wallets, config, observer)?;
+        let mut authority = authority.lock().expect("risk poisoned");
+        assert!(
+            authority.balances.is_none(),
+            "only one balance worker owns the endpoint"
+        );
+        authority.balances = Some(service);
         Ok(())
     }
     fn record_inventory(&mut self, wallet: Pubkey, result: Result<InventorySnapshot, String>) {
@@ -181,12 +227,23 @@ impl Authority {
                 self.inventory_status.insert(
                     key,
                     InventoryStatus {
+                        native_lamports_exact: snapshot.native_lamports.to_string(),
                         observed_ms: SystemTime::now()
                             .duration_since(UNIX_EPOCH)
                             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
                         slot: snapshot.slot,
                         native_lamports: snapshot.native_lamports,
                         token_accounts: snapshot.tokens.len() as u32,
+                        tokens: snapshot
+                            .tokens
+                            .into_iter()
+                            .map(|token| mtx_core::risk::accounting::InventoryTokenStatus {
+                                account: token.account,
+                                mint: token.mint,
+                                atoms: token.atoms.to_string(),
+                                frozen: token.frozen,
+                            })
+                            .collect(),
                         error: None,
                     },
                 );
@@ -253,6 +310,61 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::{super::tests::config, *};
+    #[test]
+    fn native_fee_cache_preserves_freshness_and_settlement_ordering() {
+        use mtx_core::risk::accounting::{AccountBalance, Asset};
+        let config = config();
+        let owner: Pubkey = config.wallets.keys().next().unwrap().parse().unwrap();
+        let authority = Authority::open(config).unwrap();
+        let mut authority = authority.lock().unwrap();
+        assert!(authority.native_inventory(owner, 1).is_err());
+        authority.record_inventory(
+            owner,
+            Ok(InventorySnapshot {
+                owner: owner.to_string(),
+                slot: 100,
+                native_lamports: 42,
+                tokens: vec![],
+            }),
+        );
+        let observed = authority.inventory_status[&owner.to_string()].observed_ms;
+        assert_eq!(
+            authority.native_inventory(owner, observed).unwrap(),
+            (42, 0, 0)
+        );
+        assert!(authority.native_inventory(owner, observed - 1).is_err());
+        assert!(authority.native_inventory(owner, observed + 1_000).is_err());
+        authority
+            .state
+            .accounting
+            .wallets
+            .entry(owner.to_string())
+            .or_default()
+            .accounts
+            .insert(
+                owner.to_string(),
+                AccountBalance {
+                    asset: Asset::Native,
+                    slot: 101,
+                    atoms: 40,
+                    ambiguous: false,
+                },
+            );
+        assert!(authority.native_inventory(owner, observed).is_err());
+        authority.record_inventory(
+            owner,
+            Ok(InventorySnapshot {
+                owner: owner.to_string(),
+                slot: 101,
+                native_lamports: 40,
+                tokens: vec![],
+            }),
+        );
+        let observed = authority.inventory_status[&owner.to_string()].observed_ms;
+        assert_eq!(authority.native_inventory(owner, observed).unwrap().0, 40);
+        authority.record_inventory(owner, Err("unavailable".into()));
+        assert!(authority.native_inventory(owner, observed).is_err());
+    }
     #[test]
     fn inventory_changes_are_durable_shared_and_never_clear_holds() {
         let config = config();

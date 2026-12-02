@@ -197,12 +197,24 @@ before fees remains unclassified until a venue or instruction adapter establishe
 whether it is principal, rent, a tip or another cost. Receipt balances retain slot
 provenance; conflicting same-slot ordering is explicitly ambiguous.
 
-An explicitly indexed inventory endpoint enables a worker per wallet to read native and all plain token accounts at one
-finalized bank, including non-associated accounts. It is not a per-strategy scan
-and never runs in admission. Changed inventory persists; repeated identical
-balances update freshness without another disk write. Snapshot data does not
-supply spendable credit. Venue collateral, liabilities, valuation and pre-trade
-capital reservation remain separate requirements before live pool hosting.
+A single `mtx-balances` thread owns declared wallet balance reads. Strategies
+subscribe through a bounded channel and receive coalesced balance changes.
+`getMultipleAccounts` batches up to 100 addresses without splitting a wallet
+across finalized banks. Native accounts and the union of declared token accounts
+are read every 500 milliseconds while subscribed, or every minute when idle.
+Both intervals are configurable. Dropping a subscription restores idle polling;
+retained declarations keep the Portfolio view useful. No model runs per poll.
+Setup and trading consume the same cache, including native fee evidence.
+Native fee admission retains its one-second age limit and refuses a bank older
+than its latest settled receipt. Settled fees after a cache read are deducted. Changed balances persist; unchanged
+balances refresh freshness without another disk write. Missing accounts do not
+become invented holdings. This is declared-account coverage, not a complete
+wallet scan, venue collateral, liabilities or valuation.
+
+`receipt_rpc_url` optionally separates finalized transaction history from the
+low-latency submission endpoint. Receipt errors never release reservations.
+Trading evidence retries back off from two seconds to thirty seconds on errors;
+failed evidence remains unavailable for admission during backoff.
 
 Fee migrations require an exact ledger sequence, a hold and no pending receipts.
 The durable event changes limits without resetting settled costs or signature

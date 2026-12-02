@@ -81,12 +81,12 @@ impl GuardedChain {
     }
 
     pub(super) async fn refresh_evidence(&self) -> Result<(), ChainError> {
-        let observed = Instant::now();
-        let paid_lamports = self.paid_lamports();
-        let (blockhash, balance_lamports) = tokio::try_join!(
+        let started = Instant::now();
+        let (blockhash, (balance_lamports, paid_lamports, balance_observed)) = tokio::try_join!(
             bounded(self.reader.get_latest_blockhash()),
-            bounded(self.reader.get_balance(&self.wallet)),
+            self.balance_evidence(),
         )?;
+        let observed = started.min(balance_observed);
         // getFeeForMessage reads this unsigned probe's message, never submits it.
         // Exactly one required signature and no priority fee establish the base.
         let message = Message::new_with_blockhash(&[], Some(&self.wallet), &blockhash);
@@ -132,16 +132,35 @@ impl GuardedChain {
         Ok(())
     }
 
-    fn paid_lamports(&self) -> u64 {
-        self.authority
-            .lock()
-            .expect("risk authority poisoned")
-            .state
-            .wallets
-            .get(&self.wallet.to_string())
-            .expect("configured risk wallet")
-            .budget()
-            .committed
+    pub(super) async fn balance_evidence(&self) -> Result<(u64, u64, Instant), ChainError> {
+        let observed = Instant::now();
+        let paid = {
+            let authority = self.authority.lock().expect("risk authority poisoned");
+            if authority.balances.is_some() {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| refused("system clock precedes epoch"))?
+                    .as_millis();
+                let now_ms = u64::try_from(now_ms).map_err(|_| refused("system clock overflow"))?;
+                let (balance, paid, age_ms) = authority
+                    .native_inventory(self.wallet, now_ms)
+                    .map_err(refused)?;
+                let observed = observed
+                    .checked_sub(Duration::from_millis(age_ms))
+                    .ok_or_else(|| refused("native balance timestamp invalid"))?;
+                return Ok((balance, paid, observed));
+            }
+            // Standalone callers without a runtime balance worker retain direct reads.
+            authority
+                .state
+                .wallets
+                .get(&self.wallet.to_string())
+                .expect("configured risk wallet")
+                .budget()
+                .committed
+        };
+        let balance = bounded(self.reader.get_balance(&self.wallet)).await?;
+        Ok((balance, paid, observed))
     }
 }
 
