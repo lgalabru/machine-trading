@@ -19,6 +19,10 @@ path = "src/lib.rs"
 name = "mtx-backrun-sol-usdc"
 path = "src/main.rs"
 
+[features]
+# Reuse the quote reader in another component without exporting this bot's ABI.
+library = []
+
 [dependencies]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
