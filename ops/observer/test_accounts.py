@@ -54,6 +54,7 @@ class ObserverTests(unittest.TestCase):
 
     def test_bad_responses_and_account_data_are_rejected(self):
         for response in [{"id": 2}, {"id": 1, "error": {"message": "secret"}},
+                         {"id": True, "result": {"context": {"slot": 10}, "value": [None]}},
                          {"id": 1, "result": {"context": {"slot": 0}, "value": [None]}},
                          {"id": 1, "result": {"context": {"slot": 1}, "value": []}}]:
             with self.assertRaises(ValueError):

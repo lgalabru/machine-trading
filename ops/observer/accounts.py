@@ -71,7 +71,8 @@ def sample(settings, request_id, opener=urllib.request.urlopen):
     if len(payload) > RESPONSE_BYTES_MAX:
         raise ValueError("RPC response exceeds bound")
     wire = json.loads(payload)
-    if not isinstance(wire, dict) or wire.get("id") != request_id or "error" in wire:
+    if (not isinstance(wire, dict) or type(wire.get("id")) is not int
+            or wire["id"] != request_id or "error" in wire):
         raise ValueError("RPC response identity or result error")
     result = wire.get("result")
     if not isinstance(result, dict) or not isinstance(result.get("context"), dict):
