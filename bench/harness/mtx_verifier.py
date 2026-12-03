@@ -34,7 +34,8 @@ class CachedVerifier(Verifier):
         result = await self.environment.exec(command=command, user="root", timeout_sec=60)
         if result.return_code != 0:
             raise RuntimeError("verifier cache preparation failed")
-        return result.stdout.strip()
+        # Harbor represents successful commands with no output as None.
+        return result.stdout.strip() if result.stdout is not None else ""
 
     async def verify(self):
         if not isinstance(self.environment, DockerEnvironment):

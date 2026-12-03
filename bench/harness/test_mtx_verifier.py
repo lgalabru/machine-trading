@@ -121,7 +121,7 @@ class PinnedGraderTests(unittest.IsolatedAsyncioTestCase):
             digest = executable_digest(binary)
             environment = MagicMock(spec=DockerEnvironment)
             environment.session_id = 'task__synthetic__verifier__trial'
-            responses = ['0' * 64, digest, '', digest]
+            responses = ['0' * 64, digest, None, digest]
             environment.exec = AsyncMock(side_effect=[
                 SimpleNamespace(return_code=0, stdout=value) for value in responses])
             environment.upload_file = AsyncMock()
