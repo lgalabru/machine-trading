@@ -206,7 +206,7 @@ impl Flow {
         let plan = TransactionPlan::from_group(
             &InstructionGroup::new(
                 "background",
-                seat.swap_instructions(&state, &order, &quoted),
+                seat.swap_instructions(&state, &order, &quoted)?,
             ),
             FLOW_UNITS,
         )
@@ -311,7 +311,11 @@ impl CycleSearchers {
                 self.bidding.chain.clone(),
                 keypair.insecure_clone(),
             );
-            instructions.extend(seat.swap_instructions(&states[leg.pool], &order, quoted));
+            // An unbuildable route is not a candidate bid.
+            instructions.extend(
+                seat.swap_instructions(&states[leg.pool], &order, quoted)
+                    .ok()?,
+            );
         }
         let bid = (profit_sol * spec.bid_share * 1e9) as u64;
         Some((instructions, profit_sol, bid))
@@ -448,7 +452,8 @@ impl PoolSearchers {
             self.bidding.chain.clone(),
             keypair.insecure_clone(),
         );
-        let instructions = seat.swap_to_price(state, &quoted, limit);
+        // An unsupported price-limited swap cannot be bid.
+        let instructions = seat.swap_to_price(state, &quoted, limit).ok()?;
         let bid = (profit_sol * spec.bid_share * 1e9) as u64;
         Some((instructions, profit_sol, bid))
     }

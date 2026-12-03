@@ -56,6 +56,8 @@ The specs and the guides are published at
 | [Raydium](venues/raydium.md) | v0.1.0 | Draft |
 | [PumpSwap](venues/pump.md) | proposed v0.1.0 | Proposed, no execution adapter |
 
+| [Meteora DAMM v2](venues/meteora.md) | v0.1.0 | Draft |
+
 The specs are versioned with semantic versioning, and are drafts while their
 major version is 0; the mandate's [changelog](mandate.md#changelog) lists
 what each version added. v0.1.0 specifies perpetuals, spot and money

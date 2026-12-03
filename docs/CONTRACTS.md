@@ -477,3 +477,24 @@ stale or frozen inventory, and unresolved wallet reservations.
 Run limits include setup and persist per allocated wallet. This initial
 contract deliberately has no reset API. New runs require an explicit future
 migration contract, never removal of accounting history.
+
+## Coherent pool execution
+
+`ChainClient::account_snapshot(keys)` returns one bank context and accounts
+in request order. The RPC implementation bounds the batch to 100 accounts.
+Unsupported readers return an error, never an invented context from a second
+slot query. `meteora::damm_v2::read_known` requests the pool, two mints, two
+vaults and clock in one batch. Missing accounts, a changed identity, and a
+clock inconsistent with the batch are errors.
+
+`Snapshot::validate` accepts owner-bearing account views and an observation.
+`Snapshot::plan` requires explicit input, minimum output, fee, slippage,
+freshness and mint-authority limits. Amounts are integer native token units.
+The caller supplies spendable inventory after subtracting reservations.
+`Plan::instruction` revalidates a newer coherent snapshot and never lowers
+its original output threshold. No plan contains a signer or sends a transaction.
+
+`PoolSeat::swap_instructions` and `swap_to_price` now return `SeatResult`.
+Callers propagate unsupported mode and threshold errors instead of panicking.
+DAMM v2 currently supports full exact input only. Exact output, price-limited
+partial fills, DBC and DLMM return unsupported, never another program's swap.

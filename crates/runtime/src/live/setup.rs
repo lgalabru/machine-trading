@@ -245,7 +245,7 @@ impl Request {
             other_amount_threshold: input,
         };
         let seat = amm::PoolSeat::new(pool, self.chain.clone(), self.signer.insecure_clone());
-        let instructions = seat.swap_instructions(&state, &order, &quote);
+        let instructions = seat.swap_instructions(&state, &order, &quote)?;
         let plan = TransactionPlan::from_group(
             &InstructionGroup::new("deployment setup", instructions),
             COMPUTE_MAX,

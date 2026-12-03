@@ -5,7 +5,7 @@ Status: draft
 The bot interface's `amm` market kind (`mtx:strategy@0.2.0` and later),
 and mandate v0.3.0's `amm` market references. The venues that implement it have
 their own profiles: [Orca](../venues/orca.md) and
-[Raydium](../venues/raydium.md). The [PumpSwap profile](../venues/pump.md)
+[Raydium](../venues/raydium.md), [Meteora](../venues/meteora.md). The [PumpSwap profile](../venues/pump.md)
 is proposed and has no execution adapter yet.
 
 A pool trades an asset for another against a curve rather than an order
@@ -59,7 +59,9 @@ This profile treats it as follows:
   | Venue | Program | Curve | Venue profile |
   | --- | --- | --- | --- |
   | `orca` | Whirlpool `whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc` | concentrated, ticks | [orca](../venues/orca.md) |
+  | `meteora` | DAMM v2 `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG` | single range or compounding | [meteora](../venues/meteora.md) |
   | `raydium` | CLMM `CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK` | concentrated, ticks | [raydium](../venues/raydium.md) |
+  | `meteora` | DAMM v2 `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG` | single range or compounding | [meteora](../venues/meteora.md) |
   | `raydium` | AMM v4 `675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8` and CPMM `CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C` | constant product | not yet |
   | `meteora` | DLMM `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` | bins | not yet |
   | `meteora` | DAMM v1 `Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB` | constant product or stable | not yet |

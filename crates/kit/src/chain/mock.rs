@@ -145,6 +145,23 @@ impl ChainClient for MockChainClient {
         Ok(pubkeys.iter().map(|k| s.accounts.get(k).cloned()).collect())
     }
 
+    async fn account_snapshot(
+        &self,
+        keys: &[Pubkey],
+    ) -> Result<super::client::AccountSnapshot, ChainError> {
+        if keys.is_empty() || keys.len() > super::client::SNAPSHOT_ACCOUNTS_MAX {
+            return Err(ChainError::Rpc("account snapshot bounds".into()));
+        }
+        let state = self.state();
+        Ok(super::client::AccountSnapshot {
+            slot: state.slot,
+            accounts: keys
+                .iter()
+                .map(|key| state.accounts.get(key).cloned())
+                .collect(),
+        })
+    }
+
     async fn get_program_accounts(
         &self,
         program: &Pubkey,

@@ -196,7 +196,7 @@ fn market_order(
         },
     };
     let quoted = state.quote(&pool.address, order.direction, order.mode, order.amount)?;
-    Ok(seat.swap_instructions(state, &order, &quoted))
+    seat.swap_instructions(state, &order, &quoted)
 }
 
 /// The swap that moves the pool's price by `impact_bps` (a sale divides it
@@ -231,7 +231,7 @@ fn to_impact(
             }
         };
         match state.quote_to_price(pool, target, max_in) {
-            Ok(Some((quoted, limit))) => return Ok(seat.swap_to_price(state, &quoted, limit)),
+            Ok(Some((quoted, limit))) => return seat.swap_to_price(state, &quoted, limit),
             Ok(None) => return Err("the pool is at the chunk's price already".into()),
             Err(error) => last_error = error,
         }

@@ -255,7 +255,9 @@ async fn swaps_match_their_quotes(
                 .quote(&pool.address, direction, Mode::ExactIn, amount)
                 .expect("a quote");
             let before = balances(chain.as_ref(), pool, &trader.pubkey()).await;
-            let instructions = seat.swap_instructions(&state, &exact(&quoted), &quoted);
+            let instructions = seat
+                .swap_instructions(&state, &exact(&quoted), &quoted)
+                .unwrap();
             send(chain.as_ref(), trader, instructions, "swap").await;
             let after = balances(chain.as_ref(), pool, &trader.pubkey()).await;
             let moved = (after.0 - before.0, after.1 - before.1);
@@ -378,7 +380,10 @@ async fn route_lands_in_one_transaction(
             .quote(&pool.address, direction, Mode::ExactIn, amount)
             .expect("a quote");
         let seat = PoolSeat::new(pool.clone(), chain.clone(), trader.insecure_clone());
-        for instruction in seat.swap_instructions(&state, &exact(&quoted), &quoted) {
+        for instruction in seat
+            .swap_instructions(&state, &exact(&quoted), &quoted)
+            .unwrap()
+        {
             // Each leg opens its accounts; one open of each is enough.
             if !instructions.contains(&instruction) {
                 instructions.push(instruction);
@@ -486,7 +491,10 @@ async fn routes_fit_the_session_tables(
                 .quote(&pool.address, direction, Mode::ExactIn, amount)
                 .expect("a quote");
             let seat = PoolSeat::new(pool.clone(), chain.clone(), trader.insecure_clone());
-            instructions.extend(seat.swap_instructions(&state, &exact(&quoted), &quoted));
+            instructions.extend(
+                seat.swap_instructions(&state, &exact(&quoted), &quoted)
+                    .unwrap(),
+            );
             mint_in = match direction {
                 Direction::BaseIn => pool.quote.mint,
                 Direction::QuoteIn => pool.base.mint,
