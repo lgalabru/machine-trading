@@ -283,6 +283,13 @@ impl ChainClient for TpuChainClient {
         self.rpc.get_account(pubkey).await
     }
 
+    async fn account_snapshot(
+        &self,
+        keys: &[Pubkey],
+    ) -> Result<mtx_kit::chain::client::AccountSnapshot, ChainError> {
+        self.rpc.account_snapshot(keys).await
+    }
+
     async fn get_multiple_accounts(
         &self,
         pubkeys: &[Pubkey],

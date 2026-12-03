@@ -281,6 +281,9 @@ impl Watched {
     /// Its state from `snapshot` (the cache's copy of [`Self::addresses`])
     /// at `timestamp_s`, or the accounts to read first.
     pub fn assemble(&self, snapshot: &Snapshot, timestamp_s: u64) -> Result<Assembly, String> {
+        if self.pool.program == amm::Program::MeteoraDammV2 {
+            return self.assemble_meteora(snapshot);
+        }
         let lookup = |key: &Pubkey| {
             if !self.accounts.contains(key) {
                 return Lookup::Unread;
@@ -291,6 +294,60 @@ impl Watched {
             }
         };
         amm::State::assemble(&self.pool, timestamp_s, &lookup).map_err(|e| e.to_string())
+    }
+
+    fn assemble_meteora(&self, snapshot: &Snapshot) -> Result<Assembly, String> {
+        use mtx_kit::protocols::meteora::damm_v2::{self as damm, AccountView};
+        let keys = [
+            self.pool.address,
+            self.pool.base.mint,
+            self.pool.quote.mint,
+            self.pool.base.vault,
+            self.pool.quote.vault,
+            damm::read::CLOCK,
+        ];
+        let missing: Vec<_> = keys
+            .iter()
+            .filter(|key| !self.accounts.contains(key))
+            .copied()
+            .collect();
+        if !missing.is_empty() {
+            return Ok(Assembly::Needs(missing));
+        }
+        let (clock_owner, _, clock_data) = snapshot
+            .account(&damm::read::CLOCK.to_bytes())
+            .ok_or("missing bank clock")?;
+        if Pubkey::new_from_array(clock_owner)
+            != solana_pubkey::pubkey!("Sysvar1111111111111111111111111111111111111")
+        {
+            return Err("invalid bank clock owner".into());
+        }
+        let observed = damm::read::clock(clock_data).map_err(|e| e.to_string())?;
+        let view = |index: usize| -> Result<AccountView<'_>, String> {
+            let key = keys[index];
+            let (owner, written_slot, data) = snapshot
+                .account(&key.to_bytes())
+                .ok_or("missing Meteora account")?;
+            if written_slot > observed.slot {
+                return Err("Meteora account is ahead of the applied bank clock".into());
+            }
+            Ok(AccountView {
+                address: key,
+                owner: Pubkey::new_from_array(owner),
+                data,
+                slot: observed.slot,
+            })
+        };
+        let validated = damm::Snapshot::validate(
+            view(0)?,
+            [view(1)?, view(2)?],
+            [view(3)?, view(4)?],
+            observed,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Assembly::Ready(Box::new(amm::State::MeteoraDammV2 {
+            snapshot: validated,
+        })))
     }
 
     /// The event for a read of it in `slot`, of the write in
@@ -414,6 +471,7 @@ mod tests {
         let venue = match program {
             amm::Program::Whirlpool => whirlpool::VENUE,
             amm::Program::RaydiumClmm => clmm::VENUE,
+            amm::Program::MeteoraDammV2 => "meteora",
         };
         let pool = amm::Pool {
             instrument: MarketRef {

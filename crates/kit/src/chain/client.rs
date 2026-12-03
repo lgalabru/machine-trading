@@ -135,6 +135,15 @@ impl TransactionSummary {
     }
 }
 
+/// A single bank's account batch. The slot is the RPC context, not a second read.
+#[derive(Debug, Clone)]
+pub struct AccountSnapshot {
+    pub slot: u64,
+    pub accounts: Vec<Option<Account>>,
+}
+/// Solana getMultipleAccounts accepts at most 100 keys.
+pub const SNAPSHOT_ACCOUNTS_MAX: usize = 100;
+
 /// The node operations this crate depends on.
 #[async_trait]
 pub trait ChainClient: Send + Sync {
@@ -146,6 +155,14 @@ pub trait ChainClient: Send + Sync {
         &self,
         pubkeys: &[Pubkey],
     ) -> Result<Vec<Option<Account>>, ChainError>;
+
+    /// Read one coherent bank snapshot. Readers without context support refuse.
+    async fn account_snapshot(&self, keys: &[Pubkey]) -> Result<AccountSnapshot, ChainError> {
+        let _ = keys;
+        Err(ChainError::Rpc(
+            "coherent account snapshots unsupported".into(),
+        ))
+    }
 
     /// Fetches accounts owned by `program` matching `filters`.
     async fn get_program_accounts(
@@ -563,6 +580,25 @@ impl ChainClient for RpcChainClient {
             .get_multiple_accounts(pubkeys)
             .await
             .map_err(|e| self.rpc_err(e))
+    }
+
+    async fn account_snapshot(&self, keys: &[Pubkey]) -> Result<AccountSnapshot, ChainError> {
+        if keys.is_empty() || keys.len() > SNAPSHOT_ACCOUNTS_MAX {
+            return Err(ChainError::Rpc("account snapshot bounds".into()));
+        }
+        let response = self
+            .rpc
+            .get_multiple_accounts_with_commitment(keys, CommitmentConfig::confirmed())
+            .await
+            .map_err(|error| self.rpc_err(error))?;
+        if response.context.slot == 0 || response.value.len() != keys.len() {
+            return Err(ChainError::Rpc("account snapshot shape".into()));
+        }
+        assert_eq!(response.value.len(), keys.len());
+        Ok(AccountSnapshot {
+            slot: response.context.slot,
+            accounts: response.value,
+        })
     }
 
     async fn get_program_accounts(

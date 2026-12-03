@@ -38,6 +38,7 @@ pub mod asset;
 pub mod control;
 mod error;
 pub mod events;
+pub mod exit;
 pub mod feed;
 pub mod fill;
 pub mod holding;

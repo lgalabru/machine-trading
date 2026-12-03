@@ -46,7 +46,9 @@ use mtx_kit::{
         AddressLookupTableAccount, ChainClient, RpcChainClient, TransactionPlan,
         TransactionSummary, token,
     },
-    protocols::{USDC_MINT, orca::whirlpool, raydium::clmm, spot::MarketFill},
+    protocols::{
+        USDC_MINT, meteora::damm_v2 as damm, orca::whirlpool, raydium::clmm, spot::MarketFill,
+    },
 };
 use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
@@ -57,7 +59,7 @@ use super::{Built, Market, Seat, SeatChain, SeatResult, Venue, not_offered, sent
 use crate::{Error, Result, reads::INTERNAL_RPC_TIMEOUT};
 
 /// The venues this module offers pools on.
-pub const VENUES: [&str; 2] = [whirlpool::VENUE, clmm::VENUE];
+pub const VENUES: [&str; 3] = [whirlpool::VENUE, clmm::VENUE, "meteora"];
 
 /// A small swap, for the top: a base unit divided by this. A thousandth of
 /// a SOL is 15 cents at $150, small enough to move no pool, and its output
@@ -87,6 +89,7 @@ const WRAPPED_SOL_MINT: Pubkey =
 /// The pool programs this module trades.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
+    MeteoraDammV2,
     Whirlpool,
     RaydiumClmm,
 }
@@ -95,6 +98,7 @@ impl Program {
     /// The program a venue's pools run on.
     pub fn of_venue(venue: &str) -> Option<Self> {
         match venue {
+            "meteora" => Some(Self::MeteoraDammV2),
             whirlpool::VENUE => Some(Self::Whirlpool),
             clmm::VENUE => Some(Self::RaydiumClmm),
             _ => None,
@@ -103,6 +107,7 @@ impl Program {
 
     pub fn id(self) -> Pubkey {
         match self {
+            Self::MeteoraDammV2 => damm::PROGRAM_ID,
             Self::Whirlpool => whirlpool::PROGRAM_ID,
             Self::RaydiumClmm => clmm::PROGRAM_ID,
         }
@@ -112,6 +117,10 @@ impl Program {
     /// that crosses many ticks.
     pub fn compute_unit_limit(self) -> u32 {
         match self {
+            // Conservative transaction ceiling until fork measurements set a tighter bound.
+            // The fork measured <15k CU for classic-token swaps. Allow
+            // headroom for supported Token2022 metadata accounts and CPI.
+            Self::MeteoraDammV2 => 100_000,
             Self::Whirlpool => whirlpool::COMPUTE_UNIT_LIMIT,
             Self::RaydiumClmm => clmm::COMPUTE_UNIT_LIMIT,
         }
@@ -171,6 +180,14 @@ impl Pool {
             ));
         }
         let [(base_mint, base_vault), (quote_mint, quote_vault)] = match program {
+            Program::MeteoraDammV2 => {
+                let decoded = damm::Pool::decode(&account.owner, &account.data)
+                    .map_err(|e| venue_error(&label, e))?;
+                let [a, b] = decoded.mints();
+                let [va, vb] = decoded.vaults();
+                [(a, va), (b, vb)]
+            }
+
             Program::Whirlpool => {
                 let pool = whirlpool::Whirlpool::decode(&account.data)
                     .map_err(|e| venue_error(&label, e))?;
@@ -349,6 +366,9 @@ impl Quoted {
 /// state, the tick arrays a swap either way may enter, and the clock.
 #[derive(Debug, Clone)]
 pub enum State {
+    MeteoraDammV2 {
+        snapshot: damm::Snapshot,
+    },
     Whirlpool {
         pool: whirlpool::Whirlpool,
         tick_arrays: Vec<whirlpool::TickArray>,
@@ -369,10 +389,25 @@ impl State {
     /// `pool`'s state now.
     pub async fn read(chain: &dyn ChainClient, pool: &Pool) -> Result<Self> {
         let label = pool.instrument.to_string();
+        if pool.program == Program::MeteoraDammV2 {
+            let snapshot = damm::read::read(chain, pool.address)
+                .await
+                .map_err(|e| venue_error(&label, e))?;
+            if snapshot.pool().mints() != [pool.base.mint, pool.quote.mint]
+                || snapshot.pool().vaults() != [pool.base.vault, pool.quote.vault]
+            {
+                return Err(venue_error(&label, "pool identities changed"));
+            }
+            return Ok(Self::MeteoraDammV2 { snapshot });
+        }
         let data = read_data(chain, &label, &pool.address)
             .await?
             .ok_or_else(|| venue_error(&label, "the pool is gone"))?;
         match pool.program {
+            Program::MeteoraDammV2 => Err(venue_error(
+                &label,
+                "Meteora requires an owner-validated coherent snapshot",
+            )),
             Program::Whirlpool => {
                 let decoded =
                     whirlpool::Whirlpool::decode(&data).map_err(|e| venue_error(&label, e))?;
@@ -408,6 +443,10 @@ impl State {
             Lookup::Unread => return Ok(Assembly::Needs(vec![pool.address])),
         };
         match pool.program {
+            Program::MeteoraDammV2 => Err(venue_error(
+                &label,
+                "Meteora requires an owner-validated coherent snapshot",
+            )),
             Program::Whirlpool => {
                 let decoded =
                     whirlpool::Whirlpool::decode(data).map_err(|e| venue_error(&label, e))?;
@@ -444,6 +483,7 @@ impl State {
     /// The pool's square-root price now, Q64.64 per atom.
     pub fn sqrt_price_x64(&self) -> u128 {
         match self {
+            Self::MeteoraDammV2 { snapshot } => snapshot.pool().sqrt_price(),
             Self::Whirlpool { pool, .. } => pool.sqrt_price_x64,
             Self::RaydiumClmm { pool, .. } => pool.sqrt_price_x64,
         }
@@ -460,7 +500,14 @@ impl State {
     /// count it in millionths. A Whirlpool's adaptive fee, where its
     /// oracle sets one, comes on top and isn't counted.
     pub fn fee_fraction(&self) -> f64 {
+        if let Self::MeteoraDammV2 { snapshot } = self {
+            return snapshot
+                .pool()
+                .fee_numerator(snapshot.observation())
+                .map_or(f64::NAN, |v| v as f64 / 1e9);
+        }
         let millionths = match self {
+            Self::MeteoraDammV2 { .. } => unreachable!("handled above"),
             Self::Whirlpool { pool, .. } => u32::from(pool.fee_rate),
             Self::RaydiumClmm { config, .. } => config.trade_fee_rate,
         };
@@ -470,6 +517,7 @@ impl State {
     /// The pool's active liquidity now.
     pub fn liquidity(&self) -> u128 {
         match self {
+            Self::MeteoraDammV2 { snapshot } => snapshot.pool().liquidity(),
             Self::Whirlpool { pool, .. } => pool.liquidity,
             Self::RaydiumClmm { pool, .. } => pool.liquidity,
         }
@@ -521,6 +569,22 @@ impl State {
             return Err("a swap of nothing".into());
         }
         let (amount_in, amount_out, tick_arrays) = match self {
+            Self::MeteoraDammV2 { snapshot } => {
+                if mode != Mode::ExactIn || sqrt_price_limit_x64 != 0 {
+                    return Err("Meteora supports full exact-input swaps only".into());
+                }
+                let observed = snapshot.observation();
+                let quote = damm::quote_exact_in(
+                    snapshot.pool(),
+                    meteora_direction(direction),
+                    amount,
+                    observed.slot,
+                    observed.timestamp_s,
+                )
+                .map_err(|e| e.to_string())?;
+                (quote.amount_in, quote.amount_out, Vec::new())
+            }
+
             Self::Whirlpool {
                 pool,
                 tick_arrays,
@@ -587,7 +651,21 @@ impl State {
                 .ok()
                 .and_then(|q| q.price(pool))
         };
-        let bid = price(Direction::QuoteIn, Mode::ExactOut);
+        let bid = if matches!(self, Self::MeteoraDammV2 { .. }) {
+            let quote_scale = 10u64.pow(pool.quote.asset.decimals.into());
+            let quote_small = (quote_scale / TOP_SWAP_BASE_DIVISOR).max(1);
+            // No quote is an unavailable side, never a zero executable price.
+            self.quote(
+                &pool.address,
+                Direction::QuoteIn,
+                Mode::ExactIn,
+                quote_small,
+            )
+            .ok()
+            .and_then(|quote| quote.price(pool))
+        } else {
+            price(Direction::QuoteIn, Mode::ExactOut)
+        };
         let ask = price(Direction::BaseIn, Mode::ExactIn);
         if let (Some(bid), Some(ask)) = (bid, ask) {
             // Each side pays the fee, so buying costs more than selling gets.
@@ -1320,13 +1398,18 @@ impl PoolSeat {
         state: &State,
         order: &SwapOrder,
         quoted: &Quoted,
-    ) -> Vec<Instruction> {
+    ) -> SeatResult<Vec<Instruction>> {
         self.swap_instructions_limited(state, order, quoted, 0)
     }
 
     /// The swap [`State::quote_to_price`] quoted: in at most what it takes,
     /// out at least what it gives, stopped by the program at `limit`.
-    pub fn swap_to_price(&self, state: &State, quoted: &Quoted, limit: u128) -> Vec<Instruction> {
+    pub fn swap_to_price(
+        &self,
+        state: &State,
+        quoted: &Quoted,
+        limit: u128,
+    ) -> SeatResult<Vec<Instruction>> {
         assert_eq!(
             quoted.mode,
             Mode::ExactIn,
@@ -1347,7 +1430,7 @@ impl PoolSeat {
         order: &SwapOrder,
         quoted: &Quoted,
         sqrt_price_limit_x64: u128,
-    ) -> Vec<Instruction> {
+    ) -> SeatResult<Vec<Instruction>> {
         assert_eq!(
             (quoted.direction, quoted.mode, quoted.fixed()),
             (order.direction, order.mode, order.amount),
@@ -1356,6 +1439,13 @@ impl PoolSeat {
         let owner = self.signer.pubkey();
         let pool = &self.pool;
         match state {
+            State::MeteoraDammV2 { snapshot } => {
+                // Checked by instructions() before this infallible assembly path.
+                let instruction = meteora_instruction(snapshot, owner, order)?;
+                let mut out = damm::ix::create_token_accounts(owner, owner, snapshot).to_vec();
+                out.push(instruction);
+                Ok(out)
+            }
             State::Whirlpool { pool: decoded, .. } => {
                 let programs = whirlpool::ix::MintPrograms {
                     token_a: pool.base.token_program,
@@ -1384,7 +1474,7 @@ impl PoolSeat {
                     &tick_arrays,
                     &args,
                 ));
-                out
+                Ok(out)
             }
             State::RaydiumClmm {
                 pool: decoded,
@@ -1414,7 +1504,7 @@ impl PoolSeat {
                     &quoted.tick_arrays,
                     &args,
                 ));
-                out
+                Ok(out)
             }
         }
     }
@@ -1513,7 +1603,7 @@ impl Seat for PoolSeat {
                 "the pool fills it at {price}, past the limit {limit}"
             ));
         }
-        let instructions = self.swap_instructions(&state, &order, &quoted);
+        let instructions = self.swap_instructions(&state, &order, &quoted)?;
         if let Some(guard) = &self.guard {
             guard.observed(&self.pool, order, &instructions, started)?;
         }
@@ -1543,6 +1633,49 @@ impl Seat for PoolSeat {
         .map_err(|e| e.to_string())?;
         Ok(atoms as f64 / 10f64.powi(self.pool.base.asset.decimals.into()))
     }
+}
+
+fn meteora_direction(direction: Direction) -> damm::Direction {
+    match direction {
+        Direction::BaseIn => damm::Direction::AToB,
+        Direction::QuoteIn => damm::Direction::BToA,
+    }
+}
+fn meteora_instruction(
+    snapshot: &damm::Snapshot,
+    owner: Pubkey,
+    order: &SwapOrder,
+) -> SeatResult<Instruction> {
+    if order.mode != Mode::ExactIn || order.other_amount_threshold == 0 {
+        return Err("Meteora requires exact input and a positive minimum output".into());
+    }
+    let now = snapshot.observation();
+    let fee = snapshot
+        .pool()
+        .fee_numerator(now)
+        .map_err(|e| e.to_string())?;
+    let limits = damm::Limits {
+        require_immutable_mints: false,
+        input_max: order.amount,
+        output_min: order.other_amount_threshold,
+        fee_numerator_max: fee,
+        slippage_bps_max: 9_999,
+        age_slots_max: 0,
+        age_seconds_max: 0,
+    };
+    // The runtime's shared authority independently reserves spendable inventory.
+    let plan = snapshot
+        .plan(
+            owner,
+            meteora_direction(order.direction),
+            order.amount,
+            order.amount,
+            limits,
+            now,
+        )
+        .map_err(|e| e.to_string())?;
+    plan.instruction(snapshot, now, order.amount)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1616,6 +1749,7 @@ mod tests {
         chain.set_account(CLOCK_SYSVAR, owned(Pubkey::default(), clock));
         let instrument = MarketRef {
             venue: match program {
+                Program::MeteoraDammV2 => "meteora".into(),
                 Program::Whirlpool => "orca".into(),
                 Program::RaydiumClmm => "raydium".into(),
             },
@@ -1955,7 +2089,7 @@ mod tests {
 
             let signer = Keypair::new();
             let seat = PoolSeat::new(pool.clone(), chain.clone(), signer.insecure_clone());
-            let swap = seat.swap_to_price(&state, &down, limit);
+            let swap = seat.swap_to_price(&state, &down, limit).unwrap();
             assert!(!swap.is_empty());
             let pooled = PoolSeat::new(pool.clone(), chain.clone(), signer).pooled(true);
             let sent = pooled.send(&sell(1.0, mid * 0.9)).await;

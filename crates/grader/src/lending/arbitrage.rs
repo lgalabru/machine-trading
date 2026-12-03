@@ -110,7 +110,7 @@ impl PoolArbitrageur {
             self.chain.clone(),
             self.keypair.insecure_clone(),
         );
-        let instructions = seat.swap_to_price(&state, &quoted, limit);
+        let instructions = seat.swap_to_price(&state, &quoted, limit)?;
         let plan = TransactionPlan::from_group(
             &InstructionGroup::new("rebalance", instructions),
             pool.program.compute_unit_limit(),
