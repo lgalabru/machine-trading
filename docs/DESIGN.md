@@ -297,6 +297,43 @@ but does not prevent reconciliation. A proven pre-send refusal releases the fres
 setup reservation durably while retaining its attempt count. Unknown transport
 outcomes retain the reservation. Error text never establishes non-submission.
 
+## Benchmark scheduling and baseline reuse
+
+Harbor's total trial limit includes installation, model execution and verification.
+`just bench` accepts separate `agents`, `cached` and `grading_slots` arguments.
+For example, six total slots and three agent slots let grading overlap model work.
+The default invocation retains its original behavior. All attempts, hidden sessions,
+agent time limits and strategy memory limits stay the same.
+
+With `cached=1`, `mtx_verifier:CachedVerifier` limits grading across jobs on the same
+worker using file locks. Operators must use the same cache root and slot limit for
+those jobs. Twenty-four graders at four CPUs reserve 96 logical CPUs; choose a
+smaller limit on smaller workers. Each separate verifier receives 12 GiB, enough
+for four sessions under the grader's conservative memory accounting. Agent
+containers retain their task resources. Existing runs can use
+`bench/harness/verifier_resources.py BATCH --hours 48` to raise only that batch's
+verifier memory without restarting trials. Each adjustment is recorded in the batch.
+
+Component anchors can reuse `--anchors-out` results through `--anchors-from`.
+A private worker cache keys entries by task configuration, test script and hidden
+seed digest. The grader independently verifies its executable, snapshot, drawn
+scenarios, seed, anchor components and scoring mode. An incompatible cache fails;
+it never silently supplies another baseline. Native-process anchors still run
+fresh because their complete execution identity is not supported by this format.
+In release 17 this excludes flash crash, funding carry and weekend gap.
+
+The first successful grade saves the anchor data and complete reference/informed
+trajectories and logs. Later grades restore that evidence into their own results.
+A digest manifest detects corrupted or missing evidence. Agent containers never
+receive the cache or a mount of its directory. Only the separate verifier receives
+anchor data. Cache writers serialize per key; warm readers grade concurrently.
+Queue waits have separate bounds and do not consume the original grading deadline.
+The outer Harbor timeout includes that waiting allowance.
+Per-trial `verifier/cache.json` records reuse and resources without publishing secrets.
+
+Scheduling overrides apply when a Harbor job starts. An existing job does not
+reload its configuration file. We do not interrupt paid model work to apply them.
+
 ## Benchmark harness installation
 
 Hermes installation uses a pinned source archive cached once per worker under
