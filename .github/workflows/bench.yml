@@ -170,3 +170,12 @@ jobs:
             echo "- Files: [the results dataset](https://huggingface.co/datasets/solana-foundation/machine-trading-results/tree/main/$VERSION)"
             echo "- Repo: [open a pull request](https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1) from \`$branch\`; merging it republishes the site"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  prime:
+    needs: publish
+    uses: ./.github/workflows/prime.yml
+    with:
+      mode: results
+      version: ${{ inputs.version }}
+      results-ref: results/${{ inputs.version }}-${{ inputs.batch }}
+    secrets: inherit

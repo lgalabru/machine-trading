@@ -488,3 +488,24 @@ Older ledgers load with no round-trip runs. After the first such reservation,
 rollback requires a reader that understands the new run records. Never erase
 the ledger to roll back or renew a run. Public infrastructure supplies the
 profile; private operators choose routes, capital, components and run limits.
+
+## Prime benchmark publication
+
+Harbor remains the task registry and evaluation runner. Prime mirrors its
+immutable dataset releases and the public result tables. The release workflow
+publishes a Verifiers adapter after Harbor succeeds. The bench publication
+workflow imports results after the result manifest reaches its results branch.
+Neither operation runs inference, training or benchmark compute.
+
+`ops/prime/publish.py` binds the Prime package version to the Harbor dataset
+digest. Result imports validate task digests, trial counts and mean rewards
+against the published release manifest. Samples contain original task prompts,
+stable task IDs, rollout numbers, rewards and provenance. Full conversations
+and artifacts remain in the existing public result archive and review links.
+
+Each import has a content-derived identity. Retries discover and verify existing
+records before enabling public leaderboard visibility. Partial uploads fail
+without appending duplicate samples. Workflow concurrency serializes publishers;
+local operators must likewise run only one publisher at a time. Existing Prime
+versions with a different dataset digest fail instead of being overwritten.
+See [publication operations](development.md#prime-publication).

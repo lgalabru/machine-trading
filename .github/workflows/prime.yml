@@ -1,0 +1,74 @@
+name: Publish to Prime
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      results-ref:
+        required: false
+        type: string
+        default: main
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [dataset, results]
+        required: true
+      version:
+        description: Published benchmark version, X.Y.Z
+        required: true
+      results-ref:
+        description: Branch or commit holding the published release.json
+        default: main
+        required: true
+
+permissions:
+  contents: read
+
+# Serialize dataset and result publication, including manual recovery runs.
+concurrency:
+  group: prime-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: ${{ inputs.mode == 'dataset' && 'release' || 'bench' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install publication tools
+        run: |
+          uv tool install --python 3.13 prime==0.30.0
+          uv tool install --python 3.13 harbor==0.25.0
+      - name: Read result manifest without executing its branch
+        if: inputs.mode == 'results'
+        env:
+          VERSION: ${{ inputs.version }}
+          RESULTS_REF: ${{ inputs.results-ref }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git check-ref-format --allow-onelevel "$RESULTS_REF"
+          git fetch --depth=1 origin "$RESULTS_REF"
+          git show "FETCH_HEAD:bench/results/$VERSION/release.json" > "$RUNNER_TEMP/prime-release.json"
+      - name: Publish and verify
+        env:
+          PRIME_API_KEY: ${{ secrets.PRIME_API_KEY }}
+          PRIME_TEAM_ID: ${{ vars.PRIME_TEAM_ID }}
+          VERSION: ${{ inputs.version }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$MODE" = results ]; then args+=(--manifest "$RUNNER_TEMP/prime-release.json"); fi
+          "$(uv tool dir)/prime/bin/python" ops/prime/publish.py "$MODE" "$VERSION" "${args[@]}" | tee "$RUNNER_TEMP/prime-publication.txt"
+          cat "$RUNNER_TEMP/prime-publication.txt" >> "$GITHUB_STEP_SUMMARY"
