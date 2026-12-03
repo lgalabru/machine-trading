@@ -7,6 +7,7 @@ mod evidence;
 mod exits;
 mod fees;
 mod inventory;
+mod inventory_cycle;
 mod maintenance;
 mod migration;
 mod roundtrip;
@@ -21,6 +22,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub use inventory_cycle::InventoryCycle;
 use mtx_core::risk::{Budget, Reservation, RiskEnforcer, RiskPolicy};
 use serde::{Deserialize, Serialize};
 use solana_pubkey::Pubkey;

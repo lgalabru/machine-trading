@@ -552,3 +552,25 @@ without appending duplicate samples. Workflow concurrency serializes publishers;
 local operators must likewise run only one publisher at a time. Existing Prime
 versions with a different dataset digest fail instead of being overwritten.
 See [publication operations](development.md#prime-publication).
+
+## Inventory-cycle recovery
+
+The reusable inventory-cycle kernel separates transaction lifecycle from strategy
+signals. It has one pending intent and one held lot, bound to exact transaction
+identity. Unknown outcomes retain the pending reservation. Failed attempts retain
+buy quota. Finalized sales reduce both quantity and its proportional cost basis;
+rounding residue remains with inventory until the final sale.
+
+The runtime's `risk::InventoryCycle` wraps this kernel with the existing durable
+snapshot writer and process lock. It writes a complete bounded checkpoint before
+publishing a transition. Storage failure requires recovery, and missing historical
+state cannot silently reset budgets. The kernel has no RPC, model, disk or network
+work. A checkpoint is at most 8 KiB. A real transition requires file and directory
+synchronization, expected to dominate its fixed-size integer arithmetic. This work
+belongs on order admission and receipt handling, never on every market update.
+
+These components prepare inventory execution but do not widen the current live
+round-trip profile. Route verification, shared fee admission and receipt reading
+must be connected before a control API can enable an inventory strategy. Operator
+signals, allocations and production identities remain outside MTX. See the
+[inventory-cycle contract](CONTRACTS.md#inventory-cycle-transition-kernel).
