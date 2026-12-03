@@ -760,6 +760,27 @@ async fn shared_native_evidence_removes_balance_rpc_and_refuses_stale_cache() {
         2,
         "stale cache never silently falls back to per-strategy RPC"
     );
+    let exits = guard.host_exits();
+    let mut waiting = std::pin::pin!(exits.admission_balance());
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::future::Future::poll(waiting.as_mut(), &mut context).is_pending());
+    guard
+        .authority
+        .lock()
+        .unwrap()
+        .inventory_status
+        .get_mut(&key.pubkey().to_string())
+        .unwrap()
+        .observed_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert_eq!(waiting.await.unwrap().0, 100);
+    assert_eq!(
+        wire.reads.load(Ordering::Relaxed),
+        2,
+        "host exits wait for shared evidence without another balance RPC"
+    );
 }
 
 #[tokio::test]
@@ -1238,7 +1259,7 @@ fn invalid_exit_reserves_are_refused_before_opening_storage() {
 }
 
 #[tokio::test]
-async fn host_exit_capability_shares_evidence_and_authority_but_not_order_permission() {
+async fn host_exit_uses_fresh_admission_when_trading_evidence_is_unavailable() {
     let (wire, guard, key, mut config) = setup_wire(false);
     drop(guard);
     // Change only a fresh test authority's config, never reset a live ledger.
@@ -1257,17 +1278,18 @@ async fn host_exit_capability_shares_evidence_and_authority_but_not_order_permis
         key.pubkey(),
     );
     normal.evidence = Some(Arc::new(Mutex::new(None)));
-    normal.refresh_evidence().await.unwrap();
     let exits = normal.host_exits();
-    assert!(Arc::ptr_eq(
-        normal.evidence.as_ref().unwrap(),
-        exits.evidence.as_ref().unwrap()
-    ));
+    assert!(exits.evidence.is_none());
+    assert!(Arc::ptr_eq(&normal.authority, &exits.authority));
     let mut tx = transaction(&key);
     tx.message
-        .set_recent_blockhash(normal.get_latest_blockhash().await.unwrap());
+        .set_recent_blockhash(exits.get_latest_blockhash().await.unwrap());
     tx.signatures[0] = key.sign_message(&tx.message.serialize());
     assert!(normal.send(&tx).await.is_err());
+    // A valid quote cannot reopen ordinary admission under a risk hold.
+    normal.refresh_evidence().await.unwrap();
+    assert!(normal.send(&tx).await.is_err());
+    *normal.evidence.as_ref().unwrap().lock().unwrap() = None;
     exits.send(&tx).await.unwrap();
     let status = authority.lock().unwrap().status().unwrap();
     assert_eq!(status.portfolio.reserved_lamports, 7);

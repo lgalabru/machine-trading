@@ -1,5 +1,20 @@
 # Design
 
+## Release identity
+
+`bench/release.toml` names the product release and its independently versioned
+build tools. The `mtx` CLI, task metadata, image tags, Harbor dataset tag and
+leaderboard use the product version. `just check-release` checks those copies
+before CI, release publication and benchmark launch. Library crate versions
+describe their Rust APIs and do not name benchmark releases.
+
+Harbor assigns a monotonically increasing dataset revision and exposes revision
+17 as `17.0.0`. Product release 17.0.0 skips the unpublished 0.15 and 0.16 labels
+to match that revision. Historical tags remain unchanged. Publication applies
+the explicit product tag to the content being uploaded and verifies the returned
+revision and every task digest. A leaderboard is associated with that immutable
+dataset digest, never with an arbitrary `latest` revision.
+
 ## Task authoring
 
 CLI and MCP share `TaskStep`, its four purpose-specific sub-enums, states
@@ -159,7 +174,10 @@ binary, never restoration of an older accounting snapshot after live activity.
 ### Host exits and risk holds
 
 A runtime creates separate ordinary and host-exit transports over one durable
-risk authority and one shared evidence cache. Only host cancellation and
+risk authority. Ordinary orders use the refreshed fee cache. Host exits quote
+their exact transaction on the control path and wait at most ten seconds for
+fresh shared balance evidence that includes prior settlement. They add no balance
+RPC scan and cannot use stale evidence during trading-cache backoff. Only host cancellation and
 native reduce-only builders receive the exit capability. Guest orders, including
 guest cancellation requests, retain the ordinary guarded transport. Neither a
 sheet flag nor an agent proposal can select the host capability.
@@ -278,6 +296,56 @@ keeps its warmed evidence cache. A risk hold prevents starting a new acquisition
 but does not prevent reconciliation. A proven pre-send refusal releases the fresh
 setup reservation durably while retaining its attempt count. Unknown transport
 outcomes retain the reservation. Error text never establishes non-submission.
+
+## Benchmark scheduling and baseline reuse
+
+Harbor's total trial limit includes installation, model execution and verification.
+`just bench` accepts separate `agents`, `cached` and `grading_slots` arguments.
+For example, six total slots and three agent slots let grading overlap model work.
+The default invocation retains its original behavior. All attempts, hidden sessions,
+agent time limits and strategy memory limits stay the same.
+
+With `cached=1`, `mtx_verifier:CachedVerifier` limits grading across jobs on the same
+worker using file locks. Operators must use the same cache root and slot limit for
+those jobs; conflicting limits are refused. Change the stored `grading-slots`
+setting only after all jobs using the cache have stopped. Twenty-four graders at four CPUs reserve 96 logical CPUs; choose a
+smaller limit on smaller workers. Each separate verifier receives 12 GiB, enough
+for four sessions under the grader's conservative memory accounting. Agent
+containers retain their task resources. Existing runs can use
+`bench/harness/verifier_resources.py BATCH --hours 48` to raise only that batch's
+verifier memory without restarting trials. A phase already running keeps the worker
+count it chose at startup, so this watcher alone cannot accelerate that phase.
+New verifiers need the larger limit before grading begins. Each adjustment is
+recorded in the batch.
+
+Component anchors can reuse `--anchors-out` results through `--anchors-from`.
+A private worker cache keys entries by task configuration, test script and hidden
+seed digest. The grader independently verifies its executable, snapshot, drawn
+scenarios, seed, anchor components and scoring mode. An incompatible cache fails;
+it never silently supplies another baseline. Native-process anchors still run
+fresh because their complete execution identity is not supported by this format.
+In release 17 this excludes flash crash, funding carry and weekend gap.
+
+The first successful grade saves the anchor data and complete reference/informed
+trajectories and logs. Later grades restore that evidence into their own results.
+A digest manifest detects corrupted or missing evidence. Agent containers never
+receive the cache or a mount of its directory. Only the separate verifier receives
+anchor data. Cache writers serialize per key; warm readers grade concurrently.
+Queue waits have separate bounds and do not consume the original grading deadline.
+The outer Harbor timeout includes that waiting allowance.
+Per-trial `verifier/cache.json` records reuse and resources without publishing secrets.
+
+Scheduling overrides apply when a Harbor job starts. An existing job does not
+reload its configuration file. We do not interrupt paid model work to apply them.
+
+## Benchmark harness installation
+
+Hermes installation uses a pinned source archive cached once per worker under
+an exclusive lock. Each trial receives a fresh copy, verifies its digest and
+Git commit, then runs the pinned installer's dependency and configuration
+stages. We do not clone GitHub from every trial. The cache contains public
+source and the verified installer only, never sessions, credentials or a
+previous trial's home.
 
 ## Canonical benchmark generation
 

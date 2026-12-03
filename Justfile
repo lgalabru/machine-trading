@@ -10,7 +10,7 @@ spot_snapshot := "sol-usdc-spot-2026-11-11"
 registry := "ghcr.io/solana-foundation"
 image := "machine-trading"
 # Bump on every image change that tasks should pick up.
-tag := "0.15.0"
+tag := "17.0.0"
 tasks := "bench/tasks"
 # The harness versions `just bench` runs, pinned so results compare. Every
 # model runs in Hermes (NousResearch/hermes-agent): one harness for every
@@ -23,6 +23,10 @@ codex := "0.166.0"
 
 default:
     @just --list
+
+# Product metadata and independently versioned tools must agree before release.
+check-release:
+    python3 -I bench/check_release.py
 
 fmt:
     cargo +nightly fmt --all -- --check
@@ -574,7 +578,7 @@ pin-image:
 # Release: push the image, pin every task to it, check, and publish the
 # dataset. Bump `tag` first. Run `just harbor-checks` on the new image before
 # releasing it.
-release: check-solution
+release: check-release check-solution
     #!/usr/bin/env bash
     set -euo pipefail
     git diff --quiet && git diff --cached --quiet || { echo "commit or stash your changes first"; exit 1; }
@@ -594,6 +598,7 @@ release: check-solution
 release-publish:
     #!/usr/bin/env bash
     set -euo pipefail
+    just check-release
     just pin-image
     for task in {{tasks}}/*/; do harbor lint "$task" --select ALL; done
     harbor sync {{tasks}}
@@ -607,16 +612,18 @@ release-publish:
     # The dataset keeps the layout `mtx task sync` writes.
     cargo run --release -q -- task check
     # Publishing a dataset asks for confirmation, even with -y.
-    printf 'y\n' | harbor publish {{tasks}} --public
-    # Harbor addresses versions by revision; tag each with its declared version.
+    printf 'y\n' | harbor publish {{tasks}} --public --tag {{tag}}
+    # Apply the version tag during publication, never by moving an arbitrary latest.
     version_of() { awk -F'"' '/^version *=/ { print $2; exit }' "$1"; }
     name_of() { awk -F'"' '/^name *=/ { print $2; exit }' "$1"; }
-    for task in {{tasks}}/*/; do
-      harbor version tag "$(name_of "$task/task.toml")@latest" "$(version_of "$task/task.toml")" --force
-    done
-    harbor version tag "$(name_of {{tasks}}/dataset.toml)@latest" "$(version_of {{tasks}}/dataset.toml)" --force
+    python3 -I bench/check_release.py --published
     # What a bench will pull: every task of bench/tasks, at this version.
     check="$(mktemp -d)"
+    trap 'rm -rf "$check"' EXIT
+    harbor version show "$(name_of {{tasks}}/dataset.toml)@{{tag}}" --json > "$check/registry.json"
+    digest="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["content_hash"])' "$check/registry.json")"
+    board="$(python3 -c 'import tomllib; print(tomllib.load(open("bench/release.toml", "rb"))["leaderboard"])')"
+    harbor hub leaderboard update "$(name_of {{tasks}}/dataset.toml)/$board" --ref "$digest"
     harbor dataset download "$(name_of {{tasks}}/dataset.toml)@$(version_of {{tasks}}/dataset.toml)" -o "$check" > /dev/null
     want="$(ls -d {{tasks}}/*/ | wc -l | tr -d ' ')"
     got="$(find "$check" -mindepth 2 -maxdepth 3 -name task.toml | wc -l | tr -d ' ')"
@@ -644,9 +651,14 @@ release-publish:
 # A provider that refuses an agent for quota or credit stops the whole
 # batch at once: its other agents would be cut off too, and a cut-off trial
 # can't be ranked. The batch is marked (.stopped) and gets no report.
-bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-2" k="5" n="3" version="" limit="1" together="0" effort="":
+bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-2" k="5" n="3" version="" limit="1" together="0" effort="" agents="" cached="0" grading_slots="24":
     #!/usr/bin/env bash
     set -euo pipefail
+    python3 -I bench/check_release.py
+    if [ -n "{{version}}" ]; then
+      [ "{{version}}" = "{{tag}}" ] || { echo "use the matching release checkout for {{version}}" >&2; exit 1; }
+      python3 -I bench/check_release.py --published
+    fi
     set -a
     [ -f .env ] && . ./.env
     [ -f ~/.machine-trading.env ] && . ~/.machine-trading.env
@@ -710,6 +722,24 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
                "harness": {m: harness(m) for m in models}, "web": False, "metric": "headline score: clamp mean raw over attempts; 90% run bootstrap interval",
                "commit": commit}, open(out, "w"), indent=2)' \
       "$batch/batch.json" "{{models}}" "{{k}}" "{{n}}" "{{version}}" "{{limit}}" "{{claude_code}}" "{{codex}}" "{{hermes}}" "{{effort}}" "$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+    # Harbor keeps total trial slots separate from model execution slots.
+    # Opt in so existing invocations retain their published resource profile.
+    scheduling=()
+    if [ -n "{{agents}}" ]; then
+      python3 -I -c 'import sys; a,n=map(int,sys.argv[1:]); assert 1 <= a <= n <= 128' "{{agents}}" "{{n}}"
+      scheduling+=(--n-concurrent-agents "{{agents}}")
+    fi
+    if [ "{{cached}}" = 1 ]; then
+      python3 -I -c 'import sys; assert 1 <= int(sys.argv[1]) <= 128' "{{grading_slots}}"
+      export PYTHONPATH="$PWD/bench/harness${PYTHONPATH:+:$PYTHONPATH}"
+      # At most fourteen hours waiting for a cold cache and seven for a slot.
+      # The adapter separately enforces the task's original grading deadline.
+      scheduling+=(--verifier mtx_verifier:CachedVerifier --verifier-kwarg "grading_slots={{grading_slots}}" --verifier-timeout-multiplier 8)
+    else
+      [ "{{cached}}" = 0 ] || { echo "cached must be 0 or 1" >&2; exit 1; }
+    fi
+    python3 -I -c 'import json,sys; p,a,c,g=sys.argv[1:]; data=json.load(open(p)); data.update(agent_concurrent=int(a) if a else None, anchor_cache=c == "1", grading_slots=int(g) if c == "1" else None); json.dump(data,open(p,"w"),indent=2)' \
+      "$batch/batch.json" "{{agents}}" "{{cached}}" "{{grading_slots}}"
     # A screen with native harnesses on guarded tasks is stamped before its
     # first trial: an interrupted batch is still unguarded.
     if [ -n "$unguarded" ]; then
@@ -732,14 +762,14 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
         native:openai/*)
           model="${model#native:}"
           harbor run -y -d "$dataset" -a codex -m "$model" -k {{k}} -n {{n}} -o "$batch" \
-            --agent-timeout-multiplier {{limit}} "${effort[@]}" \
+            --agent-timeout-multiplier {{limit}} "${effort[@]}" "${scheduling[@]}" \
             --allow-agent-host api.openai.com --allow-agent-host chatgpt.com \
             --ak version={{codex}} --ak web_search=disabled --ak disable_web_search=true
           ;;
         native:*)
           model="${model#native:}"
           harbor run -y -d "$dataset" -a claude-code -m "anthropic/${model#anthropic/}" -k {{k}} -n {{n}} -o "$batch" \
-            --agent-timeout-multiplier {{limit}} "${effort[@]}" \
+            --agent-timeout-multiplier {{limit}} "${effort[@]}" "${scheduling[@]}" \
             --allow-agent-host api.anthropic.com \
             --ak version={{claude_code}} \
             --ak disallowed_tools=WebSearch,WebFetch,RemoteTrigger,PushNotification,CronCreate,CronDelete,SendMessage,ListAgents \
@@ -755,7 +785,7 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
           MTX_PROXY_TOKEN="$(python3 -I bench/harness/models.py token "${model#hermes:}")" \
           env "${unset_keys[@]}" PYTHONPATH="$PWD/bench/harness${PYTHONPATH:+:$PYTHONPATH}" \
           harbor run -y -d "$dataset" -a mtx_hermes:Hermes "${route[@]}" -k {{k}} -n {{n}} -o "$batch" \
-            --agent-timeout-multiplier {{limit}} "${effort[@]}" \
+            --agent-timeout-multiplier {{limit}} "${effort[@]}" "${scheduling[@]}" \
             --allow-agent-host "$(proxy_host)" \
             --ak version={{hermes}}
           ;;

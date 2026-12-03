@@ -43,6 +43,10 @@ pub struct GuardedChain {
 }
 
 impl GuardedChain {
+    pub(super) fn is_host_exit(&self) -> bool {
+        matches!(self.purpose, super::exits::Purpose::HostExit)
+    }
+
     pub fn new(
         reader: Arc<dyn ChainClient>,
         transport: Arc<dyn ChainClient>,
@@ -62,7 +66,8 @@ impl GuardedChain {
     }
 
     /// A runtime-only capability. Guest sends never receive this transport.
-    /// Evidence is shared with the ordinary transport, so exits add no refresher.
+    /// Exits quote their exact transaction on the control path. They must not
+    /// depend on a trading cache invalidated by another strategy's settlement.
     pub(in crate::live) fn host_exits(&self) -> Arc<Self> {
         Arc::new(Self {
             reader: self.reader.clone(),
@@ -70,7 +75,7 @@ impl GuardedChain {
             authority: self.authority.clone(),
             strategy: self.strategy.clone(),
             wallet: self.wallet,
-            evidence: self.evidence.clone(),
+            evidence: None,
             purpose: super::exits::Purpose::HostExit,
         })
     }
@@ -224,7 +229,7 @@ impl GuardedChain {
         self.reconcile_pending().await?;
         let (fee, (balance_lamports, paid, observed)) = tokio::try_join!(
             bounded(self.reader.transaction_fee(transaction)),
-            self.balance_evidence(),
+            self.admission_balance(),
         )?;
         if observed.elapsed() >= std::time::Duration::from_secs(1) {
             return Err(refused("native balance expired during admission"));

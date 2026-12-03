@@ -166,3 +166,29 @@ provider's key is in no trial file, including a copy of every process
 environment the agent could read under `/proc` (which does hold the
 route's token, as a control). It lists what Hermes asked the proxy for
 beyond its model calls (all refused). Run it after bumping `hermes` or Harbor.
+
+## Overlap model work and grading
+
+On a worker with sufficient capacity, use six trial slots and three model slots
+per job, with at most 24 graders across all jobs on that worker:
+
+```sh
+just bench "amazon-ergo gemini-neon" 5 6 17.0.0 1 1 "" 3 1 24
+```
+
+The final arguments are `effort`, `agents`, `cached`, and `grading_slots`.
+`cached=1` also raises verifier RAM to 12 GiB. Keep the same `grading_slots`
+across all jobs sharing a worker. This profile needs up to 96 logical CPUs for
+verification plus headroom for agents. Reduce the grading limit on smaller hosts.
+The cache is private under `~/.cache/mtx/verifier`. It retains full baseline
+trajectories and refuses identity or evidence mismatches. Native-process anchors
+still run fresh. See [the design](../../docs/DESIGN.md#benchmark-scheduling-and-baseline-reuse).
+
+An already running batch can receive only the RAM adjustment, without restarting:
+
+```sh
+python3 -I bench/harness/verifier_resources.py jobs/bench/BATCH --hours 48
+```
+
+Scheduling and cache options apply to newly started jobs. Editing an active job's
+configuration does not change its in-memory queue.

@@ -4,7 +4,7 @@ artifacts = [{ source = "/app/bot", exclude = ["target"] }]
 
 [task]
 name = "solana-foundation/weekend-gap-spcx"
-version = "0.15.0"
+version = "17.0.0"
 description = "Write a bot that trades Phoenix SPCX (SpaceX) perps into the weekend's reopen, on a weekend measured from mainnet: makers who re-price with almost no trade behind them, a reopen that keeps most of their move, and other traders positioning into it, on an offline copy of Solana mainnet."
 keywords = ["solana", "trading", "phoenix", "perpetuals", "surfpool", "rust", "price-discovery"]
 
@@ -59,7 +59,7 @@ user = "agent"
 [verifier.environment]
 # The verifier's image, built by `just image` from tests/: the runtime
 # image with this task's tests in it. The rest as [environment].
-docker_image = "ghcr.io/solana-foundation/machine-trading:0.15.0-weekend-gap-spcx-verifier"
+docker_image = "ghcr.io/solana-foundation/machine-trading:17.0.0-weekend-gap-spcx-verifier@sha256:2e4f13240f9ed978be019f009f96e8f7d75a24bbcbca49485059284806b9d80b"
 network_mode = "public"
 build_timeout_sec = 1800.0
 cpus = 4
@@ -70,7 +70,7 @@ os = "linux"
 # Built by `just image` from environment/ (pinned by `just release`):
 # Harbor builds nothing when a trial starts. Building the tasks' images
 # there, at once, has put one task's files into another's image.
-docker_image = "ghcr.io/solana-foundation/machine-trading:0.15.0-weekend-gap-spcx"
+docker_image = "ghcr.io/solana-foundation/machine-trading:17.0.0-weekend-gap-spcx@sha256:82f114f86ea27a25b77b128cf23c5666aa6fc689b2ed6658b0b3088bc4414dd3"
 # Agents need package registries and their model API. The chain they trade
 # on is a local, offline sandbox either way.
 network_mode = "public"

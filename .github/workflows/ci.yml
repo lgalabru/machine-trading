@@ -61,6 +61,12 @@ jobs:
       - name: Install Harbor
         run: uv tool install harbor==0.25.0
       - uses: extractions/setup-just@v2
+      - name: Release versions and tool pins agree
+        run: |
+          just check-release
+          python3 -I bench/test_release.py
+      - name: Cached verifier preserves Harbor evidence
+        run: '"$(uv tool dir)/harbor/bin/python" -I bench/harness/test_mtx_verifier.py'
       - name: Each oracle is its task's reference bot
         # The Justfile's `check-solution`: every source file, and the model
         # the bot reads, if any, for each task in bench/tasks/tasks.just.
@@ -167,6 +173,8 @@ jobs:
           python3 -I bench/harness/test_native_guard.py
           python3 -I bench/harness/test_usage_log.py
           python3 -I bench/harness/test_hermes_sessions.py
+          python3 -I bench/harness/test_hermes_install.py
+          python3 -I bench/harness/test_verifier_cache.py
       - name: mtx-kit, every feature
         # The workspace builds mtx-kit with the features its users ask for;
         # the rest (adapters no bot uses yet, test-util) only build here.

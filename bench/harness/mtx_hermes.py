@@ -37,6 +37,7 @@ and changes what a benchmark needs to compare models:
 bench/harness on PYTHONPATH).
 """
 
+import asyncio
 import sys
 from pathlib import Path
 from typing import Any, override
@@ -50,6 +51,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from limits import DELEGATION_CHILDREN, ONESHOT_CHILDREN  # noqa: E402
 import hermes_sessions  # noqa: E402
 import usage_log  # noqa: E402
+import hermes_install  # noqa: E402
 
 # Harbor's adapter writes its config, runs and exports sessions here.
 HERMES_HOME = "/tmp/hermes"
@@ -60,6 +62,7 @@ INSTALLER = (
     "https://raw.githubusercontent.com/NousResearch/hermes-agent/"
     "882cbc99e44d7837cd3cf0229f0352235effbf25/scripts/install.sh"
 )
+INSTALLER_SHA256 = "c73dad4dcf7c9ecadb98578e28cc763d23d7be3fa1b513545319038795493214"
 
 # The variable holding the route's token for the key proxy.
 PROXY_TOKEN = "MTX_PROXY_TOKEN"
@@ -151,6 +154,11 @@ class Hermes(HarborHermes):
         commit = PINNED.get(self._version or "")
         if commit is None:
             raise ValueError(f"Hermes {self._version!r} has no commit in mtx_hermes.PINNED")
+        archive, installer = await asyncio.to_thread(
+            hermes_install.prepare, commit, self._version, INSTALLER, INSTALLER_SHA256
+        )
+        await environment.upload_file(archive, "/tmp/mtx-hermes-source.tar.gz")
+        await environment.upload_file(installer, "/tmp/mtx-hermes-install.sh")
         await self.exec_as_agent(
             environment,
             command=(
@@ -158,15 +166,16 @@ class Hermes(HarborHermes):
                 f'if [ -e {HERMES_HOME} ] || [ -e "$HOME/.hermes" ]; then '
                 'echo "the image already holds a Hermes home"; exit 1; fi; '
                 f"mkdir -p {HERMES_HOME} && touch {HERMES_HOME}/.no-bundled-skills && "
-                # GitHub throttles anonymous clones when 30 trials start at
-                # once ("could not read Username"); the installer's own three
-                # tries come seconds apart. Up to five, spread over minutes.
-                "for attempt in 1 2 3 4 5; do "
-                f"if curl -fsSL {INSTALLER} | bash -s -- --skip-setup --skip-browser "
-                f"--skip-computer-use --hermes-home {HERMES_HOME} --commit {commit}; then break; fi; "
-                '[ "$attempt" = 5 ] && exit 1; '
-                f"rm -rf {HERMES_HOME}/hermes-agent {HERMES_HOME}/.hermes-clone-*; "
-                'sleep $((attempt * 20 + RANDOM % 20)); '
+                f"echo '{hermes_install.digest(archive)}  /tmp/mtx-hermes-source.tar.gz' | sha256sum -c - && "
+                f"echo '{INSTALLER_SHA256}  /tmp/mtx-hermes-install.sh' | sha256sum -c - && "
+                f"tar -xzf /tmp/mtx-hermes-source.tar.gz -C {HERMES_HOME} && "
+                f'[ "$(git -C {HERMES_HOME}/hermes-agent rev-parse HEAD)" = {commit} ] && '
+                # Run the pinned installer's stages, using the checked source
+                # archive for its repository stage. Each trial gets a fresh home.
+                "for stage in prerequisites venv python-deps config products complete; do "
+                "bash /tmp/mtx-hermes-install.sh --skip-setup --skip-browser "
+                "--skip-computer-use "
+                f'--hermes-home {HERMES_HOME} --commit {commit} --stage "$stage" || exit $?; '
                 "done && "
                 f'[ "$(git -C {HERMES_HOME}/hermes-agent rev-parse HEAD)" = {commit} ] && '
                 'export PATH="$HOME/.local/bin:$PATH" && '

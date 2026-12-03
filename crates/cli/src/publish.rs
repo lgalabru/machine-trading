@@ -1142,8 +1142,9 @@ pub fn compare(a: &Root, b: &Root) -> Value {
             let (ta, tb) = (&sa["tasks"][task], &sb["tasks"][task]);
             let headline = |t: &Value| t["headline"].as_str().unwrap_or("unsupported").to_string();
             let (ha, hb) = (headline(ta), headline(tb));
-            let one = (ta.is_null() || tb.is_null() || ha == hb)
-                .then(|| if ta.is_null() { hb.clone() } else { ha.clone() });
+            // Historical scores are displayable within their release, but only
+            // current headline scores have the cross-release comparison contract.
+            let comparable = ha == "headline" && hb == "headline";
             let mut models: Vec<String> = Vec::new();
             for t in [ta, tb] {
                 if let Some(m) = t["models"].as_object() {
@@ -1157,8 +1158,8 @@ pub fn compare(a: &Root, b: &Root) -> Value {
                 .map(|model| {
                     let (ma, mb) = (&ta["models"][model], &tb["models"][model]);
                     let score = |m: &Value| m["score"].as_f64();
-                    let delta = match (&one, score(ma), score(mb)) {
-                        (Some(_), Some(x), Some(y)) => json!(x - y),
+                    let delta = match (comparable, score(ma), score(mb)) {
+                        (true, Some(x), Some(y)) => json!(x - y),
                         _ => Value::Null,
                     };
                     json!({ "model": model, "a": ma, "b": mb, "score_delta": delta })

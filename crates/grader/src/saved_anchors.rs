@@ -12,8 +12,8 @@
 //! A saved file is reused only by a grade that would have run the same
 //! anchors on the same sessions: the [`Identity`] the saving grade recorded
 //! must be the reusing grade's, field for field, or the grade is refused
-//! before any session runs. The verifier never reuses anchors: it grades one
-//! bot per set, and its path doesn't change.
+//! before any session runs. The benchmark adapter may reuse component anchors
+//! across trials and separately restores their complete evidence files.
 //!
 //! What a reusing grade doesn't have is what the anchors' sessions left
 //! beside their results: their logs and detail files stay the saving grade's.

@@ -68,6 +68,38 @@ impl Snapshot {
 }
 
 impl GuardedChain {
+    pub(super) async fn admission_balance(&self) -> Result<(u64, u64, Instant), ChainError> {
+        if !self.is_host_exit() {
+            return self.balance_evidence().await;
+        }
+        // An exit can follow settlement before the shared poller observes its
+        // bank. Wait on that worker, never replace it with per-strategy scans.
+        // One hundred checks at 100 ms fit the control path's ten-second bound.
+        const CHECKS_MAX: u32 = 100;
+        const CHECK_INTERVAL: Duration = Duration::from_millis(100);
+        bounded(async {
+            for attempt in 0..CHECKS_MAX {
+                match self.balance_evidence().await {
+                    Ok(balance) => return Ok(balance),
+                    Err(error) => {
+                        let shared = self
+                            .authority
+                            .lock()
+                            .expect("risk authority poisoned")
+                            .balances
+                            .is_some();
+                        if !shared || attempt == CHECKS_MAX - 1 {
+                            return Err(error);
+                        }
+                    }
+                }
+                tokio::time::sleep(CHECK_INTERVAL).await;
+            }
+            unreachable!("the last balance check returns its error")
+        })
+        .await
+    }
+
     pub(super) fn cached_snapshot(&self) -> Result<Snapshot, ChainError> {
         let snapshot = self
             .evidence
