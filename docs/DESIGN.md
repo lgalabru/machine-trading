@@ -366,3 +366,16 @@ Older ledgers load with no round-trip runs. After the first such reservation,
 rollback requires a reader that understands the new run records. Never erase
 the ledger to roll back or renew a run. Public infrastructure supplies the
 profile; private operators choose routes, capital, components and run limits.
+
+## Explicit run renewal
+
+Expired round-trip wallets can receive an operator-issued time-window renewal.
+The renewal is a distinct durable journal event under the existing authority
+lock, with sequence-based concurrency control. Replay validates the same held,
+settled and bounded conditions as admission. Renewal never rewrites old receipts
+or resets spending and submission counters. Reloading a strategy cannot renew it.
+The status API exposes expiration separately from strategy stepping.
+
+This is a control-plane operation: one bounded state validation and durable
+append. Trading adds only an optional deadline comparison, with no new RPC,
+allocation or model invocation. The shared fee gates remain authoritative.

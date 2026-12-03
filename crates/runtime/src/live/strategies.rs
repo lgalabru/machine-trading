@@ -2099,7 +2099,10 @@ impl Manager {
         // Only a command that changes something rewrites the desired state.
         let changes = !matches!(
             command,
-            Command::Status | Command::RiskHold { .. } | Command::RiskConfigure { .. }
+            Command::Status
+                | Command::RiskHold { .. }
+                | Command::RiskConfigure { .. }
+                | Command::RiskRenewRun { .. }
         );
         let done = match command {
             Command::Status | Command::Markets | Command::RiskStatus => Ok(()),
@@ -2138,6 +2141,29 @@ impl Manager {
                         .configure(expected_sequence, *config)
                         .map_err(invalid)
                 }),
+            Command::RiskRenewRun {
+                wallet,
+                expected_sequence,
+                duration_ms,
+            } => {
+                let renew = || -> Result<(), String> {
+                    let wallet = wallet.parse().map_err(|_| "invalid renewal wallet")?;
+                    self.risk
+                        .as_ref()
+                        .map_err(Clone::clone)?
+                        .as_ref()
+                        .ok_or("risk admission not configured")?
+                        .lock()
+                        .expect("risk authority poisoned")
+                        .renew_run(
+                            expected_sequence,
+                            wallet,
+                            duration_ms,
+                            super::roundtrip::now_ms()?,
+                        )
+                };
+                renew().map_err(invalid)
+            }
             Command::Pause { name, orders } => {
                 self.each(name, |m, name| {
                     m.hold(name, Hold::Operator, orders, "paused".to_string())

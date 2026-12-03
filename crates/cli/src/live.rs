@@ -23,6 +23,15 @@ pub enum LiveCommand {
         #[arg(long)]
         expected_sequence: u64,
     },
+    /// Renew an expired run while risk is held. Costs and submission counts are retained.
+    RiskRenewRun {
+        #[arg(long)]
+        wallet: String,
+        #[arg(long)]
+        expected_sequence: u64,
+        #[arg(long)]
+        duration_ms: u64,
+    },
     /// Durably block ordinary fee admission. Reserved host exits remain available.
     RiskHold,
     /// Release the operator fee hold. Accounting faults remain held.
@@ -570,6 +579,15 @@ fn to_request(command: LiveCommand) -> Result<Command> {
                 config: Box::new(serde_json::from_slice(&bytes)?),
             }
         }
+        LiveCommand::RiskRenewRun {
+            wallet,
+            expected_sequence,
+            duration_ms,
+        } => Command::RiskRenewRun {
+            wallet,
+            expected_sequence,
+            duration_ms,
+        },
         LiveCommand::RiskHold => Command::RiskHold { held: true },
         LiveCommand::RiskResume => Command::RiskHold { held: false },
         LiveCommand::Kill => Command::Kill,

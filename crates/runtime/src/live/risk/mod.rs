@@ -105,6 +105,11 @@ struct State {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Event {
+    RenewRun {
+        wallet: String,
+        renewed_at_ms: u64,
+        duration_ms: u64,
+    },
     Reserve {
         #[serde(default)]
         roundtrip: Option<roundtrip::Run>,
@@ -306,6 +311,13 @@ impl Authority {
                 .count() as u32,
         );
         monitoring.host_exits_admitted = Some(monitoring.host_exits_admitted.unwrap_or(0));
+        monitoring.roundtrip_runs = Some(
+            self.state
+                .roundtrip_runs
+                .iter()
+                .map(|(wallet, run)| Ok((wallet.clone(), run.status(super::roundtrip::now_ms()?)?)))
+                .collect::<Result<_, String>>()?,
+        );
         monitoring.records_retired = Some(self.state.archived.records);
         monitoring.ledger_sequence = Some(self.state.sequence);
         Ok(FeeRiskStatus {
@@ -440,6 +452,11 @@ impl State {
             Event::Retire { signature } => self.apply_retirement(&signature),
             Event::Inventory { snapshot } => self.apply_inventory(snapshot),
             Event::Configure { config } => self.apply_configuration(config),
+            Event::RenewRun {
+                wallet,
+                renewed_at_ms,
+                duration_ms,
+            } => self.apply_run_renewal(&wallet, renewed_at_ms, duration_ms),
             Event::Fault => {
                 self.portfolio.latch_fault();
                 Ok(())

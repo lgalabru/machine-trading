@@ -113,6 +113,12 @@ fn default_trigger_bps() -> f64 {
 pub enum Command {
     /// Durably hold fee admission. Releasing cannot clear accounting faults.
     RiskHold { held: bool },
+    /// Renew only an expired round-trip time window, preserving cumulative limits.
+    RiskRenewRun {
+        wallet: String,
+        expected_sequence: u64,
+        duration_ms: u64,
+    },
     /// Shared fee budgets, reservations and holds.
     RiskStatus,
     /// Explicit fee limit migration. Requires held, reconciled state and exact sequence.
@@ -164,6 +170,7 @@ pub enum CommandKind {
     RiskHold,
     RiskStatus,
     RiskConfigure,
+    RiskRenewRun,
     Status,
     Markets,
     Pause,
@@ -181,6 +188,7 @@ impl Command {
             Command::Setup { .. } => CommandKind::Setup,
             Command::RiskStatus => CommandKind::RiskStatus,
             Command::RiskConfigure { .. } => CommandKind::RiskConfigure,
+            Command::RiskRenewRun { .. } => CommandKind::RiskRenewRun,
             Command::RiskHold { .. } => CommandKind::RiskHold,
             Command::Status => CommandKind::Status,
             Command::Markets => CommandKind::Markets,
@@ -210,6 +218,7 @@ impl CommandKind {
             CommandKind::Kill => "kill",
             CommandKind::RiskStatus => "risk_status",
             CommandKind::RiskConfigure => "risk_configure",
+            CommandKind::RiskRenewRun => "risk_renew_run",
             CommandKind::RiskHold => "risk_hold",
         }
     }

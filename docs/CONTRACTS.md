@@ -474,6 +474,22 @@ enforcement. Only atomic grouping is accepted in guest transaction options.
 The host rejects extra instructions, incomplete routes, unmatched quotes,
 stale or frozen inventory, and unresolved wallet reservations.
 
-Run limits include setup and persist per allocated wallet. This initial
-contract deliberately has no reset API. New runs require an explicit future
-migration contract, never removal of accounting history.
+Run limits include setup and persist per allocated wallet. The `risk_renew_run`
+command renews expired time windows without resetting submission counts, costs
+or accounting history.
+
+## Round-trip run renewal
+
+`risk_renew_run { wallet, expected_sequence, duration_ms }` requires a held
+risk authority, no pending receipts, unambiguous accounting, an allocated
+wallet and an expired admitted run. Duration is positive and at most one day.
+The exact journal sequence prevents stale retries. An exhausted submission
+count cannot be renewed. A renewal changes only the time window; initial
+start time, policy, lifetime submission count, fees and receipt history remain.
+The authority remains held until an explicit `risk_hold { held: false }`.
+
+`risk_status.monitoring.roundtrip_runs` reports each wallet's initial start,
+current deadline, lifetime submissions, maximum and window phase. An open
+window does not imply inventory, mandate or other risk checks will pass.
+Older runtimes omit this optional map. Older ledger readers must not be used
+after renewal: unknown renewal events fail closed instead of losing authority.

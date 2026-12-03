@@ -211,3 +211,23 @@ mod tests {
         );
     }
 }
+
+/// A renewal is explicitly bounded to one day, just like initial run windows.
+pub const RENEWAL_DURATION_MS_MAX: u64 = 86_400_000;
+
+/// Window state is not execution readiness: fee, inventory and mandate gates remain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunPhase {
+    WindowOpen,
+    Expired,
+    SubmissionLimit,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunStatus {
+    pub started_ms: u64,
+    pub expires_ms: u64,
+    pub submissions: u32,
+    pub submissions_max: u32,
+    pub phase: RunPhase,
+}
