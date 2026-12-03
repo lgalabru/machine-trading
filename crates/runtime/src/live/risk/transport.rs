@@ -407,6 +407,13 @@ impl ChainClient for GuardedChain {
     async fn get_account(&self, key: &Pubkey) -> Result<Option<Account>, ChainError> {
         self.reader.get_account(key).await
     }
+    async fn account_snapshot(
+        &self,
+        keys: &[Pubkey],
+    ) -> Result<mtx_kit::chain::client::AccountSnapshot, ChainError> {
+        self.reader.account_snapshot(keys).await
+    }
+
     async fn get_multiple_accounts(
         &self,
         keys: &[Pubkey],

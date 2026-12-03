@@ -489,6 +489,36 @@ rollback requires a reader that understands the new run records. Never erase
 the ledger to roll back or renew a run. Public infrastructure supplies the
 profile; private operators choose routes, capital, components and run limits.
 
+## Meteora position execution
+
+The kit's `meteora-damm-v2-venue` feature provides pure checked decoding,
+quoting and instruction planning; `meteora-damm-v2` adds batched chain reads.
+It uses the existing 256-bit arithmetic and has no SDK dependency on Anchor.
+Pool trading fees include time and market-cap schedules, dynamic volatility
+fees and output/token-B/compounding collection modes. Token-2022 support is
+an explicit metadata-only allowlist. Unknown extensions refuse execution.
+
+A host refreshes known pool state with one six-account request, then quotes
+locally without network calls. The live cache retains account ownership and
+write slots; a Meteora observation requires a bank clock and refuses accounts
+from a later slot. Cache observations serve monitoring; executable plans use
+batched RPC snapshots. Existing-inventory live hosting is not yet enabled.
+Its integration must use the shared risk, confirmation and receipt-accounting
+pipeline. Unknown outcomes must retain their reservations.
+
+Positions, cost basis, entry signatures, wallet identities and exit thresholds
+are operator inputs. They do not appear in public examples or protocol tests.
+USDC conversion is a separately allowed route leg with its own output floor;
+WSOL proceeds are never relabelled USDC. An unavailable exit is retained
+inventory and an alert, not zero inventory or a successfully capped loss.
+
+The pure `mtx_core::exit` kernel evaluates caller-supplied profit, loss and
+trailing rules against executable net liquidation values. It tracks one pending
+intent, completed target quantities, realized proceeds and failed-attempt costs.
+Rejected valuations leave state unchanged. The kernel does not persist, sign or
+submit. Its host must bind the policy and state to durable receipt accounting
+before an existing-inventory deployment can use it.
+
 ## Prime benchmark publication
 
 Harbor remains the task registry and evaluation runner. Prime mirrors its

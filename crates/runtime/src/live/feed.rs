@@ -368,6 +368,7 @@ pub struct AccountCache {
 
 #[derive(Debug, Clone)]
 struct Held {
+    owner: Address,
     slot: u64,
     write_version: u64,
     data: Arc<Vec<u8>>,
@@ -389,12 +390,21 @@ impl Accounts for AccountCache {
 /// without the cache's lock.
 #[derive(Debug, Default, Clone)]
 pub struct Snapshot {
-    accounts: HashMap<Address, Arc<Vec<u8>>>,
+    accounts: HashMap<Address, Held>,
 }
 
 impl Accounts for Snapshot {
     fn data(&self, address: &Address) -> Option<&[u8]> {
-        self.accounts.get(address).map(|data| data.as_slice())
+        self.accounts.get(address).map(|held| held.data.as_slice())
+    }
+}
+
+impl Snapshot {
+    /// Account ownership and write provenance retained with the immutable bytes.
+    pub fn account(&self, address: &Address) -> Option<(Address, u64, &[u8])> {
+        self.accounts
+            .get(address)
+            .map(|held| (held.owner, held.slot, held.data.as_slice()))
     }
 }
 
@@ -405,6 +415,7 @@ impl AccountCache {
         self.keep(
             write.address,
             Held {
+                owner: write.owner,
                 slot: write.slot,
                 write_version: write.write_version,
                 // The write's bytes move in: no copy.
@@ -440,7 +451,7 @@ impl AccountCache {
         Snapshot {
             accounts: addresses
                 .iter()
-                .filter_map(|address| Some((*address, self.accounts.get(address)?.data.clone())))
+                .filter_map(|address| Some((*address, self.accounts.get(address)?.clone())))
                 .collect(),
         }
     }

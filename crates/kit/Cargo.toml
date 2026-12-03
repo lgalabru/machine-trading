@@ -93,6 +93,9 @@ raydium-clmm = ["chain", "raydium-clmm-venue"]
 # decoding, the exact quote and the `swap_v2` instruction. Builds for
 # wasm32-wasip2.
 raydium-clmm-venue = ["spot-venue"]
+# Meteora DAMM v2: validated state, exact-input quotes and bounded swap2 plans.
+meteora-damm-v2 = ["chain", "meteora-damm-v2-venue"]
+meteora-damm-v2-venue = ["spot-venue"]
 # Pyth push-oracle price feeds: PriceUpdateV2 decoding and feed addresses;
 # the spot venues value their base assets at them.
 pyth = ["chain"]
@@ -150,6 +153,7 @@ candle-core = { version = "0.9", default-features = false, optional = true }
 candle-nn = { version = "0.9", default-features = false, optional = true }
 
 [dev-dependencies]
+spl-associated-token-account-interface = "2"
 # Property tests for the making blocks (src/making.rs).
 proptest = "1"
 # Encodes Phoenix's market events, for tests that decode them.

@@ -9,6 +9,8 @@
 //! | `orca` | `orca::whirlpool` (feature `orca-whirlpool`) | `swap_v2` instructions from an exact quote | wallet tokens | — |
 //! | `raydium` | `raydium::clmm` (feature `raydium-clmm`) | `swap_v2` instructions from an exact quote | wallet tokens | — |
 //!
+//! | `meteora` | `meteora::damm_v2` | validated `swap2` exact-input plans | wallet tokens | — |
+//!
 //! The two concentrated-liquidity adapters are building blocks for atomic
 //! arbitrage (`docs/rfd/0005-atomic-arbitrage-tasks.md`): each decodes its
 //! pool and tick arrays, quotes a swap exactly as its program executes it,
@@ -29,6 +31,8 @@
 
 #[cfg(any(feature = "openbook-v2", feature = "phoenix-v1", feature = "phoenix"))]
 pub mod fills;
+#[cfg(feature = "meteora-damm-v2-venue")]
+pub mod meteora;
 #[cfg(feature = "openbook-v2-venue")]
 pub mod openbook;
 #[cfg(feature = "orca-whirlpool-venue")]
@@ -41,7 +45,11 @@ pub mod pyth;
 pub mod raydium;
 #[cfg(any(feature = "openbook-v2", feature = "phoenix-v1"))]
 pub mod spot;
-#[cfg(any(feature = "orca-whirlpool-venue", feature = "raydium-clmm-venue"))]
+#[cfg(any(
+    feature = "orca-whirlpool-venue",
+    feature = "raydium-clmm-venue",
+    feature = "meteora-damm-v2-venue"
+))]
 pub(crate) mod wide;
 
 /// Account data that didn't have the shape its program writes: what a
