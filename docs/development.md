@@ -544,3 +544,49 @@ It reports exact native and token shortfalls, account rent and unsynced
 WSOL. It does not select capital, predict returns or enable live hosting.
 See [wallet funding preflight](wallet-preflight.md) for arguments, units,
 exit statuses and the scope of the check.
+
+## Prime publication
+
+The `Release` workflow mirrors the dataset to Prime after Harbor publication.
+The `Bench` workflow mirrors result tables after its `publish` action pushes the
+result manifest. Both call `.github/workflows/prime.yml` as a separate downstream
+job. A Prime failure leaves the Harbor release and result archive intact. Retry
+only the failed Prime job, or dispatch `Publish to Prime` for an existing version.
+
+Configure `PRIME_API_KEY` as an environment secret and `PRIME_TEAM_ID` as an
+environment variable in both `release` and `bench`. The key must be allowed to
+publish Hub environments and evaluations in the selected team. These values
+are required; absent credentials fail the job rather than silently skip Prime.
+Existing environment approval and allowed-ref policies still apply to retries.
+No inference key, volume or compute access is needed.
+
+The publication tools are pinned to `prime==0.30.0` and `harbor==0.25.0`.
+For local publication, install those CLI versions and run with explicit
+`PRIME_API_KEY` and `PRIME_TEAM_ID` environment variables:
+
+```sh
+"$(uv tool dir)/prime/bin/python" ops/prime/publish.py dataset 0.14.0
+"$(uv tool dir)/prime/bin/python" ops/prime/publish.py results 0.14.0 \
+  --manifest bench/results/0.14.0/release.json
+```
+
+Direct `harbor publish` and local `mtx bench publish` do not invoke Prime.
+Run the commands above after those local releases, or dispatch the Prime workflow.
+`--check` validates an already-published package and result inputs without writes.
+`--slug` and `--team` support other organizations; the team ID must match the slug.
+Do not run multiple local publishers concurrently.
+
+The result importer downloads only public, revision-pinned trial tables and
+Harbor tasks. It does not upload operator files, evaluation seeds, provider
+credentials or inferred model conversations. Prime's `metadata.model`, task-level
+`example_id`, `rollout_number`, prompt messages and `show_on_leaderboard` are all
+populated and read back. Unequal attempt counts remain recorded per task.
+
+A completed import is reused on retry. An empty evaluation can resume its upload.
+A partially populated or conflicting evaluation fails closed: inspect it before
+repairing or removing it in Prime, then retry. No evaluation is automatically
+deleted. A forced results release with new source contents creates a distinct
+import; prior published results remain available.
+
+Checks: `python -m unittest discover -s ops/prime/tests`. These use synthetic
+records and mock APIs. No credentials or remote mutations are required.
