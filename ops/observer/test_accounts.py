@@ -1,5 +1,6 @@
 import io
 import json
+import signal
 from pathlib import Path
 import tempfile
 import unittest
@@ -23,6 +24,16 @@ class Stop:
 
 
 class ObserverTests(unittest.TestCase):
+    def test_deadline_interrupts_response_and_restores_alarm(self):
+        previous = signal.getsignal(signal.SIGALRM)
+        class Slow(io.BytesIO):
+            def read(self, _limit):
+                signal.raise_signal(signal.SIGALRM)
+        with self.assertRaises(TimeoutError):
+            accounts.sample(settings(), 1, lambda *_, **__: Slow())
+        self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+
     def test_configuration_bounds_and_address_lengths(self):
         good = settings()
         for changes in [{"accounts": []}, {"accounts": good["accounts"] * 2},

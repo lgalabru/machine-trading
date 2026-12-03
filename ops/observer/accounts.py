@@ -24,6 +24,8 @@ ACCOUNT_BYTES_MAX = 64 * 1024
 ARCHIVE_BYTES_MAX = 128 * 1024 * 1024
 HEADER_BYTES_MAX = 8192
 SAMPLES_MAX = 7 * 24 * 60
+# Entire request deadline, not just the socket's per-read timeout.
+REQUEST_SECONDS_MAX = 10
 BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 
@@ -64,7 +66,7 @@ def sample(settings, request_id, opener=urllib.request.urlopen):
         "params": [settings["accounts"], {"encoding": "base64", "commitment": "finalized"}],
     }).encode(), headers={"Content-Type": "application/json"})
     # One request, no application retry; an outage is an explicit gap in the archive.
-    with opener(request, timeout=10) as response:
+    with request_deadline(), opener(request, timeout=REQUEST_SECONDS_MAX) as response:
         payload = response.read(RESPONSE_BYTES_MAX + 1)
     if len(payload) > RESPONSE_BYTES_MAX:
         raise ValueError("RPC response exceeds bound")
@@ -82,6 +84,25 @@ def sample(settings, request_id, opener=urllib.request.urlopen):
         validate_account(account)
     assert len(accounts) <= ACCOUNTS_MAX
     return {"kind": "snapshot", "slot": slot, "accounts": accounts}
+
+
+def request_expired(_signal, _frame):
+    raise TimeoutError("observer request deadline exceeded")
+
+
+@contextlib.contextmanager
+def request_deadline():
+    # This standalone Unix worker runs requests on its main thread. An alarm
+    # bounds slow streaming responses that repeatedly satisfy socket timeouts.
+    if signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0):
+        raise RuntimeError("observer cannot share an existing alarm")
+    previous = signal.signal(signal.SIGALRM, request_expired)
+    signal.setitimer(signal.ITIMER_REAL, REQUEST_SECONDS_MAX)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def validate_account(account):
