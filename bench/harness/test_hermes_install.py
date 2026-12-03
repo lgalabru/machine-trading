@@ -1,6 +1,6 @@
 """Pinned source archives preserve identity and reject wrong installer bytes."""
 import sys
-import tarfile
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,8 +23,12 @@ class SourceTests(unittest.TestCase):
             install.validate_archive(archive, commit)
             with self.assertRaisesRegex(ValueError, 'wrong commit'):
                 install.validate_archive(archive, '0' * 40)
-            with tarfile.open(archive) as source:
-                source.extractall(root / 'trial', filter='data')
+            trial = root / 'trial'
+            trial.mkdir()
+            # Exercise the installer's tar path on this locally built fixture;
+            # the CI image's Python predates tarfile's extraction filters.
+            subprocess.run(['tar', '-xzf', str(archive), '-C', str(trial)],
+                           check=True, timeout=30)
             checkout = root / 'trial/hermes-agent'
             self.assertEqual(install.git('-C', checkout, 'rev-parse', 'HEAD'), commit)
             self.assertEqual(install.git('-C', checkout, 'status', '--porcelain'), '')
