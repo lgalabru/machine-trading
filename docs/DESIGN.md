@@ -313,7 +313,19 @@ smaller limit on smaller workers. Each separate verifier receives 12 GiB, enough
 for four sessions under the grader's conservative memory accounting. Agent
 containers retain their task resources. Existing runs can use
 `bench/harness/verifier_resources.py BATCH --hours 48` to raise only that batch's
-verifier memory without restarting trials. Each adjustment is recorded in the batch.
+verifier memory without restarting trials. A phase already running keeps the worker
+count it chose at startup, so this watcher alone cannot accelerate that phase.
+New verifiers need the larger limit before grading begins. Each adjustment is
+recorded in the batch.
+
+The grader drives each admitted session on Tokio's blocking thread pool. This
+lets CPU work in separate sessions run concurrently while the async runtime
+serves RPC and timers. The existing `--jobs`, bot-user and memory limits bound
+admission. We create owned inputs only when a worker slot opens. Completion
+order does not change scenario order, key derivation or scoring. Early stopping
+cancels and joins admitted workers before another grading phase begins. Cleanup
+has a two-minute deadline; exceeding it fails the grade. Dropping a grade also
+signals cancellation to its workers.
 
 Component anchors can reuse `--anchors-out` results through `--anchors-from`.
 A private worker cache keys entries by task configuration, test script and hidden
@@ -334,6 +346,16 @@ Per-trial `verifier/cache.json` records reuse and resources without publishing s
 
 Scheduling overrides apply when a Harbor job starts. An existing job does not
 reload its configuration file. We do not interrupt paid model work to apply them.
+
+Artifact-only recovery can select
+`pinned_grader_verifier:PinnedGraderVerifier` with explicit `grader_path`,
+`grader_sha256` and `grader_revision` arguments. This verifies the executable
+before upload and after installation in the separate verifier, then records
+both original and replacement hashes in `verifier/grader-override.json`.
+Published images and source attempts remain unchanged. Baseline caches are
+separated by executable hash. Recovery must establish score and trajectory
+parity before selecting a replacement; the adapter verifies identity, not
+semantic equivalence. Harbor retains the source agent output and cost record.
 
 ## Benchmark harness installation
 

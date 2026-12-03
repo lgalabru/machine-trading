@@ -6,12 +6,14 @@ import logging
 from pathlib import Path
 import sys
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mtx_verifier import CachedVerifier, DockerEnvironment, Verifier
 from verifier_cache import EVIDENCE
+from pinned_grader_verifier import PinnedGraderVerifier, executable_digest
 
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
@@ -79,6 +81,16 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             environment.upload_file.assert_not_called()
             self.assertIn("native process", json.loads((output / "cache.json").read_text())["reason"])
 
+    async def test_every_published_task_retains_its_grading_budget(self):
+        task_root = Path(__file__).resolve().parents[1] / "tasks"
+        with tempfile.TemporaryDirectory() as temporary:
+            for path in task_root.glob("*/task.toml"):
+                timeout = tomllib.loads(path.read_text())["verifier"]["timeout_sec"]
+                task = SimpleNamespace(config=SimpleNamespace(verifier=SimpleNamespace(timeout_sec=timeout)))
+                verifier = CachedVerifier(task=task, trial_paths=None,
+                    environment=MagicMock(spec=DockerEnvironment), cache_root=Path(temporary) / "cache")
+                self.assertEqual(verifier.execution_timeout_sec, timeout, str(path))
+
     async def test_agent_environment_is_rejected_before_any_exec(self):
         with tempfile.TemporaryDirectory() as temporary:
             environment = MagicMock(spec=DockerEnvironment)
@@ -88,6 +100,68 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "agent environment"):
                 await verifier.verify()
             environment.exec.assert_not_called()
+
+
+class PinnedGraderTests(unittest.IsolatedAsyncioTestCase):
+    def test_executable_read_has_an_exact_size_boundary(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'grader'
+            with patch('pinned_grader_verifier.GRADER_BYTES_MAX', 4), patch('pinned_grader_verifier.READ_BYTES', 2):
+                binary.write_bytes(b'1234')
+                self.assertEqual(executable_digest(binary), hashlib.sha256(b'1234').hexdigest())
+                binary.write_bytes(b'12345')
+                with self.assertRaisesRegex(ValueError, 'size bound'):
+                    executable_digest(binary)
+
+    async def test_override_is_verified_and_recorded_without_sharing_caches(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / 'grader'
+            binary.write_bytes(b'synthetic executable')
+            digest = executable_digest(binary)
+            environment = MagicMock(spec=DockerEnvironment)
+            environment.session_id = 'task__synthetic__verifier__trial'
+            responses = ['0' * 64, digest, None, digest]
+            environment.exec = AsyncMock(side_effect=[
+                SimpleNamespace(return_code=0, stdout=value) for value in responses])
+            environment.upload_file = AsyncMock()
+            verifier = PinnedGraderVerifier(grader_path=binary, grader_sha256=digest,
+                grader_revision='1' * 40, cache_root=root / 'cache',
+                task=SimpleNamespace(config=SimpleNamespace(verifier=SimpleNamespace(timeout_sec=14400))),
+                environment=environment, trial_paths=SimpleNamespace(verifier_dir=root / 'logs'))
+            self.assertEqual(verifier.cache_root.name, digest)
+            with patch.object(CachedVerifier, 'verify', AsyncMock(return_value='graded')):
+                self.assertEqual(await verifier.verify(), 'graded')
+            audit = json.loads((root / 'logs/grader-override.json').read_text())
+            self.assertEqual(audit['grader_sha256'], digest)
+            self.assertEqual(audit['original_sha256'], '0' * 64)
+            environment.upload_file.assert_awaited_once()
+
+    async def test_agent_and_changed_executable_are_rejected_before_grading(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / 'grader'
+            binary.write_bytes(b'synthetic executable')
+            environment = MagicMock(spec=DockerEnvironment)
+            environment.session_id = 'task__agent'
+            environment.exec = AsyncMock(return_value=SimpleNamespace(return_code=0, stdout='0' * 64))
+            environment.upload_file = AsyncMock()
+            options = dict(grader_path=binary, grader_sha256=executable_digest(binary),
+                grader_revision='1' * 40, cache_root=root / 'cache',
+                task=SimpleNamespace(config=SimpleNamespace(verifier=SimpleNamespace(timeout_sec=14400))),
+                environment=environment, trial_paths=None)
+            verifier = PinnedGraderVerifier(**options)
+            with self.assertRaisesRegex(ValueError, 'agent environment'):
+                await verifier.verify()
+            environment.exec.assert_not_called()
+            environment.session_id = 'task__verifier__trial'
+            with patch.object(CachedVerifier, 'verify', AsyncMock()) as grade:
+                with self.assertRaisesRegex(ValueError, 'uploaded grader digest mismatch'):
+                    await verifier.verify()
+                grade.assert_not_called()
+            binary.write_bytes(b'changed after pinning')
+            with self.assertRaisesRegex(ValueError, 'local grader digest mismatch'):
+                PinnedGraderVerifier(**options)
 
 
 if __name__ == "__main__":

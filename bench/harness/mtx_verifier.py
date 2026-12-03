@@ -20,8 +20,8 @@ class CachedVerifier(Verifier):
         # Published mtx images contain their immutable test script.
         super().__init__(skip_tests_upload=True, **kwargs)
         self.execution_timeout_sec = self.task.config.verifier.timeout_sec
-        if not 14400 <= self.execution_timeout_sec <= 18000:
-            raise ValueError("cached verifier requires the published four-to-five-hour grading budget")
+        if not 14400 <= self.execution_timeout_sec <= 21600:
+            raise ValueError("cached verifier requires the published four-to-six-hour grading budget")
         self.grading_slots = int(grading_slots)
         if not 1 <= self.grading_slots <= 128:
             raise ValueError("grading_slots must be between 1 and 128")
@@ -34,7 +34,8 @@ class CachedVerifier(Verifier):
         result = await self.environment.exec(command=command, user="root", timeout_sec=60)
         if result.return_code != 0:
             raise RuntimeError("verifier cache preparation failed")
-        return result.stdout.strip()
+        # Harbor represents successful commands with no output as None.
+        return result.stdout.strip() if result.stdout is not None else ""
 
     async def verify(self):
         if not isinstance(self.environment, DockerEnvironment):

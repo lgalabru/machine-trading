@@ -36,6 +36,7 @@ pub mod scenario_v2;
 pub mod scope;
 pub mod scoring;
 pub mod session;
+mod session_workers;
 pub mod simulated;
 pub mod snapshot;
 pub mod spot;

@@ -732,9 +732,9 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     if [ "{{cached}}" = 1 ]; then
       python3 -I -c 'import sys; assert 1 <= int(sys.argv[1]) <= 128' "{{grading_slots}}"
       export PYTHONPATH="$PWD/bench/harness${PYTHONPATH:+:$PYTHONPATH}"
-      # At most ten hours waiting for a cold cache and five for a slot.
+      # At most fourteen hours waiting for a cold cache and seven for a slot.
       # The adapter separately enforces the task's original grading deadline.
-      scheduling+=(--verifier mtx_verifier:CachedVerifier --verifier-kwarg "grading_slots={{grading_slots}}" --verifier-timeout-multiplier 6)
+      scheduling+=(--verifier mtx_verifier:CachedVerifier --verifier-kwarg "grading_slots={{grading_slots}}" --verifier-timeout-multiplier 8)
     else
       [ "{{cached}}" = 0 ] || { echo "cached must be 0 or 1" >&2; exit 1; }
     fi
