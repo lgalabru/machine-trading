@@ -66,7 +66,9 @@ jobs:
           just check-release
           python3 -I bench/test_release.py
       - name: Cached verifier preserves Harbor evidence
-        run: '"$(uv tool dir)/harbor/bin/python" -I bench/harness/test_mtx_verifier.py'
+        run: |
+          "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_mtx_verifier.py
+          "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_managed_job.py
       - name: Each oracle is its task's reference bot
         # The Justfile's `check-solution`: every source file, and the model
         # the bot reads, if any, for each task in bench/tasks/tasks.just.
