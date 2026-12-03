@@ -513,3 +513,27 @@ state before submission and bind receipts to the reserved transaction and quanti
 This pure kernel grants no signing authority. It is not yet a live pool profile.
 The existing live round-trip guard remains unchanged; DAMM v2 adapter support
 alone does not enable existing-inventory strategies in the live control API.
+
+## Managed benchmark lifecycle
+
+| Command | Contract |
+| --- | --- |
+| `just bench ...` | Default for new batches. Save a bounded trial plan before admitting work. |
+| `just bench-drain BATCH` | Persist a drain request and return immediately. Active trials continue. |
+| `just bench-status BATCH` | Report job states, active names, pending counts and whether each runner still holds its lock. |
+| `just bench-resume BATCH` | Require a completed managed shutdown, restore the original seed and proxy endpoint, and run only pending trials. |
+
+The job controller uses `running`, `draining`, `drained`, `complete` and
+`failed` states. Its direct CLI exits with code 75 after a successful drain;
+the batch recipes treat this as a resumable stop. A job is `drained` only when
+no admitted trial remains. Terminal failed attempts remain completed records;
+resume never silently retries them.
+
+`.mtx-plan.json` format 1 contains the original Harbor trial configurations.
+`.mtx-state.json` contains lifecycle state and counts, and `.mtx-drain` is the
+durable admission stop. `.mtx-lock` provides same-worker exclusion. Batch
+resume also holds `.mtx-batch-lock` and requires `.mtx-stopped`, which the
+launcher writes after all child jobs exit and its proxy is stopped. Controllers
+do not persist process environments or proxy secrets. Plan compatibility and complete
+trial records are checked before Harbor's resume initialization can remove
+anything. The original Harbor configuration and lock checks remain enabled.

@@ -357,6 +357,41 @@ separated by executable hash. Recovery must establish score and trajectory
 parity before selecting a replacement; the adapter verifies identity, not
 semantic equivalence. Harbor retains the source agent output and cost record.
 
+## Benchmark drain and resume
+
+New `just bench` runs use `managed_job.py` around pinned Harbor 0.25.0.
+`just bench-drain BATCH` closes admission. Each admitted trial finishes its
+agent, verifier, artifact collection and existing retry policy. Waiting
+verification remains part of that admitted trial. Nothing is killed to meet a
+drain deadline. `just bench-status BATCH` reports active and pending work.
+
+The dispatcher creates at most the configured number of trial tasks. It records
+an atomic original trial plan before admission, and checkpoints lifecycle state
+separately from Harbor's results. A drained job retains an unset `finished_at`;
+we do not publish partial work as a completed job. SIGINT and SIGTERM request
+this same drain, including repeated signals. The batch launcher keeps its API
+proxy alive until its jobs exit.
+
+`just bench-resume BATCH` runs on the same worker and matching checkout. It
+restores the original evaluation seed, proxy address, task configuration and
+pending trial names. Fresh proxy credentials are issued only to resumed agents.
+Completed trial records, including failures, are retained without rerunning
+model work. Existing trajectories and costs are not rewritten or counted again.
+The resumed batch is scanned for provider-key leaks before its scan marker is
+renewed. Reporting and publication remain separate commands after resume.
+
+An exclusive job lock rejects overlapping runners. Changed plans, incomplete
+trial records and missing batch jobs are errors, never a reason to delete
+artifacts. Forced kills and machine failures cannot finish active work; resume
+refuses such incomplete records for explicit recovery. This is checkpointing
+between trials, not inside a model call or simulation session.
+
+The current legacy launchers and standalone recovery scripts do not acquire
+these controls retroactively. Drain refuses an unmanaged batch. We leave them
+running until an explicit, separately validated migration. Passing `0` for the
+final `graceful` recipe argument retains the legacy launcher for operators that
+need it.
+
 ## Benchmark harness installation
 
 Hermes installation uses a pinned source archive cached once per worker under
@@ -483,3 +518,24 @@ intent, completed target quantities, realized proceeds and failed-attempt costs.
 Rejected valuations leave state unchanged. The kernel does not persist, sign or
 submit. Its host must bind the policy and state to durable receipt accounting
 before an existing-inventory deployment can use it.
+
+## Prime benchmark publication
+
+Harbor remains the task registry and evaluation runner. Prime mirrors its
+immutable dataset releases and the public result tables. The release workflow
+publishes a Verifiers adapter after Harbor succeeds. The bench publication
+workflow imports results after the result manifest reaches its results branch.
+Neither operation runs inference, training or benchmark compute.
+
+`ops/prime/publish.py` binds the Prime package version to the Harbor dataset
+digest. Result imports validate task digests, trial counts and mean rewards
+against the published release manifest. Samples contain original task prompts,
+stable task IDs, rollout numbers, rewards and provenance. Full conversations
+and artifacts remain in the existing public result archive and review links.
+
+Each import has a content-derived identity. Retries discover and verify existing
+records before enabling public leaderboard visibility. Partial uploads fail
+without appending duplicate samples. Workflow concurrency serializes publishers;
+local operators must likewise run only one publisher at a time. Existing Prime
+versions with a different dataset digest fail instead of being overwritten.
+See [publication operations](development.md#prime-publication).

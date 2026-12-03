@@ -651,9 +651,15 @@ release-publish:
 # A provider that refuses an agent for quota or credit stops the whole
 # batch at once: its other agents would be cut off too, and a cut-off trial
 # can't be ranked. The batch is marked (.stopped) and gets no report.
-bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-2" k="5" n="3" version="" limit="1" together="0" effort="" agents="" cached="0" grading_slots="24":
+bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-2" k="5" n="3" version="" limit="1" together="0" effort="" agents="" cached="0" grading_slots="24" graceful="1":
     #!/usr/bin/env bash
     set -euo pipefail
+    [[ "{{graceful}}" = 0 || "{{graceful}}" = 1 ]] || { echo "graceful must be 0 or 1"; exit 1; }
+    harbor_python="$(dirname "$(readlink -f "$(command -v harbor)")")/python"
+    runner=(harbor run)
+    if [ "{{graceful}}" = 1 ]; then
+      runner=("$harbor_python" "$PWD/bench/harness/managed_job.py" run)
+    fi
     python3 -I bench/check_release.py
     if [ -n "{{version}}" ]; then
       [ "{{version}}" = "{{tag}}" ] || { echo "use the matching release checkout for {{version}}" >&2; exit 1; }
@@ -738,8 +744,8 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     else
       [ "{{cached}}" = 0 ] || { echo "cached must be 0 or 1" >&2; exit 1; }
     fi
-    python3 -I -c 'import json,sys; p,a,c,g=sys.argv[1:]; data=json.load(open(p)); data.update(agent_concurrent=int(a) if a else None, anchor_cache=c == "1", grading_slots=int(g) if c == "1" else None); json.dump(data,open(p,"w"),indent=2)' \
-      "$batch/batch.json" "{{agents}}" "{{cached}}" "{{grading_slots}}"
+    python3 -I -c 'import json,sys; p,a,c,g,h=sys.argv[1:]; data=json.load(open(p)); data.update(graceful=h == "1", agent_concurrent=int(a) if a else None, anchor_cache=c == "1", grading_slots=int(g) if c == "1" else None); json.dump(data,open(p,"w"),indent=2)' \
+      "$batch/batch.json" "{{agents}}" "{{cached}}" "{{grading_slots}}" "{{graceful}}"
     # A screen with native harnesses on guarded tasks is stamped before its
     # first trial: an interrupted batch is still unguarded.
     if [ -n "$unguarded" ]; then
@@ -761,14 +767,14 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
       case "$model" in
         native:openai/*)
           model="${model#native:}"
-          harbor run -y -d "$dataset" -a codex -m "$model" -k {{k}} -n {{n}} -o "$batch" \
+          "${runner[@]}" -y -d "$dataset" -a codex -m "$model" -k {{k}} -n {{n}} -o "$batch" --job-name "model-$2" \
             --agent-timeout-multiplier {{limit}} "${effort[@]}" "${scheduling[@]}" \
             --allow-agent-host api.openai.com --allow-agent-host chatgpt.com \
             --ak version={{codex}} --ak web_search=disabled --ak disable_web_search=true
           ;;
         native:*)
           model="${model#native:}"
-          harbor run -y -d "$dataset" -a claude-code -m "anthropic/${model#anthropic/}" -k {{k}} -n {{n}} -o "$batch" \
+          "${runner[@]}" -y -d "$dataset" -a claude-code -m "anthropic/${model#anthropic/}" -k {{k}} -n {{n}} -o "$batch" --job-name "model-$2" \
             --agent-timeout-multiplier {{limit}} "${effort[@]}" "${scheduling[@]}" \
             --allow-agent-host api.anthropic.com \
             --ak version={{claude_code}} \
@@ -784,7 +790,7 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
           mapfile -t route < <(python3 -I bench/harness/models.py args "${model#hermes:}" "$proxy_url")
           MTX_PROXY_TOKEN="$(python3 -I bench/harness/models.py token "${model#hermes:}")" \
           env "${unset_keys[@]}" PYTHONPATH="$PWD/bench/harness${PYTHONPATH:+:$PYTHONPATH}" \
-          harbor run -y -d "$dataset" -a mtx_hermes:Hermes "${route[@]}" -k {{k}} -n {{n}} -o "$batch" \
+          "${runner[@]}" -y -d "$dataset" -a mtx_hermes:Hermes "${route[@]}" -k {{k}} -n {{n}} -o "$batch" --job-name "model-$2" \
             --agent-timeout-multiplier {{limit}} "${effort[@]}" "${scheduling[@]}" \
             --allow-agent-host "$(proxy_host)" \
             --ak version={{hermes}}
@@ -800,9 +806,9 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
           { echo "refused: $(grep -hoE "$refused" "$hit" | head -1)"; echo "in: $hit"; date -u +%FT%TZ; } > "$batch/.stopped"
           # INT first, for a clean stop; TERM for what's left: a run started
           # in the background (together=1) ignores INT.
-          pkill -INT -f -- "harbor run .* -o $batch" || true
+          pkill -INT -f -- "(harbor run|managed_job.py run).* -o $batch" || true
           sleep 30
-          pkill -TERM -f -- "harbor run .* -o $batch" || true
+          pkill -TERM -f -- "(harbor run|managed_job.py run).* -o $batch" || true
           exit 0
         fi
       done
@@ -817,6 +823,7 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
       scanned=1
       [ -z "$unguarded" ] || python3 -I bench/harness/models.py fetch-scan "$batch" || true
       kill "$watcher" ${proxy:+"$proxy"} 2> /dev/null || true
+      wait "$watcher" ${proxy:+"$proxy"} 2> /dev/null || true
       if python3 -I bench/harness/models.py scan "$batch" > "$batch/.scan" 2>&1; then
         mv "$batch/.scan" "$batch/.scan-passed"
       else
@@ -852,19 +859,45 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
       [ -s "$batch/.proxy" ] || { echo "the key proxy didn't start:"; cat "$batch/proxy.log"; exit 1; }
       proxy_url="$(cat "$batch/.proxy")"
     fi
+    # A drain request survives a signal interrupting Bash's wait builtin.
+    request_drain() {
+      if [ "{{graceful}}" = 1 ]; then
+        "$harbor_python" -I bench/harness/managed_job.py drain "$batch"
+      fi
+    }
+    wait_model() {
+      local pid="$1" code=0
+      for _ in $(seq 128); do
+        code=0
+        wait "$pid" || code=$?
+        kill -0 "$pid" 2>/dev/null || return "$code"
+      done
+      # Repeated signals never escalate to killing paid work.
+      trap '' INT TERM
+      wait "$pid"
+    }
+    if [ "{{graceful}}" = 1 ]; then trap request_drain INT TERM; fi
     status=0
+    model_number=0
     if [ "{{together}}" = 1 ]; then
       pids=()
       for model in {{models}}; do
-        run_model "$model" & pids+=("$!")
+        # Drain still saves later model plans, without racing task-cache setup.
+        if [ -e "$batch/.mtx-drain" ] && [ "$model_number" -gt 0 ]; then
+          wait_model "${pids[$((model_number - 1))]}" || status=1
+        fi
+        model_number=$((model_number + 1))
+        run_model "$model" "$model_number" & pids+=("$!")
         # Two runs starting at once can race on Harbor's task cache.
-        sleep 60
+        if [ ! -e "$batch/.mtx-drain" ]; then sleep 60 & wait "$!" || true; fi
       done
-      for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+      for pid in "${pids[@]}"; do wait_model "$pid" || status=1; done
     else
       for model in {{models}}; do
         [ -e "$batch/.stopped" ] && break
-        run_model "$model" || status=1
+        model_number=$((model_number + 1))
+        run_model "$model" "$model_number" &
+        wait_model "$!" || status=1
       done
     fi
     # Every Hermes trial's trajectory and model cost, now that Harbor is done
@@ -875,6 +908,13 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
       "$harbor_python" -I bench/harness/finish_trials.py "$batch" || status=1
     fi
     scan_batch || exit 1
+    if [ "{{graceful}}" = 1 ]; then
+      PYTHONPATH="$PWD/bench/harness" "$harbor_python" -c 'import sys,time; from pathlib import Path; from managed_job import write_json; write_json(Path(sys.argv[1])/".mtx-stopped", {"stopped_at":time.time()})' "$batch"
+      if [ ! -e "$batch/.stopped" ] && grep -q '"state": "drained"' "$batch"/*/.mtx-state.json 2>/dev/null; then
+        echo "drained safely: just bench-resume $batch"
+        exit 0
+      fi
+    fi
     if [ -e "$batch/.stopped" ]; then
       echo "stopped: a provider refused an agent for quota or credit; no trial of this batch can be ranked"
       cat "$batch/.stopped"
@@ -892,6 +932,32 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     else
       echo "publish it: just publish $batch {{version}}"
     fi
+
+# Stop admission; active trials finish through grading and artifact collection.
+bench-drain batch:
+    "$(dirname "$(readlink -f "$(command -v harbor)")")/python" -I bench/harness/managed_job.py drain "{{batch}}"
+
+bench-status batch:
+    "$(dirname "$(readlink -f "$(command -v harbor)")")/python" -I bench/harness/managed_job.py status "{{batch}}"
+
+# Resume the same managed batch, including its original seed and proxy endpoint.
+bench-resume batch:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    set -a
+    [ -f .env ] && . ./.env
+    [ -f ~/.machine-trading.env ] && . ~/.machine-trading.env
+    set +a
+    harbor_python="$(dirname "$(readlink -f "$(command -v harbor)")")/python"
+    rm -f "{{batch}}/.scan-passed"
+    "$harbor_python" -I bench/harness/resume_batch.py "{{batch}}"
+    "$harbor_python" -I bench/harness/finish_trials.py "{{batch}}"
+    if ! python3 -I bench/harness/models.py scan "{{batch}}" > "{{batch}}/.scan-resume"; then
+      mv "{{batch}}/.scan-resume" "{{batch}}/.quarantined"
+      echo "resumed batch failed its secret scan; see .quarantined"
+      exit 1
+    fi
+    mv "{{batch}}/.scan-resume" "{{batch}}/.scan-passed"
 
 # Check each model's name and key with a 1-token request: names from
 # bench/harness/models.toml, or `provider/model`. Reads the keys as `bench` does.
