@@ -122,6 +122,12 @@ jobs:
 
   rust:
     needs: ci-image
+    # Feature builds and fork snapshots share a finite runner disk. Keep
+    # assertions and overflow checks, but omit symbols and incremental state.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     runs-on: ubuntu-latest
     # A run with no build cache takes about 80 minutes, then saves a 6 GB
     # cache: at 90 the save was cut off, so the next run was as cold.
@@ -146,6 +152,11 @@ jobs:
         if: needs.ci-image.outputs.prebuilt != 'true'
         run: bash bench/ci/setup.sh
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Do not restore the previous symbol-heavy cache onto the runner.
+          key: rust-no-debug-v1
+      - name: Record disk budget
+        run: df -h . /tmp
       - name: Format
         run: cargo +nightly fmt --all -- --check
       - name: Clippy
@@ -216,6 +227,8 @@ jobs:
           just --justfile bots/tx-probe/Justfile build
           MTX_TEST_TX_PROBE_WASM="$PWD/bots/tx-probe/bot.wasm" \
             cargo test -p mtx-grader txlayer::live -- --ignored
+      - name: Record disk before fork integration tests
+        run: df -h . /tmp
       - name: Geyser plugin
         # The plugin a validator loads (docs/rfd/0004-strategies-on-mainnet.md)
         # is loaded into a flash-crash and a market-making session's surfnet:
