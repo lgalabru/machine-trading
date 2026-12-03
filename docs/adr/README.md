@@ -29,3 +29,5 @@ change a decision, supersede its record rather than editing it.
 | [0015](0015-bound-live-pool-execution-to-atomic-round-trips.md) | Bound live pool execution to atomic round trips | accepted |
 
 | [0016](0016-share-declared-balance-observations.md) | Share declared balance observations | accepted |
+
+| [0022](0022-renew-time-windows-without-resetting-authority.md) | Renew time windows without resetting execution budgets | accepted |
