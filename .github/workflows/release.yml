@@ -168,3 +168,11 @@ jobs:
             echo "- Dataset: \`solana-foundation/machine-trading@$VERSION\` on Harbor"
             echo "- Pins: [open a pull request](https://github.com/$GITHUB_REPOSITORY/compare/main...release/$VERSION?expand=1) from \`release/$VERSION\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  prime:
+    needs: [check, publish]
+    uses: ./.github/workflows/prime.yml
+    with:
+      mode: dataset
+      version: ${{ needs.check.outputs.version }}
+    secrets: inherit

@@ -94,6 +94,14 @@ pub struct RoleKeys<'a> {
 }
 
 impl<'a> RoleKeys<'a> {
+    /// Own the same key derivation inputs while a worker outlives this borrow.
+    pub(crate) fn owned(self) -> OwnedRoleKeys {
+        OwnedRoleKeys {
+            keys: self.keys.clone(),
+            role: self.role,
+        }
+    }
+
     /// The keys of the `index`th session, on `scenario`. Its keypairs are
     /// the role's own, but the world's randomness (see
     /// [`SessionKeyring::seed`]) is the scenario's, whichever role plays it:
@@ -108,6 +116,17 @@ impl<'a> RoleKeys<'a> {
                 .keys
                 .session(&format!("{}/{index}/{scenario}", self.role))
         }
+    }
+}
+
+pub(crate) struct OwnedRoleKeys {
+    keys: SessionKeys,
+    role: &'static str,
+}
+
+impl OwnedRoleKeys {
+    pub(crate) fn session(&self, index: usize, scenario: &str) -> SessionKeyring<'_> {
+        self.keys.role(self.role).session(index, scenario)
     }
 }
 
@@ -217,6 +236,26 @@ fn digest(parts: &[&[u8]]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+
+    #[test]
+    fn owned_roles_preserve_every_key_and_strategy_seed() {
+        let keys = super::SessionKeys::from_eval_seed(b"synthetic-worker-parity-seed")
+            .salt_strategy_seeds();
+        for role in ["bot", "reference", "informed", "nop"] {
+            let borrowed = keys.role(role);
+            let owned = borrowed.owned();
+            for index in 0..3 {
+                let a = borrowed.session(index, "scenario");
+                let b = owned.session(index, "scenario");
+                assert_eq!(
+                    a.keypair("taker", 1).to_bytes(),
+                    b.keypair("taker", 1).to_bytes()
+                );
+                assert_eq!(a.seed("flow", 2), b.seed("flow", 2));
+                assert_eq!(a.strategy_seed("scenario"), b.strategy_seed("scenario"));
+            }
+        }
+    }
 
     use solana_signer::Signer;
 

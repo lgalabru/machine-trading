@@ -1628,6 +1628,36 @@ async fn run_sessions(
     keys: RoleKeys<'_>,
     rules: session::Rules,
 ) -> Result<Vec<SessionReport>> {
+    let first_bot_user = bot_users.start;
+    let (components, jobs) = session_parallelism(bot_dir, bot_users)?;
+    std::fs::create_dir_all(log_dir).map_err(io_error(log_dir))?;
+    raise_open_file_limit();
+    let free = std::sync::Arc::new(std::sync::Mutex::new(if components {
+        Vec::new()
+    } else {
+        (first_bot_user..first_bot_user + jobs).rev().collect()
+    }));
+    let pending = scenarios
+        .iter()
+        .enumerate()
+        .map(|(index, scenario)| SessionWork {
+            index,
+            scenario: scenario.clone(),
+            snapshot_dir: snapshot_dir.to_owned(),
+            bot_dir: bot_dir.to_owned(),
+            bot_log: log_dir.join(format!("{}.log", scenario.name)),
+            regime: regimes.and_then(|values| values.get(index)).cloned(),
+            trusted,
+            observer: observer.clone(),
+            host: host.clone(),
+            keys: keys.owned(),
+            rules,
+            free: free.clone(),
+        });
+    collect_sessions(pending, jobs, scenarios.len(), stop_on_disqualify).await
+}
+
+fn session_parallelism(bot_dir: &Path, bot_users: std::ops::Range<usize>) -> Result<(bool, usize)> {
     let (first_bot_user, jobs) = (bot_users.start, bot_users.len());
     let components = crate::wasm::component_in(bot_dir).is_some();
     let most = if components {
@@ -1665,67 +1695,96 @@ async fn run_sessions(
     } else {
         jobs
     };
-    std::fs::create_dir_all(log_dir).map_err(io_error(log_dir))?;
-    raise_open_file_limit();
-    // The bot users free for a process bot's sessions: each takes one while
-    // it runs, so the ones running at once never share.
-    let free = std::sync::Mutex::new(if components {
-        Vec::new()
-    } else {
-        (first_bot_user..first_bot_user + jobs).rev().collect()
-    });
-    let sessions = futures::stream::iter(scenarios.iter().enumerate())
-        .map(|(index, scenario)| {
-            let observer = observer.clone();
-            let host = host.clone();
-            let free = &free;
-            async move {
-            let bot_log = log_dir.join(format!("{}.log", scenario.name));
-            let user = UserSlot::take(free);
-            let run = || {
-                session::run(SessionOptions {
-                    snapshot_dir,
-                    scenario,
-                    bot_dir,
-                    bot_log: &bot_log,
-                    slot: user.slot,
-                    regime: regimes.and_then(|r| r.get(index)).map(String::as_str),
-                    cranks: None,
-                    trusted,
-                    observer: observer.clone(),
-                    keys: keys.session(index, &scenario.name),
-                    rules,
-                    host: host.clone(),
-                })
-            };
-            // Another grade on this machine may use the same bot user, and
-            // a session's end kills everything its user runs: hold the user
-            // while the session runs.
-            let _held = match user.slot {
-                Some(slot) => match session::BotUserLock::acquire(session::BOT_USERS[slot]).await {
-                    Ok(held) => Some(held),
-                    Err(error) => return (index, Err(error)),
-                },
-                None => None,
-            };
-            // A session whose setup fails on the machine (a request to its
-            // own surfnet that can't get through on a loaded host) runs once
-            // more, from a fresh surfnet. Its bot hadn't started, so it sees
-            // the session once either way. A second failure fails the grade.
-            let report = match run().await {
-                Err(Error::Setup(error)) if is_transient(&error) => {
-                    warn!(scenario = scenario.name, %error, "session setup failed on the machine; running it again");
-                    run().await
+    assert!((1..=most).contains(&jobs));
+    Ok((components, jobs))
+}
+
+async fn collect_sessions(
+    mut pending: impl Iterator<Item = SessionWork>,
+    jobs: usize,
+    count: usize,
+    stop_on_disqualify: bool,
+) -> Result<Vec<SessionReport>> {
+    let mut workers = crate::session_workers::SessionWorkers::new(jobs);
+    for work in pending.by_ref().take(jobs) {
+        workers.spawn(move || async move { (work.index, work.run().await) });
+    }
+    let sessions = futures::stream::unfold(
+        (&mut workers, &mut pending),
+        |(workers, pending)| async move {
+            let joined = workers.next().await?;
+            let report = match joined {
+                Ok(report) => {
+                    if let Some(work) = pending.next() {
+                        workers.spawn(move || async move { (work.index, work.run().await) });
+                    }
+                    report
                 }
-                done => done,
+                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+                Err(error) => (0, Err(Error::SessionWorker(error))),
             };
-            (index, report)
+            Some((report, (workers, pending)))
+        },
+    );
+    let result = in_order(sessions, count, stop_on_disqualify).await;
+    // A trusted process turn is bounded at two minutes. Cleanup gets the
+    // same ceiling; a stuck teardown must fail rather than publish a grade.
+    const CLEANUP_WALL: std::time::Duration = std::time::Duration::from_secs(120);
+    tokio::time::timeout(CLEANUP_WALL, workers.shutdown())
+        .await
+        .map_err(|_| Error::Timeout("session worker cleanup".into()))?;
+    result
+}
+
+/// A worker owns its inputs so cancellation cannot leave borrowed grade data
+/// on a CPU thread. Only admitted sessions are cloned, never the whole queue.
+struct SessionWork {
+    index: usize,
+    scenario: Scenario,
+    snapshot_dir: std::path::PathBuf,
+    bot_dir: std::path::PathBuf,
+    bot_log: std::path::PathBuf,
+    regime: Option<String>,
+    trusted: bool,
+    observer: Option<std::sync::Arc<dyn crate::wasm::StepObserver>>,
+    host: Option<std::sync::Arc<dyn session::TurnHost>>,
+    keys: crate::keys::OwnedRoleKeys,
+    rules: session::Rules,
+    free: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+}
+
+impl SessionWork {
+    async fn run(self) -> Result<SessionReport> {
+        let user = UserSlot::take(&self.free);
+        let _held = match user.slot {
+            Some(slot) => Some(session::BotUserLock::acquire(session::BOT_USERS[slot]).await?),
+            None => None,
+        };
+        let run = || {
+            session::run(SessionOptions {
+                snapshot_dir: &self.snapshot_dir,
+                scenario: &self.scenario,
+                bot_dir: &self.bot_dir,
+                bot_log: &self.bot_log,
+                slot: user.slot,
+                regime: self.regime.as_deref(),
+                cranks: None,
+                trusted: self.trusted,
+                observer: self.observer.clone(),
+                keys: self.keys.session(self.index, &self.scenario.name),
+                rules: self.rules,
+                host: self.host.clone(),
+            })
+        };
+        match run().await {
+            // Setup retries occur before the bot has observed the session.
+            Err(Error::Setup(error)) if is_transient(&error) => {
+                warn!(scenario = self.scenario.name, %error, "session setup failed on the machine; running it again");
+                run().await
+            }
+            result => result,
         }
-        })
-        // A new session starts whenever any one ends: a long session doesn't
-        // hold up the ones behind it.
-        .buffer_unordered(jobs);
-    in_order(sessions, scenarios.len(), stop_on_disqualify).await
+    }
 }
 
 /// What a component's session may take in memory beyond the strategy's own

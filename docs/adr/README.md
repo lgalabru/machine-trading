@@ -33,4 +33,7 @@ change a decision, supersede its record rather than editing it.
 | [0019](0019-align-product-and-harbor-release-identities.md) | Align product and Harbor release identities | accepted |
 | [0020](0020-cache-pinned-hermes-source-per-worker.md) | Cache pinned Hermes source per benchmark worker | accepted |
 | [0021](0021-reuse-component-baselines-with-their-evidence.md) | Reuse component baselines with their evidence | accepted |
-| [0022](0022-renew-time-windows-without-resetting-authority.md) | Renew time windows without resetting execution budgets | accepted |
+| [0024](0024-renew-time-windows-without-resetting-authority.md) | Renew time windows without resetting execution budgets | accepted |
+
+| [0022](0022-drive-grading-sessions-on-bounded-cpu-workers.md) | Drive grading sessions on bounded CPU workers | accepted |
+| [0023](0023-drain-benchmarks-at-trial-boundaries.md) | Drain benchmarks at trial boundaries | accepted |

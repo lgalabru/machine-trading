@@ -318,6 +318,15 @@ count it chose at startup, so this watcher alone cannot accelerate that phase.
 New verifiers need the larger limit before grading begins. Each adjustment is
 recorded in the batch.
 
+The grader drives each admitted session on Tokio's blocking thread pool. This
+lets CPU work in separate sessions run concurrently while the async runtime
+serves RPC and timers. The existing `--jobs`, bot-user and memory limits bound
+admission. We create owned inputs only when a worker slot opens. Completion
+order does not change scenario order, key derivation or scoring. Early stopping
+cancels and joins admitted workers before another grading phase begins. Cleanup
+has a two-minute deadline; exceeding it fails the grade. Dropping a grade also
+signals cancellation to its workers.
+
 Component anchors can reuse `--anchors-out` results through `--anchors-from`.
 A private worker cache keys entries by task configuration, test script and hidden
 seed digest. The grader independently verifies its executable, snapshot, drawn
@@ -337,6 +346,51 @@ Per-trial `verifier/cache.json` records reuse and resources without publishing s
 
 Scheduling overrides apply when a Harbor job starts. An existing job does not
 reload its configuration file. We do not interrupt paid model work to apply them.
+
+Artifact-only recovery can select
+`pinned_grader_verifier:PinnedGraderVerifier` with explicit `grader_path`,
+`grader_sha256` and `grader_revision` arguments. This verifies the executable
+before upload and after installation in the separate verifier, then records
+both original and replacement hashes in `verifier/grader-override.json`.
+Published images and source attempts remain unchanged. Baseline caches are
+separated by executable hash. Recovery must establish score and trajectory
+parity before selecting a replacement; the adapter verifies identity, not
+semantic equivalence. Harbor retains the source agent output and cost record.
+
+## Benchmark drain and resume
+
+New `just bench` runs use `managed_job.py` around pinned Harbor 0.25.0.
+`just bench-drain BATCH` closes admission. Each admitted trial finishes its
+agent, verifier, artifact collection and existing retry policy. Waiting
+verification remains part of that admitted trial. Nothing is killed to meet a
+drain deadline. `just bench-status BATCH` reports active and pending work.
+
+The dispatcher creates at most the configured number of trial tasks. It records
+an atomic original trial plan before admission, and checkpoints lifecycle state
+separately from Harbor's results. A drained job retains an unset `finished_at`;
+we do not publish partial work as a completed job. SIGINT and SIGTERM request
+this same drain, including repeated signals. The batch launcher keeps its API
+proxy alive until its jobs exit.
+
+`just bench-resume BATCH` runs on the same worker and matching checkout. It
+restores the original evaluation seed, proxy address, task configuration and
+pending trial names. Fresh proxy credentials are issued only to resumed agents.
+Completed trial records, including failures, are retained without rerunning
+model work. Existing trajectories and costs are not rewritten or counted again.
+The resumed batch is scanned for provider-key leaks before its scan marker is
+renewed. Reporting and publication remain separate commands after resume.
+
+An exclusive job lock rejects overlapping runners. Changed plans, incomplete
+trial records and missing batch jobs are errors, never a reason to delete
+artifacts. Forced kills and machine failures cannot finish active work; resume
+refuses such incomplete records for explicit recovery. This is checkpointing
+between trials, not inside a model call or simulation session.
+
+The current legacy launchers and standalone recovery scripts do not acquire
+these controls retroactively. Drain refuses an unmanaged batch. We leave them
+running until an explicit, separately validated migration. Passing `0` for the
+final `graceful` recipe argument retains the legacy launcher for operators that
+need it.
 
 ## Benchmark harness installation
 
@@ -447,3 +501,24 @@ The status API exposes expiration separately from strategy stepping.
 This is a control-plane operation: one bounded state validation and durable
 append. Trading adds only an optional deadline comparison, with no new RPC,
 allocation or model invocation. The shared fee gates remain authoritative.
+
+## Prime benchmark publication
+
+Harbor remains the task registry and evaluation runner. Prime mirrors its
+immutable dataset releases and the public result tables. The release workflow
+publishes a Verifiers adapter after Harbor succeeds. The bench publication
+workflow imports results after the result manifest reaches its results branch.
+Neither operation runs inference, training or benchmark compute.
+
+`ops/prime/publish.py` binds the Prime package version to the Harbor dataset
+digest. Result imports validate task digests, trial counts and mean rewards
+against the published release manifest. Samples contain original task prompts,
+stable task IDs, rollout numbers, rewards and provenance. Full conversations
+and artifacts remain in the existing public result archive and review links.
+
+Each import has a content-derived identity. Retries discover and verify existing
+records before enabling public leaderboard visibility. Partial uploads fail
+without appending duplicate samples. Workflow concurrency serializes publishers;
+local operators must likewise run only one publisher at a time. Existing Prime
+versions with a different dataset digest fail instead of being overwritten.
+See [publication operations](development.md#prime-publication).

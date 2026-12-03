@@ -1,4 +1,4 @@
-# ADR 0022: Renew time windows without resetting execution budgets
+# ADR 0024: Renew time windows without resetting execution budgets
 
 Status: accepted (2026-12-03)
 
