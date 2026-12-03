@@ -318,6 +318,15 @@ count it chose at startup, so this watcher alone cannot accelerate that phase.
 New verifiers need the larger limit before grading begins. Each adjustment is
 recorded in the batch.
 
+The grader drives each admitted session on Tokio's blocking thread pool. This
+lets CPU work in separate sessions run concurrently while the async runtime
+serves RPC and timers. The existing `--jobs`, bot-user and memory limits bound
+admission. We create owned inputs only when a worker slot opens. Completion
+order does not change scenario order, key derivation or scoring. Early stopping
+cancels and joins admitted workers before another grading phase begins. Cleanup
+has a two-minute deadline; exceeding it fails the grade. Dropping a grade also
+signals cancellation to its workers.
+
 Component anchors can reuse `--anchors-out` results through `--anchors-from`.
 A private worker cache keys entries by task configuration, test script and hidden
 seed digest. The grader independently verifies its executable, snapshot, drawn

@@ -4,6 +4,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("session worker: {0}")]
+    SessionWorker(#[from] tokio::task::JoinError),
     #[error(transparent)]
     Kit(#[from] mtx_kit::Error),
     #[error(transparent)]
