@@ -63,6 +63,13 @@ impl Store {
     }
 
     pub fn read(&self) -> Result<Option<Vec<u8>>, String> {
+        self.read_bounded(SNAPSHOT_BYTES_MAX)
+    }
+
+    pub fn read_bounded(&self, limit: u64) -> Result<Option<Vec<u8>>, String> {
+        if limit == 0 || limit > SNAPSHOT_BYTES_MAX {
+            return Err("invalid risk snapshot read bound".into());
+        }
         let file = match File::open(&self.path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -77,10 +84,10 @@ impl Store {
             Err(error) => return Err(error.to_string()),
         };
         let mut bytes = Vec::new();
-        file.take(SNAPSHOT_BYTES_MAX + 1)
+        file.take(limit + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
-        if bytes.len() as u64 > SNAPSHOT_BYTES_MAX {
+        if bytes.len() as u64 > limit {
             return Err("risk snapshot too large".into());
         }
         Ok(Some(bytes))

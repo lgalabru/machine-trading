@@ -553,3 +553,48 @@ launcher writes after all child jobs exit and its proxy is stopped. Controllers
 do not persist process environments or proxy secrets. Plan compatibility and complete
 trial records are checked before Harbor's resume initialization can remove
 anything. The original Harbor configuration and lock checks remain enabled.
+
+## Inventory-cycle transition kernel
+
+`mtx_core::inventory_cycle` describes one exact-input inventory cycle. `Policy`
+binds the wallet, inventory mint, settlement mint and caller-supplied buy limits.
+All quantities use each token's smallest integer units. Policy is immutable
+across recovery. It starts flat and cannot adopt an existing wallet position.
+
+`State::reserved` returns a successor with one pending `Intent`, bound to the
+exact signed transaction digest, sequence and last valid block height. A fresh
+wallet snapshot supplies available input. A buy requires flat inventory. A sell
+cannot exceed the held quantity. Buys consume lifetime attempt and input quotas
+at reservation; failure and expiry do not refund them. Buy exhaustion does not
+block an inventory exit. A pending intent prevents any further reservation.
+
+`State::settled` accepts exact finalized input/output deltas, a finalized failure,
+or independently verified absence after blockhash expiry. RPC timeouts and missing
+history are not expiry evidence. Finalized slots strictly increase between distinct
+receipts. Repeating the last identical receipt is idempotent, including while the
+next intent is pending. Conflicting receipts leave the reservation unresolved.
+Partial exits allocate cost basis with integer floor rounding; the final exit
+consumes the remainder. Realized settlement-token results exclude native fees.
+
+`checkpoint` and `restore` use a versioned record bounded to 8 KiB. Recovery checks
+policy identity and structural invariants. This is not a cryptographic integrity
+check: the host must protect the storage directory and independently verify receipts.
+
+`mtx_runtime::live::risk::InventoryCycle` persists successors using the existing
+process lock, atomic replacement and file/directory synchronization. An I/O fault
+latches the instance closed until recovery. A missing snapshot for an existing lock
+cannot create a fresh ledger. Reserving returns only after persistence succeeds.
+
+This API is not connected to `PoolsSpec` or live strategy control. It grants no
+signing authority. Integration must still verify exact route instructions, complete
+wallet-owned deltas, intermediate-token residuals, quote freshness, wallet
+exclusivity, fees and exit reserves through the shared risk authority. Its pending
+intent must be durable before fee admission and transmission. Recovery must
+reconcile that intent even if a crash preceded fee admission or transmission.
+
+`InventoryCycle::settle_accounting` adapts the shared finalized wallet receipt.
+It nets movements across all wallet-owned accounts per mint, validates the exact
+input/output direction and rejects nonzero intermediate-token residuals. Failed
+transactions must have zero net token movement. Identical receipts are idempotent
+through this adapter as well. Account ownership and signature finality remain the
+trusted reader's responsibility.

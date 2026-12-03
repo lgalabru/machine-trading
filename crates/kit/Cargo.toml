@@ -176,3 +176,7 @@ version = "0.12"
 optional = true
 default-features = false
 features = ["json", "rustls-tls"]
+
+[[example]]
+name = "meteora_quote"
+required-features = ["meteora-damm-v2"]

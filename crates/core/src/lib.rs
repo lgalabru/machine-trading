@@ -44,6 +44,7 @@ pub mod fill;
 pub mod holding;
 pub mod inbox;
 pub mod instrument;
+pub mod inventory_cycle;
 pub mod lifecycle;
 pub mod mandate;
 pub mod market;
