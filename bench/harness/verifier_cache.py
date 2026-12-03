@@ -11,8 +11,8 @@ import shutil
 ANCHORS_BYTES_MAX = 1 << 30
 EVIDENCE_BYTES_MAX = 4 << 30
 FILES_MAX = 10000
-# The longest published verifier is five hours. A cache writer must finish then.
-LOCK_SECONDS_MAX = 18000
+# Funding carry allows six hours. Reserve one more hour for setup and evidence.
+LOCK_SECONDS_MAX = 7 * 3600
 EVIDENCE = ("sessions/reference", "sessions/informed", "bot/reference", "bot/informed")
 
 
@@ -21,7 +21,7 @@ async def permit(directory, slots=1, wait_seconds=LOCK_SECONDS_MAX):
     if not 1 <= slots <= 128:
         raise ValueError("slot count must be between 1 and 128")
     if not 1 <= wait_seconds <= 2 * LOCK_SECONDS_MAX:
-        raise ValueError("permit wait must fit within ten hours")
+        raise ValueError("permit wait must fit within fourteen hours")
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     handles = [(directory / str(slot)).open("a") for slot in range(slots)]
     try:

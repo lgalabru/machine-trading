@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 import sys
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -78,6 +79,16 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 await verifier.verify()
             environment.upload_file.assert_not_called()
             self.assertIn("native process", json.loads((output / "cache.json").read_text())["reason"])
+
+    async def test_every_published_task_retains_its_grading_budget(self):
+        task_root = Path(__file__).resolve().parents[1] / "tasks"
+        with tempfile.TemporaryDirectory() as temporary:
+            for path in task_root.glob("*/task.toml"):
+                timeout = tomllib.loads(path.read_text())["verifier"]["timeout_sec"]
+                task = SimpleNamespace(config=SimpleNamespace(verifier=SimpleNamespace(timeout_sec=timeout)))
+                verifier = CachedVerifier(task=task, trial_paths=None,
+                    environment=MagicMock(spec=DockerEnvironment), cache_root=Path(temporary) / "cache")
+                self.assertEqual(verifier.execution_timeout_sec, timeout, str(path))
 
     async def test_agent_environment_is_rejected_before_any_exec(self):
         with tempfile.TemporaryDirectory() as temporary:

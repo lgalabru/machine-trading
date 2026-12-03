@@ -313,7 +313,10 @@ smaller limit on smaller workers. Each separate verifier receives 12 GiB, enough
 for four sessions under the grader's conservative memory accounting. Agent
 containers retain their task resources. Existing runs can use
 `bench/harness/verifier_resources.py BATCH --hours 48` to raise only that batch's
-verifier memory without restarting trials. Each adjustment is recorded in the batch.
+verifier memory without restarting trials. A phase already running keeps the worker
+count it chose at startup, so this watcher alone cannot accelerate that phase.
+New verifiers need the larger limit before grading begins. Each adjustment is
+recorded in the batch.
 
 Component anchors can reuse `--anchors-out` results through `--anchors-from`.
 A private worker cache keys entries by task configuration, test script and hidden
