@@ -454,3 +454,10 @@ are operator inputs. They do not appear in public examples or protocol tests.
 USDC conversion is a separately allowed route leg with its own output floor;
 WSOL proceeds are never relabelled USDC. An unavailable exit is retained
 inventory and an alert, not zero inventory or a successfully capped loss.
+
+The pure `mtx_core::exit` kernel evaluates caller-supplied profit, loss and
+trailing rules against executable net liquidation values. It tracks one pending
+intent, completed target quantities, realized proceeds and failed-attempt costs.
+Rejected valuations leave state unchanged. The kernel does not persist, sign or
+submit. Its host must bind the policy and state to durable receipt accounting
+before an existing-inventory deployment can use it.

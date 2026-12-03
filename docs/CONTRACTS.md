@@ -498,3 +498,18 @@ its original output threshold. No plan contains a signer or sends a transaction.
 Callers propagate unsupported mode and threshold errors instead of panicking.
 DAMM v2 currently supports full exact input only. Exact output, price-limited
 partial fills, DBC and DLMM return unsupported, never another program's swap.
+
+## Existing-inventory exit decisions
+
+`exit::Policy` supplies an initial integer quantity, a declared quote-token cost
+basis, bounded profit targets, loss threshold, trailing threshold and quote age.
+It has no default allocation or token identity. `State::reserve` evaluates a fresh
+executable liquidation value and records at most one intent. Decisions cannot
+increase inventory. `State::settle` advances quantities only for verified successful
+receipts; failed receipts consume their declared quote-denominated costs. An
+unknown receipt never releases a reservation. The host must persist policy and
+state before submission and bind receipts to the reserved transaction and quantity.
+
+This pure kernel grants no signing authority. It is not yet a live pool profile.
+The existing live round-trip guard remains unchanged; DAMM v2 adapter support
+alone does not enable existing-inventory strategies in the live control API.
