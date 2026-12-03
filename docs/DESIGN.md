@@ -307,7 +307,8 @@ agent time limits and strategy memory limits stay the same.
 
 With `cached=1`, `mtx_verifier:CachedVerifier` limits grading across jobs on the same
 worker using file locks. Operators must use the same cache root and slot limit for
-those jobs. Twenty-four graders at four CPUs reserve 96 logical CPUs; choose a
+those jobs; conflicting limits are refused. Change the stored `grading-slots`
+setting only after all jobs using the cache have stopped. Twenty-four graders at four CPUs reserve 96 logical CPUs; choose a
 smaller limit on smaller workers. Each separate verifier receives 12 GiB, enough
 for four sessions under the grader's conservative memory accounting. Agent
 containers retain their task resources. Existing runs can use

@@ -68,6 +68,15 @@ class CacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             asyncio.run(exercise(Path(temporary)))
 
+    def test_worker_jobs_must_share_one_slot_limit(self):
+        async def exercise(root):
+            await cache.configure_slots(root, 24)
+            await cache.configure_slots(root, 24)
+            with self.assertRaisesRegex(ValueError, "conflicts"):
+                await cache.configure_slots(root, 16)
+        with tempfile.TemporaryDirectory() as temporary:
+            asyncio.run(exercise(Path(temporary)))
+
     def test_agents_and_sidecars_cannot_be_resized(self):
         for name, service in [("/task__env-main-1", "main"),
                               ("/task__verifier__trial-sidecar-1", "sidecar")]:

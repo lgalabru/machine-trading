@@ -107,3 +107,17 @@ def restore_evidence(directory, verifier_directory):
             if destination.exists():
                 raise ValueError("cached evidence would overwrite new evidence")
             shutil.copytree(source, destination)
+
+
+async def configure_slots(directory, slots):
+    # All jobs on a worker must agree on the one shared resource budget.
+    async with permit(directory / "configuration", wait_seconds=60):
+        path = directory / "grading-slots"
+        if path.exists():
+            with path.open() as stream:
+                recorded = stream.read(16)
+            if recorded != str(slots):
+                raise ValueError("worker grading slot limit conflicts with its existing configuration")
+        else:
+            path.write_text(str(slots))
+        assert path.read_text() == str(slots)

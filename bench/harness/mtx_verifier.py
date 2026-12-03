@@ -11,7 +11,7 @@ import tempfile
 
 from harbor.environments.docker.docker import DockerEnvironment
 from harbor.verifier.verifier import Verifier
-from verifier_cache import LOCK_SECONDS_MAX, EVIDENCE, manifest, permit, restore_evidence, validate
+from verifier_cache import LOCK_SECONDS_MAX, EVIDENCE, configure_slots, manifest, permit, restore_evidence, validate
 from verifier_resources import resize
 
 
@@ -42,6 +42,7 @@ class CachedVerifier(Verifier):
         session = self.environment.session_id.lower()
         if "__verifier__" not in session:
             raise ValueError("refusing to expose anchors in an agent environment")
+        await configure_slots(self.cache_root, self.grading_slots)
         script = await self.command("cat /tests/test.sh")
         if len(script) > 65536:
             raise ValueError("verifier script exceeds bound")
