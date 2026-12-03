@@ -683,3 +683,36 @@ token extensions and nonzero price limits from this profile.
 
 Sources: [Orca](https://github.com/orca-so/whirlpools/blob/main/programs/whirlpool/src/manager/swap_manager.rs),
 [Raydium](https://github.com/raydium-io/raydium-clmm/blob/master/programs/amm/src/instructions/swap_v2.rs).
+
+## Harbor verifier scheduling and grader workers (2026-12-03)
+
+The release 17 grader polls `buffer_unordered` session futures inside one
+parent task. This overlaps I/O while serializing CPU work within future polls.
+[ADR 0022](adr/0022-drive-grading-sessions-on-bounded-cpu-workers.md) moves each
+admitted session onto Tokio's blocking pool. The existing memory and job limits
+still bound admission.
+
+We compared the published release 17 verifier executable with `fe50fe11` in
+its original task images. Each container had four CPUs, 12 GiB and no network.
+Both runs used `--count 4 --jobs 4 --anchor-jobs 4 --scoring headline
+--scoring-sessions`, the image's snapshot, and the synthetic seed
+`synthetic-session-worker-parity-2026-12-03`. The candidate was the task's public
+reference strategy. Market making used `--components-only`; funding used the
+native reference candidate. Reference and informed baselines ran fresh in both.
+
+| Task | Published wall time | Worker-pool wall time | Published CPU seconds | Worker-pool CPU seconds |
+| --- | ---: | ---: | ---: | ---: |
+| `market-making-cbrs` | 923 s | 781 s | 2398.36 | 2493.02 |
+| `funding-carry-sol` | 1294 s | 642 s | 2239.13 | 2385.48 |
+
+Each comparison matched all 53 reward fields, the full grade report and all
+12 decompressed session trajectories. We excluded only `wall_ms` and `turn_ms`.
+`session.rs` derives both from `Instant::elapsed`; answers, overruns, trades,
+positions and PnL remained part of the comparison. We also checked that both
+runs produced the same trajectory file inventory.
+
+This sample cuts wall time by 15% for market making and 50% for funding.
+Total CPU time rises about 4% and 7%, respectively. The benefit comes from
+using otherwise idle cores, not reducing simulation coverage. These small
+samples do not establish a full-batch ETA or speedups for other tasks or bots.
+No model calls were used in this comparison.
