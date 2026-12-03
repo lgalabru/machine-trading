@@ -1635,6 +1635,49 @@ impl Seat for PoolSeat {
     }
 }
 
+fn meteora_direction(direction: Direction) -> damm::Direction {
+    match direction {
+        Direction::BaseIn => damm::Direction::AToB,
+        Direction::QuoteIn => damm::Direction::BToA,
+    }
+}
+fn meteora_instruction(
+    snapshot: &damm::Snapshot,
+    owner: Pubkey,
+    order: &SwapOrder,
+) -> SeatResult<Instruction> {
+    if order.mode != Mode::ExactIn || order.other_amount_threshold == 0 {
+        return Err("Meteora requires exact input and a positive minimum output".into());
+    }
+    let now = snapshot.observation();
+    let fee = snapshot
+        .pool()
+        .fee_numerator(now)
+        .map_err(|e| e.to_string())?;
+    let limits = damm::Limits {
+        require_immutable_mints: false,
+        input_max: order.amount,
+        output_min: order.other_amount_threshold,
+        fee_numerator_max: fee,
+        slippage_bps_max: 9_999,
+        age_slots_max: 0,
+        age_seconds_max: 0,
+    };
+    // The runtime's shared authority independently reserves spendable inventory.
+    let plan = snapshot
+        .plan(
+            owner,
+            meteora_direction(order.direction),
+            order.amount,
+            order.amount,
+            limits,
+            now,
+        )
+        .map_err(|e| e.to_string())?;
+    plan.instruction(snapshot, now, order.amount)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use std::{collections::HashMap, io::Read as _};
@@ -2179,47 +2222,4 @@ mod tests {
         assert_eq!(fills[0].0.instrument.0, pool.instrument.to_string());
         assert!(market.fills(10, &owner).await.unwrap().is_empty());
     }
-}
-
-fn meteora_direction(direction: Direction) -> damm::Direction {
-    match direction {
-        Direction::BaseIn => damm::Direction::AToB,
-        Direction::QuoteIn => damm::Direction::BToA,
-    }
-}
-fn meteora_instruction(
-    snapshot: &damm::Snapshot,
-    owner: Pubkey,
-    order: &SwapOrder,
-) -> SeatResult<Instruction> {
-    if order.mode != Mode::ExactIn || order.other_amount_threshold == 0 {
-        return Err("Meteora requires exact input and a positive minimum output".into());
-    }
-    let now = snapshot.observation();
-    let fee = snapshot
-        .pool()
-        .fee_numerator(now)
-        .map_err(|e| e.to_string())?;
-    let limits = damm::Limits {
-        require_immutable_mints: false,
-        input_max: order.amount,
-        output_min: order.other_amount_threshold,
-        fee_numerator_max: fee,
-        slippage_bps_max: 9_999,
-        age_slots_max: 0,
-        age_seconds_max: 0,
-    };
-    // The runtime's shared authority independently reserves spendable inventory.
-    let plan = snapshot
-        .plan(
-            owner,
-            meteora_direction(order.direction),
-            order.amount,
-            order.amount,
-            limits,
-            now,
-        )
-        .map_err(|e| e.to_string())?;
-    plan.instruction(snapshot, now, order.amount)
-        .map_err(|e| e.to_string())
 }
