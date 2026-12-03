@@ -503,6 +503,9 @@ pub struct FeeRiskStatus {
 /// Operational evidence, separate from durable economic accounting.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeeRiskMonitoring {
+    /// Durable run windows. Older runtimes omit this map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roundtrip_runs: Option<std::collections::BTreeMap<String, crate::roundtrip::RunStatus>>,
     pub started_ms: u64,
     pub admission_calls: u64,
     pub admitted: u64,
