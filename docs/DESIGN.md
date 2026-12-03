@@ -347,6 +347,16 @@ Per-trial `verifier/cache.json` records reuse and resources without publishing s
 Scheduling overrides apply when a Harbor job starts. An existing job does not
 reload its configuration file. We do not interrupt paid model work to apply them.
 
+Artifact-only recovery can select
+`pinned_grader_verifier:PinnedGraderVerifier` with explicit `grader_path`,
+`grader_sha256` and `grader_revision` arguments. This verifies the executable
+before upload and after installation in the separate verifier, then records
+both original and replacement hashes in `verifier/grader-override.json`.
+Published images and source attempts remain unchanged. Baseline caches are
+separated by executable hash. Recovery must establish score and trajectory
+parity before selecting a replacement; the adapter verifies identity, not
+semantic equivalence. Harbor retains the source agent output and cost record.
+
 ## Benchmark harness installation
 
 Hermes installation uses a pinned source archive cached once per worker under
