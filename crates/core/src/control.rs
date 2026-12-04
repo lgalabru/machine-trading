@@ -84,6 +84,8 @@ fn is_no_path(path: &std::path::Path) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InventoryProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<crate::inventory_cycle::OpeningPosition>,
     pub cycle: crate::inventory_cycle::Policy,
     pub bridge_mint: [u8; 32],
     #[serde(default)]

@@ -628,7 +628,7 @@ mint and at most four lookup tables. Live hosting requires exactly one of
 WSOL bridge, a Meteora inventory pool and a Raydium settlement pool.
 The profile wallet must equal the runtime signer. A finite positive mandate
 drawdown limit and funded setup are mandatory. Inventory wallets are exclusive
-across live strategies even after setup. A preexisting balance is not adopted:
+across live strategies even after setup. A preexisting balance is not implicitly adopted:
 admission refuses a finalized balance different from the tracked position.
 
 `setup::Target.atoms = 0` requires an initialized, unfrozen associated token
@@ -637,6 +637,31 @@ setup deficits and consume only the explicitly bounded native setup budget.
 The installer supports extension-free SPL and Token-2022 mints. Account-only
 reservations persist zero token input and output, with positive native cost.
 An inventory profile requires this zero-quantity target for its inventory mint.
+
+### Explicit inventory adoption
+
+`InventoryProfile.opening` optionally declares an `OpeningPosition`: quantity,
+settlement-denominated basis, `BasisKind`, finalized evidence slot and evidence
+digest. `AcquisitionCost` means a documented purchase cost; `AdoptionValue` means
+a documented value at adoption. Neither is inferred from a deposit.
+
+`State::adopted` initializes that exposure without a synthetic trade or consuming
+new-buy budgets. `Authority::register_inventory_position` checks fresh finalized
+custody quantity and slot before persisting the opening. Re-registration must
+match its original provenance exactly. Setup activation registers the cycle
+before lifting its hold. `FeeRiskMonitoring.inventory_cycles` exposes durable
+position views keyed by strategy, including pending intent and last receipt.
+
+
+`mtxInventoryPosition` is a local, scoped guest read with exactly `[]` parameters.
+Only a live inventory guest receives this adapter. It exposes its own position,
+registration time, current time and fresh available settlement balance. It never
+forwards this method to a chain RPC or accepts a caller-selected wallet. Missing
+funding evidence returns a null balance and an explicit error, never zero.
+The status encodes cumulative signed realized amounts as decimal strings to
+preserve values outside JSON integer precision. Adoption registration time is
+durable and cannot reset a holding deadline when the process restarts.
+
 ## Artifact recovery verifier
 
 `recovery_verifier:RecoveryVerifier` requires `grader_path`, `grader_sha256`,

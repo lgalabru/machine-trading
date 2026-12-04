@@ -348,6 +348,7 @@ mod tests {
         use mtx_core::{control::InventoryProfile, inventory_cycle::Policy};
         let mint = Pubkey::new_from_array([2; 32]);
         let profile = InventoryProfile {
+            opening: None,
             cycle: Policy {
                 wallet: [1; 32],
                 inventory_mint: mint.to_bytes(),

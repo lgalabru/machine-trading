@@ -37,6 +37,38 @@ pub enum InputMode {
     UpTo,
 }
 
+/// Provenance of the declared opening basis, never inferred from a deposit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BasisKind {
+    AcquisitionCost,
+    AdoptionValue,
+}
+
+/// Explicit inherited exposure. The host verifies quantity against finalized
+/// custody inventory; the caller supplies and audits the basis evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpeningPosition {
+    pub inventory_units: u64,
+    pub basis_settlement_units: u64,
+    pub basis_kind: BasisKind,
+    pub evidence_digest: [u8; 32],
+    pub finalized_slot: u64,
+}
+
+impl OpeningPosition {
+    pub fn validate(self) -> Result<(), Error> {
+        if self.inventory_units == 0
+            || self.basis_settlement_units == 0
+            || self.evidence_digest == [0; 32]
+            || self.finalized_slot == 0
+        {
+            return Err(Error::Inventory);
+        }
+        Ok(())
+    }
+}
+
 /// Identity is the hash of the exact signed transaction bytes, supplied by the
 /// trusted host. Route verification, signer binding and fees are separate checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +133,23 @@ pub enum Error {
     Checkpoint,
 }
 
+/// Read-only durable position view. A pending proposal never changes holdings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub policy: Policy,
+    pub opening: Option<OpeningPosition>,
+    pub inventory_units: u64,
+    pub basis_settlement_units: u64,
+    #[serde(with = "decimal_i128")]
+    pub realized_settlement_units: i128,
+    pub buy_reserved_units: u64,
+    pub buy_attempts: u32,
+    pub sequence: u64,
+    pub pending: Option<Intent>,
+    pub last_intent: Option<Intent>,
+    pub last_receipt: Option<Receipt>,
+}
+
 /// Deserialization is available only through bounded, policy-bound recovery.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State(Record);
@@ -110,6 +159,8 @@ pub struct State(Record);
 struct Record {
     version: u32,
     policy: Policy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opening: Option<OpeningPosition>,
     inventory_units: u64,
     cost_basis_settlement_units: u64,
     realized_settlement_units: i128,
@@ -148,6 +199,7 @@ impl State {
         Ok(Self(Record {
             version: 1,
             policy,
+            opening: None,
             inventory_units: 0,
             cost_basis_settlement_units: 0,
             realized_settlement_units: 0,
@@ -158,6 +210,39 @@ impl State {
             last_intent: None,
             last_receipt: None,
         }))
+    }
+
+    /// This is an explicit opening balance, not a synthetic buy receipt.
+    pub fn adopted(policy: Policy, opening: OpeningPosition) -> Result<Self, Error> {
+        opening.validate()?;
+        let mut state = Self::new(policy)?;
+        state.0.opening = Some(opening);
+        state.0.inventory_units = opening.inventory_units;
+        state.0.cost_basis_settlement_units = opening.basis_settlement_units;
+        state.validate()?;
+        assert_eq!(state.buy_attempts(), 0);
+        assert_eq!(state.buy_reserved_units(), 0);
+        Ok(state)
+    }
+
+    pub fn opening(&self) -> Option<OpeningPosition> {
+        self.0.opening
+    }
+
+    pub fn status(&self) -> Status {
+        Status {
+            policy: self.0.policy.clone(),
+            opening: self.0.opening,
+            inventory_units: self.0.inventory_units,
+            basis_settlement_units: self.0.cost_basis_settlement_units,
+            realized_settlement_units: self.0.realized_settlement_units,
+            buy_reserved_units: self.0.buy_reserved_units,
+            buy_attempts: self.0.buy_attempts,
+            sequence: self.0.sequence,
+            pending: self.0.pending,
+            last_intent: self.0.last_intent,
+            last_receipt: self.0.last_receipt,
+        }
     }
 
     pub fn inventory_units(&self) -> u64 {
@@ -248,6 +333,10 @@ impl State {
             || receipt.finalized_slot == 0
             || self
                 .0
+                .opening
+                .is_some_and(|opening| receipt.finalized_slot <= opening.finalized_slot)
+            || self
+                .0
                 .last_receipt
                 .is_some_and(|previous| receipt.finalized_slot <= previous.finalized_slot)
         {
@@ -331,5 +420,21 @@ impl Intent {
                 InputMode::Exact => actual == self.input_units,
                 InputMode::UpTo => actual <= self.input_units,
             }
+    }
+}
+
+// JSON numbers cannot preserve every cumulative i128 result in generic Value
+// consumers. The read-only status carries this signed amount as decimal text.
+mod decimal_i128 {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(value: &i128, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i128, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        if value.len() > 40 {
+            return Err(serde::de::Error::custom("signed amount exceeds bound"));
+        }
+        value.parse().map_err(serde::de::Error::custom)
     }
 }

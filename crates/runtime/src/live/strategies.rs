@@ -849,6 +849,7 @@ impl Ctx {
                     )?,
                     (None, Some(profile)) => super::inventory_route::Guard::new(
                         profile.cycle.clone(),
+                        profile.opening,
                         Pubkey::new_from_array(profile.bridge_mint),
                         pools,
                         spec.name.clone(),
@@ -874,7 +875,15 @@ impl Ctx {
             wallet,
             log: Box::new(log),
             sends,
-            reads: self.reads(),
+            reads: if !spec.shadow && pools_spec.inventory.is_some() {
+                Box::new(super::inventory_route::PositionReads {
+                    inner: self.reads(),
+                    risk: self.risk_authority().map_err(|error| error.error)?,
+                    wallet: strategy.authority,
+                })
+            } else {
+                self.reads()
+            },
             references: (!self.config.references.is_empty())
                 .then(|| self.shared.references.clone()),
             // Its steps are journaled; a pool has no book to fill on
@@ -2362,6 +2371,9 @@ impl Manager {
             strategy.spec.mandate.audit(&inner.observed).failure()
         };
         if let Some(setup) = self.setup_status(strategy) {
+            if matches!(setup, mtx_core::setup::Status::Ready { .. }) {
+                self.activate_inventory(strategy)?;
+            }
             let mut stats = lock(&strategy.stats);
             let changed = match setup {
                 mtx_core::setup::Status::Ready { .. } => stats.life.lift(Hold::Setup, now_ms()),
@@ -2690,6 +2702,7 @@ impl Manager {
         self.check_setup(strategy, &policy)?;
         let status = self.setup_status(strategy);
         if matches!(status, Some(mtx_core::setup::Status::Ready { .. })) {
+            self.activate_inventory(strategy)?;
             let mut stats = lock(&strategy.stats);
             let changed = stats.life.lift(Hold::Setup, now_ms());
             tell(&self.shared.events, name, &stats.life, changed);
@@ -2836,6 +2849,31 @@ impl Manager {
             drop(stats);
             drop(step_boundary);
         })
+    }
+
+    /// Registration follows verified setup and precedes lifting its hold.
+    fn activate_inventory(&self, strategy: &Strategy) -> Done {
+        if strategy.spec.shadow {
+            return Ok(());
+        }
+        let Some(profile) = strategy
+            .spec
+            .pools
+            .as_ref()
+            .and_then(|pools| pools.inventory.as_ref())
+        else {
+            return Ok(());
+        };
+        self.ctx()
+            .risk_authority()?
+            .lock()
+            .expect("risk poisoned")
+            .register_inventory_position(
+                &strategy.spec.name,
+                profile.cycle.clone(),
+                profile.opening,
+            )
+            .map_err(invalid)
     }
 
     fn setup_status(&self, strategy: &Strategy) -> Option<mtx_core::setup::Status> {
@@ -3708,6 +3746,7 @@ mod tests {
         let settlement = mtx_kit::protocols::USDC_MINT;
         let bridge = super::super::roundtrip::WRAPPED_SOL_MINT;
         let profile = InventoryProfile {
+            opening: None,
             cycle: Policy {
                 wallet: [1; 32],
                 inventory_mint: [2; 32],

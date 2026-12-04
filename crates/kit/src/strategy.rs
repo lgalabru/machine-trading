@@ -367,6 +367,7 @@ pub struct Position {
 /// as it is. Nothing that writes, and nothing that depends on wall time or
 /// the node's own state. The grader answers the same list.
 pub const RPC_METHODS: &[&str] = &[
+    "mtxInventoryPosition",
     "getAccountInfo",
     "getBalance",
     "getBlock",

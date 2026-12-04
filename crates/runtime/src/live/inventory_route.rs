@@ -25,11 +25,50 @@ struct Quote {
 }
 pub struct Guard {
     policy: Policy,
+    opening: Option<mtx_core::inventory_cycle::OpeningPosition>,
     bridge: Pubkey,
     pools: [Pubkey; 2],
     strategy: String,
     risk: Arc<Mutex<super::risk::Authority>>,
     quotes: Mutex<VecDeque<Quote>>,
+}
+
+/// Scoped local position reads for the guest. No RPC request or wallet selector
+/// is accepted; the runtime binds this instance to one strategy's authority.
+pub struct PositionReads {
+    pub inner: Box<dyn crate::host::Reads>,
+    pub risk: Arc<Mutex<super::risk::Authority>>,
+    pub wallet: Pubkey,
+}
+
+#[async_trait::async_trait]
+impl crate::host::Reads for PositionReads {
+    async fn rpc(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        if method != "mtxInventoryPosition" {
+            return self.inner.rpc(method, params).await;
+        }
+        if params != serde_json::json!([]) {
+            return Err("inventory position read takes no parameters".into());
+        }
+        let risk = self.risk.lock().expect("risk poisoned");
+        let position = risk.inventory_cycle(self.wallet)?.status();
+        let now_ms = super::roundtrip::now_ms()?;
+        let available = risk.inventory_balance(
+            self.wallet,
+            Pubkey::new_from_array(position.policy.settlement_mint),
+            now_ms,
+        );
+        // One bounded checkpoint is copied for a strategy evaluation, never on
+        // the transaction admission path. Failed evidence is not a zero balance.
+        Ok(serde_json::json!({"position": position, "now_ms": now_ms,
+            "registered_ms": risk.inventory_registered_ms(self.wallet)?,
+            "available_settlement_units": available.as_ref().ok(),
+            "funding_error": available.err()}))
+    }
 }
 
 /// Reject ambiguous profiles and mandate/setup mismatches before starting a bot.
@@ -162,6 +201,7 @@ pub fn validate_pools(pools: &[Pool], policy: &Policy, bridge: Pubkey) -> Result
 impl Guard {
     pub fn new(
         policy: Policy,
+        opening: Option<mtx_core::inventory_cycle::OpeningPosition>,
         bridge: Pubkey,
         pools: &[Pool],
         strategy: String,
@@ -170,6 +210,7 @@ impl Guard {
         validate_pools(pools, &policy, bridge)?;
         Ok(Arc::new(Self {
             policy,
+            opening,
             bridge,
             pools: [pools[0].address, pools[1].address],
             strategy,
@@ -244,7 +285,7 @@ impl ExecutionGuard for Guard {
         let mut risk = self.risk.lock().expect("risk authority poisoned");
         // Setup must settle before this first route. Registration then permanently
         // binds ordinary sends to inventory admission, including after restart.
-        risk.register_inventory_cycle(&self.strategy, self.policy.clone())?;
+        risk.register_inventory_position(&self.strategy, self.policy.clone(), self.opening)?;
         risk.stage_inventory_plan(
             wallet,
             &self.strategy,
