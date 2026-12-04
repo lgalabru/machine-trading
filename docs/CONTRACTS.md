@@ -619,3 +619,14 @@ updates both ledgers in one event.
 last-valid block height. Its default reports no height. The RPC implementation
 reads both from one response. Inventory admission requires a known height for
 the exact transaction blockhash; other strategies retain their existing behavior.
+
+### Inventory live profile
+
+`PoolsSpec.inventory` selects `InventoryProfile`, with a cycle policy, bridge
+mint and at most four lookup tables. Live hosting requires exactly one of
+`roundtrip` or `inventory`. The current adapter requires USDC settlement,
+WSOL bridge, a Meteora inventory pool and a Raydium settlement pool.
+The profile wallet must equal the runtime signer. A finite positive mandate
+drawdown limit and funded setup are mandatory. Inventory wallets are exclusive
+across live strategies even after setup. A preexisting balance is not adopted:
+admission refuses a finalized balance different from the tracked position.

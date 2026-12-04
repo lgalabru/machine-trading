@@ -1638,13 +1638,22 @@ async fn inventory_send_reserves_both_ledgers_before_transport_without_rpc_reads
                 owner: key.pubkey().to_string(),
                 slot: 1,
                 native_lamports: 100,
-                tokens: vec![TokenHolding {
-                    account: Pubkey::new_from_array([4; 32]).to_string(),
-                    mint: Pubkey::new_from_array([3; 32]).to_string(),
-                    atoms: 100,
-                    frozen: false,
-                    native_backing_and_rent_lamports: 0,
-                }],
+                tokens: vec![
+                    TokenHolding {
+                        account: Pubkey::new_from_array([4; 32]).to_string(),
+                        mint: Pubkey::new_from_array([3; 32]).to_string(),
+                        atoms: 100,
+                        frozen: false,
+                        native_backing_and_rent_lamports: 0,
+                    },
+                    TokenHolding {
+                        account: Pubkey::new_from_array([7; 32]).to_string(),
+                        mint: Pubkey::new_from_array([2; 32]).to_string(),
+                        atoms: 0,
+                        frozen: false,
+                        native_backing_and_rent_lamports: 0,
+                    },
+                ],
             }),
         );
     }

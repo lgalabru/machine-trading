@@ -739,7 +739,27 @@ impl Ctx {
             .await
             .map_err(|e| ControlError::new(ErrorCode::StartFailed, e))?;
         if !spec.shadow {
-            super::roundtrip::validate_pools(&pools).map_err(invalid)?;
+            match (&pools_spec.roundtrip, &pools_spec.inventory) {
+                (Some(_), None) => super::roundtrip::validate_pools(&pools).map_err(invalid)?,
+                (None, Some(profile)) => {
+                    if profile.cycle.wallet != wallet.to_bytes() {
+                        return Err(invalid(
+                            "inventory profile wallet differs from signer".into(),
+                        ));
+                    }
+                    super::inventory_route::validate_pools(
+                        &pools,
+                        &profile.cycle,
+                        Pubkey::new_from_array(profile.bridge_mint),
+                    )
+                    .map_err(invalid)?;
+                }
+                _ => {
+                    return Err(invalid(
+                        "live pools require exactly one execution profile".into(),
+                    ));
+                }
+            }
         }
         let pools = Arc::new(pools);
         let mut reads = super::pooldesk::PoolReads::new(pools.clone(), chain, pools_spec.clone());
@@ -790,6 +810,12 @@ impl Ctx {
             .roundtrip
             .as_ref()
             .map(|policy| policy.lookup_tables.as_slice())
+            .or_else(|| {
+                pools_spec
+                    .inventory
+                    .as_ref()
+                    .map(|profile| profile.lookup_tables.as_slice())
+            })
             .unwrap_or_default();
         let mut lookup_tables = Vec::with_capacity(table_addresses.len());
         for address in table_addresses {
@@ -812,16 +838,25 @@ impl Ctx {
             wallet.base = 0.0;
             wallet.quote = 0.0;
             wallet.value_usd = 0.0;
-            let policy = pools_spec
-                .roundtrip
-                .clone()
-                .ok_or("missing round trip policy")?;
-            Some(super::roundtrip::Guard::new(
-                *policy,
-                pools,
-                strategy.authority,
-                self.risk_authority().map_err(|e| e.error)?,
-            )? as Arc<dyn crate::venue::amm::ExecutionGuard>)
+            let risk = self.risk_authority().map_err(|e| e.error)?;
+            let guard: Arc<dyn crate::venue::amm::ExecutionGuard> =
+                match (&pools_spec.roundtrip, &pools_spec.inventory) {
+                    (Some(policy), None) => super::roundtrip::Guard::new(
+                        *policy.clone(),
+                        pools,
+                        strategy.authority,
+                        risk,
+                    )?,
+                    (None, Some(profile)) => super::inventory_route::Guard::new(
+                        profile.cycle.clone(),
+                        Pubkey::new_from_array(profile.bridge_mint),
+                        pools,
+                        spec.name.clone(),
+                        risk,
+                    )?,
+                    _ => return Err("live pools require exactly one execution profile".into()),
+                };
+            Some(guard)
         };
         bot::start_pools(bot::PoolBotSpec {
             guard,
@@ -1040,12 +1075,28 @@ impl Ctx {
                     .map_err(|_| "invalid funding mint")?,
             );
         }
+        let mut programs = std::collections::BTreeMap::new();
+        if let Some(profile) = spec
+            .pools
+            .as_ref()
+            .and_then(|pools| pools.inventory.as_ref())
+        {
+            let chain = RpcChainClient::with_timeout(&self.config.rpc_url, BACKFILL_TIMEOUT);
+            programs = super::inventory_route::mint_programs(&chain, profile).await?;
+            mints.extend(programs.keys().copied());
+        }
         let tokens = mints
             .into_iter()
-            .map(|mint| mtx_kit::chain::inventory::batch::TokenAccount {
-                address: mtx_kit::chain::token::ata(&owner, &mint),
-                mint,
-                program: mtx_kit::token::TOKEN_PROGRAM_ID,
+            .map(|mint| {
+                let program = programs
+                    .get(&mint)
+                    .copied()
+                    .unwrap_or(mtx_kit::token::TOKEN_PROGRAM_ID);
+                mtx_kit::chain::inventory::batch::TokenAccount {
+                    address: mtx_kit::token::associated_token_address(&owner, &mint, &program),
+                    mint,
+                    program,
+                }
             })
             .collect();
         service
@@ -2585,8 +2636,22 @@ impl Manager {
             {
                 continue;
             }
-            if incoming_setup || lock(&existing.stats).life.is_held_by(Hold::Setup) {
-                return Err(invalid("setup requires an exclusive live wallet".into()));
+            if incoming_setup
+                || lock(&existing.stats).life.is_held_by(Hold::Setup)
+                || incoming
+                    .spec
+                    .pools
+                    .as_ref()
+                    .is_some_and(|pools| pools.inventory.is_some())
+                || existing
+                    .spec
+                    .pools
+                    .as_ref()
+                    .is_some_and(|pools| pools.inventory.is_some())
+            {
+                return Err(invalid(
+                    "setup and inventory profiles require an exclusive live wallet".into(),
+                ));
             }
         }
         Ok(())
@@ -3313,7 +3378,9 @@ fn spec_limits(spec: &AddStrategy) -> Result<(f64, f64), String> {
     let Some(pools) = &spec.pools else {
         return limits(&spec.mandate, &spec.symbol);
     };
-    if !spec.shadow {
+    if !spec.shadow && pools.inventory.is_some() {
+        super::inventory_route::validate_spec(spec)?;
+    } else if !spec.shadow {
         let policy = pools
             .roundtrip
             .as_ref()
@@ -3602,6 +3669,7 @@ mod tests {
         spec.shadow = shadow;
         spec.pools = Some(mtx_core::control::PoolsSpec {
             roundtrip: None,
+            inventory: None,
             venues: vec![
                 pool("Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE"),
                 pool("Hp53XEtt4S8SvPCXarsLSdGfZBuUr5mMmZmX2DRNXQKp"),
@@ -3631,6 +3699,84 @@ mod tests {
             .check_add(&on_pools(spec("a"), false), false)
             .unwrap_err();
         assert_eq!(refused.code, ErrorCode::Invalid);
+    }
+
+    #[test]
+    fn inventory_profile_requires_explicit_setup_and_separate_limits() {
+        use mtx_core::{control::InventoryProfile, inventory_cycle::Policy, setup};
+        let mut spec = on_pools(spec("inventory"), false);
+        let settlement = mtx_kit::protocols::USDC_MINT;
+        let bridge = super::super::roundtrip::WRAPPED_SOL_MINT;
+        let profile = InventoryProfile {
+            cycle: Policy {
+                wallet: [1; 32],
+                inventory_mint: [2; 32],
+                settlement_mint: settlement.to_bytes(),
+                buy_input_units_max: 100,
+                buy_reserved_units_max: 300,
+                buy_attempts_max: 3,
+                quote_age_ms_max: 1000,
+            },
+            bridge_mint: bridge.to_bytes(),
+            lookup_tables: vec![],
+        };
+        spec.pools.as_mut().unwrap().inventory = Some(Box::new(profile));
+        assert!(spec_limits(&spec).is_err());
+        spec.mandate.setup = Some(setup::Policy {
+            funding_mint: settlement.to_string(),
+            spend_atoms_max: 10,
+            cost_lamports_max: 10,
+            native_reserve_lamports: 5,
+            slippage_bps_max: 100,
+            venues: vec![],
+            targets: vec![
+                setup::Target {
+                    mint: settlement.to_string(),
+                    atoms: 100,
+                },
+                setup::Target {
+                    mint: bridge.to_string(),
+                    atoms: 1,
+                },
+            ],
+        });
+        assert_eq!(spec_limits(&spec), Ok((50.0, 100.0)));
+        let mut invalid = spec.clone();
+        invalid.mandate.setup.as_mut().unwrap().targets[0].atoms = 99;
+        assert!(spec_limits(&invalid).is_err());
+        invalid = spec.clone();
+        invalid.mandate.limits.max_drawdown_usd = None;
+        assert!(spec_limits(&invalid).is_err());
+        invalid = spec.clone();
+        invalid
+            .pools
+            .as_mut()
+            .unwrap()
+            .inventory
+            .as_mut()
+            .unwrap()
+            .bridge_mint = [9; 32];
+        assert!(spec_limits(&invalid).is_err());
+        invalid = spec.clone();
+        invalid
+            .pools
+            .as_mut()
+            .unwrap()
+            .inventory
+            .as_mut()
+            .unwrap()
+            .lookup_tables = vec!["table".into(); 5];
+        assert!(spec_limits(&invalid).is_err());
+        spec.mandate
+            .setup
+            .as_mut()
+            .unwrap()
+            .targets
+            .push(setup::Target {
+                mint: Pubkey::new_from_array([2; 32]).to_string(),
+                atoms: 1,
+            });
+        assert!(spec_limits(&spec).is_err());
     }
 
     #[test]

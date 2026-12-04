@@ -615,3 +615,13 @@ market-history inputs and operator policy assembly must explicitly select and
 connect them. Registering an inventory wallet is irreversible through ordinary
 configuration reload. Older runtimes refuse the new journal events; do not roll
 back to a binary without inventory admission support after registration.
+
+The live pool host selects the inventory guard through `PoolsSpec.inventory`.
+It subscribes to the declared mints through the shared balance worker, verifies
+the signer against the profile, and values the held inventory through its
+WSOL/USDC reference. Setup must fund settlement and bridge accounts without
+purchasing the inventory token. The inventory account must exist before an
+entry is admitted. Deposits and withdrawals outside tracked receipts require
+explicit reconciliation rather than silently changing position cost basis.
+Private signal assembly, complete historical inputs and existing-position
+adoption remain separate requirements; this profile alone is not a strategy.

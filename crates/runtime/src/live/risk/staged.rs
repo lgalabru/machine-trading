@@ -76,6 +76,17 @@ impl Authority {
             return Err("signed inventory message differs from host route".into());
         }
         let cycle = self.inventory_cycle(wallet)?;
+        let held = self.inventory_balance(
+            wallet,
+            Pubkey::new_from_array(cycle.policy().inventory_mint),
+            now_ms,
+        )?;
+        if held != cycle.inventory_units() {
+            return Err(
+                "wallet inventory differs from tracked position; explicit reconciliation required"
+                    .into(),
+            );
+        }
         let mint = match staged.side {
             Side::Buy => cycle.policy().settlement_mint,
             Side::Sell => cycle.policy().inventory_mint,

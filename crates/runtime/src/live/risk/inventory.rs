@@ -561,13 +561,22 @@ mod cycle_tests {
                 owner: wallet.to_string(),
                 slot: 10,
                 native_lamports: 100,
-                tokens: vec![TokenHolding {
-                    account: Pubkey::new_from_array([8; 32]).to_string(),
-                    mint: mint.to_string(),
-                    atoms: 100,
-                    frozen: false,
-                    native_backing_and_rent_lamports: 0,
-                }],
+                tokens: vec![
+                    TokenHolding {
+                        account: Pubkey::new_from_array([8; 32]).to_string(),
+                        mint: mint.to_string(),
+                        atoms: 100,
+                        frozen: false,
+                        native_backing_and_rent_lamports: 0,
+                    },
+                    TokenHolding {
+                        account: Pubkey::new_from_array([7; 32]).to_string(),
+                        mint: Pubkey::new_from_array([2; 32]).to_string(),
+                        atoms: 0,
+                        frozen: false,
+                        native_backing_and_rent_lamports: 0,
+                    },
+                ],
             }),
         );
         let now = ledger.inventory_status[&wallet.to_string()].observed_ms;
@@ -629,6 +638,19 @@ mod cycle_tests {
             ledger
                 .inventory_admission(wallet, "first", &transaction, [4; 32], 100, now + 15_001)
                 .is_err()
+        );
+        // Deposits are not silently adopted into the strategy's cost basis.
+        let mut deposited = ledger.state.inventory[&wallet.to_string()].clone();
+        deposited.slot += 1;
+        deposited.tokens[1].atoms = 1;
+        ledger.record_inventory(wallet, Ok(deposited));
+        let now = ledger.inventory_status[&wallet.to_string()].observed_ms;
+        assert!(
+            ledger
+                .inventory_admission(wallet, "first", &transaction, [4; 32], 100, now)
+                .err()
+                .unwrap()
+                .contains("explicit reconciliation")
         );
         ledger.record_inventory(wallet, Err("unavailable".into()));
         assert!(

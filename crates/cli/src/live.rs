@@ -551,6 +551,7 @@ fn to_request(command: LiveCommand) -> Result<Command> {
             shadow,
             pools: paper_base.map(|paper_base| mtx_core::control::PoolsSpec {
                 roundtrip: None,
+                inventory: None,
                 venues: pool,
                 paper_base,
                 trigger_bps,

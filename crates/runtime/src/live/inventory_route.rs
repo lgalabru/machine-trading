@@ -30,6 +30,94 @@ pub struct Guard {
     quotes: Mutex<VecDeque<Quote>>,
 }
 
+/// Reject ambiguous profiles and mandate/setup mismatches before starting a bot.
+pub fn validate_spec(spec: &mtx_core::control::AddStrategy) -> Result<(), String> {
+    let pools = spec.pools.as_ref().ok_or("inventory pools missing")?;
+    let profile = pools
+        .inventory
+        .as_ref()
+        .ok_or("inventory profile missing")?;
+    profile
+        .cycle
+        .validate()
+        .map_err(|error| error.to_string())?;
+    if pools.roundtrip.is_some() || pools.venues.len() != 2 || profile.lookup_tables.len() > 4 {
+        return Err(
+            "inventory requires one profile, two pools and at most four lookup tables".into(),
+        );
+    }
+    // The current wallet valuation uses this concrete reference pair. Wider
+    // settlement assets need an independent valuation adapter before admission.
+    if profile.cycle.settlement_mint != mtx_kit::protocols::USDC_MINT.to_bytes()
+        || profile.bridge_mint != super::roundtrip::WRAPPED_SOL_MINT.to_bytes()
+    {
+        return Err("inventory hosting requires USDC settlement and WSOL bridge".into());
+    }
+    let setup = spec
+        .mandate
+        .setup
+        .as_ref()
+        .ok_or("inventory deployment requires setup")?;
+    setup.validate()?;
+    let settlement = mtx_kit::protocols::USDC_MINT.to_string();
+    let bridge = super::roundtrip::WRAPPED_SOL_MINT.to_string();
+    if setup.funding_mint != settlement
+        || !setup.targets.iter().any(|target| {
+            target.mint == settlement && target.atoms >= profile.cycle.buy_input_units_max
+        })
+        || !setup.targets.iter().any(|target| target.mint == bridge)
+        || setup.targets.iter().any(|target| {
+            target.mint == Pubkey::new_from_array(profile.cycle.inventory_mint).to_string()
+        })
+    {
+        return Err(
+            "inventory setup must fund its settlement ceiling and bridge, without buying inventory"
+                .into(),
+        );
+    }
+    if spec
+        .mandate
+        .limits
+        .max_drawdown_usd
+        .is_none_or(|limit| !limit.is_finite() || limit <= 0.0)
+    {
+        return Err("inventory hosting requires a finite positive drawdown limit".into());
+    }
+    Ok(())
+}
+
+/// Resolve the three declared mints in one startup request, never per slot.
+pub async fn mint_programs(
+    chain: &dyn mtx_kit::chain::ChainClient,
+    profile: &mtx_core::control::InventoryProfile,
+) -> Result<std::collections::BTreeMap<Pubkey, Pubkey>, String> {
+    let mints = [
+        profile.cycle.inventory_mint,
+        profile.cycle.settlement_mint,
+        profile.bridge_mint,
+    ]
+    .map(Pubkey::new_from_array);
+    let accounts = chain
+        .get_multiple_accounts(&mints)
+        .await
+        .map_err(|error| error.to_string())?;
+    if accounts.len() != mints.len() {
+        return Err("inventory mint response incomplete".into());
+    }
+    let mut programs = std::collections::BTreeMap::new();
+    for (mint, account) in mints.into_iter().zip(accounts) {
+        let account = account.ok_or("inventory mint missing")?;
+        let decoded = mtx_kit::token::Mint::decode(&account.owner, &account.data)
+            .map_err(|error| error.to_string())?;
+        if decoded.paused || decoded.frozen_by_default {
+            return Err("inventory mint is paused or frozen by default".into());
+        }
+        programs.insert(mint, account.owner);
+    }
+    assert_eq!(programs.len(), 3, "profile assets are distinct");
+    Ok(programs)
+}
+
 pub fn validate_pools(pools: &[Pool], policy: &Policy, bridge: Pubkey) -> Result<(), String> {
     policy.validate().map_err(|error| error.to_string())?;
     let inventory = Pubkey::new_from_array(policy.inventory_mint);

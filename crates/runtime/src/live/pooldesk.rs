@@ -145,6 +145,35 @@ pub fn wallet(pools: &[amm::Pool], tops: &[Top], paper_base: f64, price_usd: f64
     }
 }
 
+/// Value inventory through the declared bridge, rejecting unusable marks.
+fn inventory_price(
+    pools: &[amm::Pool],
+    tops: &[Top],
+    profile: &mtx_core::control::InventoryProfile,
+    bridge_price_usd: f64,
+) -> Result<f64, String> {
+    assert_eq!(pools.len(), tops.len());
+    let mint = Pubkey::new_from_array(profile.cycle.inventory_mint);
+    let bridge = Pubkey::new_from_array(profile.bridge_mint);
+    let price = pools
+        .iter()
+        .zip(tops)
+        .find_map(|(pool, top)| {
+            if (pool.base.mint, pool.quote.mint) == (mint, bridge) {
+                Some(top.mid * bridge_price_usd)
+            } else if (pool.base.mint, pool.quote.mint) == (bridge, mint) && top.mid > 0.0 {
+                Some(bridge_price_usd / top.mid)
+            } else {
+                None
+            }
+        })
+        .ok_or("inventory valuation pool missing")?;
+    if !price.is_finite() || price <= 0.0 {
+        return Err("inventory valuation invalid".into());
+    }
+    Ok(price)
+}
+
 /// The pool that moved the most since `before`, if it moved `trigger_bps`
 /// or more, as the step's trigger. A price that fell was sold into.
 pub fn trigger(
@@ -232,8 +261,13 @@ impl PoolReads {
     pub async fn step(&mut self, slot: u64) -> Result<(Wallet, Option<Trigger>), String> {
         let started = std::time::Instant::now();
         let tops = self.tops().await?;
-        let price_usd = sol_usd(&self.pools, &tops)
-            .ok_or("no pool of SOL against USDC among its pools: nothing to value SOL at")?;
+        let sol_price_usd = sol_usd(&self.pools, &tops)
+            .filter(|price| price.is_finite() && *price > 0.0)
+            .ok_or("no valid SOL/USDC reference price")?;
+        let price_usd = match &self.spec.inventory {
+            Some(profile) => inventory_price(&self.pools, &tops, profile, sol_price_usd)?,
+            None => sol_price_usd,
+        };
         let trigger = trigger(&self.pools, &self.mids, &tops, self.spec.trigger_bps, slot);
         self.mids = tops.iter().map(|top| Some(top.mid)).collect();
         tracing::info!(
@@ -244,7 +278,25 @@ impl PoolReads {
             "a pool strategy's pools were read"
         );
         let mut wallet = wallet(&self.pools, &tops, self.spec.paper_base, price_usd);
-        if let Some((owner, risk)) = &self.live {
+        if let (Some((owner, risk)), Some(profile)) = (&self.live, &self.spec.inventory) {
+            let now = super::roundtrip::now_ms()?;
+            let risk = risk.lock().expect("risk poisoned");
+            let mint = Pubkey::new_from_array(profile.cycle.inventory_mint);
+            let decimals = self
+                .pools
+                .iter()
+                .flat_map(|pool| [&pool.base, &pool.quote])
+                .find(|token| token.mint == mint)
+                .ok_or("inventory token metadata missing")?
+                .asset
+                .decimals;
+            wallet.base = risk.inventory_balance(*owner, mint, now)? as f64
+                / 10_f64.powi(i32::from(decimals));
+            wallet.quote = risk.inventory_balance(*owner, USDC_MINT, now)? as f64 / 1_000_000.0;
+            let bridge =
+                risk.inventory_balance(*owner, WRAPPED_SOL_MINT, now)? as f64 / 1_000_000_000.0;
+            wallet.value_usd = wallet.base * price_usd + wallet.quote + bridge * sol_price_usd;
+        } else if let Some((owner, risk)) = &self.live {
             let amounts = risk
                 .lock()
                 .expect("risk poisoned")
@@ -291,9 +343,76 @@ mod tests {
         }
     }
 
+    #[test]
+    fn inventory_marks_both_pool_orientations_and_refuses_invalid_prices() {
+        use mtx_core::{control::InventoryProfile, inventory_cycle::Policy};
+        let mint = Pubkey::new_from_array([2; 32]);
+        let profile = InventoryProfile {
+            cycle: Policy {
+                wallet: [1; 32],
+                inventory_mint: mint.to_bytes(),
+                settlement_mint: USDC_MINT.to_bytes(),
+                buy_input_units_max: 100,
+                buy_reserved_units_max: 100,
+                buy_attempts_max: 1,
+                quote_age_ms_max: 1000,
+            },
+            bridge_mint: WRAPPED_SOL_MINT.to_bytes(),
+            lookup_tables: vec![],
+        };
+        let direct = pool(Pubkey::new_unique(), mint, WRAPPED_SOL_MINT);
+        let inverse = pool(Pubkey::new_unique(), WRAPPED_SOL_MINT, mint);
+        let top = |mid| Top {
+            mid,
+            best_bid: None,
+            best_ask: None,
+        };
+        assert_eq!(
+            inventory_price(
+                std::slice::from_ref(&direct),
+                &[top(0.002)],
+                &profile,
+                100.0
+            )
+            .unwrap(),
+            0.2
+        );
+        assert_eq!(
+            inventory_price(
+                std::slice::from_ref(&inverse),
+                &[top(500.0)],
+                &profile,
+                100.0
+            )
+            .unwrap(),
+            0.2
+        );
+        for price in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                inventory_price(
+                    std::slice::from_ref(&direct),
+                    &[top(price)],
+                    &profile,
+                    100.0
+                )
+                .is_err()
+            );
+            assert!(
+                inventory_price(
+                    std::slice::from_ref(&inverse),
+                    &[top(price)],
+                    &profile,
+                    100.0
+                )
+                .is_err()
+            );
+        }
+    }
+
     fn spec(venues: usize) -> PoolsSpec {
         PoolsSpec {
             roundtrip: None,
+            inventory: None,
             venues: (0..venues)
                 .map(|_| MarketRef {
                     venue: "orca".into(),
@@ -317,6 +436,7 @@ mod tests {
         for (paper_base, trigger_bps) in [(0.0, 10.0), (f64::NAN, 10.0), (1.0, 0.0), (1.0, -1.0)] {
             let bad = PoolsSpec {
                 roundtrip: None,
+                inventory: None,
                 paper_base,
                 trigger_bps,
                 ..spec(2)
