@@ -741,3 +741,34 @@ and operational instructions. The executable definitions are
 [release.yml](../.github/workflows/release.yml),
 [bench.yml](../.github/workflows/bench.yml) and
 [the dispatcher](../ops/bench/bench-dispatch).
+
+## Production benchmark worker admission
+
+Starting with 18.0.0, `just bench` selects `WorkerEnvironment` for Docker and
+`CachedVerifier` for both original and artifact-only grading. The worker profile
+requests eight CPUs and 64 GiB per verifier. Admission reserves one quarter of
+host CPU and RAM for agents and host services, checks cgroup limits, and rejects
+oversubscription. A shared bounded permit is acquired before verifier startup.
+The agent environment retains its published resources and receives no private
+checkpoint mount. A pool refuses conflicting profiles instead of changing live
+limits. Execution, resource-queue and environment-startup budgets are separate.
+
+`WorkerEnvironment` mounts a private persistent checkpoint directory only in
+verifiers. Regrades name the original attempt's checkpoint namespace. Component
+checkpoint keys validate every scoring input; native anchors still run fresh.
+Checkpoint files are outside public trial artifacts and are never uploaded.
+
+`just bench-canary <private-output>` installs the real pinned Hermes adapter,
+runs an oracle attempt on every task, and regrades those saved artifacts. It
+requires identical scores and unchanged completed checkpoint records. It makes
+no inference calls. Proxy and lifecycle failure tests run in the same installed
+Harbor interpreter. The receipt names the exact commit, images and worker profile.
+A canary is never an eligible public benchmark result.
+
+Before paid attempts, `preflight.py` checks Docker, Compose, Buildx, local pinned
+images, installed Rust and Harbor, published task digests, selected model routes,
+agent headroom and Harbor/Hugging Face credentials. It requires a matching canary
+receipt no older than seven days. This expiry gates new admission, not an active
+run's continuation. The receipt is retained beside the batch plan. A canary for
+unreleased 18.0.0 images has not been run merely because these helpers pass unit
+tests. The real receipt is a required release acceptance artifact.

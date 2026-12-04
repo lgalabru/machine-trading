@@ -17,7 +17,7 @@ from grading_state import execute, track
 
 
 class CachedVerifier(Verifier):
-    def __init__(self, *, grading_slots=24, cache_root=None, execution_timeout_sec=None, memory_mb=12288, queue_timeout_sec=600, **kwargs):
+    def __init__(self, *, grading_slots=24, cache_root=None, execution_timeout_sec=None, memory_mb=12288, queue_timeout_sec=600, workers=None, **kwargs):
         # Published mtx images contain their immutable test script.
         super().__init__(skip_tests_upload=True, **kwargs)
         self.execution_timeout_sec = execution_timeout_sec or self.task.config.verifier.timeout_sec
@@ -26,6 +26,9 @@ class CachedVerifier(Verifier):
         if not 12288 <= memory_mb <= 262144:
             raise ValueError("verifier memory must be between 12 and 256 GiB")
         self.memory_mb = memory_mb
+        if workers is not None and not 1 <= workers <= 16:
+            raise ValueError('grader workers must be between 1 and 16')
+        self.workers = workers
         if not 1 <= queue_timeout_sec <= 3600:
             raise ValueError("grading queue wait must be between 1 and 3600 seconds")
         self.queue_timeout_sec = queue_timeout_sec
@@ -55,6 +58,8 @@ class CachedVerifier(Verifier):
             raise ValueError("refusing to expose anchors in an agent environment")
         await configure_slots(self.cache_root, self.grading_slots)
         script = await self.command("cat /tests/test.sh")
+        if self.workers is not None:
+            script = await self.prepare_workers(script)
         if len(script) > 65536:
             raise ValueError("verifier script exceeds bound")
         anchors = re.findall(r"--(?:reference|informed)\s+(/opt/mtx/anchors/[a-z0-9-]+)", script)
@@ -82,6 +87,23 @@ class CachedVerifier(Verifier):
         # Cold readers compute independently. Only atomic publication holds a
         # cache lock, so a slow grade cannot block unrelated work for hours.
         return await self.grade_with_permit(key, seed_digest, executable, session)
+
+    async def prepare_workers(self, script):
+        from worker_profile import parallel_script
+        from verifier_resources import docker
+        container = self.environment.session_id.lower() + '-main-1'
+        limits = json.loads(await asyncio.to_thread(docker, 'inspect', container))[0]['HostConfig']
+        if limits['NanoCpus'] != self.workers * 1_000_000_000:
+            raise ValueError('verifier CPU allocation differs from worker profile')
+        if limits['Memory'] < self.memory_mb << 20:
+            raise ValueError('verifier memory differs from worker profile')
+        updated = parallel_script(script, self.workers)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'test.sh'
+            path.write_text(updated + '\n')
+            await self.environment.upload_file(path, '/tests/test.sh')
+        assert await self.command('cat /tests/test.sh') == updated
+        return updated
 
     async def execute_grade(self):
         # Queue waits do not consume the published task's grading budget.
@@ -125,7 +147,7 @@ class CachedVerifier(Verifier):
 
     def audit(self, key, hit, reason):
         audit = {"anchor_cache_hit": hit, "anchor_cache_key": key, "grading_slots": self.grading_slots,
-                 "verifier_memory_mb": self.memory_mb, "reason": reason}
+                 "verifier_memory_mb": self.memory_mb, "workers": self.workers, "reason": reason}
         (self.trial_paths.verifier_dir / "cache.json").write_text(json.dumps(audit, indent=2) + "\n")
 
     async def save_cache(self, staging, destination, seed_digest):

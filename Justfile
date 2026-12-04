@@ -697,8 +697,18 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     for model in {{models}}; do
       case "$model" in native:*) ;; *) hermes_models+=("${model#hermes:}") ;; esac
     done
+    production_profile=0
+    preflight_receipt=""
     if [ "${#hermes_models[@]}" -gt 0 ]; then
-      python3 -I bench/harness/models.py preflight "${hermes_models[@]}"
+      if [ "$(printf '%s' '{{tag}}' | cut -d. -f1)" -ge 18 ]; then
+        production_profile=1
+        preflight_receipt="$(mktemp)"
+        export MTX_AGENTS_PER_MODEL="{{agents}}"
+        [ -n "$MTX_AGENTS_PER_MODEL" ] || export MTX_AGENTS_PER_MODEL=1
+        "$harbor_python" -I bench/harness/preflight.py --output "$preflight_receipt" --agents-per-model "${MTX_AGENTS_PER_MODEL:-1}" --models "${hermes_models[@]}"
+      else
+        python3 -I bench/harness/models.py preflight "${hermes_models[@]}"
+      fi
     fi
     # No harness run gets a flag the batch didn't ask for: each keeps its own
     # default effort unless `effort` is given.
@@ -708,6 +718,7 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     dataset="solana-foundation/machine-trading${version:+@$version}"
     batch="jobs/bench/$(date +%Y%m%d-%H%M%S)-x{{limit}}"
     mkdir -p "$batch"
+    if [ -n "$preflight_receipt" ]; then mv "$preflight_receipt" "$batch/preflight.json"; fi
     # One secret per batch: every trial is graded on the same hidden set,
     # drawn inside its verifier. Kept (owner-only) so a void trial can be
     # re-run on the same set: MTX_EVAL_SEED="$(cat <batch>/.seed)" just bench ...
@@ -735,7 +746,17 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
       python3 -I -c 'import sys; a,n=map(int,sys.argv[1:]); assert 1 <= a <= n <= 128' "{{agents}}" "{{n}}"
       scheduling+=(--n-concurrent-agents "{{agents}}")
     fi
-    if [ "{{cached}}" = 1 ]; then
+    if [ "$production_profile" = 1 ]; then
+      [ "{{graceful}}" = 1 ] || { echo "production runs require managed drain and evidence finalization"; exit 1; }
+      export PYTHONPATH="$PWD/bench/harness${PYTHONPATH:+:$PYTHONPATH}"
+      slots="$("$harbor_python" -c 'from worker_profile import Profile,host_capacity; print(Profile().capacity(*host_capacity()))')"
+      scheduling+=(--env worker_environment:WorkerEnvironment --ek "grading_slots=$slots"
+        --verifier mtx_verifier:CachedVerifier --verifier-kwarg "grading_slots=$slots"
+        --verifier-kwarg workers=8 --verifier-kwarg memory_mb=65536
+        --verifier-kwarg execution_timeout_sec=86400 --verifier-timeout-multiplier 8
+        --environment-build-timeout-multiplier 32)
+      if [ -z "{{agents}}" ]; then scheduling+=(--n-concurrent-agents 1); fi
+    elif [ "{{cached}}" = 1 ]; then
       python3 -I -c 'import sys; assert 1 <= int(sys.argv[1]) <= 128' "{{grading_slots}}"
       export PYTHONPATH="$PWD/bench/harness${PYTHONPATH:+:$PYTHONPATH}"
       # At most fourteen hours waiting for a cold cache and seven for a slot.
@@ -746,6 +767,9 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     fi
     python3 -I -c 'import json,sys; p,a,c,g,h=sys.argv[1:]; data=json.load(open(p)); data.update(graceful=h == "1", agent_concurrent=int(a) if a else None, anchor_cache=c == "1", grading_slots=int(g) if c == "1" else None); json.dump(data,open(p,"w"),indent=2)' \
       "$batch/batch.json" "{{agents}}" "{{cached}}" "{{grading_slots}}" "{{graceful}}"
+    if [ "$production_profile" = 1 ]; then
+      "$harbor_python" -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); r=json.load(open(sys.argv[2])); d.update(worker_profile=r["profile"], anchor_cache=True, grading_slots=r["profile"]["slots"], agent_concurrent=int(sys.argv[3])); json.dump(d,open(p,"w"),indent=2)' "$batch/batch.json" "$batch/preflight.json" "$MTX_AGENTS_PER_MODEL"
+    fi
     # A screen with native harnesses on guarded tasks is stamped before its
     # first trial: an interrupted batch is still unguarded.
     if [ -n "$unguarded" ]; then
@@ -934,6 +958,17 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     fi
 
 # Stop admission; active trials finish through grading and artifact collection.
+# Complete a real no-inference acceptance run before admitting an 18.x batch.
+bench-canary output:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    set -a
+    [ ! -f .env ] || . ./.env
+    [ ! -f ~/.machine-trading.env ] || . ~/.machine-trading.env
+    set +a
+    harbor_python="$(dirname "$(readlink -f "$(command -v harbor)")")/python"
+    "$harbor_python" -I bench/harness/canary.py --output "{{output}}"
+
 bench-drain batch:
     "$(dirname "$(readlink -f "$(command -v harbor)")")/python" -I bench/harness/managed_job.py drain "{{batch}}"
 

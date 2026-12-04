@@ -75,6 +75,8 @@ jobs:
         run: |
           "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_mtx_verifier.py
           "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_hermes_lifecycle.py
+          "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_worker_profile.py
+          "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_preflight.py
           "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_managed_job.py
           "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_recovery_verifier.py
           "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_grading_state.py
