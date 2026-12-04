@@ -624,3 +624,11 @@ change. Recovery does not change the draw, session count, strategy or scoring.
 - Managed jobs reject contradictory verifier deadlines before starting a trial.
   The outer deadline covers execution, the configured queue wait, and 600 seconds
   cleanup. Cached verifiers default to a 600-second queue limit, at most one hour.
+
+### Private session checkpoints
+
+- `MTX_SESSION_CHECKPOINT_DIR`: private persistent directory, mode `0700`.
+  Contains sensitive verifier state and must never be mounted in an agent or
+  uploaded with benchmark results. Only isolated component sessions are resumed.
+  The caller retains the same directory across process restarts. Changed inputs
+  select a different identity; corrupt completed records are an error.

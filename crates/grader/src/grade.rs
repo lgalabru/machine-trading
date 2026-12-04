@@ -1637,11 +1637,32 @@ async fn run_sessions(
     } else {
         (first_bot_user..first_bot_user + jobs).rev().collect()
     }));
+    let checkpoint = match std::env::var_os("MTX_SESSION_CHECKPOINT_DIR") {
+        Some(root) if components => {
+            if observer.is_some() || host.is_some() {
+                return Err(Error::Checkpoint(
+                    "checkpoints require isolated components without observers".into(),
+                ));
+            }
+            let identity = crate::session_checkpoint::Checkpoint::identity(
+                snapshot_dir,
+                bot_dir,
+                &keys.checkpoint_identity(),
+                rules.every_slot,
+            )?;
+            Some(crate::session_checkpoint::Checkpoint::open(
+                Path::new(&root),
+                &identity,
+            )?)
+        }
+        _ => None, // Native anchor dependencies are not pinned here; run them fresh.
+    };
     let pending = scenarios
         .iter()
         .enumerate()
         .map(|(index, scenario)| SessionWork {
             index,
+            checkpoint: checkpoint.clone(),
             scenario: scenario.clone(),
             snapshot_dir: snapshot_dir.to_owned(),
             bot_dir: bot_dir.to_owned(),
@@ -1740,6 +1761,7 @@ async fn collect_sessions(
 /// on a CPU thread. Only admitted sessions are cloned, never the whole queue.
 struct SessionWork {
     index: usize,
+    checkpoint: Option<crate::session_checkpoint::Checkpoint>,
     scenario: Scenario,
     snapshot_dir: std::path::PathBuf,
     bot_dir: std::path::PathBuf,
@@ -1755,6 +1777,14 @@ struct SessionWork {
 
 impl SessionWork {
     async fn run(self) -> Result<SessionReport> {
+        let identity =
+            serde_json::to_string(&(self.index, &self.scenario, &self.regime, self.trusted))?;
+        if let Some(checkpoint) = &self.checkpoint
+            && let Some(report) = checkpoint.load(&identity, &self.bot_log)?
+        {
+            assert_eq!(report.scenario, self.scenario.name);
+            return Ok(report);
+        }
         let user = UserSlot::take(&self.free);
         let _held = match user.slot {
             Some(slot) => Some(session::BotUserLock::acquire(session::BOT_USERS[slot]).await?),
@@ -1776,14 +1806,19 @@ impl SessionWork {
                 host: self.host.clone(),
             })
         };
-        match run().await {
+        let result = match run().await {
             // Setup retries occur before the bot has observed the session.
             Err(Error::Setup(error)) if is_transient(&error) => {
                 warn!(scenario = self.scenario.name, %error, "session setup failed on the machine; running it again");
                 run().await
             }
             result => result,
+        };
+        if let (Some(checkpoint), Ok(report)) = (&self.checkpoint, &result) {
+            assert_eq!(report.scenario, self.scenario.name);
+            checkpoint.save(&identity, report, &self.bot_log)?;
         }
+        result
     }
 }
 
@@ -1919,6 +1954,39 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::scenario::{VENUE, Waypoint};
+
+    #[tokio::test]
+    async fn checkpoint_restores_a_session_before_starting_any_simulator() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("mtx-resume-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let checkpoint = crate::session_checkpoint::Checkpoint::open(&root, b"synthetic").unwrap();
+        let scenario = scenario(None);
+        let identity = serde_json::to_string(&(0_usize, &scenario, None::<String>, false)).unwrap();
+        let mut report = session(17.0);
+        report.scenario = scenario.name.clone();
+        let log = root.join("bot.log");
+        checkpoint.save(&identity, &report, &log).unwrap();
+        let keys = SessionKeys::from_eval_seed(b"synthetic");
+        let work = SessionWork {
+            index: 0,
+            checkpoint: Some(checkpoint),
+            scenario,
+            snapshot_dir: root.join("missing-snapshot"),
+            bot_dir: root.join("missing-bot"),
+            bot_log: log,
+            regime: None,
+            trusted: false,
+            observer: None,
+            host: None,
+            keys: keys.role("bot").owned(),
+            rules: session::Rules::default(),
+            free: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        assert_eq!(work.run().await.unwrap().pnl_usd, 17.0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_failed_trusted_phase_leaves_its_logs_and_a_good_one_holds_them() {

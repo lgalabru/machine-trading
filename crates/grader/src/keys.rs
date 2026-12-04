@@ -94,6 +94,18 @@ pub struct RoleKeys<'a> {
 }
 
 impl<'a> RoleKeys<'a> {
+    /// Domain-separated identity only; never persist the private session keys.
+    pub(crate) fn checkpoint_identity(self) -> String {
+        let salted = [u8::from(self.keys.salted)];
+        let hash = digest(&[
+            b"mtx-grader/checkpoint/v1",
+            &self.keys.secret,
+            self.role.as_bytes(),
+            &salted,
+        ]);
+        hash.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     /// Own the same key derivation inputs while a worker outlives this borrow.
     pub(crate) fn owned(self) -> OwnedRoleKeys {
         OwnedRoleKeys {
