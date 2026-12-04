@@ -357,6 +357,16 @@ separated by executable hash. Recovery must establish score and trajectory
 parity before selecting a replacement; the adapter verifies identity, not
 semantic equivalence. Harbor retains the source agent output and cost record.
 
+Artifact recovery can select `recovery_verifier:RecoveryVerifier` with explicit
+`workers` and `execution_timeout_sec` limits. This adapter verifies the container
+CPU and memory allocation, pins the grader by digest, and changes only the two
+session-concurrency arguments in the bundled test script. It runs each grade
+independently, without baseline-cache locks. Its execution budget is explicit
+and bounded at 24 hours; the normal verifier keeps the published task budget.
+An audit records the binary, script hashes, worker count and recovery budget.
+Recovery selection checks missing verifier results and trial logs as well as
+the top-level exception: an earlier agent error can mask a later grading timeout.
+
 ## Benchmark drain and resume
 
 New `just bench` runs use `managed_job.py` around pinned Harbor 0.25.0.
@@ -589,3 +599,25 @@ transaction evidence, with explicit gaps on missing history or oversized
 backlogs. `swaps.py` decodes exact DAMM v2 CPI events and tags configured
 operator signers. It supplies raw observations, not completed signal bars or
 trading authority. Configuration and archives remain operator-owned.
+
+### Bounded verifier execution
+
+The Harbor adapter records grading status separately from agent status. Managed
+jobs reject an outer verifier deadline shorter than execution plus cleanup.
+Cold baseline-cache misses compute independently. Only publishing a validated
+cache entry holds its lock; no grade waits behind another full grade.
+
+### Resumable component grading
+
+`MTX_SESSION_CHECKPOINT_DIR` enables private, durable session checkpoints.
+The caller supplies a persistent directory with mode `0700`, outside agent
+mounts and published trial artifacts. A completed component session records its
+full report, timeline and bot log through an atomic, synced write. A restarted
+grade with identical inputs restores that session. Incomplete writes are ignored;
+corrupt completed records fail the grade. Native process anchors still run fresh.
+
+Checkpoint identity covers the grader executable, snapshot, component, private
+key derivation identity, scoring rules, scenario, session index and latent input.
+Observers and external turn hosts are rejected because replaying a stored result
+would skip their effects. A namespace lock rejects concurrent writers. Existing
+running graders are not retrofitted with checkpoints.

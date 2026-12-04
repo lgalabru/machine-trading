@@ -81,6 +81,29 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             environment.upload_file.assert_not_called()
             self.assertIn("native process", json.loads((output / "cache.json").read_text())["reason"])
 
+    async def test_cold_cache_never_holds_a_lock_while_grading(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            environment = MagicMock(spec=DockerEnvironment)
+            environment.session_id = "synthetic__verifier__trial"
+            async def command(command, **kwargs):
+                if command == "cat /tests/test.sh":
+                    stdout = "mtx grade --reference /opt/mtx/anchors/a --informed /opt/mtx/anchors/b"
+                elif command.startswith("sha256sum"):
+                    stdout = "digest /tests/test.sh\n/usr/local/bin/mtx"
+                else:
+                    stdout = ""
+                return SimpleNamespace(return_code=0, stdout=stdout)
+            environment.exec = AsyncMock(side_effect=command)
+            task = SimpleNamespace(config=SimpleNamespace(verifier=SimpleNamespace(timeout_sec=14400),
+                model_dump_json=lambda: '{}'))
+            verifier = CachedVerifier(task=task, trial_paths=SimpleNamespace(verifier_dir=root/'logs'), environment=environment, cache_root=root/'cache')
+            # No cache publication occurs in this test. A full-grade lock would
+            # invoke permit here and fail before the grade starts.
+            verifier.grade_with_permit = AsyncMock(return_value='graded')
+            with patch.dict('os.environ', {'MTX_EVAL_SEED':'synthetic'}), patch('mtx_verifier.configure_slots', AsyncMock()), patch('mtx_verifier.permit', side_effect=AssertionError('whole-grade cache lock')):
+                self.assertEqual(await verifier.verify(), 'graded')
+
     async def test_every_published_task_retains_its_grading_budget(self):
         task_root = Path(__file__).resolve().parents[1] / "tasks"
         with tempfile.TemporaryDirectory() as temporary:
@@ -95,7 +118,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as temporary:
             environment = MagicMock(spec=DockerEnvironment)
             environment.session_id = "task__synthetic__env"
-            verifier = CachedVerifier(task=SimpleNamespace(config=SimpleNamespace(verifier=SimpleNamespace(timeout_sec=14400))), trial_paths=None, environment=environment,
+            verifier = CachedVerifier(task=SimpleNamespace(config=SimpleNamespace(verifier=SimpleNamespace(timeout_sec=14400))), trial_paths=SimpleNamespace(verifier_dir=Path(temporary)/"logs"), environment=environment,
                                       cache_root=Path(temporary) / "cache")
             with self.assertRaisesRegex(ValueError, "agent environment"):
                 await verifier.verify()

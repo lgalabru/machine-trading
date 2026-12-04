@@ -4,6 +4,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("session checkpoint: {0}")]
+    Checkpoint(String),
     #[error("session worker: {0}")]
     SessionWorker(#[from] tokio::task::JoinError),
     #[error(transparent)]
