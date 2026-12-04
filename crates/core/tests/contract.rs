@@ -1,4 +1,4 @@
-//! The sidecar contract, line by line (`docs/sidecar.md`): every event and
+//! The sidecar contract, line by line (`docs/reference/sidecar.md`): every event and
 //! every reply as it goes over the wire, fixed here. A change to one of
 //! these lines is a change a sidecar sees: it raises
 //! `mtx_core::events::PROTOCOL`, or it is a new variant an old reader
@@ -6,7 +6,8 @@
 
 use mtx_core::{
     control::{
-        CommandKind, ControlError, ErrorCode, FeedStatus, Reply, StrategyState, StrategyStatus,
+        CommandKind, ControlError, ErrorCode, FeedStatus, Hold, Reply, StopCause, StrategyState,
+        StrategyStatus,
     },
     events::{Event, Line, Liquidity, PROTOCOL, PaperModel, PauseReason, Side, StepTimings},
 };
@@ -14,12 +15,14 @@ use serde_json::Value;
 
 fn status() -> StrategyStatus {
     StrategyStatus {
+        setup: None,
         name: "mm-sol".into(),
         state: StrategyState::Paused {
+            holds: vec![Hold::Mandate],
             why: "the enforcer: drawdown".into(),
         },
         symbol: "SOL".into(),
-        authority: "GFKJ2dPLAQ4EYHpbVN5PZWNBnB3rk8ZtYCd5TaZ2HLUk".into(),
+        authority: "11111111111111111111111111111111".into(),
         cap: 0.1,
         max_drawdown: 20.0,
         steps: 652,
@@ -33,6 +36,9 @@ fn status() -> StrategyStatus {
         position: Some(0.0),
         pnl: Some(0.0),
         drawdown: Some(0.0),
+        since_ms: None,
+        family: None,
+        component: None,
     }
 }
 
@@ -49,7 +55,7 @@ fn lines() -> Vec<(Event, &'static str)> {
                 },
                 strategies: vec![status()],
             },
-            r#"{"at_us":1,"event":"hello","protocol":2,"feed":{"slot":471945955,"behind":0,"dropped":0},"strategies":[{"name":"mm-sol","state":"paused","why":"the enforcer: drawdown","symbol":"SOL","authority":"GFKJ2dPLAQ4EYHpbVN5PZWNBnB3rk8ZtYCd5TaZ2HLUk","cap":0.1,"max_drawdown":20.0,"steps":652,"skipped":0,"shadow":true,"last_step_ms":2,"sends_landed":366,"sends_failed":0,"last_send_error":null,"last_slot":471945954,"position":0.0,"pnl":0.0,"drawdown":0.0}]}"#,
+            r#"{"at_us":1,"event":"hello","protocol":3,"feed":{"slot":471945955,"behind":0,"dropped":0},"strategies":[{"name":"mm-sol","state":"paused","holds":["mandate"],"why":"the enforcer: drawdown","symbol":"SOL","authority":"11111111111111111111111111111111","cap":0.1,"max_drawdown":20.0,"steps":652,"skipped":0,"shadow":true,"last_step_ms":2,"sends_landed":366,"sends_failed":0,"last_send_error":null,"last_slot":471945954,"position":0.0,"pnl":0.0,"drawdown":0.0}]}"#,
         ),
         (
             Event::Slot {
@@ -144,6 +150,28 @@ fn lines() -> Vec<(Event, &'static str)> {
             r#"{"at_us":1,"event":"stopped","strategy":"mm-sol","why":"trapped at step 9"}"#,
         ),
         (
+            Event::State {
+                strategy: "mm-sol".into(),
+                state: StrategyState::Paused {
+                    holds: vec![Hold::Kill, Hold::Mandate],
+                    why: "the enforcer: drawdown 21 over 20".into(),
+                },
+                since_ms: 1795522394000,
+            },
+            r#"{"at_us":1,"event":"state","strategy":"mm-sol","state":"paused","holds":["kill","mandate"],"why":"the enforcer: drawdown 21 over 20","since_ms":1795522394000}"#,
+        ),
+        (
+            Event::State {
+                strategy: "mm-sol".into(),
+                state: StrategyState::Stopped {
+                    cause: StopCause::Trap,
+                    why: "trapped at step 9".into(),
+                },
+                since_ms: 1795522394000,
+            },
+            r#"{"at_us":1,"event":"state","strategy":"mm-sol","state":"stopped","cause":"trap","why":"trapped at step 9","since_ms":1795522394000}"#,
+        ),
+        (
             Event::Paused {
                 strategy: "mm-sol".into(),
                 reason: PauseReason::Mandate,
@@ -167,6 +195,76 @@ fn lines() -> Vec<(Event, &'static str)> {
                 error: None,
             },
             r#"{"at_us":1,"event":"command","command":"add"}"#,
+        ),
+        (
+            Event::Command {
+                command: CommandKind::Upgrade,
+                error: None,
+            },
+            r#"{"at_us":1,"event":"command","command":"upgrade"}"#,
+        ),
+        (
+            Event::Quote {
+                symbol: "MEGA".into(),
+                slot: 472500000,
+                best_bid: Some(0.04661),
+                best_ask: None,
+                mark: 0.04666,
+            },
+            r#"{"at_us":1,"event":"quote","symbol":"MEGA","slot":472500000,"best_bid":0.04661,"best_ask":null,"mark":0.04666}"#,
+        ),
+        (
+            Event::Pool {
+                venue: "orca".into(),
+                address: "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE".into(),
+                slot: 472500002,
+                written_slot: 472500001,
+                base: "So11111111111111111111111111111111111111112".into(),
+                quote: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".into(),
+                mid: 70.25,
+                fee_bps: 4.0,
+                liquidity: 1.5e15,
+                sells: vec![mtx_core::events::PoolRung {
+                    bps: 5.0,
+                    amount_in: 120.5,
+                    amount_out: 8459.75,
+                }],
+                buys: vec![],
+                read_us: 310,
+            },
+            r#"{"at_us":1,"event":"pool","venue":"orca","address":"Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE","slot":472500002,"written_slot":472500001,"base":"So11111111111111111111111111111111111111112","quote":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","mid":70.25,"fee_bps":4.0,"liquidity":1500000000000000.0,"sells":[{"bps":5.0,"amount_in":120.5,"amount_out":8459.75}],"buys":[],"read_us":310}"#,
+        ),
+        (
+            Event::Obligation {
+                venue: "kamino".into(),
+                address: "ob1".into(),
+                market: "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF".into(),
+                slot: 472500002,
+                written_slot: 472500001,
+                refreshed_slot: 472499000,
+                debt_usd: 1000.5,
+                limit_usd: 1100.25,
+                deposits: vec![mtx_core::events::LendingLeg {
+                    mint: "So11111111111111111111111111111111111111112".into(),
+                    units: 20.5,
+                    value_usd: 1476.0,
+                }],
+                borrows: vec![],
+            },
+            r#"{"at_us":1,"event":"obligation","venue":"kamino","address":"ob1","market":"7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF","slot":472500002,"written_slot":472500001,"refreshed_slot":472499000,"debt_usd":1000.5,"limit_usd":1100.25,"deposits":[{"mint":"So11111111111111111111111111111111111111112","units":20.5,"value_usd":1476.0}],"borrows":[]}"#,
+        ),
+        (
+            Event::Reserve {
+                venue: "kamino".into(),
+                address: "d4A2prbA2whesmvHaL88BH6Ewn5N4bTSU2Ze8P6Bc4Q".into(),
+                market: "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF".into(),
+                mint: "So11111111111111111111111111111111111111112".into(),
+                slot: 472500002,
+                written_slot: 472500002,
+                price: 72.25,
+                liquidation_bonus_bps_min: 100.0,
+            },
+            r#"{"at_us":1,"event":"reserve","venue":"kamino","address":"d4A2prbA2whesmvHaL88BH6Ewn5N4bTSU2Ze8P6Bc4Q","market":"7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF","mint":"So11111111111111111111111111111111111111112","slot":472500002,"written_slot":472500002,"price":72.25,"liquidation_bonus_bps_min":100.0}"#,
         ),
         (
             Event::Lagged { dropped: 12 },
@@ -196,6 +294,44 @@ fn an_event_this_build_does_not_know_is_an_error_a_reader_can_skip() {
     assert_eq!(envelope["event"], "weather");
 }
 
+/// The upgrade command, as a sidecar writes it.
+/// A strategy's family and component are told when they are known, and
+/// absent otherwise: an old reader sees the status it always saw.
+#[test]
+fn a_status_tells_its_family_and_component_only_when_it_has_them() {
+    let plain = serde_json::to_value(status()).unwrap();
+    assert!(plain.get("family").is_none() && plain.get("component").is_none());
+    let named = StrategyStatus {
+        family: Some("book-maker".into()),
+        component: Some("ab12".into()),
+        ..status()
+    };
+    let line = serde_json::to_value(&named).unwrap();
+    assert_eq!(line["family"], "book-maker");
+    assert_eq!(line["component"], "ab12");
+    let back: StrategyStatus = serde_json::from_value(line).unwrap();
+    assert_eq!(back, named);
+    let old: StrategyStatus = serde_json::from_value(plain).unwrap();
+    assert_eq!(old, status());
+}
+
+#[test]
+fn an_upgrade_is_the_line_the_contract_says() {
+    use mtx_core::control::Command;
+    let line = r#"{"command":"upgrade","name":"mm-sol","component":"/home/sol/mtx/new.wasm"}"#;
+    let command: Command = serde_json::from_str(line).unwrap();
+    assert_eq!(
+        command,
+        Command::Upgrade {
+            name: "mm-sol".into(),
+            component: "/home/sol/mtx/new.wasm".into(),
+        }
+    );
+    assert_eq!(serde_json::to_string(&command).unwrap(), line);
+    assert_eq!(command.kind(), CommandKind::Upgrade);
+    assert!(CommandKind::Upgrade.changes());
+}
+
 #[test]
 fn every_reply_is_the_line_the_contract_says() {
     let replies = [
@@ -213,6 +349,21 @@ fn every_reply_is_the_line_the_contract_says() {
             r#"{"reply":"error","code":"exists","error":"a strategy is already named a"}"#,
         ),
     ];
+    let markets = Reply::Markets {
+        markets: vec![mtx_core::market::MarketInfo {
+            instrument: "phoenix:perp:MEGA".parse().unwrap(),
+            address: None,
+            tick: 0.00001,
+            lot: 1.0,
+            maker_fee_bps: 0.5,
+            taker_fee_bps: 3.5,
+            active: true,
+        }],
+    };
+    let line = r#"{"reply":"markets","markets":[{"instrument":"phoenix:perp:MEGA","tick":0.00001,"lot":1.0,"maker_fee_bps":0.5,"taker_fee_bps":3.5,"active":true}]}"#;
+    assert_eq!(serde_json::to_string(&markets).unwrap(), line);
+    assert_eq!(serde_json::from_str::<Reply>(line).unwrap(), markets);
+    assert!(!CommandKind::Markets.changes());
     for (reply, expected) in replies {
         assert_eq!(serde_json::to_string(&reply).unwrap(), expected);
         assert_eq!(serde_json::from_str::<Reply>(expected).unwrap(), reply);

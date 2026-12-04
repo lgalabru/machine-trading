@@ -14,6 +14,7 @@ default = ["phoenix"]
 # protocol adapters. Off, the kit is the strategy and the trading model,
 # which build for wasm32-wasip2 (with `component`).
 chain = [
+    "dep:reqwest",
     "dep:tokio",
     "dep:solana-account",
     "dep:solana-account-decoder-client-types",
@@ -75,6 +76,26 @@ openbook-v2-venue = ["spot-venue"]
 # program addresses and associated token accounts, and Token-2022 mint and
 # account decoding.
 spot-venue = ["dep:solana-pubkey", "solana-pubkey/curve25519", "dep:solana-instruction"]
+# Orca Whirlpool concentrated-liquidity pools: pool, tick array (fixed
+# and dynamic) and oracle decoding, an exact-in and exact-out swap quote
+# that reproduces the program's integer math, and the `swap_v2`
+# instruction with its token accounts.
+orca-whirlpool = ["chain", "orca-whirlpool-venue"]
+# What a strategy reads of a Whirlpool without the chain: the decoding, the
+# exact quote and the `swap_v2` instruction. Builds for wasm32-wasip2.
+orca-whirlpool-venue = ["spot-venue"]
+# Raydium CLMM concentrated-liquidity pools: pool, config, tick array and
+# bitmap extension decoding, an exact-in and exact-out swap quote that
+# reproduces the program's integer math, and the `swap_v2` instruction
+# with its token accounts.
+raydium-clmm = ["chain", "raydium-clmm-venue"]
+# What a strategy reads of a Raydium CLMM pool without the chain: the
+# decoding, the exact quote and the `swap_v2` instruction. Builds for
+# wasm32-wasip2.
+raydium-clmm-venue = ["spot-venue"]
+# Meteora DAMM v2: validated state, exact-input quotes and bounded swap2 plans.
+meteora-damm-v2 = ["chain", "meteora-damm-v2-venue"]
+meteora-damm-v2-venue = ["spot-venue"]
 # Pyth push-oracle price feeds: PriceUpdateV2 decoding and feed addresses;
 # the spot venues value their base assets at them.
 pyth = ["chain"]
@@ -97,7 +118,7 @@ rust_decimal = { version = "1.39", features = ["serde-with-str", "maths"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"], optional = true }
 # Joins the meter's Phoenix view reads (already in the workspace's lock).
 futures = { version = "0.3", default-features = false, features = ["std"], optional = true }
 tracing = "0.1"
@@ -132,6 +153,9 @@ candle-core = { version = "0.9", default-features = false, optional = true }
 candle-nn = { version = "0.9", default-features = false, optional = true }
 
 [dev-dependencies]
+spl-associated-token-account-interface = "2"
+# Property tests for the making blocks (src/making.rs).
+proptest = "1"
 # Encodes Phoenix's market events, for tests that decode them.
 borsh = "1.7"
 rust_decimal_macros = "1.39"
@@ -145,3 +169,14 @@ wincode = "0.6"
 # Checks the kit's own Token-2022 decoding against the program's crate.
 spl-token-2022-interface = "3.1"
 spl-token-metadata-interface = "1"
+
+# The RPC stack already uses reqwest. Direct access bounds inventory response bodies.
+[dependencies.reqwest]
+version = "0.12"
+optional = true
+default-features = false
+features = ["json", "rustls-tls"]
+
+[[example]]
+name = "meteora_quote"
+required-features = ["meteora-damm-v2"]

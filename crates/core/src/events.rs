@@ -1,4 +1,4 @@
-//! What a live runtime tells a sidecar as it happens (`docs/sidecar.md`):
+//! What a live runtime tells a sidecar as it happens (`docs/reference/sidecar.md`):
 //! a stream of [`Event`]s, one JSON object a line, pushed on the runtime's
 //! event socket to every connection, beside the control socket's commands
 //! ([`crate::control`]).
@@ -28,7 +28,11 @@ use crate::control::{CommandKind, ControlError, FeedStatus, StrategyStatus};
 /// 2: times in microseconds (`at_us`), a step's [`StepTimings`], commands
 /// and refusals typed ([`CommandKind`], [`crate::control::ErrorCode`]),
 /// skipped and stopped steps, and the fates of live sends.
-pub const PROTOCOL: u32 = 2;
+///
+/// 3: a strategy's state says who holds it (`holds`) and why it stopped
+/// (`cause`), and may be `starting` (`crate::lifecycle`): an old reader
+/// doesn't know that state.
+pub const PROTOCOL: u32 = 3;
 
 /// The most bytes of one event line: a hello with a few hundred strategies.
 pub const EVENT_BYTES_MAX: usize = 1 << 20;
@@ -194,6 +198,14 @@ pub enum Event {
     /// A strategy's step came while its last was still running, and was
     /// skipped: a strategy slower than its step.
     StepSkipped { strategy: String, slot: u64 },
+    /// A strategy's state changed, whoever changed it: a command, the
+    /// kill switch, the enforcer, a trap. What it is now, and since when.
+    State {
+        strategy: String,
+        #[serde(flatten)]
+        state: crate::control::StrategyState,
+        since_ms: u64,
+    },
     /// A strategy can't step again: it trapped, ran out of fuel or time.
     Stopped { strategy: String, why: String },
     /// The enforcer paused a strategy.
@@ -213,6 +225,119 @@ pub enum Event {
     /// This connection fell behind and lost `dropped` events: read
     /// `status` to know where things stand.
     Lagged { dropped: u64 },
+    /// A market the runtime watches without trading it
+    /// (`control.watch`), read on a round-robin: its book's best bid and
+    /// ask, if it has them, and its mark. The market's trades come as
+    /// `trade` events.
+    Quote {
+        symbol: String,
+        slot: u64,
+        best_bid: Option<f64>,
+        best_ask: Option<f64>,
+        mark: f64,
+    },
+    /// A watched market read every slot (`control.watch.touch`), told in
+    /// each slot its index or its touch changed: Hawkeye's index (what the
+    /// perp re-centres on), the mark, and the best bid and ask with the
+    /// base units at each. How far the index leads the book is read off
+    /// these.
+    Touch {
+        symbol: String,
+        slot: u64,
+        index: f64,
+        mark: f64,
+        best_bid: Option<f64>,
+        best_bid_size: Option<f64>,
+        best_ask: Option<f64>,
+        best_ask_size: Option<f64>,
+    },
+    /// A pool the runtime watches without trading it (`control.pools`),
+    /// read in the slot a write changed it and every so often besides:
+    /// its price, and what swaps of growing size get from it each way, so
+    /// a sidecar can price a route through several pools without holding
+    /// any chain code. Amounts are in whole tokens; `base` and `quote` are
+    /// the pool's two mints, in the pool's own order.
+    Pool {
+        /// The pool's program, as venues name it: `orca`, `raydium`.
+        venue: String,
+        address: String,
+        /// The slot the runtime read it in, and the slot of the write it
+        /// read: a pool nobody traded keeps its `written_slot`.
+        slot: u64,
+        written_slot: u64,
+        base: String,
+        quote: String,
+        /// Quote per base, before fees.
+        mid: f64,
+        /// The swap fee, in bps of what goes in.
+        fee_bps: f64,
+        /// The liquidity in range, in the program's own unit.
+        liquidity: f64,
+        /// Swaps that pay base and receive quote, smallest first.
+        sells: Vec<PoolRung>,
+        /// Swaps that pay quote and receive base, smallest first.
+        buys: Vec<PoolRung>,
+        /// How long the read and its quotes took, in microseconds.
+        read_us: u64,
+    },
+    /// A lending obligation the runtime watches without touching it
+    /// (`control.lending`), told when a write changes it and every so
+    /// often besides: what it holds and owes, and where the program last
+    /// put its debt against its liquidation limit. A sidecar revalues it
+    /// at the prices of the moment, the oracle's or one upstream of it.
+    Obligation {
+        /// The lending program, as venues name it: `kamino`.
+        venue: String,
+        address: String,
+        market: String,
+        /// The slot the runtime read it in, the slot of the write it read,
+        /// and the slot the program last refreshed its values in.
+        slot: u64,
+        written_slot: u64,
+        refreshed_slot: u64,
+        /// Its debt at each asset's borrow factor, and the debt past which
+        /// it is liquidated, in dollars, as of `refreshed_slot`.
+        debt_usd: f64,
+        limit_usd: f64,
+        deposits: Vec<LendingLeg>,
+        borrows: Vec<LendingLeg>,
+    },
+    /// A reserve of a watched obligation, told when its price changes: the
+    /// price the program reads from its oracle, and what a liquidation of
+    /// its collateral pays.
+    Reserve {
+        venue: String,
+        address: String,
+        market: String,
+        mint: String,
+        slot: u64,
+        written_slot: u64,
+        /// Dollars a whole token, as of the reserve's last refresh.
+        price: f64,
+        /// The least bonus a liquidator of this collateral is paid, in bps.
+        liquidation_bonus_bps_min: f64,
+    },
+}
+
+/// One asset an obligation deposited or borrowed: whole tokens (a
+/// deposit's collateral at the reserve's exchange rate, a debt with its
+/// interest) and their value when the obligation was last refreshed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LendingLeg {
+    pub mint: String,
+    pub units: f64,
+    pub value_usd: f64,
+}
+
+/// One exact swap through a pool as it stood: the swap that moves its
+/// price by `bps`, what it pays and what it receives, fees included. A
+/// pool's rungs each start from the same state, so each holds the ones
+/// before it: between two rungs a swap gets at least their straight line.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct PoolRung {
+    pub bps: f64,
+    pub amount_in: f64,
+    pub amount_out: f64,
 }
 
 /// Read the runtime's events at `socket`, a line at a time, starting with
@@ -263,6 +388,25 @@ mod tests {
             r#"{"at_us":7,"event":"markout","strategy":"mm-sol","model":"through","fill_slot":100,"horizon_slots":25,"bps":-1.5}"#
         );
         assert_eq!(serde_json::from_str::<Line>(&text).unwrap(), line);
+        let touch = Line {
+            at_us: 9,
+            event: Event::Touch {
+                symbol: "ANT".into(),
+                slot: 12,
+                index: 80.01,
+                mark: 80.0,
+                best_bid: Some(79.99),
+                best_bid_size: Some(2.5),
+                best_ask: None,
+                best_ask_size: None,
+            },
+        };
+        let text = serde_json::to_string(&touch).unwrap();
+        assert_eq!(
+            text,
+            r#"{"at_us":9,"event":"touch","symbol":"ANT","slot":12,"index":80.01,"mark":80.0,"best_bid":79.99,"best_bid_size":2.5,"best_ask":null,"best_ask_size":null}"#
+        );
+        assert_eq!(serde_json::from_str::<Line>(&text).unwrap(), touch);
         let command: Line =
             serde_json::from_str(r#"{"at_us":8,"event":"command","command":"pause"}"#).unwrap();
         assert_eq!(

@@ -47,6 +47,32 @@ impl PhoenixVenue {
             .ok_or_else(|| format!("no market {symbol}"))
     }
 
+    /// Every market the venue lists, as a survey reads them: tick and lot
+    /// in units, fees in bps, and whether it trades now (Phoenix's
+    /// `active`; post-only, paused and closed markets don't take a maker's
+    /// fills as a survey means them).
+    pub fn markets(&self) -> Vec<mtx_core::market::MarketInfo> {
+        self.exchange
+            .markets
+            .iter()
+            .filter_map(|m| {
+                let instrument = format!("phoenix:perp:{}", m.symbol).parse().ok()?;
+                Some(mtx_core::market::MarketInfo {
+                    instrument,
+                    address: Some(m.market_pubkey.clone()),
+                    tick: ticks_to_usd(m, 1),
+                    lot: lots_to_base_units(m, 1),
+                    maker_fee_bps: m.maker_fee * 10_000.0,
+                    taker_fee_bps: m.taker_fee * 10_000.0,
+                    active: matches!(
+                        m.market_status,
+                        phoenix_rise::types::market::MarketStatus::Active
+                    ),
+                })
+            })
+            .collect()
+    }
+
     /// The perp asset map, which holds every market's oracle and mark.
     pub fn perp_asset_map(&self) -> Result<Pubkey, String> {
         key(&self.exchange.keys.perp_asset_map)
@@ -260,6 +286,25 @@ fn position_of(market: &ExchangeMarketConfig, base_lots: i64, quote_lots: i64) -
     }
 }
 
+/// A perp's best bid and ask, in ticks, and the base lots resting at each,
+/// once the book is uncrossed: `None` for a side with no liquidity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TopLevels {
+    /// `(ticks, base lots)` of the best bid and of the best ask.
+    pub bid: Option<(u64, u64)>,
+    pub ask: Option<(u64, u64)>,
+}
+
+impl TopLevels {
+    /// The prices alone, as Hawkeye's `view_bbo` reports them.
+    pub fn top(&self) -> TopOfBook {
+        TopOfBook {
+            best_bid_ticks: self.bid.map(|(ticks, _)| ticks),
+            best_ask_ticks: self.ask.map(|(ticks, _)| ticks),
+        }
+    }
+}
+
 /// A perp's best bid and ask, in ticks, as Phoenix's Hawkeye `view_bbo`
 /// reports them: `None` for a side with no liquidity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,6 +355,17 @@ pub fn perp_top_of_book(
     accounts: &PerpBookAccounts<'_>,
     current_slot: u64,
 ) -> Result<TopOfBook, String> {
+    perp_top_levels(venue, symbol, accounts, current_slot).map(|levels| levels.top())
+}
+
+/// [`perp_top_of_book`] with the base lots resting at each side's best
+/// price: what a watch of the touch reads.
+pub fn perp_top_levels(
+    venue: &PhoenixVenue,
+    symbol: &str,
+    accounts: &PerpBookAccounts<'_>,
+    current_slot: u64,
+) -> Result<TopLevels, String> {
     let traders = Traders::decode(accounts.global_trader_index, accounts.active_trader_buffer)?;
     top_of_book(venue, symbol, accounts, current_slot, &traders)
 }
@@ -325,7 +381,7 @@ pub fn perp_top_and_position(
 ) -> Result<(TopOfBook, Option<crate::Position>), String> {
     let market = venue.market(symbol)?;
     let traders = Traders::decode(accounts.global_trader_index, accounts.active_trader_buffer)?;
-    let top = top_of_book(venue, symbol, accounts, current_slot, &traders)?;
+    let top = top_of_book(venue, symbol, accounts, current_slot, &traders)?.top();
     let position = traders.position(trader, market.asset_id).map(|position| {
         position_of(
             market,
@@ -342,7 +398,7 @@ fn top_of_book(
     accounts: &PerpBookAccounts<'_>,
     current_slot: u64,
     traders: &Traders<'_>,
-) -> Result<TopOfBook, String> {
+) -> Result<TopLevels, String> {
     use phoenix_rise::accounts::{orderbook::Orderbook, spline_collection::SplineCollection};
     type Stream = Box<dyn Iterator<Item = (u64, u64)>>;
     let market = venue.market(symbol)?;
@@ -427,11 +483,8 @@ fn top_of_book(
     }
     bids.push(top::sorted(bid_orders, true));
     asks.push(top::sorted(ask_orders, false));
-    let (best_bid_ticks, best_ask_ticks) = top::top(bids, asks);
-    Ok(TopOfBook {
-        best_bid_ticks,
-        best_ask_ticks,
-    })
+    let (bid, ask) = top::top(bids, asks);
+    Ok(TopLevels { bid, ask })
 }
 
 /// Where [`perp_top_of_book`]'s time goes, stage by stage, in
@@ -956,4 +1009,31 @@ fn initial_margin(market: &ExchangeMarketConfig, unit_price: i128, lots: u64) ->
 /// Base lots from a signed count, none below zero.
 fn lots_from(lots: i128) -> u64 {
     u64::try_from(lots.max(0)).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod survey_tests {
+    use super::*;
+
+    /// Every market in an `/exchange` snapshot comes out as a survey reads
+    /// it: its id, its tick and lot in units, its fees in bps.
+    #[test]
+    fn every_market_reads_as_market_info() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let json =
+            std::fs::read_to_string(root.join("snapshots/phoenix-spcx-2026-10-29/exchange.json"))
+                .unwrap();
+        let venue = PhoenixVenue::from_json(&json).unwrap();
+        let markets = venue.markets();
+        assert_eq!(markets.len(), venue.exchange().markets.len());
+        let tao = markets
+            .iter()
+            .find(|m| m.instrument.to_string() == "phoenix:perp:TAO")
+            .unwrap();
+        // TAO: tick size 100 at 3 base-lot decimals is $0.10; a lot 0.001.
+        assert!((tao.tick - 0.1).abs() < 1e-12 && (tao.lot - 0.001).abs() < 1e-12);
+        assert!((tao.maker_fee_bps - 0.5).abs() < 1e-9 && (tao.taker_fee_bps - 3.5).abs() < 1e-9);
+        assert!(tao.active && tao.address.is_some());
+        assert!(markets.iter().all(|m| m.tick > 0.0 && m.lot > 0.0));
+    }
 }

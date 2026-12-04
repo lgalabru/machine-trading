@@ -24,7 +24,7 @@ grade() { # name bot scenario [extra mtx flags]
   local name=$1 bot=$2 scenario=$3
   shift 3
   mkdir -p "$out/$name"
-  "$mtx" grade --components-only --snapshot "$snapshot" --bot "$root/bots/$bot" --logs "$out/$name/logs" \
+  "$mtx" grade --evidence-only --components-only --snapshot "$snapshot" --bot "$root/bots/$bot" --logs "$out/$name/logs" \
     --report "$out/$name/report.json" "$@" "$here/$scenario.json" \
     >"$out/$name/stdout.log" 2>"$out/$name/stderr.log" || { echo "$name: the grade failed"; tail -20 "$out/$name/stderr.log"; exit 1; }
 }

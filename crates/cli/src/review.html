@@ -31,6 +31,11 @@
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--bg); color: var(--text); }
+  /* Nothing pans the page sideways: on iOS Safari an element past the right
+     edge (the closed peek, a long row) widens the page and zooms it out, so a
+     swipe moved the page instead of the task strip, and switching tasks
+     changed the zoom. clip, unlike hidden, keeps sticky headers working. */
+  html, body { overflow-x: clip; }
   body { font: 14px/1.45 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
   a { color: inherit; }
   .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
@@ -40,7 +45,7 @@
     background: radial-gradient(ellipse 70% 120% at 30% -20%, rgba(94, 209, 106, 0.08), transparent 60%), var(--bg);
   }
   header.hero:empty { display: none; }
-  .hero-inner { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 14px 32px; padding: 22px 32px 24px; }
+  .hero-inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px 32px; padding: 22px 32px 24px; }
   /* The model selector: a vertical list of cards, one per model. */
   .watch { display: flex; flex-direction: column; gap: 8px; }
   /* The peek: an attempt opened over the page, Notion-style. */
@@ -48,6 +53,9 @@
   .peek-backdrop.on { opacity: 1; pointer-events: auto; cursor: pointer; }
   .peek { position: fixed; top: 52px; right: 0; bottom: 0; left: 440px; min-width: 640px; background: var(--bg); border-left: 1px solid var(--line); box-shadow: -28px 0 60px rgba(0,0,0,.65); z-index: 41; display: flex; flex-direction: column; transform: translateX(104%); transition: transform .22s cubic-bezier(.2,.8,.2,1); }
   .peek.on { transform: none; }
+  /* Closed, it's out of the page altogether, not just pushed off its edge;
+     it hides once it has slid away. */
+  .peek:not(.on) { visibility: hidden; transition: transform .22s cubic-bezier(.2,.8,.2,1), visibility 0s .22s; }
   @media (max-width: 1100px) { .peek { left: 150px; min-width: 0; } }
   .peek-bar { position: relative; padding: 4px 26px 0; border-bottom: 1px solid var(--line); background: var(--panel); }
   .peek-bar .peek-x { position: absolute; top: 12px; right: 16px; }
@@ -187,7 +195,10 @@
   .limit { color: var(--text-3); font-size: 11px; cursor: help; }
   .note-limit { margin: 0 0 14px; padding: 9px 12px; border-radius: 10px; background: #141416; border: 1px solid #2c2c2e; color: var(--text-2); font-size: 12.5px; }
   .note-limit code { font: 11.5px var(--mono); }
-  .strip { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 2px; align-items: center; }
+  /* The gap shrinks with the scenarios, at most a quarter of a cell's share:
+     a fixed 2px over 144 scenarios needed 286px of gaps alone, wider than a
+     phone's strip, so the run grid pushed the page sideways. */
+  .strip { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); column-gap: min(2px, calc(100% / var(--n) / 4)); row-gap: 2px; align-items: center; }
   .strip i { display: block; height: 18px; border-radius: 3px; background: #1c1c1e; cursor: pointer; transition: transform .08s, box-shadow .08s; }
   .strip i.na { background: transparent; box-shadow: inset 0 0 0 1px #1c1c1e; }
   .strip i.hc { box-shadow: 0 0 0 1px rgba(255,255,255,.55); }
@@ -211,6 +222,34 @@
   .watch-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 2px; }
   .seg.sm a { padding: 3px 9px; font-size: 11px; }
   .watch-hint { color: var(--text-4); font-size: 11px; text-align: right; margin-top: 2px; }
+  /* Under the chart: a top 3 per ranking, then every model A-Z. */
+  .ranks { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+  .rank-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 10px 6px; min-width: 0; }
+  .rank-head { display: flex; flex-direction: column; gap: 1px; padding: 0 4px 6px; min-width: 0; }
+  .rank-head b { font-size: 13px; white-space: nowrap; }
+  .rank-head span { color: var(--text-3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pick { display: grid; grid-template-columns: 16px 8px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 6px 4px; border-radius: 8px; color: inherit; text-decoration: none; }
+  .pick:hover { background: var(--panel-2); }
+  .pick.on { box-shadow: 0 0 0 1px var(--mc, var(--text-3)) inset; }
+  .pick .pos { color: var(--text-3); font: 600 12px var(--mono); text-align: right; }
+  .pick .sw { width: 8px; height: 8px; border-radius: 3px; background: var(--mc); }
+  .pick .nm { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pick .val, .pick .meta { font: 12px var(--mono); color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .pick[hidden] { display: none; }
+  .roster-head { display: flex; align-items: center; gap: 12px; margin: 4px 0 8px; }
+  .roster-head .watch-hint { margin: 0 0 0 auto; }
+  .roster-search { flex: 0 1 240px; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 6px 10px; font: 13px inherit; }
+  .roster-search:focus { outline: none; border-color: var(--text-3); }
+  .roster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 4px 10px; }
+  .roster-grid .pick { grid-template-columns: 8px minmax(0, 1fr) auto; background: var(--panel); border: 1px solid var(--line); padding: 8px 10px; }
+  @media (hover: none) { .roster-head .watch-hint { display: none; } }
+  /* Phones: the rankings are a strip to swipe, like the tasks, not a column. */
+  @media (max-width: 640px) {
+    .ranks { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+    .ranks::-webkit-scrollbar { display: none; }
+    .rank-card { flex: 0 0 82%; scroll-snap-align: start; }
+    .roster-search { flex: 1 1 auto; }
+  }
   .quote.multi { gap: 22px; }
   .quote.multi .q { display: flex; flex-direction: column; gap: 2px; }
   .quote.multi .qn { font-size: 12px; color: var(--text-2); display: flex; align-items: center; gap: 6px; }
@@ -482,7 +521,7 @@
     nav.tiles { padding: 12px; gap: 10px; }
     nav.tiles .tile { height: auto; min-height: 74px; padding: 10px 12px; }
     nav.tiles .tile .desc { display: none; }
-    .hero-inner { grid-template-columns: minmax(0, 1fr) 270px; gap: 14px 20px; padding: 20px 20px 22px; }
+    .hero-inner { gap: 14px 20px; padding: 20px 20px 22px; }
     .watch .row { grid-template-columns: minmax(0, 1fr) 64px 58px; gap: 8px; padding: 9px 10px; }
     .g-row { grid-template-columns: minmax(130px, 170px) 50px 68px 44px 48px minmax(0, 1fr); gap: 0 8px; }
     .watch .chip { width: 58px; padding: 4px 6px; font-size: 12px; }
@@ -604,6 +643,7 @@
   details > summary { cursor: pointer; color: var(--text-2); font: 12px var(--mono); }
   details > summary:hover { color: var(--text); }
   details pre { margin: 6px 0 0; }
+  .run-diagnostics pre { max-height: 320px; overflow: auto; overflow-wrap: anywhere; }
   .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; }
   .kv dt { color: var(--text-3); }
   .kv dd { margin: 0; font-family: var(--mono); color: var(--text); overflow-wrap: anywhere; }
@@ -664,13 +704,14 @@ async function staticAlias(path) {
 async function api(path, text = false) {
   const key = (text ? "t:" : "j:") + path;
   if (STATIC && !cache.has(key)) {
-    const resolved = path.includes("/reference/") || path.startsWith("/api/file/") ? await staticAlias(path) : path;
-    const { url, gz } = staticUrl(resolved);
-    cache.set(key, fetch(url).then(async (r) => {
+    cache.set(key, (async () => {
+      const resolved = path.includes("/reference/") || path.startsWith("/api/file/") ? await staticAlias(path) : path;
+      const { url, gz } = staticUrl(resolved);
+      const r = await fetch(url);
       if (!r.ok) throw new Error(`${path}: not in this export`);
       const body = gz ? await inflate(r) : await r.text();
       return text ? body : JSON.parse(body);
-    }));
+    })());
   }
   if (!cache.has(key)) {
     cache.set(key, fetch(path).then(async (r) => {
@@ -693,13 +734,27 @@ const fix = (x, d = 2) => isNum(x) ? x.toLocaleString("en-US", { minimumFraction
 const usd = (x, d = 2) => isNum(x) ? (x < 0 ? "−$" : "$") + fix(Math.abs(x), d) : "–";
 const susd = (x, d = 2) => isNum(x) ? (x > 0 ? "+" : x < 0 ? "−" : "") + "$" + fix(Math.abs(x), d) : "–";
 const cls = (x) => isNum(x) ? (x > 0 ? "pos" : x < 0 ? "neg" : "") : "";
-const times = (x) => isNum(x) ? fix(x, 2) + "×" : "–";
-// A trial's one score: scoring v2's reward when v2 is its headline (0.5 the
-// reference), else skill (1× the reference). A task is ranked on it.
-const scoreOf = (t) => t.headline === "v2" ? t.reward : t.skill;
-const taskV2 = (name) => !!index?.trials?.some((t) => t.task === name && t.headline === "v2");
-const fmtScore = (x, v2) => v2 ? fix(x, 2) : times(x);
-const atRef = (x, v2) => v2 ? x >= 0.5 : Math.round(x * 100) >= 100;
+const times = (x) => fix(x, 2);
+// Saved experiments retain their own scale; never reinterpret them as current scores.
+// BEGIN RECORDED SCORE HELPERS
+const scoreOf = (t) => ["headline", "v2"].includes(t.headline) ? t.reward : t.headline === "v1" ? t.skill : null;
+const rawOf = (t) => t.headline === "headline" ? t.raw : scoreOf(t);
+const clampScore = (x) => isNum(x) ? Math.max(0, Math.min(1, x)) : null;
+const meanScore = (trials) => {
+  const scored = trials.filter((t) => isNum(rawOf(t)));
+  if (!scored.length || new Set(scored.map((t) => t.headline)).size !== 1) return null;
+  const value = mean(scored.map(rawOf));
+  return scored[0].headline === "headline" ? clampScore(value) : value;
+};
+const scoreInterval = (trials) => {
+  if (!isNum(meanScore(trials))) return null;
+  const interval = ci90(trials.map(rawOf));
+  return trials.some((t) => t.headline === "headline") ? interval?.map(clampScore) : interval;
+};
+const hasHeadline = (name) => !!index?.trials?.some((t) => t.task === name && ["headline", "v2"].includes(t.headline));
+const fmtScore = (x, anchored = true) => fix(x, 2) + (!anchored && isNum(x) ? "×" : "");
+const atRef = (x, anchored = true) => x >= (anchored ? 0.5 : 1);
+// END RECORDED SCORE HELPERS
 const pct = (x, d = 1) => isNum(x) ? fix(x * 100, d) + "%" : "–";
 const int = (x) => isNum(x) ? Math.round(x).toLocaleString("en-US") : "–";
 const compact = (x) => !isNum(x) ? "–" : Math.abs(x) >= 1e9 ? fix(x / 1e9, 1) + "B" : Math.abs(x) >= 1e6 ? fix(x / 1e6, 1) + "M" : Math.abs(x) >= 1e3 ? fix(x / 1e3, 1) + "k" : String(Math.round(x));
@@ -721,6 +776,14 @@ const mean = (xs) => { const v = xs.filter(isNum); return v.length ? v.reduce((a
 // A model's cost a run, only if every one of its runs reports one: a harness
 // that reports cost for some runs (Hermes) would otherwise show a part as all.
 const fullCost = (ts) => ts.length && ts.every((t) => isNum(t.cost_usd)) ? mean(ts.map((t) => t.cost_usd)) : null;
+// BEGIN COST COVERAGE HELPERS
+const costSummary = (trials) => {
+  const known = trials.map((t) => isNum(t.cost_usd) ? t.cost_usd : t.cost_reported_usd).filter(isNum);
+  const priced = trials.filter((t) => isNum(t.cost_usd)).length;
+  return {reported: known.length ? known.reduce((a, b) => a + b, 0) : null,
+    priced, total: trials.length, complete: trials.length > 0 && priced === trials.length};
+};
+// END COST COVERAGE HELPERS
 // A 90% interval for the mean of a model's attempts: a percentile bootstrap
 // over its attempts, seeded so the page reads the same every time. Attempts
 // vary far more than sessions do, so this is the uncertainty that matters;
@@ -1018,7 +1081,7 @@ function setCrumbs(state = {}) {
   if (!index) return;
   const sep = `<span class="crumb-sep">›</span>`;
   const rs = releaseOrder(index.releases || []);
-  const verLabel = (r) => r.published ? `v${r.label.replace(/^v/, "")}` : r.label;
+  const verLabel = (r) => r.published ? `v${publicVersion(r.label).replace(/^v/, "")}` : r.label;
   const here = rs.find((r) => r.label === index.release) || { label: index.release || index.name || "bench", published: index.published };
   // Switching release keeps the task, and the session, when there is one: a
   // trial is one release's, so its session opens as the task's variant.
@@ -1043,7 +1106,7 @@ function setCrumbs(state = {}) {
     const runs = index.trials.filter((t) => t.task === state.task).sort((a, b) => modelOrder.indexOf(a.model) - modelOrder.indexOf(b.model) || attemptOf(a) - attemptOf(b));
     const items = runs.map((t) => {
       const has = !state.session || Object.prototype.hasOwnProperty.call(t.pnls || {}, state.session);
-      const v = state.session ? t.pnls?.[state.session] : t.skill;
+      const v = state.session ? t.pnls?.[state.session] : scoreOf(t);
       const note = !t.graded ? (t.status === "pending" ? "running" : "no grade") : state.session ? (has ? susd(v, 0) : "no such scenario") : times(v);
       return `<a class="${t.id === runT.id ? "on" : ""}" href="${link({ task: state.task, run: t.id, session: has ? state.session : null, tab })}">${sw(t.model)}${esc(runLabel(t))}<span class="note ${state.session && has ? cls(v) : ""}">${note}</span></a>`;
     }).join("");
@@ -1057,17 +1120,58 @@ function setCrumbs(state = {}) {
   document.querySelectorAll(".crumb-menu").forEach((d) => d.addEventListener("toggle", () => { if (d.open) document.querySelectorAll(".crumb-menu").forEach((o) => { if (o !== d) o.open = false; }); }));
 }
 addEventListener("click", (e) => { if (!e.target.closest(".crumb-menu")) document.querySelectorAll(".crumb-menu[open]").forEach((d) => { d.open = false; }); });
-function fail(error) { app.innerHTML = `<div class="error">${esc(error.message || error)}</div>`; }
+function fail(error) {
+  app.innerHTML = `<div class="error">This view could not be loaded. Try reloading the page.</div>${exceptionDiagnostics({message: String(error.message || error)})}`;
+}
 function section(title, sub, parent = app) { const h = document.createElement("h2"); h.innerHTML = esc(title) + (sub ? `<small>${sub}</small>` : ""); parent.appendChild(h); return h; }
 function div(html = "", className, parent = app) { const d = document.createElement("div"); if (className) d.className = className; d.innerHTML = html; parent.appendChild(d); return d; }
 const statItem = (k, v, d) => `<div class="rs"><div class="rs-k">${esc(k)}</div><div class="rs-v">${v}</div>${d ? `<div class="rs-d">${d}</div>` : ""}</div>`;
 const card = (k, v, d, big) => `<div class="card"><div class="k">${esc(k)}</div><div class="v ${big ? "big" : ""}">${v}</div>${d ? `<div class="d">${d}</div>` : ""}</div>`;
-function exceptionBadge(t) {
-  if (t.exception?.type === "AgentTimeoutError") return `<span class="limit" title="${esc(t.exception.message)}; the bot as it stood was graded">⏱ time limit</span>`;
-  if (!t.exception) return "";
-  const type = t.exception.type || "error";
-  return `<span class="badge ${type === "AgentTimeoutError" ? "warn" : "bad"}" title="${esc(t.exception.message)}">${esc(type)}</span>`;
+// BEGIN RELEASE LABEL HELPERS
+// 17.0.0 was published under the wrong version; preserve its immutable URLs.
+function publicVersion(version) { return version === "17.0.0" ? "0.17.0" : version; }
+// END RELEASE LABEL HELPERS
+
+// BEGIN RUN ISSUE HELPERS
+// Exception payloads contain shell commands and transcripts, never display copy.
+function runIssue(t) {
+  if (!t.exception) return null;
+  const type = t.exception.type;
+  // Only inspect a bounded prefix to classify older, unstructured exceptions.
+  const message = String(t.exception.message || "").slice(0, 65536);
+  if (type === "AgentTimeoutError") return {label: "Agent time limit", detail: "The agent reached its time limit."};
+  if (type === "ApiRateLimitError") {
+    const capacity = /at capacity|overloaded|capacity upstream/i.test(message);
+    return {label: capacity ? "Provider capacity limit" : "Provider request limit",
+      detail: capacity ? "The model provider was temporarily at capacity and interrupted the agent session." : "The model provider limited requests and interrupted the agent session."};
+  }
+  if (type === "VerifierTimeoutError") return {label: "Grading time limit", detail: "Grading exceeded its time limit."};
+  return {label: "Run interrupted", detail: "This run encountered an execution problem."};
 }
+function runIssueText(t) {
+  const issue = runIssue(t);
+  if (!issue) return "";
+  return issue.detail + (t.graded ? " A saved strategy was graded; the score remains available." : " No completed grade is available.");
+}
+function exceptionBadge(t) {
+  const issue = runIssue(t);
+  if (!issue) return "";
+  return `<span class="badge warn" title="${esc(runIssueText(t))}">${esc(issue.label)}</span>`;
+}
+function runIssueNotice(t, diagnosticsHref) {
+  const issue = runIssue(t);
+  if (!issue) return "";
+  return `<div class="note-limit" role="note"><b>${esc(issue.label)}.</b> ${esc(runIssueText(t))} <a href="${esc(diagnosticsHref)}">View diagnostics</a></div>`;
+}
+function exceptionDiagnostics(exception) {
+  if (!exception) return "";
+  // Keep an opened diagnostic from taking over the page or rendering megabytes.
+  const limit = 16000;
+  const raw = JSON.stringify(exception, null, 2);
+  const text = raw.slice(0, limit) + (raw.length > limit ? "\n[Display truncated. Full evidence is retained in the result archive.]" : "");
+  return `<details class="run-diagnostics"><summary>Technical diagnostics</summary><pre class="code wrap">${esc(text)}</pre></details>`;
+}
+// END RUN ISSUE HELPERS
 function statusBadges(t) {
   const out = [];
   if (t.status === "pending") out.push(`<span class="badge warn">running</span>`);
@@ -1103,6 +1207,20 @@ let release = null;
 const home = (path = "") => "#/" + (release ? `@${encodeURIComponent(release)}/` : "") + path;
 const taskHref = (name) => home(`task/${encodeURIComponent(name)}`);
 const trialById = (n) => index.trials.find((t) => t.id === n);
+// Static exports defer scenario distributions until a chart needs them.
+// Live servers and older exports already carry these fields in the index.
+async function loadTaskPnls(source, name) {
+  const path = source.scenario_pnls?.[name];
+  if (!path) return;
+  const rows = await api(path);
+  const trials = new Map(source.trials.map((trial) => [trial.id, trial]));
+  for (const row of rows) {
+    const trial = trials.get(row.id);
+    if (!trial || trial.task !== name) throw new Error("scenario data belongs to another task");
+    Object.assign(trial, row);
+  }
+  delete source.scenario_pnls[name];
+}
 async function loadIndex(fresh) {
   const url = release ? `/api/index/${encodeURIComponent(release)}` : "/api/index";
   if (fresh) cache.delete("j:" + url);
@@ -1191,6 +1309,7 @@ document.getElementById("peek-backdrop").addEventListener("click", dismissPeek);
 document.getElementById("peek-x").addEventListener("click", dismissPeek);
 addEventListener("keydown", (e) => { if (e.key === "Escape" && picks().run !== null) dismissPeek(); });
 async function routePage(parts, session, at) {
+  distributionObserver.disconnect();
   onCompare = parts[0] === "compare";
   if (onCompare) {
     if (currentTask !== null) { currentTask = null; renderHero(); }
@@ -1198,6 +1317,7 @@ async function routePage(parts, session, at) {
     return await renderCompare(...(parts.slice(1).join("/").split(/\.{2,3}/)));
   }
   const task = parts[0] === "task" ? parts[1] : null;
+  if (task) await loadTaskPnls(index, task);
   if (currentTask !== task) { currentTask = task; renderHero(); }
   renderSide();
   if (!task) return renderOverview();
@@ -1211,12 +1331,13 @@ addEventListener("resize", () => { if (Math.abs(innerWidth - lastWidth) < 40) re
 
 // ---------- header ----------
 // The bench at a glance, styled like a stock quote: a watchlist of models on
-// the left, and the selected model's equity curve on the right. The curve is
-// its cumulative PnL over the hidden sessions, in order, against the
-// reference's on the same sessions.
+// the left, and the selected model's curve on the right: its mean PnL a
+// scenario so far, over the hidden sessions in order (the last point is the
+// quote above it), against the reference's on the same sessions.
 // The model picked per task; else the best mean skill.
 let heroPick = {};
 let heroSort = "skill";
+let heroSearch = ""; // the All models field, kept across re-renders
 let heroScrub = null; // moves the header chart's cursor to a session
 const heroPickReset = () => { heroPick = {}; };
 const naturalCmp = (a, b) => a.localeCompare(b, "en", { numeric: true });
@@ -1237,8 +1358,8 @@ function equity(taskName) {
     return {
       model: m, trials: all.length, graded: mine.length,
       running: all.filter((t) => t.status === "pending").length,
-      skill: mean(mine.map(scoreOf)),
-      ci: ci90(mine.map(scoreOf)),
+      skill: meanScore(mine),
+      ci: scoreInterval(mine),
       cost: fullCost(all),
       per: mine.length ? each(mine, "pnls") : null,
       curve: mine.length ? curve(each(mine, "pnls")) : null,
@@ -1264,22 +1385,34 @@ function renderHero() {
   if (!task) { hero.innerHTML = ""; return; }
   const eq = equity(task.name);
   const key = task.name;
-  const v2 = taskV2(task.name);
-  // The cards' order: by skill, PnL or cost (cheapest first).
-  const by = {
-    skill: (m) => m.skill ?? -Infinity,
-    pnl: (m) => m.curve?.at(-1) ?? -Infinity,
-    cost: (m) => -(m.cost ?? Infinity),
-  }[heroSort] || ((m) => m.skill ?? -Infinity);
-  const ranked = [...eq.models].sort((x, y) => by(y) - by(x));
+  const scoring = hasHeadline(task.name);
+  const n = eq.sessions.length || 1;
+  const perRun = (m) => isNum(m.curve?.at(-1)) ? m.curve.at(-1) / n : null;
+  // Share of scenarios a model made money in, and beat the reference in.
+  const share = (m, f) => m.per ? m.per.filter(f).length / m.per.length : null;
+  const ref = eq.referencePer;
+  const rankings = [
+    { title: scoring ? "Best score" : "Best skill", hint: scoring ? "scoring: 0.5 is the reference" : "PnL over the reference's", value: (m) => m.skill, show: (m) => fmtScore(m.skill, scoring) },
+    { title: "Most PnL", hint: "mean a scenario", value: perRun, show: (m) => compactUsd(perRun(m)) },
+    { title: "Most consistent", hint: "scenarios that made money", value: (m) => share(m, (y) => y > 0), show: (m) => `${Math.round(100 * share(m, (y) => y > 0))}%` },
+    eq.models.some((m) => isNum(m.cost))
+      ? { title: "Cheapest", hint: "model cost a run", value: (m) => isNum(m.cost) ? -m.cost : null, show: (m) => usd(m.cost, 2) }
+      : { title: "Beats the reference", hint: "scenarios ahead of it", value: (m) => ref && m.per ? m.per.filter((y, i) => y > (ref[i] ?? 0)).length / m.per.length : null, show: (m) => `${Math.round(100 * m.per.filter((y, i) => y > (ref[i] ?? 0)).length / m.per.length)}%` },
+  ];
   // The models shown: the user's picks (Cmd/Ctrl-click adds one), else the
   // best by skill.
   const best = [...eq.models].sort((x, y) => (y.skill ?? -Infinity) - (x.skill ?? -Infinity))[0];
   let picked = (heroPick[key] || []).filter((m) => eq.models.some((x) => x.model === m));
   if (!picked.length && best) picked = [best.model];
   heroPick[key] = picked;
-  const shown = ranked.filter((m) => picked.includes(m.model) && m.curve);
-  const sorts = [["skill", "Skill"], ["pnl", "PnL"], ["cost", "Cost"]];
+  const shown = eq.models.filter((m) => picked.includes(m.model) && m.curve);
+  const pickable = (m, inner) => `<a href="javascript:void 0" class="pick ${picked.includes(m.model) ? "on" : ""}" data-model="${esc(m.model)}" style="--mc:${modelColor(m.model)}" title="Click to show; ⌘-click to compare">${inner}</a>`;
+  const podium = (r) => {
+    const top = eq.models.filter((m) => isNum(r.value(m))).sort((x, y) => r.value(y) - r.value(x)).slice(0, 3);
+    return `<div class="rank-card"><div class="rank-head"><b>${esc(r.title)}</b><span>${esc(r.hint)}</span></div>
+      ${top.map((m, i) => pickable(m, `<span class="pos">${i + 1}</span><span class="sw"></span><span class="nm">${esc(shortModel(m.model))}</span><span class="val">${r.show(m)}</span>`)).join("") || `<div class="muted">Nothing graded yet.</div>`}</div>`;
+  };
+  const az = [...eq.models].sort((x, y) => shortModel(x.model).localeCompare(shortModel(y.model)));
   hero.innerHTML = `<div class="hero-inner"><div class="hero-title">
       <h1>${light(taskStatus(task.counts))} ${esc(task.short)} <small>${esc(task.name)}${task.version ? " · " + esc(task.version) : ""}</small></h1>
       ${task.description ? `<div class="sub">${esc(task.description)}</div>` : ""}
@@ -1287,20 +1420,14 @@ function renderHero() {
       <div class="quote" id="q-quote"></div>
       <div class="quote-sub" id="q-sub"></div>
       <div id="q-area"></div>
-    </div><div class="watch">
-      <div class="watch-head"><span class="k">Models · ${esc(taskTitle(task.short))}</span><div class="seg sm">${sorts.map(([k, l]) => `<a href="javascript:void 0" data-sort="${k}" class="${heroSort === k ? "on" : ""}">${l}</a>`).join("")}</div></div>
-      ${ranked.map((m) => {
-        const last = m.curve?.at(-1);
-        return `<div class="row ${picked.includes(m.model) ? "on" : ""}" data-model="${esc(m.model)}" style="--mc:${modelColor(m.model)}" title="Click to show; ⌘-click to add or remove">
-          <div style="min-width:0"><div class="name"><span class="sw"></span>${esc(shortModel(m.model))}</div><div class="sub">${m.graded ? `<span title="total ${susd(last, 0)} over ${eq.sessions.length} scenarios">${perScenario(last / (eq.sessions.length || 1))}</span> · cost ${usd(m.cost, 0)}` : m.running ? `${m.running} running` : "not graded"}</div></div>
-          ${sparkline(m.curve)}
-          ${isNum(m.skill) ? `<div class="chip ${atRef(m.skill, v2) ? "up" : "down"}" title="${v2 ? "score (scoring v2): 0 doing nothing, 0.5 the reference, 1 the informed bot" : "skill: PnL over the reference's"}, mean of ${m.graded} attempt${m.graded > 1 ? "s" : ""}${m.ci ? `; 90% interval ${ciText(m.ci)}` : ""}">${fmtScore(m.skill, v2)}</div>`
-            : `<div class="chip ${trend(last)}" title="mean PnL a scenario">${isNum(last) ? compactUsd(last / (eq.sessions.length || 1)) : "–"}</div>`}
-        </div>`;
-      }).join("") || `<div class="muted">No trials yet.</div>`}
-      <div class="watch-hint">⌘-click to compare models</div>
+    </div>
+    <div class="ranks">${rankings.map(podium).join("")}</div>
+    <div class="roster">
+      <div class="roster-head"><span class="k">All models · ${eq.models.length}</span><input type="search" class="roster-search" placeholder="Search models" aria-label="Search models" value="${esc(heroSearch)}"><span class="watch-hint">⌘-click to compare</span></div>
+      <div class="roster-grid">${az.map((m) => pickable(m, `<span class="sw"></span><span class="nm">${esc(shortModel(m.model))}</span>
+          <span class="meta" title="${scoring ? "score" : "skill"} · mean PnL a scenario">${m.graded ? `${isNum(m.skill) ? fmtScore(m.skill, scoring) : "–"} · ${isNum(perRun(m)) ? compactUsd(perRun(m)) : "–"}` : m.running ? `${m.running} running` : "not graded"}</span>`)).join("") || `<div class="muted">No trials yet.</div>`}</div>
     </div></div>`;
-  hero.querySelectorAll(".watch .row").forEach((r) => r.addEventListener("click", (e) => {
+  hero.querySelectorAll(".pick").forEach((r) => r.addEventListener("click", (e) => {
     const m = r.dataset.model;
     if (e.metaKey || e.ctrlKey) {
       const has = picked.includes(m);
@@ -1309,7 +1436,15 @@ function renderHero() {
     } else heroPick[key] = [m];
     renderHero();
   }));
-  hero.querySelectorAll(".watch [data-sort]").forEach((a) => a.addEventListener("click", () => { heroSort = a.dataset.sort; renderHero(); }));
+  // Filtering hides cards in place, so the field keeps its focus.
+  const search = hero.querySelector(".roster-search");
+  const filter = () => {
+    heroSearch = search.value;
+    const q = heroSearch.trim().toLowerCase();
+    hero.querySelectorAll(".roster-grid .pick").forEach((c) => { c.hidden = q !== "" && !c.dataset.model.toLowerCase().includes(q); });
+  };
+  search.addEventListener("input", filter);
+  filter();
   const area = document.getElementById("q-area");
   const quoteEl = document.getElementById("q-quote"), sub = document.getElementById("q-sub");
   if (!shown.length) {
@@ -1334,25 +1469,30 @@ function renderHero() {
       const m = shown[0];
       quoteEl.className = "quote";
       quoteEl.innerHTML = `<span class="big">${susd(soFar(m.curve[i], i), 0)}</span><span class="unit">a scenario</span>${vs(m.curve[i])}`;
-      sub.innerHTML = `<b>${esc(shortModel(m.model))}</b> · mean PnL ${where(i)}${won(m)} · total ${susd(m.curve[i], 0)}${i === last && isNum(m.skill) ? ` · skill <b>${times(m.skill)}</b>` : ""}${i !== last && isNum(r) ? ` · reference ${perScenario(soFar(r, i))}` : ""}${legendRef}`;
+      sub.innerHTML = `<b>${esc(shortModel(m.model))}</b> · mean PnL ${where(i)}${won(m)} · total ${susd(m.curve[i], 0)}${i === last && isNum(m.skill) ? ` · score <b>${times(m.skill)}</b>` : ""}${i !== last && isNum(r) ? ` · reference ${perScenario(soFar(r, i))}` : ""}${legendRef}`;
     } else {
       quoteEl.className = "quote multi";
       quoteEl.innerHTML = shown.map((m) => `<div class="q"><div class="qn"><span class="sw" style="background:${modelColor(m.model)}"></span>${esc(shortModel(m.model))}</div><span class="mid">${susd(soFar(m.curve[i], i), 0)}</span>${vs(m.curve[i])}</div>`).join("");
-      sub.innerHTML = `mean PnL a scenario ${where(i)}${isNum(r) ? ` · reference ${perScenario(soFar(r, i))}` : ""} · the chart is the running total${legendRef}`;
+      sub.innerHTML = `mean PnL a scenario ${where(i)}${isNum(r) ? ` · reference ${perScenario(soFar(r, i))}` : ""}${legendRef}`;
     }
   };
   quote(last);
-  // One scale for every model on the task, so switching keeps the axes.
-  const range = [...eq.models.flatMap((m) => m.curve || []), ...(eq.reference || [])];
-  heroScrub = areaChart(area, {
-    series: shown.map((m) => ({ y: m.curve, color: modelColor(m.model) })),
-    ref: eq.reference, range, labels: ["start", ...eq.sessions],
-    onScrub: (i) => quote(i ?? last),
+  // The chart plots the mean a scenario so far, the unit of the quote: point
+  // k is the total after session k+1 over k+1. One scale for every model on
+  // the task, so switching keeps the axes.
+  const meanOf = (c) => c ? c.slice(1).map((y, k) => y / (k + 1)) : null;
+  const range = [...eq.models.flatMap((m) => meanOf(m.curve) || []), ...(meanOf(eq.reference) || [])];
+  const show = areaChart(area, {
+    series: shown.map((m) => ({ y: meanOf(m.curve), color: modelColor(m.model) })),
+    ref: meanOf(eq.reference), range, labels: eq.sessions, title: "mean PnL a scenario, so far",
+    onScrub: (j) => quote(j === null ? last : j + 1),
   });
+  // Callers name a point of the totals (0 is the start, k after session k).
+  heroScrub = (k) => show(k === null ? null : Math.max(0, k - 1));
 }
 // A stock-style area chart: lines in their models' colors with a gradient
 // under each, a quiet grid, values on the right, on a fixed range.
-function areaChart(host, { series, ref, range, labels, onScrub }) {
+function areaChart(host, { series, ref, range, labels, title, onScrub }) {
   host.className = "area";
   host.innerHTML = "";
   const W = Math.max(320, host.clientWidth), H = host.clientHeight || 230;
@@ -1373,6 +1513,7 @@ function areaChart(host, { series, ref, range, labels, onScrub }) {
     el("text", { x: W - R + 10, y: sy(v) + 4, class: "ylab" }, svg).textContent = susd(v, 0).replace("+", "");
   }
   if (lo < 0 && hi > 0) el("line", { x1: L, x2: W - R, y1: sy(0), y2: sy(0), stroke: "#48484a", "stroke-width": 1, "stroke-dasharray": "2 3" }, svg);
+  if (title) el("text", { x: L + 4, y: T + 12, class: "ylab" }, svg).textContent = title;
   // Session labels along the bottom, at most about one per 90 px.
   const every = Math.max(1, Math.ceil(n / Math.max(2, Math.floor((W - L - R) / 90))));
   for (let i = every; i < n; i += every) {
@@ -1443,7 +1584,7 @@ const TILE_COLORS = ["#FF375F", "#0A84FF", "#E5B800", "#22B648", "#FF9F0A", "#BF
 function renderSide() {
   const tiles = index.tasks.map((t, i) => {
     const c = t.counts;
-    const foot = [t.version ? `v${esc(t.version)}` : null, `${c.success} graded`, c.error ? `${c.error} failed` : null, c.pending ? `${c.pending} running` : null, c.queued ? `${c.queued} queued` : null].filter(Boolean).join(" · ");
+    const foot = [t.version ? `v${esc(publicVersion(t.version))}` : null, `${c.success} graded`, c.error ? `${c.error} failed` : null, c.pending ? `${c.pending} running` : null, c.queued ? `${c.queued} queued` : null].filter(Boolean).join(" · ");
     return `<a class="tile c${i % 7} ${!onCompare && t.name === currentTask ? "on" : ""}" href="${taskHref(t.name)}" title="${esc(t.name)}">
       <span class="row"><span class="tbadge">${esc(taskBadge(t.short))}</span><span class="title">${esc(taskTitle(t.short))}</span></span>
       <span class="desc">${esc(t.description || t.name)}</span>
@@ -1473,12 +1614,32 @@ function compareTarget() {
 // ---------- overview ----------
 // The bench before a task is picked: what it is, how bots are judged, and
 // each model's skill on every task.
+// A shared observer releases each chart as soon as it is visible. Navigating
+// away while a request is pending must not paint the new page with it.
+const distributionSources = new WeakMap();
+const distributionObserver = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    const host = entry.target, { source, name } = distributionSources.get(host);
+    distributionObserver.unobserve(host);
+    loadTaskPnls(source, name).then(() => {
+      if (host.isConnected && index === source) spreadChart(host, equity(name));
+    }).catch((error) => {
+      if (host.isConnected) div(esc(error.message), "error", host);
+    });
+  }
+});
+function observeDistribution(host, source, name) {
+  distributionSources.set(host, { source, name });
+  distributionObserver.observe(host);
+}
 function renderOverview() {
   setCrumbs({});
   app.innerHTML = ""; delete app.dataset.task;
   const trials = index.trials, b = index.batch;
   const dataset = index.dataset || "solana-foundation/machine-trading";
-  const cost = sum(trials.map((t) => t.cost_usd));
+  const coverage = costSummary(trials);
+  const cost = coverage.reported;
   // Some runs report no cost (Hermes doesn't always): the total is a floor.
   const costed = trials.filter((t) => isNum(t.cost_usd)).length;
   const agentMs = sum(trials.map((t) => span(t.agent_execution)));
@@ -1489,42 +1650,42 @@ function renderOverview() {
   div([
     card("Runs", int(trials.length), `${index.tasks.length} tasks × ${modelOrder.length} models`),
     card("Hidden scenarios", int(sessions), seeds.length === 1 ? `one set · ${esc(seeds[0].slice(0, 10))}…` : seeds.length ? `${seeds.length} sets` : "per run"),
-    card("Agent cost", costed ? `${costed < trials.length ? "≥ " : ""}${usd(cost, 0)}` : "—",
-      costed === trials.length ? `${usd(trials.length ? cost / trials.length : null)} a trial` : costed ? `reported by ${costed} of ${trials.length} runs` : "not reported by the harness"),
+    card("Agent cost", isNum(cost) ? `${costed < trials.length ? "≥ " : ""}${usd(cost, 0)}` : "—",
+      costed === trials.length ? `${usd(trials.length ? cost / trials.length : null)} a trial` : isNum(cost) ? `${costed} of ${trials.length} runs fully priced` : "not reported by the harness"),
     card("Agent time", dur(agentMs), `${dur(trials.length ? agentMs / trials.length : null)} a trial`),
   ].join(""), "ov-stats");
   // The leaderboard: mean skill by model and task.
-  section("Leaderboard", "mean skill: PnL over the reference's on the same scenarios, the reference scoring 1×; under it, a 90% interval over attempts");
-  // Each task on its one score (v2's reward for a v2 task, else skill); the
+  section("Leaderboard", "Scores recorded for this release, on its original scale. Model cost is API spend across all attempts, excluding infrastructure. ≥ marks incomplete cost coverage.");
+  // Each task on its one score (scoring's reward for a scoring task, else skill); the
   // mean only over tasks on one scale.
-  const v2s = index.tasks.map((t) => taskV2(t.name));
-  const oneScale = v2s.every((v) => v === v2s[0]);
+  const headlines = index.tasks.map((t) => hasHeadline(t.name));
+  const oneScale = new Set(index.trials.filter((t) => t.graded).map((t) => t.headline)).size === 1;
   const rows = modelOrder.map((m) => {
-    const skills = index.tasks.map((t) => index.trials.filter((x) => x.task === t.name && x.model === m && x.graded).map(scoreOf));
-    const per = skills.map(mean);
-    return { model: m, per, cis: skills.map(ci90), mean: oneScale ? mean(per) : null };
+    const runs = index.tasks.map((t) => index.trials.filter((x) => x.task === t.name && x.model === m && x.graded));
+    const per = runs.map(meanScore);
+    return { model: m, per, cis: runs.map(scoreInterval), mean: oneScale ? mean(per) : null,
+      cost: costSummary(index.trials.filter((t) => t.model === m)) };
   }).sort((x, y) => (y.mean ?? -Infinity) - (x.mean ?? -Infinity));
-  const chipFor = (v, ci, v2) => isNum(v) ? `<span class="delta ${atRef(v, v2) ? "up" : "down"}">${fmtScore(v, v2)}</span>${ci ? `<div class="muted ci">${ciText(ci)}</div>` : ""}` : `<span class="muted">–</span>`;
-  div(`<table class="cmp-table lb"><thead><tr><th>Model</th>${index.tasks.map((t) => `<th class="num">${esc(taskTitle(t.short))}</th>`).join("")}<th class="num">Mean</th></tr></thead><tbody>${rows.map((r) => `<tr><td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(shortModel(r.model))}</td>${r.per.map((v, i) => `<td class="num cell" data-task="${esc(index.tasks[i].name)}">${chipFor(v, r.cis[i], v2s[i])}</td>`).join("")}<td class="num">${chipFor(r.mean, null, v2s[0])}</td></tr>`).join("")}</tbody></table>`, "cmp-card");
+  const chipFor = (v, ci, scoring) => isNum(v) ? `<span class="delta ${atRef(v, scoring) ? "up" : "down"}">${fmtScore(v, scoring)}</span>${ci ? `<div class="muted ci">${ciText(ci)}</div>` : ""}` : `<span class="muted">–</span>`;
+  div(`<table class="cmp-table lb"><thead><tr><th>Model</th>${index.tasks.map((t) => `<th class="num">${esc(taskTitle(t.short))}</th>`).join("")}<th class="num">Mean</th><th class="num">Model cost</th></tr></thead><tbody>${rows.map((r) => `<tr><td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(shortModel(r.model))}</td>${r.per.map((v, i) => `<td class="num cell" data-task="${esc(index.tasks[i].name)}">${chipFor(v, r.cis[i], headlines[i])}</td>`).join("")}<td class="num">${chipFor(r.mean, null, headlines[0])}</td><td class="num">${isNum(r.cost.reported) ? `${r.cost.complete ? "" : "≥ "}${usd(r.cost.reported, 2)}` : "—"}<div class="muted ci">${r.cost.complete ? `${usd(r.cost.reported / r.cost.total, 2)} / run` : `${r.cost.priced}/${r.cost.total} runs fully priced`}</div></td></tr>`).join("")}</tbody></table>`, "cmp-card");
   app.querySelectorAll("td.cell").forEach((td) => td.addEventListener("click", () => { location.hash = taskHref(td.dataset.task); }));
   // Each model's PnL scenario by scenario, per task: a box per model, in
   // dollars on the task's own axis. Dollars never compare across tasks.
   section("Scenario by scenario", "each model's PnL on a hidden scenario, the mean over its attempts: the box holds the middle half of its scenarios, the tick is the median, the dot the mean, the whiskers the 10th to 90th percentile");
   const strips = div("", "pareto");
   for (const t of index.tasks) {
-    const eq = equity(t.name);
-    const cardEl = div(`<div class="k">${esc(taskTitle(t.short))}<span class="muted">${eq.sessions.length} scenarios · USD a scenario</span></div>`, "ins-card", strips);
+    const cardEl = div(`<div class="k">${esc(taskTitle(t.short))}<span class="muted">USD a scenario</span></div>`, "ins-card", strips);
     cardEl.style.cursor = "pointer";
     cardEl.addEventListener("click", () => { location.hash = taskHref(t.name); });
-    spreadChart(cardEl, eq);
+    observeDistribution(cardEl, index, t.name);
   }
   // Cost against skill, per task: which models are worth what they cost.
-  section("Skill for the money", "each model's mean skill against its mean agent cost per run; the line is the frontier: no model is both cheaper and better");
+  section("Score for the money", "each model's mean score against its mean agent cost per run; the line is the frontier: no model is both cheaper and better");
   // A model is drawn only with a cost for every one of its runs; a frontier
   // needs two of them. Fewer, and the section says why instead.
   const byTask = index.tasks.map((t) => ({ t, pts: modelOrder.map((m) => {
     const ts = index.trials.filter((x) => x.task === t.name && x.model === m);
-    return { model: m, cost: fullCost(ts), skill: mean(ts.filter((x) => x.graded).map((x) => x.skill)), n: ts.length };
+    return { model: m, cost: fullCost(ts), skill: meanScore(ts.filter((x) => x.graded)), n: ts.length };
   }).filter((p) => isNum(p.skill)) }));
   const drawable = byTask.some(({ pts }) => pts.filter((p) => isNum(p.cost)).length >= 2);
   if (!drawable) {
@@ -1608,7 +1769,7 @@ function paretoChart(host, pts) {
     const c = el("circle", { cx: sx(p.cost), cy: sy(p.skill), r: on ? 6 : 5, fill: modelColor(p.model), stroke: on ? "#fff" : "#000", "stroke-width": on ? 1.5 : 1 }, svg);
     const right = sx(p.cost) > W - 110;
     el("text", { x: sx(p.cost) + (right ? -10 : 10), y: sy(p.skill) - 9, "text-anchor": right ? "end" : "start", class: "plab" }, svg).textContent = shortModel(p.model);
-    c.addEventListener("mousemove", (ev) => showTip(`<b>${esc(shortModel(p.model))}</b><div>skill ${times(p.skill)} · ${usd(p.cost)} a run · ${p.n} run${p.n > 1 ? "s" : ""}</div>${on ? `<div class="muted">on the frontier</div>` : ""}`, ev));
+    c.addEventListener("mousemove", (ev) => showTip(`<b>${esc(shortModel(p.model))}</b><div>score ${times(p.skill)} · ${usd(p.cost)} a run · ${p.n} run${p.n > 1 ? "s" : ""}</div>${on ? `<div class="muted">on the frontier</div>` : ""}`, ev));
     c.addEventListener("mouseleave", hideTip);
   }
 }
@@ -1687,12 +1848,12 @@ function renderGrid(host, task, trials, eq, sel) {
   const rows = runs.map((t) => {
     const first = t.model !== prev; prev = t.model;
     const state = t.status === "pending" ? `<div class="strip-note live">running…</div>`
-      : !t.graded ? `<div class="strip-note bad">${esc(t.exception?.type || "no grade")}</div>`
+      : !t.graded ? `<div class="strip-note bad">No completed grade</div>`
       : !set.has(t.id) ? `<div class="strip-note">graded on another hidden set</div>`
       : strip(names.map((s) => t.pnls?.[s]), "run", t.id);
     return `<div class="g-row run ${first ? "first" : ""} ${picked.has(t.model) ? "picked" : ""}" data-run="${t.id}" style="--mc:${modelColor(t.model)}">
       <a class="g-name" href="${link({ task: task.name, run: t.id, session: sel })}"><span class="sw"></span><b>${esc(shortModel(t.model))}</b><span class="run-n">#${attemptOf(t)}</span>${t.status === "pending" ? light("pending", "running") : ""}${t.disqualified ? `<span class="badge bad">DQ</span>` : ""}${t.exception?.type === "AgentTimeoutError" ? `<span class="limit" title="The agent used its whole time limit; the bot in /app/bot when time ran out was graded.">⏱</span>` : ""}</a>
-      ${nums(t.skill, t.pnl_usd, t.cost_usd, span(t.agent_execution), Object.keys(t.pnls || {}).length)}${state}</div>`;
+      ${nums(scoreOf(t), t.pnl_usd, t.cost_usd, span(t.agent_execution), Object.keys(t.pnls || {}).length)}${state}</div>`;
   }).join("") + queued.map((r) => `<div class="g-row run queued" style="--mc:${modelColor(r.model)}"><span class="g-name"><span class="sw"></span><b>${esc(shortModel(r.model))}</b><span class="run-n">#${r.k}</span></span><span></span><span></span><span></span><span></span><div class="strip-note">queued</div></div>`).join("");
   const refRow = set.size ? `<div class="g-row ref"><span class="g-name"><span class="sw dash"></span>reference</span>${nums(1, sum(ref), null, null)}${strip(ref, "ref")}</div>` : "";
   // Session numbers along the top: a few, and the one under the pointer.
@@ -1779,8 +1940,10 @@ function who(trials) {
 
 async function renderVariant(host, task, people, name, startAt) {
   host.innerHTML = `<div class="loading">Loading ${esc(name)} for ${people.length} trials…</div>`;
-  const details = await Promise.all(people.map((p) => api(`/api/session/${p.t.id}/bot/${encodeURIComponent(name)}`).catch(() => null)));
-  const ref = await api(`/api/session/${people[0].t.id}/reference/${encodeURIComponent(name)}`).catch(() => null);
+  const [details, ref] = await Promise.all([
+    Promise.all(people.map((p) => api(`/api/session/${p.t.id}/bot/${encodeURIComponent(name)}`).catch(() => null))),
+    api(`/api/session/${people[0].t.id}/reference/${encodeURIComponent(name)}`).catch(() => null),
+  ]);
   const runs = people.map((p, i) => ({ ...p, d: details[i] })).filter((r) => r.d);
   if (!runs.length) { host.innerHTML = `<div class="empty">No detail file for ${esc(name)}.</div>`; return; }
   const base = ref || runs[0].d, sc = base.scenario, tl = base.timeline;
@@ -1955,16 +2118,16 @@ async function renderVariant(host, task, people, name, startAt) {
 // the change, and the skill over every release published.
 async function renderCompare(a, b) {
   const releases = releaseOrder((await api("/api/releases")).releases);
-  const label = (r) => r.label;
+  const label = (r) => publicVersion(r.label);
   const byLabel = new Map(releases.map((r) => [r.label, r]));
   const ra = byLabel.get(a), rb = byLabel.get(b);
   setCrumbs({ extra: `Compare ${a} with ${b}` });
   app.innerHTML = ""; delete app.dataset.task;
-  const pickers = (side, current) => releases.map((r) => `<a class="${r.label === current ? "on" : ""}" href="#/compare/${encodeURIComponent(side === "a" ? r.label : a)}...${encodeURIComponent(side === "b" ? r.label : b)}">${esc(r.label)}</a>`).join("");
+  const pickers = (side, current) => releases.map((r) => `<a class="${r.label === current ? "on" : ""}" href="#/compare/${encodeURIComponent(side === "a" ? r.label : a)}...${encodeURIComponent(side === "b" ? r.label : b)}">${esc(publicVersion(r.label))}</a>`).join("");
   div(`<h1>${esc(a)} <small>vs</small> ${esc(b)}</h1>
     <div class="cmp-pick"><span class="k">From</span><div class="seg">${pickers("b", b)}</div><span class="k">to</span><div class="seg">${pickers("a", a)}</div>
     <a class="btn" href="#/compare/${encodeURIComponent(b)}...${encodeURIComponent(a)}">swap</a></div>
-    <div class="sub">Skill is a model's PnL over the reference's on the same hidden scenarios, so it compares across releases whose hidden sets differ. A task's version can change between releases too: it's shown under each.</div>`);
+    <div class="sub">Scores are comparable only with matching task fingerprints and scoring hashes. Legacy reports are unranked.</div>`);
   if (!ra || !rb) { div(`No release named ${esc(!ra ? a : b)}. Known: ${releases.map(label).map(esc).join(", ")}`, "error"); return; }
   // Oldest first, for the lines over releases.
   const ordered = [...releases].filter((r) => r.published || r === ra || r === rb).reverse();
@@ -1978,20 +2141,20 @@ async function renderCompare(a, b) {
     const grid = div("", "cmp-grid", host);
     const rows = ms.map((m) => {
       // Each side on its own score; a change only when both are on one.
-      const va = ta?.headline === "v2", vb = tb?.headline === "v2";
-      const one = (x) => x?.score ?? x?.skill;
-      const sa = one(ta?.models[m]), sb = one(tb?.models[m]);
+      const va = ta?.headline === "headline", vb = tb?.headline === "headline";
+      const one = (x) => x?.score;
+      const sa = va ? one(ta?.models[m]) : null, sb = vb ? one(tb?.models[m]) : null;
       const d = isNum(sa) && isNum(sb) && va === vb ? sa - sb : null;
       return `<tr><td><span class="sw" style="background:${color(m)}"></span>${esc(shortModel(m))}</td>
         <td class="num">${fmtScore(sb, vb)}</td><td class="num">${fmtScore(sa, va)}</td>
-        <td><span class="delta ${isNum(d) ? (d >= 0 ? "up" : "down") : ""}">${isNum(d) ? (d >= 0 ? "+" : "−") + fix(Math.abs(d)) + (va ? "" : "×") : isNum(sa) ? (va !== vb && isNum(sb) ? "rescored" : "new") : "–"}</span></td></tr>`;
+        <td><span class="delta ${isNum(d) ? (d >= 0 ? "up" : "down") : ""}">${isNum(d) ? (d >= 0 ? "+" : "−") + fix(Math.abs(d)) : isNum(sa) ? (va !== vb && isNum(sb) ? "rescored" : "new") : "–"}</span></td></tr>`;
     }).join("");
     div(`<table class="cmp-table"><thead><tr><th>Model</th><th class="num">${esc(b)}</th><th class="num">${esc(a)}</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table>`, "", grid);
     const chartHost = div("", "cmp-chart", grid);
     const cols = ordered.filter((r) => r.tasks[task]);
     skillLines(chartHost, {
       labels: cols.map(label), marked: [a, b],
-      series: ms.map((m) => ({ model: m, color: color(m), ys: cols.map((r) => r.tasks[task].headline === tb?.headline ? (r.tasks[task].models[m]?.score ?? r.tasks[task].models[m]?.skill ?? null) : null) })),
+      series: ms.map((m) => ({ model: m, color: color(m), ys: cols.map((r) => r.tasks[task].headline === "headline" ? (r.tasks[task].models[m]?.score ?? null) : null) })),
     });
   }
 }
@@ -2026,7 +2189,7 @@ function skillLines(host, { labels, marked, series }) {
     s.ys.forEach((v, i) => {
       if (!isNum(v)) return;
       const c = el("circle", { cx: sx(i), cy: sy(v), r: marked.includes(labels[i]) ? 4.5 : 3, fill: s.color, stroke: "#000", "stroke-width": 1.5 }, svg);
-      c.addEventListener("mousemove", (ev) => showTip(`<b>${esc(shortModel(s.model))}</b> · ${esc(labels[i])}<br>skill ${times(v)}`, ev));
+      c.addEventListener("mousemove", (ev) => showTip(`<b>${esc(shortModel(s.model))}</b> · ${esc(labels[i])}<br>score ${times(v)}`, ev));
       c.addEventListener("mouseleave", hideTip);
     });
   }
@@ -2225,7 +2388,7 @@ function runStats(t, trial) {
   const vsRef = isNum(t.pnl_usd) && isNum(t.reference_pnl_usd) && scenarios ? (t.pnl_usd - t.reference_pnl_usd) / scenarios : null;
   const r = t.risk || {};
   return `<div class="runstats">
-    ${item("Skill", `<span class="${isNum(t.skill) ? (Math.round(t.skill * 100) >= 100 ? "pos" : "neg") : ""}">${times(t.skill)}</span>`, `reward ${fix(t.reward, 4)}`)}
+    ${item("Score", `<span class="${isNum(scoreOf(t)) ? (atRef(scoreOf(t), t.headline !== "v1") ? "pos" : "neg") : ""}">${fmtScore(scoreOf(t), t.headline !== "v1")}</span>`, `reward ${fix(t.reward, 4)}`)}
     ${item("PnL a scenario", `<span class="${cls(t.pnl_usd)}" title="total ${susd(t.pnl_usd)} over ${scenarios} scenarios">${scenarios ? susd(t.pnl_usd / scenarios) : susd(t.pnl_usd)}</span>`, t.disqualified ? `<span class="neg">${t.disqualified} disqualifying</span>` : isNum(vsRef) ? `vs ref <span class="${Math.abs(vsRef) < 0.005 ? "" : cls(vsRef)}">${Math.abs(vsRef) < 0.005 ? "even" : susd(vsRef)}</span>${won ? ` · won ${won.won} of ${won.n}` : ""}` : "")}
     ${item("Worst scenario", susd(r.worst_pnl_usd), `drawdown ${usd(r.max_drawdown_usd, 0)} · Sharpe ${fix(r.sharpe)}`)}
     ${item("Agent", dur(span(t.agent_execution)), `${usd(t.cost_usd)} · ${compact(t.tokens?.output)} tokens out`)}
@@ -2443,9 +2606,8 @@ function trialHeader(n, t, tab, trial) {
   const tabs = [["sessions", "Scenarios"], ["agent", "Agent"], ["bot", "Strategy"], ["logs", "Logs"], ["raw", "Report"]];
   document.getElementById("peek-head").innerHTML = runStats(t, trial) +
     `<div class="tabs">${tabs.map(([k, label]) => `<a href="${link({ task: t.task, run: n, tab: k })}" class="${tab === k ? "on" : ""}">${label}</a>`).join("")}</div>`;
-  // Hitting the time limit isn't a failure: the bot as it stood was graded.
-  if (t.exception?.type === "AgentTimeoutError") div(`<div class="note-limit">⏱ The agent used its whole time limit (${dur(span(t.agent_execution))}). The bot in <code>/app/bot</code> when time ran out is what was graded.</div>`);
-  else if (t.exception) div(`<div class="error"><b>${esc(t.exception.type)}</b>: ${esc(t.exception.message)}</div>`);
+  const notice = runIssueNotice(t, link({ task: t.task, run: n, tab: "raw" }));
+  if (notice) div(notice);
 }
 
 async function renderTrial(n, tab, session) {
@@ -2463,7 +2625,7 @@ async function renderTrial(n, tab, session) {
       <details><summary>verifier/reward.json</summary><pre class="code">${jsonHtml(trial.rewards)}</pre></details>
       <details><summary>Harbor config</summary><pre class="code">${jsonHtml(trial.config)}</pre></details>
       <details><summary>Timings</summary><pre class="code">${jsonHtml(trial.timings)}</pre></details>
-      ${trial.exception ? `<details><summary>Exception</summary><pre class="code wrap">${esc(trial.exception.exception_traceback || JSON.stringify(trial.exception, null, 2))}</pre></details>` : ""}`);
+      ${exceptionDiagnostics(trial.exception)}`);
   }
 }
 

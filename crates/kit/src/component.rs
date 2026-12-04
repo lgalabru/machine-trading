@@ -1,7 +1,8 @@
 //! A [`Strategy`](crate::Strategy) as a WebAssembly component the grader
 //! calls (feature `component`; `docs/rfd/0002-wasm-strategies.md`). The world
-//! is `wit/strategy.wit`, `mtx:strategy@0.2.0`; the grader still loads a
-//! component built on 0.1.0 (`wit/0.1.0/strategy.wit`).
+//! is `wit/strategy.wit`, `mtx:strategy@0.3.0`; the grader still loads a
+//! component built on 0.2.0 (`wit/0.2.0/strategy.wit`) or 0.1.0
+//! (`wit/0.1.0/strategy.wit`).
 //!
 //! Build the strategy's crate as a `cdylib` for `wasm32-wasip2`, with
 //! `mtx-kit` at `default-features = false, features = ["component"]`, and
@@ -23,8 +24,8 @@ use bindings::mtx::strategy::types as wit;
 use mtx_core::turns;
 
 use crate::{
-    Action, AmountUnit, Book, Execution, FeeView, Intent, LendingPosition, LineOptions,
-    LiquidityPosition, LiquidityShape, Market, MarketKind, OpenOrder, OwnFill, Position,
+    Action, AmountUnit, Book, Execution, FeeView, Intent, InterfaceKind, LendingPosition,
+    LineOptions, LiquidityPosition, LiquidityShape, Market, OpenOrder, OwnFill, Position,
     PriceRange, Reports, Rfq, Role, Route, SendSource, SendState, SendStatus, Session, Side,
     TimeInForce, TxOptions, VenueInfo, VenueView, raw,
 };
@@ -53,11 +54,11 @@ pub fn session(s: wit::Session) -> Result<Session, String> {
             .map(|v| VenueInfo {
                 id: v.id,
                 kind: match v.kind {
-                    wit::MarketKind::Perp => MarketKind::Perp,
-                    wit::MarketKind::Spot => MarketKind::Spot,
-                    wit::MarketKind::Amm => MarketKind::Amm,
-                    wit::MarketKind::Lending => MarketKind::Lending,
-                    wit::MarketKind::StakePool => MarketKind::StakePool,
+                    wit::MarketKind::Perp => InterfaceKind::Perp,
+                    wit::MarketKind::Spot => InterfaceKind::Spot,
+                    wit::MarketKind::Amm => InterfaceKind::Amm,
+                    wit::MarketKind::Lending => InterfaceKind::Lending,
+                    wit::MarketKind::StakePool => InterfaceKind::StakePool,
                 },
                 address: v.address,
                 tradable: v.tradable,
@@ -146,6 +147,16 @@ pub fn market(m: wit::Market) -> Market {
             cu_prices: f.cu_prices,
             tip_floor: f.tip_floor,
             leaders: f.leaders,
+        }),
+        trigger: m.trigger.map(|t| mtx_core::turns::Trigger {
+            signature: t.signature,
+            slot: t.slot,
+            market: t.venue,
+            side: match t.side {
+                wit::Side::Bid => mtx_core::Side::Buy,
+                wit::Side::Ask => mtx_core::Side::Sell,
+            },
+            base: t.base,
         }),
     }
 }
@@ -256,65 +267,75 @@ fn send_status(s: wit::SendStatus) -> SendStatus {
         venue: s.venue,
         client_id: s.client_id,
         order: s.order.map(|order| match order {
-            wit::Order::Market(o) => Action::Market {
+            wit::Order::Market(o) => Action::Book(crate::BookAction::Market {
                 side: kit_side(o.side),
                 size: o.size,
                 limit: o.limit,
-            },
+            }),
             wit::Order::Limit(o) => match o.time_in_force {
-                wit::TimeInForce::Gtc => Action::Limit {
+                wit::TimeInForce::Gtc => Action::Book(crate::BookAction::Limit {
                     side: kit_side(o.side),
                     price: o.price,
                     size: o.size,
-                },
-                wit::TimeInForce::PostOnly => Action::PostOnly {
+                }),
+                wit::TimeInForce::PostOnly => Action::Book(crate::BookAction::PostOnly {
                     side: kit_side(o.side),
                     price: o.price,
                     size: o.size,
-                },
-                wit::TimeInForce::Ioc => Action::Market {
+                }),
+                wit::TimeInForce::Ioc => Action::Book(crate::BookAction::Market {
                     side: kit_side(o.side),
                     size: o.size,
                     limit: o.price,
-                },
+                }),
             },
-            wit::Order::CancelAll => Action::CancelAll,
-            wit::Order::Cancel(client_id) => Action::Cancel { client_id },
-            wit::Order::Respond(r) => Action::Respond {
+            wit::Order::CancelAll => Action::Book(crate::BookAction::CancelAll),
+            wit::Order::Cancel(client_id) => Action::Book(crate::BookAction::Cancel { client_id }),
+            wit::Order::Respond(r) => Action::Rfq(crate::RfqAction::Respond {
                 id: r.id,
                 bid: r.bid,
                 ask: r.ask,
                 size: r.size,
-            },
-            wit::Order::Swap(o) => Action::Swap {
+            }),
+            wit::Order::Swap(o) => Action::Pool(crate::PoolAction::Swap {
                 side: kit_side(o.side),
                 amount: o.amount,
                 unit: kit_unit(o.unit),
                 limit: o.limit,
-            },
-            wit::Order::AddLiquidity(o) => Action::AddLiquidity {
+            }),
+            wit::Order::AddLiquidity(o) => Action::Pool(crate::PoolAction::AddLiquidity {
                 base: o.base,
                 quote: o.quote,
                 range: o.range.map(range),
                 position: o.position,
                 shape: o.shape.map(kit_shape),
-            },
-            wit::Order::RemoveLiquidity(o) => Action::RemoveLiquidity {
+            }),
+            wit::Order::RemoveLiquidity(o) => Action::Pool(crate::PoolAction::RemoveLiquidity {
                 position: o.position,
                 share: o.share,
                 min_base: o.min_base,
                 min_quote: o.min_quote,
-            },
-            wit::Order::Deposit(a) => Action::Deposit { amount: a.amount },
-            wit::Order::Withdraw(a) => Action::Withdraw { amount: a.amount },
-            wit::Order::Borrow(a) => Action::Borrow { amount: a.amount },
-            wit::Order::Repay(a) => Action::Repay { amount: a.amount },
-            wit::Order::Liquidate(o) => Action::Liquidate {
+            }),
+            wit::Order::Deposit(a) => {
+                Action::Lending(crate::LendingAction::Deposit { amount: a.amount })
+            }
+            wit::Order::Withdraw(a) => {
+                Action::Lending(crate::LendingAction::Withdraw { amount: a.amount })
+            }
+            wit::Order::Borrow(a) => {
+                Action::Lending(crate::LendingAction::Borrow { amount: a.amount })
+            }
+            wit::Order::Repay(a) => {
+                Action::Lending(crate::LendingAction::Repay { amount: a.amount })
+            }
+            wit::Order::Liquidate(o) => Action::Lending(crate::LendingAction::Liquidate {
                 obligation: o.obligation,
                 collateral: o.collateral,
                 repay: o.repay,
                 min_received: o.min_received,
-            },
+            }),
+            wit::Order::Flash(amount) => Action::Lending(crate::LendingAction::Flash { amount }),
+            wit::Order::PushPrice => Action::Lending(crate::LendingAction::PushPrice),
         }),
         state: match s.state {
             wit::SendState::Landed(signature) => SendState::Landed(signature),
@@ -490,6 +511,8 @@ pub fn intent((intent, options): (Intent, LineOptions)) -> wit::Intent {
             repay,
             min_received,
         }),
+        Intent::Flash { amount } => wit::Action::Flash(amount),
+        Intent::PushPrice => wit::Action::PushPrice,
     };
     wit::Intent {
         action,
@@ -518,6 +541,7 @@ fn tx_options(tx: TxOptions) -> wit::TxOptions {
             }),
         }),
         retry_until_slot: tx.retry_until_slot,
+        atomic: tx.atomic,
     }
 }
 

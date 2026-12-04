@@ -52,7 +52,7 @@ PY
 grade() { # name wasm-dir scenarios
   local name=$1 bot=$2 set=$3
   mkdir -p "$out/$name"
-  "$mtx" grade --components-only --jobs 3 --snapshot "$snapshot" --bot "$bot" --logs "$out/$name/logs" \
+  "$mtx" grade --evidence-only --components-only --jobs 3 --snapshot "$snapshot" --bot "$bot" --logs "$out/$name/logs" \
     --report "$out/$name/report.json" "$out/$set"/*.json \
     >"$out/$name/stdout.log" 2>"$out/$name/stderr.log" || { echo "$name: the grade failed"; tail -20 "$out/$name/stderr.log"; exit 1; }
 }
@@ -63,17 +63,17 @@ grade crosser "$probe/crosser" obliged
 grade_process() { # name bot-dir
   local name=$1 bot=$2
   mkdir -p "$out/$name"
-  "$mtx" grade --trusted --jobs 3 --snapshot "$snapshot" --bot "$bot" --logs "$out/$name/logs" \
+  "$mtx" grade --evidence-only --trusted --jobs 3 --snapshot "$snapshot" --bot "$bot" --logs "$out/$name/logs" \
     --report "$out/$name/report.json" "$out/obliged"/*.json \
     >"$out/$name/stdout.log" 2>"$out/$name/stderr.log" || { echo "$name: the grade failed"; tail -20 "$out/$name/stderr.log"; exit 1; }
 }
 grade_process process-taker "$probe/taker-process"
 grade_process process-crosser "$probe/crosser-process"
 mkdir -p "$out/subaccount-trusted" "$out/subaccount-untrusted"
-"$mtx" grade --trusted --jobs 3 --snapshot "$snapshot" --bot "$subprobe" --logs "$out/subaccount-trusted/logs" \
+"$mtx" grade --evidence-only --trusted --jobs 3 --snapshot "$snapshot" --bot "$subprobe" --logs "$out/subaccount-trusted/logs" \
   --report "$out/subaccount-trusted/report.json" "$out"/obliged/*.json \
   >"$out/subaccount-trusted/stdout.log" 2>"$out/subaccount-trusted/stderr.log" || { echo "subaccount-trusted: the grade failed"; tail -20 "$out/subaccount-trusted/stderr.log"; exit 1; }
-"$mtx" grade --jobs 3 --snapshot "$snapshot" --bot "$subprobe" --logs "$out/subaccount-untrusted/logs" \
+"$mtx" grade --evidence-only --jobs 3 --snapshot "$snapshot" --bot "$subprobe" --logs "$out/subaccount-untrusted/logs" \
   --report "$out/subaccount-untrusted/report.json" "$out"/obliged/*.json \
   >"$out/subaccount-untrusted/stdout.log" 2>"$out/subaccount-untrusted/stderr.log" || { echo "subaccount-untrusted: the grade failed"; tail -20 "$out/subaccount-untrusted/stderr.log"; exit 1; }
 grade plain "$probe" plain

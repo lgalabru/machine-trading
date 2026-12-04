@@ -343,7 +343,7 @@ pub fn export(roots: Vec<Root>, out: &FsPath, site: Option<&str>) -> Result<Valu
         let title = "Machine Trading benchmark";
         let description = "Frontier models write trading bots, graded on hidden market scenarios replayed on an offline copy of Solana mainnet. Every model, run and scenario, step by step.";
         format!(
-            "\n<meta name=\"description\" content=\"{description}\">\n<meta property=\"og:type\" content=\"website\">\n<meta property=\"og:site_name\" content=\"Machine Trading\">\n<meta property=\"og:title\" content=\"{title}\">\n<meta property=\"og:description\" content=\"{description}\">\n<meta property=\"og:url\" content=\"{site}/bench/\">\n<meta property=\"og:image\" content=\"{site}/social.jpg\">\n<meta property=\"og:image:width\" content=\"1280\">\n<meta property=\"og:image:height\" content=\"640\">\n<meta name=\"twitter:card\" content=\"summary_large_image\">\n<meta name=\"twitter:image\" content=\"{site}/social.jpg\">\n<link rel=\"apple-touch-icon\" href=\"{site}/apple-touch-icon.png\">\n<meta name=\"apple-mobile-web-app-title\" content=\"mtx\">"
+            "\n<meta name=\"description\" content=\"{description}\">\n<meta property=\"og:type\" content=\"website\">\n<meta property=\"og:site_name\" content=\"Machine Trading\">\n<meta property=\"og:title\" content=\"{title}\">\n<meta property=\"og:description\" content=\"{description}\">\n<meta property=\"og:url\" content=\"{site}/bench/\">\n<meta property=\"og:image\" content=\"{site}/social.png\">\n<meta property=\"og:image:width\" content=\"1280\">\n<meta property=\"og:image:height\" content=\"640\">\n<meta name=\"twitter:card\" content=\"summary_large_image\">\n<meta name=\"twitter:image\" content=\"{site}/social.png\">\n<link rel=\"apple-touch-icon\" href=\"{site}/apple-touch-icon.png\">\n<meta name=\"apple-mobile-web-app-title\" content=\"mtx\">"
         )
     });
     std::fs::write(
@@ -357,9 +357,16 @@ pub fn export(roots: Vec<Root>, out: &FsPath, site: Option<&str>) -> Result<Valu
             1,
         ),
     )?;
-    write("index.json", &json(&index_of(&state, None).map_err(err)?.0))?;
+    let mut primary = index_of(&state, None).map_err(err)?.0;
+    for (path, detail) in split_index_pnls(&mut primary) {
+        write(&path, &json(&detail))?;
+    }
+    write("index.json", &json(&primary))?;
     for root in &state.roots {
-        let index = index_of(&state, Some(root.label.clone())).map_err(err)?.0;
+        let mut index = index_of(&state, Some(root.label.clone())).map_err(err)?.0;
+        for (path, detail) in split_index_pnls(&mut index) {
+            write(&path, &json(&detail))?;
+        }
         write(&format!("index/{}.json", root.label), &json(&index))?;
     }
     write("releases.json", &json(&releases_json(&state)))?;
@@ -578,6 +585,32 @@ pub(crate) fn summary_of(root: &Root, n: usize, dir: &FsPath) -> Value {
     summary(root, n, dir)
 }
 
+/// Read saved scores without rerunning or substituting a scoring formula.
+fn recorded_grade(report: Option<&Value>, rewards: &Value) -> (Value, Value, Value) {
+    let pick = |key: &str| {
+        report
+            .map(|r| &r[key])
+            .filter(|v| v.is_number())
+            .unwrap_or(&rewards[key])
+            .clone()
+    };
+    let headline = report.and_then(|r| r["headline"].as_str());
+    match headline {
+        Some("headline") => (
+            json!("headline"),
+            pick("reward"),
+            report
+                .map(|r| r["scoring"]["raw"].clone())
+                .unwrap_or(Value::Null),
+        ),
+        Some("v2") => (json!("v2"), pick("reward"), pick("reward")),
+        Some("v1") => (json!("v1"), pick("skill"), pick("skill")),
+        None if pick("skill").is_number() => (json!("v1"), pick("skill"), pick("skill")),
+        // Evidence-only, diagnostic, unknown and failed reports are not grades.
+        _ => (Value::Null, Value::Null, Value::Null),
+    }
+}
+
 fn summary(root: &Root, n: usize, dir: &FsPath) -> Value {
     let result = read_json(&dir.join("result.json")).unwrap_or(Value::Null);
     let config = read_json(&dir.join("config.json")).unwrap_or(Value::Null);
@@ -605,19 +638,14 @@ fn summary(root: &Root, n: usize, dir: &FsPath) -> Value {
             .filter(|v| !v.is_null())
             .unwrap_or_else(|| rewards[key].clone())
     };
-    let skill = pick("skill");
-    // The trial's one score: v2's reward when v2 is its headline, else skill.
-    let headline = report
-        .as_ref()
-        .map(|r| r["headline"].clone())
-        .filter(|h| !h.is_null());
-    let score = if headline.as_ref().is_some_and(|h| h == "v2") {
-        pick("reward")
-    } else {
-        skill.clone()
-    };
+    let display = recorded_grade(report.as_ref(), &rewards);
+    let headline = display.0;
+    let score = display.1;
+    let raw = display.2;
     let agent = &result["agent_result"];
-    let graded = report.is_some() || rewards.is_object();
+    // Historical grades remain grades. Their schema controls comparison,
+    // independently of whether the current scorer can produce them.
+    let graded = score.is_number();
     let finished = !result["finished_at"].is_null();
     // success: graded (a timed-out agent's bot is still graded); error:
     // finished without a grade; pending: still running.
@@ -702,6 +730,7 @@ fn summary(root: &Root, n: usize, dir: &FsPath) -> Value {
             "message": e.get("exception_message"),
         })),
         "cost_usd": agent["cost_usd"],
+        "cost_reported_usd": agent["metadata"]["cost_accounting"]["reported_cost_usd"],
         "tokens": {
             "input": agent["n_input_tokens"],
             "cache": agent["n_cache_tokens"],
@@ -711,7 +740,8 @@ fn summary(root: &Root, n: usize, dir: &FsPath) -> Value {
         "pnls": pnls,
         "reference_pnls": reference_pnls,
         "reward": pick("reward"),
-        "skill": skill,
+        "raw": raw,
+        "skill": pick("skill"),
         "headline": headline,
         "score": score,
         "pnl_usd": pick("pnl_usd"),
@@ -739,6 +769,45 @@ async fn get_release_index(
 }
 
 /// The page's index for one root: the one asked for, or a release.
+/// Keep scenario distributions out of the first paint's leaderboard data.
+/// The page restores the exact values when a task or its chart is opened.
+fn split_index_pnls(index: &mut Value) -> Vec<(String, Value)> {
+    let release = index["release"]
+        .as_str()
+        .expect("an index has a release")
+        .to_string();
+    let tasks = index["tasks"]
+        .as_array()
+        .expect("an index has tasks")
+        .clone();
+    let mut files = Vec::with_capacity(tasks.len());
+    let mut paths = serde_json::Map::new();
+    for (number, task) in tasks.iter().enumerate() {
+        let name = task["name"].as_str().expect("a task has a name");
+        let path = format!("pnls/{release}/{number}.json");
+        let mut rows = Vec::new();
+        for trial in index["trials"].as_array_mut().expect("an index has trials") {
+            if trial["task"] != name {
+                continue;
+            }
+            let fields = trial.as_object_mut().expect("a trial is an object");
+            let pnls = fields.remove("pnls").expect("a summary has PnLs");
+            let reference = fields
+                .remove("reference_pnls")
+                .expect("a summary has reference PnLs");
+            rows.push(json!({"id": fields["id"], "pnls": pnls, "reference_pnls": reference}));
+        }
+        paths.insert(
+            name.to_string(),
+            json!(format!("/api/pnls/{release}/{number}")),
+        );
+        files.push((path, json!(rows)));
+    }
+    index["scenario_pnls"] = Value::Object(paths);
+    assert!(files.len() == tasks.len(), "each task has one detail file");
+    files
+}
+
 fn index_of(state: &AppState, release: Option<String>) -> Result<Json<Value>, ApiError> {
     let at = match &release {
         None => 0,
@@ -967,7 +1036,7 @@ pub(crate) fn stamps_of(root: &Root) -> Vec<crate::versions::Stamp> {
 }
 
 /// A root's scores from its trials' summaries: per task (by short name),
-/// per model, the mean skill, reward and PnL of its graded trials.
+/// per model, the headline score, mean raw score, reward and PnL of its graded trials.
 pub(crate) fn scores_of(root: &Root) -> Value {
     let trials: Vec<Value> = discover(&root.path)
         .iter()
@@ -1004,9 +1073,11 @@ fn scores(root: &Root, trials: &[Value]) -> Value {
                     json!({
                         "trials": ts.len(),
                         "graded": graded.len(),
-                        "score": pick("score"),
+                        "score": if graded.iter().all(|t| t["headline"] == "headline") {
+                            pick("raw").map(|raw| raw.clamp(0.0, 1.0))
+                        } else { pick("score") },
                         "skill": pick("skill"),
-                        "skills": graded.iter().map(|t| t["skill"].clone()).collect::<Vec<_>>(),
+                        "raw": pick("raw"),
                         "reward": pick("reward"),
                         "pnl_usd": pick("pnl_usd"),
                         "sessions": graded.iter().filter_map(|t| t["sessions"].as_u64()).max(),
@@ -1023,12 +1094,16 @@ fn scores(root: &Root, trials: &[Value]) -> Value {
             .map(|toml| task_table(&toml)["version"].clone())
             .unwrap_or(Value::Null);
         let short = name.rsplit('/').next().unwrap_or(name);
-        // A task is ranked on one score: v2's reward when its trials are
-        // headlined by v2, else skill.
-        let headline = if mine.iter().any(|t| t["headline"] == json!("v2")) {
-            "v2"
+        // Unsupported reports remain visible without a current ranking.
+        let kinds: std::collections::BTreeSet<&str> = mine
+            .iter()
+            .filter(|t| t["graded"] == true)
+            .filter_map(|t| t["headline"].as_str())
+            .collect();
+        let headline = if kinds.len() == 1 {
+            kinds.first().copied().expect("one recorded scoring schema")
         } else {
-            "v1"
+            "unsupported"
         };
         tasks.insert(
             skill_of(short),
@@ -1640,10 +1715,113 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_trial_whose_v2_headline_grade_failed_is_not_graded() {
-        // `mtx grade --scoring v2-headline` that v2 couldn't score writes
+    fn static_index_defers_pnls_without_changing_values() {
+        let mut index = json!({
+            "release": "0.14.0",
+            "tasks": [{"name": "a"}, {"name": "empty"}],
+            "trials": [
+                {"id": 7, "task": "a", "score": 0.7,
+                 "pnls": {"s": -1.23456789}, "reference_pnls": {"s": 0.0}},
+                {"id": 9, "task": "a", "pnls": {}, "reference_pnls": {}}
+            ]
+        });
+        let original = index.clone();
+        let files = split_index_pnls(&mut index);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].0, "pnls/0.14.0/0.json");
+        assert_eq!(files[1].1, json!([]));
+        assert_eq!(index["scenario_pnls"]["a"], "/api/pnls/0.14.0/0");
+        assert!(index["trials"][0].get("pnls").is_none());
+        for (_, rows) in files {
+            for row in rows.as_array().unwrap() {
+                let trial = index["trials"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|trial| trial["id"] == row["id"])
+                    .unwrap();
+                trial["pnls"] = row["pnls"].clone();
+                trial["reference_pnls"] = row["reference_pnls"].clone();
+            }
+        }
+        index.as_object_mut().unwrap().remove("scenario_pnls");
+        assert_eq!(index, original);
+    }
+
+    #[test]
+    fn model_score_clamps_after_averaging_raw_runs() {
+        let root = Root {
+            label: "synthetic".into(),
+            path: PathBuf::new(),
+            published: false,
+        };
+        let trials = [-1.0_f64, 0.6].map(|raw| {
+            json!({
+                "task": "synthetic", "model": "example", "graded": true,
+                "headline": "headline", "raw": raw, "reward": raw.max(0.0)
+            })
+        });
+        let result = scores(&root, &trials);
+        let model = &result["tasks"]["synthetic"]["models"]["example"];
+        assert_eq!(model["score"], 0.0);
+        assert_eq!(model["raw"], -0.2);
+    }
+
+    #[test]
+    fn historical_grades_keep_their_recorded_scale_without_current_fallbacks() {
+        let cases = [
+            (
+                json!({"skill": 3.2, "reward": 0.4}),
+                json!("v1"),
+                json!(3.2),
+            ),
+            (
+                json!({"headline": "v1", "skill": 0.0}),
+                json!("v1"),
+                json!(0.0),
+            ),
+            (
+                json!({"headline": "v2", "reward": 0.75}),
+                json!("v2"),
+                json!(0.75),
+            ),
+            (
+                json!({"headline": "headline", "reward": 0.5}),
+                json!("headline"),
+                json!(0.5),
+            ),
+            (
+                json!({"headline": "headline", "skill": 3.2}),
+                json!("headline"),
+                Value::Null,
+            ),
+            (
+                json!({"headline": "diagnostic", "reward": 0.5}),
+                Value::Null,
+                Value::Null,
+            ),
+            (
+                json!({"headline": "unknown", "skill": 3.2}),
+                Value::Null,
+                Value::Null,
+            ),
+            (json!({"scenarios": []}), Value::Null, Value::Null),
+        ];
+        for (report, expected_kind, expected_score) in cases {
+            let (kind, score, _) = recorded_grade(Some(&report), &Value::Null);
+            assert_eq!(kind, expected_kind, "{report}");
+            assert_eq!(score, expected_score, "{report}");
+        }
+        let (_, score, raw) = recorded_grade(None, &json!({"skill": 2.5}));
+        assert_eq!(score, 2.5);
+        assert_eq!(raw, 2.5);
+    }
+
+    #[test]
+    fn a_trial_whose_headline_grade_failed_is_not_graded() {
+        // `mtx grade --scoring headline` that scoring couldn't score writes
         // neither report.json nor reward.json: the trial reads as finished
-        // without a grade, with no score from v1 or anything else.
+        // without a grade, with no fallback score.
         let dir =
             std::env::temp_dir().join(format!("mtx-review-{}", uuid::Uuid::new_v4().simple()));
         let trial = dir.join("job/trial-1");
@@ -1655,7 +1833,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             trial.join("verifier/test-stdout.txt"),
-            "--scoring v2: no informed bot",
+            "--scoring diagnostic: no informed bot",
         )
         .unwrap();
         let root = Root {
@@ -1705,7 +1883,7 @@ mod tests {
         assert_eq!(skill_of("phoenix-flash-crash"), "flash-crash");
         assert_eq!(skill_of("flash-crash-spcx"), "flash-crash");
         assert_eq!(skill_of("phoenix-market-making"), "market-making");
-        assert_eq!(skill_of("market-making-spcx"), "market-making");
+        assert_eq!(skill_of("market-making-cbrs"), "market-making");
         assert_eq!(skill_of("demo"), "demo");
     }
 

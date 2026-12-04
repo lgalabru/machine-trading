@@ -228,3 +228,16 @@ pay = "x402-solana"
 upstream = "https://sol.blockrun.ai/api/v1"
 model = "moonshot/kimi-k3.1-pro"
 key = "SOLANA_WALLET_KEY"
+[amazon-ergo]
+api = "chat"
+upstream = "https://inference-api.nousresearch.com/v1"
+reasoning = "openrouter"
+model = "amazon/ergo-1.0:US"
+key = "HERMES_API_KEY"
+
+[gemini-neon]
+api = "chat"
+upstream = "https://inference-api.nousresearch.com/v1"
+reasoning = "openrouter"
+model = "google/gemini-4-neon"
+key = "HERMES_API_KEY"

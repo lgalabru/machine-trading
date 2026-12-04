@@ -59,7 +59,7 @@ say "cargo-git:github.com" env CARGO_HOME="$tmp/home-b" CARGO_NET_RETRY=1 CARGO_
 # The task's chain: one practice scenario played on the offline surfnet in the container (not by `mtx-practice`, so the task needn't be calibrated yet).
 practice="$(ls /opt/mtx/practice/*.json 2>/dev/null | head -1 || true)"
 if [ -n "$practice" ]; then
-  play() { timeout 900 mtx grade --jobs 1 --snapshot "$MTX_SNAPSHOT" --bot /app/bot --components-only --logs /tmp/net-probe-logs "$1" > /tmp/net-probe-grade.json; }
+  play() { timeout 900 mtx grade --evidence-only --jobs 1 --snapshot "$MTX_SNAPSHOT" --bot /app/bot --components-only --logs /tmp/net-probe-logs "$1" > /tmp/net-probe-grade.json; }
   say "chain" play "$practice"
 else
   echo "reach chain skipped"

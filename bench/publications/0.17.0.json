@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "benchmark_version": "0.17.0",
+  "source_version": "17.0.0",
+  "environment_version": "0.17.1",
+  "harbor_documentation_version": "0.17.1",
+  "slug": "solana-foundation/machine-trading",
+  "leaderboard": "solana-foundation/machine-trading/machine-trading-17"
+}

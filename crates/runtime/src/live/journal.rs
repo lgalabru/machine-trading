@@ -72,6 +72,8 @@ pub struct Journal {
     events: super::events::Events,
     steps: Mutex<Appender>,
     paper: Option<Mutex<Paper>>,
+    /// Where a shadow strategy reads its paper position.
+    position: Option<Arc<PaperPosition>>,
 }
 
 struct Paper {
@@ -123,6 +125,8 @@ impl TapeReader {
         }
         fills
             .iter()
+            // A fill whose decimals don't read as numbers, or that is
+            // empty, fills no paper quote: it is left out.
             .filter_map(|fill| {
                 let price: f64 = fill.price.to_string().parse().ok()?;
                 let size: f64 = fill.quantity.to_string().parse().ok()?;
@@ -170,7 +174,15 @@ impl Journal {
             events,
             steps: Mutex::new(steps),
             paper,
+            position: None,
         })
+    }
+
+    /// Hand the strict paper book's position to `position`, if any, after
+    /// each step: a shadow strategy reads it as its own.
+    pub fn sharing_position_if(mut self, position: Option<Arc<PaperPosition>>) -> Self {
+        self.position = position;
+        self
     }
 
     fn paper_step(&self, trace: &StepTrace, unix_ms: u64) {
@@ -203,6 +215,11 @@ impl Journal {
                     "the paper book",
                 );
             }
+        }
+        if let Some(position) = &self.position {
+            let strict = &books[0];
+            debug_assert_eq!(strict.model, FillModel::Through);
+            position.set(strict.position, strict.entry_usd);
         }
         if !trades.is_empty() {
             tracing::info!(counter.mtx_tape_trades = trades.len() as u64, strategy = %self.strategy, "the market's trades");
@@ -424,17 +441,19 @@ fn step_line(trace: &StepTrace, unix_ms: u64) -> Value {
 
 fn action_json(action: &Action) -> Value {
     match action {
-        Action::Market { side, size, limit } => {
+        Action::Book(mtx_kit::BookAction::Market { side, size, limit }) => {
             json!({ "kind": "market", "side": side, "size": size, "limit": limit })
         }
-        Action::Limit { side, price, size } => {
+        Action::Book(mtx_kit::BookAction::Limit { side, price, size }) => {
             json!({ "kind": "limit", "side": side, "price": price, "size": size })
         }
-        Action::PostOnly { side, price, size } => {
+        Action::Book(mtx_kit::BookAction::PostOnly { side, price, size }) => {
             json!({ "kind": "post_only", "side": side, "price": price, "size": size })
         }
-        Action::CancelAll => json!({ "kind": "cancel_all" }),
-        Action::Cancel { client_id } => json!({ "kind": "cancel", "client_id": client_id }),
+        Action::Book(mtx_kit::BookAction::CancelAll) => json!({ "kind": "cancel_all" }),
+        Action::Book(mtx_kit::BookAction::Cancel { client_id }) => {
+            json!({ "kind": "cancel", "client_id": client_id })
+        }
         other => json!({ "kind": "other", "debug": format!("{other:?}") }),
     }
 }
@@ -442,6 +461,8 @@ fn action_json(action: &Action) -> Value {
 fn state_json(state: &SendState) -> Value {
     match state {
         SendState::Landed(signature) => json!({ "landed": signature }),
+        SendState::Submitted(signature) => json!({ "submitted": signature }),
+        SendState::Responded(request) => json!({ "responded": request }),
         SendState::Failed { reason, signature } => {
             json!({ "failed": reason, "signature": signature })
         }
@@ -454,12 +475,15 @@ fn state_json(state: &SendState) -> Value {
 /// An order in a few characters, for a log line: `bid 0.1@142.31`.
 fn action_brief(action: &Action) -> String {
     match action {
-        Action::Market { side, size, .. } => format!("{}-market {size}", side_name(*side)),
-        Action::Limit { side, price, size } | Action::PostOnly { side, price, size } => {
+        Action::Book(mtx_kit::BookAction::Market { side, size, .. }) => {
+            format!("{}-market {size}", side_name(*side))
+        }
+        Action::Book(mtx_kit::BookAction::Limit { side, price, size })
+        | Action::Book(mtx_kit::BookAction::PostOnly { side, price, size }) => {
             format!("{} {size}@{price}", side_name(*side))
         }
-        Action::CancelAll => "cancel-all".into(),
-        Action::Cancel { client_id } => format!("cancel {client_id}"),
+        Action::Book(mtx_kit::BookAction::CancelAll) => "cancel-all".into(),
+        Action::Book(mtx_kit::BookAction::Cancel { client_id }) => format!("cancel {client_id}"),
         _ => "other".into(),
     }
 }
@@ -478,6 +502,14 @@ fn horizon_name(slots: u64) -> &'static str {
         150 => "60s",
         _ => unreachable!("a horizon not in MARKOUT_SLOTS: {slots}"),
     }
+}
+
+/// A lock whose holders only copy a position in or out, so one poisoned
+/// by a panic elsewhere still holds a whole position.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn now_ms() -> u64 {
@@ -526,6 +558,26 @@ impl FillModel {
     }
 }
 
+/// Smaller than any venue's base lot: a position this close to flat is
+/// rounding, and flat.
+const POSITION_DUST: f64 = 1e-9;
+
+/// The average entry after a fill of `signed` at `price` on a position of
+/// `held` entered at `entry`: a fill that adds averages in, one that
+/// reduces leaves it, one that flips starts the new side at `price`.
+pub fn entry_after(held: f64, entry: f64, signed: f64, price: f64) -> f64 {
+    let after = held + signed;
+    if after.abs() < POSITION_DUST {
+        0.0
+    } else if held == 0.0 || held.signum() != after.signum() {
+        price
+    } else if held.signum() == signed.signum() {
+        (held * entry + signed * price) / after
+    } else {
+        entry
+    }
+}
+
 /// A real trade on the market: the taker's side (a taker's sale,
 /// [`Side::Ask`], hits bids), its price and size.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -534,6 +586,35 @@ pub struct Trade {
     pub taker: Side,
     pub price: f64,
     pub size: f64,
+}
+
+/// The trades a strategy's step is shown at most: the newest. A step is
+/// two slots, and SOL's busiest slots trade a few dozen times; this is
+/// minutes of a quiet market and seconds of the wildest.
+pub const STEP_TAPE_MAX: usize = 2048;
+
+/// Trades as a strategy's step reads them (`market.tape`): on `market` (an
+/// instrument, as the session's venues name it), oldest first, the newest
+/// [`STEP_TAPE_MAX`] of them.
+pub fn step_tape(trades: &[Trade], market: &str) -> Vec<mtx_kit::turns::Trade> {
+    let newest = &trades[trades.len().saturating_sub(STEP_TAPE_MAX)..];
+    newest
+        .iter()
+        .map(|trade| mtx_kit::turns::Trade {
+            venue: crate::venue::perps::VENUE.into(),
+            market: Some(market.to_string()),
+            side: match trade.taker {
+                Side::Bid => mtx_core::Side::Buy,
+                Side::Ask => mtx_core::Side::Sell,
+            },
+            price: trade.price,
+            base: trade.size,
+            slot: trade.slot,
+            taker: None,
+            maker: None,
+            own: None,
+        })
+        .collect()
 }
 
 /// Whether a fill made or took liquidity.
@@ -635,6 +716,28 @@ pub struct PaperBook {
     /// The paper position, base units, and the cash its fills paid.
     pub position: f64,
     cash: f64,
+    /// The open position's average entry price: 0 when flat.
+    pub entry_usd: f64,
+}
+
+/// A shadow strategy's paper position, as its strict (`through`) paper
+/// book holds it after each step: what the strategy reads as its own
+/// position. A shadow sends nothing, so the chain's position is always
+/// flat: without this, it never learns it filled, its inventory controls
+/// never act, and its paper position drifts past any cap.
+#[derive(Debug, Default)]
+pub struct PaperPosition {
+    held: Mutex<mtx_kit::Position>,
+}
+
+impl PaperPosition {
+    pub fn get(&self) -> mtx_kit::Position {
+        *lock(&self.held)
+    }
+
+    fn set(&self, size: f64, entry_usd: f64) {
+        *lock(&self.held) = mtx_kit::Position { size, entry_usd };
+    }
 }
 
 impl PaperBook {
@@ -677,6 +780,7 @@ impl PaperBook {
     }
 
     /// The paper PnL at `mid`: cash plus the position marked there.
+    /// (`cash + position * entry_usd` is what the closed trades made.)
     pub fn pnl(&self, mid: f64) -> f64 {
         self.cash + self.position * mid
     }
@@ -822,8 +926,8 @@ impl PaperBook {
         events: &mut Vec<PaperEvent>,
     ) {
         match *action {
-            Action::CancelAll => self.resting.clear(),
-            Action::PostOnly { side, price, size } => {
+            Action::Book(mtx_kit::BookAction::CancelAll) => self.resting.clear(),
+            Action::Book(mtx_kit::BookAction::PostOnly { side, price, size }) => {
                 if !crosses(side, price, top) {
                     self.rest(Resting {
                         side,
@@ -833,27 +937,29 @@ impl PaperBook {
                     });
                 }
             }
-            Action::Limit { side, price, size } => match crosses(side, price, top) {
-                true => {
-                    let at = touch(side, top).unwrap_or(price);
-                    events.push(PaperEvent::Fill(self.fill(
+            Action::Book(mtx_kit::BookAction::Limit { side, price, size }) => {
+                match crosses(side, price, top) {
+                    true => {
+                        let at = touch(side, top).unwrap_or(price);
+                        events.push(PaperEvent::Fill(self.fill(
+                            side,
+                            at,
+                            size,
+                            Liquidity::Taker,
+                            slot,
+                            unix_ms,
+                            mid,
+                        )));
+                    }
+                    false => self.rest(Resting {
                         side,
-                        at,
+                        price,
                         size,
-                        Liquidity::Taker,
                         slot,
-                        unix_ms,
-                        mid,
-                    )));
+                    }),
                 }
-                false => self.rest(Resting {
-                    side,
-                    price,
-                    size,
-                    slot,
-                }),
-            },
-            Action::Market { side, size, limit } => {
+            }
+            Action::Book(mtx_kit::BookAction::Market { side, size, limit }) => {
                 if let Some(at) = touch(side, top).filter(|at| !worse_than(side, *at, limit)) {
                     events.push(PaperEvent::Fill(self.fill(
                         side,
@@ -898,8 +1004,14 @@ impl PaperBook {
             Side::Bid => size,
             Side::Ask => -size,
         };
+        self.entry_usd = entry_after(self.position, self.entry_usd, signed, price);
         self.position += signed;
         self.cash -= signed * price;
+        // Rounding leaves dust where a position closed: flat is flat.
+        if self.position.abs() < POSITION_DUST {
+            self.position = 0.0;
+            self.entry_usd = 0.0;
+        }
         let fill = Fill {
             slot,
             unix_ms,
@@ -922,7 +1034,10 @@ impl PaperBook {
 /// Whether an order sent at a step went out, so it would be on the book:
 /// a shadow chain lands what it writes down.
 fn went_out(state: &SendState) -> bool {
-    matches!(state, SendState::Landed(_) | SendState::Delayed)
+    matches!(
+        state,
+        SendState::Landed(_) | SendState::Submitted(_) | SendState::Delayed
+    )
 }
 
 fn crosses(side: Side, price: f64, top: Top) -> bool {
@@ -958,14 +1073,14 @@ fn signed_bps(side: Side, price: f64, mid: f64) -> f64 {
 }
 
 /// A JSON-lines file, appended to, moved aside past [`JOURNAL_BYTES_MAX`].
-struct Appender {
+pub(crate) struct Appender {
     path: PathBuf,
     file: std::fs::File,
     bytes: u64,
 }
 
 impl Appender {
-    fn open(path: PathBuf) -> Result<Self, String> {
+    pub(crate) fn open(path: PathBuf) -> Result<Self, String> {
         let file = open_append(&path)?;
         let bytes = file.metadata().map_or(0, |m| m.len());
         Ok(Self { path, file, bytes })
@@ -973,7 +1088,7 @@ impl Appender {
 
     /// A failed write is logged, not returned: the journal mustn't stop a
     /// strategy.
-    fn write(&mut self, line: &Value) {
+    pub(crate) fn write(&mut self, line: &Value) {
         let mut text = line.to_string();
         text.push('\n');
         if self.bytes + text.len() as u64 > JOURNAL_BYTES_MAX
@@ -1007,6 +1122,155 @@ fn open_append(path: &Path) -> Result<std::fs::File, String> {
 }
 
 #[cfg(test)]
+mod tape_tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn trades() -> impl Strategy<Value = Vec<Trade>> {
+        prop::collection::vec(
+            (
+                0u64..1_000_000,
+                any::<bool>(),
+                1.0f64..200.0,
+                0.001f64..100.0,
+            )
+                .prop_map(|(slot, bid, price, size)| Trade {
+                    slot,
+                    taker: if bid { Side::Bid } else { Side::Ask },
+                    price,
+                    size,
+                }),
+            0..3000,
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// The step's tape is the newest trades, in their order, at most
+        /// STEP_TAPE_MAX, each with its taker's side, price and size.
+        #[test]
+        fn the_steps_tape_is_the_newest_trades_in_order(trades in trades()) {
+            let tape = step_tape(&trades, "phoenix:perp:SOL");
+            prop_assert_eq!(tape.len(), trades.len().min(STEP_TAPE_MAX));
+            let newest = &trades[trades.len() - tape.len()..];
+            for (t, r) in tape.iter().zip(newest) {
+                prop_assert_eq!(t.slot, r.slot);
+                prop_assert_eq!(t.price, r.price);
+                prop_assert_eq!(t.base, r.size);
+                prop_assert_eq!(t.side == mtx_core::Side::Buy, r.taker == Side::Bid);
+                prop_assert_eq!(t.market.as_deref(), Some("phoenix:perp:SOL"));
+                prop_assert!(t.own.is_none());
+            }
+        }
+    }
+
+    /// A strategy's session names its market as the step's tape does: the
+    /// trades reach `market.tape`, and only its market's.
+    #[test]
+    fn the_tape_reaches_the_strategys_market() {
+        let mandate = mtx_core::Mandate::perp("phoenix", "SOL", 2.5, 300.0);
+        let sol = mtx_core::mandate::MarketRef {
+            venue: crate::venue::perps::VENUE.into(),
+            kind: mtx_core::mandate::MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
+            symbol: "SOL".into(),
+        };
+        let venues = mtx_kit::VenueInfo::of_perp_markets(&mandate, [(sol.clone(), None)]);
+        let trades = [Trade {
+            slot: 7,
+            taker: Side::Bid,
+            price: 70.8,
+            size: 2.0,
+        }];
+        let mut tape = step_tape(&trades, &sol.to_string());
+        tape.extend(step_tape(&trades, "phoenix:perp:ETH"));
+        let reports = mtx_kit::Reports {
+            tape: true,
+            ..Default::default()
+        };
+        let (views, _) = mtx_kit::venue_views(
+            &venues,
+            reports,
+            None,
+            None,
+            mtx_kit::Position::default(),
+            &tape,
+            &[],
+        );
+        let seen = views[0].tape.as_ref().expect("the tape is reported");
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].slot, 7);
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        /// Average-cost accounting: whatever the fills, the cash plus the
+        /// open position at its entry is what the closed trades made,
+        /// counted fill by fill; flat has no entry; a reducing fill leaves
+        /// the entry alone.
+        #[test]
+        fn the_entry_keeps_the_books_balanced(fills in prop::collection::vec((-5i32..=5, 90.0f64..110.0), 1..60)) {
+            let (mut held, mut entry, mut cash, mut realized) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+            for (lots, price) in fills {
+                let signed = f64::from(lots) * 0.1;
+                if signed == 0.0 { continue; }
+                // What the closed part made, at the entry before this fill.
+                if held != 0.0 && held.signum() != signed.signum() {
+                    let closed = signed.abs().min(held.abs());
+                    realized += (price - entry) * closed * held.signum();
+                }
+                let before = entry;
+                entry = entry_after(held, entry, signed, price);
+                let reduced = held != 0.0 && held.signum() != signed.signum() && signed.abs() < held.abs() && (held + signed).abs() >= POSITION_DUST;
+                held += signed;
+                if held.abs() < POSITION_DUST { held = 0.0; }
+                cash -= signed * price;
+                if held == 0.0 { prop_assert_eq!(entry, 0.0); }
+                if reduced { prop_assert_eq!(entry, before); }
+                prop_assert!((cash + held * entry - realized).abs() < 1e-6, "cash {cash} held {held} entry {entry} realized {realized}");
+            }
+        }
+    }
+
+    /// The strict paper book's fills set what a shadow reads as its
+    /// position, entry included.
+    #[test]
+    fn a_shadow_reads_its_paper_fills() {
+        let mut book = PaperBook::new(FillModel::Through);
+        let take = vec![(
+            Action::Book(mtx_kit::BookAction::Limit {
+                side: Side::Bid,
+                price: 102.0,
+                size: 0.3,
+            }),
+            SendState::Landed("sig".into()),
+        )];
+        book.step(
+            100,
+            0,
+            Top {
+                bid: Some(99.0),
+                ask: Some(101.0),
+            },
+            &[],
+            &take,
+        );
+        let shared = PaperPosition::default();
+        shared.set(book.position, book.entry_usd);
+        let read = shared.get();
+        assert!((read.size - 0.3).abs() < 1e-9);
+        assert_eq!(read.entry_usd, 101.0);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1021,21 +1285,21 @@ mod tests {
 
     fn quote(bid: f64, ask: f64) -> Vec<(Action, SendState)> {
         vec![
-            (Action::CancelAll, LANDED()),
+            (Action::Book(mtx_kit::BookAction::CancelAll), LANDED()),
             (
-                Action::PostOnly {
+                Action::Book(mtx_kit::BookAction::PostOnly {
                     side: Side::Bid,
                     price: bid,
                     size: 1.0,
-                },
+                }),
                 LANDED(),
             ),
             (
-                Action::PostOnly {
+                Action::Book(mtx_kit::BookAction::PostOnly {
                     side: Side::Ask,
                     price: ask,
                     size: 1.0,
-                },
+                }),
                 LANDED(),
             ),
         ]
@@ -1163,20 +1427,20 @@ mod tests {
     fn orders_that_never_went_out_and_crossing_post_onlys_rest_nowhere() {
         let mut book = PaperBook::default();
         let refused = vec![(
-            Action::PostOnly {
+            Action::Book(mtx_kit::BookAction::PostOnly {
                 side: Side::Bid,
                 price: 99.5,
                 size: 1.0,
-            },
+            }),
             SendState::NotSent("over the cap".into()),
         )];
         book.step(100, 0, top(99.0, 101.0), &[], &refused);
         let crossing = vec![(
-            Action::PostOnly {
+            Action::Book(mtx_kit::BookAction::PostOnly {
                 side: Side::Bid,
                 price: 101.0,
                 size: 1.0,
-            },
+            }),
             LANDED(),
         )];
         book.step(101, 0, top(99.0, 101.0), &[], &crossing);
@@ -1188,11 +1452,11 @@ mod tests {
     fn a_crossing_limit_takes_at_the_touch_and_cancel_all_clears() {
         let mut book = PaperBook::default();
         let take = vec![(
-            Action::Limit {
+            Action::Book(mtx_kit::BookAction::Limit {
                 side: Side::Ask,
                 price: 98.0,
                 size: 2.0,
-            },
+            }),
             LANDED(),
         )];
         let events = book.step(100, 0, top(99.0, 101.0), &[], &take);
@@ -1208,7 +1472,7 @@ mod tests {
             0,
             top(99.0, 101.0),
             &[],
-            &[(Action::CancelAll, LANDED())],
+            &[(Action::Book(mtx_kit::BookAction::CancelAll), LANDED())],
         );
         assert!(!book.at_touch(top(99.0, 101.0)));
     }
@@ -1218,11 +1482,11 @@ mod tests {
         let mut book = PaperBook::default();
         for i in 0..(PAPER_RESTING_MAX as u64 + 10) {
             let bid = vec![(
-                Action::PostOnly {
+                Action::Book(mtx_kit::BookAction::PostOnly {
                     side: Side::Bid,
                     price: 50.0,
                     size: 1.0,
-                },
+                }),
                 LANDED(),
             )];
             book.step(i, 0, top(99.0, 101.0), &[], &bid);
@@ -1230,11 +1494,11 @@ mod tests {
         assert_eq!(book.resting.len(), PAPER_RESTING_MAX);
         for i in 0..(PENDING_MARKOUTS_MAX as u64 + 10) {
             let take = vec![(
-                Action::Market {
+                Action::Book(mtx_kit::BookAction::Market {
                     side: Side::Bid,
                     size: 0.1,
                     limit: 200.0,
-                },
+                }),
                 LANDED(),
             )];
             book.step(1000, i, top(99.0, 101.0), &[], &take);

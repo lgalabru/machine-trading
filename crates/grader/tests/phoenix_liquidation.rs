@@ -208,7 +208,7 @@ impl Rig {
     }
 
     async fn value(&self) -> f64 {
-        let id = self.perp.instrument().id();
+        let id = self.perp.market_ref().id();
         self.meter(self.victim.pubkey())
             .measure(std::slice::from_ref(&id))
             .await

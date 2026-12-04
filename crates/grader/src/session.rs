@@ -36,7 +36,7 @@ use std::{
 
 use async_trait::async_trait;
 use mtx_core::{
-    mandate::{InstrumentRef, Mandate, Observed, ObservedFill, PositionRange, SampleLog},
+    mandate::{Mandate, MarketRef, Observed, ObservedFill, PositionRange, SampleLog},
     turns::{self, Hello, Message, Step},
 };
 use mtx_kit::BotEnv;
@@ -88,7 +88,27 @@ pub const DEPOSIT_USDC: f64 = 10_000.0;
 /// Unix users bots run as when the grader runs as root, one per session that
 /// can run at once (see [`SessionOptions::slot`]). Each session kills every
 /// process its user owns when it ends, so two sessions never share one.
-pub const BOT_USERS: [&str; 4] = ["mtx-bot", "mtx-bot-2", "mtx-bot-3", "mtx-bot-4"];
+/// Sixteen: the verifier runs four at once, and the skill ladder runs up to
+/// sixteen on a large machine (bench/image/Dockerfile and bench/ci/setup.sh
+/// create them all).
+pub const BOT_USERS: [&str; 16] = [
+    "mtx-bot",
+    "mtx-bot-2",
+    "mtx-bot-3",
+    "mtx-bot-4",
+    "mtx-bot-5",
+    "mtx-bot-6",
+    "mtx-bot-7",
+    "mtx-bot-8",
+    "mtx-bot-9",
+    "mtx-bot-10",
+    "mtx-bot-11",
+    "mtx-bot-12",
+    "mtx-bot-13",
+    "mtx-bot-14",
+    "mtx-bot-15",
+    "mtx-bot-16",
+];
 /// How long a bot gets to exit after SIGTERM before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
@@ -119,7 +139,7 @@ pub struct SessionOptions<'a> {
     pub keys: crate::keys::SessionKeyring<'a>,
     /// Watches a component's session step by step (`mtx bot run --debug`).
     pub observer: Option<std::sync::Arc<dyn crate::wasm::StepObserver>>,
-    /// Scoring v2's session rules, if the grade runs under them.
+    /// Scoring's session rules, if the grade runs under them.
     pub rules: Rules,
     /// Who plays the bot's turns, if not the grader: the session neither
     /// loads its component nor starts a process, and plays the turn
@@ -137,7 +157,7 @@ pub trait TurnHost: Send + Sync {
     fn connect(&self, env: &BotEnv, vars: &[(String, String)]) -> std::io::Result<StdUnixStream>;
 }
 
-/// Scoring v2's session rules (`mtx grade --v2-sessions`). Off by
+/// Scoring's session rules (`mtx grade --scoring-sessions`). Off by
 /// default, and a session then runs as it always has. (A breach's stop-out
 /// is the scenario's own risk desk, `stop_out`: see [`crate::risk`].)
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -186,7 +206,7 @@ pub struct SessionReport {
     pub mandate: Mandate,
     /// The scenario's market, and the largest position, long or short, in
     /// base units, the bot held in it while it ran.
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     pub peak_position: f64,
     /// The lowest and highest position the bot held in each instrument the
     /// meter reported, what [`SessionReport::observed`] audits.
@@ -253,7 +273,7 @@ pub struct SessionReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub perp_fills: Vec<crate::perp::PerpFillRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub perp_open_orders: Vec<(InstrumentRef, mtx_core::Side)>,
+    pub perp_open_orders: Vec<(MarketRef, mtx_core::Side)>,
     /// A market-making session: every fill of the bot's, in the order
     /// Phoenix recorded them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -261,7 +281,7 @@ pub struct SessionReport {
     /// The meter's positions and `making_fills` didn't add up, and no jump
     /// explained the difference: the takes can't be told.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub takes_unjudged: Vec<mtx_core::mandate::InstrumentRef>,
+    pub takes_unjudged: Vec<mtx_core::mandate::MarketRef>,
     /// A market-making session with quoting obligations: how the bot met
     /// them (see [`crate::obligations`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -274,6 +294,10 @@ pub struct SessionReport {
     /// the borrowers and liquidators did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lending: Option<crate::lending::LendingReport>,
+    /// An `amm` session: the wallet, the bot's fills and transactions, and
+    /// each trigger and searcher's send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amm: Option<crate::amm::AmmReport>,
     /// Venue upkeep the venue refused on chain (see [`crate::crank`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crank_refusals: Vec<crate::crank::CrankRefusal>,
@@ -566,6 +590,13 @@ impl SessionReport {
         observed.takes =
             crate::taking::takes(&self.instrument, self.start_position, &self.making_fills);
         observed.takes_unjudged = self.takes_unjudged.clone();
+        if let Some(lending) = &self.lending {
+            observed.transactions = lending.transactions.clone();
+            observed.pools = lending.pools.clone();
+        }
+        if let Some(amm) = &self.amm {
+            amm.observe(&mut observed);
+        }
         observed
     }
 }
@@ -660,6 +691,9 @@ pub(crate) struct Prepared {
     /// [`crate::crank`]).
     pub cranks: Vec<Box<dyn crate::crank::VenueCrank>>,
     pub account: Box<dyn Account>,
+    /// What lands the scenario's triggers, if it has any: its steps then
+    /// end on them (see [`crate::trigger`]).
+    pub triggers: Option<Box<dyn crate::trigger::Triggers>>,
 }
 
 /// The bot's account as a session measures it, and what the session's
@@ -782,6 +816,10 @@ pub(crate) struct Done {
     pub turns: TurnReport,
     pub steps: Vec<StepRecord>,
     pub transactions: Vec<TxRecord>,
+    /// Where each of the bot's transactions landed under the transaction
+    /// layer (its slot and index there, by signature): their chain order.
+    /// Empty without the layer, where they land in the order sent.
+    pub landing: std::collections::BTreeMap<String, (u64, u64)>,
     pub calls: CallLog,
     pub actors: ActorsReport,
     pub crank_refusals: Vec<crate::crank::CrankRefusal>,
@@ -836,8 +874,11 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
         roster,
         cranks: kind_cranks,
         mut account,
+        mut triggers,
     } = if scenario.lending.is_some() {
         crate::lending::prepare(&opts).await?
+    } else if scenario.amm.is_some() {
+        crate::amm::prepare(&opts).await?
     } else if scenario.spot.is_some() {
         crate::spot::prepare(&opts).await?
     } else {
@@ -868,6 +909,7 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
             )
             .await?;
             guard.set_tx_layer(engine.clone());
+            cast.attach_tx(&engine);
             let wallet = crate::txlayer::fees::Wallet::read(&rpc, &bot_key.pubkey())?;
             Some((engine, layer.clone(), wallet))
         }
@@ -880,7 +922,23 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
 
     let late_before = surfnet.coalesced_slots();
     *bot_started = true;
-    let steps = scenario.duration_slots.div_ceil(SLOTS_PER_STEP);
+    // A session with triggers ends a step on each (see [`crate::trigger`]);
+    // without, every step is two slots, as ever.
+    let schedule = match &triggers {
+        Some(triggers) => Some(
+            crate::trigger::schedule(scenario.duration_slots, &triggers.slots()).map_err(
+                |reason| Error::InvalidScenario {
+                    path: scenario.name.clone().into(),
+                    reason: format!("triggers: {reason}"),
+                },
+            )?,
+        ),
+        None => None,
+    };
+    let steps = match &schedule {
+        Some(schedule) => schedule.len() as u64,
+        None => scenario.duration_slots.div_ceil(SLOTS_PER_STEP),
+    };
     let walls = Walls::new(opts.trusted, steps);
     let user = opts.slot.map(|slot| BOT_USERS[slot]);
     // The task's variables (`mtx_kit::SESSION_VARS`): the regime, an off-hours
@@ -1080,7 +1138,16 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
         if let Some(warp) = scenario.warps.iter().find(|w| w.step == k) {
             slot = crate::lending::warp(surfnet, &rpc, warp.slots).await?;
         }
-        let target = (slot + SLOTS_PER_STEP).min(end_slot);
+        // The trigger step before this one left its slot open to the
+        // turns' sends; this step's first block closes it.
+        if let (Some(_), Some((engine, ..))) = (&schedule, &tx) {
+            engine.set_trigger_open(false);
+        }
+        let span = schedule.as_ref().map(|schedule| schedule[k as usize]);
+        let target = match span {
+            Some(span) => base_slot + span.end_at,
+            None => (slot + SLOTS_PER_STEP).min(end_slot),
+        };
         let mut first = true;
         while slot < target {
             // Under the transaction layer, the slot's block: what its
@@ -1107,6 +1174,19 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
             }
         }
         let at = slot - base_slot;
+        // A trigger step: the trigger lands in the slot the step ends on,
+        // which stays open for the turns' sends (see [`crate::trigger`]).
+        let trigger = match (span.and_then(|span| span.trigger), triggers.as_mut()) {
+            (Some(i), Some(triggers)) if closing.is_none() => {
+                let landed = triggers.land(i, k, slot, at).await?;
+                assert_eq!(landed.slot, slot, "a trigger lands in its step's open slot");
+                if let Some((engine, ..)) = &tx {
+                    engine.set_trigger_open(true);
+                }
+                Some(landed)
+            }
+            _ => None,
+        };
         // The bot's held sends land in this step's blocks, unless the risk
         // desk has taken the account over.
         if closing.is_none() {
@@ -1244,6 +1324,7 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
         }
         guard.set_turn(true);
         let mut step = Step::new(k, slot, k + 1 == steps);
+        step.trigger = trigger;
         if let Some(bot) = wasm_bot.as_mut() {
             if let Some(now) = steps_seen.last() {
                 let peak = steps_seen
@@ -1391,6 +1472,10 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
             turns,
             steps: steps_seen,
             transactions,
+            landing: tx
+                .as_ref()
+                .map(|(engine, _, _)| engine.landing_order())
+                .unwrap_or_default(),
             calls,
             actors,
             crank_refusals: cranked.refusals,
@@ -1400,7 +1485,11 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
         .await?;
     if let Some((engine, layer, start)) = &tx {
         let end = crate::txlayer::fees::Wallet::read(&rpc, &bot_key.pubkey())?;
-        report.tx_layer = Some(engine.report(Some(end.change_since(start))));
+        let layer_report = engine.report(Some(end.change_since(start)));
+        if let Some(amm) = report.amm.as_mut() {
+            amm.attribute(&layer_report, |signature| engine.fate(signature));
+        }
+        report.tx_layer = Some(layer_report);
         if let Some(sol_usd) = layer.sol_usd.filter(|_| layer.fees_in_pnl) {
             fees_in_pnl(
                 &mut report,
@@ -1765,6 +1854,33 @@ fn bot_user(user: &str) -> Option<(u32, u32)> {
     }
 }
 
+/// Refuse to run bots as `users` (a range of [`BOT_USERS`]) on a machine that
+/// has some bot users but not all of these: an image made for fewer users
+/// would run the rest of the sessions' bots as root, beside bots that run as
+/// their own users. A grader not running as root runs every bot as itself,
+/// and one on a machine with no bot users at all runs them as root, with a
+/// warning, as it always has.
+pub(crate) fn check_bot_users(users: std::ops::Range<usize>) -> Result<()> {
+    assert!(users.end <= BOT_USERS.len());
+    // SAFETY: getuid has no preconditions.
+    if unsafe { libc::getuid() } != 0 {
+        return Ok(());
+    }
+    let exists = |user: &str| {
+        let name = std::ffi::CString::new(user).expect("no NUL in user name");
+        // SAFETY: getpwnam is given a valid C string; only the null check
+        // reads its result.
+        !unsafe { libc::getpwnam(name.as_ptr()) }.is_null()
+    };
+    if !BOT_USERS.iter().any(|user| exists(user)) {
+        return Ok(());
+    }
+    match BOT_USERS[users].iter().find(|user| !exists(user)) {
+        Some(missing) => Err(Error::MissingBotUser((*missing).to_string())),
+        None => Ok(()),
+    }
+}
+
 /// Where graders on a machine hold the bot users their sessions run as:
 /// a fixed path, not `TMPDIR`, so that every grader finds it.
 const BOT_USER_LOCKS: &str = "/tmp/mtx-bot-users";
@@ -1990,6 +2106,24 @@ mod tests {
             .unwrap();
         drop(second);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The images that run graders as root create every bot user a grade
+    /// can run a bot as: one missing would refuse the grade (see
+    /// [`check_bot_users`]).
+    #[test]
+    fn the_images_create_every_bot_user() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for file in ["bench/ci/setup.sh", "bench/image/Dockerfile"] {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            let listed: Vec<&str> = text
+                .split(|c: char| c.is_whitespace() || c == ';' || c == '\\')
+                .filter(|word| word.starts_with("mtx-bot"))
+                .collect();
+            assert_eq!(listed, BOT_USERS, "{file}");
+        }
+        let unique: std::collections::BTreeSet<&str> = BOT_USERS.into_iter().collect();
+        assert_eq!(unique.len(), BOT_USERS.len());
     }
 
     #[test]

@@ -36,7 +36,10 @@
 //!   a strategy can be tested without a chain: build markets and call
 //!   [`step_offline`].
 
-use std::error::Error as StdError;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error as StdError,
+};
 
 use crate::Mandate;
 
@@ -132,9 +135,11 @@ impl From<Option<mtx_core::turns::Reports>> for Reports {
     }
 }
 
-/// What kind of market a venue is.
+/// The strategy interface profile exposed by a venue. This preserves the flat
+/// component ABI vocabulary; it is not a classification of economic holdings.
+/// A tag does not establish support for every action in that profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MarketKind {
+pub enum InterfaceKind {
     /// A perpetual future on an order book (Phoenix Eternal).
     Perp,
     /// A spot order book (Phoenix v1, OpenBook v2).
@@ -143,16 +148,21 @@ pub enum MarketKind {
     Amm,
     /// A lending reserve.
     Lending,
-    /// A stake pool, and its liquid staking token.
+    /// A reserved staking interface. No mandate staking support is implied.
     StakePool,
 }
 
-impl From<mtx_core::mandate::Kind> for MarketKind {
-    fn from(kind: mtx_core::mandate::Kind) -> Self {
+impl From<mtx_core::mandate::MarketKind> for InterfaceKind {
+    fn from(kind: mtx_core::mandate::MarketKind) -> Self {
         match kind {
-            mtx_core::mandate::Kind::Perp => MarketKind::Perp,
-            mtx_core::mandate::Kind::Spot => MarketKind::Spot,
-            mtx_core::mandate::Kind::MoneyMarket => MarketKind::Lending,
+            mtx_core::mandate::MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual) => {
+                InterfaceKind::Perp
+            }
+            mtx_core::mandate::MarketKind::OrderBook(mtx_core::InstrumentKind::Spot) => {
+                InterfaceKind::Spot
+            }
+            mtx_core::mandate::MarketKind::Lending => InterfaceKind::Lending,
+            mtx_core::mandate::MarketKind::Amm => InterfaceKind::Amm,
         }
     }
 }
@@ -165,7 +175,7 @@ pub struct VenueInfo {
     /// `@<address>` after it where two of the session's markets would
     /// otherwise share it (two pools of one pair).
     pub id: String,
-    pub kind: MarketKind,
+    pub kind: InterfaceKind,
     /// The market's account, base58: the perp's or the book's market, the
     /// pool, the lending reserve, the stake pool.
     pub address: Option<String>,
@@ -189,16 +199,19 @@ impl VenueInfo {
         symbol: &str,
         address: Option<String>,
     ) -> Vec<VenueInfo> {
-        use mtx_core::mandate::{InstrumentRef, Kind};
+        use mtx_core::mandate::{MarketKind, MarketRef};
         let own = mandate
             .universe
             .iter()
             .map(|allowance| &allowance.instrument)
-            .find(|i| i.kind == Kind::Perp && i.symbol == symbol)
+            .find(|i| {
+                i.kind == MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual)
+                    && i.symbol == symbol
+            })
             .cloned()
-            .unwrap_or_else(|| InstrumentRef {
+            .unwrap_or_else(|| MarketRef {
                 venue: "phoenix".into(),
-                kind: Kind::Perp,
+                kind: MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
                 symbol: symbol.into(),
             });
         Self::of_perp_markets(mandate, [(own, address)])
@@ -214,9 +227,9 @@ impl VenueInfo {
     /// listed once, at its first address.
     pub fn of_perp_markets(
         mandate: &Mandate,
-        markets: impl IntoIterator<Item = (mtx_core::mandate::InstrumentRef, Option<String>)>,
+        markets: impl IntoIterator<Item = (mtx_core::mandate::MarketRef, Option<String>)>,
     ) -> Vec<VenueInfo> {
-        let mut traded: Vec<(mtx_core::mandate::InstrumentRef, Option<String>)> = Vec::new();
+        let mut traded: Vec<(mtx_core::mandate::MarketRef, Option<String>)> = Vec::new();
         for (instrument, address) in markets {
             if !traded.iter().any(|(i, _)| *i == instrument) {
                 traded.push((instrument, address));
@@ -255,8 +268,8 @@ impl VenueInfo {
     /// market) first, and `tradable` saying which the session can trade.
     pub fn of_mandate(
         mandate: &Mandate,
-        first: &mtx_core::mandate::InstrumentRef,
-        tradable: impl Fn(&mtx_core::mandate::InstrumentRef) -> bool,
+        first: &mtx_core::mandate::MarketRef,
+        tradable: impl Fn(&mtx_core::mandate::MarketRef) -> bool,
     ) -> Vec<VenueInfo> {
         let mut instruments = vec![first];
         for allowance in &mandate.universe {
@@ -354,6 +367,8 @@ pub struct Position {
 /// as it is. Nothing that writes, and nothing that depends on wall time or
 /// the node's own state. The grader answers the same list.
 pub const RPC_METHODS: &[&str] = &[
+    "mtxInventoryPosition",
+    "mtxStrategyContext",
     "getAccountInfo",
     "getBalance",
     "getBlock",
@@ -434,15 +449,20 @@ fn rpc_backend(method: &str, params: &str) -> Result<String, String> {
     crate::component::bindings::rpc(method, params)
 }
 
+// The native process transport belongs to the Phoenix runner. A chain-only
+// consumer uses ChainClient directly and has no strategy-session transport.
 #[cfg(all(
-    feature = "chain",
+    feature = "phoenix",
     not(all(feature = "component", target_arch = "wasm32"))
 ))]
 fn rpc_backend(method: &str, params: &str) -> Result<String, String> {
     crate::run::process_rpc(method, params)
 }
 
-#[cfg(not(any(feature = "chain", all(feature = "component", target_arch = "wasm32"))))]
+#[cfg(not(any(
+    feature = "phoenix",
+    all(feature = "component", target_arch = "wasm32")
+)))]
 fn rpc_backend(method: &str, _params: &str) -> Result<String, String> {
     Err(format!("{method}: no chain to read here"))
 }
@@ -509,6 +529,11 @@ pub struct Market {
     pub notes: Vec<String>,
     /// The fee market, where the session reports it.
     pub fees: Option<FeeView>,
+    /// On a trigger step, the transaction the step ended right behind: it
+    /// has landed, its slot is still open, and what the sheet sends now
+    /// competes for the rest of that slot (ADR 0004). `None` on every other
+    /// step.
+    pub trigger: Option<mtx_core::turns::Trigger>,
 }
 
 /// A venue at one step.
@@ -754,6 +779,10 @@ pub struct SendStatus {
 /// What became of an order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SendState {
+    /// Accepted for submission; execution has not been observed.
+    Submitted(String),
+    /// An off-chain RFQ response was accepted; this is not a transaction receipt.
+    Responded(String),
     /// It executed: its signature.
     Landed(String),
     /// It was sent, or checked, and failed: why, and, if it ran on chain,
@@ -780,7 +809,8 @@ impl SendState {
     pub fn reason(&self) -> Option<&str> {
         match self {
             SendState::Failed { reason, .. } | SendState::NotSent(reason) => Some(reason),
-            SendState::Landed(_) => None,
+            SendState::Landed(_) | SendState::Responded(_) => None,
+            SendState::Submitted(_) => Some("submitted"),
             SendState::Delayed => Some("delayed"),
             SendState::Expired => Some("expired"),
         }
@@ -952,6 +982,17 @@ pub enum Intent {
         repay: f64,
         min_received: Option<f64>,
     },
+    /// On a lending reserve, inside an atomic group ([`TxOptions::atomic`]):
+    /// borrow `amount` of the reserve's asset for the group, repaid with
+    /// the reserve's flash fee after the group's last line. A group holds
+    /// at most one; outside a group it isn't sent.
+    Flash {
+        amount: f64,
+    },
+    /// On a lending reserve: refresh its oracle prices (Scope's
+    /// `refresh_price_list`) at the head of the transaction. In an atomic
+    /// group, every one moves to the group's head, in sheet order.
+    PushPrice,
 }
 
 /// How liquidity spreads over a range of bins (Meteora DLMM's strategies).
@@ -1018,6 +1059,12 @@ pub struct TxOptions {
     /// hasn't landed; once its blockhash expires, sign it again with a new
     /// one, after checking it didn't land.
     pub retry_until_slot: Option<u64>,
+    /// Lines with the same atomic id are one transaction, which lands whole
+    /// or not at all: their lines must be next to each other on the sheet,
+    /// and they are planned whole ([`plan_sheet`]). The group is sent with
+    /// its first line's options. Unlike the rest of these options, it
+    /// applies in every session.
+    pub atomic: Option<u32>,
 }
 
 /// What a line of the sheet says beyond its intent. The default is the
@@ -1066,8 +1113,21 @@ const DEFAULT_OPTIONS: LineOptions = LineOptions {
 ///
 /// Each call adds a line; [`Orders::at`], [`Orders::client_id`],
 /// [`Orders::post_only`], [`Orders::ioc`], [`Orders::reduce_only`],
-/// [`Orders::participation`] and [`Orders::tx`] change the line added last:
-/// `orders.bid(99.0, 5.0).post_only()`.
+/// [`Orders::participation`], [`Orders::tx`] and [`Orders::atomic`] change
+/// the line added last: `orders.bid(99.0, 5.0).post_only()`. An atomic
+/// route is lines in one group:
+///
+/// ```
+/// # use mtx_kit::{AmountUnit, Orders, Side};
+/// let mut orders = Orders::new();
+/// // Borrow 10 SOL, sell them for at least 150 USDC each on one pool, buy
+/// // them back on another with the 1,500 USDC at no more than 149.7: at
+/// // least 10.02 SOL, enough to repay the loan and its fee.
+/// orders
+///     .flash(10.0).at("kamino:money-market:SOL").atomic(1)
+///     .swap(Side::Ask, 10.0, AmountUnit::Base, 150.0).at("orca:amm:pool").atomic(1)
+///     .swap(Side::Bid, 1_500.0, AmountUnit::Quote, 149.7).at("raydium:amm:pool").atomic(1);
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct Orders {
     intents: Vec<Intent>,
@@ -1260,6 +1320,27 @@ impl Orders {
         })
     }
 
+    /// Borrow `amount` of a lending reserve's asset for the atomic group the
+    /// line is in (put it in one with [`Orders::atomic`]), repaid with the
+    /// reserve's flash fee after the group's last line.
+    pub fn flash(&mut self, amount: f64) -> &mut Self {
+        self.add(Intent::Flash { amount })
+    }
+
+    /// Refresh a lending reserve's oracle prices at the head of the
+    /// transaction: the head of its atomic group, if it is in one.
+    pub fn push_price(&mut self) -> &mut Self {
+        self.add(Intent::PushPrice)
+    }
+
+    /// The last line is in the atomic group `id`: every line with the same
+    /// id lands in one transaction, or none does. A group's lines must be
+    /// next to each other on the sheet. Keeps the line's other transaction
+    /// options.
+    pub fn atomic(&mut self, id: u32) -> &mut Self {
+        self.last(|o| o.tx.get_or_insert_with(TxOptions::default).atomic = Some(id))
+    }
+
     /// The last line is for `venue`, one of [`Session::venues`]' ids.
     pub fn at(&mut self, venue: &str) -> &mut Self {
         self.last(|o| o.venue = Some(venue.to_string()))
@@ -1302,9 +1383,13 @@ impl Orders {
     }
 
     /// The last line's transactions are sent with `options`, where the
-    /// session applies them.
+    /// session applies them. A line already in an atomic group
+    /// ([`Orders::atomic`]) stays in it unless `options` names another.
     pub fn tx(&mut self, options: TxOptions) -> &mut Self {
-        self.last(|o| o.tx = Some(options))
+        self.last(|o| {
+            let atomic = options.atomic.or(o.tx.and_then(|tx| tx.atomic));
+            o.tx = Some(TxOptions { atomic, ..options })
+        })
     }
 
     /// What the sheet holds so far, without the lines' options.
@@ -1317,6 +1402,15 @@ impl Orders {
 /// that isn't an order, as the sheet gave it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    Book(BookAction),
+    Rfq(RfqAction),
+    Pool(PoolAction),
+    Lending(LendingAction),
+}
+
+/// Orders supported by the book execution family.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BookAction {
     Market {
         side: Side,
         size: f64,
@@ -1327,7 +1421,7 @@ pub enum Action {
         price: f64,
         size: f64,
     },
-    /// A resting order that takes nothing: not placed if it would cross.
+    /// Never takes liquidity; not placed if it would cross.
     PostOnly {
         side: Side,
         price: f64,
@@ -1337,13 +1431,22 @@ pub enum Action {
     Cancel {
         client_id: u64,
     },
-    /// A quote answering a request.
+}
+
+/// Orders supported by the rfq execution family.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RfqAction {
     Respond {
         id: String,
         bid: Option<f64>,
         ask: Option<f64>,
         size: Option<f64>,
     },
+}
+
+/// Orders supported by the pool execution family.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PoolAction {
     Swap {
         side: Side,
         amount: f64,
@@ -1363,6 +1466,11 @@ pub enum Action {
         min_base: Option<f64>,
         min_quote: Option<f64>,
     },
+}
+
+/// Orders supported by the lending execution family.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LendingAction {
     Deposit {
         amount: Option<f64>,
     },
@@ -1381,6 +1489,12 @@ pub enum Action {
         repay: f64,
         min_received: Option<f64>,
     },
+    /// A loan repaid within its atomic transaction group.
+    Flash {
+        amount: f64,
+    },
+    /// Refresh the reserve oracle before lending operations.
+    PushPrice,
 }
 
 /// An order [`plan_sheet`] made of a line of the sheet.
@@ -1430,7 +1544,7 @@ pub fn plan(intents: &[Intent], market: &Market) -> (Vec<Action>, Vec<String>) {
 ///   position, and the orders resting on its side, count as filled; earlier
 ///   orders that grow it count as not filled.
 /// - An immediate-or-cancel limit order is a market order bounded by its
-///   price; a post-only one rests as [`Action::PostOnly`]. A quote may be
+///   price; a post-only one rests as [`BookAction::PostOnly`]. A quote may be
 ///   post-only.
 /// - A swap is cut as a market order; one counted in the quote asset is
 ///   counted in base units at its limit price.
@@ -1445,6 +1559,21 @@ pub fn plan(intents: &[Intent], market: &Market) -> (Vec<Action>, Vec<String>) {
 /// - A line that asks for what can't be done (a target with no positive
 ///   pacing, an amount or a price that isn't a number) is dropped, with a
 ///   note.
+/// - An atomic group ([`TxOptions::atomic`]) is planned whole: its lines are
+///   cut line by line as above, in sheet order, each counted as if it
+///   landed, and if any of them would be cut, dropped or changed (any note
+///   while planning them), none is planned, the counts are as if the group
+///   weren't on the sheet, and a note says so. A route whose first leg is
+///   cut would leave its later legs spending what it never got; a group
+///   either lands as the strategy wrote it or not at all. This is stricter
+///   than judging the group's net effect: a flash-funded leg counts in full
+///   against its venue's cap, as the mandate's audit sees each leg's
+///   venue. A group whose lines aren't next to each other on the sheet, or
+///   of more than [`MAX_ATOMIC_LINES`] lines, is refused whole; so is one
+///   with a target (paced over steps) or more than one flash loan.
+/// - A flash loan ([`Intent::Flash`]) counts for nothing: it is repaid in
+///   its transaction. Outside an atomic group it is dropped, with a note.
+///   A price push ([`Intent::PushPrice`]) counts for nothing either.
 pub fn plan_sheet(orders: &Orders, market: &Market) -> (Vec<Planned>, Vec<String>) {
     plan_lines(orders.lines(), market, &|_| None, &|_, _| true)
 }
@@ -1554,8 +1683,14 @@ fn plan_lines<'a>(
         market.resting_bids,
         market.resting_asks,
     )];
+    let lines: Vec<(&Intent, &LineOptions)> = lines.into_iter().collect();
+    let refused_groups = refused_groups(&lines);
+    let mut refusals_noted = BTreeSet::new();
     let mut planned = Vec::new();
     let mut notes = Vec::new();
+    // The atomic group being planned, and what to go back to if it is
+    // refused.
+    let mut open: Option<OpenGroup> = None;
     let room = |l: &Ledger, side: Side| {
         let (buy, sell) = mtx_core::mandate::position_room(l.cap, l.position, l.bids, l.asks);
         match side {
@@ -1564,6 +1699,29 @@ fn plan_lines<'a>(
         }
     };
     for (line, (intent, options)) in lines.into_iter().enumerate() {
+        let group = options.tx.and_then(|tx| tx.atomic);
+        if open.as_ref().map(|o| o.id) != group {
+            if let Some(ended) = open.take() {
+                ended.close(&mut planned, &mut ledgers, &mut notes, executes);
+            }
+            if let Some(id) = group {
+                if let Some(why) = refused_groups.get(&id) {
+                    if refusals_noted.insert(id) {
+                        notes.push(format!(
+                            "atomic group {id} {why}: none of its lines is sent"
+                        ));
+                    }
+                    continue;
+                }
+                open = Some(OpenGroup::new(id, &ledgers, planned.len(), notes.len()));
+            }
+        }
+        if let (Some(group), Intent::Target { .. }) = (open.as_mut(), intent) {
+            notes.push(format!(
+                "atomic group {}: a target paces itself over steps, and a route needs fixed amounts",
+                group.id
+            ));
+        }
         let venue = options
             .venue
             .clone()
@@ -1713,11 +1871,11 @@ fn plan_lines<'a>(
                             Side::Bid => mark * (1.0 + execution.slippage_bps / 10_000.0),
                             Side::Ask => mark * (1.0 - execution.slippage_bps / 10_000.0),
                         };
-                        push(Action::Market {
+                        push(Action::Book(crate::BookAction::Market {
                             side,
                             size,
                             limit: round_cents(limit),
-                        });
+                        }));
                         l.took(side, size);
                         missing -= signed(side, size);
                     }
@@ -1726,7 +1884,11 @@ fn plan_lines<'a>(
                     let size = cut(size, room(l, side), "market order", &mut notes);
                     let size = reduce(size, l, side, "market order", &mut notes);
                     if size > 0.0 {
-                        push(Action::Market { side, size, limit });
+                        push(Action::Book(crate::BookAction::Market {
+                            side,
+                            size,
+                            limit,
+                        }));
                         l.took(side, size);
                     }
                 }
@@ -1751,7 +1913,7 @@ fn plan_lines<'a>(
                     let size = cut(base, room(l, side), "swap", &mut notes);
                     let size = reduce(size, l, side, "swap", &mut notes);
                     if size > 0.0 {
-                        push(Action::Swap {
+                        push(Action::Pool(crate::PoolAction::Swap {
                             side,
                             amount: if size < base {
                                 amount * size / base
@@ -1760,7 +1922,7 @@ fn plan_lines<'a>(
                             },
                             unit,
                             limit,
-                        });
+                        }));
                         l.took(side, size);
                     }
                 }
@@ -1770,18 +1932,18 @@ fn plan_lines<'a>(
                     if size > 0.0 {
                         match options.time_in_force {
                             TimeInForce::Ioc => {
-                                push(Action::Market {
+                                push(Action::Book(crate::BookAction::Market {
                                     side,
                                     size,
                                     limit: price,
-                                });
+                                }));
                                 l.took(side, size);
                             }
                             tif => {
                                 push(if tif == TimeInForce::PostOnly {
-                                    Action::PostOnly { side, price, size }
+                                    Action::Book(crate::BookAction::PostOnly { side, price, size })
                                 } else {
-                                    Action::Limit { side, price, size }
+                                    Action::Book(crate::BookAction::Limit { side, price, size })
                                 });
                                 match side {
                                     Side::Bid => l.bids += size,
@@ -1798,12 +1960,12 @@ fn plan_lines<'a>(
                     let post_only = options.time_in_force == TimeInForce::PostOnly;
                     let rest = |side, price, size| {
                         if post_only {
-                            Action::PostOnly { side, price, size }
+                            Action::Book(crate::BookAction::PostOnly { side, price, size })
                         } else {
-                            Action::Limit { side, price, size }
+                            Action::Book(crate::BookAction::Limit { side, price, size })
                         }
                     };
-                    push(Action::CancelAll);
+                    push(Action::Book(crate::BookAction::CancelAll));
                     (l.bids, l.asks) = (0.0, 0.0);
                     let bid_size = cut(size, room(l, Side::Bid), "bid", &mut notes);
                     let ask_size = cut(size, room(l, Side::Ask), "ask", &mut notes);
@@ -1819,55 +1981,89 @@ fn plan_lines<'a>(
                     }
                 }
                 Intent::CancelAll => {
-                    push(Action::CancelAll);
+                    push(Action::Book(crate::BookAction::CancelAll));
                     (l.bids, l.asks) = (0.0, 0.0);
                 }
-                &Intent::Cancel { client_id } => push(Action::Cancel { client_id }),
-                Intent::Respond { id, bid, ask, size } => push(Action::Respond {
-                    id: id.clone(),
-                    bid: *bid,
-                    ask: *ask,
-                    size: *size,
-                }),
+                &Intent::Cancel { client_id } => {
+                    push(Action::Book(crate::BookAction::Cancel { client_id }))
+                }
+                Intent::Respond { id, bid, ask, size } => {
+                    push(Action::Rfq(crate::RfqAction::Respond {
+                        id: id.clone(),
+                        bid: *bid,
+                        ask: *ask,
+                        size: *size,
+                    }))
+                }
                 Intent::AddLiquidity {
                     base,
                     quote,
                     range,
                     position,
                     shape,
-                } => push(Action::AddLiquidity {
+                } => push(Action::Pool(crate::PoolAction::AddLiquidity {
                     base: *base,
                     quote: *quote,
                     range: *range,
                     position: position.clone(),
                     shape: *shape,
-                }),
+                })),
                 Intent::RemoveLiquidity {
                     position,
                     share,
                     min_base,
                     min_quote,
-                } => push(Action::RemoveLiquidity {
+                } => push(Action::Pool(crate::PoolAction::RemoveLiquidity {
                     position: position.clone(),
                     share: *share,
                     min_base: *min_base,
                     min_quote: *min_quote,
-                }),
-                &Intent::Deposit { amount } => push(Action::Deposit { amount }),
-                &Intent::Withdraw { amount } => push(Action::Withdraw { amount }),
-                &Intent::Borrow { amount } => push(Action::Borrow { amount }),
-                &Intent::Repay { amount } => push(Action::Repay { amount }),
+                })),
+                &Intent::Deposit { amount } => {
+                    push(Action::Lending(crate::LendingAction::Deposit { amount }))
+                }
+                &Intent::Withdraw { amount } => {
+                    push(Action::Lending(crate::LendingAction::Withdraw { amount }))
+                }
+                &Intent::Borrow { amount } => {
+                    push(Action::Lending(crate::LendingAction::Borrow { amount }))
+                }
+                &Intent::Repay { amount } => {
+                    push(Action::Lending(crate::LendingAction::Repay { amount }))
+                }
                 Intent::Liquidate {
                     obligation,
                     collateral,
                     repay,
                     min_received,
-                } => push(Action::Liquidate {
+                } => push(Action::Lending(crate::LendingAction::Liquidate {
                     obligation: obligation.clone(),
                     collateral: collateral.clone(),
                     repay: *repay,
                     min_received: *min_received,
-                }),
+                })),
+                // A flash loan is never a position: it is repaid in the
+                // transaction that took it.
+                &Intent::Flash { amount } => {
+                    let Some(group) = open.as_mut() else {
+                        notes.push(
+                            "a flash loan lives only inside an atomic group: not sent".into(),
+                        );
+                        break 'line;
+                    };
+                    // Not a number was dropped above.
+                    if amount <= 0.0 {
+                        notes.push(format!("a flash loan of {amount}: not sent"));
+                        break 'line;
+                    }
+                    group.flashes += 1;
+                    if group.flashes > 1 {
+                        notes.push(format!("atomic group {}: at most one flash loan", group.id));
+                        break 'line;
+                    }
+                    push(Action::Lending(crate::LendingAction::Flash { amount }))
+                }
+                Intent::PushPrice => push(Action::Lending(crate::LendingAction::PushPrice)),
             }
         }
         // A line the session won't execute counts for nothing.
@@ -1878,7 +2074,104 @@ fn plan_lines<'a>(
             ledgers[index] = before;
         }
     }
+    if let Some(ended) = open {
+        ended.close(&mut planned, &mut ledgers, &mut notes, executes);
+    }
     (planned, notes)
+}
+
+/// The most lines one atomic group may hold: a transaction is at most 1,232
+/// bytes and 64 accounts, and a swap names about fifteen accounts, so more
+/// lines than this can never fit one.
+pub const MAX_ATOMIC_LINES: usize = 8;
+
+/// The atomic groups a sheet can't send, and why: one whose lines aren't
+/// next to each other on the sheet (another line between two of its lines
+/// could land between them, which a group exists to rule out), or one of
+/// more than [`MAX_ATOMIC_LINES`] lines.
+fn refused_groups(lines: &[(&Intent, &LineOptions)]) -> BTreeMap<u32, &'static str> {
+    let mut seen: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut refused = BTreeMap::new();
+    let mut previous = None;
+    for (_, options) in lines {
+        let group = options.tx.and_then(|tx| tx.atomic);
+        if let Some(id) = group {
+            let count = seen.entry(id).or_insert(0);
+            if *count > 0 && previous != Some(id) {
+                refused.insert(id, "has lines that aren't next to each other on the sheet");
+            }
+            *count += 1;
+            if *count > MAX_ATOMIC_LINES {
+                refused
+                    .entry(id)
+                    .or_insert("has more lines than a transaction can hold");
+            }
+        }
+        previous = group;
+    }
+    refused
+}
+
+/// An atomic group as the planner goes down its lines: what the sheet was
+/// before it, to go back to if it is refused.
+struct OpenGroup {
+    id: u32,
+    ledgers: Vec<Ledger>,
+    first_planned: usize,
+    notes_before: usize,
+    flashes: u32,
+}
+
+impl OpenGroup {
+    fn new(id: u32, ledgers: &[Ledger], first_planned: usize, notes_before: usize) -> Self {
+        OpenGroup {
+            id,
+            ledgers: ledgers.to_vec(),
+            first_planned,
+            notes_before,
+            flashes: 0,
+        }
+    }
+
+    /// The group's last line is planned. A note written since its first
+    /// means a line was cut, dropped or changed, which would break the
+    /// route: the whole group is refused, and the sheet is as if it weren't
+    /// on it. A group with a line the session won't execute is planned, so
+    /// its statuses can say so, but counts for nothing.
+    fn close(
+        self,
+        planned: &mut Vec<Planned>,
+        ledgers: &mut Vec<Ledger>,
+        notes: &mut Vec<String>,
+        executes: &dyn Fn(Option<&str>, &Action) -> bool,
+    ) {
+        assert!(
+            self.first_planned <= planned.len(),
+            "a group plans after its start"
+        );
+        assert!(self.notes_before <= notes.len(), "notes are only added");
+        if notes.len() > self.notes_before {
+            planned.truncate(self.first_planned);
+            *ledgers = self.ledgers;
+            notes.push(format!(
+                "atomic group {} refused whole: one of its lines would be cut or dropped, and a route lands whole or not at all",
+                self.id
+            ));
+            return;
+        }
+        let group = &planned[self.first_planned..];
+        if group
+            .iter()
+            .any(|p| !executes(p.venue.as_deref(), &p.action))
+        {
+            *ledgers = self.ledgers;
+        }
+        debug_assert!(
+            group
+                .iter()
+                .all(|p| p.tx.and_then(|tx| tx.atomic) == Some(self.id))
+        );
+    }
 }
 
 /// What is resting after `actions` are sent on top of `bids` and `asks`, in
@@ -1887,27 +2180,27 @@ pub fn resting_after(bids: f64, asks: f64, actions: &[Action]) -> (f64, f64) {
     actions
         .iter()
         .fold((bids, asks), |(bids, asks), action| match *action {
-            Action::CancelAll => (0.0, 0.0),
-            Action::Limit {
+            Action::Book(crate::BookAction::CancelAll) => (0.0, 0.0),
+            Action::Book(crate::BookAction::Limit {
                 side: Side::Bid,
                 size,
                 ..
-            }
-            | Action::PostOnly {
+            })
+            | Action::Book(crate::BookAction::PostOnly {
                 side: Side::Bid,
                 size,
                 ..
-            } => (bids + size, asks),
-            Action::Limit {
+            }) => (bids + size, asks),
+            Action::Book(crate::BookAction::Limit {
                 side: Side::Ask,
                 size,
                 ..
-            }
-            | Action::PostOnly {
+            })
+            | Action::Book(crate::BookAction::PostOnly {
                 side: Side::Ask,
                 size,
                 ..
-            } => (bids, asks + size),
+            }) => (bids, asks + size),
             _ => (bids, asks),
         })
 }
@@ -1916,7 +2209,10 @@ pub fn resting_after(bids: f64, asks: f64, actions: &[Action]) -> (f64, f64) {
 /// target's position is checked where it's planned).
 fn not_a_number(intent: &Intent) -> Option<&'static str> {
     let (what, numbers): (&str, Vec<f64>) = match intent {
-        Intent::Target { .. } | Intent::CancelAll | Intent::Cancel { .. } => return None,
+        Intent::Target { .. } | Intent::CancelAll | Intent::Cancel { .. } | Intent::PushPrice => {
+            return None;
+        }
+        &Intent::Flash { amount } => ("a flash loan", vec![amount]),
         &Intent::Market { size, limit, .. } => ("a market order", vec![size, limit]),
         &Intent::Limit { price, size, .. } => ("a limit order", vec![price, size]),
         &Intent::Quote { bid, ask, size } => ("a quote", vec![bid, ask, size]),
@@ -2028,6 +2324,26 @@ mod tests {
     }
 
     #[test]
+    fn mandate_profiles_map_to_the_existing_component_interfaces() {
+        use mtx_core::{InstrumentKind, mandate::MarketKind};
+        for (market, interface) in [
+            (
+                MarketKind::OrderBook(InstrumentKind::Perpetual),
+                InterfaceKind::Perp,
+            ),
+            (
+                MarketKind::OrderBook(InstrumentKind::Spot),
+                InterfaceKind::Spot,
+            ),
+            (MarketKind::Amm, InterfaceKind::Amm),
+            (MarketKind::Lending, InterfaceKind::Lending),
+        ] {
+            assert_eq!(InterfaceKind::from(market), interface);
+            assert_ne!(interface, InterfaceKind::StakePool);
+        }
+    }
+
+    #[test]
     fn a_target_trades_in_slices_toward_it() {
         let (actions, notes) = plan(
             &[Intent::Target {
@@ -2040,11 +2356,11 @@ mod tests {
         let sizes: Vec<f64> = actions
             .iter()
             .map(|a| match a {
-                Action::Market {
+                Action::Book(crate::BookAction::Market {
                     side: Side::Bid,
                     size,
                     limit,
-                } => {
+                }) => {
                     assert_eq!(*limit, 102.0);
                     *size
                 }
@@ -2067,11 +2383,11 @@ mod tests {
         let sold: f64 = actions
             .iter()
             .map(|a| match a {
-                Action::Market {
+                Action::Book(crate::BookAction::Market {
                     side: Side::Ask,
                     size,
                     ..
-                } => *size,
+                }) => *size,
                 other => panic!("{other:?}"),
             })
             .sum();
@@ -2122,7 +2438,7 @@ mod tests {
         let bought: f64 = actions
             .iter()
             .map(|a| {
-                if let Action::Market { size, .. } = a {
+                if let Action::Book(crate::BookAction::Market { size, .. }) = a {
                     *size
                 } else {
                     0.0
@@ -2142,22 +2458,22 @@ mod tests {
             }],
             &market(60.0),
         );
-        assert_eq!(actions[0], Action::CancelAll);
+        assert_eq!(actions[0], Action::Book(crate::BookAction::CancelAll));
         assert_eq!(
             actions[1],
-            Action::Limit {
+            Action::Book(crate::BookAction::Limit {
                 side: Side::Bid,
                 price: 99.0,
                 size: 10.0
-            }
+            })
         );
         assert_eq!(
             actions[2],
-            Action::Limit {
+            Action::Book(crate::BookAction::Limit {
                 side: Side::Ask,
                 price: 101.0,
                 size: 20.0
-            }
+            })
         );
         assert_eq!(notes.len(), 1);
     }
@@ -2179,11 +2495,11 @@ mod tests {
         let (actions, _) = plan(&intents, &market(0.0));
         assert_eq!(
             actions[1],
-            Action::Market {
+            Action::Book(crate::BookAction::Market {
                 side: Side::Bid,
                 size: 20.0,
                 limit: 101.0
-            }
+            })
         );
     }
 
@@ -2217,7 +2533,7 @@ mod tests {
         actions
             .iter()
             .filter_map(|a| match a {
-                Action::Limit { size, .. } => Some(*size),
+                Action::Book(crate::BookAction::Limit { size, .. }) => Some(*size),
                 _ => None,
             })
             .collect()
@@ -2271,11 +2587,11 @@ mod tests {
         );
         assert_eq!(
             actions,
-            [Action::Market {
+            [Action::Book(crate::BookAction::Market {
                 side: Side::Bid,
                 size: 10.0,
                 limit: 101.0
-            }]
+            })]
         );
         let (actions, notes) = plan(
             &[Intent::Target {
@@ -2287,7 +2603,7 @@ mod tests {
         let bought: f64 = actions
             .iter()
             .map(|a| match a {
-                Action::Market { size, .. } => *size,
+                Action::Book(crate::BookAction::Market { size, .. }) => *size,
                 _ => 0.0,
             })
             .sum();
@@ -2312,37 +2628,37 @@ mod tests {
             }],
             &resting,
         );
-        assert_eq!(actions[0], Action::CancelAll);
+        assert_eq!(actions[0], Action::Book(crate::BookAction::CancelAll));
         assert_eq!(resting_sizes(&actions), [30.0, 30.0]);
     }
 
     #[test]
     fn the_ledger_follows_what_was_sent() {
         let quoted = [
-            Action::CancelAll,
-            Action::Limit {
+            Action::Book(crate::BookAction::CancelAll),
+            Action::Book(crate::BookAction::Limit {
                 side: Side::Bid,
                 price: 99.0,
                 size: 30.0,
-            },
-            Action::Limit {
+            }),
+            Action::Book(crate::BookAction::Limit {
                 side: Side::Ask,
                 price: 101.0,
                 size: 20.0,
-            },
+            }),
         ];
         assert_eq!(resting_after(5.0, 5.0, &quoted), (30.0, 20.0));
-        let more = [Action::Limit {
+        let more = [Action::Book(crate::BookAction::Limit {
             side: Side::Bid,
             price: 98.0,
             size: 10.0,
-        }];
+        })];
         assert_eq!(resting_after(30.0, 20.0, &more), (40.0, 20.0));
-        let taken = [Action::Market {
+        let taken = [Action::Book(crate::BookAction::Market {
             side: Side::Bid,
             size: 3.0,
             limit: 101.0,
-        }];
+        })];
         assert_eq!(resting_after(40.0, 20.0, &taken), (40.0, 20.0));
     }
 
@@ -2377,27 +2693,27 @@ mod tests {
         assert_eq!(
             actions,
             [
-                Action::PostOnly {
+                Action::Book(crate::BookAction::PostOnly {
                     side: Side::Bid,
                     price: 99.0,
                     size: 5.0
-                },
-                Action::CancelAll,
-                Action::PostOnly {
+                }),
+                Action::Book(crate::BookAction::CancelAll),
+                Action::Book(crate::BookAction::PostOnly {
                     side: Side::Bid,
                     price: 98.0,
                     size: 3.0
-                },
-                Action::PostOnly {
+                }),
+                Action::Book(crate::BookAction::PostOnly {
                     side: Side::Ask,
                     price: 102.0,
                     size: 3.0
-                },
-                Action::Market {
+                }),
+                Action::Book(crate::BookAction::Market {
                     side: Side::Ask,
                     size: 4.0,
                     limit: 99.5
-                },
+                }),
             ]
         );
         // A post-only order rests; an immediate-or-cancel one doesn't.
@@ -2418,11 +2734,11 @@ mod tests {
         // Sells 20 to flat; then nothing is left to reduce either way.
         assert_eq!(
             actions,
-            [Action::Market {
+            [Action::Book(crate::BookAction::Market {
                 side: Side::Ask,
                 size: 20.0,
                 limit: 99.0
-            }]
+            })]
         );
         assert_eq!(notes.len(), 3, "{notes:?}");
         // An earlier buy that may not fill doesn't count: flat, an IOC buy
@@ -2438,11 +2754,11 @@ mod tests {
         let (actions, _) = planned_actions(&orders, &market(10.0));
         assert_eq!(
             actions[1],
-            Action::Market {
+            Action::Book(crate::BookAction::Market {
                 side: Side::Ask,
                 size: 10.0,
                 limit: 99.0
-            }
+            })
         );
         // Earlier sells that shrink the position count as filled: two
         // reduce-only sells of 8 on a long 10 get 8 and 2.
@@ -2455,11 +2771,11 @@ mod tests {
         let (actions, _) = planned_actions(&orders, &market(10.0));
         assert_eq!(
             actions[1],
-            Action::Market {
+            Action::Book(crate::BookAction::Market {
                 side: Side::Ask,
                 size: 2.0,
                 limit: 99.0
-            }
+            })
         );
         // Resting asks count: with 15 resting, a reduce-only sell of the
         // long 20 gets 5.
@@ -2514,7 +2830,7 @@ mod tests {
             let size: f64 = actions
                 .iter()
                 .map(|a| match a {
-                    Action::Market { size, .. } => *size,
+                    Action::Book(crate::BookAction::Market { size, .. }) => *size,
                     other => panic!("{other:?}"),
                 })
                 .sum();
@@ -2584,21 +2900,21 @@ mod tests {
                 (
                     0,
                     None,
-                    Action::Market {
+                    Action::Book(crate::BookAction::Market {
                         side: Side::Bid,
                         size: 5.0,
                         limit: 101.0
-                    },
+                    }),
                     None
                 ),
                 (
                     1,
                     Some("openbook:spot:SOL-USDC"),
-                    Action::Market {
+                    Action::Book(crate::BookAction::Market {
                         side: Side::Bid,
                         size: 10.0,
                         limit: 151.0
-                    },
+                    }),
                     None
                 ),
             ],
@@ -2638,8 +2954,8 @@ mod tests {
 
     #[test]
     fn a_session_on_several_perp_markets_lists_each_at_its_address() {
-        use mtx_core::mandate::InstrumentRef;
-        let perp = |name: &str| name.parse::<InstrumentRef>().unwrap();
+        use mtx_core::mandate::MarketRef;
+        let perp = |name: &str| name.parse::<MarketRef>().unwrap();
         let mut mandate = Mandate::perp("phoenix", "NVDA", 40.0, 1_000.0);
         for more in [
             Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0),
@@ -2707,7 +3023,7 @@ mod tests {
             planned
                 .iter()
                 .map(|p| match p.action {
-                    Action::Market { size, .. } => size,
+                    Action::Book(crate::BookAction::Market { size, .. }) => size,
                     ref other => panic!("{other:?}"),
                 })
                 .collect::<Vec<f64>>()
@@ -2728,7 +3044,9 @@ mod tests {
         let mut orders = Orders::new();
         orders.buy(90.0, 200.0).at("phoenix:perp:NVDA");
         let (planned, _) = plan_sheet(&orders, &market);
-        assert!(matches!(planned[0].action, Action::Market { size, .. } if size == 70.0));
+        assert!(
+            matches!(planned[0].action, Action::Book(crate::BookAction::Market { size, .. }) if size == 70.0)
+        );
     }
 
     #[test]
@@ -2782,7 +3100,7 @@ mod tests {
             .swap(Side::Ask, 70.0, AmountUnit::Base, 99.0)
             .buy(80.0, 101.0);
         let (planned, notes) = plan_sheet_with(&orders, &market(0.0), |_, action| {
-            !matches!(action, Action::Swap { .. })
+            !matches!(action, Action::Pool(crate::PoolAction::Swap { .. }))
         });
         assert_eq!(
             planned.len(),
@@ -2791,22 +3109,22 @@ mod tests {
         );
         assert_eq!(
             planned[1].action,
-            Action::Market {
+            Action::Book(crate::BookAction::Market {
                 side: Side::Bid,
                 size: 70.0,
                 limit: 101.0
-            }
+            })
         );
         assert!(notes[0].contains("cut to 70"), "{notes:?}");
         // Where the session executes it, the swap counts.
         let (planned, _) = plan_sheet(&orders, &market(0.0));
         assert_eq!(
             planned[1].action,
-            Action::Market {
+            Action::Book(crate::BookAction::Market {
                 side: Side::Bid,
                 size: 80.0,
                 limit: 101.0
-            }
+            })
         );
     }
 
@@ -2893,5 +3211,217 @@ mod tests {
         assert_eq!(lines[0].1, LineOptions::default());
         assert_eq!(lines[1].1.time_in_force, TimeInForce::PostOnly);
         assert_eq!(lines[1].1.venue.as_deref(), Some("x"));
+    }
+
+    fn group_of(planned: &[Planned]) -> Vec<Option<u32>> {
+        planned
+            .iter()
+            .map(|p| p.tx.and_then(|tx| tx.atomic))
+            .collect()
+    }
+
+    #[test]
+    fn atomic_keeps_the_other_options_and_tx_keeps_the_group() {
+        let mut orders = Orders::new();
+        orders
+            .buy(1.0, 101.0)
+            .tx(TxOptions {
+                cu_price: Some(5),
+                ..TxOptions::default()
+            })
+            .atomic(3)
+            .buy(1.0, 101.0)
+            .atomic(3)
+            .tx(TxOptions {
+                tip: Some(1_000),
+                ..TxOptions::default()
+            });
+        let lines = orders.into_lines();
+        let tx = |n: usize| lines[n].1.tx.expect("options");
+        assert_eq!((tx(0).cu_price, tx(0).atomic), (Some(5), Some(3)));
+        assert_eq!((tx(1).tip, tx(1).atomic), (Some(1_000), Some(3)));
+    }
+
+    /// A flash-funded cycle: the loan counts for nothing, each swap counts
+    /// on its own venue, and every line keeps the group's id.
+    #[test]
+    fn a_group_is_planned_whole_and_keeps_its_id() {
+        let mut orders = Orders::new();
+        orders
+            .push_price()
+            .at("kamino:money-market:SOL")
+            .atomic(1)
+            .flash(10.0)
+            .at("kamino:money-market:SOL")
+            .atomic(1)
+            .swap(Side::Ask, 10.0, AmountUnit::Base, 150.0)
+            .at("orca:amm:A")
+            .atomic(1)
+            .swap(Side::Bid, 1_500.0, AmountUnit::Quote, 149.7)
+            .at("raydium:amm:B")
+            .atomic(1)
+            .buy(1.0, 101.0);
+        let (planned, notes) = plan_sheet(&orders, &market(0.0));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(
+            planned.iter().map(|p| p.line).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4]
+        );
+        assert_eq!(
+            group_of(&planned),
+            [Some(1), Some(1), Some(1), Some(1), None]
+        );
+        assert_eq!(
+            planned[0].action,
+            Action::Lending(crate::LendingAction::PushPrice)
+        );
+        assert_eq!(
+            planned[1].action,
+            Action::Lending(crate::LendingAction::Flash { amount: 10.0 })
+        );
+        assert_eq!(
+            planned[3].action,
+            Action::Pool(crate::PoolAction::Swap {
+                side: Side::Bid,
+                amount: 1_500.0,
+                unit: AmountUnit::Quote,
+                limit: 149.7
+            })
+        );
+    }
+
+    /// A route whose leg the cap would cut is refused whole, and counts for
+    /// nothing: the buy after it has the whole cap.
+    #[test]
+    fn a_group_with_a_cut_line_is_refused_whole() {
+        let mut orders = Orders::new();
+        orders
+            .buy(50.0, 101.0)
+            .atomic(1)
+            .swap(Side::Bid, 30.0, AmountUnit::Base, 101.0)
+            .atomic(1)
+            .buy(70.0, 101.0);
+        let (planned, notes) = plan_sheet(&orders, &market(0.0));
+        assert_eq!(planned.len(), 1, "{planned:?}");
+        assert_eq!(planned[0].line, 2);
+        assert_eq!(
+            planned[0].action,
+            Action::Book(crate::BookAction::Market {
+                side: Side::Bid,
+                size: 70.0,
+                limit: 101.0
+            }),
+            "the refused group took none of the cap"
+        );
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].starts_with("swap of 30 cut to 20"), "{notes:?}");
+        assert!(
+            notes[1].starts_with("atomic group 1 refused whole"),
+            "{notes:?}"
+        );
+    }
+
+    /// A group the session won't execute is planned, so its statuses can
+    /// say so, but takes none of the cap; one line of it is enough.
+    #[test]
+    fn a_group_the_session_wont_execute_counts_for_nothing() {
+        let mut orders = Orders::new();
+        orders
+            .buy(50.0, 101.0)
+            .atomic(1)
+            .swap(Side::Bid, 1.0, AmountUnit::Base, 101.0)
+            .at("x")
+            .atomic(1)
+            .buy(70.0, 101.0);
+        let (planned, notes) = plan_sheet_with(&orders, &market(0.0), |venue, _| venue.is_none());
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(planned.len(), 3);
+        assert_eq!(
+            planned[2].action,
+            Action::Book(crate::BookAction::Market {
+                side: Side::Bid,
+                size: 70.0,
+                limit: 101.0
+            })
+        );
+    }
+
+    #[test]
+    fn a_scattered_group_is_refused_and_a_lone_flash_dropped() {
+        let mut orders = Orders::new();
+        orders
+            .buy(1.0, 101.0)
+            .atomic(2)
+            .sell(1.0, 99.0)
+            .buy(1.0, 101.0)
+            .atomic(2)
+            .flash(5.0)
+            .push_price()
+            .at("kamino:money-market:SOL");
+        let (planned, notes) = plan_sheet(&orders, &market(0.0));
+        assert_eq!(
+            planned.iter().map(|p| p.line).collect::<Vec<_>>(),
+            [1, 4],
+            "the sell, and the push, which may go alone"
+        );
+        assert_eq!(
+            notes,
+            [
+                "atomic group 2 has lines that aren't next to each other on the sheet: none of its lines is sent",
+                "a flash loan lives only inside an atomic group: not sent",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_group_with_a_target_two_flashes_or_too_many_lines_is_refused() {
+        let mut target = Orders::new();
+        target
+            .target_position(5.0)
+            .atomic(1)
+            .buy(1.0, 101.0)
+            .atomic(1);
+        let mut flashes = Orders::new();
+        flashes.flash(1.0).atomic(1).flash(2.0).atomic(1);
+        let mut long = Orders::new();
+        for _ in 0..=MAX_ATOMIC_LINES {
+            long.buy(0.1, 101.0).atomic(1);
+        }
+        for orders in [target, flashes, long] {
+            let (planned, notes) = plan_sheet(&orders, &market(0.0));
+            assert!(planned.is_empty(), "{planned:?}");
+            assert!(
+                notes
+                    .last()
+                    .is_some_and(|n| n.starts_with("atomic group 1 ")),
+                "{notes:?}"
+            );
+        }
+        // At the limit, a group is planned.
+        let mut full = Orders::new();
+        for _ in 0..MAX_ATOMIC_LINES {
+            full.buy(0.1, 101.0).atomic(1);
+        }
+        assert_eq!(plan_sheet(&full, &market(0.0)).0.len(), MAX_ATOMIC_LINES);
+    }
+
+    /// Two groups back to back are two groups, each planned on its own.
+    #[test]
+    fn groups_next_to_each_other_stay_apart() {
+        let mut orders = Orders::new();
+        orders
+            .buy(60.0, 101.0)
+            .atomic(1)
+            .buy(20.0, 101.0)
+            .atomic(2)
+            .sell(1.0, 99.0)
+            .atomic(2);
+        let (planned, notes) = plan_sheet(&orders, &market(0.0));
+        assert_eq!(group_of(&planned), [Some(1)]);
+        assert!(
+            notes
+                .last()
+                .is_some_and(|n| n.starts_with("atomic group 2 refused whole"))
+        );
     }
 }

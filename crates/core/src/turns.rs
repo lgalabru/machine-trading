@@ -115,6 +115,29 @@ pub struct Step {
     /// The top of each venue's book at this step.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depth: Vec<BookLevels>,
+    /// A trigger step's trigger (ADR 0004): the transaction the step ended
+    /// right behind. It has landed and its slot is still open: what the bot
+    /// sends now competes for the rest of that slot. `None` on every other
+    /// step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<Trigger>,
+}
+
+/// The transaction a trigger step ends behind: a large swap through one
+/// pool, as the scenario lands it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Trigger {
+    /// Its signature, in base58.
+    pub signature: String,
+    /// The slot it landed in, which is still open.
+    pub slot: u64,
+    /// Where it traded, as the mandate names instruments
+    /// (`raydium:amm:3ucNos…`).
+    pub market: String,
+    /// The trader's side: `sell` sold the pool's base.
+    pub side: Side,
+    /// Its size, in base units.
+    pub base: f64,
 }
 
 impl Step {
@@ -231,6 +254,12 @@ pub fn read_variables(stream: &mut impl Read) -> std::io::Result<Vec<(String, St
     serde_json::from_slice(&line).map_err(std::io::Error::other)
 }
 
+/// The most bytes of one message from the grader. The largest is a step's,
+/// whose tape holds at most a few thousand trades and whose depth a few
+/// venues' books: well under a megabyte; past this, the grader is not one.
+#[cfg(unix)]
+pub const TURN_LINE_BYTES_MAX: usize = 16 << 20;
+
 /// The bot's end of the turn socket. Unix only: a component has no socket,
 /// the grader calls it.
 #[cfg(unix)]
@@ -339,8 +368,17 @@ impl Turns {
 
     fn read(&mut self) -> Result<Option<Message>> {
         let mut line = String::new();
-        if self.reader.read_line(&mut line).map_err(io)? == 0 {
+        let read = (&mut self.reader)
+            .take(TURN_LINE_BYTES_MAX as u64 + 1)
+            .read_line(&mut line)
+            .map_err(io)?;
+        if read == 0 {
             return Ok(None);
+        }
+        if read > TURN_LINE_BYTES_MAX {
+            return Err(turn_error(format!(
+                "a message past {TURN_LINE_BYTES_MAX} bytes"
+            )));
         }
         Ok(Some(serde_json::from_str(&line)?))
     }
@@ -421,6 +459,25 @@ mod tests {
         }
         send(&mut grader, Message::End);
         assert_eq!(bot.join().unwrap(), vec![0, 1]);
+    }
+
+    /// A grader line past the bound is refused, not read without end.
+    #[test]
+    fn a_message_past_the_bound_is_an_error() {
+        let (bot, grader) = UnixStream::pair().unwrap();
+        let writer = std::thread::spawn(move || {
+            let mut grader = grader;
+            // Past the bound with no newline: the bot stops reading at it.
+            let chunk = vec![b' '; 1 << 20];
+            for _ in 0..=(TURN_LINE_BYTES_MAX >> 20) {
+                if grader.write_all(&chunk).is_err() {
+                    break;
+                }
+            }
+        });
+        let refused = Turns::over(bot).err().expect("refused");
+        assert!(refused.to_string().contains("past"), "{refused}");
+        writer.join().unwrap();
     }
 
     #[test]

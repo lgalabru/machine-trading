@@ -30,6 +30,7 @@ struct State {
     simulations: VecDeque<SimulationOutcome>,
     receipts: HashMap<Signature, TransactionSummary>,
     receipt_requests: usize,
+    confirmation_requests: u64,
     signatures: HashMap<Pubkey, Vec<(Signature, u64)>>,
     send_failures: VecDeque<TransactionError>,
 }
@@ -119,6 +120,11 @@ impl MockChainClient {
         self.state().simulated.clone()
     }
 
+    /// Calls to the confirmed-send path, including failed attempts.
+    pub fn confirmation_requests(&self) -> u64 {
+        self.state().confirmation_requests
+    }
+
     /// How many times a receipt was requested.
     pub fn receipt_requests(&self) -> usize {
         self.state().receipt_requests
@@ -137,6 +143,23 @@ impl ChainClient for MockChainClient {
     ) -> Result<Vec<Option<Account>>, ChainError> {
         let s = self.state();
         Ok(pubkeys.iter().map(|k| s.accounts.get(k).cloned()).collect())
+    }
+
+    async fn account_snapshot(
+        &self,
+        keys: &[Pubkey],
+    ) -> Result<super::client::AccountSnapshot, ChainError> {
+        if keys.is_empty() || keys.len() > super::client::SNAPSHOT_ACCOUNTS_MAX {
+            return Err(ChainError::Rpc("account snapshot bounds".into()));
+        }
+        let state = self.state();
+        Ok(super::client::AccountSnapshot {
+            slot: state.slot,
+            accounts: keys
+                .iter()
+                .map(|key| state.accounts.get(key).cloned())
+                .collect(),
+        })
     }
 
     async fn get_program_accounts(
@@ -214,6 +237,7 @@ impl ChainClient for MockChainClient {
         transaction: &VersionedTransaction,
     ) -> Result<Signature, ChainError> {
         let mut s = self.state();
+        s.confirmation_requests = s.confirmation_requests.saturating_add(1);
         if let Some(error) = s.send_failures.pop_front() {
             return Err(ChainError::Failed {
                 label: String::new(),

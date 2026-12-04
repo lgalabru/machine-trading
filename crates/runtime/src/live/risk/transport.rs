@@ -1,0 +1,539 @@
+//! Both send methods pass through the same durable admission boundary.
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use mtx_kit::chain::{ChainClient, ChainError, SimulationOutcome, TransactionSummary};
+use sha2::{Digest, Sha256};
+use solana_account::Account;
+use solana_pubkey::Pubkey;
+use solana_transaction::{Hash, Signature, versioned::VersionedTransaction};
+
+use super::Authority;
+
+/// Solana's packet limit bounds validation, hashing and serialization work.
+const TRANSACTION_BYTES_MAX: usize = 1_232;
+/// Packet encoding limits bound each collection before allocating wire bytes.
+const SIGNATURES_MAX: usize = 16;
+const ACCOUNT_KEYS_MAX: usize = 256;
+const LOOKUPS_MAX: usize = 32;
+/// Hosted sheets need fewer than 64 instructions, including setup and compute.
+const INSTRUCTIONS_MAX: usize = 64;
+/// Bounds a fee quote, receipt read or transport call during admission.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Covers the delivery controller's 75-second observation window plus its
+/// initial one-second submission, without cancelling recovery after ten seconds.
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(80);
+/// One receipt is attempted per send, keeping admission latency bounded.
+/// Reservations remain charged until their final receipts are available.
+const RECEIPTS_PER_SEND: usize = 1;
+/// One diagnostic paragraph, bounded before exporting on the control socket.
+const REFUSAL_CHARS_MAX: usize = 512;
+
+pub struct GuardedChain {
+    pub(super) reader: Arc<dyn ChainClient>,
+    transport: Arc<dyn ChainClient>,
+    pub(super) authority: Arc<Mutex<Authority>>,
+    strategy: String,
+    purpose: super::exits::Purpose,
+    pub(super) wallet: Pubkey,
+    pub(super) evidence: Option<super::evidence::Cache>,
+}
+
+impl GuardedChain {
+    pub(super) fn is_host_exit(&self) -> bool {
+        matches!(self.purpose, super::exits::Purpose::HostExit)
+    }
+
+    pub fn new(
+        reader: Arc<dyn ChainClient>,
+        transport: Arc<dyn ChainClient>,
+        authority: Arc<Mutex<Authority>>,
+        strategy: String,
+        wallet: Pubkey,
+    ) -> Self {
+        Self {
+            reader,
+            transport,
+            authority,
+            strategy,
+            purpose: super::exits::Purpose::Orders,
+            wallet,
+            evidence: None,
+        }
+    }
+
+    /// A runtime-only capability. Guest sends never receive this transport.
+    /// Exits quote their exact transaction on the control path. They must not
+    /// depend on a trading cache invalidated by another strategy's settlement.
+    pub(in crate::live) fn host_exits(&self) -> Arc<Self> {
+        Arc::new(Self {
+            reader: self.reader.clone(),
+            transport: self.transport.clone(),
+            authority: self.authority.clone(),
+            strategy: self.strategy.clone(),
+            wallet: self.wallet,
+            evidence: None,
+            purpose: super::exits::Purpose::HostExit,
+        })
+    }
+
+    /// One bounded refresh task per hosted strategy. Weak ownership ends the
+    /// task after the strategy releases its transport, including failed startup.
+    pub fn cached(
+        reader: Arc<dyn ChainClient>,
+        transport: Arc<dyn ChainClient>,
+        authority: Arc<Mutex<Authority>>,
+        strategy: String,
+        wallet: Pubkey,
+    ) -> Result<Arc<Self>, String> {
+        Self::new(reader, transport, authority, strategy, wallet).with_cached_evidence()
+    }
+
+    /// Trading uses refreshed evidence; one-shot control work can stay uncached.
+    pub fn with_cached_evidence(mut self) -> Result<Arc<Self>, String> {
+        self.authority
+            .lock()
+            .expect("risk authority poisoned")
+            .check_scope(&self.strategy, self.wallet)?;
+        let runtime = tokio::runtime::Handle::try_current()
+            .map_err(|_| "cached risk transport requires an async runtime")?;
+        assert!(self.evidence.is_none(), "a transport starts one refresher");
+        self.evidence = Some(Arc::new(Mutex::new(None)));
+        let chain = Arc::new(self);
+        let weak = Arc::downgrade(&chain);
+        // The task owns no permanent strong reference and has no work queue.
+        runtime.spawn(async move {
+            let mut interval = tokio::time::interval(super::evidence::REFRESH_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut failures: u32 = 0;
+            loop {
+                interval.tick().await;
+                let Some(chain) = weak.upgrade() else {
+                    return;
+                };
+                let result = async {
+                    chain.reconcile_pending().await?;
+                    chain.refresh_evidence().await
+                }
+                .await;
+                let maintenance = chain.retire_settled().await;
+                if maintenance.is_err() {
+                    let mut authority = chain.authority.lock().expect("risk authority poisoned");
+                    authority.monitoring.evidence_errors =
+                        authority.monitoring.evidence_errors.saturating_add(1);
+                }
+                if result.is_err() {
+                    {
+                        let mut authority =
+                            chain.authority.lock().expect("risk authority poisoned");
+                        authority.monitoring.evidence_errors =
+                            authority.monitoring.evidence_errors.saturating_add(1);
+                    }
+                    // Failed reads invalidate evidence; submission reports the
+                    // unavailable state without logging in the hot path.
+                    *chain
+                        .evidence
+                        .as_ref()
+                        .expect("cached transport")
+                        .lock()
+                        .expect("risk evidence poisoned") = None;
+                    failures = failures.saturating_add(1).min(5);
+                    // A persistent endpoint failure must not create a 4 Hz retry
+                    // storm. Evidence stays invalid throughout the bounded backoff.
+                    tokio::time::sleep(std::time::Duration::from_secs((1_u64 << failures).min(30)))
+                        .await;
+                    interval.reset();
+                } else {
+                    failures = 0;
+                }
+            }
+        });
+        Ok(chain)
+    }
+
+    async fn admit(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
+        let result = self.admit_inner(transaction).await;
+        // One short accounting lock; no I/O, logging or durable write for telemetry.
+        let mut authority = self.authority.lock().expect("risk authority poisoned");
+        let monitoring = &mut authority.monitoring;
+        monitoring.admission_calls = monitoring.admission_calls.saturating_add(1);
+        match &result {
+            Ok(_) => {
+                monitoring.admitted = monitoring.admitted.saturating_add(1);
+                if matches!(self.purpose, super::exits::Purpose::HostExit) {
+                    monitoring.host_exits_admitted = Some(
+                        monitoring
+                            .host_exits_admitted
+                            .unwrap_or(0)
+                            .saturating_add(1),
+                    );
+                }
+            }
+            Err(error) => {
+                monitoring.refused = monitoring.refused.saturating_add(1);
+                // Bound the diagnostic retained and exported on the control socket.
+                monitoring.last_refusal =
+                    Some(error.to_string().chars().take(REFUSAL_CHARS_MAX).collect());
+            }
+        }
+        result
+    }
+
+    fn observe_transport(&self, result: &Result<Signature, ChainError>, expected: Signature) {
+        if !matches!(result, Ok(signature) if *signature == expected) {
+            let mut authority = self.authority.lock().expect("risk authority poisoned");
+            authority.monitoring.transport_errors =
+                authority.monitoring.transport_errors.saturating_add(1);
+        }
+    }
+
+    async fn admit_inner(
+        &self,
+        transaction: &VersionedTransaction,
+    ) -> Result<Signature, ChainError> {
+        let (signature, digest) = validate_transaction(transaction, self.wallet)?;
+        let identity = super::TransactionIdentity {
+            purpose: self.purpose,
+            digest,
+            blockhash: Some(*transaction.message.recent_blockhash()),
+        };
+        if self.evidence.is_some() {
+            let snapshot = self.cached_snapshot()?;
+            let mut authority = self.authority.lock().expect("risk authority poisoned");
+            let paid = authority
+                .state
+                .wallets
+                .get(&self.wallet.to_string())
+                .expect("configured risk wallet")
+                .budget()
+                .committed;
+            let (fee, balance) = snapshot.admission(transaction, paid)?;
+            self.reserve(
+                &mut authority,
+                transaction,
+                signature,
+                identity,
+                fee,
+                balance,
+            )?;
+            return Ok(signature);
+        }
+        // The cached calculation already validates the fee shape. Uncached
+        // readers must also exclude nonces before recording expiry provenance.
+        super::fees::calculate(transaction, 0).map_err(refused)?;
+        self.reconcile_pending().await?;
+        let (fee, (balance_lamports, paid, observed)) = tokio::try_join!(
+            bounded(self.reader.transaction_fee(transaction)),
+            self.admission_balance(),
+        )?;
+        if observed.elapsed() >= std::time::Duration::from_secs(1) {
+            return Err(refused("native balance expired during admission"));
+        }
+        let mut authority = self.authority.lock().expect("risk authority poisoned");
+        let current_paid = authority
+            .state
+            .wallets
+            .get(&self.wallet.to_string())
+            .expect("configured risk wallet")
+            .budget()
+            .committed;
+        let spent = current_paid
+            .checked_sub(paid)
+            .ok_or_else(|| refused("risk paid total regressed"))?;
+        let balance_lamports = balance_lamports.saturating_sub(spent);
+        self.reserve(
+            &mut authority,
+            transaction,
+            signature,
+            identity,
+            fee,
+            balance_lamports,
+        )?;
+        // No await between durable admission and invoking the transport.
+        Ok(signature)
+    }
+
+    fn reserve(
+        &self,
+        authority: &mut Authority,
+        transaction: &VersionedTransaction,
+        signature: Signature,
+        identity: super::TransactionIdentity,
+        fee: u64,
+        balance: u64,
+    ) -> Result<(), ChainError> {
+        if authority
+            .state
+            .cycles
+            .contains_key(&self.wallet.to_string())
+        {
+            if self.evidence.is_none() {
+                return Err(refused(
+                    "inventory admission requires cached blockhash provenance",
+                ));
+            }
+            let height = self
+                .cached_snapshot()?
+                .expiry(*transaction.message.recent_blockhash())?;
+            let now_ms = super::super::roundtrip::now_ms().map_err(refused)?;
+            let admission = authority
+                .inventory_admission(
+                    self.wallet,
+                    &self.strategy,
+                    transaction,
+                    identity.digest,
+                    height,
+                    now_ms,
+                )
+                .map_err(refused)?;
+            authority
+                .reserve_cycle(&self.strategy, signature, identity, admission, fee, balance)
+                .map_err(refused)?;
+            authority.staged_inventory.remove(&self.wallet);
+            return Ok(());
+        }
+        authority
+            .reserve(
+                &self.strategy,
+                &self.wallet,
+                signature,
+                identity,
+                fee,
+                balance,
+            )
+            .map_err(refused)
+    }
+
+    pub async fn reconcile_pending(&self) -> Result<(), ChainError> {
+        let pending = self
+            .authority
+            .lock()
+            .expect("risk authority poisoned")
+            .next_pending();
+        for signature in pending.into_iter().take(RECEIPTS_PER_SEND) {
+            if let Some(receipt) = bounded(self.reader.finalized_transaction(&signature)).await? {
+                let mut authority = self.authority.lock().expect("risk authority poisoned");
+                let Some(record) = authority.state.records.get(&signature.to_string()) else {
+                    // Another refresher already settled and retired this signature.
+                    continue;
+                };
+                let expected = &record.wallet;
+                if receipt.signature != signature
+                    || receipt
+                        .account_keys
+                        .first()
+                        .map(ToString::to_string)
+                        .as_ref()
+                        != Some(expected)
+                {
+                    return Err(refused("receipt identity mismatch"));
+                }
+                let wallet = expected
+                    .parse()
+                    .map_err(|_| refused("invalid reserved wallet"))?;
+                let settlement =
+                    mtx_kit::chain::accounting::settlement(&receipt, wallet).map_err(refused)?;
+                authority.settle(signature, settlement).map_err(refused)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_transaction(
+    transaction: &VersionedTransaction,
+    wallet: Pubkey,
+) -> Result<(Signature, [u8; 32]), ChainError> {
+    // Check vector bounds before serialization, including hostile callers.
+    if transaction.signatures.len() > SIGNATURES_MAX
+        || transaction.message.static_account_keys().len() > ACCOUNT_KEYS_MAX
+        || transaction.message.instructions().len() > INSTRUCTIONS_MAX
+        || transaction
+            .message
+            .instructions()
+            .iter()
+            .any(|instruction| {
+                instruction.data.len() > TRANSACTION_BYTES_MAX
+                    || instruction.accounts.len() > ACCOUNT_KEYS_MAX
+            })
+    {
+        return Err(refused("transaction exceeds validation bounds"));
+    }
+    let oversized_lookups = transaction
+        .message
+        .address_table_lookups()
+        .is_some_and(|lookups| {
+            lookups.len() > LOOKUPS_MAX
+                || lookups.iter().any(|lookup| {
+                    lookup.writable_indexes.len() > ACCOUNT_KEYS_MAX
+                        || lookup.readonly_indexes.len() > ACCOUNT_KEYS_MAX
+                })
+        });
+    if oversized_lookups {
+        return Err(refused("transaction lookup bounds exceeded"));
+    }
+    transaction
+        .sanitize()
+        .map_err(|_| refused("invalid transaction"))?;
+    let bytes =
+        wincode::serialize(transaction).map_err(|_| refused("transaction encoding failed"))?;
+    if bytes.len() > TRANSACTION_BYTES_MAX {
+        return Err(refused("transaction exceeds packet size"));
+    }
+    transaction
+        .verify_and_hash_message()
+        .map_err(|_| refused("invalid transaction signature"))?;
+    if transaction.message.static_account_keys().first() != Some(&wallet) {
+        return Err(refused("fee payer differs from strategy authority"));
+    }
+    let signature = *transaction
+        .signatures
+        .first()
+        .ok_or_else(|| refused("unsigned transaction"))?;
+    Ok((signature, Sha256::digest(&bytes).into()))
+}
+
+pub(super) fn refused(reason: impl std::fmt::Display) -> ChainError {
+    ChainError::Rpc(format!("risk admission: {reason}"))
+}
+pub(super) async fn bounded<T>(
+    future: impl std::future::Future<Output = Result<T, ChainError>>,
+) -> Result<T, ChainError> {
+    tokio::time::timeout(REQUEST_TIMEOUT, future)
+        .await
+        .map_err(|_| refused("request timeout; reservation retained"))?
+}
+
+#[async_trait]
+impl ChainClient for GuardedChain {
+    async fn finalized_blockhash_valid(&self, blockhash: &Hash) -> Result<bool, ChainError> {
+        self.reader.finalized_blockhash_valid(blockhash).await
+    }
+    async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
+        let expected = self
+            .admit(transaction)
+            .await
+            .map_err(|error| ChainError::NotSubmitted(error.to_string()))?;
+        let result = bounded(self.transport.send(transaction)).await;
+        self.observe_transport(&result, expected);
+        let signature = result?;
+        if signature != expected {
+            return Err(refused(
+                "transport signature mismatch; reservation retained",
+            ));
+        }
+        Ok(signature)
+    }
+    async fn send_and_confirm(
+        &self,
+        transaction: &VersionedTransaction,
+    ) -> Result<Signature, ChainError> {
+        let expected = self
+            .admit(transaction)
+            .await
+            .map_err(|error| ChainError::NotSubmitted(error.to_string()))?;
+        let result = tokio::time::timeout(
+            CONFIRM_TIMEOUT,
+            self.transport.send_and_confirm(transaction),
+        )
+        .await
+        .map_err(|_| refused("confirmation timeout; reservation retained"))
+        .and_then(|result| result);
+        self.observe_transport(&result, expected);
+        let signature = result?;
+        if signature != expected {
+            return Err(refused(
+                "transport signature mismatch; reservation retained",
+            ));
+        }
+        Ok(signature)
+    }
+    async fn get_account(&self, key: &Pubkey) -> Result<Option<Account>, ChainError> {
+        self.reader.get_account(key).await
+    }
+    async fn account_snapshot(
+        &self,
+        keys: &[Pubkey],
+    ) -> Result<mtx_kit::chain::client::AccountSnapshot, ChainError> {
+        self.reader.account_snapshot(keys).await
+    }
+
+    async fn get_multiple_accounts(
+        &self,
+        keys: &[Pubkey],
+    ) -> Result<Vec<Option<Account>>, ChainError> {
+        self.reader.get_multiple_accounts(keys).await
+    }
+    async fn get_program_accounts(
+        &self,
+        program: &Pubkey,
+        filters: Vec<solana_rpc_client_api::filter::RpcFilterType>,
+    ) -> Result<Vec<(Pubkey, Account)>, ChainError> {
+        self.reader.get_program_accounts(program, filters).await
+    }
+    async fn get_token_accounts_by_owner(
+        &self,
+        owner: &Pubkey,
+        mint: &Pubkey,
+    ) -> Result<Vec<(Pubkey, Account)>, ChainError> {
+        self.reader.get_token_accounts_by_owner(owner, mint).await
+    }
+    async fn get_balance(&self, key: &Pubkey) -> Result<u64, ChainError> {
+        self.reader.get_balance(key).await
+    }
+    async fn get_slot(&self) -> Result<u64, ChainError> {
+        self.reader.get_slot().await
+    }
+    async fn get_latest_blockhash(&self) -> Result<Hash, ChainError> {
+        if self.evidence.is_some() {
+            return Ok(self.cached_snapshot()?.blockhash);
+        }
+        self.reader.get_latest_blockhash().await
+    }
+    async fn simulate(
+        &self,
+        transaction: &VersionedTransaction,
+        watch: &[Pubkey],
+    ) -> Result<SimulationOutcome, ChainError> {
+        self.reader.simulate(transaction, watch).await
+    }
+    async fn get_transaction(
+        &self,
+        signature: &Signature,
+    ) -> Result<Option<TransactionSummary>, ChainError> {
+        self.reader.get_transaction(signature).await
+    }
+    async fn transaction_fee(&self, transaction: &VersionedTransaction) -> Result<u64, ChainError> {
+        if self.evidence.is_some() {
+            let snapshot = self.cached_snapshot()?;
+            let paid = self
+                .authority
+                .lock()
+                .expect("risk authority poisoned")
+                .state
+                .wallets
+                .get(&self.wallet.to_string())
+                .expect("configured risk wallet")
+                .budget()
+                .committed;
+            return snapshot.admission(transaction, paid).map(|(fee, _)| fee);
+        }
+        self.reader.transaction_fee(transaction).await
+    }
+    async fn finalized_transaction(
+        &self,
+        signature: &Signature,
+    ) -> Result<Option<TransactionSummary>, ChainError> {
+        self.reader.finalized_transaction(signature).await
+    }
+    async fn signatures_for_address(
+        &self,
+        address: &Pubkey,
+        slot: u64,
+    ) -> Result<Vec<(Signature, u64)>, ChainError> {
+        self.reader.signatures_for_address(address, slot).await
+    }
+}

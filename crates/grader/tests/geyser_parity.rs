@@ -219,13 +219,31 @@ fn states_in(journal: &[(u64, String, Read)], slot: u64) -> Vec<Read> {
     journal[began..=ended].iter().map(|line| line.2).collect()
 }
 
+fn task_snapshot(root: &Path, bot: &str) -> PathBuf {
+    let task = Path::new(bot)
+        .parent()
+        .expect("the reference's task folder");
+    let text = std::fs::read_to_string(root.join(task).join("task.toml")).unwrap();
+    let metadata: toml::Value = toml::from_str(&text).unwrap();
+    let name = metadata["metadata"]["snapshot"]
+        .as_str()
+        .expect("the task declares its snapshot");
+    let snapshot = root.join("snapshots").join(name);
+    assert!(snapshot.is_dir(), "{}", snapshot.display());
+    snapshot
+}
+
 async fn plays_as_the_grader_reads(bot: &str, scenario: &str, trades: Trades) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let plugin = PathBuf::from(
         std::env::var("MTX_TEST_GEYSER_PLUGIN").expect("MTX_TEST_GEYSER_PLUGIN: the built plugin"),
     );
     let scenario = Scenario::load(&root.join(scenario)).unwrap();
-    let snapshot = root.join("snapshots/phoenix-spcx-2026-10-29");
+    let snapshot = task_snapshot(&root, bot);
+    let has_background_trades = scenario.actors.is_some()
+        || scenario.making.is_some()
+        || scenario.offhours.is_some()
+        || !scenario.tape.is_empty();
     let dir = std::env::temp_dir().join(format!(
         "mtx-geyser-parity-{}-{}",
         if trades == Trades::Takes {
@@ -263,8 +281,9 @@ async fn plays_as_the_grader_reads(bot: &str, scenario: &str, trades: Trades) {
         trusted: false,
         observer: Some(watcher.clone()),
         keys: &SessionKeys::random(),
-        v2_sessions: false,
+        scoring_sessions: false,
         host: None,
+        anchors_from: None,
     })
     .await
     .unwrap();
@@ -272,20 +291,21 @@ async fn plays_as_the_grader_reads(bot: &str, scenario: &str, trades: Trades) {
     settled_journal(&watcher.journal()).await;
     let readings = journal(&watcher.journal(), trades);
     assert!(steps.len() > 100, "{} steps", steps.len());
+    let has_only_bot_trades = trades == Trades::Takes && !has_background_trades;
     let mut traded = 0;
     for (slot, sent, graded) in &steps {
         let states = states_in(&readings, *slot);
         // The grader reads between the slot's moves and the strategy's own
         // orders, where no slot event falls: its read is one of the states
         // the slot passed through, and the last of them unless the strategy
-        // traded, or rests quotes the takers fill after the read.
+        // traded, or background traders changed the book after the read.
         assert!(
             states.contains(graded),
             "slot {slot}: the grader read {graded:?}, the plugin {states:?}"
         );
         if *sent > 0 {
             traded += 1;
-        } else if trades == Trades::Takes {
+        } else if has_only_bot_trades {
             assert_eq!(states.last(), Some(graded), "slot {slot}");
         }
     }
@@ -302,8 +322,8 @@ async fn plays_as_the_grader_reads(bot: &str, scenario: &str, trades: Trades) {
 #[ignore = "needs the built plugin and components"]
 async fn the_plugin_reads_a_flash_crash_as_the_grader_does() {
     plays_as_the_grader_reads(
-        "bench/tasks/flash-crash-spcx/reference",
-        "bench/tasks/flash-crash-spcx/environment/practice/practice-1.json",
+        "bench/tasks/flash-crash-nvda/reference",
+        "bench/tasks/flash-crash-nvda/environment/practice/practice-1.json",
         Trades::Takes,
     )
     .await;
@@ -320,8 +340,8 @@ async fn the_plugin_reads_a_flash_crash_as_the_grader_does() {
 #[ignore = "needs the built plugin and components"]
 async fn the_plugin_reads_market_making_as_the_grader_does() {
     plays_as_the_grader_reads(
-        "bench/tasks/market-making-spcx/reference",
-        "bench/tasks/market-making-spcx/environment/practice/practice-1.json",
+        "bench/tasks/market-making-cbrs/reference",
+        "bench/tasks/market-making-cbrs/environment/practice/practice-1.json",
         Trades::Makes,
     )
     .await;
@@ -360,8 +380,8 @@ impl session::TurnHost for PluginHost {
 #[ignore = "needs the built plugin and components"]
 async fn the_plugin_trades_a_flash_crash_as_the_grader_does() {
     trades_as_the_grader_does(
-        "bench/tasks/flash-crash-spcx/reference",
-        "bench/tasks/flash-crash-spcx/environment/practice/practice-1.json",
+        "bench/tasks/flash-crash-nvda/reference",
+        "bench/tasks/flash-crash-nvda/environment/practice/practice-1.json",
     )
     .await;
 }
@@ -370,8 +390,8 @@ async fn the_plugin_trades_a_flash_crash_as_the_grader_does() {
 #[ignore = "needs the built plugin and components"]
 async fn the_plugin_trades_market_making_as_the_grader_does() {
     trades_as_the_grader_does(
-        "bench/tasks/market-making-spcx/reference",
-        "bench/tasks/market-making-spcx/environment/practice/practice-1.json",
+        "bench/tasks/market-making-cbrs/reference",
+        "bench/tasks/market-making-cbrs/environment/practice/practice-1.json",
     )
     .await;
 }
@@ -381,9 +401,9 @@ async fn trades_as_the_grader_does(bot: &str, scenario: &str) {
     let plugin = PathBuf::from(
         std::env::var("MTX_TEST_GEYSER_PLUGIN").expect("MTX_TEST_GEYSER_PLUGIN: the built plugin"),
     );
+    let snapshot = task_snapshot(&root, bot);
     let bot = root.join(bot);
     let scenario = Scenario::load(&root.join(scenario)).unwrap();
-    let snapshot = root.join("snapshots/phoenix-spcx-2026-10-29");
     let dir = std::env::temp_dir().join(format!(
         "mtx-geyser-trades-{}-{}",
         scenario.name,
@@ -414,8 +434,9 @@ async fn trades_as_the_grader_does(bot: &str, scenario: &str) {
                 trusted: true,
                 observer,
                 keys,
-                v2_sessions: false,
+                scoring_sessions: false,
                 host,
+                anchors_from: None,
             })
             .await
             .unwrap()

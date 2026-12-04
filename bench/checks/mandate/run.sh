@@ -15,7 +15,7 @@ mkdir -p "$out"
 grade() {
   local name=$1 bot=$2
   shift 2
-  "$mtx" grade --snapshot "$snapshot" --bot "$bot" "$@" --logs "$out/$name/logs" \
+  "$mtx" grade --evidence-only --snapshot "$snapshot" --bot "$bot" "$@" --logs "$out/$name/logs" \
     --report "$out/$name/report.json" --details "$out/$name/details" \
     "$here"/gross-over.json "$here"/gross-within.json \
     "$here"/deadline-passed.json "$here"/deadline-later.json \

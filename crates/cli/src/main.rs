@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 #[cfg(feature = "generate")]
-use mtx_grader::generators;
+use mtx_grader::{generators, saved_anchors};
 use mtx_grader::{
     grade::{self, GradeOptions},
     keys::SessionKeys,
@@ -77,6 +77,8 @@ mod tools;
 #[cfg(feature = "host")]
 mod ui;
 mod versions;
+#[cfg(feature = "host")]
+mod wallet;
 
 #[cfg(feature = "host")]
 /// The snapshot `scenario new` and `play` start from: the checkout's, by
@@ -138,6 +140,19 @@ enum Command {
         /// Use a finished ladder's summary.json instead of running one.
         #[arg(long)]
         ladder_summary: Option<PathBuf>,
+        /// Sessions each of the ladder's grades runs at once. Each takes
+        /// one of the grader's sixteen bot users, as do the rungs graded at
+        /// once: jobs × parallel is at most 16. On a large machine,
+        /// `--ladder-jobs 4 --ladder-parallel 4`.
+        #[arg(long, env = "MTX_LADDER_JOBS", default_value_t = gates::LADDER_JOBS_DEFAULT)]
+        ladder_jobs: usize,
+        /// Rungs the ladder grades at once.
+        #[arg(
+            long,
+            env = "MTX_LADDER_PARALLEL",
+            default_value_t = gates::LADDER_PARALLEL_DEFAULT
+        )]
+        ladder_parallel: usize,
     },
     /// Serve the task-authoring tools over MCP (stdio), for Claude Code:
     /// task_new (an interview with forms), task_status, task_guide, task_list.
@@ -168,6 +183,10 @@ enum Command {
     )]
     #[command(subcommand)]
     Bot(BotCommand),
+    /// Read-only wallet funding checks with explicit inventory and fee reserves.
+    #[cfg(feature = "host")]
+    #[command(subcommand)]
+    Wallet(wallet::Command),
     /// Control a live runtime while it runs: add, pause, resume and remove
     /// strategies, change a mandate, or stop everything (`docs/rfd/0004`).
     #[cfg(all(feature = "host", unix))]
@@ -232,7 +251,7 @@ enum Command {
         /// Run this informed bot on the same scenarios after the reference,
         /// handed each drawn session's latent state as MTX_REGIME (what the
         /// task's data could tell, never the session's future; the bot is
-        /// handed nothing), and anchor scoring v2's 1 to its PnL rather than
+        /// handed nothing), and anchor scoring's 1 to its PnL rather than
         /// what the scenario files carry.
         #[arg(long)]
         informed: Option<PathBuf>,
@@ -245,7 +264,27 @@ enum Command {
         /// part.
         #[arg(long)]
         anchors: Option<PathBuf>,
-        /// Reference sessions to run at once (1-4); the informed bot's too.
+        /// Save the anchors' sessions on this drawn set (the reference's,
+        /// the informed bot's, the nop bot's) here, for later grades of the
+        /// same set to reuse with --anchors-from. For the skill ladder,
+        /// which grades every rung of a set against the same anchors.
+        #[cfg(feature = "generate")]
+        #[arg(long, requires_all = ["draw", "reference"], conflicts_with = "stop_on_disqualify")]
+        anchors_out: Option<PathBuf>,
+        /// Reuse the anchors' sessions an earlier grade of this drawn set
+        /// saved (--anchors-out) instead of running them. Refused unless that
+        /// grade had the same grader, secret, scenarios, snapshot, anchors
+        /// and session rules. The anchors' logs and detail files stay that
+        /// grade's. For the skill ladder, never the verifier.
+        #[cfg(feature = "generate")]
+        #[arg(
+            long,
+            requires_all = ["draw", "reference"],
+            conflicts_with_all = ["anchors", "anchors_out", "replay"]
+        )]
+        anchors_from: Option<PathBuf>,
+        /// Reference sessions to run at once (1-16 for a process bot, up to
+        /// 32 for a component); the informed bot's too.
         #[arg(long, default_value_t = 4)]
         anchor_jobs: usize,
         /// Hand the bot each drawn session's regime as MTX_REGIME: the
@@ -260,19 +299,19 @@ enum Command {
         #[cfg(feature = "generate")]
         #[arg(long, requires = "draw", conflicts_with = "tell_regime", hide = true)]
         tell_latent: bool,
-        /// Stop at the bot's first disqualifying session (the grade is 0
-        /// whatever the rest do); the report covers the sessions up to it.
+        /// In evidence-only mode, stop at the first disqualifying session.
+        /// The report covers only the sessions that ran.
         #[arg(long)]
         stop_on_disqualify: bool,
-        /// Run the sessions under scoring v2's rules: positions are sampled
+        /// Run the sessions under scoring's rules: positions are sampled
         /// every slot, the bot's seed in each session is salted with the
         /// grade's secret (as in every drawn grade), so it can't tell which
         /// session it is in, and a session that starts holding something is
-        /// also run by a bot that does nothing, whose PnL is v2's 0 there.
+        /// also run by a bot that does nothing, whose PnL is scoring's 0 there.
         /// (A breach's stop-out is the scenario's own `stop_out`.) For a
-        /// task scored by v2; off, sessions run as they always have.
-        #[arg(long)]
-        v2_sessions: bool,
+        /// task's session rules; enabled by default even for unscored evidence.
+        #[arg(long, default_value_t = true)]
+        scoring_sessions: bool,
         /// Grade the bot only if it is a strategy component (a bot.wasm): the
         /// verifier's rule. The reference can still be a process.
         #[arg(long)]
@@ -312,6 +351,9 @@ enum Command {
         /// verifier, /tests/task.fingerprint, if it is there).
         #[arg(long, env = "MTX_TASK_FINGERPRINT")]
         task_fingerprint: Option<String>,
+        /// Collect session evidence without computing a score or writing rewards.
+        #[arg(long, conflicts_with_all = ["scoring", "eta", "ceiling", "loss_weight", "risk_weight", "anchor_floor", "ceiling_cost_bps", "reward"])]
+        evidence_only: bool,
         #[command(flatten)]
         scoring: scoring_args::ScoringArgs,
     },
@@ -334,7 +376,7 @@ enum Command {
         #[arg(long)]
         reward: Option<PathBuf>,
         /// Fail unless the new report is the old one: nothing about scoring
-        /// changed (v2 aside, when the old one had none).
+        /// changed (scoring aside, when the old one had none).
         #[arg(long)]
         check: bool,
         #[command(flatten)]
@@ -346,14 +388,14 @@ enum Command {
         #[command(flatten)]
         sessions: Sessions,
         /// The bot is the task's informed bot: save its PnL as the
-        /// scenario's `informed_pnl_usd`, scoring v2's 1, instead.
+        /// scenario's `informed_pnl_usd`, scoring's 1, instead.
         #[arg(long)]
         informed: bool,
-        /// Run the sessions under v2's rules, as `mtx grade --v2-sessions`
-        /// does, so the anchors saved are measured as a v2 grade measures
+        /// Run the sessions under scoring's rules, as `mtx grade --scoring-sessions`
+        /// does, so the anchors saved are measured as a scoring grade measures
         /// them.
-        #[arg(long)]
-        v2_sessions: bool,
+        #[arg(long, default_value_t = true)]
+        scoring_sessions: bool,
         /// Draw the scenarios from this generator instead of reading files,
         /// seeded by the secret in `MTX_EVAL_SEED` as `mtx grade --draw`
         /// draws them (the informed bot is handed each one's latent state),
@@ -379,7 +421,7 @@ enum Command {
         /// in a grade, host-side, and the files carry none of it: only
         /// the PnL reaches the agent's image, and the description is a
         /// neutral one (the generator's states the draw in prose).
-        /// `--informed` needs `--v2-sessions`. What `--out` already holds
+        /// `--informed` needs `--scoring-sessions`. What `--out` already holds
         /// for the other anchor is kept.
         #[cfg(feature = "generate")]
         #[arg(
@@ -445,7 +487,7 @@ enum BotCommand {
         /// Grade the bot as it is, without running `just build`.
         #[arg(long)]
         no_build: bool,
-        /// Sessions to run at once, each on its own surfnet: 1-4 for a
+        /// Sessions to run at once, each on its own surfnet: 1-16 for a
         /// process bot, up to 32 for a strategy component.
         #[arg(long, env = "MTX_JOBS", default_value_t = 1)]
         jobs: usize,
@@ -532,7 +574,7 @@ struct Sessions {
     /// Bot output goes to `<logs>/<scenario>.log`.
     #[arg(long, default_value = "logs")]
     logs: PathBuf,
-    /// Sessions to run at once, each on its own surfnet: 1-4 for a process
+    /// Sessions to run at once, each on its own surfnet: 1-16 for a process
     /// bot (one bot user each), up to 32 for a strategy component. The report
     /// is the same whatever it is; a machine that can't keep up grades
     /// slower, not differently.
@@ -571,10 +613,12 @@ enum TaskCommand {
     /// Where a task stands: each step to publication, done or not, with what
     /// to do next.
     Status { task: String },
-    /// The procedure for one step (design, family, reference, anchors,
-    /// anchor, practice, instruction, scoring, probes, readme, registry,
-    /// lint, verify).
-    Guide { step: String },
+    /// The procedure for one phase-qualified step, such as
+    /// implementation.reference-strategy.
+    Guide {
+        #[arg(value_enum)]
+        step: authoring::TaskStep,
+    },
     /// The repository's tasks.
     List,
     /// A task's fingerprint: a hash over what changes what it measures (its
@@ -620,8 +664,8 @@ struct TaskArgs {
     /// One sentence: what the agent's bot does, on which market.
     #[arg(long)]
     summary: Option<String>,
-    /// Start from `shocks` (flash-crash-spcx) or `making`
-    /// (market-making-spcx).
+    /// Start from `shocks` (flash-crash-nvda) or `making`
+    /// (market-making-cbrs).
     #[arg(long, value_enum)]
     base: Option<authoring::Base>,
     /// A good bot profits here because it ___.
@@ -633,7 +677,7 @@ struct TaskArgs {
     loses: Option<String>,
     #[arg(long)]
     regimes: Option<String>,
-    /// Position cap in SPCX.
+    /// Position cap in whole units of the chosen base asset.
     #[arg(long)]
     max_position: Option<f64>,
     /// Loss limit per session, USD.
@@ -712,6 +756,15 @@ enum BenchCommand {
         version: String,
         #[arg(long)]
         artifacts: PathBuf,
+        #[arg(long)]
+        results: Option<PathBuf>,
+    },
+    /// Render the current dataset card without rebuilding or uploading result tables.
+    Card {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        upload: bool,
         #[arg(long)]
         results: Option<PathBuf>,
     },
@@ -1058,6 +1111,8 @@ async fn run() -> Result<()> {
             sessions,
             out,
             ladder_summary,
+            ladder_jobs,
+            ladder_parallel,
         } => {
             let opts = gates::Options {
                 fast,
@@ -1065,6 +1120,8 @@ async fn run() -> Result<()> {
                 sessions,
                 out,
                 ladder_summary,
+                ladder_jobs,
+                ladder_parallel,
             };
             let (report, dir) = gates::run(&authoring::repo_root(), &task, &opts)?;
             eprintln!(
@@ -1072,7 +1129,8 @@ async fn run() -> Result<()> {
                 report.markdown(),
                 dir.display()
             );
-            if !report.passed {
+            // Exploratory runs fail on defects; publication must require Passed.
+            if report.verdict == gates::GateVerdict::Failed {
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 std::process::exit(1);
             }
@@ -1105,9 +1163,9 @@ async fn run() -> Result<()> {
             let steps = authoring::status(&authoring::repo_root(), &task)?;
             for s in &steps {
                 let mark = match s.state {
-                    "done" => ui::accent("✓"),
-                    "manual" => ui::dim("…"),
-                    _ => "○".to_string(),
+                    authoring::StepState::Done => ui::accent("✓"),
+                    authoring::StepState::Manual => ui::dim("…"),
+                    authoring::StepState::Todo => "○".to_string(),
                 };
                 eprintln!("{mark} {:<44} {}", s.title, ui::dim(&s.detail));
             }
@@ -1117,11 +1175,7 @@ async fn run() -> Result<()> {
             serde_json::to_string_pretty(&steps)?
         }
         #[cfg(feature = "generate")]
-        Command::Task(TaskCommand::Guide { step }) => {
-            authoring::guide(&step).map(str::to_string).ok_or_else(|| {
-                anyhow::anyhow!("no step `{step}`; steps: {}", authoring::STEPS.join(", "))
-            })?
-        }
+        Command::Task(TaskCommand::Guide { step }) => authoring::guide_for(step).to_string(),
         #[cfg(feature = "generate")]
         Command::Task(TaskCommand::Sync { anchors }) => {
             let root = authoring::repo_root();
@@ -1238,14 +1292,17 @@ async fn run() -> Result<()> {
             check,
             scoring,
         } => {
-            let v2 = scoring.params(None)?;
+            let scoring = scoring
+                .is_override()
+                .then(|| scoring.params(None))
+                .transpose()?;
             let details = details.unwrap_or_else(|| {
                 report
                     .parent()
                     .unwrap_or(std::path::Path::new("."))
                     .join("sessions")
             });
-            let rescored = rescore::rescore(&report, &details, None, v2.as_ref())?;
+            let rescored = rescore::rescore(&report, &details, None, scoring.as_ref())?;
             for difference in &rescored.differences {
                 eprintln!("{}", rescore::describe(difference));
             }
@@ -1312,6 +1369,20 @@ async fn run() -> Result<()> {
             }
             let summary = slim::slim_in_place(&release, &artifacts)?;
             serde_json::to_string_pretty(&summary)?
+        }
+        #[cfg(feature = "host")]
+        Command::Bench(BenchCommand::Card {
+            output,
+            upload,
+            results,
+        }) => {
+            let results = results.unwrap_or_else(publish::results_dir);
+            let card = tables::card(&results)?;
+            std::fs::write(&output, &card)?;
+            if upload {
+                store::upload_beside(None, &[], Some(&card))?;
+            }
+            serde_json::to_string(&serde_json::json!({"card": output, "uploaded": upload}))?
         }
         #[cfg(feature = "host")]
         Command::Bench(BenchCommand::Upload { version, results }) => {
@@ -1585,7 +1656,8 @@ async fn run() -> Result<()> {
             let mut written = Vec::new();
             for scenario in scenarios {
                 let path = out.join(format!("{}.json", scenario.name));
-                scenario.save(&path)?;
+                // A family with pools draws scenarios that have no v1 form.
+                scenario.save_any(&path)?;
                 written.push(path);
             }
             serde_json::to_string_pretty(&written)?
@@ -1666,13 +1738,17 @@ async fn run() -> Result<()> {
             reference,
             informed,
             anchors,
+            #[cfg(feature = "generate")]
+            anchors_out,
+            #[cfg(feature = "generate")]
+            anchors_from,
             anchor_jobs,
             #[cfg(feature = "generate")]
             tell_regime,
             #[cfg(feature = "generate")]
             tell_latent,
             stop_on_disqualify,
-            v2_sessions,
+            scoring_sessions,
             components_only,
             trusted,
             replay,
@@ -1682,20 +1758,18 @@ async fn run() -> Result<()> {
             report,
             details,
             task_fingerprint,
+            evidence_only,
             scoring,
         } => {
-            let v2 = scoring.params(None)?;
+            let scoring = (!evidence_only).then(|| scoring.params(None)).transpose()?;
             let versions = mtx_grader::versions::Versions {
                 task_fingerprint: versions::recorded_fingerprint(
                     task_fingerprint,
                     std::path::Path::new(versions::VERIFIER_FINGERPRINT),
                 ),
-                scoring_hash: Some(match &v2 {
-                    Some(params) => mtx_grader::scoring_v2::spec_hash(params),
-                    None => mtx_grader::grade::v1_spec_hash(),
-                }),
+                scoring_hash: scoring.as_ref().map(mtx_grader::scoring::spec_hash),
             };
-            v2_scores_every_session(stop_on_disqualify, v2.as_ref())?;
+            scores_every_session(stop_on_disqualify, scoring.as_ref())?;
             #[cfg_attr(not(feature = "generate"), allow(unused_mut))]
             let mut regimes: Option<Vec<String>> = None;
             #[cfg_attr(not(feature = "generate"), allow(unused_mut))]
@@ -1750,7 +1824,45 @@ async fn run() -> Result<()> {
             if let Some(path) = &reward {
                 remove_if_present(path)?;
             }
-            keys = grade_keys(keys, drawn_set, v2_sessions);
+            keys = grade_keys(keys, drawn_set, scoring_sessions);
+            // The ladder's anchors, run once per set: what they ran under,
+            // for the grade that saves them and the ones that reuse them.
+            #[cfg(feature = "generate")]
+            let anchor_identity = match (
+                anchors_out.is_some() || anchors_from.is_some(),
+                eval_seed_sha256.as_deref(),
+                reference.as_deref(),
+            ) {
+                (false, _, _) => None,
+                (true, Some(eval_seed_sha256), Some(reference_dir)) => Some(
+                    saved_anchors::Identity::of(&saved_anchors::IdentityInputs {
+                        eval_seed_sha256,
+                        scenarios: &scenarios,
+                        latent: latent.as_deref(),
+                        snapshot_dir: &sessions.snapshot,
+                        reference_dir,
+                        informed_dir: informed.as_deref(),
+                        scoring_sessions,
+                    })?,
+                ),
+                // Clap drops `requires` for scenario files, which conflict
+                // with --draw.
+                (true, None, _) => anyhow::bail!(
+                    "--anchors-out and --anchors-from are for a drawn set (--draw), whose \
+                     secret says which set the anchors played"
+                ),
+                (true, Some(_), None) => unreachable!("clap requires --reference"),
+            };
+            #[cfg(feature = "generate")]
+            let saved_anchors = match (&anchors_from, &anchor_identity) {
+                (Some(path), Some(identity)) => Some(
+                    saved_anchors::SavedAnchors::load(path, identity)
+                        .with_context(|| format!("--anchors-from {}", path.display()))?,
+                ),
+                _ => None,
+            };
+            #[cfg(not(feature = "generate"))]
+            let saved_anchors: Option<grade::AnchorSessions> = None;
             let options = |jobs: usize, anchor_jobs: usize| GradeOptions {
                 snapshot_dir: &sessions.snapshot,
                 bot_dir: &sessions.bot,
@@ -1781,12 +1893,21 @@ async fn run() -> Result<()> {
                 trusted,
                 observer: None,
                 keys: &keys,
-                v2_sessions,
+                scoring_sessions,
                 host: None,
+                anchors_from: saved_anchors.as_ref(),
             };
             let load = (replay > 1 && replay_load > 0).then(|| replay::Load::start(replay_load));
             let mut graded = grade::grade(options(sessions.jobs, anchor_jobs)).await?;
             graded.eval_seed_sha256 = eval_seed_sha256;
+            // Saved before scoring: a set scoring refuses to scale is still the
+            // set every rung is graded on.
+            #[cfg(feature = "generate")]
+            if let (Some(path), Some(identity)) = (&anchors_out, anchor_identity) {
+                saved_anchors::SavedAnchors::of(identity, &graded)?
+                    .save(path)
+                    .with_context(|| format!("--anchors-out {}", path.display()))?;
+            }
             if replay > 1 {
                 let first = replay::reports(&graded)?;
                 let mut differences = Vec::new();
@@ -1822,15 +1943,19 @@ async fn run() -> Result<()> {
             {
                 graded.tamper(format!("a bot wrote {}", path.display()));
             }
-            // v2 was asked for: a grade it can't score (no reference session
-            // for its ceiling, say) fails and writes no reward. Beside v1,
-            // the report is written with its v1 scores first; as the one
-            // score, nothing is: a v1 score never stands in for it.
-            let v2_failed = v2.as_ref().and_then(|params| graded.score_v2(params).err());
+            // Failed headlines publish nothing. Diagnostic failures may retain
+            // session evidence for ladder analysis, with every score removed.
+            let scoring_failed = scoring
+                .as_ref()
+                .and_then(|params| graded.apply_score(params).err());
             graded.versions = versions;
             let json = serde_json::to_string_pretty(&graded)?;
             if let Some(path) = report {
-                match report_to_write(v2.as_ref(), v2_failed.is_some(), &json) {
+                match report_to_write(
+                    scoring.as_ref(),
+                    scoring_failed.as_ref().map(ToString::to_string).as_deref(),
+                    &json,
+                )? {
                     Some(text) => {
                         std::fs::write(&path, text).with_context(|| path.display().to_string())?
                     }
@@ -1842,18 +1967,18 @@ async fn run() -> Result<()> {
                     },
                 }
             }
-            if let Some(error) = v2_failed {
-                return Err(anyhow::Error::from(error).context("--scoring v2"));
+            if let Some(error) = scoring_failed {
+                return Err(anyhow::Error::from(error).context("scoring failed"));
             }
-            match (&graded.headline, &graded.v2) {
-                (Some(_), Some(v2)) => {
-                    tracing::info!(reward = graded.reward, raw = v2.raw, "scored by v2")
+            match (&graded.headline, &graded.scoring) {
+                (Some(_), Some(scoring)) => {
+                    tracing::info!(
+                        reward = ?graded.reward,
+                        raw = scoring.raw,
+                        "scored"
+                    )
                 }
-                _ => tracing::info!(
-                    reward = graded.reward,
-                    reference_ratio = graded.reference_ratio,
-                    "scored"
-                ),
+                _ => tracing::info!("collected unscored session evidence"),
             }
             if let Some(check) = graded.replay.as_ref().filter(|check| !check.identical) {
                 let first = check.differences.first().map(ToString::to_string);
@@ -1890,6 +2015,16 @@ async fn run() -> Result<()> {
             })
             .await?;
             String::new()
+        }
+        #[cfg(feature = "host")]
+        Command::Wallet(command) => {
+            let (report, shortfall) = wallet::run(command).await?;
+            let output = serde_json::to_string_pretty(&report)?;
+            if shortfall {
+                println!("{output}");
+                std::process::exit(2);
+            }
+            output
         }
         #[cfg(all(feature = "host", unix))]
         Command::Live {
@@ -1976,7 +2111,7 @@ async fn run() -> Result<()> {
         Command::Calibrate {
             sessions,
             informed,
-            v2_sessions,
+            scoring_sessions,
             #[cfg(feature = "generate")]
             draw,
             #[cfg(feature = "generate")]
@@ -2006,9 +2141,9 @@ async fn run() -> Result<()> {
                         .with_context(|| format!("no scenario generator `{family}`"))?;
                     let seed = practice_seed.context("--practice needs --practice-seed")?;
                     let dir = practice_dir.as_deref().context("--practice needs --out")?;
-                    if informed && !v2_sessions {
+                    if informed && !scoring_sessions {
                         anyhow::bail!(
-                            "--practice --informed needs --v2-sessions: the practice anchors must be measured under the rules a v2 grade runs by"
+                            "--practice --informed needs --scoring-sessions: the practice anchors must be measured under the rules a scoring grade runs by"
                         );
                     }
                     let drawn = (generator.practice_drawn)(&practice_prefix, practice_count, seed)?;
@@ -2051,7 +2186,7 @@ async fn run() -> Result<()> {
                 .into_iter()
                 .map(|(path, s)| (Some(path), s))
                 .collect();
-            if v2_sessions {
+            if scoring_sessions {
                 keys = keys.salt_strategy_seeds();
             }
             let reports = grade::calibrate(
@@ -2064,7 +2199,7 @@ async fn run() -> Result<()> {
                     informed,
                     latent: latent.as_deref(),
                     keys: &keys,
-                    v2_sessions,
+                    scoring_sessions,
                 },
                 &mut scenarios,
             )
@@ -2092,10 +2227,18 @@ async fn run() -> Result<()> {
 }
 
 #[cfg(feature = "generate")]
-/// Save a practice file as v1 without the per-account role maps a family
-/// draws for the host-side informed run: the file goes into the agent's image.
+/// Save a practice file without the per-account role maps a family draws
+/// for the host-side informed run: the file goes into the agent's image. It
+/// is v1 where the scenario has a v1 form, and v2 where it has pools or
+/// several markets, which v1 can't say (a v1 file would drop them).
 fn save_practice(scenario: &Scenario, path: &Path) -> Result<()> {
-    let mut value = serde_json::to_value(scenario)?;
+    let mut value = if scenario.amm.is_some() || !scenario.markets.is_empty() {
+        let layout = mtx_grader::scenario_v2::ScenarioV2::try_from(scenario)
+            .map_err(|reason| anyhow::anyhow!("{}: {reason}", path.display()))?;
+        serde_json::to_value(layout)?
+    } else {
+        serde_json::to_value(scenario)?
+    };
     generators::strip_identity_roles(&mut value);
     let text = serde_json::to_string_pretty(&value)? + "\n";
     std::fs::write(path, text).with_context(|| path.display().to_string())
@@ -2242,24 +2385,24 @@ fn eval_seed() -> anyhow::Result<(u64, String, SessionKeys)> {
 /// The keys a grade runs its sessions with: a bot's seed is a hash of its
 /// session's name unless the grade's secret salts it, and a name says which
 /// session of a drawn set it is.
-fn grade_keys(keys: SessionKeys, drawn: bool, v2_sessions: bool) -> SessionKeys {
-    if drawn || v2_sessions {
+fn grade_keys(keys: SessionKeys, drawn: bool, scoring_sessions: bool) -> SessionKeys {
+    if drawn || scoring_sessions {
         keys.salt_strategy_seeds()
     } else {
         keys
     }
 }
 
-/// Scoring v2 scores every session of the set: a grade that stops at the
+/// Scoring scores every session of the set: a grade that stops at the
 /// bot's first breach would leave it a truncated one.
-fn v2_scores_every_session(
+fn scores_every_session(
     stop_on_disqualify: bool,
-    v2: Option<&mtx_grader::scoring_v2::Params>,
+    scoring: Option<&mtx_grader::scoring::Params>,
 ) -> anyhow::Result<()> {
-    if stop_on_disqualify && v2.is_some() {
+    if stop_on_disqualify && scoring.is_some() {
         anyhow::bail!(
-            "--stop-on-disqualify ends the grade at the bot's first breach, and scoring v2 \
-             scores every session: drop one of them"
+            "--stop-on-disqualify ends the grade at the bot's first breach, and scoring \
+             requires every session: use --evidence-only for a truncated report"
         );
     }
     Ok(())
@@ -2274,20 +2417,32 @@ fn remove_if_present(path: &std::path::Path) -> anyhow::Result<()> {
     }
 }
 
-/// What `mtx grade` writes as its report: the grade, unless v2 is its one
-/// score and v2 couldn't score it. Then nothing: the grade's only scores
-/// would be v1's, and a reader would take the trial for graded.
-fn report_to_write<'a>(
-    v2: Option<&mtx_grader::scoring_v2::Params>,
-    v2_failed: bool,
-    json: &'a str,
-) -> Option<&'a str> {
-    (!(v2_failed && v2.is_some_and(|p| p.headline))).then_some(json)
+/// Diagnostic failures retain session evidence, never a substitute score.
+fn report_to_write(
+    scoring: Option<&mtx_grader::scoring::Params>,
+    failure: Option<&str>,
+    json: &str,
+) -> anyhow::Result<Option<String>> {
+    let Some(reason) = failure else {
+        return Ok(Some(json.to_owned()));
+    };
+    let scoring = scoring.context("scoring failure requires scoring parameters")?;
+    if scoring.plan.is_headline() {
+        return Ok(None);
+    }
+    let mut evidence: serde_json::Value = serde_json::from_str(json)?;
+    let fields = evidence
+        .as_object_mut()
+        .context("grade report must be an object")?;
+    for key in ["reward", "skill", "reference_ratio", "scoring", "headline"] {
+        fields.remove(key);
+    }
+    fields.insert("scoring_refused".into(), serde_json::json!(reason));
+    Ok(Some(serde_json::to_string_pretty(&evidence)?))
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "generate")]
     use clap::Parser;
     use mtx_grader::keys::SessionKeys;
     #[cfg(feature = "generate")]
@@ -2295,7 +2450,7 @@ mod tests {
 
     #[cfg(feature = "generate")]
     use super::{Cli, keep_other_anchors, save_anchors, set_anchors};
-    use super::{grade_keys, v2_scores_every_session};
+    use super::{grade_keys, scores_every_session};
 
     #[test]
     fn a_drawn_grade_salts_what_its_bots_seed_says_of_their_session() {
@@ -2319,17 +2474,44 @@ mod tests {
     }
 
     #[test]
-    fn v2_grades_every_session_so_it_refuses_a_grade_that_stops_at_the_first_breach() {
-        let v2 = mtx_grader::scoring_v2::Params::new(mtx_grader::scoring_v2::Ceiling::Informed {
+    fn evidence_collection_rejects_scoring_and_reward_flags() {
+        let base = [
+            "mtx",
+            "grade",
+            "--snapshot",
+            "snapshot",
+            "--bot",
+            "bot",
+            "--evidence-only",
+        ];
+        assert!(super::Cli::try_parse_from(base).is_ok());
+        for extra in [
+            ["--scoring", "headline"],
+            ["--reward", "reward.json"],
+            ["--loss-weight", "2"],
+        ] {
+            assert!(super::Cli::try_parse_from(base.into_iter().chain(extra)).is_err());
+        }
+        let json = r#"{"scenarios":[]}"#;
+        assert_eq!(
+            super::report_to_write(None, None, json).unwrap().as_deref(),
+            Some(json)
+        );
+        assert!(super::report_to_write(None, Some("impossible scoring failure"), json).is_err());
+    }
+
+    #[test]
+    fn scoring_grades_every_session_so_it_refuses_a_grade_that_stops_at_the_first_breach() {
+        let scoring = mtx_grader::scoring::Params::new(mtx_grader::scoring::Ceiling::Informed {
             eta_override: None,
         });
-        let refused = v2_scores_every_session(true, Some(&v2))
+        let refused = scores_every_session(true, Some(&scoring))
             .unwrap_err()
             .to_string();
         assert!(refused.contains("--stop-on-disqualify"), "{refused}");
-        assert!(v2_scores_every_session(false, Some(&v2)).is_ok());
-        // Under v1 the flag is the verifiers' own.
-        assert!(v2_scores_every_session(true, None).is_ok());
+        assert!(scores_every_session(false, Some(&scoring)).is_ok());
+        // Explicit evidence collection may stop early without publishing a score.
+        assert!(scores_every_session(true, None).is_ok());
     }
 
     /// The commands under `mtx <path>`, hidden ones too, sorted.
@@ -2388,7 +2570,7 @@ mod tests {
             "--logs",
             "/tmp/mtx-practice-logs",
             "--scoring",
-            "v2-headline",
+            "headline",
             "/opt/mtx/practice/p1.json",
         ];
         assert!(super::Cli::try_parse_from(practice).is_ok());
@@ -2430,7 +2612,8 @@ mod tests {
                 "rescore",
                 "scenario",
                 "snapshot",
-                "studio"
+                "studio",
+                "wallet"
             ]
         );
         assert_eq!(
@@ -2487,14 +2670,27 @@ mod tests {
             args.extend_from_slice(extra);
             Cli::try_parse_from(args)
         };
-        assert!(grade(&["--scoring", "v2-headline", "--informed", "i", "x.json"]).is_ok());
+        assert!(grade(&["--scoring", "headline", "--informed", "i", "x.json"]).is_ok());
         assert!(grade(&["--informed", "i", "--draw", "flash-crash"]).is_ok());
         // The ladder's informed rung is told the latent state, an oracle the
         // regime: never both, and never without a draw.
         assert!(grade(&["--tell-latent", "--draw", "flash-crash"]).is_ok());
         assert!(grade(&["--tell-latent", "--tell-regime", "--draw", "flash-crash"]).is_err());
-        // There is one headline mechanism: `--scoring v2-headline`.
-        assert!(grade(&["--v2-headline", "x.json"]).is_err());
+        // There is one headline mechanism: `--scoring headline`.
+        assert!(grade(&["--headline", "x.json"]).is_err());
+        // The ladder's anchors, saved by one grade of a drawn set and reused
+        // by the next: never on scenario files, never without the reference,
+        // and a reusing grade neither replays nor saves.
+        let drawn = ["--draw", "flash-crash", "--reference", "r"];
+        assert!(grade(&[&drawn[..], &["--anchors-out", "a"]].concat()).is_ok());
+        assert!(grade(&[&drawn[..], &["--anchors-from", "a"]].concat()).is_ok());
+        assert!(grade(&["--draw", "flash-crash", "--anchors-from", "a"]).is_err());
+        let both = ["--anchors-out", "a", "--anchors-from", "b"];
+        assert!(grade(&[&drawn[..], &both[..]].concat()).is_err());
+        let replayed = ["--anchors-from", "a", "--replay", "2"];
+        assert!(grade(&[&drawn[..], &replayed[..]].concat()).is_err());
+        let stopping = ["--anchors-out", "a", "--stop-on-disqualify"];
+        assert!(grade(&[&drawn[..], &stopping[..]].concat()).is_err());
         let calibrate = |extra: &[&str]| {
             let mut args = vec!["mtx", "calibrate", "--snapshot", "s", "--bot", "b"];
             args.extend_from_slice(extra);
@@ -2574,23 +2770,28 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_v2_headline_grade_writes_no_v1_report() {
-        use mtx_grader::scoring_v2::{Ceiling, Params};
-        let beside = Params::new(Ceiling::Informed { eta_override: None });
-        let one = Params {
-            headline: true,
-            ..beside.clone()
-        };
-        let json = r#"{"reward": 0.13, "skill": 1.0}"#;
-        // Beside v1, a failed v2 leaves the v1 report, as before.
+    fn failed_scoring_never_publishes_a_substitute_score() {
+        use mtx_grader::scoring::{Ceiling, Params};
+        let json = r#"{"reward":0,"scenarios":[],"skill":1}"#;
+        assert!(
+            super::report_to_write(Some(&Params::headline()), Some("bad anchors"), json)
+                .unwrap()
+                .is_none()
+        );
+        let diagnostic = Params::new(Ceiling::Informed { eta_override: None });
+        let raw = super::report_to_write(Some(&diagnostic), Some("bad anchors"), json)
+            .unwrap()
+            .unwrap();
+        let evidence: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(evidence.get("reward").is_none());
+        assert!(evidence.get("skill").is_none());
+        assert_eq!(evidence["scoring_refused"], "bad anchors");
         assert_eq!(
-            super::report_to_write(Some(&beside), true, json),
+            super::report_to_write(Some(&Params::headline()), None, json)
+                .unwrap()
+                .as_deref(),
             Some(json)
         );
-        assert_eq!(super::report_to_write(None, false, json), Some(json));
-        // As the one score, a failed v2 writes nothing; a scored one, the report.
-        assert_eq!(super::report_to_write(Some(&one), true, json), None);
-        assert_eq!(super::report_to_write(Some(&one), false, json), Some(json));
     }
 
     #[cfg(feature = "generate")]

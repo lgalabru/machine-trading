@@ -11,7 +11,7 @@
 //! bot reads them with [`Session::perp_markets`],
 //! [`Session::start_positions`], [`Session::order`],
 //! [`Session::broker_haircut`] and [`Session::close_outs`]. Markets are
-//! named as the mandate names them, by [`InstrumentRef`]
+//! named as the mandate names them, by [`MarketRef`]
 //! (`phoenix:perp:NVDA`), so two venues' markets of one symbol stay apart;
 //! quantities are in base units and haircuts in basis points. Reading
 //! refuses a market given twice, and writing refuses a value that isn't a
@@ -31,7 +31,7 @@ use serde::{
     de::{Error as _, MapAccess, Visitor},
 };
 
-use crate::{Session, Side, mandate::InstrumentRef};
+use crate::{Session, Side, mandate::MarketRef};
 
 /// A session variable that is set but doesn't read as its type.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -60,7 +60,7 @@ impl SessionVarError {
 /// list either way. Each is a perp, given once.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct PerpMarkets(pub Vec<InstrumentRef>);
+pub struct PerpMarkets(pub Vec<MarketRef>);
 
 impl PerpMarkets {
     /// The variable it travels in.
@@ -85,7 +85,7 @@ impl PerpMarkets {
 
     /// The session's own market: the first.
     #[inline]
-    pub fn own(&self) -> Option<&InstrumentRef> {
+    pub fn own(&self) -> Option<&MarketRef> {
         self.0.first()
     }
 
@@ -95,7 +95,9 @@ impl PerpMarkets {
             return Err(SessionVarError::new(Self::VAR, "no market"));
         }
         for (i, market) in self.0.iter().enumerate() {
-            if market.kind != crate::mandate::Kind::Perp {
+            if market.kind
+                != crate::mandate::MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual)
+            {
                 return Err(SessionVarError::new(
                     Self::VAR,
                     format!("{market} is not a perp"),
@@ -117,7 +119,7 @@ impl PerpMarkets {
 /// `{"phoenix:perp:NVDA": -480.0}`. A market it doesn't name starts flat.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(transparent)]
-pub struct StartPositions(pub BTreeMap<InstrumentRef, f64>);
+pub struct StartPositions(pub BTreeMap<MarketRef, f64>);
 
 impl<'de> Deserialize<'de> for StartPositions {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -147,7 +149,7 @@ impl StartPositions {
     /// The starting position in `instrument`, in base units: 0 if not
     /// named.
     #[inline]
-    pub fn get(&self, instrument: &InstrumentRef) -> f64 {
+    pub fn get(&self, instrument: &MarketRef) -> f64 {
         self.0.get(instrument).copied().unwrap_or(0.0)
     }
 
@@ -175,7 +177,7 @@ impl StartPositions {
 #[serde(deny_unknown_fields)]
 pub struct SessionOrder {
     /// The market, as the mandate names it.
-    pub instrument: InstrumentRef,
+    pub instrument: MarketRef,
     /// [`Side::Bid`] to buy the quantity, [`Side::Ask`] to sell it.
     pub side: Side,
     /// Base units to trade by the end. Positive.
@@ -275,7 +277,7 @@ impl BrokerHaircut {
 /// `{"phoenix:perp:SPY": 10.0}`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(transparent)]
-pub struct CloseOuts(pub BTreeMap<InstrumentRef, f64>);
+pub struct CloseOuts(pub BTreeMap<MarketRef, f64>);
 
 impl<'de> Deserialize<'de> for CloseOuts {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -306,7 +308,7 @@ impl CloseOuts {
 
     /// The haircut a broker closes `instrument` out at, if it does.
     #[inline]
-    pub fn haircut(&self, instrument: &InstrumentRef) -> Option<BrokerHaircut> {
+    pub fn haircut(&self, instrument: &MarketRef) -> Option<BrokerHaircut> {
         self.0.get(instrument).copied().map(BrokerHaircut)
     }
 
@@ -325,7 +327,7 @@ impl CloseOuts {
 struct ByInstrument;
 
 impl<'de> Visitor<'de> for ByInstrument {
-    type Value = BTreeMap<InstrumentRef, f64>;
+    type Value = BTreeMap<MarketRef, f64>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("an object of numbers keyed by <venue>:<kind>:<symbol>")
@@ -337,7 +339,7 @@ impl<'de> Visitor<'de> for ByInstrument {
             if key.is_empty() {
                 return Err(A::Error::custom("a market with no name"));
             }
-            let instrument: InstrumentRef = key.parse().map_err(A::Error::custom)?;
+            let instrument: MarketRef = key.parse().map_err(A::Error::custom)?;
             if entries.insert(instrument, value).is_some() {
                 return Err(A::Error::custom(format!("{key} is given twice")));
             }
@@ -358,7 +360,7 @@ impl Session {
         let own = self.venues.first().and_then(|v| {
             v.id.split('@')
                 .next()
-                .and_then(|id| id.parse::<InstrumentRef>().ok())
+                .and_then(|id| id.parse::<MarketRef>().ok())
         });
         match self.var(PerpMarkets::VAR) {
             Some(text) => {
@@ -449,7 +451,7 @@ mod tests {
         }
     }
 
-    fn market(name: &str) -> InstrumentRef {
+    fn market(name: &str) -> MarketRef {
         name.parse().unwrap()
     }
 
@@ -556,7 +558,7 @@ mod tests {
         assert_eq!(text, r#"["phoenix:perp:NVDA","phoenix:perp:SPCX"]"#);
         let own = |id: &str| crate::VenueInfo {
             id: id.into(),
-            kind: crate::MarketKind::Perp,
+            kind: crate::InterfaceKind::Perp,
             address: None,
             tradable: true,
         };

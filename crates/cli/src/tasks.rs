@@ -27,7 +27,7 @@
 //!   [`crate::anchors`]);
 //! - each task's `tests/task.fingerprint`, the hash the verifier writes into
 //!   every report ([`crate::versions::fingerprint`]);
-//! - the scoring rules in a v2 task's `instruction.md`, between its
+//! - the scoring rules in a task's `instruction.md`, between its
 //!   `mtx:scoring` markers ([`crate::scoring_text`]).
 
 use std::{
@@ -57,13 +57,13 @@ pub struct Task {
     pub reference: Reference,
     /// The ladder bots' crates, `bench/tasks/<dir>/checks/bots/*`.
     pub check_bots: Vec<String>,
-    /// A v2 task's informed bot, which the verifier runs on its hidden sets
+    /// A task's informed bot, which the verifier runs on its hidden sets
     /// beside the reference: the crate of the ladder's `anchors.informed`
     /// rung, when it names one with a crate.
     pub informed: Option<InformedBot>,
 }
 
-/// A v2 task's informed bot crate, as the image builds it into
+/// A task's informed bot crate, as the image builds it into
 /// `/opt/mtx/anchors/<anchor>-informed` ([`Task::informed_anchor`]).
 #[derive(Debug, Clone)]
 pub struct InformedBot {
@@ -123,9 +123,9 @@ pub struct Mtx {
     /// `just leak-audit` fails if the agent's image holds one.
     #[serde(default)]
     pub leak_needles: Vec<String>,
-    /// The score the task is judged by, its one reported score. `v2` needs
+    /// The score the task is judged by, its one reported score. Headline scoring needs
     /// both anchors (the reference and an informed bot), a reference in the
-    /// strength band, a verifier that grades `--scoring v2-headline` and the
+    /// strength band, a verifier that grades `--scoring headline` and the
     /// scoring rules in the instruction; `mtx gates` refuses to release the
     /// task otherwise (GRADING_DECISIONS D1, "one reported score").
     #[serde(default)]
@@ -143,12 +143,9 @@ pub struct Mtx {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Headline {
-    /// `reward` and `skill`: the four tasks until they move to v2 in 0.13.
+    /// The benchmark's one scoring formula, using informed anchors.
     #[default]
-    V1,
-    /// Scoring v2, alone: 0 doing nothing, 0.5 the reference, 1 the informed
-    /// bot; Harbor's `reward` is its clamped score.
-    V2,
+    Headline,
 }
 
 #[derive(Deserialize)]
@@ -251,7 +248,7 @@ pub fn load_one(root: &Path, dir: String) -> Result<Task> {
             folder.join("reference/Cargo.toml").display()
         )
     })?;
-    let informed = if mtx.headline == Headline::V2 {
+    let informed = if mtx.headline == Headline::Headline {
         informed_dir(root, &dir).and_then(|informed| {
             crate_of(&root.join(&informed)).ok().map(|bot| InformedBot {
                 package: bot.package,
@@ -457,7 +454,7 @@ fn render(root: &Path, tasks: &[Task]) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
         {
             files.insert(folder.join("instruction.md"), text.into_bytes());
         }
-        if task.mtx.headline == Headline::V2 {
+        if root.join(folder.join("task.toml")).is_file() {
             let dockerfile = folder.join("environment/Dockerfile");
             let text = std::fs::read_to_string(root.join(&dockerfile))
                 .with_context(|| dockerfile.display().to_string())?;
@@ -576,7 +573,7 @@ pub fn image_problems(toml: &str, task: &str) -> Vec<String> {
 pub const PRACTICE_SCORING: &str = "MTX_PRACTICE_SCORING";
 
 /// The scoring flags a verifier script grades with, for `mtx-practice` to
-/// grade practice the same way: `--scoring` and v2's settings, none of the
+/// grade practice the same way: `--scoring` and the scorer's settings, none of the
 /// hidden set's own (the draw, its size, the reference anchor).
 pub fn practice_scoring(script: &str) -> String {
     let mut flags = Vec::new();
@@ -591,8 +588,8 @@ pub fn practice_scoring(script: &str) -> String {
             flags.push(format!("{flag} {value}"));
         }
     }
-    if scoring_text::has_flag(script, "--v2-sessions") {
-        flags.push("--v2-sessions".to_string());
+    if scoring_text::has_flag(script, "--scoring-sessions") {
+        flags.push("--scoring-sessions".to_string());
     }
     flags.join(" ")
 }
@@ -740,8 +737,15 @@ pub fn pending_digests(root: &Path) -> Result<Vec<String>> {
 
 /// Write every generated file. Returns the ones that changed.
 pub fn sync(root: &Path) -> Result<Vec<PathBuf>> {
+    let rendered = render(root, &load(root)?)?;
+    // Preflight before writing anything: scenario draws use platform math.
+    for (path, content) in &rendered {
+        if std::fs::read(root.join(path)).ok().as_deref() != Some(content.as_slice()) {
+            check_generation_host(path, cfg!(target_os = "linux"))?;
+        }
+    }
     let mut changed = Vec::new();
-    for (path, content) in render(root, &load(root)?)? {
+    for (path, content) in rendered {
         let full = root.join(&path);
         if std::fs::read(&full).ok().as_deref() != Some(content.as_slice()) {
             if let Some(parent) = full.parent() {
@@ -752,6 +756,15 @@ pub fn sync(root: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(changed)
+}
+
+/// The verifier runs on Linux. Platform-dependent floating point in scenario
+/// draws must not replace its canonical fingerprints on a developer's machine.
+fn check_generation_host(path: &Path, is_linux: bool) -> Result<()> {
+    if !is_linux && path.ends_with(crate::versions::FINGERPRINT_FILE) {
+        bail!("run `mtx task sync` on Linux to generate canonical scenario fingerprints");
+    }
+    Ok(())
 }
 
 /// The generated files that are stale.
@@ -779,7 +792,7 @@ mod tests {
         assert!(image_problems(&own("new-spcx", ""), "new-spcx").is_empty());
         assert!(image_problems(&own("new-spcx", "@sha256:ab12"), "new-spcx").is_empty());
         // A scaffold that kept its base's images runs the base's unguarded image.
-        let problems = image_problems(&own("flash-crash-spcx", ""), "new-spcx");
+        let problems = image_problems(&own("flash-crash-nvda", ""), "new-spcx");
         assert_eq!(problems.len(), 2, "{problems:?}");
         // Neither section is left out.
         assert_eq!(image_problems("[environment]\n", "new-spcx").len(), 2);
@@ -797,7 +810,7 @@ mod tests {
                 summary: String::new(),
                 skill: String::new(),
                 leak_needles: vec![],
-                headline: Headline::V1,
+                headline: Headline::Headline,
                 component_anchors: false,
             },
             reference: Reference {
@@ -810,9 +823,22 @@ mod tests {
     }
 
     #[test]
+    fn canonical_fingerprints_cannot_be_replaced_on_another_platform() {
+        let fingerprint = Path::new("bench/tasks/synthetic/tests/task.fingerprint");
+        assert!(check_generation_host(fingerprint, true).is_ok());
+        assert!(check_generation_host(fingerprint, false).is_err());
+        assert!(check_generation_host(Path::new("README.md"), false).is_ok());
+    }
+
+    #[test]
     fn the_generated_lists_are_current() {
         let root = crate::authoring::repo_root();
-        let stale = stale(&root).unwrap();
+        let stale: Vec<_> = stale(&root)
+            .unwrap()
+            .into_iter()
+            // CI checks every fingerprint on the verifier's canonical platform.
+            .filter(|path| check_generation_host(path, cfg!(target_os = "linux")).is_ok())
+            .collect();
         assert!(stale.is_empty(), "run `mtx task sync`: stale {stale:?}");
         let pending = pending_digests(&root).unwrap();
         assert!(
@@ -880,7 +906,7 @@ mod tests {
     fn a_shared_generator_needs_its_own_anchor() {
         let dir = std::env::temp_dir().join(format!("mtx-tasks-{}", uuid::Uuid::new_v4().simple()));
         let real = crate::authoring::repo_root();
-        for name in ["flash-crash-spcx", "market-making-spcx"] {
+        for name in ["flash-crash-nvda", "market-making-cbrs"] {
             let folder = dir.join("bench/tasks").join(name);
             std::fs::create_dir_all(folder.join("reference")).unwrap();
             for file in ["task.toml", "reference/Cargo.toml"] {
@@ -890,13 +916,13 @@ mod tests {
                 )
                 .unwrap();
             }
-            // Both tasks draw flash-crash.
+            // Both tasks draw flash-crash-nvda.
             let toml = std::fs::read_to_string(folder.join("task.toml")).unwrap();
             std::fs::write(
                 folder.join("task.toml"),
                 toml.replace(
-                    "generator = \"market-making\"",
-                    "generator = \"flash-crash\"",
+                    "generator = \"market-making-cbrs\"",
+                    "generator = \"flash-crash-nvda\"",
                 ),
             )
             .unwrap();
@@ -908,17 +934,20 @@ mod tests {
 
     #[test]
     fn practice_grades_with_the_verifiers_scoring() {
-        let script = "mtx grade \\\n  --draw x --count 72 --reference /opt/mtx/anchors/x \\\n  --scoring v2-headline \\\n  --v2-sessions \\\n  --loss-weight 2 \\\n  --bot /app/bot\n";
+        let script = "mtx grade \\\n  --draw x --count 72 --reference /opt/mtx/anchors/x \\\n  --scoring headline \\\n  --scoring-sessions \\\n  --loss-weight 2 \\\n  --bot /app/bot\n";
         let flags = practice_scoring(script);
-        assert_eq!(flags, "--scoring v2-headline --loss-weight 2 --v2-sessions");
+        assert_eq!(
+            flags,
+            "--scoring headline --loss-weight 2 --scoring-sessions"
+        );
         let docker = "FROM base\nENV MTX_TASK=t-spcx\nCOPY practice/ /opt/mtx/practice/\n";
         let once = with_practice_scoring(docker, &flags);
         assert!(once.contains("ENV MTX_TASK=t-spcx\n# mtx-practice grades practice"));
         assert!(once.contains(&format!("ENV {PRACTICE_SCORING}=\"{flags}\"\nCOPY")));
         assert_eq!(with_practice_scoring(&once, &flags), once);
-        let changed = with_practice_scoring(&once, "--scoring v2-headline");
+        let changed = with_practice_scoring(&once, "--scoring headline");
         assert!(
-            changed.contains("=\"--scoring v2-headline\"\n")
+            changed.contains("=\"--scoring headline\"\n")
                 && changed.matches(PRACTICE_SCORING).count() == 1
         );
         // The image's mtx-practice passes them to the grade.

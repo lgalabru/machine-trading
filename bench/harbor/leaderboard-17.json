@@ -1,0 +1,228 @@
+{
+  "package": "solana-foundation/machine-trading",
+  "name": "machine-trading-17",
+  "title": "Machine Trading 17.0.0",
+  "description": "Full 17.0.0 benchmark runs, five attempts per task. Each task score clamps the mean raw score across attempts to [0,1]; the overall score equally averages all seven task scores. Costs include all attempts, including void trials. Missing prices are unknown, never zero. Smoke trials and incomplete models are excluded. Results pending.",
+  "visibility": "public",
+  "metadata_schema": {
+    "type": "object",
+    "properties": {
+      "model": {
+        "type": "string",
+        "minLength": 1
+      },
+      "agent": {
+        "type": "string",
+        "minLength": 1
+      },
+      "agent_version": {
+        "type": "string",
+        "minLength": 1
+      },
+      "commit": {
+        "type": "string",
+        "minLength": 1
+      },
+      "jobs": {
+        "type": "string",
+        "minLength": 1
+      },
+      "version": {
+        "type": "string",
+        "enum": [
+          "17.0.0"
+        ]
+      }
+    },
+    "required": [
+      "model",
+      "agent",
+      "agent_version",
+      "commit",
+      "jobs",
+      "version"
+    ],
+    "additionalProperties": false
+  },
+  "metrics_schema": {
+    "type": "object",
+    "properties": {
+      "score": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "backrun_sol_usdc": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "backrun_thin_pools": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "flash_crash_nvda": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "funding_carry_sol": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "liquidation_flash": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "market_making_cbrs": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "weekend_gap_spcx": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "trials": {
+        "type": "integer",
+        "minimum": 35
+      },
+      "total_cost_usd": {
+        "type": "number",
+        "minimum": 0
+      },
+      "unpriced_trials": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "score",
+      "backrun_sol_usdc",
+      "backrun_thin_pools",
+      "flash_crash_nvda",
+      "funding_carry_sol",
+      "liquidation_flash",
+      "market_making_cbrs",
+      "weekend_gap_spcx",
+      "trials",
+      "unpriced_trials"
+    ],
+    "additionalProperties": false
+  },
+  "columns": [
+    {
+      "id": "model",
+      "header": "Model",
+      "accessor": "metadata.model",
+      "type": "text"
+    },
+    {
+      "id": "agent",
+      "header": "Harness",
+      "accessor": "metadata.agent",
+      "type": "text"
+    },
+    {
+      "id": "agent_version",
+      "header": "Harness version",
+      "accessor": "metadata.agent_version",
+      "type": "text"
+    },
+    {
+      "id": "score",
+      "header": "Mean score",
+      "accessor": "metrics.score",
+      "type": "number",
+      "align": "right"
+    },
+    {
+      "id": "backrun_sol_usdc",
+      "header": "Backrun SOL",
+      "accessor": "metrics.backrun_sol_usdc",
+      "type": "number",
+      "align": "right"
+    },
+    {
+      "id": "backrun_thin_pools",
+      "header": "Backrun thin",
+      "accessor": "metrics.backrun_thin_pools",
+      "type": "number",
+      "align": "right"
+    },
+    {
+      "id": "flash_crash_nvda",
+      "header": "Flash crash",
+      "accessor": "metrics.flash_crash_nvda",
+      "type": "number",
+      "align": "right"
+    },
+    {
+      "id": "funding_carry_sol",
+      "header": "Funding carry",
+      "accessor": "metrics.funding_carry_sol",
+      "type": "number",
+      "align": "right"
+    },
+    {
+      "id": "liquidation_flash",
+      "header": "Liquidation",
+      "accessor": "metrics.liquidation_flash",
+      "type": "number",
+      "align": "right"
+    },
+    {
+      "id": "market_making_cbrs",
+      "header": "Market making",
+      "accessor": "metrics.market_making_cbrs",
+      "type": "number",
+      "align": "right"
+    },
+    {
+      "id": "weekend_gap_spcx",
+      "header": "Weekend gap",
+      "accessor": "metrics.weekend_gap_spcx",
+      "type": "number",
+      "align": "right"
+    },
+    {
+      "id": "trials",
+      "header": "Trials",
+      "accessor": "metrics.trials",
+      "type": "number",
+      "align": "right"
+    },
+    {
+      "id": "total_cost_usd",
+      "header": "Total cost (USD)",
+      "accessor": "metrics.total_cost_usd",
+      "type": "number",
+      "align": "right"
+    },
+    {
+      "id": "unpriced_trials",
+      "header": "Unpriced trials",
+      "accessor": "metrics.unpriced_trials",
+      "type": "number",
+      "align": "right"
+    },
+    {
+      "id": "jobs",
+      "header": "Runs",
+      "accessor": "metadata.jobs",
+      "type": "markdown"
+    }
+  ],
+  "rank_by": [
+    {
+      "accessor": "metrics.score",
+      "direction": "desc",
+      "nulls": "last"
+    }
+  ],
+  "dataset_version_ids": []
+}

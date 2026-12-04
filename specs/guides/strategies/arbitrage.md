@@ -9,8 +9,37 @@ moves next. This guide explains the two kinds an agent can run with
 perps, shows where the profit really comes from, and covers the ways a
 "riskless" trade loses money.
 
-It assumes the [perp guide](../instruments/perp.md): the same $1,000 and
+It assumes the [perp guide](../positions/perp.md): the same $1,000 and
 SPCX at $100. The figures are a teaching model with made-up prices.
+
+## Learn this guide
+
+Use the [learning method](../learning.md) to work one question at a time.
+Answer the diagnostic before reading the explanations below. Unknown is a useful
+starting point; write your reasoning rather than guessing.
+
+### Starting questions
+
+1. Is buying at $100 and selling at $100.05 profitable at every fee level?
+2. What price exposure remains with 10 SPCX spot and a 10 SPCX perp short?
+3. If total price exposure cancels, can one leg still be liquidated?
+
+### Your skill map
+
+Record a level from 0 to 5 for each skill using the learning method. Aim for
+4, demonstrated independently, rather than counting sections read.
+
+| Skill | Starting level | Evidence from practice |
+| --- | --- | --- |
+| Net spread after costs | Unassessed | |
+| Sizing against depth | Unassessed | |
+| Matched legs and funding | Unassessed | |
+| Execution and margin risk | Unassessed | |
+
+### Predict, test, explain
+
+Predict where the spread lab stops being profitable as size rises. Change depth alone and explain why the best size moves. In the carry lab, compare a rally at 5× with the same rally at 2×; explain survival separately from total return.
+
 
 :::glance
 - **The idea:** the same thing has two prices, or pays you to hold it
@@ -109,7 +138,7 @@ funding, and you **buy the same amount of SPCX itself** (spot) so the price
 can't hurt you. This is called **cash and carry**, or a basis trade.
 
 With your $1,000, the trade is two tickets that share it. The perp ticket
-has the same numbers as in the [perp guide](../instruments/perp.md):
+has the same numbers as in the [perp guide](../positions/perp.md):
 
 | Number | Spot leg | Perp leg | What it is |
 | --- | --- | --- | --- |
@@ -283,6 +312,25 @@ The arbitrageurs. Buying where it's cheap pushes that price up, and selling
 where it's dear pushes that one down, until the gap is smaller than the cost
 of trading it.
 :::
+
+## Final challenge
+
+Close the explanations and answer from memory. Work through each part in order;
+with a tutor, ask for only one part at a time.
+
+A trader claims that matching 10 SPCX spot with a 10 SPCX perp short guarantees profit. Funding turns negative and SPCX rallies sharply before returning to entry. Explain each leg, the funding direction, the margin failure that could leave exposure, and what you must check in the mandate before trading both legs.
+
+:::check Review the reasoning after attempting the challenge
+Price PnL cancels only while both legs survive at matched sizes. Negative funding makes the short pay. A rally can exhaust short margin while the spot gain remains elsewhere. If the short is liquidated, the later fall hurts the remaining spot. Verify that both legs and venues are expressible and allowed, and that their limits hold separately; neutrality is not authorization.
+:::
+
+## Return and recall
+
+At your next study session, explain one mechanism without opening this page.
+Change a number or assumption in the final challenge and solve it again.
+Count a skill as independent only after two successful checks, including one
+from memory. Revisit any skill whose explanation no longer holds. Save your
+evidence with the [session record](../learning.md#save-and-resume).
 
 ## Glossary
 

@@ -374,7 +374,7 @@ come out the same to the cent before and after.
   they hold that the `Market` doesn't give back?
 - **Does a graded strategy survive a chain that doesn't pause?** Sends
   land a slot or more later, some don't land, the book moves during the
-  step. The simulated transaction layer (`docs/tx-layer.md`) is the
+  step. The simulated transaction layer (`docs/reference/tx-layer.md`) is the
   bench's model of this. Step 6's journal against the layer's reports is
   the calibration.
 - **Who may use the control socket?** File permissions on a Unix socket

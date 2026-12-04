@@ -20,7 +20,7 @@ mkdir -p "$out"
 for run in first-strategy:smoke starter:smoke first-strategy-tx:smoke-tx; do
   name=${run%%:*} bot=${name%-tx}
   mkdir -p "$out/$name"
-  "$mtx" grade --components-only --snapshot "$snapshot" --bot "$root/bots/$bot" --logs "$out/$name/logs" \
+  "$mtx" grade --evidence-only --components-only --snapshot "$snapshot" --bot "$root/bots/$bot" --logs "$out/$name/logs" \
     --details "$out/$name/sessions" --report "$out/$name/report.json" "$here/${run#*:}.json" \
     >"$out/$name/stdout.log" 2>"$out/$name/stderr.log" || true
 done

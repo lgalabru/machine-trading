@@ -37,7 +37,7 @@ and changes what a benchmark needs to compare models:
 bench/harness on PYTHONPATH).
 """
 
-import json
+import asyncio
 import sys
 from pathlib import Path
 from typing import Any, override
@@ -49,6 +49,9 @@ from harbor.models.agent.context import AgentContext
 
 sys.path.insert(0, str(Path(__file__).parent))
 from limits import DELEGATION_CHILDREN, ONESHOT_CHILDREN  # noqa: E402
+import hermes_sessions  # noqa: E402
+import usage_log  # noqa: E402
+import hermes_install  # noqa: E402
 
 # Harbor's adapter writes its config, runs and exports sessions here.
 HERMES_HOME = "/tmp/hermes"
@@ -59,6 +62,7 @@ INSTALLER = (
     "https://raw.githubusercontent.com/NousResearch/hermes-agent/"
     "882cbc99e44d7837cd3cf0229f0352235effbf25/scripts/install.sh"
 )
+INSTALLER_SHA256 = "c73dad4dcf7c9ecadb98578e28cc763d23d7be3fa1b513545319038795493214"
 
 # The variable holding the route's token for the key proxy.
 PROXY_TOKEN = "MTX_PROXY_TOKEN"
@@ -128,6 +132,12 @@ class Hermes(HarborHermes):
         timeout_sec: int | None = None,
     ) -> Any:
         isolated = {"HERMES_BUNDLED_SKILLS": NO_SKILLS, "HERMES_OPTIONAL_SKILLS": NO_SKILLS}
+        # The agent's run keeps its sessions whether or not they close
+        # (hermes_sessions.py): a snapshot each minute, an export at the end.
+        if hermes_sessions.is_run_command(command):
+            command = hermes_sessions.wrap_run_command(command)
+        elif hermes_sessions.is_export_command(command):
+            command = hermes_sessions.export_command()
         return await super().exec_as_agent(
             environment,
             command,
@@ -144,6 +154,11 @@ class Hermes(HarborHermes):
         commit = PINNED.get(self._version or "")
         if commit is None:
             raise ValueError(f"Hermes {self._version!r} has no commit in mtx_hermes.PINNED")
+        archive, installer = await asyncio.to_thread(
+            hermes_install.prepare, commit, self._version, INSTALLER, INSTALLER_SHA256
+        )
+        await environment.upload_file(archive, "/tmp/mtx-hermes-source.tar.gz")
+        await environment.upload_file(installer, "/tmp/mtx-hermes-install.sh")
         await self.exec_as_agent(
             environment,
             command=(
@@ -151,15 +166,16 @@ class Hermes(HarborHermes):
                 f'if [ -e {HERMES_HOME} ] || [ -e "$HOME/.hermes" ]; then '
                 'echo "the image already holds a Hermes home"; exit 1; fi; '
                 f"mkdir -p {HERMES_HOME} && touch {HERMES_HOME}/.no-bundled-skills && "
-                # GitHub throttles anonymous clones when 30 trials start at
-                # once ("could not read Username"); the installer's own three
-                # tries come seconds apart. Up to five, spread over minutes.
-                "for attempt in 1 2 3 4 5; do "
-                f"if curl -fsSL {INSTALLER} | bash -s -- --skip-setup --skip-browser "
-                f"--skip-computer-use --hermes-home {HERMES_HOME} --commit {commit}; then break; fi; "
-                '[ "$attempt" = 5 ] && exit 1; '
-                f"rm -rf {HERMES_HOME}/hermes-agent {HERMES_HOME}/.hermes-clone-*; "
-                'sleep $((attempt * 20 + RANDOM % 20)); '
+                f"echo '{hermes_install.digest(archive)}  /tmp/mtx-hermes-source.tar.gz' | sha256sum -c - && "
+                f"echo '{INSTALLER_SHA256}  /tmp/mtx-hermes-install.sh' | sha256sum -c - && "
+                f"tar -xzf /tmp/mtx-hermes-source.tar.gz -C {HERMES_HOME} && "
+                f'[ "$(git -C {HERMES_HOME}/hermes-agent rev-parse HEAD)" = {commit} ] && '
+                # Run the pinned installer's stages, using the checked source
+                # archive for its repository stage. Each trial gets a fresh home.
+                "for stage in prerequisites venv python-deps config products complete; do "
+                "bash /tmp/mtx-hermes-install.sh --skip-setup --skip-browser "
+                "--skip-computer-use "
+                f'--hermes-home {HERMES_HOME} --commit {commit} --stage "$stage" || exit $?; '
                 "done && "
                 f'[ "$(git -C {HERMES_HOME}/hermes-agent rev-parse HEAD)" = {commit} ] && '
                 'export PATH="$HOME/.local/bin:$PATH" && '
@@ -212,7 +228,18 @@ class Hermes(HarborHermes):
             "external_dirs": [],
             "project_discovery": False,
         }
+        enable_claude_prompt_caching(config)
+        name_the_trial(config, self.trial_name())
         return yaml.dump(config, default_flow_style=False)
+
+    def trial_name(self) -> str | None:
+        """Harbor's name for this trial (`flash-crash-spcx__cq8nbXG`): its
+        agent logs live in `<job>/<trial>/agent`."""
+        name = Path(self.logs_dir).parent.name
+        if not usage_log.TRIAL.fullmatch(name):
+            raise ValueError("trial log directory has no valid accounting identity")
+        return name
+
 
     async def _inventory(self, environment: BaseEnvironment, phase: str) -> str:
         result = await self.exec_as_agent(
@@ -252,25 +279,35 @@ class Hermes(HarborHermes):
         finally:
             await self._inventory(environment, "end")
 
-    @override
-    def populate_context_post_run(self, context: AgentContext) -> None:
-        super().populate_context_post_run(context)
-        if context.n_input_tokens:
-            return
-        session_path = self.logs_dir / "hermes-session.jsonl"
-        if not session_path.exists():
-            return
-        for line in session_path.read_text().splitlines():
-            try:
-                session = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(session, dict) or not session.get("input_tokens"):
-                continue
-            context.n_input_tokens = session["input_tokens"]
-            context.n_output_tokens = session.get("output_tokens")
-            context.n_cache_tokens = session.get("cache_read_tokens")
-            cost = session.get("actual_cost_usd") or session.get("estimated_cost_usd")
-            if cost:
-                context.cost_usd = cost
-            return
+
+def name_the_trial(config: dict[str, Any], trial: str | None) -> None:
+    """Point the custom route at `<proxy>/<route>/t/<trial>`, so the key
+    proxy logs each call's usage under the trial that made it."""
+    if trial is None:
+        return
+    assert usage_log.TRIAL.fullmatch(trial), trial
+    for provider in config.get("custom_providers") or []:
+        base_url = provider.get("base_url")
+        if isinstance(base_url, str) and "/t/" not in base_url:
+            provider["base_url"] = base_url.rstrip("/") + "/t/" + trial
+
+
+def enable_claude_prompt_caching(config: dict[str, Any]) -> None:
+    """Ask Hermes to mark Claude's prompt cache on a custom route.
+
+    Hermes adds Anthropic `cache_control` markers on an OpenAI-wire route only
+    when it recognises the host (OpenRouter, Nous Portal); behind the key
+    proxy it sees a bench address, sends none, and every turn bills the whole
+    conversation as fresh input. In 0.14.0's first hours Claude Opus, Sonnet
+    and Fable 5.1 read 0.7-1.15M uncached tokens a trial through Nous, where
+    0.12.0 (Anthropic's own wire, which Hermes always caches) read ~2M from
+    the cache. The per-model `prompt_caching` capability turns the markers on
+    for the route; it changes what a call costs, not what the model sees.
+    """
+    for provider in config.get("custom_providers") or []:
+        model = provider.get("model")
+        if not isinstance(model, str) or "claude" not in model.lower():
+            continue
+        models = provider.setdefault("models", {})
+        assert isinstance(models, dict), "custom_providers[].models is a mapping"
+        models.setdefault(model, {})["prompt_caching"] = True

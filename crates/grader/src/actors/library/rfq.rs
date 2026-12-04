@@ -339,13 +339,14 @@ impl Seat for RfqSeat {
     }
 
     fn executes(&self, action: &Action) -> bool {
-        matches!(action, Action::Respond { .. })
+        matches!(action, Action::Rfq(mtx_kit::RfqAction::Respond { .. }))
     }
 
     /// A response goes on the board, where its client reads it at the
     /// next step: nothing is sent to the chain until the client takes it.
     async fn send(&self, planned: &Planned) -> Sent {
-        let Action::Respond { id, bid, ask, size } = &planned.action else {
+        let Action::Rfq(mtx_kit::RfqAction::Respond { id, bid, ask, size }) = &planned.action
+        else {
             return Sent {
                 state: SendState::NotSent("an RFQ desk takes only responses".into()),
                 sent: false,
@@ -359,7 +360,7 @@ impl Seat for RfqSeat {
         };
         Sent {
             state: match self.board.respond(id, response) {
-                Ok(()) => SendState::Landed(format!("response to {id}")),
+                Ok(()) => SendState::Responded(id.clone()),
                 Err(reason) => SendState::Failed {
                     reason,
                     signature: None,
@@ -969,12 +970,12 @@ mod tests {
             line: 0,
             venue: Some("rfq:SPCX".into()),
             client_id: None,
-            action: Action::Respond {
+            action: Action::Rfq(mtx_kit::RfqAction::Respond {
                 id: id.into(),
                 bid,
                 ask,
                 size: None,
-            },
+            }),
             reduce_only: false,
             expires_slot: None,
             tx: None,
@@ -1071,12 +1072,11 @@ mod tests {
         assert_eq!(request.deadline_slot, 1_000 + s + 8);
         assert!(request.id.starts_with("c0-"));
         // A quote far from the client's value is declined; nothing trades.
-        assert!(
-            seat.send(&planned(&request.id, Some(90.0), Some(110.0)))
-                .await
-                .state
-                .landed()
-        );
+        let response = seat
+            .send(&planned(&request.id, Some(90.0), Some(110.0)))
+            .await;
+        assert!(matches!(response.state, SendState::Responded(_)));
+        assert!(!response.state.landed());
         clients.before_blocks(&at(s, 100.0)).await;
         assert!(noted.swaps.lock().unwrap().is_empty());
         // Unknown ids are refused.
@@ -1090,7 +1090,7 @@ mod tests {
         let sent = seat
             .send(&planned(&request.id, Some(99.97), Some(100.03)))
             .await;
-        assert!(sent.state.landed() && !sent.sent);
+        assert!(matches!(sent.state, SendState::Responded(_)) && !sent.sent);
         clients.before_blocks(&at(s, 100.0)).await;
         let price = match wants {
             Side::Bid => 100.03,
@@ -1112,7 +1112,10 @@ mod tests {
         let report = ledger.report();
         let counts = &report.actors[0].counts;
         assert_eq!((counts["declined"], counts["fills"]), (1, 1));
-        assert_eq!(report.tape.last().unwrap().action, "swap");
+        assert_eq!(
+            report.tape.last().unwrap().action,
+            crate::actors::library::TapeAction::Swap
+        );
         assert_eq!(report.tape.last().unwrap().price_usd, Some(price));
         assert!(
             !board.open().iter().any(|r| r.id == request.id),
@@ -1174,7 +1177,7 @@ mod tests {
     /// A response line answering `id` with `bid` and `ask` for `size`.
     fn sized(id: &str, bid: Option<f64>, ask: Option<f64>, size: f64) -> Planned {
         let mut line = planned(id, bid, ask);
-        if let Action::Respond { size: s, .. } = &mut line.action {
+        if let Action::Rfq(mtx_kit::RfqAction::Respond { size: s, .. }) = &mut line.action {
             *s = Some(size);
         }
         line
@@ -1204,7 +1207,7 @@ mod tests {
         for line in dust.iter().cycle().take(40) {
             let request = next_request(&mut clients, &board, &mut s).await;
             let mut line = line.clone();
-            if let Action::Respond { id, .. } = &mut line.action {
+            if let Action::Rfq(mtx_kit::RfqAction::Respond { id, .. }) = &mut line.action {
                 *id = request.id.clone();
             }
             let sent = seat.send(&line).await;
@@ -1230,7 +1233,7 @@ mod tests {
         let sent = seat
             .send(&sized(&request.id, Some(100.0), Some(100.0), 1e-6))
             .await;
-        assert!(sent.state.landed());
+        assert!(matches!(sent.state, SendState::Responded(_)));
         clients.before_blocks(&at(s, 100.0)).await;
         assert_eq!(noted.swaps.lock().unwrap().len(), 1);
     }

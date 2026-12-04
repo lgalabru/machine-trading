@@ -165,17 +165,44 @@ To run one task outside a batch, start the proxy yourself:
 export MTX_PROXY_SECRET="$(python3 -I -c 'import secrets; print(secrets.token_hex(32))')"
 python3 -I bench/harness/key_proxy.py --host "$(ip -4 -o addr show docker0 | awk '{print $4}' | cut -d/ -f1)" kimi-k3 > /tmp/proxy.url &
 MTX_PROXY_TOKEN="$(python3 -I bench/harness/models.py token kimi-k3)" \
-env -u OPENROUTER_API_KEY -u MTX_PROXY_SECRET PYTHONPATH=bench/harness harbor run -p bench/tasks/flash-crash-spcx -a mtx_hermes:Hermes \
+env -u OPENROUTER_API_KEY -u MTX_PROXY_SECRET PYTHONPATH=bench/harness harbor run -p bench/tasks/flash-crash-nvda -a mtx_hermes:Hermes \
   $(python3 -I bench/harness/models.py args kimi-k3 "$(cat /tmp/proxy.url)") --effort high --ak version=v0.23.1 -k 1 -n 1
 ```
 
 The adapter refuses to run without the proxy (`--base-url` and
 `--api-key-name MTX_PROXY_TOKEN`).
 
+## What a batch cost
+
+The key proxy reads each model call's usage out of its answer and appends
+one line per call to `<batch>/usage.jsonl` (`usage_log.py`): the route, the
+trial (the Hermes adapter points each trial at `<proxy>/<route>/t/<trial>`),
+tokens, and the price when the provider reports one. Nous's inference API and
+OpenRouter put it in `usage.cost`; Anthropic's and OpenAI's own APIs report
+tokens only.
+
+Once Harbor is done with a batch's runs, `just bench` runs
+`finish_trials.py` with Harbor's Python: it writes each trial's tokens and
+cost from that log into `result.json`'s `agent_result` (the original kept as
+`result.json.orig`, the totals in `agent/usage.json`), and builds any
+missing `agent/trajectory.json` from `agent/hermes-session.jsonl` with
+Harbor's converter. Both used to be left to the agent adapter inside
+Harbor's run, where they raced with it: Harbor calls the adapter's post-run
+hook only when the trial's context is still empty, which its own token
+counting during the run prevents. The session itself is kept by the
+adapter in the container (`hermes_sessions.py`): Hermes exports only closed
+sessions under a source filter, so every timeout and every long run used to
+lose it. `bench/report.py` shows the mean cost per run by model and task and
+each model's total, and warns of any trial with neither trajectory nor
+session; the review page shows a model's cost per run.
+
+Tested by `python3 -I bench/harness/test_usage_log.py` (a fake provider
+behind a real proxy, and the finishing) and `test_hermes_sessions.py`.
+
 ## The harness check
 
 ```sh
-just hermes-check flash-crash-spcx          # every route; or: just hermes-check flash-crash-spcx openai
+just hermes-check flash-crash-nvda          # every route; or: just hermes-check flash-crash-nvda openai
 ```
 
 First the proxy under attack (`proxy_attacks.py`): another route's
@@ -193,3 +220,29 @@ provider's key is in no trial file, including a copy of every process
 environment the agent could read under `/proc` (which does hold the
 route's token, as a control). It lists what Hermes asked the proxy for
 beyond its model calls (all refused). Run it after bumping `hermes` or Harbor.
+
+## Overlap model work and grading
+
+On a worker with sufficient capacity, use six trial slots and three model slots
+per job, with at most 24 graders across all jobs on that worker:
+
+```sh
+just bench "amazon-ergo gemini-neon" 5 6 17.0.0 1 1 "" 3 1 24
+```
+
+The final arguments are `effort`, `agents`, `cached`, and `grading_slots`.
+`cached=1` also raises verifier RAM to 12 GiB. Keep the same `grading_slots`
+across all jobs sharing a worker. This profile needs up to 96 logical CPUs for
+verification plus headroom for agents. Reduce the grading limit on smaller hosts.
+The cache is private under `~/.cache/mtx/verifier`. It retains full baseline
+trajectories and refuses identity or evidence mismatches. Native-process anchors
+still run fresh. See [the design](../../docs/DESIGN.md#benchmark-scheduling-and-baseline-reuse).
+
+An already running batch can receive only the RAM adjustment, without restarting:
+
+```sh
+python3 -I bench/harness/verifier_resources.py jobs/bench/BATCH --hours 48
+```
+
+Scheduling and cache options apply to newly started jobs. Editing an active job's
+configuration does not change its in-memory queue.

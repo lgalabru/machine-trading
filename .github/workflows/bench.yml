@@ -14,7 +14,7 @@ name: Bench
 # bench-dispatch): each environment's SSH key is pinned to it, and the API
 # keys never leave the machine. `bench` (start, publish) asks a reviewer
 # first; `bench-status` holds a key that can only ask for status. Both
-# deploy from main only. See docs/development.md, "Automation".
+# deploy from main only. See docs/reference/development.md, "Automation".
 on:
   workflow_dispatch:
     inputs:
@@ -165,8 +165,8 @@ jobs:
           git commit -m "chore(bench): publish $VERSION from $BATCH"
           git push origin "$branch"
           {
-            echo "## Published $VERSION from $BATCH"
+            echo "## Archive uploaded; publication acceptance pending for $VERSION"
             echo
             echo "- Files: [the results dataset](https://huggingface.co/datasets/solana-foundation/machine-trading-results/tree/main/$VERSION)"
-            echo "- Repo: [open a pull request](https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1) from \`$branch\`; merging it republishes the site"
+            echo "- Repo: [open a pull request](https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1) from \`$branch\`; merging it triggers the site build and publication acceptance"
           } >> "$GITHUB_STEP_SUMMARY"

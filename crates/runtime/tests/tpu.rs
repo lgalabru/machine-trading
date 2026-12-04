@@ -124,6 +124,7 @@ async fn a_transfer_sent_over_the_tpu_lands_without_an_rpc_send() {
                 identity: None,
                 fanout: 1,
                 preflight: false,
+                delivery: Default::default(),
             },
             &url,
             slots,
@@ -183,7 +184,6 @@ async fn a_transfer_sent_over_the_tpu_lands_without_an_rpc_send() {
         RpcChainClient::new(url.clone()),
         tpu.clone(),
         "test",
-        Arc::default(),
         events,
     );
     let again = Keypair::new();
