@@ -235,34 +235,10 @@ configs:
     data_files: \"*/sessions.jsonl\"
 ---
 
-# Machine Trading benchmark results
-
-Every published run of the [Machine Trading benchmark](",
-    );
-    out.push_str(GITHUB);
-    out.push_str(
-        "): coding agents write a trading
-bot, a WebAssembly component, that is then graded on hidden replays of
-Solana markets it never saw. Current releases report a normalized **score**:
-raw scores are averaged across attempts and clamped once per task to [0, 1].
-Historical releases may report **skill**, a PnL ratio against a reference bot.
-These metrics have different meanings and must not be compared across scales.
-
-Two tables, across every release (the `version` column):
-
-- **`trials`**: one row per agent run. Model, harness, skill, reward, PnL,
-  tokens, cost and time, and a link to the run on the review site.
-- **`sessions`**: one row per hidden session a bot played. Its PnL next to
-  the reference's and the bound, drawdown, positions, and the calls the
-  grader refused.
-
-```python
-from datasets import load_dataset
-trials = load_dataset(\"solana-foundation/machine-trading-results\", \"trials\", split=\"train\")
-```
-
 ",
     );
+    out.push_str(include_str!("../../../bench/cards/header.md"));
+    out.push_str(include_str!("../../../bench/cards/results.md"));
     if let Some((version, release)) = releases.first() {
         let version = public_version(version);
         out.push_str(&format!(

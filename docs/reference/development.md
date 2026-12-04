@@ -569,10 +569,10 @@ For local publication, install those CLI versions and run with explicit
 ```
 
 When a public package label differs from immutable source provenance, pass
-`--source-version` explicitly. For the corrected 0.17.0 label:
+`--source-version` explicitly. For the 0.17.1 documentation package over the 0.17.0 benchmark:
 
 ```sh
-"$(uv tool dir)/prime/bin/python" ops/prime/publish.py dataset 0.17.0 --source-version 17.0.0
+"$(uv tool dir)/prime/bin/python" ops/prime/publish.py dataset 0.17.1 --source-version 17.0.0
 ```
 
 The workflow accepts the same `source-version` input. The package uses the public

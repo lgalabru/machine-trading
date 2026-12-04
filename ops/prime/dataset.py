@@ -58,15 +58,10 @@ def publish(api, slug, release, team, source_version=None):
                 flags=re.MULTILINE,
             )
         )
+        readme = (destination / "README.md").read_text()
         (destination / "README.md").write_text(
-            f"# Machine trading {release}\n\n"
-            f"Public Harbor dataset `{slug}@{digest}`.\n\n"
-            "Reuses the original tasks, images, scoring and isolated verifier. "
-            "Provide MTX_EVAL_SEED only to the evaluator. "
-            "Runs may use your own inference and Docker infrastructure.\n\n"
-            "This package reuses Harbor tasks. Hosted runtime score and sandbox "
-            "parity have not yet been established; initial hosted runs are "
-            "integration checks, not official benchmark results.\n"
+            readme + f"\n## Published source\n\nPackage `{release}` pins "
+            f"the public Harbor dataset `{slug}@{digest}`.\n"
         )
         command(
             "prime",

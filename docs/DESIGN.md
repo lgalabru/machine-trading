@@ -787,3 +787,16 @@ source version. It resolves the source in Harbor and verifies the published
 wheel's digest against it. Imported evaluation metadata retains both versions;
 a relabeled destination has its own idempotency key. Existing imports without
 a relabel keep their original keys.
+
+### Registry documentation
+
+Registry pages lead with the GitHub light/dark banner, a shared introduction and
+links to the repository and benchmark explorer. `bench/cards/header.md` is the
+shared text; Harbor and Prime READMEs carry that introduction, while the results
+card includes it at generation time. `bench/cards/results.md` contains the
+results-specific introduction. The Prime publisher retains its package README
+and appends immutable source provenance instead of replacing the README.
+
+The 0.17.1 Harbor/Prime documentation patch does not create a new benchmark run.
+Results remain 0.17.0. Harbor's documentation revision has the same seven task
+digests; Prime's package retains the original taskset module and dependencies.
