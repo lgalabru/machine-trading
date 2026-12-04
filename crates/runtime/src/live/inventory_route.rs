@@ -1,16 +1,18 @@
 //! Host verification for two-leg inventory routes with no retained bridge tokens.
-use crate::venue::{
-    SeatResult,
-    amm::{Direction, ExecutionGuard, Mode, Pool, Program, SwapOrder},
-};
-use mtx_core::inventory_cycle::{Policy, Side};
-use mtx_kit::chain::TransactionPlan;
-use solana_pubkey::Pubkey;
-use solana_transaction::Instruction;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
     time::Instant,
+};
+
+use mtx_core::inventory_cycle::{Policy, Side};
+use mtx_kit::chain::TransactionPlan;
+use solana_pubkey::Pubkey;
+use solana_transaction::Instruction;
+
+use crate::venue::{
+    SeatResult,
+    amm::{Direction, ExecutionGuard, Mode, Pool, Program, SwapOrder},
 };
 
 /// Two recent two-leg plans cover one retry without an unbounded quote queue.
@@ -332,12 +334,13 @@ fn verify(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::venue::amm::Token;
     use mtx_core::{
         Asset,
         mandate::{MarketKind, MarketRef},
     };
+
+    use super::*;
+    use crate::venue::amm::Token;
     fn policy() -> Policy {
         Policy {
             wallet: [1; 32],

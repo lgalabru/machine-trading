@@ -529,13 +529,14 @@ mod pool_tests {
 
 #[cfg(test)]
 mod cycle_tests {
-    use super::*;
     use mtx_core::{
         inventory_cycle::{Policy, Side},
         risk::accounting::TokenHolding,
     };
     use mtx_kit::chain::TransactionPlan;
     use solana_transaction::{Hash, Instruction, versioned::VersionedTransaction};
+
+    use super::*;
 
     #[test]
     fn staged_proof_binds_message_and_uses_fresh_shared_funding() {

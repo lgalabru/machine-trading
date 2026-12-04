@@ -1,6 +1,8 @@
 //! Inventory and fee reservations share the same write-ahead event and wallet lease.
-use mtx_core::inventory_cycle::{Intent, Policy, State as CycleState};
-use mtx_core::risk::accounting::Settlement;
+use mtx_core::{
+    inventory_cycle::{Intent, Policy, State as CycleState},
+    risk::accounting::Settlement,
+};
 use serde::{Deserialize, Serialize};
 use solana_pubkey::Pubkey;
 use solana_transaction::Signature;
@@ -280,9 +282,10 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use mtx_core::inventory_cycle::Side;
     use solana_transaction::Hash;
+
+    use super::*;
 
     fn policy() -> Policy {
         Policy {
