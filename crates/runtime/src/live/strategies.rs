@@ -2168,6 +2168,7 @@ impl Manager {
                 | Command::RiskHold { .. }
                 | Command::RiskConfigure { .. }
                 | Command::RiskRenewRun { .. }
+                | Command::RiskReconcileExpired { .. }
         );
         let done = match command {
             Command::Status | Command::Markets | Command::RiskStatus => Ok(()),
@@ -2206,6 +2207,36 @@ impl Manager {
                         .configure(expected_sequence, *config)
                         .map_err(invalid)
                 }),
+            Command::RiskReconcileExpired {
+                signature,
+                end_slot,
+                expected_sequence,
+            } => {
+                let recover = async {
+                    let signature = signature.parse().map_err(|_| "invalid expiry signature")?;
+                    let authority = self
+                        .risk
+                        .as_ref()
+                        .map_err(Clone::clone)?
+                        .as_ref()
+                        .ok_or("risk admission not configured")?;
+                    let url = self
+                        .config
+                        .receipt_rpc_url
+                        .as_ref()
+                        .unwrap_or(&self.config.rpc_url);
+                    let reader = mtx_kit::chain::expiry::RpcReader::new(url.clone())?;
+                    super::risk::Authority::reconcile_expired(
+                        authority,
+                        &reader,
+                        signature,
+                        end_slot,
+                        expected_sequence,
+                    )
+                    .await
+                };
+                recover.await.map_err(invalid)
+            }
             Command::RiskRenewRun {
                 wallet,
                 expected_sequence,

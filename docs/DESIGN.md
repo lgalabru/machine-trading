@@ -742,6 +742,27 @@ and operational instructions. The executable definitions are
 [bench.yml](../.github/workflows/bench.yml) and
 [the dispatcher](../ops/bench/bench-dispatch).
 
+### Proven recent-blockhash nonlanding
+
+`risk_reconcile_expired` is an explicit operator recovery path for an unresolved
+ordinary order. Held admission and an exact ledger sequence are required before
+and after the network scan. The history reader follows finalized parent links
+from an operator-selected end slot to the reserved recent blockhash. Every block
+must be present, hashes and heights must link, and the transaction signature must
+be absent throughout. The end block must be at least 300 block heights later,
+conservatively exceeding Solana's 150-block processing age. Durable nonce and
+inventory-cycle recovery are unsupported and fail closed.
+
+The scan is outside the authority mutex, capped at 512 blocks, 180 seconds,
+five requests per second, 10 seconds per request and 4 MiB per response. It is
+an administrative slow path, never part of slot evaluation. A successful
+`Expired` journal event releases the fee reservation without adding an economic
+receipt or resetting cumulative submissions. The evidence remains in the bounded
+record set and survives checkpoints. Reaching the existing record cap refuses
+new admission; it does not discard nonlanding evidence. Missing transaction
+lookups alone remain insufficient. RPC evidence has the same trusted-provider
+boundary as finalized receipt reconciliation.
+
 ## Production benchmark worker admission
 
 Starting with 18.0.0, `just bench` selects `WorkerEnvironment` for Docker and
