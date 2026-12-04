@@ -781,3 +781,9 @@ and dataset card display `0.17.0`; existing review URLs, archive addresses and
 raw provenance retain `17.0.0`. Relabeling does not rewrite graded evidence.
 Dataset cards render recorded `score` values for current score generations and
 `skill` ratios for legacy v1 reports. Zero is a valid score, not missing data.
+
+Prime publication accepts a public package version separately from an explicit
+source version. It resolves the source in Harbor and verifies the published
+wheel's digest against it. Imported evaluation metadata retains both versions;
+a relabeled destination has its own idempotency key. Existing imports without
+a relabel keep their original keys.

@@ -19,8 +19,8 @@ class Mode(Enum):
 
 
 def publish_results(api, client, args, environment):
-    release, rows, url, digest = results.load_release(args.manifest, args.version)
-    upstream = harbor(args.slug, args.version)
+    release, rows, url, digest = results.load_release(args.manifest, args.source_version)
+    upstream = harbor(args.slug, args.source_version)
     reference = f"{args.slug}@{upstream['content_hash']}"
     details = json.loads(
         command("harbor", "version", "show", reference, "--tasks", "--json")
@@ -42,7 +42,7 @@ def publish_results(api, client, args, environment):
     entries = evaluations.discover(client, args.slug, api.config.team_id)
     for model, samples in sorted(groups.items()):
         payload = results.payload(
-            model, samples, (release, url, digest), environment, args.slug
+            model, samples, (release, url, digest), environment, args.slug, args.version
         )
         evaluation_id = evaluations.publish(
             api, client, entries, payload, samples, api.config.team_id
@@ -60,6 +60,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", type=Mode, choices=list(Mode))
     parser.add_argument("version", type=version)
+    parser.add_argument("--source-version", type=version, help="Immutable Harbor/source version, if different from the public package version")
     parser.add_argument("--slug", default="solana-foundation/machine-trading")
     parser.add_argument("--team", default="solana-foundation")
     parser.add_argument("--manifest", type=Path)
@@ -67,6 +68,7 @@ def main():
         "--check", action="store_true", help="Validate published data without writes"
     )
     args = parser.parse_args()
+    args.source_version = args.source_version or args.version
     if args.slug != f"{args.team}/machine-trading":
         parser.error("The package owner must match --team")
     if args.mode is Mode.RESULTS and args.manifest is None:
@@ -82,7 +84,7 @@ def main():
     ):
         parser.error("PRIME_TEAM_ID does not identify --team")
     if args.check:
-        upstream = harbor(args.slug, args.version)
+        upstream = harbor(args.slug, args.source_version)
         environment = dataset.lookup(api, args.slug, args.version)
         if environment is None:
             parser.error("No published Prime version to validate")
@@ -90,7 +92,7 @@ def main():
             dataset.download(environment["wheel_url"]), upstream["content_hash"]
         )
     else:
-        environment = dataset.publish(api, args.slug, args.version, args.team)
+        environment = dataset.publish(api, args.slug, args.version, args.team, args.source_version)
     print(f"Verified {args.slug}@{args.version}", flush=True)
     if args.mode is Mode.RESULTS:
         publish_results(api, EvalsClient(api), args, environment)

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import dataset
@@ -96,6 +96,30 @@ class ConversionTests(unittest.TestCase):
         actual[0]["prompt"][0]["content"] = "Changed prompt"
         with self.assertRaises(ValueError):
             evaluations.verify_samples(actual, samples)
+
+    def test_public_version_keeps_source_provenance(self):
+        row, release = fixture()
+        sample = {"info": row, "task": row["task"], "reward": 0.5}
+        payload = results.payload(row["model"], [sample],
+            (release, "https://example.org", "c" * 64),
+            {"id": "env", "version_id": "version"}, "example/machine-trading", "0.17.0")
+        self.assertEqual(payload["metadata"]["benchmark_version"], "0.17.0")
+        self.assertEqual(payload["metadata"]["source_version"], "1.2.3")
+        self.assertEqual(payload["dataset"], "example/machine-trading@0.17.0")
+        self.assertEqual(release["version"], "1.2.3")
+
+    def test_source_version_resolves_digest_but_public_version_selects_package(self):
+        existing = {"wheel_url": "https://example.org/wheel"}
+        with patch.object(dataset, "harbor", return_value={"content_hash": "digest"}) as upstream, \
+             patch.object(dataset, "lookup", return_value=existing) as lookup, \
+             patch.object(dataset, "download", return_value=b"wheel"), \
+             patch.object(dataset, "check_wheel") as verify:
+            api = Mock()
+            actual = dataset.publish(api, "example/machine-trading", "0.17.0", "example", "17.0.0")
+        self.assertEqual(actual, existing)
+        upstream.assert_called_once_with("example/machine-trading", "17.0.0")
+        lookup.assert_called_once_with(api, "example/machine-trading", "0.17.0")
+        verify.assert_called_once_with(b"wheel", "digest")
 
     def test_existing_package_must_match_digest(self):
         archive = io.BytesIO()

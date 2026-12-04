@@ -30,8 +30,8 @@ def lookup(api, slug, release):
     return result.get("data", result)
 
 
-def publish(api, slug, release, team):
-    upstream = harbor(slug, release)
+def publish(api, slug, release, team, source_version=None):
+    upstream = harbor(slug, source_version or release)
     digest = upstream["content_hash"]
     existing = lookup(api, slug, release)
     if existing is not None:
@@ -63,7 +63,10 @@ def publish(api, slug, release, team):
             f"Public Harbor dataset `{slug}@{digest}`.\n\n"
             "Reuses the original tasks, images, scoring and isolated verifier. "
             "Provide MTX_EVAL_SEED only to the evaluator. "
-            "Runs may use your own inference and Docker infrastructure.\n"
+            "Runs may use your own inference and Docker infrastructure.\n\n"
+            "This package reuses Harbor tasks. Hosted runtime score and sandbox "
+            "parity have not yet been established; initial hosted runs are "
+            "integration checks, not official benchmark results.\n"
         )
         command(
             "prime",

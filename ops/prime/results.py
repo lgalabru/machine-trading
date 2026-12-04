@@ -96,14 +96,16 @@ def samples(rows, task_root):
     return dict(groups)
 
 
-def payload(model, rows, source, environment, slug):
+def payload(model, rows, source, environment, slug, public_version=None):
     release, url, digest = source
+    public_version = version(public_version or release["version"])
     model_name = model.removesuffix(" · " + rows[0]["info"]["agent"])
     counts = collections.Counter(row["task"] for row in rows)
     # Include payload shape in the key so incompatible imports cannot be reused.
-    key = hashlib.sha256(
-        json.dumps([2, model, digest, rows], sort_keys=True).encode()
-    ).hexdigest()
+    identity = [2, model, digest, rows]
+    if public_version != release["version"]:
+        identity.append(public_version)
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     note = (
         "Imported Harbor results with original task instructions. Full agent "
         "conversations and artifacts remain at the per-trial review links."
@@ -112,8 +114,9 @@ def payload(model, rows, source, environment, slug):
         "prime_import_key": key,
         "model": model_name,
         "framework": "harbor",
-        "env": f"{slug}@{release['version']}",
-        "benchmark_version": release["version"],
+        "env": f"{slug}@{public_version}",
+        "benchmark_version": public_version,
+        "source_version": release["version"],
         "harness": rows[0]["info"]["agent"],
         "actual_trials": len(rows),
         "num_examples": len(counts),
@@ -127,7 +130,7 @@ def payload(model, rows, source, environment, slug):
         "import_note": note,
     }
     return {
-        "name": f"mtx {release['version']} | {model} | imported",
+        "name": f"mtx {public_version} | {model} | imported",
         "environments": [
             {"id": environment["id"], "version_id": environment["version_id"]}
         ],

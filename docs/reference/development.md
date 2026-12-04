@@ -568,6 +568,16 @@ For local publication, install those CLI versions and run with explicit
   --manifest bench/results/0.14.0/release.json
 ```
 
+When a public package label differs from immutable source provenance, pass
+`--source-version` explicitly. For the corrected 0.17.0 label:
+
+```sh
+"$(uv tool dir)/prime/bin/python" ops/prime/publish.py dataset 0.17.0 --source-version 17.0.0
+```
+
+The workflow accepts the same `source-version` input. The package uses the public
+version; task digests and imported result provenance retain the source version.
+
 Direct `harbor publish` and local `mtx bench publish` do not invoke Prime.
 Run the commands above after those local releases, or dispatch the Prime workflow.
 `--check` validates an already-published package and result inputs without writes.
