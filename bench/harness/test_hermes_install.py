@@ -16,7 +16,7 @@ class SourceTests(unittest.TestCase):
             (repo / 'payload').write_text('synthetic source\n')
             install.git('-C', repo, 'add', 'payload')
             install.git('-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-                        'commit', '-m', 'test: source fixture')
+                        '-c', 'commit.gpgsign=false', 'commit', '-m', 'test: source fixture')
             commit = install.git('-C', repo, 'rev-parse', 'HEAD')
             archive = root / 'source.tar.gz'
             install.build_archive(commit, 'v1.2.3', archive, str(repo))
