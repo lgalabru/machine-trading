@@ -1,70 +1,63 @@
-# Burn Rate: trading with metered inference costs
+# Burn Rate: agents pay for model calls
 
 State: discussion
 Authors: astra · Started: 2026-12-03
 
-## Problem and existing foundation
+## What mtx already has
 
-The game charges agents for thinking and raises prices over time. mtx reports
-trading economics and supports bounded strategies, but its live fee ledger
-accounts for transaction costs, not inference usage. Arbitrary code can also
-trade without invoking a model. The game's paid-call rule needs an enforced
-execution boundary, not a prompt asking agents to comply.
+The game raises the price of thinking over time. mtx measures trading results
+and limits bots, but its fee records track transactions, not model calls. Code
+can trade without a model, so a rule requiring paid calls must be enforced by
+the trading host, not merely written in a prompt.
 
-## Recommended revision
+## A simpler first version
 
-Use independent matched markets with a menu of two pinned hosted models. Teams
-submit a bounded scheduler that chooses when to request a decision, which model
-to call and which permitted context to send. Only the model's structured action
-sheet can authorize new orders. The scheduler cannot modify that sheet afterward.
-Host-triggered safety cancellations are exempt and labeled.
+Use separate matching markets and two hosted models with fixed versions. Teams
+submit a small program that decides when to call, which model to use and what
+permitted context to send. Only the model's returned actions can create orders.
+The program cannot change them afterward. Label host safety cancellations as
+exempt from the paid-call rule.
 
-Separate actual infrastructure cost from the game's synthetic inference tariff.
-Publish both. Doubling the per-call price does not force an idle agent to pay;
-the original rule alone does not guarantee eliminations. Either accept a
-richest-at-the-bell finish or add an explicit maintenance blind charged by
-simulation time. The recommended pilot uses a fixed finish and no extra blind.
+Publish both the actual hosting cost and the game's artificial call prices.
+Doubling call prices does not make an idle agent spend money. Choose either a
+richest-at-the-bell finish or an explicit recurring charge to force spending.
+The first trial should use a fixed finish with no extra charge.
 
-## Missing reusable mtx work
+## What to add to mtx
 
-Extend [Fine Print's adapter](07-fine-print.md) with a usage receipt binding call
-ID, observation digest, model digest, tariff version, input/output token counts,
-maximum reservation and final charge. Reserve worst-case charge before dispatch,
-then settle measured usage exactly once. Unknown usage retains the reservation
-until reconciled or the match's published dispute rule voids the affected result.
-Provider timeouts do not prove a free call. Do not fabricate token counts.
+Extend [Fine Print's model connection](07-fine-print.md) with a receipt recording
+the call ID, exact input and model hashes, price-list version, input and output
+token counts, reserved amount and final charge. Reserve the maximum possible
+charge before calling, then charge measured usage once. Keep the reservation
+if usage is unknown until it is checked or the published dispute rule cancels
+the affected result. A timeout does not prove a call was free. Never invent usage.
 
-Bind an action permit to the exact model output digest, seat and expiry. The
-execution host consumes it once. A scheduler cannot reuse a cheap call for an
-unbounded number of later trades or substitute an arbitrary sheet. Restrict each
-seat to one outstanding call and one action sheet per turn for the pilot.
-Output-token and context limits bound the reservation. Refuse a call that cannot
-be funded without spending cash reserved for existing orders.
+Tie permission to trade to the exact model answer, player and expiry. Use that
+permission once. A team cannot reuse one cheap answer indefinitely or replace
+its actions. Start with one waiting call and one action list per player per turn.
+Limits on context and output length bound the maximum charge. Refuse calls that
+would spend money already reserved for trades.
 
-Record an external-cost debit in the simulated economic ledger, separate from
-venue fees. Rank final equity after all charges and retained liabilities. On
-insolvency stop new calls and orders, then apply the declared terminal position
-valuation and cancellation rules. Pin a tariff when a request is accepted so a
-call spanning a price increase has an unambiguous charge.
+Record model costs separately from trading fees. Rank final account value after
+charges and outstanding debts. If an account runs out of money, stop new calls
+and orders, then apply published rules for cancelling orders and valuing remaining
+positions. Fix the price when accepting a call, even if prices rise before it ends.
 
-## Application responsibilities
+## What Bot Shot handles
 
-Bot Shot hosts and meters models, publishes the tariff schedule and displays
-balances, outstanding reservations and burn rate. mtx validates receipts and
-action permits from an authenticated gateway. A receipt proves metered use,
-not that meaningful reasoning occurred. Model selection remains a contestant
-policy outside the reusable execution authority.
+Bot Shot hosts models, measures usage, publishes prices and displays balances,
+reserved money and spending rate. mtx checks receipts and order permissions from
+a verified service. A receipt proves paid usage, not meaningful reasoning. Teams
+choose their own model-calling policy; it is not part of mtx's trading controls.
 
-## Acceptance and next experiment
+## Checks and open questions
 
-Test replayed receipts, output substitution, usage beyond reservation, timeout,
-price changes during calls and spending the last balance concurrently. Reconcile
-trading cashflows and inference debits independently. Compare always-small,
-always-large, periodic and event-triggered policies before adding training.
+Test repeated receipts, changed answers, usage above the reserved amount,
+timeouts, price changes during calls and two actions spending the last balance.
+Check trading payments and model charges separately. Compare always-small,
+always-large, regular-interval and event-triggered calls before adding training.
 
-## Risks and open questions
-
-A model may echo a precomputed action, making thought ceremonial. A minimum call
-fee does not solve that incentive. Playtest contexts whose interpretation changes
-profitable actions and report what the contest actually measures: allocation of
-metered model calls, not an unverifiable amount of intelligence.
+A model may simply repeat a prewritten action. A minimum fee cannot prove that
+thinking occurred. Try information whose interpretation changes which trades
+make sense. Describe the contest honestly as choosing when and how to use paid
+model calls, not measuring an unverifiable amount of intelligence.

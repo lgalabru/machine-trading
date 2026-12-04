@@ -1,69 +1,64 @@
-# Secret Ingredient: live strategy design before hidden evaluation
+# Secret Ingredient: build a trading bot during the event
 
 State: discussion
 Authors: astra · Started: 2026-12-03
 
-## Problem and existing foundation
+## What mtx already has
 
-The original runs training live, displays validation scores, then trades frozen
-models. This aligns most closely with the pending RFD 0012 strategy-design proposal:
-models design strategies using bounded experiments, with exploration, selection
-and final evaluation separated. That RFD is a research proposal. Existing bot
-creation, practice, packaging and hidden grading supply the baseline tools.
+The original shows model training live, then runs the finished models. The
+pending RFD 0012 proposes tools that help models design trading strategies
+through experiments. It separates practice, candidate selection and final tests.
+That is proposed work. Bot creation, practice runs, packaging and hidden tests
+already provide a starting point.
 
-## Recommended revision
+## A simpler first version
 
-Make the first event a strategy-building challenge. Teams may write code, tune
-parameters or train a small embedded model. The required final artifact is a
-Wasm bot, so the event measures the strategy produced rather than prescribing
-GPU training. Give each team 40 minutes of development and reserve 20 minutes
-for the final show, subject to an actual grading-throughput rehearsal.
+Let teams write code, tune settings or train a small model. Require a final
+Wasm bot rather than GPU training. Allow 40 minutes to build and 20 minutes for
+the final show, only if a rehearsal confirms grading fits that schedule.
 
-The live leaderboard uses declared development scenarios only. A score revealed
-every minute becomes training feedback, even if the underlying cases are hidden.
-Do not call that stream the final holdout. Freeze the final artifact before
-generating or revealing any final results. Use a separate optional selection
-set with a strict query cap and no subsequent artifact revision.
+Use practice scenarios for the live leaderboard. Scores shown every minute become
+training feedback, even if the cases themselves are hidden. They are not an
+untouched final test. Lock each final bot before generating or revealing final
+results. An optional separate set may help choose among finished bots, but limit
+how often teams can query it and forbid revisions after seeing those results.
 
-## Missing reusable mtx work
+## What to add to mtx
 
-Add a bounded experiment interface binding artifact digest, scenario-set digest,
-resource profile and result digest. Reuse existing CLI commands where possible.
-Expose queued, running, completed, failed and cancelled states plus measured
-compute. Cap each team at two concurrent experiments and 40 completed development
-evaluations for the initial rehearsal. Interrupted work cannot count as a valid
-final artifact.
+Give each experiment a record of the exact bot, scenario set, limits and result,
+identified by file hashes. Reuse command-line tools where possible. Show whether
+a run is waiting, running, complete, failed or cancelled, and how much computing
+it used. Start with two runs at once and 40 completed practice evaluations per
+team. An interrupted build cannot become the final submission.
 
-Add an atomic submission freeze: validate a component, hash it, record the
-manifest, and keep the last accepted artifact. The deadline freezes that accepted
-version, not whatever a build directory contains at the buzzer. A later upload
-cannot replace it. Preserve compiler and dependency provenance for source builds.
+Accept submissions as one complete operation: check the bot, hash it, save its
+settings and preserve the last accepted version. At the deadline, lock that
+version, not whatever happens to be in the team's build folder. Later uploads
+cannot replace it. Record compiler and dependency versions when building source.
 
-Add paired candidate reports and a final evaluation manifest that cannot refer
-to development-only cases. Task-generation secrets and grader internals remain
-outside team containers. Any training export uses only permitted development
-observations and actions. Preserve baseline and anchor qualifications rather
-than calling the reference bot the maximum possible score.
+Compare candidate bots on the same cases. Final-test settings must exclude
+practice-only cases. Keep scenario secrets and scoring internals outside team
+workspaces. Training exports contain only permitted practice data. Explain the
+limits of reference scores; a reference bot is not necessarily the best possible
+strategy.
 
-## Application responsibilities
+## What Bot Shot handles
 
-Bot Shot owns development containers, identical compute grants, model or GPU
-access, clocks, workspace reset and the broadcast. On-chain hash publication is
-an optional receipt after freeze, not the artifact storage mechanism. A pit stop
-belongs in a later format: once a model learns from a live round, subsequent
-rounds are adaptation evaluation rather than untouched final evaluation.
+Bot Shot provides isolated workspaces, equal computing allowances, models or
+GPUs, clocks, workspace resets and the broadcast. Publishing a hash on chain can
+prove which file was locked, but does not store the file itself.
 
-## Acceptance and open questions
+Save mid-match retraining for a later version. Once a model learns from a live
+round, later rounds test adaptation, not performance on wholly unseen data.
 
-Test upload at the deadline, incomplete builds, cancelled experiments, duplicate
-submissions and loss of the coordinator after freeze. Verify that final scenarios
-cannot be read through logs, tools or cached files. Regrade the frozen component
-and compare economic outputs. Charge failed experiments to the published compute
-budget so deliberate failures cannot buy extra search.
+## Checks and open questions
 
-## Risks and next experiment
+Test uploads at the deadline, unfinished builds, cancelled runs, duplicate
+submissions and a coordinator crash after locking entries. Final scenarios must
+not leak through logs, tools or caches. Rerun the locked bot and compare trading
+results. Failed experiments still use the published computing allowance.
 
-GPU training may consume most of the event without producing a valid bot. Start
-with existing coding harnesses and skills, as RFD 0012 proposes. Run a four-team
-rehearsal and measure candidate count, validity rate and final runtime before
-building custom training orchestration or promising minute-by-minute updates.
+GPU training might use the entire event without producing a working bot. Start
+with existing coding-agent tools and skills. Rehearse with four teams and measure
+bots produced, working submissions and final-test duration before building custom
+training tools or promising minute-by-minute updates.

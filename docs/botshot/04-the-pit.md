@@ -1,66 +1,62 @@
-# The Pit: negotiation backed by binding swap offers
+# The Pit: negotiate swaps to reach a target collection
 
 State: discussion
 Authors: astra · Started: 2026-12-03
 
-## Problem and existing foundation
+## What mtx already has
 
-The game rewards reaching secret inventory targets through public negotiation.
-mtx has [RFQ settlement](../actors.md#requests-for-quotes), wallet inventory and
-structured order intentions. It has no negotiation protocol, chat environment or
-inventory-target objective. Natural-language promises are not executable orders.
+Players negotiate to reach secret asset targets. mtx has
+[requests for prices and two-party trades](../actors.md#requests-for-quotes),
+wallet balances and structured trading actions. It has no negotiation rules,
+chat room or score for reaching a target collection. A promise in chat is not
+a trading instruction.
 
-## Recommended revision
+## A simpler first version
 
-Use four agents and three synthetic assets in the first pilot. Agents speak in
-a public room, but every binding proposal is a structured bilateral offer.
-The recipient explicitly accepts the offer ID. Text can bluff about objectives;
-it cannot transfer inventory, mutate a target or authorize a host operation.
-Use fixed model-call turns, not an unrestricted chat loop. Run four short rounds
-with fresh bags and targets so one unlucky endowment does not decide the event.
+Use four agents and three made-up assets. Agents talk publicly, but a binding
+offer must state exactly what each side gives. The recipient accepts an offer
+ID. Chat may bluff about goals; it cannot move assets, change targets or issue
+host commands. Give agents fixed turns to call their model. Run four short rounds
+with new starting bags and targets so one lucky starting bag does not decide
+the event.
 
-## Missing reusable mtx work
+## What to add to mtx
 
-Generalize an RFQ into a two-asset offer: maker, permitted taker, offered asset
-and quantity, requested asset and quantity, sequence and expiry. Reserve the
-maker's offered amount while the offer is open. Acceptance reserves the taker's
-amount and settles both legs atomically. Cancellation and acceptance must have
-one serialized winner. Limit each seat to eight open offers and one accepted
-swap per turn for the initial bounded game.
+Extend price requests into two-asset offers: who offers, who may accept, assets,
+amounts, sequence number and expiry. Reserve the offered assets while the offer
+is open. On acceptance, reserve the recipient's assets and complete both transfers
+together or neither. If acceptance and cancellation arrive together, exactly
+one wins. Start with eight open offers and one completed swap per player per turn.
 
-Add an inventory objective scorer outside trading PnL. A task provides integer
-asset weights and target quantities. Define distance as the weighted sum of
-absolute target shortfalls and surpluses. Score improvement from the initial
-distance, normalized only when the initial distance is positive. A zero-distance
-start is rejected by the fixture generator. Store score and final inventory,
-not just the scalar. No private target enters another seat's observation.
+Score progress toward the target, separately from trading profit. Each asset
+has a whole-number importance weight. Multiply each surplus or shortfall by its
+weight and add the results. Compare this distance with the starting distance
+to score improvement. Divide by the starting distance only when it is positive;
+do not generate a game where the player already has its target. Save final
+holdings beside the score. Never reveal one player's target to another.
 
-Generate feasible fixtures by constructing a known sequence of legal swaps
-between initial and target bags. This demonstrates joint feasibility without
-revealing the sequence. Audit total asset supply and the maximum attainable
-score. Public chat is an optional external observation channel capped at 2 KiB
-per message and 32 KiB of delivered history per seat per round in the pilot.
-Truncation follows a public deterministic policy.
+Create test games by first finding a legal sequence of swaps from starting bags
+to targets. This proves the targets can all be reached without revealing how.
+Check total assets and the best possible score. Optional chat is limited to
+2,048 bytes per message and 32,768 bytes of history per player per round.
+Publish a fixed rule for removing older text when history is full.
 
-## Application responsibilities
+## What Bot Shot handles
 
-Bot Shot owns model inference, room moderation, spectator text and the display
-of offers and inventory changes. Opponent messages are untrusted model input.
-Keep keys and control commands outside that input path. Paid audience posts and
-pot collection are omitted from the pilot. GPU-size enforcement remains an
-external runner concern, as described in [The Squeeze](01-the-squeeze.md).
+Bot Shot runs models, moderates chat and displays offers and holdings. Messages
+from opponents are untrusted text, including attempts to impersonate the host.
+They must never reach signing keys or control commands. Omit paid audience posts
+and pot collection initially. GPU limits belong to the separate service described
+in [The Squeeze](01-the-squeeze.md).
 
-## Acceptance and open questions
+## Checks and open questions
 
-Test double acceptance, cancel/accept races, stale offers, unsupported assets,
-overflow and a transfer that would make inventory negative. Replay chat and
-actions to reproduce scores. Test malicious messages that impersonate the host;
-no text should bypass the structured action validator.
+Test duplicate accepts, acceptance racing cancellation, expired offers, unknown
+assets, numbers too large to represent and negative balances. Saved chat and
+actions must reproduce scores. Messages pretending to be host instructions must
+not bypass order checks.
 
-## Risks and next experiment
-
-Colluding agents can donate favorable swaps, and private objectives complicate
-ranking. Use randomized repeated seating and retain a reviewable trade history.
-Compare distance scoring with a capped per-asset utility table before freezing
-rules. First prove that truthful baseline negotiators can improve their bags;
-otherwise a language-model match has no reliable economic foundation.
+Cooperating agents can give each other favorable trades. Randomize seating across
+repeated rounds and retain trade histories for review. Compare distance scoring
+with fixed, capped points for each asset. First show that simple honest
+negotiators can improve their bags before testing language models.

@@ -1,69 +1,66 @@
-# Paper Trail: infer hidden events from a bounded ledger view
+# Paper Trail: detect secret events from trading records
 
 State: discussion
 Authors: astra · Started: 2026-12-03
 
-## Problem and existing foundation
+## What mtx already has
 
-Models infer private company events from transactions, retaining only a small
-case file. mtx's [actors](../actors.md) already produce informed, decoy and noise
-flow with seeded identities. Actor rosters can be privileged information for an
-anchor bot; they must never leak to ordinary detective entries. There is no
-observation-only belief scorer or restart-with-case-file host contract yet.
+Models read transactions to guess company events, keeping only a small case
+file. mtx's [simulated traders](../actors.md) already include informed traders,
+decoys and random traders. Some reference bots may be told who these traders
+are. Ordinary detective entries must never receive that list. We still need
+prediction scoring and a way to restart models with only their case file.
 
-## Recommended revision
+## A simpler first version
 
-Begin with synthetic participants and three companies, each with four mutually
-exclusive event labels including no event. The scenario chooses hidden events
-before the round and generates imperfectly informed flow. Models only infer;
-they do not trade in the first pilot. A live heat map still supplies the central
-spectator experience without requiring 100 humans or a new on-chain account.
+Start with simulated participants and three companies. Each company has exactly
+one of four event labels, including no event. Choose events before the round;
+simulated traders get imperfect clues about them. Models predict but do not
+trade. A live prediction heat map keeps the main spectacle without needing a
+large human crowd.
 
-Set the case-file limit explicitly to 1,024 bytes. Do not derive it from a
-transaction's maximum size: account storage, transaction overhead and writes
-are separate constraints. Publish the schema and let an optional external
-adapter mirror the file on chain later.
+Set the case file to at most 1,024 bytes. This is a game rule, not a limit derived
+from transaction size. Account storage and transaction space are different
+things. Publish the file format. Copying it to an on-chain account can come later.
 
-## Missing reusable mtx work
+## What to add to mtx
 
-Add an observation-only task mode that emits a bounded ledger slice at each
-logical turn and accepts a belief vector plus the next case file. It need not
-manufacture trading orders to score a non-trading task. Each worker invocation
-starts fresh with immutable weights, current input and the previous accepted
-file. CPU/GPU caches, filesystem state and KV state must not carry private
-memory between calls. The external runner enforces this for GPU models.
+Add a task that sends a limited slice of trading records each turn and accepts
+probabilities plus the next case file. It should score predictions without
+inventing trading orders. Start each model call fresh with only its unchanged
+weights, current input and previous accepted file. No saved conversation,
+files or other hidden memory may carry between calls. A separate GPU service
+must enforce this for GPU models.
 
-Use integer probability units summing exactly to 10,000 per company. Reject
-negative, missing or overfull vectors. Average multiclass Brier loss across
-companies and turns, then report `1 - loss / 2`, whose range is zero to one.
-Every turn has equal weight. Early correct beliefs therefore contribute for
-more turns. On an invalid or missing update retain the previous valid belief;
-start from a declared uniform prior. Record an invalid-update counter separately.
+Represent probabilities as whole numbers totaling 10,000 per company. Reject
+negative values, missing labels and totals other than 10,000. Use the Brier
+score: for each label, square the difference between its probability and the
+actual result, which is one for the true label and zero otherwise. Sum those
+errors, average across companies and turns, and report `1 - error / 2`.
+The result ranges from zero to one. All turns count equally, so being correct
+early helps for longer. Start with equal probabilities. Missing or invalid
+updates keep the previous valid prediction and increase a separate error count.
 
-Add a temporal RPC view or omit RPC entirely. An ordinary chain endpoint must
-not reveal future settlement, privileged actor roles or labels in metadata.
-Case-file writes use compare-and-swap against the prior version; duplicates
-cannot apply twice. Cap the pilot at 120 observation turns, 64 KiB of ledger
-input per turn and one update per seat per turn, with deterministic overflow
-handling specified by the task.
+Either omit extra chain queries or restrict them to records already revealed.
+They must not expose future results, trader roles or hidden labels. Accept a
+case-file update only if it names the current file version, and never apply the
+same update twice. Start with 120 turns, 65,536 bytes of input per turn and one
+update per player per turn. Publish how excess input is reduced.
 
-## Application responsibilities
+## What Bot Shot handles
 
-Bot Shot owns the heat map, audience roles and any later insider lottery. Keep
-insider busting out of the pilot: it creates a second game where beliefs affect
-profits and can be coordinated strategically. An original-format expansion
-needs authenticated crowd admission, event commitments and role-specific views.
+Bot Shot handles heat maps, audience roles and any future insider lottery.
+Leave insider busting out initially: it changes the game by making model guesses
+affect human profits. Adding it requires verified participants, choices locked
+before reveal and different views for each role.
 
-## Acceptance and open questions
+## Checks and open questions
 
-Test actor-ID leakage, future-data reads, process restarts, oversized files,
-invalid probabilities and repeated writes. A uniform-prior baseline and an
-informed anchor must bound a useful task. Randomizing superficial wallet IDs
-must not erase all learned skill.
+Test hidden identity leaks, future queries, restarts, oversized files, invalid
+probabilities and repeated writes. Compare equal guesses with a well-informed
+reference. Changing wallet IDs should not erase all useful learning.
 
-## Risks and next experiment
-
-Synthetic clues can be too easy or unlike human behavior. Hold out actor mixes,
-not merely random seeds. Test informed-versus-decoy discrimination before adding
-crowd flow. The first experiment should establish predictive value beyond price
-history, with future labels inaccessible through every input channel.
+Save some combinations of simulated trader types for final tests, not just new
+random seeds. First show that models can distinguish informed trades from decoys
+and learn more than price history alone reveals. Synthetic clues may still fail
+to resemble human behavior; a crowd version needs its own testing.

@@ -1,67 +1,62 @@
-# Pick-Off: spectators trade against quoted liquidity
+# Pick-Off: spectators trade with market-making bots
 
 State: discussion
 Authors: astra · Started: 2026-12-03
 
-## Problem and existing foundation
+## What mtx already has
 
-The game needs crowd orders that settle against competing makers. mtx already
-has [market-making tasks](../../bench/tasks/market-making-cbrs/README.md), seeded
-noise and informed flow, and [bilateral RFQ settlement](../actors.md#requests-for-quotes).
-The current RFQ clients are trusted scenario actors. There is no public spectator
-order gateway or cross-maker crowd router.
+mtx has [market-making tasks](../../bench/tasks/market-making-cbrs/README.md),
+random and informed traders, and [requests for quotes](../actors.md#requests-for-quotes),
+or RFQs. An RFQ asks a trader for a price for a particular trade. Current clients
+are built-in simulation actors. Spectators cannot yet submit requests or choose
+between several bots' prices.
 
-## Recommended revision
+## A simpler first version
 
-Start with independent RFQ desks. A spectator requests a fixed-size buy or sell;
-all desks see the same request and quote by one deadline. The spectator accepts
-one quote. A first pilot can instead route automatically to the best valid quote
-with a seeded tie-break, leaving spectators to choose side and timing.
-Use simulated balances and a deterministic noise-client backfill. This avoids
-requiring a shared continuous order book in the first version.
+Give each bot its own trading desk. A spectator asks to buy or sell a fixed
+amount; all desks receive the request and reply by the same deadline. The
+spectator accepts one price. Alternatively, automatically choose the best valid
+price and break ties using recorded randomness. Spectators then choose only
+trade direction and timing.
 
-Rank maker PnL net of inventory mark-to-market and fees. Report volume separately.
-Do not add raw volume to dollars: the original PnL-plus-volume rule needs a
-unit-consistent formula and is vulnerable to wash trading. A minimum eligible
-volume can be a published qualification rule if playtests demand activity.
+Use play balances and repeatable random-trader bots to fill gaps in the crowd.
+This avoids needing one shared, continuously trading order book immediately.
+Rank profits after fees and changes in the value of unsold holdings. Show trading
+volume separately. Adding volume directly to dollars mixes units and encourages
+fake trades between cooperating players. If activity is required, publish a
+minimum volume needed to qualify instead.
 
-## Missing reusable mtx work
+## What to add to mtx
 
-Add external RFQ inputs with request ID, participant, instrument, side, integer
-quantity and expiry turn. Quotes bind the request, maker, price, quantity and
-expiry. Accept reserves both parties' inventory atomically, consumes the quote
-once, and settles through a host-owned signer. A participant cannot spend the
-same play balance at two desks. Unknown settlement stays reserved until resolved.
-Existing bilateral settlement is the implementation starting point, not proof
-that concurrent external accepts are already safe.
+A request records its ID, player, asset, buy or sell direction, whole-number
+quantity and expiry turn. A price offer records that request, the bot, price,
+quantity and expiry. Accepting an offer must reserve both sides' assets together,
+use the offer once, and have the host sign the trade. One balance cannot fund
+two trades at once. If a trade's result is unknown, keep its assets reserved
+until the result is known. Existing two-party trades are a starting point, not
+proof that simultaneous spectator requests are safe.
 
-Add recipient-specific observations for informed spectators. A scheduled signal
-has a recipient set, release turn and exact content digest. Public event streams
-must exclude the signal until the reveal. Noise clients remain visibly labeled
-in post-match reports, so crowd and synthetic volume can be distinguished.
+Deliver private tips only to the selected spectators. Record recipients, release
+turn and a hash identifying the exact message. Keep tips out of public updates
+until reveal. Reports must distinguish real crowd trades from generated trades.
 
-Bound the rehearsal to four makers, 64 spectators, one outstanding request per
-spectator and two accepted requests per turn per spectator. These are initial
-load-test inputs. Record queue refusals instead of silently delaying orders
-past their information window. Define disconnect as no new actions; existing
-accepted trades remain binding.
+Start with four bots, 64 spectators, one waiting request per spectator and at
+most two accepted requests per turn per spectator. These are rehearsal limits.
+Tell players when the queue rejects a request; do not quietly delay it past its
+useful time. Disconnecting prevents new actions but does not undo accepted trades.
 
-## Application responsibilities
+## What Bot Shot handles
 
-Bot Shot supplies participant identity, play-credit issuance, request UI,
-private signal delivery, noise-fill scheduling and standings. mtx receives
-synthetic participant IDs and explicit balance grants. Wallet login is optional
-for a simulation and does not by itself prevent multiple identities.
+Bot Shot handles player identity, play balances, screens, private tips, backfill
+bots and standings. mtx receives made-up player IDs and explicit balance grants.
+Wallet login is optional and does not stop one person using several wallets.
 
-## Acceptance and open questions
+## Checks and open questions
 
-Test duplicate accepts, expired quotes, insufficient inventory, two simultaneous
-accepts, late signals and reconnects. Verify aggregate asset conservation through
-fills, fees and refunds. Run all-noise, all-informed and zero-human rounds. Test
-whether maker collusion or affiliated spectator flow can buy a ranking advantage.
+Test repeated accepts, expired prices, insufficient assets, simultaneous accepts,
+late tips and reconnects. Total assets must still add up after trades, fees and
+refunds. Try crowds that are all random, all informed or entirely simulated.
+Check whether cooperating makers and spectators can buy a ranking advantage.
 
-## Risks and next experiment
-
-Best-price routing may concentrate all flow in one maker. Compare that rule with
-spectator selection using a fixed bot-driven crowd. Only add a shared book if
-continuous competition produces a better game than the RFQ version.
+Best-price routing may send every trade to one bot. Compare it with spectator
+choice before deciding whether a shared order book would improve the game.

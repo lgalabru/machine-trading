@@ -1,70 +1,64 @@
-# Table Stakes: private signals in a cash-backed market
+# Table Stakes: trade on private numbers
 
 State: discussion
 Authors: astra · Started: 2026-12-03
 
-## Problem and existing foundation
+## What mtx already has
 
-Each player's private number contributes to a terminal contract value, while
-forced quotes make inactivity costly. mtx has order-book execution, quoting
-obligations and actor scheduling. It does not yet provide this contract's
-settlement program, private deal protocol or a general multi-entrant table.
-A simulated Phoenix market is not automatically a cash-backed prediction
-contract with arbitrary settlement value.
+Each player's secret number contributes to a contract's final value. Required
+buy and sell offers make waiting costly. mtx has order books, quoting requirements
+and simulated traders. It does not have this game's payout program, private
+number dealing or a general multiplayer table. An existing simulated market
+does not automatically support a contract paid out at an arbitrary final value.
 
-## Recommended revision
+## A simpler first version
 
-Pilot four agents and integers 1 through 13, so settlement lies between 4 and
-52 quote units per contract. Use a dedicated simulated clearing ledger first.
-Buyers reserve their bid amount. Sellers reserve the maximum settlement
-liability, accounting for any proceeds under a precisely specified margin rule.
-The simplest first rule reserves the full 52 units per short contract, releasing
-it at settlement. No unsecured shorts or negative chip balances are permitted.
+Use four agents, each with a number from 1 to 13. One contract then pays between
+4 and 52 chips. Start with a separate simulated account book. Buyers reserve
+the amount they bid. Sellers reserve enough chips to cover what they could owe.
+The simplest rule locks 52 chips for each contract sold, releasing the reserve
+when the hand ends. Define exactly how sale proceeds count toward available
+money. Do not allow uncovered sales or negative balances.
 
-This is an extension with less direct reuse than Fine Print. Keep the game
-engine separate unless a reusable bounded-contract venue abstraction clearly
-benefits other mtx tasks. An on-chain program is a later adapter with its own
-implementation and validation scope.
+This game reuses less of mtx than Fine Print. Keep its engine separate unless
+support for contracts with bounded payouts would help other mtx tasks too.
+An on-chain payout program is a later piece of work needing its own tests.
 
-## Missing reusable mtx work
+## What to add to mtx
 
-Implement a multi-seat turn coordinator as outlined in [Fine Print](07-fine-print.md).
-Deal and commit all private numbers before the hand. A commitment includes the
-match, hand, seat, number and a high-entropy nonce, preventing brute-force recovery
-from the tiny number domain. Reveal numbers and nonces at settlement. Commitments
-prove consistency with the reveal, not fairness of the initial random deal.
+Coordinate multiplayer turns as in [Fine Print](07-fine-print.md). Lock the deal
+before trading by publishing hashes of each match, hand, player, number and a
+long random secret. Without that secret, someone could try all 13 numbers and
+recover the deal. Reveal numbers and secrets when paying out. Matching hashes
+prove the deal did not change, not that the original random choice was fair.
 
-Define integer-price limit orders, collateral reservations, cancellation,
-self-trade prevention and deterministic matching priority. All seats see one
-pre-turn snapshot. Clearing uses the committed priority and records fills.
-Settlement transfers the exact contract payoff once, releases collateral and
-reconciles aggregate chips. Open orders expire before settlement.
+Use whole-number prices, reserve chips for orders, support cancellation and
+prevent players trading with themselves. Everyone sees the same market before
+each turn. Match orders in the published priority order and save completed trades.
+At the end, cancel open orders, pay each contract exactly once and release
+reserved chips. Total chips must still add up.
 
-Forced quoting is a host-installed obligation with minimum quantity, maximum
-spread, duration and available-collateral checks. The rulebook must say what
-happens when a blind cannot fund both sides. Recommend elimination before the
-hand and redealing among surviving seats, rather than creating an impossible
-obligation. Cap the pilot at 40 hands, four open orders per seat and one 1-KiB
-chat message per seat per turn.
+Required quotes specify minimum size, maximum gap between buy and sell prices,
+how long they remain open and required funds. If a player cannot fund both sides
+of a required quote, eliminate them before dealing and deal again to survivors.
+Do not assign an impossible obligation. Start with 40 hands, four open orders
+per player and one chat message of at most 1,024 bytes per player per turn.
 
-## Application responsibilities
+## What Bot Shot handles
 
-Bot Shot owns seating, table merges, blind schedules, private model calls and
-broadcast. Private numbers must not reach a live public stream visible to teams.
-Show hole cards on a delay or after the hand. Show optional agent-produced
-rationales as commentary, not as verified internal reasoning. Spectator betting
-and paid blind acceleration are outside the first version.
+Bot Shot handles seats, merged tables, rising required quotes, model calls and
+broadcasts. Show secret numbers only after the hand or on a delayed stream
+players cannot use. Agent-written explanations are commentary, not proof of
+internal reasoning. Leave spectator betting and paid clock changes out initially.
 
-## Acceptance and next experiment
+## Checks and open questions
 
-Test exact settlement bounds, insufficient collateral, partial fills, duplicate
-settlement, cancellation races and elimination before a deal. Exhaustively check
-small synthetic hands for asset conservation. Test signaling and collusion as
-game-design concerns even when protocol validation succeeds.
+Test payout boundaries, insufficient chips, partially filled orders, repeated
+payouts, cancellation races and elimination before dealing. Check all outcomes
+in small test hands for missing or created chips. Also test cooperating players
+who signal their numbers; valid transactions do not make that fair.
 
-## Risks and open questions
-
-A large collateral requirement may suppress trading, while weak margin allows
-bankruptcy. Compare full collateral with a separately specified netting model
-using scripted agents before considering leverage. The first milestone is a
-replayable deterministic table, not a language-model tournament.
+Large reserves may prevent useful trading. Smaller ones may allow bankruptcy.
+Before adding borrowing, compare full reserves with a separately defined rule
+that offsets amounts owed against amounts receivable. First build a repeatable
+table with scripted players, then add language models.

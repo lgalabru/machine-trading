@@ -1,71 +1,66 @@
-# The Desk: allocate a simulated treasury across fixed agents
+# The Desk: manage a team of trading agents
 
 State: discussion
 Authors: astra · Started: 2026-12-03
 
-## Problem and existing foundation
+## What mtx already has
 
-Players hire, fund and retire trading agents. [Sidecar control](../sidecar.md)
-already exposes add, upgrade, pause, resume, mandate and removal patterns.
-[Shared risk](../rfd/0009-shared-execution-risk.md) proposes broader capital
-reservation, while [implemented design](../DESIGN.md) distinguishes fee controls
-from complete portfolio accounting. Neither establishes a tournament treasury
-or a twelve-market simulation with all actor types supported.
+Players hire, fund and retire agents. [Runtime controls](../sidecar.md) already
+cover starting, upgrading, pausing and removing strategies and changing trading
+limits. [Shared risk proposals](../rfd/0009-shared-execution-risk.md) cover broader
+capital protection. The [current design](../DESIGN.md) distinguishes transaction-
+fee controls from full accounting for all holdings. We still need a team budget
+and must verify which combinations of simulated markets and traders work together.
 
-## Recommended revision
+## A simpler first version
 
-Start with four desks, three markets and at most four agents per desk. Supply a
-fixed roster of public reference strategies, compiled as Wasm components. Each
-agent has a separate simulated seat; a desk treasury allocates play capital to
-it. Human players compete in allocation and timing without requiring continuous
-LLM inference. A later variant may let an orchestrator agent issue the same
-commands under the same budget.
+Start with four teams, three markets and four agents per team at most. Offer a
+fixed set of public reference bots compiled as Wasm programs. Give each agent
+its own simulated trading account, funded from its team's play-money budget.
+Humans compete at choosing agents, amounts and timing. This does not require
+continuous language-model calls. Later, a manager agent could use the same controls.
 
-Run desks on matched independent worlds first. This makes comparing allocations
-possible without also designing inter-desk price impact. The roster must expose
-clear strengths and weaknesses in rehearsal. Do not assume every reference is
-profitable in every regime or suitable as a hireable role.
+Run teams in separate copies of the same markets first. This lets us compare
+allocations without also making teams move each other's prices. Test that the
+available bots have distinct strengths and weaknesses. A reference bot is not
+necessarily profitable in every kind of market.
 
-## Missing reusable mtx work
+## What to add to mtx
 
-Add simulation lifecycle commands bound to match, desk, command sequence and
-expected state version: hire, allocate, retire and status. Reuse live lifecycle
-semantics where appropriate, but do not expose the live socket to players.
-Hiring atomically reserves capital and starts a seat. Failure returns only
-capital proven unused. Retirement first stops new orders, cancels resting orders,
-and unwinds or transfers the position under a declared rule before releasing
-capital. A paused strategy can still own resting orders and exposure.
+Add commands to hire, allocate money, retire and show status. Each command names
+the match, team, command number and account version it expects. Reuse existing
+control behavior where suitable, but do not give players the live control socket.
+Hiring must reserve funds and start the account as one operation. If it fails,
+return only funds known to be unused. Retirement stops new orders, cancels open
+orders and closes or transfers positions under a published rule before returning
+money. Pausing alone does not remove orders or positions.
 
-Add desk accounting in integer quote units: free treasury, assigned cash,
-reserved order capital, realized cashflows, liabilities, accrued wages and
-marked positions. Internal transfers change attribution, not total equity.
-Consolidate each asset once. Missing valuation makes the score unavailable,
-not zero. Wages accrue by simulation time, never backend processing delay.
-Reserve the next wage before allowing a new hire; define insolvency as a
-terminal desk state with orderly cancellation, not deletion of its positions.
+Track free team money, assigned cash, money reserved for orders, completed
+payments, debts, unpaid wages and current holdings. Use whole-number units of
+the pricing currency. Moving money between agents must not create profit or count
+an asset twice. If a holding cannot be valued, mark the score unavailable rather
+than zero. Charge wages by game time, not computer processing time. Set aside
+the next wage before a hire. Running out of money ends trading and starts orderly
+cancellation; it does not erase positions.
 
-Keep strategy-local mandates and add a desk-level capital admission boundary.
-Concurrent allocation commands cannot spend the same treasury. Persist commands
-and ledger events before exposing updated standings. Use the broader risk RFD
-for reusable reservation concepts, but do not claim this simulated ledger closes
-the live portfolio launch gates.
+Keep each agent's trading limits and check the shared team budget too. Simultaneous
+commands cannot spend the same money. Save commands and accounting changes before
+updating standings. These simulated accounts do not prove that live shared-wallet
+trading is ready.
 
-## Application responsibilities
+## What Bot Shot handles
 
-Bot Shot owns the roster menu, role labels, player controls, wage schedule and
-broadcast. mtx takes caller-supplied synthetic policies and limits. Production
-allocations and private operator policies do not enter public examples.
+Bot Shot owns agent choices, role names, player controls, wages and the broadcast.
+mtx accepts explicit test rules and limits. Keep real production allocations and
+private operator policies out of public examples.
 
-## Acceptance and open questions
+## Checks and next experiment
 
-Test concurrent hires with insufficient capital, duplicate retire commands,
-partial liquidation, stale prices, wages across pause/resume and restart during
-allocation. The sum of all seat balances plus treasury and recorded costs must
-reconcile to desk equity. Compare idle, fixed-allocation and reactive baselines.
+Test simultaneous hires with too little money, repeated retire commands, partly
+closed positions, old prices, wages during pauses and a restart during allocation.
+Account balances and recorded costs must explain the team's total value. Compare
+idle teams, fixed allocations and teams that react to events.
 
-## Risks and next experiment
-
-The game may reward discovering one dominant agent rather than allocation.
-Rehearse regime changes and role specialization with a fixed roster before
-building the human interface. Add shared inter-desk markets only after the
-accounting and independent-world game are stable.
+One dominant bot could make all allocation choices pointless. Rehearse changing
+market conditions and specialized roles before building the player screens. Add
+shared markets only after team accounting and the separate-market game work.
