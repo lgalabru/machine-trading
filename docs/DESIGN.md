@@ -657,3 +657,13 @@ no new-buy quota and cannot change on reload. Partial sales conserve its remaini
 basis using the same integer accounting as acquired positions. Subsequent deposits
 still require explicit reconciliation. A read-only control status exposes the
 position and exact last receipt to sidecars without granting signing authority.
+
+
+## Operator policy context
+
+Private policy workers can supply bounded, sequence-bound input to inventory
+components through `mtxStrategyContext`. File IO runs outside the executor's
+admission path. An expired or mismatched context fails closed. The runtime's
+inventory and fee WAL, mandate checks and receipt reconciliation remain the
+execution authority. The [contract](CONTRACTS.md#scoped-operator-context)
+defines the envelope and the separate read-only quote utility.

@@ -103,6 +103,14 @@ impl Authority {
             .collect()
     }
 
+    pub(super) fn inventory_registration_times(&self) -> std::collections::BTreeMap<String, u64> {
+        self.state
+            .cycles
+            .values()
+            .map(|cycle| (cycle.strategy.clone(), cycle.registered_ms))
+            .collect()
+    }
+
     pub fn inventory_registered_ms(&self, wallet: Pubkey) -> Result<u64, String> {
         self.state
             .cycles
@@ -505,6 +513,8 @@ mod tests {
         let wallet = Pubkey::new_from_array(policy().wallet);
         let mut reads = super::super::super::inventory_route::PositionReads {
             inner: Box::new(LocalOnlyReads),
+            strategy: "first".into(),
+            context_path: None,
             risk: authority.clone(),
             wallet,
         };

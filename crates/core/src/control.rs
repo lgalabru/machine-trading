@@ -84,6 +84,9 @@ fn is_no_path(path: &std::path::Path) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InventoryProfile {
+    /// Optional operator-published context. This is input, never transaction authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening: Option<crate::inventory_cycle::OpeningPosition>,
     pub cycle: crate::inventory_cycle::Policy,

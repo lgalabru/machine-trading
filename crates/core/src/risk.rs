@@ -503,6 +503,8 @@ pub struct FeeRiskStatus {
 /// Operational evidence, separate from durable economic accounting.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeeRiskMonitoring {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_registered_ms: Option<std::collections::BTreeMap<String, u64>>,
     /// Durable inventory views keyed by strategy, absent on older runtimes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inventory_cycles:

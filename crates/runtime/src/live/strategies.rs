@@ -880,6 +880,11 @@ impl Ctx {
                     inner: self.reads(),
                     risk: self.risk_authority().map_err(|error| error.error)?,
                     wallet: strategy.authority,
+                    strategy: spec.name.clone(),
+                    context_path: pools_spec
+                        .inventory
+                        .as_ref()
+                        .and_then(|profile| profile.context_path.clone()),
                 })
             } else {
                 self.reads()
@@ -3746,6 +3751,7 @@ mod tests {
         let settlement = mtx_kit::protocols::USDC_MINT;
         let bridge = super::super::roundtrip::WRAPPED_SOL_MINT;
         let profile = InventoryProfile {
+            context_path: None,
             opening: None,
             cycle: Policy {
                 wallet: [1; 32],

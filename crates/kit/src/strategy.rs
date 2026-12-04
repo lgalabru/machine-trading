@@ -368,6 +368,7 @@ pub struct Position {
 /// the node's own state. The grader answers the same list.
 pub const RPC_METHODS: &[&str] = &[
     "mtxInventoryPosition",
+    "mtxStrategyContext",
     "getAccountInfo",
     "getBalance",
     "getBlock",

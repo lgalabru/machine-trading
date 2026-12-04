@@ -39,6 +39,8 @@ pub struct PositionReads {
     pub inner: Box<dyn crate::host::Reads>,
     pub risk: Arc<Mutex<super::risk::Authority>>,
     pub wallet: Pubkey,
+    pub strategy: String,
+    pub context_path: Option<std::path::PathBuf>,
 }
 
 #[async_trait::async_trait]
@@ -48,6 +50,27 @@ impl crate::host::Reads for PositionReads {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        if method == "mtxStrategyContext" {
+            if params != serde_json::json!([]) {
+                return Err("strategy context takes no parameters".into());
+            }
+            let path = self
+                .context_path
+                .clone()
+                .ok_or("operator context is not configured")?;
+            let context = tokio::task::spawn_blocking(move || super::operator_context::read(&path))
+                .await
+                .map_err(|_| "context reader failed")??;
+            let risk = self.risk.lock().expect("risk poisoned");
+            let position = risk.inventory_cycle(self.wallet)?.status();
+            context.validate(
+                &self.strategy,
+                self.wallet.to_bytes(),
+                position.sequence,
+                super::roundtrip::now_ms()?,
+            )?;
+            return Ok(context.payload);
+        }
         if method != "mtxInventoryPosition" {
             return self.inner.rpc(method, params).await;
         }

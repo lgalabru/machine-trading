@@ -322,6 +322,7 @@ impl Authority {
             .values()
             .filter(|r| r.fee_paid_lamports.is_none())
             .count() as u32;
+        monitoring.inventory_registered_ms = Some(self.inventory_registration_times());
         monitoring.pending_max = self.state.config.pending_max;
         monitoring.transaction_fee_lamports_max = self.state.config.transaction_fee_lamports_max;
         monitoring.storage_fault = self.store.is_failed();

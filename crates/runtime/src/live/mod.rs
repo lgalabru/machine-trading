@@ -23,6 +23,7 @@ pub mod feed;
 pub mod inventory_route;
 pub mod journal;
 pub mod lending;
+mod operator_context;
 pub mod perp;
 pub mod pooldesk;
 pub mod pools;

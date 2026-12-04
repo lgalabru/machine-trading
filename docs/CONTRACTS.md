@@ -671,3 +671,28 @@ caller must allocate exactly that many container CPUs and at least 2 GiB per
 worker plus 4 GiB overhead. The adapter refuses agent environments and scripts
 without exactly one `--jobs 4` and one `--anchor-jobs 4`. Only those two values
 change. Recovery does not change the draw, session count, strategy or scoring.
+
+
+## Scoped operator context
+
+An inventory profile may set `context_path` to an absolute regular JSON file.
+`mtxStrategyContext` takes exactly `[]`. The host never forwards this virtual
+method to an external RPC. It reads at most 32 KiB and rejects symlinks on Unix.
+The envelope contains `strategy`, `wallet`, `sequence`, `observed_ms`,
+`expires_ms` and `payload`. The first three must match the running strategy and
+current inventory cycle. The lifetime is at most 1000 ms. Future or expired
+contexts fail closed. Operators publish by atomic rename.
+
+The returned payload is advisory input. It grants no signing, wallet selection,
+fee capacity or mandate exception. The host independently quotes and admits
+all resulting orders. Monitoring exposes `inventory_registered_ms` so operator
+holding periods survive a restart. Pool session metadata includes
+`base_decimals` and `quote_decimals` alongside mint identities.
+
+`cargo run -p mtx-runtime --example inventory_quote -- RPC_URL INVENTORY_VENUE
+SETTLEMENT_VENUE buy|sell SOURCE_UNITS_MAX DEPTH_SETTLEMENT_UNITS
+ALTERNATE_SOURCE_UNITS` produces read-only quotes for an inventory/bridge and
+bridge/settlement route. Zero alternate size skips that quote. The initial
+adapter accepts six/nine/six decimal routes, bounds all inputs, batches each
+pair of reads and reuses snapshots across sizes. It has no signer or send path.
+The caller must check quote age, all-in costs, identities and executable depth.
