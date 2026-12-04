@@ -807,3 +807,36 @@ receive the completed benchmark without relabeling its results. Trial rewards
 remain unchanged. Prime's mean trial reward is distinct from the official
 `benchmark_score`, which averages recorded task scores after task-level raw
 aggregation and clamping. Both are retained, with the per-task scores in metadata.
+
+
+## Benchmark publication acceptance
+
+A result archive upload is not a completed publication. We commit a version map
+in `bench/publications/<public-version>.json` before uploading. It names the
+immutable source release, Prime package, Harbor documentation revision and
+leaderboard. New benchmark and source versions must match. Only the historical
+`17.0.0` archive maps to public `0.17.0`; documentation packages may have a patch
+version without changing the measured task digests.
+
+`ops/publication/run.py` reads the pinned result table and verifies Harbor task
+pins and scores, the generated Hugging Face card, every Prime model and sample,
+and the live Pages data and viewer. The official score remains the mean of
+clamped task means. Prime's native mean trial reward is checked separately.
+Missing cost data stays missing and must agree with the immutable source.
+
+Each stage writes an atomic receipt. Completion requires all five stages.
+Reruns revalidate remote evidence and reuse existing evaluations. Repair mode
+refreshes the generated card and imports missing Prime evaluations. It never
+starts inference. Missing Harbor publication or conflicting immutable evidence
+fails acceptance and needs an explicit corrected publication plan. We do not
+silently replace measured evidence or mutate immutable package versions.
+
+The protected `Benchmark publication acceptance` workflow runs after relevant
+main changes and successful Specs deployments. Receipts are retained as CI
+artifacts. Pages keeps an in-progress deployment alive and caches exported data
+by manifest and exporter inputs. UI changes refresh the viewer over that cache
+and validate the export before deployment. A first cache miss still rebuilds
+historical exports. This pipeline does not implement distributed trial claims
+or replace worker-level graceful drain and resume.
+
+See [ADR 0030](adr/0030-verify-publication-through-readback.md).

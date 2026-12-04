@@ -1,0 +1,98 @@
+name: Benchmark publication acceptance
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'bench/results/**/release.json'
+      - 'bench/publications/**'
+      - 'bench/cards/**'
+      - 'bench/prime/README.md'
+      - 'bench/tasks/README.md'
+      - 'ops/publication/**'
+      - 'ops/prime/**'
+      - 'crates/cli/src/tables.rs'
+      - '.github/workflows/publication.yml'
+  workflow_run:
+    workflows: [Specs]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Public benchmark version; empty checks all publication plans
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# Share the lock with manual Prime publication. Never cancel a sample upload.
+concurrency:
+  group: prime-publication
+  cancel-in-progress: false
+
+jobs:
+  accept:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: bench
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install pinned publication tools
+        run: |
+          uv tool install --python 3.13 prime==0.30.0
+          uv tool install --python 3.13 harbor==0.25.0
+          uv tool install --python 3.13 huggingface-hub==2.4.0
+      - name: Validate plans and publication failure paths
+        run: |
+          python3 -m unittest discover -s ops/publication/tests
+          "$(uv tool dir)/prime/bin/python" -m unittest discover -s ops/prime/tests
+      - name: Install build libraries
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev clang libclang-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: Build card renderer
+        run: cargo build --release --locked -p mtx-cli
+      - name: Reconcile and verify every destination
+        env:
+          PRIME_API_KEY: ${{ secrets.PRIME_API_KEY }}
+          PRIME_TEAM_ID: ${{ vars.PRIME_TEAM_ID }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          PRIME_DISABLE_VERSION_CHECK: '1'
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "$VERSION" ]; then args+=(--version "$VERSION"); fi
+          "$(uv tool dir)/prime/bin/python" ops/publication/run.py \
+            --repair --mtx "$PWD/target/release/mtx" \
+            --receipts "$RUNNER_TEMP/publication-receipts" --wait-pages 2700 "${args[@]}"
+      - name: Publication evidence
+        if: always()
+        env:
+          RECEIPTS: ${{ runner.temp }}/publication-receipts
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
+              output.write('## Publication acceptance\n\n')
+              files = sorted(Path(os.environ['RECEIPTS']).glob('*.json'))
+              if not files:
+                  output.write('Not verified: the pipeline did not reach acceptance.\n')
+              for path in files:
+                  data = json.loads(path.read_text())
+                  output.write(f"### {path.stem}: {data['state']}\n\n")
+                  for name, stage in data['stages'].items():
+                      output.write(f"- {name}: {stage['state']}\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: publication-receipts
+          path: ${{ runner.temp }}/publication-receipts/*.json
+          if-no-files-found: warn

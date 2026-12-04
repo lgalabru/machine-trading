@@ -99,6 +99,8 @@ jobs:
           node --check "$RUNNER_TEMP/viewer.js"
       - name: Benchmark viewer preserves historical scores
         run: node bench/test_review.mjs
+      - name: Publication plans and failure paths
+        run: python3 -m unittest discover -s ops/publication/tests
       - name: Bounded read-only account observer
         run: python3 -m unittest discover -s ops/observer -p 'test_*.py'
       - name: Scenarios carry a reference baseline
@@ -451,7 +453,8 @@ jobs:
         # the world waits for each bot's turn, so the oracle (the reference
         # itself) scores 0.5 before risk charges under the single scorer.
         run: |
-          export MTX_EVAL_SEED="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          MTX_EVAL_SEED="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          export MTX_EVAL_SEED
           harbor run -y -p bench/tasks/flash-crash-nvda -a oracle -o jobs
           reward_file="$(find jobs -name reward.json | head -1)"
           jq -e '

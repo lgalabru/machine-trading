@@ -1032,9 +1032,11 @@ review path:
 # Publish a finished batch: upload it to the results dataset (needs hf and
 # HF_TOKEN) and write bench/results/<version>/release.json, to commit.
 publish batch version:
+    python3 -I ops/publication/plan.py --source-version {{version}}
     [ ! -e "{{batch}}/.quarantined" ] || { echo "{{batch}} is quarantined: a provider key is in its files"; exit 1; }
     [ -e "{{batch}}/.scan-passed" ] || { echo "{{batch}} has no clean key scan (.scan-passed); run: python3 -I bench/harness/models.py scan {{batch}}"; exit 1; }
     cargo run --release -q -- bench publish {{batch}} {{version}}
+    @echo "Archive uploaded. Commit and merge the manifest to trigger publication acceptance and Pages deployment."
 
 # Compare two releases task by task, as in `just compare 0.9.0...0.8.0`.
 compare range:
@@ -1288,3 +1290,7 @@ agave:
     MTX_TEST_GEYSER_PLUGIN="$PWD/${CARGO_TARGET_DIR:-target}/debug/$lib" \
       cargo test -p mtx-grader --test agave -- --ignored
     cargo test -p mtx-runtime --features live --test tpu -- --ignored
+
+# One end-to-end publication check. Repairs public metadata/imports, never runs models.
+publication version:
+    "$(uv tool dir)/prime/bin/python" ops/publication/run.py --version {{version}} --repair --mtx target/release/mtx --receipts jobs/publication --wait-pages 2700

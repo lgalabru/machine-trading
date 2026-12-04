@@ -888,7 +888,7 @@ at the exact launch commit. The canary currently covers proxy tests, Hermes
 installation, oracle grading and checkpoint replay. Publisher credential checks
 do not establish successful publication or deployed-site parity.
 
-B13, B14, B15, B17 and B19 remain open: distributed claims, reusable reconciliation,
+At the initial audit, B13, B14, B15, B17 and B19 remained open: distributed claims, reusable reconciliation,
 resumable publication, immutable static-export caching and stage-specific ETA.
 Do not describe the next release as fully automated until those closure criteria
 have evidence. Existing graceful drain and resume operate per managed job.
@@ -921,3 +921,21 @@ Ergo's USD 32.55 and Neon's USD 209.48 are recorded lower bounds, with complete
 costs for 30/35 and 34/35 attempts respectively. Do not call either a full-run
 price or use them for exact cost-efficiency ratios. The post should link to
 inspectable strategies and label the task-specialist comparison descriptive.
+
+
+## Benchmark publication acceptance follow-up (2026-12-04)
+
+B15 now has a version plan, atomic per-stage receipts and readback of Harbor,
+Hugging Face, Prime and Pages. The initial real audit verified all 15 Prime
+models and 525 samples, including neon, but correctly rejected the stale live
+viewer. Repair mode refreshes the card and imports missing evaluations without
+inference. Harbor writes and conflicting immutable records remain explicit
+prerequisites rather than automatic repair actions.
+
+B17 now has an immutable export cache and a separate viewer refresh. Specs no
+longer cancels an export on each push. Deployment and cache performance still
+need hosted evidence; local tests alone do not close that operational issue.
+B13, B14 and B19 remain open: distributed claims, reusable trial reconciliation
+and stage-specific ETA. Prime result imports do not prove hosted runtime parity.
+
+See [ADR 0030](adr/0030-verify-publication-through-readback.md).

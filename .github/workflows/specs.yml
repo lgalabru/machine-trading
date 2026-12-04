@@ -11,9 +11,9 @@ name: Specs
 on:
   push:
     branches: [main]
-    paths: ["specs/**", "bench/results/**", "crates/**", "Cargo.lock", ".github/workflows/specs.yml"]
+    paths: ["specs/**", "bench/results/**", "crates/**", "Cargo.lock", ".github/workflows/specs.yml", "bench/refresh_viewer.py", "bench/check_export.py"]
   pull_request:
-    paths: ["specs/**", "bench/results/**", "crates/**", "Cargo.lock", ".github/workflows/specs.yml"]
+    paths: ["specs/**", "bench/results/**", "crates/**", "Cargo.lock", ".github/workflows/specs.yml", "bench/refresh_viewer.py", "bench/check_export.py"]
   workflow_dispatch:
 
 permissions:
@@ -21,7 +21,8 @@ permissions:
 
 concurrency:
   group: specs-${{ github.ref }}
-  cancel-in-progress: true
+  # Let a long export finish; queued pushes collapse to the newest pending run.
+  cancel-in-progress: false
 
 jobs:
   site:
@@ -39,16 +40,30 @@ jobs:
           npm ci
           npm run build
           node ../../bench/test_review.mjs
+      - name: Restore immutable benchmark data
+        id: benchmark-cache
+        uses: actions/cache@v4
+        with:
+          path: specs/site/_site/bench
+          # HTML and dataset-card text do not change exported API data.
+          key: benchmark-export-v1-${{ runner.os }}-${{ hashFiles('bench/results/**/release.json', 'crates/cli/src/review.rs', 'crates/cli/src/publish.rs', 'crates/cli/src/store.rs', 'crates/cli/src/compact.rs', 'crates/cli/src/versions.rs', 'crates/cli/Cargo.toml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
       - name: Install system dependencies
+        if: steps.benchmark-cache.outputs.cache-hit != 'true'
         run: sudo apt-get update && sudo apt-get install -y libudev-dev clang libclang-dev
       - name: Install the Rust toolchain
+        if: steps.benchmark-cache.outputs.cache-hit != 'true'
         # rust-toolchain pins it.
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
+        if: steps.benchmark-cache.outputs.cache-hit != 'true'
       - name: Export the benchmark
+        if: steps.benchmark-cache.outputs.cache-hit != 'true'
         run: |
           cargo build --release --locked -p mtx-cli
           target/release/mtx bench export specs/site/_site/bench --site https://lgalabru.github.io/machine-trading
+      - name: Refresh viewer and validate restored data
+        run: |
+          python3 bench/refresh_viewer.py specs/site/_site/bench
           python3 bench/check_export.py specs/site/_site/bench
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
