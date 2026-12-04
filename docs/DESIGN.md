@@ -582,3 +582,10 @@ round-trip profile. Route verification, shared fee admission and receipt reading
 must be connected before a control API can enable an inventory strategy. Operator
 signals, allocations and production identities remain outside MTX. See the
 [inventory-cycle contract](CONTRACTS.md#inventory-cycle-transition-kernel).
+
+The bounded observer also supports prospective finalized transaction collection
+through `ops/observer/transactions.py`. Cursor advancement follows durable
+transaction evidence, with explicit gaps on missing history or oversized
+backlogs. `swaps.py` decodes exact DAMM v2 CPI events and tags configured
+operator signers. It supplies raw observations, not completed signal bars or
+trading authority. Configuration and archives remain operator-owned.

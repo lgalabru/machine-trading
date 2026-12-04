@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Bounded finalized pool transaction archive with durable pagination checkpoints."""
+import argparse
+import json
+import signal
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import accounts
+import swaps
+
+# At most 200 signatures per poll; overflowing stops the poll without advancing.
+PAGE_SIZE = 50
+PAGES_MAX = 4
+# Bound operator exclusions independently from the transaction account-key bound.
+EXCLUSIONS_MAX = 32
+# Each RPC has a ten-second deadline; admit no new RPC after 45 seconds.
+POLL_SECONDS_MAX = 45
+
+
+class ArchiveError(RuntimeError):
+    pass
+
+
+def write(file, record):
+    try:
+        accounts.write_record(file, record)
+    except (OSError, ValueError) as error:
+        raise ArchiveError("archive write failed") from error
+
+
+def config(raw):
+    if set(raw) != {"rpc_url", "pool", "excluded_signers", "interval_seconds", "samples_max"}:
+        raise ValueError("invalid transaction observer configuration")
+    excluded = raw["excluded_signers"]
+    if not isinstance(excluded, list) or len(excluded) > EXCLUSIONS_MAX:
+        raise ValueError("invalid operator exclusions")
+    accounts.config({"rpc_url": raw["rpc_url"], "accounts": [raw["pool"], *excluded],
+                     "interval_seconds": raw["interval_seconds"], "samples_max": raw["samples_max"]})
+    return raw
+
+
+def rpc(settings, method, params):
+    request = urllib.request.Request(settings["rpc_url"], data=json.dumps({
+        "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+    }).encode(), headers={"Content-Type": "application/json"})
+    with accounts.request_deadline(), urllib.request.urlopen(request, timeout=accounts.REQUEST_SECONDS_MAX) as response:
+        data = response.read(accounts.RESPONSE_BYTES_MAX + 1)
+    if len(data) > accounts.RESPONSE_BYTES_MAX:
+        raise ValueError("RPC response too large")
+    wire = json.loads(data)
+    if not isinstance(wire, dict) or type(wire.get("id")) is not int or wire["id"] != 1 or "error" in wire or "result" not in wire:
+        raise ValueError("invalid RPC reply")
+    return wire["result"]
+
+
+def signature(value):
+    return isinstance(value, str) and len(swaps.decode58(value, 64)) == 64
+
+
+def signatures(settings, cursor, reader):
+    result, before, seen = [], None, set()
+    for _ in range(PAGES_MAX):
+        options = {"commitment": "finalized", "limit": PAGE_SIZE}
+        if before is not None:
+            options["before"] = before
+        page = reader(settings, "getSignaturesForAddress", [settings["pool"], options])
+        if not isinstance(page, list) or len(page) > PAGE_SIZE:
+            raise ValueError("invalid signature page")
+        for item in page:
+            if not isinstance(item, dict) or not signature(item.get("signature")) or not accounts.integer(item.get("slot"), 1, 2**64-1):
+                raise ValueError("invalid signature observation")
+            key = item["signature"]
+            if key == cursor:
+                return result
+            if key in seen:
+                raise ValueError("repeated signature page")
+            seen.add(key)
+            result.append(item)
+        if cursor is None or len(page) < PAGE_SIZE:
+            if cursor is not None:
+                raise ValueError("previous cursor missing from finalized history")
+            return result
+        before = page[-1]["signature"]
+    raise ValueError("signature backlog exceeds poll bound")
+
+
+def poll(settings, cursor, file, stop, reader=rpc):
+    deadline = time.monotonic() + POLL_SECONDS_MAX
+    def bounded_reader(configured, method, params):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("poll deadline exceeded")
+        return reader(configured, method, params)
+    newest = signatures(settings, cursor, bounded_reader)
+    if not newest:
+        return cursor
+    if cursor is None:
+        # Start a prospective observation window. Do not fabricate a historical baseline.
+        head = newest[0]
+        write(file, {"kind": "baseline", "through_signature": head["signature"],
+                                     "through_slot": head["slot"], "captured_ms": time.time_ns() // 1_000_000})
+        return head["signature"]
+    for item in reversed(newest):
+        if stop.is_set():
+            return cursor
+        key = item["signature"]
+        wire = bounded_reader(settings, "getTransaction", [key, {"commitment": "finalized", "encoding": "json", "maxSupportedTransactionVersion": 0}])
+        if not isinstance(wire, dict) or wire.get("slot") != item["slot"]:
+            raise ValueError("missing transaction or slot mismatch")
+        events = swaps.transaction(wire, key, settings["pool"], settings["excluded_signers"])
+        write(file, {"kind": "transaction", "signature": key, "slot": item["slot"],
+                                     "events": events, "evidence": wire})
+    head = newest[0]
+    write(file, {"kind": "checkpoint", "through_signature": head["signature"],
+                                 "through_slot": head["slot"], "captured_ms": time.time_ns() // 1_000_000})
+    return head["signature"]
+
+
+def restore(file):
+    file.seek(0)
+    cursor = None
+    # Archive size is checked before entry; bound every individual read as well.
+    for _ in range(accounts.ARCHIVE_BYTES_MAX):
+        line = file.readline(accounts.RESPONSE_BYTES_MAX + accounts.HEADER_BYTES_MAX + 1)
+        if not line:
+            return cursor
+        if not line.endswith(b"\n") or len(line) > accounts.RESPONSE_BYTES_MAX + accounts.HEADER_BYTES_MAX:
+            raise ValueError("invalid archive record")
+        record = json.loads(line)
+        if record.get("kind") in ("checkpoint", "baseline"):
+            if not signature(record.get("through_signature")):
+                raise ValueError("invalid saved cursor")
+            cursor = record["through_signature"]
+    raise ValueError("archive record limit reached")
+
+
+def collect(settings, output, stop, reader=rpc):
+    metadata = {"kind": "transaction_manifest", "version": 1, "commitment": "finalized",
+                "pool": settings["pool"], "excluded_signers": settings["excluded_signers"],
+                "program": swaps.PROGRAM, "interval_seconds": settings["interval_seconds"]}
+    counts = {"polls": 0, "unavailable": 0}
+    with accounts.archive(output, settings, metadata) as file:
+        cursor = restore(file)
+        for index in range(settings["samples_max"]):
+            if stop.is_set():
+                break
+            started = time.monotonic()
+            try:
+                cursor = poll(settings, cursor, file, stop, reader)
+                counts["polls"] += 1
+            except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+                # Keep the prior cursor. A partial batch replays by signature/event index.
+                write(file, {"kind": "unavailable", "error_type": type(error).__name__,
+                                             "captured_ms": time.time_ns() // 1_000_000})
+                counts["unavailable"] += 1
+            if index + 1 < settings["samples_max"]:
+                stop.wait(max(0, settings["interval_seconds"] - (time.monotonic() - started)))
+    return counts
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    with args.config.open("rb") as file:
+        data = file.read(accounts.CONFIG_BYTES_MAX + 1)
+    if len(data) > accounts.CONFIG_BYTES_MAX:
+        raise ValueError("configuration exceeds bound")
+    settings = config(json.loads(data))
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    print(json.dumps(collect(settings, args.output, stop)))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, ArchiveError) as error:
+        print(json.dumps({"status": "failed", "error_type": type(error).__name__}))
+        raise SystemExit(1) from None

@@ -142,8 +142,8 @@ def write_record(file, record):
 
 
 @contextlib.contextmanager
-def archive(path, settings):
-    metadata = {"kind": "manifest", "version": 1, "commitment": "finalized",
+def archive(path, settings, metadata=None):
+    metadata = dict(metadata) if metadata is not None else {"kind": "manifest", "version": 1, "commitment": "finalized",
                 "accounts": settings["accounts"], "interval_seconds": settings["interval_seconds"]}
     # Endpoint credentials never enter the archive or logs.
     metadata["source_digest"] = hashlib.sha256(json.dumps(metadata, sort_keys=True).encode()).hexdigest()

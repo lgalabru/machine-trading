@@ -25,3 +25,30 @@ the snapshots and distinguish gaps, repeated slots and pool configuration change
 
 Run `python3 -m unittest discover -s ops/observer -p 'test_*.py'` for deterministic
 tests of read-only requests, bounds, archive locking/recovery and error redaction.
+
+## Finalized pool transactions
+
+`transactions.py --config <private.json> --output <private.jsonl>` starts a
+prospective DAMM v2 observation window. Configuration fields are `rpc_url`,
+`pool`, `excluded_signers`, `interval_seconds`, and `samples_max`. Bounds match
+the account worker. No credentials or configured identities are built into MTX.
+
+Each poll reads at most four pages of 50 finalized signatures. It retrieves
+exact finalized transactions, verifies slot and signature identity, decodes
+program-owned `EvtSwap2` CPI events, and archives both events and raw evidence.
+Amounts are decimal strings in raw token units. Operator-signed transactions
+are tagged for exclusion, never discarded from audit evidence. Maximum poll
+work is 45 seconds plus one ten-second in-flight request.
+
+The baseline marks the start of observation, not a completed historical scan.
+A checkpoint follows the entire batch. A failed batch retains the previous
+cursor; consumers must deduplicate by signature and event index. Missing
+history or an excessive backlog emits unavailable evidence and does not skip
+forward. Storage errors are fatal. Archives share the account observer's
+128 MiB cap, private permissions, exclusive lock and fsync policy.
+
+These records are not OHLCV bars or USDC-valued volume. A consumer must verify
+mint identity and units, provide a coherent quote-currency conversion, reject
+coverage gaps and construct completed bars before using them for signals.
+
+Run all checks with `python3 -m unittest discover -s ops/observer`.
