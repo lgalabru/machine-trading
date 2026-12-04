@@ -64,6 +64,6 @@ Rust callers use these replacements; there are no parallel aliases:
 | `definition.instrument-and-mandate` | `definition.position-and-market-contract` |
 
 The definition step's MCP value is now `position-and-market-contract` too.
-See [concepts](../specs/concepts.md) for the distinction. Published instrument
+See [concepts](../../specs/concepts.md) for the distinction. Published instrument
 page URLs redirect to their position or market profile; update source links to
 the canonical paths.

@@ -8,7 +8,7 @@
 # instrument's opening hour (09:31-10:30 New York) with the calibration's own
 # jump rule (a 1 m regular-hours return beyond 5 robust sigmas of the trailing
 # hour). The realism gate's `stated_regime_bound` check fails a spec that
-# states more. The numbers are the table in docs/market-calibration.md
+# states more. The numbers are the table in docs/reference/market-calibration.md
 # ("Measured reference values"), from calibration/ JUMP_REGIME_MEASUREMENT
 # (Phoenix 1 m mark candles in the fitter's archives, which end 2026-11-12;
 # SPCX's ends 2026-11-10). `earnings_per_hour` is the allowance for a spec
@@ -23,7 +23,7 @@ abs_size_median_pct = 0.305
 abs_size_p90_pct = 0.533
 measured_from = "2026-06-10"
 measured_through = "2026-11-12"
-source = "docs/market-calibration.md, Measured reference values (opening hour, NVDA row); Phoenix NVDA 1 m mark candles"
+source = "docs/reference/market-calibration.md, Measured reference values (opening hour, NVDA row); Phoenix NVDA 1 m mark candles"
 
 [tsla]
 per_hour = 3.9
@@ -32,7 +32,7 @@ abs_size_p90_pct = 0.652
 earnings_per_hour = 6.7
 measured_from = "2026-06-17"
 measured_through = "2026-11-12"
-source = "docs/market-calibration.md, Measured reference values (opening hour, TSLA row; 6.7 an hour is the opening hour of the three earnings-reaction days, 3 hours of data); Phoenix TSLA 1 m mark candles"
+source = "docs/reference/market-calibration.md, Measured reference values (opening hour, TSLA row; 6.7 an hour is the opening hour of the three earnings-reaction days, 3 hours of data); Phoenix TSLA 1 m mark candles"
 
 [spy]
 per_hour = 1.0
@@ -40,7 +40,7 @@ abs_size_median_pct = 0.091
 abs_size_p90_pct = 0.153
 measured_from = "2026-09-09"
 measured_through = "2026-11-12"
-source = "docs/market-calibration.md, Measured reference values (opening hour, SPY row); Phoenix SPY 1 m mark candles"
+source = "docs/reference/market-calibration.md, Measured reference values (opening hour, SPY row); Phoenix SPY 1 m mark candles"
 
 [qqq]
 per_hour = 1.4
@@ -48,7 +48,7 @@ abs_size_median_pct = 0.138
 abs_size_p90_pct = 0.257
 measured_from = "2026-09-09"
 measured_through = "2026-11-12"
-source = "docs/market-calibration.md, Measured reference values (opening hour, QQQ row); Phoenix QQQ 1 m mark candles"
+source = "docs/reference/market-calibration.md, Measured reference values (opening hour, QQQ row); Phoenix QQQ 1 m mark candles"
 
 [spcx]
 per_hour = 2.75
@@ -56,4 +56,4 @@ abs_size_median_pct = 0.556
 abs_size_p90_pct = 1.003
 measured_from = "2026-06-12"
 measured_through = "2026-11-10"
-source = "docs/market-calibration.md, Measured reference values (opening hour, SPCX row); Phoenix SPCX 1 m mark candles"
+source = "docs/reference/market-calibration.md, Measured reference values (opening hour, SPCX row); Phoenix SPCX 1 m mark candles"

@@ -402,7 +402,7 @@ and `score_*`. A failed headline writes no grade report or reward. A failed diag
 retain session evidence with `scoring_refused` and no score fields. Old report
 formats are refused by rescoring with an explicit migration error. The
 scoring-spec hash identifies the formula and parameters; it is not a selector
-for an older implementation. See [migration](scoring-migration.md).
+for an older implementation. See [migration](reference/scoring-migration.md).
 
 ## Submission and report states
 

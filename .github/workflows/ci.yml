@@ -101,7 +101,7 @@ jobs:
           # A v1 scenario keeps both at its top; a v2 one (`"schema": 2`)
           # keeps the baseline in `scoring` and the path in `market_model`.
           # A lending session has no path: its prices move through its
-          # oracle feeds (docs/scenario-format.md).
+          # oracle feeds (docs/reference/scenario-format.md).
           baseline='if .schema == 2 then .scoring.reference_pnl_usd else .reference_pnl_usd end'
           moves='if .schema == 2 then ((.market_model.path | length > 0) or (.venues.lending != null)) else (.path | length > 0) end'
           for f in bench/tasks/*/environment/practice/*.json; do

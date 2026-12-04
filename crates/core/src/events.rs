@@ -1,4 +1,4 @@
-//! What a live runtime tells a sidecar as it happens (`docs/sidecar.md`):
+//! What a live runtime tells a sidecar as it happens (`docs/reference/sidecar.md`):
 //! a stream of [`Event`]s, one JSON object a line, pushed on the runtime's
 //! event socket to every connection, beside the control socket's commands
 //! ([`crate::control`]).

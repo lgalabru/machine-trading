@@ -37,7 +37,7 @@ Edit and add skills at the canonical root path.
 PumpSwap execution is planned, not implemented. The first milestone is a
 bounded buy and sell on a pinned Surfpool fixture, before trading across
 graduation. [RFD 0011](rfd/0011-bounded-pumpswap-execution.md) defines the
-scope; the [validation guide](pumpswap-validation.md) defines the evidence
+scope; the [validation guide](reference/pumpswap-validation.md) defines the evidence
 needed before enabling an adapter. The existing mandate schema is
 unchanged. Execution requirements complement its outcome limits.
 
@@ -83,8 +83,8 @@ ledger. Maintained totals are independently checked during recovery. A durable
 append still precedes transmission. Measure that sync on the deployment disk;
 local arithmetic measurements do not establish end-to-end latency.
 
-Other runtime flows are documented in [the sidecar interface](sidecar.md) and
-[the transaction layer](tx-layer.md).
+Other runtime flows are documented in [the sidecar interface](reference/sidecar.md) and
+[the transaction layer](reference/tx-layer.md).
 
 The ignored durable and warmed-admission benchmarks separate storage latency
 from full gate latency. Select the ledger filesystem explicitly with `TMPDIR`;
@@ -444,7 +444,7 @@ reference and informed anchors. Diagnostic scores may substitute an analysis
 ceiling but cannot certify a task. The type separates those choices before
 scoring begins. Session aggregation does not compute a fallback reward.
 Reports and rescoring use the same scorer and retain a scoring-spec hash.
-See the [contract](CONTRACTS.md#scoring) and [migration](scoring-migration.md).
+See the [contract](CONTRACTS.md#scoring) and [migration](reference/scoring-migration.md).
 
 Submission is separate from execution. The runtime keeps a submitted signature
 while awaiting a receipt, and never counts it as landed merely because the
@@ -561,7 +561,7 @@ records before enabling public leaderboard visibility. Partial uploads fail
 without appending duplicate samples. Workflow concurrency serializes publishers;
 local operators must likewise run only one publisher at a time. Existing Prime
 versions with a different dataset digest fail instead of being overwritten.
-See [publication operations](development.md#prime-publication).
+See [publication operations](reference/development.md#prime-publication).
 
 ## Inventory-cycle recovery
 
@@ -717,7 +717,7 @@ flowchart LR
 Release and benchmark publication have approval gates. A constrained SSH
 dispatcher runs benchmark jobs; API keys stay outside the agent environment.
 [ADR 0002](adr/0002-bench-machine-over-ssh.md) records the dispatcher decision.
-[Development](development.md#automation) owns the commands, environment setup
+[Development](reference/development.md#automation) owns the commands, environment setup
 and operational instructions. The executable definitions are
 [release.yml](../.github/workflows/release.yml),
 [bench.yml](../.github/workflows/bench.yml) and

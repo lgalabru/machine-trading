@@ -240,7 +240,7 @@ Every field but `seed` has a default; `calibration` defaults to
 `mainnet-fees.20261113.43786520`.
 
 That is a v1 file's top-level field. A v2 file (`"schema": 2`, see
-`docs/scenario-format.md`) puts the same object in its `tx` section, as
+`docs/reference/scenario-format.md`) puts the same object in its `tx` section, as
 `"tx": { "layer": { ... } }`, beside `raw_sends`.
 
 - **`routes`.** `rpc` and `jito` are always there. `staked` exists only if
@@ -274,7 +274,7 @@ That is a v1 file's top-level field. A v2 file (`"schema": 2`, see
   whale's chunks land at once ([Trigger steps](#trigger-steps)). A spot
   session with one is refused: its seats don't send through the pool yet.
 - **Actors hooked on the bot's sends.** A front-runner with `on_send` (see
-  `docs/actors.md`) acts on each of the bot's sends as it arrives, just
+  `docs/reference/actors.md`) acts on each of the bot's sends as it arrives, just
   before it would land. Under the layer a send only enters the pool, and
   lands when a block takes it, so a scenario can't have both: it is
   refused when it loads, naming the actor. An actor competes under the
@@ -288,7 +288,7 @@ same pool (`TxEngine::submit` with a `sender`): a lending session's
 liquidators (`kamino-liquidator/<n>`) and its Scope keeper (`scope-keeper`),
 and an amm session's calm flow (`background`), cycle searchers
 (`cycle-searcher/<n>`) and pool searchers (`pool-searcher/<n>`), see
-`docs/actors.md`. Each entry carries its sender's name, and the builder
+`docs/reference/actors.md`. Each entry carries its sender's name, and the builder
 ranks every entry by the same rules, whoever sent it and whatever its
 kind ([Ranking](#ranking)): the slot it reached the leader in, then pay
 per requested unit, then the step it was sent in, then the seeded hash of
@@ -316,7 +316,7 @@ the layer's seed, keyed by its name, and its own `max_pending`.
 ## Trigger steps
 
 A scenario with triggers (an amm session's whale chunks,
-[ADR 0004](adr/0004-atomic-arbitrage-in-the-sheet.md)) ends a step on each
+[ADR 0004](../adr/0004-atomic-arbitrage-in-the-sheet.md)) ends a step on each
 (`crates/grader/src/trigger.rs`):
 
 1. **Where a step ends.** Each step ends when the chain reaches its last

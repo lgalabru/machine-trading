@@ -101,7 +101,7 @@ route's least profit.
 
 ## The benchmark's enforcer
 
-An `amm` session (`venues.amm` in a scenario, `docs/scenario-format.md`)
+An `amm` session (`venues.amm` in a scenario, `docs/reference/scenario-format.md`)
 runs on a snapshot that clones each pool with its `AmmConfig`, observation,
 bitmap extension, mints, vaults, and the initialized tick arrays within 12
 of the current one (`clone-pool`). The kit's quotes

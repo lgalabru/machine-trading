@@ -33,7 +33,7 @@ the missing information is already available through existing tools.
 Inspect task anchors alongside failures. The reference strategy is an anchor,
 not a ceiling. Proximity to it does not establish that improvement is exhausted.
 Some tasks still use interim hindsight bounds; preserve those qualifications
-from [grading.md](../grading.md) when interpreting headroom and score changes.
+from [grading.md](../reference/grading.md) when interpreting headroom and score changes.
 
 ### Candidate tooling
 

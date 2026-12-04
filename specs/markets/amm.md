@@ -106,7 +106,7 @@ What the grader and the kit implement of this profile (2026-11-21):
   the average.
 - **Valuation**: an `amm` session values the wallet's SOL at the scenario's
   reference price (`venues.amm.reference_usd`, moved by its path) and USDC
-  at a dollar, never at a pool's price (`docs/scenario-format.md`, "An amm
+  at a dollar, never at a pool's price (`docs/reference/scenario-format.md`, "An amm
   session").
 - **Routes**: an atomic group of swap lines is one transaction
   (`tx-options.atomic`); the last line's limit is the route's least

@@ -376,7 +376,7 @@ each release shipped them: the CLI was `mth` from 0.5.0 until it became
   - **`mtx bench review <path>`** browses a batch, a job or a trial;
     `mtx bench publish` keeps a batch's results in `bench/results/<version>`,
     and `mtx bench compare <a>...<b>` compares two (see
-    [docs/development.md](../../docs/development.md)).
+    [docs/reference/development.md](../../docs/reference/development.md)).
 
 - **0.9.0.** Grades replay, hidden sets stay hidden, and a ladder checks
   that the tasks rank strategies the way a trader would.

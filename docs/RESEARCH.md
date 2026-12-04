@@ -450,7 +450,7 @@ We re-fetched the blocks of the SOL/USDC backruns and of 40 contested
 Kamino liquidations, to check how the transaction layer orders a race
 ([RFD 0005](rfd/0005-atomic-arbitrage-tasks.md)'s open question). The
 scripts are in `ops/research/atomic-arb/ordering/`; the conclusions are in
-[the transaction layer's design](tx-layer.md#ranking).
+[the transaction layer's design](reference/tx-layer.md#ranking).
 
 - **Samples.** 26 SOL/USDC backruns between the Whirlpool and Raydium
   pools: 19 of the explorer's 21 (one of MriyaN's and one of Dtvmxr's

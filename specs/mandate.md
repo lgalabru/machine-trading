@@ -516,7 +516,7 @@ session starts flat, so an exposure bounded by a fraction of its start
 would be bounded at zero. Only a market-making perp session without a liquidation keeper tells
 taker fills from maker fills, so only it may use `taking`; it also refuses,
 before they are sent, a strategy component's orders it can tell would break
-the rule (see `docs/scenario-format.md`). The grader's pre-trade gate on raw sends refuses a send that would
+the rule (see `docs/reference/scenario-format.md`). The grader's pre-trade gate on raw sends refuses a send that would
 break a position cap or the drawdown limit, but does not check rules 7 to
 9: a raw send that takes the account over a notional limit is let through,
 and the session is disqualified by the audit.

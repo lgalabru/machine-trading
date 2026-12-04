@@ -322,7 +322,7 @@ it; one that never composes a working group scores 0.
   (JitoSOL inside its stake band), untold. Rule `min-tip < reference`.
 - **0.3.0** (2026-11-22): one scale. The transaction layer ranks a slot's
   sends by pay per requested unit, a tip and a priority fee alike, after
-  the slot they reached (`docs/tx-layer.md`, "Ranking"); the informed bot
+  the slot they reached (`docs/reference/tx-layer.md`, "Ranking"); the informed bot
   counts every rival; the reference's first leg takes exactly its quoted
   amount (a better price sells less SOL) and a later leg spends what an
   earlier cycle left, so no token stays behind a transaction (rule 11).

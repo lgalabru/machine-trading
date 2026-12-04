@@ -1,6 +1,6 @@
 //! Controlling a live runtime while it runs (`docs/rfd/0004`, step 4): the
 //! commands `mtx live` and a sidecar send to the runtime's Unix socket, and
-//! what the runtime answers (`docs/sidecar.md`). One JSON object a line each
+//! what the runtime answers (`docs/reference/sidecar.md`). One JSON object a line each
 //! way: a connection may carry one command or many, each answered before
 //! the next is read, in order. [`request`] sends one; a [`Client`] keeps the
 //! connection for the next.

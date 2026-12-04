@@ -318,7 +318,7 @@ actors-markets:
 # One actor on two venues: the grader's takers send a funding-carry practice
 # session's tape on the SPCX perp, and the spot smoke's tape on Phoenix v1's
 # SOL-USDC book, every order from its account's own seat. Then every actor
-# of the library on the SPCX perp (docs/actors.md).
+# of the library on the SPCX perp (docs/reference/actors.md).
 actors-smoke:
     #!/usr/bin/env bash
     set -euo pipefail

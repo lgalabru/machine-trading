@@ -28,14 +28,14 @@
 //!    lands where its rank puts it, not at the top of the block: Jito's
 //!    validators schedule bundles beside transactions through the slot, and
 //!    mainnet's liquidations land mid-block (median index 347) whether they
-//!    tip or not (`docs/tx-layer.md`, "Ranking");
+//!    tip or not (`docs/reference/tx-layer.md`, "Ranking");
 //! 4. with the calibrated small chance, swaps two adjacent conflicting
 //!    transactions: the scheduler isn't a strict sort.
 //!
 //! So of the entries that reach a trigger's slot together, the one that
 //! pays the most per unit lands right behind the trigger, and one that
 //! arrives a slot later lands after them all. Mainnet's contested slots
-//! read the same way (`docs/tx-layer.md`, "Ranking"): among contenders that
+//! read the same way (`docs/reference/tx-layer.md`, "Ranking"): among contenders that
 //! landed within five positions of each other the winner paid the most per
 //! unit in 20 of 22 SOL/USDC backruns and 28 of 30 Kamino liquidations,
 //! while across the whole slot it did in only 13 and 11, the richer ones

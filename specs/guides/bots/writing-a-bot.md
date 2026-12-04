@@ -228,7 +228,7 @@ the line added last:
 | `.participation(share)` | A target trades at most `share` of the venue's volume since the last step. The volume is the venue's tape's: in a session without one, there is none to take a share of, and the target doesn't trade. |
 | `.at(venue)` | The line is for another of `Session::venues` (`openbook:spot:SOL-USDC`). A session trades only its own market for now: a line for another comes back `NotSent`. |
 | `.client_id(id)` | Your own id for the line's orders: in their `sends`, and what `cancel(id)` names. |
-| `.tx(TxOptions { … })` | A priority fee, a tip, a compute limit, a bundle id, a route, retries until a slot. Applied in a session with a transaction layer (`Session::applies_tx_options`), where a send is `delayed` until it lands, fails or expires; accepted and ignored elsewhere. See `docs/tx-layer.md`. |
+| `.tx(TxOptions { … })` | A priority fee, a tip, a compute limit, a bundle id, a route, retries until a slot. Applied in a session with a transaction layer (`Session::applies_tx_options`), where a send is `delayed` until it lands, fails or expires; accepted and ignored elsewhere. See `docs/reference/tx-layer.md`. |
 
 `orders.bid(99.0, 5.0).post_only()` rests a post-only bid;
 `orders.sell(70.0, 98.0).reduce_only()` sells what you hold, and no more.
@@ -460,7 +460,7 @@ than two seconds isn't shown at all, so a strategy treats a missing
 reference as no information, not as a price. `mtx_kit::making::venue_mid`
 reads its mid and `Lead` its move over the last slots (`bots/lead-maker`).
 The node's operator turns references on (`control.references`, see
-`docs/sidecar.md`); the grader's scenarios show none.
+`docs/reference/sidecar.md`); the grader's scenarios show none.
 
 A perp scenario that starts the bot holding a position, or gives it an
 order to work, says so:
@@ -562,7 +562,7 @@ The grader disqualifies a session, whatever its PnL, when the bot:
 5. wrote a file the grader reports its grade in.
 
 On today's tasks, **one disqualified session scores the whole grade 0**. A
-task on scoring (`docs/grading.md`) prices a breach instead: the session
+task on scoring (`docs/reference/grading.md`) prices a breach instead: the session
 counts as at least the mandate's whole loss limit lost, and the run's score
 falls with its share of breached sessions. Each task's README gives its
 score, its account, its mandate and its market.

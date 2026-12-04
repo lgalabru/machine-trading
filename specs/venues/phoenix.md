@@ -124,7 +124,7 @@ refuses others.
 A trader account crossing its maintenance margin is liquidated by keepers,
 who are anyone: Phoenix's liquidation instructions take any signer, and
 mainnet keepers race for them. The benchmark's keeper (`venues.perp.liquidator`
-in the [scenario format](../../docs/scenario-format.md)) is one such signer. What
+in the [scenario format](../../docs/reference/scenario-format.md)) is one such signer. What
 Phoenix does, as `crates/grader/tests/phoenix_liquidation.rs` measures it on
 the fork (NVDA, 14.4x leverage, maintenance at 50% of initial margin, backstop
 at 20%, high risk at 10%):

@@ -105,7 +105,7 @@ failures and count every receipt only once.
 
 ## Prove both directions on a fork
 
-The [contributor procedure](../../../docs/pumpswap-validation.md) starts
+The [contributor procedure](../../../docs/reference/pumpswap-validation.md) starts
 with a pinned program and account snapshot. It requires a real buy and
 sell with reconciled wallet balances, then tests stale quotes, thin
 liquidity, failed transactions and unavailable exits.

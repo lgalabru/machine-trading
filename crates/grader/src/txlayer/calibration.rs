@@ -1,6 +1,6 @@
 //! The fee market's calibration: one file of numbers fitted to sampled
 //! public mainnet blocks, in the style of the market calibrations
-//! (`docs/market-calibration.md`).
+//! (`docs/reference/market-calibration.md`).
 //!
 //! ```text
 //! calibration/tx_layer/<id>.toml          the calibration

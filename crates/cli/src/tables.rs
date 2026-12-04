@@ -298,7 +298,7 @@ sha256, and `mtx bench review <version>` fetches, checks and unpacks it.
 above, for that release. Nothing in a release holds the batch's secret or
 an API key: `mtx bench publish` checks every file before it uploads.
 
-How a run is set up, graded and published: [docs/development.md]({GITHUB}/blob/main/docs/development.md).
+How a run is set up, graded and published: [docs/reference/development.md]({GITHUB}/blob/main/docs/reference/development.md).
 "
     ));
     Ok(out)

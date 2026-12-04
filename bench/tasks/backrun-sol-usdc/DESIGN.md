@@ -302,7 +302,7 @@ models should come from composition and sizing first, bidding second.
   scale a pool's liquidity and its tick arrays before it starts.
 - **0.2.0** (2026-11-22): one scale. The transaction layer ranks a slot's
   sends by pay per requested unit, a tip and a priority fee alike, after
-  the slot they reached (`docs/tx-layer.md`, "Ranking"), so the pool
+  the slot they reached (`docs/reference/tx-layer.md`, "Ranking"), so the pool
   searchers win what they outbid; 95% of sessions hold a searcher that
   reaches every trigger's slot; parent orders route some chunks to the
   other pool, and lone swaps of either side land between them, so the

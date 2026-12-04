@@ -89,5 +89,5 @@ reads each asset's Phoenix 1 m mark candles, over one common window, from the ar
 draw the matrix is fitted through). Its id's hash covers the inputs' SHA-256s, the pinned files'
 SHA-256s, the parameters and `joint/*.py`; the equity and SOL/SPCX ids are unaffected by it.
 `sets/us-eq.toml` pins the fit date and time and the id the file must get, so
-`--from-archive` reproduces the shipped file byte for byte. `docs/market-calibration.md` has the
+`--from-archive` reproduces the shipped file byte for byte. `docs/reference/market-calibration.md` has the
 method and its limits.

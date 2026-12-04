@@ -19,7 +19,7 @@ There is no legacy reward implementation or silent report migration.
 
 We retain the scoring-spec hash to identify formula and parameter changes.
 The [design](../DESIGN.md#one-benchmark-scorer) describes the flow. The
-[migration guide](../scoring-migration.md) names the breaking interfaces.
+[migration guide](../reference/scoring-migration.md) names the breaking interfaces.
 
 ## Consequences
 

@@ -3,9 +3,9 @@
 Status: implementation checklist, no runnable PumpSwap adapter yet.
 
 Use this checklist to establish execution evidence for
-[RFD 0011](rfd/0011-bounded-pumpswap-execution.md). The public
-[guide](../specs/guides/strategies/bounded-token-entry.md) explains the
-limits to operators. The [venue profile](../specs/venues/pump.md) records
+[RFD 0011](../rfd/0011-bounded-pumpswap-execution.md). The public
+[guide](../../specs/guides/strategies/bounded-token-entry.md) explains the
+limits to operators. The [venue profile](../../specs/venues/pump.md) records
 protocol identity and measurement requirements.
 
 ## Freeze the fixture
@@ -42,11 +42,11 @@ fixture and injecting faults.
 Distinguish submission, confirmation and finalized accounting. The current
 hosted fee ledger releases reservations only on finalized receipts.
 Reconciliation must preserve this contract; see
-[hosted fee admission](CONTRACTS.md#hosted-fee-admission).
+[hosted fee admission](../CONTRACTS.md#hosted-fee-admission).
 
 ## Exercise the failure matrix
 
-Use the [RFD acceptance matrix](rfd/0011-bounded-pumpswap-execution.md#acceptance-matrix)
+Use the [RFD acceptance matrix](../rfd/0011-bounded-pumpswap-execution.md#acceptance-matrix)
 as the case list. Each test records its expected refusal or settlement,
 signature when present, actual balances and charged fees. Missing evidence
 is a test failure, not a zero balance. Unknown outcomes stay reserved.

@@ -141,7 +141,7 @@ program, not future deployments or a profitable production strategy.
 The [protocol investigation](../RESEARCH.md#pumpswap-execution-2026-12-01)
 found existing Surfpool preparation and sell tests, but no round-trip
 proof. Signed virtual reserves and fee routing require a pinned fixture.
-The [validation guide](../pumpswap-validation.md) defines the evidence gate.
+The [validation guide](../reference/pumpswap-validation.md) defines the evidence gate.
 
 Status: task design only. No PumpSwap adapter, round-trip proof or live
 execution authorization is supplied by this record.

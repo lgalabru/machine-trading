@@ -270,8 +270,8 @@ or remove strategies within what each mandate allows.
 Live hosted sends require explicit `control.risk` configuration. The public
 `mtx_core::risk::FeeRiskConfig` type lets an operator assemble budgets without
 linking the runtime. `risk_status` reports cumulative fee accounting;
-`risk_hold` controls a durable operator hold. See [contracts](CONTRACTS.md) for
-wire shapes, limits and recovery, and [design](DESIGN.md) for the trust boundary.
+`risk_hold` controls a durable operator hold. See [contracts](../CONTRACTS.md) for
+wire shapes, limits and recovery, and [design](../DESIGN.md) for the trust boundary.
 
 `just risk-check` runs deterministic accounting and transport failure tests,
 including concurrent strategies, crash recovery, timeouts and receipt replay.

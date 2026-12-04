@@ -112,7 +112,7 @@ mtx bot pack ~/my-bot -o my-bot.tar.gz     # the source and a manifest, no build
   snapshot and `environment/practice` scenarios, with logs in
   `<bot>/target/mtx-practice-logs`. `--json` prints the full report.
 - A bot built on macOS is a macOS binary: it practises here, but the bench
-  grades Linux builds. The guide, with the rules a bot runs under, is [specs/guides/bots/writing-a-bot.md](../specs/guides/bots/writing-a-bot.md).
+  grades Linux builds. The guide, with the rules a bot runs under, is [specs/guides/bots/writing-a-bot.md](../../specs/guides/bots/writing-a-bot.md).
 
 ## Run, review and publish a bench
 
@@ -194,7 +194,7 @@ git add bench/results/0.11.0 && git commit && git push  # the push publishes the
    (`uv tool install huggingface_hub`) and `HF_TOKEN`, a token that may
    write to the `solana-foundation` org. `--force` replaces a release;
    `--local` keeps the whole release in `bench/results/<version>/` and
-   uploads nothing. See [bench/results](../bench/results/README.md) for
+   uploads nothing. See [bench/results](../../bench/results/README.md) for
    what a release keeps.
 4. **Commit and push.** The Pages workflow (`.github/workflows/specs.yml`)
    rebuilds the website whenever `bench/results` changes, fetching each
@@ -220,7 +220,7 @@ model between two.
   `/bench/`, as the same page with its data written out as files
   (`mtx bench export <dir>`; the browser inflates the gzipped ones).
 - **Published releases:** compacted (see
-  [bench/results](../bench/results/README.md)), 0.11.0's 40 trials take
+  [bench/results](../../bench/results/README.md)), 0.11.0's 40 trials take
   75 MB, most of it sessions step by step, bot logs and trajectories.
   `mtx bench publish --artifacts <dir>` keeps the full release outside the
   repository, as `<dir>/<version>`, and publishes a slim one: the reports,
@@ -267,7 +267,7 @@ After changing a task's `reference/`, run `mtx task sync` (it copies the
 reference into the task's `solution/`) and recalibrate the practice
 scenarios (`just calibrate bench/tasks/<task>/reference FILES`). Hidden sets need
 no calibration, because the verifier grades the reference on them every
-time. Record the change in [the changelog](../bench/tasks/CHANGELOG.md).
+time. Record the change in [the changelog](../../bench/tasks/CHANGELOG.md).
 
 **Versions.** Every grade report carries `versions`: the task's fingerprint
 (`mtx task fingerprint <task>`), a hash of the scoring spec and its settings. The fingerprint hashes what changes what a task
@@ -326,10 +326,10 @@ How bots are scored is in [grading.md](grading.md).
 
 ## Add a task
 
-Start with the [complete task contract](../skills/trading-task-design/references/task-process.md):
+Start with the [complete task contract](../../skills/trading-task-design/references/task-process.md):
 instrument and venue support, mandate measurement, teaching guides, execution
 parity and evaluation evidence. Use the
-[guide-writing skill](../skills/trading-task-guide/SKILL.md) to extend the
+[guide-writing skill](../../skills/trading-task-guide/SKILL.md) to extend the
 existing teaching material. A README alone does not complete that requirement.
 
 `mtx task status` reports typed checks, not a maturity badge. `done` means a
@@ -340,7 +340,7 @@ evidence is separate from this authoring checklist. After unfinished file
 work, `next` points to a manual review instead of implying completion.
 The tool does not persist review decisions yet. Task evaluation and strategy
 deployment are separate evidence dimensions proposed in
-[RFD 0012](rfd/0012-task-evidence-lifecycle.md).
+[RFD 0012](../rfd/0012-task-evidence-lifecycle.md).
 
 It's guided. In Claude Code, in this repository, ask for a new task: the
 `mtx` MCP server (`.mcp.json`; `just install mtx` first) interviews you
@@ -356,7 +356,7 @@ A task is one folder, `bench/tasks/<name>/`:
 | `reference/` | The reference bot's crate (a workspace member): the verifier scores against it |
 | `solution/` | The oracle's copy of `reference/`, written by `mtx task sync` |
 | `checks/` | `ladder.json` (rungs, order rules, the `anchors` and `probes` a task names), `rungs/` (rungs that run a bot), `bots/` (ladder bots' crates; `bots/informed` is a task's informed bot) and `exploits/` (the frozen exploit bots) |
-| `environment/`, `tests/`, `instruction.md`, `README.md`, `DESIGN.md` | As the [task template](../bench/tasks/README.md#task-readmes) |
+| `environment/`, `tests/`, `instruction.md`, `README.md`, `DESIGN.md` | As the [task template](../../bench/tasks/README.md#task-readmes) |
 
 A task that draws an existing generator touches no shared file: copy a
 task's folder, edit it, and run `mtx task sync`. It writes every list that
@@ -370,13 +370,13 @@ commit.
 
 Pick an issue labelled
 [`new task`](https://github.com/lgalabru/machine-trading/issues?q=label%3A%22new+task%22),
-and follow the [`trading-task-design`](../skills/trading-task-design/SKILL.md)
+and follow the [`trading-task-design`](../../skills/trading-task-design/SKILL.md)
 skill, which Claude Code loads in this repo. Write the task's README to
-[the template](../bench/tasks/README.md#task-readmes).
+[the template](../../bench/tasks/README.md#task-readmes).
 
 ### The new-task checklist
 
-A new task's one score is [scoring](../bench/tasks/README.md#scoring),
+A new task's one score is [scoring](../../bench/tasks/README.md#scoring),
 from day one: its Harbor `reward` is the clamped score, and it isn't
 released until both anchors are ready. Headline scoring requires the
 informed anchor. `mtx task new` scaffolds it that way:
@@ -472,7 +472,7 @@ public. Pull requests from forks use it from then on.
 ## Automation
 
 Releases and benches can run from GitHub instead of a laptop. Every step
-that spends money or publishes waits for a reviewer. The [design overview](DESIGN.md#benchmark-release-and-publication) shows the flow.
+that spends money or publishes waits for a reviewer. The [design overview](../DESIGN.md#benchmark-release-and-publication) shows the flow.
 
 | What | How | Asks a reviewer |
 | --- | --- | --- |
@@ -532,7 +532,7 @@ echo "restrict,command=\"$HOME/bin/bench-dispatch\" $(cat bench.pub)" >> ~/.ssh/
 
 The dispatcher is a copy, not the checkout's file, so a commit on main
 can't widen what a key may run: reinstall it after a change. Why SSH and not
-a self-hosted runner: [ADR 0002](adr/0002-bench-machine-over-ssh.md).
+a self-hosted runner: [ADR 0002](../adr/0002-bench-machine-over-ssh.md).
 
 ## Read a wallet's funding requirements
 
@@ -540,7 +540,7 @@ a self-hosted runner: [ADR 0002](adr/0002-bench-machine-over-ssh.md).
 amounts without a keypair, control socket, owner scans or transactions.
 It reports exact native and token shortfalls, account rent and unsynced
 WSOL. It does not select capital, predict returns or enable live hosting.
-See [wallet funding preflight](CONTRACTS.md#wallet-funding-preflight) for arguments, units,
+See [wallet funding preflight](../CONTRACTS.md#wallet-funding-preflight) for arguments, units,
 exit statuses and the scope of the check.
 
 ## Prime publication

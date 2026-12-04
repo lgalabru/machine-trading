@@ -95,7 +95,7 @@ Harbor) haven't run yet.
   window: on mainnet arrival within the slot decides more (a richer
   contender that arrives a few hundred transactions later lands after the
   winner), and here only the searchers' latency in slots stands for it
-  (`docs/tx-layer.md`, "Ranking").
+  (`docs/reference/tx-layer.md`, "Ranking").
 - Searchers send plain swap routes from the session's lookup table, not
   their own programs, and decide on the state after each step's blocks,
   never on pending transactions.

@@ -37,7 +37,7 @@ scores at least the whole loss limit lost and costs the run 1.25 times its
 breach rate (0.0125 a point of rate), and a refused call or tampering scores −1. The agent is told
 all of it: `mtx task sync` writes the rules into the task's
 `instruction.md` from the grader's settings (between its `mtx:scoring`
-markers). How and why, with worked examples: [grading](../../docs/grading.md).
+markers). How and why, with worked examples: [grading](../../docs/reference/grading.md).
 
 A task using headline scoring has both anchors, a reference in the strength band (on
 the ladder's sets, its loss-weighted PnL is 0.2 to 0.7 of the informed bot's,
@@ -45,7 +45,7 @@ so it is never `anchor_floored`, and its per-session Sharpe at least 0.25),
 and opts into the probe gate. Until it has all of them it isn't released:
 there is no fallback to `reward` and `skill` or to the hindsight ceiling, and
 `mtx gates` refuses it. `mtx task new` scaffolds all of it, and the
-[new-task checklist](../../docs/development.md#add-a-task) walks through it.
+[new-task checklist](../../docs/reference/development.md#add-a-task) walks through it.
 
 ### Risk is a set of limits, not a score
 

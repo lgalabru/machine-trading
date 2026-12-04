@@ -106,7 +106,7 @@ Harbor) haven't run yet.
   is 64 pending sends.
 - The builder's window is a slot: sends that reach one slot rank by pay
   per unit, where mainnet's earlier arrivals within the slot also land
-  first (`docs/tx-layer.md`, "Ranking"); the liquidators' lag in slots
+  first (`docs/reference/tx-layer.md`, "Ranking"); the liquidators' lag in slots
   stands for arriving late.
 
 ## More

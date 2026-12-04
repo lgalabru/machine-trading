@@ -89,7 +89,7 @@ Two further tasks wait for the first three:
 
 ### What each layer needs
 
-**Scenario format** (`docs/scenario-format.md`, `scenario_v2.rs`).
+**Scenario format** (`docs/reference/scenario-format.md`, `scenario_v2.rs`).
 
 - `venues` holds exactly one kind today. Arbitrage needs several in one
   session: an `amm` section beside `lending`, then `amm` on its own.
@@ -98,7 +98,7 @@ Two further tasks wait for the first three:
   arrival rate, size and direction drawn from the research distributions,
   and a reference price the pools drift around.
 - The transaction layer is refused outside perp sessions
-  (`docs/tx-layer.md`, "Session kinds"). Arbitrage without an ordering
+  (`docs/reference/tx-layer.md`, "Session kinds"). Arbitrage without an ordering
   contest is a solved problem, so the layer must accept lending and `amm`
   sessions.
 - Raw sends are refused in multi-market sessions. An atomic route is a
@@ -155,7 +155,7 @@ sells the collateral. Every line remains an action the grader knows, so
 the mandate's audit and the fill records work as they do for single
 lines, and raw sends stay what they are for: actions the sheet can't say.
 
-**Snapshots.** `docs/snapshot-recipes.md` leaves pool creation "for the AMM
+**Snapshots.** `docs/reference/snapshot-recipes.md` leaves pool creation "for the AMM
 venue modules". Our recommendation is to clone the mainnet pools together
 with their tick arrays and vaults, rather than create pools. A recipe
 action, `clone-pool`, takes a pool address and pulls in every account a
@@ -266,7 +266,7 @@ informed bot.
   replay breaks.
 - **Saturation.** If searchers are too slow, every bot catches every gap and
   the reward measures nothing. The gates' strength band
-  (`docs/development.md`, "The new-task checklist") is the check.
+  (`docs/reference/development.md`, "The new-task checklist") is the check.
 
 ## What we learned
 
@@ -296,8 +296,8 @@ informed bot.
   four liquidators and Scope's keeper bid in the layer's auction under
   their own names, two pools sit beside the lending market with a session
   lookup table, and mandate v0.3.0's rules 11 to 13 are judged on the bot's
-  transactions ([scenario format](../scenario-format.md#lending-with-pools-and-a-pushed-oracle),
-  [actors](../actors.md#a-lending-sessions-actors)). A push, a flash
+  transactions ([scenario format](../reference/scenario-format.md#lending-with-pools-and-a-pushed-oracle),
+  [actors](../reference/actors.md#a-lending-sessions-actors)). A push, a flash
   borrow, a liquidation, a swap and the repay land as one transaction.
   Without anything moving them, the pools would stay at the opening price
   while SOL fell, and selling seized SOL into them would pay the fall, not
@@ -317,10 +317,10 @@ informed bot.
   (`bench/checks/amm/backrun-sol-usdc.json`, `just backrun-smoke`): an
   `amm` session kind, `venues.amm` on its own, with a wallet valued at the
   scenario's reference price, the transaction layer and a lookup table of
-  both pools ([scenario format](../scenario-format.md#an-amm-session-triggers-and-searchers));
-  trigger steps ([tx layer](../tx-layer.md#trigger-steps)); and a whale,
+  both pools ([scenario format](../reference/scenario-format.md#an-amm-session-triggers-and-searchers));
+  trigger steps ([tx layer](../reference/tx-layer.md#trigger-steps)); and a whale,
   calm flow, cycle searchers and a pool searcher in the auction
-  ([actors](../actors.md#an-amm-sessions-actors)). A step already ends with
+  ([actors](../reference/actors.md#an-amm-sessions-actors)). A step already ends with
   its last slot open: what the session lands there, and what the turns
   send with no latency, lands in that slot behind it. So a trigger step is
   a step that ends on the trigger's slot, lands the trigger, and zeroes
@@ -404,7 +404,7 @@ informed bot.
 
 - 2026-11-22: the transaction layer's model of the ordering contest wasn't
   good enough, and is replaced (the open question above;
-  [tx layer](../tx-layer.md#ranking)). A Jito leader's builder ranked every
+  [tx layer](../reference/tx-layer.md#ranking)). A Jito leader's builder ranked every
   bundle above every priority-fee transaction, so in all three tasks the
   kind of bid decided the winner. On blocks re-fetched for the research's
   contested slots (22 SOL/USDC backruns with rivals in the winner's slot,

@@ -238,7 +238,7 @@ async fn a_live_runtime_is_controlled_while_it_runs() {
     };
 
     // A sidecar listening before anything runs: a hello, then the add
-    // and the steps, pushed as they happen (docs/sidecar.md).
+    // and the steps, pushed as they happen (docs/reference/sidecar.md).
     let (sidecar, heard) = std::sync::mpsc::channel();
     let events_socket = events.clone();
     std::thread::spawn(move || {

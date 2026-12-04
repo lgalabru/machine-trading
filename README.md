@@ -30,7 +30,7 @@ cd machine-trading
 just install mtx
 ```
 
-See the [development setup](docs/development.md#prerequisites) for the toolchain
+See the [development setup](docs/reference/development.md#prerequisites) for the toolchain
 and simulation dependencies.
 
 Create a strategy and open its workspace:
@@ -77,7 +77,7 @@ flowchart LR
 The separation between development and hidden evaluation tests whether a strategy
 generalizes beyond the examples the agent can inspect. Published results let you
 compare models and inspect individual runs. For scoring definitions and their
-limitations, see [how bots are graded](docs/grading.md).
+limitations, see [how bots are graded](docs/reference/grading.md).
 
 [Explore the benchmark results](https://lgalabru.github.io/machine-trading/bench/).
 
@@ -95,7 +95,7 @@ limitations, see [how bots are graded](docs/grading.md).
   our benchmark packaged as a Verifiers taskset, reusing the published Harbor
   tasks and graders for model evaluation and training experiments.
 
-See the [benchmark development guide](docs/development.md) for running and
+See the [benchmark development guide](docs/reference/development.md) for running and
 publishing evaluations.
 
 <details>
@@ -134,7 +134,7 @@ An issue gives us a chance to discuss the problem and coordinate ongoing work.
 [Report a bug or suggest a feature](https://github.com/lgalabru/machine-trading/issues).
 For bug reports, include the command, version, expected behavior and a minimal
 reproduction. If you would like to contribute code, start with the
-[development guide](docs/development.md).
+[development guide](docs/reference/development.md).
 
 mtx is public infrastructure. Contributions should use public or synthetic
 fixtures and reusable interfaces. Keep private strategies, wallet identities

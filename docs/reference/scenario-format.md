@@ -25,13 +25,13 @@ docs together.
 | --- | --- |
 | `schema`, `name`, `description`, `duration_slots` | The version, labels and the session length |
 | `assets` | `symbol`; a spot session's starting `wallet`; a perp session's `start_positions`, signed base units by market symbol |
-| `venues` | Exactly one of `perp` (with its `funding`, `liquidator` and `impact`), `spot` (`markets`, `turn_data`), `lending` (Kamino's reserves, the bot's wallet and opening, borrowers, liquidators and Scope's keeper; [Kamino](../specs/venues/kamino.md)) and `amm` (pools, the bot's wallet, a reference price, the whale whose chunks are the session's triggers, the calm flow and the searchers; see [An amm session](#an-amm-session-triggers-and-searchers)); and, beside `lending`, `amm`'s `pools` alone (see [Lending with pools and a pushed oracle](#lending-with-pools-and-a-pushed-oracle)) |
-| `market_model` | `path`, `fair_path`, a `closed_period` with Phoenix's index through it, the `record` of the market calibration the path was drawn from, and a lending session's `warps` (clock jumps). `record.jump_rate_per_hour`, `record.jump_size` and `record.scheduled` (all optional, absent unless stated) state a jump rate, jump sizes and scheduled releases in place of the calibration's. Values must come from measured real event or opening-window data with the source cited, and no all-session rate may exceed the instrument's measured opening-window rate (reference table, Phoenix 1 m archives and the calibration's 5-sigma rule: [market calibration](market-calibration.md#stated-jump-regimes), realism rule: [market realism](../skills/trading-task-design/references/market-realism.md)) |
+| `venues` | Exactly one of `perp` (with its `funding`, `liquidator` and `impact`), `spot` (`markets`, `turn_data`), `lending` (Kamino's reserves, the bot's wallet and opening, borrowers, liquidators and Scope's keeper; [Kamino](../../specs/venues/kamino.md)) and `amm` (pools, the bot's wallet, a reference price, the whale whose chunks are the session's triggers, the calm flow and the searchers; see [An amm session](#an-amm-session-triggers-and-searchers)); and, beside `lending`, `amm`'s `pools` alone (see [Lending with pools and a pushed oracle](#lending-with-pools-and-a-pushed-oracle)) |
+| `market_model` | `path`, `fair_path`, a `closed_period` with Phoenix's index through it, the `record` of the market calibration the path was drawn from, and a lending session's `warps` (clock jumps). `record.jump_rate_per_hour`, `record.jump_size` and `record.scheduled` (all optional, absent unless stated) state a jump rate, jump sizes and scheduled releases in place of the calibration's. Values must come from measured real event or opening-window data with the source cited, and no all-session rate may exceed the instrument's measured opening-window rate (reference table, Phoenix 1 m archives and the calibration's 5-sigma rule: [market calibration](market-calibration.md#stated-jump-regimes), realism rule: [market realism](../../skills/trading-task-design/references/market-realism.md)) |
 | `oracles` | Feeds for the prices venues read (Phoenix, Pyth, Scope), their cadence, and seeded failures; a lending session's Scope feed may be `pushed` |
 | `actors` | The `competitor` maker (in a market-making scenario with the bot's quoting `obligations`, and `makers_bps`, where the snapshot's makers are widened to when not `competitor_bps`, at least that: a book whose depth near the touch is the grader's maker alone, the snapshot's deep curve behind it), the grader's `takers` and what they are priced off (`takers_pricing`: `level`, `book` or `fair`; without it the scenario's kind picks, and `fair` needs the market model's `fair_path`) |
 | `faults` | Execution faults on the bot's sends and reads |
-| `tx` | The transaction layer: `layer`, fees, busy blocks and Jito bundles deciding what lands (see `docs/tx-layer.md`); `raw_sends`, the programs a component's own transactions may run |
-| `mandate` | What the bot may trade and its limits ([mandate spec](../specs/mandate.md)) |
+| `tx` | The transaction layer: `layer`, fees, busy blocks and Jito bundles deciding what lands (see `docs/reference/tx-layer.md`); `raw_sends`, the programs a component's own transactions may run |
+| `mandate` | What the bot may trade and its limits ([mandate spec](../../specs/mandate.md)) |
 | `order` | A quantity the bot has to trade by the end, and the broker's `haircut_bps` on what it leaves; on a perp, its `instrument` (the scenario's market when absent) |
 | `scoring` | `reference_pnl_usd`, `informed_pnl_usd`, `reference_max_drawdown_usd`, `informed_max_drawdown_usd`, `bound_usd`, `participation`, `net`, `bound_on`, `stop_out`; on a perp, `close_out`: by market symbol, the `haircut_bps` a broker takes the residual position at. `net` on a perp scores the PnL over holding `assets.start_positions` (the fair path's move where there is one, else the level's), so a bot that holds scores 0; it takes no `order` or `venue_position`, and no funding with a start position; if the scenario has a `market_model.fair_path`, it must end at the level the path ends at (within 0.01%), or it is refused. `bound_on: "fair_path"` values the hindsight bound on `market_model.fair_path` |
 
@@ -121,7 +121,7 @@ bot can push, and the transaction layer's auction.
   covers each, named or under its venue's wildcard; a wildcard's `assets`
   are checked against the pool's own when the session starts. A pools
   arbitrageur swaps each pool back to the scenario's price after every
-  step's blocks (`docs/actors.md`). The session writes one address lookup
+  step's blocks (`docs/reference/actors.md`). The session writes one address lookup
   table of every reserve, Scope and pool account a route names, and the
   bot's own token accounts, which its seats compile with and its venue
   metadata names (`lookup_table`), so a push, a flash loan, a liquidation
@@ -143,7 +143,7 @@ bot can push, and the transaction layer's auction.
 - **`venues.lending.liquidators`** under the layer: no `delay_steps`
   (refused there; required without the layer). Each liquidator bids in the
   slot auction at a latency and with a bid the research measured
-  (`docs/actors.md`), or by the session's own `race`:
+  (`docs/reference/actors.md`), or by the session's own `race`:
   `{ "bid_share": [0.2, 0.6], "tipping_share": 0.7, "same_slot_share": 0.4,
   "competition": 1.3 }`, each member optional. `competition` scales the
   research's mean count of rivals for a race's size; above $1,000 repaid it
@@ -167,7 +167,7 @@ name.
 RFD 0005's `backrun-sol-usdc` is a session of its own kind: `venues.amm`
 alone. The bot holds a wallet of SOL and USDC among the pools, a whale
 works large orders into one of them a chunk at a time, and each chunk is a
-**trigger** ([ADR 0004](adr/0004-atomic-arbitrage-in-the-sheet.md)): the
+**trigger** ([ADR 0004](../adr/0004-atomic-arbitrage-in-the-sheet.md)): the
 step ends right behind it, with its slot still open, and the bot and the
 searchers race to backrun it in that slot.
 
@@ -419,7 +419,7 @@ bot's own market events place one. Obligations are reported, not scored: a
 shortfall is no breach and changes no PnL or reward.
 
 **Reduce-only taking**, the mandate's `"taking": "reduce_only"` on the
-scenario's market (a v0.2.0 mandate; [mandate spec](../specs/mandate.md) rule
+scenario's market (a v0.2.0 mandate; [mandate spec](../../specs/mandate.md) rule
 10). Only a market-making perp session records which of the bot's fills it
 took (`making_fills`, `role` `taker`), so only one, without a
 `liquidator`, may use it. Two layers enforce it:

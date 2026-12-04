@@ -198,7 +198,7 @@ the bot's universe.
   act in a drawn order after a drawn delay; their liquidations are in the
   report. Under the transaction layer the liquidators bid in its auction
   instead, reading the upstream, at the research's latencies, competition
-  and bids (`docs/actors.md`). Real mainnet obligations are not copied.
+  and bids (`docs/reference/actors.md`). Real mainnet obligations are not copied.
 - **Atomic routes.** `mtx:strategy@0.3.0`'s `flash` and `push-price`
   lines, in an atomic group with the bot's liquidation and a swap through
   a session pool, land as one transaction; the session's lookup table holds

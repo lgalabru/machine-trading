@@ -237,7 +237,7 @@ A known residual: a coin-flip entry with a trailing stop has a weak but real edg
 - **The plain hindsight bound.** Never in the score. It is reported as the luck headroom above the ceiling.
 - **Sortino and annualised numbers.** Sessions are minutes long, and annualising would mean nothing.
 
-**What a strategy may be.** Anything that fits the sandbox. An agent may sample its task's public family with `mtx scenario generate`, train a model on the samples and embed it; `mtx-kit` ships helpers for it. The hidden set is drawn from a secret the agent never holds, so a model can be fitted to the family and never to the graded sessions. A task bounds a bot through its mandate (instruments, position cap, drawdown, what it may take liquidity for), the way a desk bounds a trader, and never through rules about the bot's code. [ADR 0003](adr/0003-free-strategies-bounded-by-the-mandate.md) has the reasons and what 0.12.0 taught us.
+**What a strategy may be.** Anything that fits the sandbox. An agent may sample its task's public family with `mtx scenario generate`, train a model on the samples and embed it; `mtx-kit` ships helpers for it. The hidden set is drawn from a secret the agent never holds, so a model can be fitted to the family and never to the graded sessions. A task bounds a bot through its mandate (instruments, position cap, drawdown, what it may take liquidity for), the way a desk bounds a trader, and never through rules about the bot's code. [ADR 0003](../adr/0003-free-strategies-bounded-by-the-mandate.md) has the reasons and what 0.12.0 taught us.
 
 **Why a ceiling that is not tied to the models.** A ceiling taken from the best model run would tie the scale to the models being graded. The informed bot, or failing that the hindsight bound, has no model run in it.
 
@@ -254,7 +254,7 @@ Two honest limits. First, k is a choice, and it makes some profitable but noisy 
 Headline scoring requires both anchors, a valid anchor gap and finite inputs.
 The implementation reports uncertainty, risk charges, breach penalties and
 score decomposition. Task maturity and deployment evidence are separate from
-these numerical checks; see [task authoring](DESIGN.md#task-authoring).
+these numerical checks; see [task authoring](../DESIGN.md#task-authoring).
 
 ## Static benchmark loading
 

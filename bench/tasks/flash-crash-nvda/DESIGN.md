@@ -183,7 +183,7 @@ pays for them only in the valuation.
   views' majority points, keeping its position while they are silent. Same
   slices, step limit and halt as the reference (`rider.rs`, one file).
 - **Why direction, aftermath and quiet are not in the latent.** They are
-  the session's realised draws (docs/gates.md: a shock's direction, legs,
+  the session's realised draws (docs/reference/gates.md: a shock's direction, legs,
   aftermath, size and timing are withheld). What the informed bot knows is
   who knows, which a reader can learn from the chain.
 

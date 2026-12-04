@@ -2,7 +2,7 @@
 
 For learning trading and writing a strategy, start with the
 [trading guides](https://lgalabru.github.io/machine-trading/guides/index.html).
-For building and running this repository, use [Development](development.md).
+For building and running this repository, use [Development](reference/development.md).
 
 ## System and decisions
 
@@ -21,20 +21,24 @@ reference pages rather than rewriting old decisions.
 
 ## Benchmark references
 
-- [Grading](grading.md): score definitions, anchors and limitations.
-- [Quality gates](gates.md): task validation and release checks.
-- [Scenario format](scenario-format.md): scenario fields and examples.
-- [Actors](actors.md): simulated traders and their configuration.
-- [Transaction layer](tx-layer.md): simulated delivery, contention and costs.
-- [Market calibration](market-calibration.md): provenance, fitting and limits.
-- [Snapshot recipes](snapshot-recipes.md): constructing reproducible chain state.
+- [Scoring migration](reference/scoring-migration.md): migrating older callers.
+- [Grading](reference/grading.md): score definitions, anchors and limitations.
+- [Quality gates](reference/gates.md): task validation and release checks.
+- [Scenario format](reference/scenario-format.md): scenario fields and examples.
+- [Actors](reference/actors.md): simulated traders and their configuration.
+- [Transaction layer](reference/tx-layer.md): simulated delivery, contention and costs.
+- [Market calibration](reference/market-calibration.md): provenance, fitting and limits.
+- [Snapshot recipes](reference/snapshot-recipes.md): constructing reproducible chain state.
 
 ## Runtime interfaces
 
-- [Sidecar](sidecar.md): runtime commands, events and operational integration.
+- [PumpSwap validation](reference/pumpswap-validation.md): implementation acceptance
+  checks for RFD 0011, not evidence of a finished adapter.
+
+- [Sidecar](reference/sidecar.md): runtime commands, events and operational integration.
 - [Wallet funding preflight](CONTRACTS.md#wallet-funding-preflight): read-only
   funding inspection with caller-supplied requirements.
-- [Release and benchmark automation](development.md#automation): commands and
+- [Release and benchmark automation](reference/development.md#automation): commands and
   setup, with the [flow](DESIGN.md#benchmark-release-and-publication) in Design.
 
 
@@ -61,34 +65,20 @@ change a decision, supersede its record rather than editing it.
 | [0012](adr/0012-preserve-economic-evidence-without-inventing-costs.md) | Preserve economic evidence without inventing costs | Accepted |
 | [0013](adr/0013-prepare-inventory-inside-deployment.md) | Prepare inventory inside deployment | Accepted |
 | [0014](adr/0014-keep-human-decisions-outside-execution-authority.md) | Keep human decisions outside execution authority | Accepted |
-
-| [0017](adr/0017-use-one-benchmark-scorer.md) | We support one benchmark scorer | accepted |
-
+| [0015](adr/0015-bound-live-pool-execution-to-atomic-round-trips.md) | Bound live pool execution to atomic round trips | Accepted |
 | [0016](adr/0016-separate-positions-from-interaction-endpoints.md) | Separate positions from interaction endpoints | Accepted |
-
-| [0015](adr/0015-bound-live-pool-execution-to-atomic-round-trips.md) | Bound live pool execution to atomic round trips | accepted |
-
-| [0018](adr/0018-quote-host-exits-on-the-control-path.md) | Quote host exits on the control path | accepted |
-
-| [0019](adr/0019-align-product-and-harbor-release-identities.md) | Align product and Harbor release identities | accepted |
-
-| [0020](adr/0020-cache-pinned-hermes-source-per-worker.md) | Cache pinned Hermes source per benchmark worker | accepted |
-
-| [0021](adr/0021-reuse-component-baselines-with-their-evidence.md) | Reuse component baselines with their evidence | accepted |
-
-| [0024](adr/0024-renew-time-windows-without-resetting-authority.md) | Renew time windows without resetting execution budgets | accepted |
-
-| [0022](adr/0022-drive-grading-sessions-on-bounded-cpu-workers.md) | Drive grading sessions on bounded CPU workers | accepted |
-
-| [0023](adr/0023-drain-benchmarks-at-trial-boundaries.md) | Drain benchmarks at trial boundaries | accepted |
-
-| [0025](adr/0025-persist-inventory-intents-before-transport.md) | Persist inventory intents before transport | superseded by 0028 |
-
-| [0026](adr/0026-checkpoint-isolated-component-sessions.md) | Checkpoint isolated component sessions | accepted |
-
-| [0027](adr/0027-keep-operator-context-advisory.md) | Keep operator context advisory and scoped | accepted |
-
-| [0028](adr/0028-admit-inventory-and-fees-atomically.md) | Admit inventory and fees atomically | accepted |
+| [0017](adr/0017-use-one-benchmark-scorer.md) | We support one benchmark scorer | Accepted |
+| [0018](adr/0018-quote-host-exits-on-the-control-path.md) | Quote host exits on the control path | Accepted |
+| [0019](adr/0019-align-product-and-harbor-release-identities.md) | Align product and Harbor release identities | Accepted |
+| [0020](adr/0020-cache-pinned-hermes-source-per-worker.md) | Cache pinned Hermes source per benchmark worker | Accepted |
+| [0021](adr/0021-reuse-component-baselines-with-their-evidence.md) | Reuse component baselines with their evidence | Accepted |
+| [0022](adr/0022-drive-grading-sessions-on-bounded-cpu-workers.md) | Drive grading sessions on bounded CPU workers | Accepted |
+| [0023](adr/0023-drain-benchmarks-at-trial-boundaries.md) | Drain benchmarks at trial boundaries | Accepted |
+| [0024](adr/0024-renew-time-windows-without-resetting-authority.md) | Renew time windows without resetting execution budgets | Accepted |
+| [0025](adr/0025-persist-inventory-intents-before-transport.md) | Persist inventory intents before transport | Superseded by 0028 |
+| [0026](adr/0026-checkpoint-isolated-component-sessions.md) | Checkpoint isolated component sessions | Accepted |
+| [0027](adr/0027-keep-operator-context-advisory.md) | Keep operator context advisory and scoped | Accepted |
+| [0028](adr/0028-admit-inventory-and-fees-atomically.md) | Admit inventory and fees atomically | Accepted |
 
 ## Requests for discussion
 

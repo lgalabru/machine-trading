@@ -333,7 +333,7 @@ should come from composition first and bidding second.
 - **0.2.0** (2026-11-22): the bid matters. The transaction layer ranks a
   slot's sends on one scale of pay per requested unit, a tip and a
   priority fee alike, after the slot they reached
-  (`docs/tx-layer.md`, "Ranking"); the routes add no latency here, so a
+  (`docs/reference/tx-layer.md`, "Ranking"); the routes add no latency here, so a
   rival that acts in the slot it saw the obligation turn races the bot for
   it; above $1,000 repaid the research's 4.4 rivals are a floor, and a
   session has 2 to 5 liquidators; a liquidator pays its share per unit as

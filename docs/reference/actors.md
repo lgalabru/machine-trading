@@ -78,7 +78,7 @@ the pool's, listed first in `Library::wallets` (role `pool`).
 ## Telling the informed bot who is who
 
 The task's informed bot (scoring's 1) may be told the session's identity
-and process facts, never its realised draws (`docs/gates.md`). Who is who is
+and process facts, never its realised draws (`docs/reference/gates.md`). Who is who is
 the session's own addresses, which come from the grade's secret, so a hidden
 set can't write them down. Its latent state (`mtx_grader::latent::Latent`)
 names the kinds to tell, as `{"roster": ["informed", "decoy"]}`, and the
@@ -150,7 +150,7 @@ doing. A client that has traded its funds away with the bot declines
 
 With `on_send`, a front-runner acts on the bot's sends as they arrive, so it
 can't run in a scenario with the transaction layer (`tx_layer`, see
-`docs/tx-layer.md`), which pools the bot's sends until a block takes them:
+`docs/reference/tx-layer.md`), which pools the bot's sends until a block takes them:
 such a scenario is refused when it loads. An actor competes under the layer
 by sending into its auction instead, as a lending session's liquidators
 and keeper do (below).
@@ -195,7 +195,7 @@ borrower's place and the step, so a session replays them.
     share per compute unit as mainnet's liquidations did on their median
     333,000 units: a transaction asking fewer pays less in all, and ranks
     where theirs did. A tip and a priority fee rank alike
-    (`docs/tx-layer.md`, "Ranking").
+    (`docs/reference/tx-layer.md`, "Ranking").
   - **A session's own race** (`liquidators.race`, every member optional):
     `bid_share` (the range each bid share is drawn from), `tipping_share`
     (the chance a liquidator tips), `same_slot_share` (the share of races
@@ -243,7 +243,7 @@ slot or its count of looks, so a session replays them exactly.
   `impact_bps`, a swap the program stops once the price has moved that
   far (halved until it fills where the pool's liquidity ends first: a thin
   pool's trigger, `backrun-thin-pools`). The step ends right behind it
-  (`docs/tx-layer.md`, "Trigger steps"). The report keeps each chunk
+  (`docs/reference/tx-layer.md`, "Trigger steps"). The report keeps each chunk
   (`amm.triggers`): the gap between the pools before and after it (a
   session of two pools), what the best cycle of up to four legs would
   have made right after it, what the layer landed

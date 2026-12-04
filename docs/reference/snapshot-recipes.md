@@ -87,7 +87,7 @@ than created: a pool's tick arrays must agree with its price, and a session
 moves a cloned pool with real swaps.
 
 `snapshots/atomic-arb-2026-11-21` is the snapshot of the atomic-arbitrage
-tasks ([RFD 0005](rfd/0005-atomic-arbitrage-tasks.md)): Kamino's main market
+tasks ([RFD 0005](../rfd/0005-atomic-arbitrage-tasks.md)): Kamino's main market
 (`kamino-markets`), Scope's main feed and the two SOL/USDC pools
 (`clone-pool`). Its `README.md` says what it holds and what was checked on it.
 `snapshots/thin-pools-2026-11-21` is `backrun-thin-pools`'s: ten pools over

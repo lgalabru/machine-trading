@@ -120,7 +120,7 @@ Harbor) haven't run yet.
   window: on mainnet arrival within the slot decides more (a richer
   contender that arrives a few hundred transactions later lands after the
   winner), and here only the searchers' latency in slots stands for it
-  (`docs/tx-layer.md`, "Ranking").
+  (`docs/reference/tx-layer.md`, "Ranking").
 - Whether anyone races a trigger is drawn per session, not per trigger
   or pool: a contested session's fast searcher reaches every trigger's
   slot and searches the whole graph at once. On mainnet the fastest rival

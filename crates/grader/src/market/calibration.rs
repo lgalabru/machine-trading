@@ -10,7 +10,7 @@
 //!
 //! Every section names its `model`, and unknown models and fields fail to
 //! load. Each fitted section says where its numbers came from; defaults that
-//! no data backs yet say so in their `source`. See `docs/market-calibration.md`.
+//! no data backs yet say so in their `source`. See `docs/reference/market-calibration.md`.
 
 use std::{collections::BTreeMap, path::Path};
 
