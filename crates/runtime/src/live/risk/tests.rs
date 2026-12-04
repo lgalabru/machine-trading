@@ -238,6 +238,11 @@ impl ChainClient for Wire {
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.mock.get_latest_blockhash().await
     }
+    async fn latest_blockhash_context(&self) -> Result<(Hash, Option<u64>), ChainError> {
+        self.get_latest_blockhash()
+            .await
+            .map(|hash| (hash, Some(100)))
+    }
     async fn simulate(
         &self,
         transaction: &VersionedTransaction,
@@ -1341,6 +1346,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
     for _ in 0..RECORDS_MAX - 1 {
         state
             .apply(Event::Reserve {
+                inventory: None,
                 roundtrip: None,
                 strategy: "first".into(),
                 wallet: Pubkey::default().to_string(),
@@ -1367,6 +1373,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
     );
     state
         .apply(Event::Reserve {
+            inventory: None,
             roundtrip: None,
             strategy: "second".into(),
             wallet: Pubkey::default().to_string(),
@@ -1600,4 +1607,135 @@ fn roundtrip_policy() -> mtx_core::roundtrip::Policy {
         submissions_max: 2,
         duration_ms_max: 300_000,
     }
+}
+
+#[tokio::test]
+async fn inventory_send_reserves_both_ledgers_before_transport_without_rpc_reads() {
+    use mtx_core::{
+        inventory_cycle::{Policy, Side},
+        risk::accounting::{InventorySnapshot, TokenHolding},
+    };
+    use mtx_kit::chain::TransactionPlan;
+    use solana_transaction::Instruction;
+    let (wire, mut guard, key, config) = setup_wire(true);
+    let policy = Policy {
+        wallet: key.pubkey().to_bytes(),
+        inventory_mint: [2; 32],
+        settlement_mint: [3; 32],
+        buy_input_units_max: 100,
+        buy_reserved_units_max: 300,
+        buy_attempts_max: 3,
+        quote_age_ms_max: 1000,
+    };
+    {
+        let mut ledger = guard.authority.lock().unwrap();
+        ledger
+            .register_inventory_cycle("first", policy.clone())
+            .unwrap();
+        ledger.record_inventory(
+            key.pubkey(),
+            Ok(InventorySnapshot {
+                owner: key.pubkey().to_string(),
+                slot: 1,
+                native_lamports: 100,
+                tokens: vec![TokenHolding {
+                    account: Pubkey::new_from_array([4; 32]).to_string(),
+                    mint: Pubkey::new_from_array([3; 32]).to_string(),
+                    atoms: 100,
+                    frozen: false,
+                    native_backing_and_rent_lamports: 0,
+                }],
+            }),
+        );
+    }
+    guard.evidence = Some(Arc::new(Mutex::new(None)));
+    guard.refresh_evidence().await.unwrap();
+    let blockhash = guard.get_latest_blockhash().await.unwrap();
+    let instruction = Instruction {
+        program_id: Pubkey::new_from_array([8; 32]),
+        accounts: vec![],
+        data: vec![1],
+    };
+    let plan = TransactionPlan {
+        labels: vec![],
+        instructions: vec![instruction; 2],
+        compute_unit_limit: 100_000,
+        compute_unit_price: None,
+        lookup_tables: vec![],
+    };
+    let tx = VersionedTransaction::try_new(
+        plan.versioned_message(&key.pubkey(), blockhash).unwrap(),
+        &[&key],
+    )
+    .unwrap();
+    guard
+        .authority
+        .lock()
+        .unwrap()
+        .stage_inventory_plan(
+            key.pubkey(),
+            "first",
+            InventoryPlan {
+                plan,
+                side: Side::Buy,
+                input_units_max: 100,
+                output_units_min: 3,
+                quoted_ms: super::super::roundtrip::now_ms().unwrap(),
+            },
+        )
+        .unwrap();
+    let reads = wire.reads.load(Ordering::Relaxed);
+    assert!(
+        guard.send(&tx).await.is_err(),
+        "lost transport outcome stays pending"
+    );
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        wire.reads.load(Ordering::Relaxed),
+        reads,
+        "warmed send performs no RPC reads"
+    );
+    assert!(guard.send(&tx).await.is_err());
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    drop(guard);
+    let authority = Authority::open(config).unwrap();
+    let ledger = authority.lock().unwrap();
+    assert_eq!(ledger.pending(), vec![tx.signatures[0]]);
+    assert_eq!(
+        ledger.inventory_cycle(key.pubkey()).unwrap().buy_attempts(),
+        1
+    );
+    assert!(
+        ledger
+            .inventory_cycle(key.pubkey())
+            .unwrap()
+            .pending()
+            .is_some()
+    );
+    assert_eq!(ledger.state.portfolio.reserved().unwrap(), 7);
+}
+
+#[tokio::test]
+async fn inventory_without_expiry_cache_refuses_without_transport_or_reservation() {
+    let (wire, guard, key, _) = setup_wire(false);
+    guard
+        .authority
+        .lock()
+        .unwrap()
+        .register_inventory_cycle(
+            "first",
+            mtx_core::inventory_cycle::Policy {
+                wallet: key.pubkey().to_bytes(),
+                inventory_mint: [2; 32],
+                settlement_mint: [3; 32],
+                buy_input_units_max: 100,
+                buy_reserved_units_max: 300,
+                buy_attempts_max: 3,
+                quote_age_ms_max: 1000,
+            },
+        )
+        .unwrap();
+    assert!(guard.send(&transaction(&key)).await.is_err());
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
+    assert!(guard.authority.lock().unwrap().pending().is_empty());
 }

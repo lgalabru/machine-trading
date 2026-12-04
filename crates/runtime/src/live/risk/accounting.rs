@@ -28,16 +28,17 @@ impl Authority {
         if record.fee_paid_lamports.is_some() {
             return Err("legacy fee settlement cannot establish economic provenance".into());
         }
-        let validation = self
-            .state
-            .check_receipt(&key, receipt.network_fee_lamports)
-            .and_then(|()| {
-                self.state
-                    .accounting
-                    .settled(&record.wallet, &record.strategy, &receipt)
-                    .map(|_| ())
-                    .map_err(str::to_string)
-            });
+        let validation = self.state.settled_cycle(&key, &receipt).and_then(|_| {
+            self.state
+                .check_receipt(&key, receipt.network_fee_lamports)
+                .and_then(|()| {
+                    self.state
+                        .accounting
+                        .settled(&record.wallet, &record.strategy, &receipt)
+                        .map(|_| ())
+                        .map_err(str::to_string)
+                })
+        });
         if let Err(error) = validation {
             self.persist(Event::Fault)?;
             return Err(error);
@@ -59,12 +60,17 @@ impl State {
         if record.fee_paid_lamports.is_some() || record.settlement_digest.is_some() {
             return Err("duplicate settlement in journal".into());
         }
+        let cycle = self.settled_cycle(signature, receipt)?;
+        let wallet = record.wallet.clone();
         let next = self
             .accounting
             .settled(&record.wallet, &record.strategy, receipt)?;
         let digest = digest(receipt)?;
         self.apply_receipt(signature, receipt.network_fee_lamports)?;
         self.accounting = next;
+        if let Some(cycle) = cycle {
+            self.cycles.insert(wallet, cycle);
+        }
         self.records
             .get_mut(signature)
             .expect("settled record")

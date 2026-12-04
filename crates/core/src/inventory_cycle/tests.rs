@@ -18,6 +18,7 @@ fn intent(sequence: u64, side: Side, input_units: u64) -> Intent {
         transaction_digest: [sequence as u8; 32],
         side,
         input_units,
+        input_mode: super::InputMode::Exact,
         output_units_min: 1,
         quoted_ms: 1000,
         last_valid_block_height: 10,
@@ -349,4 +350,64 @@ fn integer_partial_exits_conserve_every_unit_of_basis() {
             );
         }
     }
+}
+
+#[test]
+fn bounded_input_reserves_maximum_but_accounts_actual_spend() {
+    let mut buy = intent(1, Side::Buy, 100);
+    buy.input_mode = super::InputMode::UpTo;
+    let initial = State::new(policy()).unwrap();
+    let reserved = initial.reserved(buy, 100, buy.quoted_ms).unwrap();
+    let receipt = Receipt {
+        sequence: 1,
+        transaction_digest: buy.transaction_digest,
+        finalized_slot: 100,
+        outcome: Outcome::Filled {
+            input_units: 90,
+            output_units: 10,
+        },
+    };
+    let filled = reserved.settled(receipt).unwrap();
+    assert_eq!(filled.cost_basis_settlement_units(), 90);
+    assert_eq!(filled.buy_reserved_units(), 100);
+    assert_eq!(filled.inventory_units(), 10);
+    let bytes = filled.checkpoint().unwrap();
+    assert_eq!(State::restore(&bytes, &policy()).unwrap(), filled);
+    for actual in [0, 101] {
+        assert!(
+            reserved
+                .settled(Receipt {
+                    outcome: Outcome::Filled {
+                        input_units: actual,
+                        output_units: 10
+                    },
+                    ..receipt
+                })
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn legacy_intents_restore_with_exact_input_semantics() {
+    let initial = State::new(policy()).unwrap();
+    let reserved = initial
+        .reserved(intent(1, Side::Buy, 100), 100, 1000)
+        .unwrap();
+    let mut encoded: serde_json::Value =
+        serde_json::from_slice(&reserved.checkpoint().unwrap()).unwrap();
+    encoded["pending"]
+        .as_object_mut()
+        .unwrap()
+        .remove("input_mode");
+    let recovered = State::restore(&serde_json::to_vec(&encoded).unwrap(), &policy()).unwrap();
+    assert_eq!(recovered, reserved);
+    let receipt = receipt(
+        intent(1, Side::Buy, 100),
+        Outcome::Filled {
+            input_units: 99,
+            output_units: 3,
+        },
+    );
+    assert!(recovered.settled(receipt).is_err());
 }

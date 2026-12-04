@@ -21,6 +21,7 @@ pub mod delivery;
 pub mod events;
 pub mod feed;
 pub mod journal;
+pub mod inventory_route;
 pub mod lending;
 pub mod perp;
 pub mod pooldesk;

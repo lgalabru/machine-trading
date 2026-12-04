@@ -99,6 +99,9 @@ impl Authority {
     pub fn serialize_wallet(&mut self, wallet: Pubkey, policy: Policy) -> Result<(), String> {
         policy.validate()?;
         let key = wallet.to_string();
+        if self.state.cycles.contains_key(&key) {
+            return Err("round trip wallet belongs to an inventory cycle".into());
+        }
         if !self.state.config.wallets.contains_key(&key) {
             return Err("round trip wallet has no risk allocation".into());
         }

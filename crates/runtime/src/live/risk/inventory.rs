@@ -102,6 +102,64 @@ impl Authority {
         Ok(amounts)
     }
 
+    /// Read a registered mint from the shared finalized wallet index. Token-account
+    /// ownership was checked by the subscriber; this read never treats a quote as funding.
+    pub fn inventory_balance(
+        &self,
+        wallet: Pubkey,
+        mint: Pubkey,
+        now_ms: u64,
+    ) -> Result<u64, String> {
+        let key = wallet.to_string();
+        self.check_setup_pending(&key, None)?;
+        let status = self
+            .inventory_status
+            .get(&key)
+            .ok_or("inventory unavailable")?;
+        let snapshot = self
+            .state
+            .inventory
+            .get(&key)
+            .ok_or("inventory unpersisted")?;
+        // Three polling intervals tolerate finalized-bank delivery latency.
+        const INVENTORY_AGE_MS_MAX: u64 = 15_000;
+        if status.error.is_some()
+            || now_ms
+                .checked_sub(status.observed_ms)
+                .is_none_or(|age| age > INVENTORY_AGE_MS_MAX)
+        {
+            return Err("inventory stale, failed or in the future".into());
+        }
+        let receipt_slot = self
+            .state
+            .accounting
+            .wallets
+            .get(&key)
+            .and_then(|wallet| wallet.accounts.values().map(|account| account.slot).max())
+            .unwrap_or(0);
+        if status.slot < receipt_slot {
+            return Err("inventory predates settlement".into());
+        }
+        let mint = mint.to_string();
+        let mut amount = 0_u64;
+        let mut found = false;
+        for token in &snapshot.tokens {
+            if token.mint == mint {
+                if token.frozen {
+                    return Err("inventory token account frozen".into());
+                }
+                amount = amount
+                    .checked_add(token.atoms)
+                    .ok_or("inventory quantity overflow")?;
+                found = true;
+            }
+        }
+        if !found {
+            return Err("required inventory mint not observed".into());
+        }
+        Ok(amount)
+    }
+
     /// A held authority may reconcile setup, but must not start an acquisition.
     pub fn check_setup_admission(&self, strategy: &str, wallet: Pubkey) -> Result<(), String> {
         self.check_scope(strategy, wallet)?;
@@ -197,7 +255,11 @@ impl Authority {
         authority.balances = Some(service);
         Ok(())
     }
-    fn record_inventory(&mut self, wallet: Pubkey, result: Result<InventorySnapshot, String>) {
+    pub(super) fn record_inventory(
+        &mut self,
+        wallet: Pubkey,
+        result: Result<InventorySnapshot, String>,
+    ) {
         let key = wallet.to_string();
         let result = result.and_then(|snapshot| {
             if snapshot.owner != key {
@@ -462,5 +524,117 @@ mod pool_tests {
         assert!(ledger.pool_inventory(wallet, observed + 1).is_err());
         ledger.record_inventory(wallet, Err("RPC unavailable".into()));
         assert!(ledger.pool_inventory(wallet, observed + 1).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cycle_tests {
+    use super::*;
+    use mtx_core::{
+        inventory_cycle::{Policy, Side},
+        risk::accounting::TokenHolding,
+    };
+    use mtx_kit::chain::TransactionPlan;
+    use solana_transaction::{Hash, Instruction, versioned::VersionedTransaction};
+
+    #[test]
+    fn staged_proof_binds_message_and_uses_fresh_shared_funding() {
+        let wallet = Pubkey::new_from_array([1; 32]);
+        let mint = Pubkey::new_from_array([3; 32]);
+        let policy = Policy {
+            wallet: wallet.to_bytes(),
+            inventory_mint: [2; 32],
+            settlement_mint: mint.to_bytes(),
+            buy_input_units_max: 100,
+            buy_reserved_units_max: 300,
+            buy_attempts_max: 3,
+            quote_age_ms_max: 1000,
+        };
+        let mut config = super::super::tests::config();
+        config.wallets = [(wallet.to_string(), 10)].into();
+        let authority = Authority::open(config).unwrap();
+        let mut ledger = authority.lock().unwrap();
+        ledger.register_inventory_cycle("first", policy).unwrap();
+        ledger.record_inventory(
+            wallet,
+            Ok(InventorySnapshot {
+                owner: wallet.to_string(),
+                slot: 10,
+                native_lamports: 100,
+                tokens: vec![TokenHolding {
+                    account: Pubkey::new_from_array([8; 32]).to_string(),
+                    mint: mint.to_string(),
+                    atoms: 100,
+                    frozen: false,
+                    native_backing_and_rent_lamports: 0,
+                }],
+            }),
+        );
+        let now = ledger.inventory_status[&wallet.to_string()].observed_ms;
+        let instruction = Instruction {
+            program_id: Pubkey::new_from_array([9; 32]),
+            accounts: vec![],
+            data: vec![1],
+        };
+        let plan = TransactionPlan {
+            labels: vec![],
+            instructions: vec![instruction; 2],
+            compute_unit_limit: 100_000,
+            compute_unit_price: None,
+            lookup_tables: vec![],
+        };
+        let transaction = VersionedTransaction {
+            signatures: vec![],
+            message: plan.versioned_message(&wallet, Hash::new_unique()).unwrap(),
+        };
+        ledger
+            .stage_inventory_plan(
+                wallet,
+                "first",
+                super::super::InventoryPlan {
+                    plan: plan.clone(),
+                    side: Side::Buy,
+                    input_units_max: 100,
+                    output_units_min: 3,
+                    quoted_ms: now,
+                },
+            )
+            .unwrap();
+        let admission = ledger
+            .inventory_admission(wallet, "first", &transaction, [4; 32], 100, now)
+            .unwrap();
+        assert_eq!(admission.available_input_units, 100);
+        assert_eq!(admission.intent.input_units, 100);
+        assert!(
+            ledger
+                .inventory_admission(wallet, "second", &transaction, [4; 32], 100, now)
+                .is_err()
+        );
+        let changed = TransactionPlan {
+            compute_unit_price: Some(99),
+            ..plan
+        };
+        let forged = VersionedTransaction {
+            signatures: vec![],
+            message: changed
+                .versioned_message(&wallet, *transaction.message.recent_blockhash())
+                .unwrap(),
+        };
+        assert!(
+            ledger
+                .inventory_admission(wallet, "first", &forged, [4; 32], 100, now)
+                .is_err()
+        );
+        assert!(
+            ledger
+                .inventory_admission(wallet, "first", &transaction, [4; 32], 100, now + 15_001)
+                .is_err()
+        );
+        ledger.record_inventory(wallet, Err("unavailable".into()));
+        assert!(
+            ledger
+                .inventory_admission(wallet, "first", &transaction, [4; 32], 100, now)
+                .is_err()
+        );
     }
 }

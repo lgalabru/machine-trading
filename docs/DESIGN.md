@@ -582,3 +582,36 @@ round-trip profile. Route verification, shared fee admission and receipt reading
 must be connected before a control API can enable an inventory strategy. Operator
 signals, allocations and production identities remain outside MTX. See the
 [inventory-cycle contract](CONTRACTS.md#inventory-cycle-transition-kernel).
+
+
+### Inventory admission and exact-output routes
+
+Inventory-cycle registration binds one wallet to one strategy and immutable
+caller-supplied limits. A reservation writes its inventory intent, exact signature,
+blockhash and fee reservations in one authority event. Finalized wallet deltas
+settle both ledgers together. Unknown outcomes retain the wallet lease. Other
+senders cannot use the registered wallet. An unaccounted bridge-token residual
+faults admission and leaves the pending inventory reservation intact.
+
+A host venue guard stages a bounded route plan. The guarded transport compares
+the complete compiled message before accepting its signed identity. Staging is
+not durable authority. A restart discards staged proofs and preserves admitted
+transactions. Spendable tokens come from the shared finalized inventory index.
+Blockhash expiry comes from the same cached RPC response as the blockhash.
+
+Inventory intents support exact source spend and bounded source spend. Bounded
+spend reserves the maximum and settles actual cost and quantity. The attempt and
+turnover reservation is not refunded. Older checkpoints default to exact spend.
+
+The DAMM v2 adapter supports exact-output swaps with a fixed received quantity
+and maximum source spend. It checks the same snapshot identities, token behavior,
+fees, vault liquidity and freshness as exact-input plans. Upstream synthetic
+vectors cover both modes. The isolated fork tests verify actual wallet deltas
+and on-chain refusal of impossible input or output thresholds.
+
+
+This adds host admission primitives and a route guard. Strategy lifecycle setup,
+market-history inputs and operator policy assembly must explicitly select and
+connect them. Registering an inventory wallet is irreversible through ordinary
+configuration reload. Older runtimes refuse the new journal events; do not roll
+back to a binary without inventory admission support after registration.

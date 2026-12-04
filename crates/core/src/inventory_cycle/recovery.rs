@@ -99,7 +99,7 @@ fn validate_receipt(record: &Record) -> Result<(), Error> {
             input_units,
             output_units,
         } => {
-            if input_units != intent.input_units || output_units < intent.output_units_min {
+            if !intent.accepts_input(input_units) || output_units < intent.output_units_min {
                 return Err(Error::State);
             }
         }

@@ -211,16 +211,14 @@ impl GuardedChain {
                 .budget()
                 .committed;
             let (fee, balance) = snapshot.admission(transaction, paid)?;
-            authority
-                .reserve(
-                    &self.strategy,
-                    &self.wallet,
-                    signature,
-                    identity,
-                    fee,
-                    balance,
-                )
-                .map_err(refused)?;
+            self.reserve(
+                &mut authority,
+                transaction,
+                signature,
+                identity,
+                fee,
+                balance,
+            )?;
             return Ok(signature);
         }
         // The cached calculation already validates the fee shape. Uncached
@@ -246,6 +244,57 @@ impl GuardedChain {
             .checked_sub(paid)
             .ok_or_else(|| refused("risk paid total regressed"))?;
         let balance_lamports = balance_lamports.saturating_sub(spent);
+        self.reserve(
+            &mut authority,
+            transaction,
+            signature,
+            identity,
+            fee,
+            balance_lamports,
+        )?;
+        // No await between durable admission and invoking the transport.
+        Ok(signature)
+    }
+
+    fn reserve(
+        &self,
+        authority: &mut Authority,
+        transaction: &VersionedTransaction,
+        signature: Signature,
+        identity: super::TransactionIdentity,
+        fee: u64,
+        balance: u64,
+    ) -> Result<(), ChainError> {
+        if authority
+            .state
+            .cycles
+            .contains_key(&self.wallet.to_string())
+        {
+            if self.evidence.is_none() {
+                return Err(refused(
+                    "inventory admission requires cached blockhash provenance",
+                ));
+            }
+            let height = self
+                .cached_snapshot()?
+                .expiry(*transaction.message.recent_blockhash())?;
+            let now_ms = super::super::roundtrip::now_ms().map_err(refused)?;
+            let admission = authority
+                .inventory_admission(
+                    self.wallet,
+                    &self.strategy,
+                    transaction,
+                    identity.digest,
+                    height,
+                    now_ms,
+                )
+                .map_err(refused)?;
+            authority
+                .reserve_cycle(&self.strategy, signature, identity, admission, fee, balance)
+                .map_err(refused)?;
+            authority.staged_inventory.remove(&self.wallet);
+            return Ok(());
+        }
         authority
             .reserve(
                 &self.strategy,
@@ -253,11 +302,9 @@ impl GuardedChain {
                 signature,
                 identity,
                 fee,
-                balance_lamports,
+                balance,
             )
-            .map_err(refused)?;
-        // No await between durable admission and invoking the transport.
-        Ok(signature)
+            .map_err(refused)
     }
 
     pub async fn reconcile_pending(&self) -> Result<(), ChainError> {

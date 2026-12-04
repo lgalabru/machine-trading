@@ -3,6 +3,7 @@
 //! This supplements mandate enforcement. It does not value positions or
 //! authorize pool trading. One state file is owned by one runtime process.
 mod accounting;
+mod cycles;
 mod evidence;
 mod exits;
 mod fees;
@@ -11,7 +12,9 @@ mod inventory_cycle;
 mod maintenance;
 mod migration;
 mod roundtrip;
+mod staged;
 mod store;
+pub use staged::InventoryPlan;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -87,6 +90,8 @@ struct Record {
 #[serde(deny_unknown_fields)]
 struct State {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    cycles: BTreeMap<String, cycles::Cycle>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     roundtrip_runs: BTreeMap<String, roundtrip::Run>,
     #[serde(default)]
     accounting: mtx_core::risk::accounting::Ledger,
@@ -107,12 +112,18 @@ struct State {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Event {
+    RegisterCycle {
+        strategy: String,
+        policy: mtx_core::inventory_cycle::Policy,
+    },
     RenewRun {
         wallet: String,
         renewed_at_ms: u64,
         duration_ms: u64,
     },
     Reserve {
+        #[serde(default)]
+        inventory: Option<Box<cycles::Admission>>,
         #[serde(default)]
         roundtrip: Option<roundtrip::Run>,
         strategy: String,
@@ -151,6 +162,7 @@ enum Event {
 
 /// One shared authority, including all strategies and all transports.
 pub struct Authority {
+    staged_inventory: BTreeMap<Pubkey, (String, InventoryPlan)>,
     pub balances: Option<mtx_kit::chain::inventory::service::Service>,
     serial_wallets: BTreeMap<Pubkey, mtx_core::roundtrip::Policy>,
     state: State,
@@ -186,6 +198,7 @@ impl Authority {
         state.sequence = store.sequence();
         state.validate(&config)?;
         Ok(Arc::new(Mutex::new(Self {
+            staged_inventory: BTreeMap::new(),
             state,
             store,
             inventory_status: BTreeMap::new(),
@@ -211,6 +224,9 @@ impl Authority {
         fee: u64,
         balance_lamports: u64,
     ) -> Result<(), String> {
+        if self.state.cycles.contains_key(&wallet.to_string()) {
+            return Err("inventory wallet requires inventory admission".into());
+        }
         if self.serial_wallets.contains_key(wallet)
             || self.state.roundtrip_runs.contains_key(&wallet.to_string())
         {
@@ -229,6 +245,7 @@ impl Authority {
         )?;
         let roundtrip = self.next_roundtrip(wallet, super::roundtrip::now_ms()?)?;
         self.persist(Event::Reserve {
+            inventory: None,
             roundtrip,
             strategy: strategy.into(),
             wallet: wallet.to_string(),
@@ -245,6 +262,9 @@ impl Authority {
     fn reconcile(&mut self, signature: Signature, fee: u64) -> Result<(), String> {
         let key = signature.to_string();
         let record = self.state.records.get(&key).ok_or("unreserved receipt")?;
+        if self.state.cycles.contains_key(&record.wallet) {
+            return Err("inventory requires a complete accounting settlement".into());
+        }
         if let Some(paid) = record.fee_paid_lamports {
             return if paid == fee {
                 Ok(())
@@ -400,7 +420,9 @@ fn debug(error: impl std::fmt::Debug) -> String {
 impl State {
     fn apply(&mut self, event: Event) -> Result<(), String> {
         match event {
+            Event::RegisterCycle { strategy, policy } => self.register_cycle(strategy, policy),
             Event::Reserve {
+                inventory,
                 roundtrip,
                 strategy,
                 wallet,
@@ -411,6 +433,13 @@ impl State {
                 fee,
                 balance_lamports,
             } => {
+                let cycle = self.reserved_cycle(
+                    &wallet,
+                    &strategy,
+                    &signature,
+                    digest,
+                    inventory.as_deref(),
+                )?;
                 let wallet = wallet.parse().map_err(|_| "invalid event wallet")?;
                 let signature = signature.parse().map_err(|_| "invalid event signature")?;
                 self.preflight(
@@ -438,9 +467,20 @@ impl State {
                         purpose,
                     },
                     fee,
-                )
+                )?;
+                if let Some(cycle) = cycle {
+                    self.cycles.insert(wallet.to_string(), cycle);
+                }
+                Ok(())
             }
             Event::Receipt { signature, fee } => {
+                if self
+                    .records
+                    .get(&signature)
+                    .is_some_and(|record| self.cycles.contains_key(&record.wallet))
+                {
+                    return Err("inventory cannot settle from fee-only evidence".into());
+                }
                 if !self.records.contains_key(&signature) {
                     return Err("unreserved receipt".into());
                 }
@@ -614,6 +654,7 @@ impl State {
                 .collect::<Result<BTreeMap<_, _>, String>>()
         };
         Ok(Self {
+            cycles: BTreeMap::new(),
             roundtrip_runs: BTreeMap::new(),
             inventory: BTreeMap::new(),
             accounting: Default::default(),
@@ -670,6 +711,7 @@ impl State {
         if self.archived.records > self.sequence {
             return Err("retired record count exceeds durable event sequence".into());
         }
+        self.validate_cycles()?;
         self.validate_roundtrip_runs()?;
         self.validate_inventory()?;
         self.accounting.validate()?;

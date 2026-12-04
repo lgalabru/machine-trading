@@ -29,6 +29,14 @@ pub enum Side {
     Sell,
 }
 
+/// Exact-output bridge routes cap the source spend; receipts record actual spend.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InputMode {
+    #[default]
+    Exact,
+    UpTo,
+}
+
 /// Identity is the hash of the exact signed transaction bytes, supplied by the
 /// trusted host. Route verification, signer binding and fees are separate checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +46,8 @@ pub struct Intent {
     pub transaction_digest: [u8; 32],
     pub side: Side,
     pub input_units: u64,
+    #[serde(default)]
+    pub input_mode: InputMode,
     pub output_units_min: u64,
     pub quoted_ms: u64,
     pub last_valid_block_height: u64,
@@ -249,7 +259,7 @@ impl State {
                 input_units,
                 output_units,
             } => {
-                if input_units != intent.input_units || output_units < intent.output_units_min {
+                if !intent.accepts_input(input_units) || output_units < intent.output_units_min {
                     return Err(Error::Receipt);
                 }
                 next.apply_fill(intent.side, input_units, output_units)?;
@@ -311,5 +321,15 @@ impl State {
         }
         assert!(self.0.inventory_units != 0 || self.0.cost_basis_settlement_units == 0);
         Ok(())
+    }
+}
+
+impl Intent {
+    pub(super) fn accepts_input(self, actual: u64) -> bool {
+        actual > 0
+            && match self.input_mode {
+                InputMode::Exact => actual == self.input_units,
+                InputMode::UpTo => actual <= self.input_units,
+            }
     }
 }

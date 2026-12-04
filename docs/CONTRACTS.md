@@ -598,3 +598,24 @@ input/output direction and rejects nonzero intermediate-token residuals. Failed
 transactions must have zero net token movement. Identical receipts are idempotent
 through this adapter as well. Account ownership and signature finality remain the
 trusted reader's responsibility.
+
+
+## Inventory-cycle admission
+
+`inventory_cycle::Intent::input_mode` defaults to `Exact` for existing records.
+`UpTo` permits a positive actual source spend no greater than `input_units`.
+Both modes enforce `output_units_min`. Reservations charge the full maximum;
+settlements use verified actual deltas for inventory and cost basis.
+
+`Authority::register_inventory_cycle` permanently binds a configured wallet to
+one configured strategy and policy. `stage_inventory_plan` accepts a host-verified
+plan, not a guest instruction stream. Registration alone cannot send. Every send
+must match the staged compiled message and pass shared inventory and fee checks.
+An ordinary send through a registered wallet is rejected. Inventory, signature
+provenance and fee reservations share one durable event; finalized settlement
+updates both ledgers in one event.
+
+`ChainClient::latest_blockhash_context` returns a blockhash and optional
+last-valid block height. Its default reports no height. The RPC implementation
+reads both from one response. Inventory admission requires a known height for
+the exact transaction blockhash; other strategies retain their existing behavior.
