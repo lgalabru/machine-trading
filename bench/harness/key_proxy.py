@@ -79,6 +79,10 @@ HOP = {"connection", "transfer-encoding", "content-length", "keep-alive", "conte
 # A long agent conversation is a few MB; the cap keeps one request from
 # holding the proxy's memory.
 MAX_BODY = 16 * 1024 * 1024
+# At 64 KiB per read, bound pathological responses to 256 MiB.
+RESPONSE_CHUNKS_MAX = 4096
+# A disconnected client cannot reserve a relay forever.
+RESPONSE_SECONDS_MAX = 3600
 LENGTH = re.compile(r"[0-9]{1,9}")
 # At most this many connections at once, and this many from one address
 # (one trial's container), so one container can't take every slot: twice
@@ -273,6 +277,14 @@ class Proxy(BaseHTTPRequestHandler):
         except Refused as refused:
             self.refuse(refused)
             return
+        if self.server.usage.path is not None and trial is None:
+            self.refuse(Refused(400, "trial identity required for usage accounting", name))
+            return
+        # Persist before forwarding: a crash must not erase a possibly billed call.
+        call = self.server.usage.begin(name, trial)
+        capture = usage_log.Capture()
+        outcome = usage_log.Outcome.INTERRUPTED
+        status, request_id = None, None
         headers = {k: v for k, v in self.headers.items() if k.lower() in FORWARDED}
         betas = [b.strip() for b in self.headers.get("anthropic-beta", "").split(",") if b.strip()]
         if route["api"] == "anthropic" and betas:
@@ -297,8 +309,14 @@ class Proxy(BaseHTTPRequestHandler):
         try:
             connection.request("POST", upstream.path.rstrip("/") + CALL_PATHS[route["api"]], body=body, headers=headers)
             response = connection.getresponse()
+            status = response.status
+            request_id = response.getheader("x-request-id") or response.getheader("request-id")
+            if request_id and any(form in request_id.encode() for form in route["forms"]):
+                request_id = None
             if response.status >= 400:
-                data = response.read()
+                data = response.read(usage_log.KEEP_BYTES)
+                capture.add(data)
+                outcome = usage_log.Outcome.HTTP_ERROR
                 for form in route["forms"]:
                     data = data.replace(form, b"<key>")
                 side = "client"
@@ -315,19 +333,29 @@ class Proxy(BaseHTTPRequestHandler):
                     self.send_header(k, v)
             self.end_headers()
             started = True
-            capture = usage_log.Capture()
-            while True:
+            disconnected = False
+            response_deadline = time.monotonic() + RESPONSE_SECONDS_MAX
+            # 256 MiB bounds a pathological stream without truncating ordinary responses.
+            for _ in range(RESPONSE_CHUNKS_MAX):
+                if time.monotonic() >= response_deadline:
+                    raise TimeoutError("upstream response deadline exceeded")
                 side = "upstream"
                 chunk = response.read1(65536)
                 if not chunk:
                     break
                 capture.add(chunk)
                 side = "client"
-                self.wfile.write(chunk)
-                self.wfile.flush()
-            # Logged once the whole answer has been relayed: a call cut
-            # short reports no usage (its cost shows on the account only).
-            self.server.usage.write(name, trial, capture.data())
+                if not disconnected:
+                    try:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    except OSError:
+                        # Continue reading the already-paid response to retain final usage.
+                        disconnected = True
+                        self.close_connection = True
+            else:
+                raise OSError("upstream response exceeds 256 MiB bound")
+            outcome = usage_log.Outcome.COMPLETE
         except (OSError, http.client.HTTPException) as e:
             if isinstance(e, TimeoutError) and side == "upstream":
                 print(f"upstream silent for {UPSTREAM_TIMEOUT} s route={name}", file=sys.stderr, flush=True)
@@ -342,6 +370,7 @@ class Proxy(BaseHTTPRequestHandler):
                 self.refuse(Refused(502, f"upstream: {type(e).__name__}", name))
         finally:
             connection.close()
+            self.server.usage.finish(call, capture.data(), outcome, status, request_id)
 
     def do_GET(self):
         self.head_in()

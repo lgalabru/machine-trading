@@ -357,6 +357,13 @@ separated by executable hash. Recovery must establish score and trajectory
 parity before selecting a replacement; the adapter verifies identity, not
 semantic equivalence. Harbor retains the source agent output and cost record.
 
+The proxy syncs a request intent before forwarding each paid call. It requires
+an attempt identity and records completion, HTTP failure or interruption under
+the same call ID. Provider request IDs are retained without request bodies or
+credentials. A disconnected client does not discard the upstream usage trailer.
+An unfinished intent remains an unknown charge. Duplicate and corrupt ledger
+records fail validation instead of silently changing cost coverage.
+
 The proxy usage ledger preserves recorded API spend even when some responses
 carry no price. Trial metadata records the reported subtotal and priced and
 unpriced call counts. A complete trial cost remains absent until every call

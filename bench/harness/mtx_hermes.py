@@ -236,7 +236,9 @@ class Hermes(HarborHermes):
         """Harbor's name for this trial (`flash-crash-spcx__cq8nbXG`): its
         agent logs live in `<job>/<trial>/agent`."""
         name = Path(self.logs_dir).parent.name
-        return name if usage_log.TRIAL.fullmatch(name) else None
+        if not usage_log.TRIAL.fullmatch(name):
+            raise ValueError("trial log directory has no valid accounting identity")
+        return name
 
 
     async def _inventory(self, environment: BaseEnvironment, phase: str) -> str:

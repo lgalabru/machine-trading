@@ -110,6 +110,49 @@ class Totals(unittest.TestCase):
         usage_log.UsageLog(None).write("r", None, b"{}")
 
 
+class JournalTests(unittest.TestCase):
+    def test_interrupted_call_remains_unknown_and_finished_call_counts_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'usage.jsonl'
+            log = usage_log.UsageLog(str(path))
+            first = log.begin('fake', 'task__abcdefg__retry_1')
+            log.finish(first, json.dumps(NOUS_JSON).encode(), usage_log.Outcome.COMPLETE, 200, 'req-123')
+            log.begin('fake', 'task__abcdefg__retry_1')
+            total = usage_log.totals(path, 'task__abcdefg__retry_1')
+            self.assertEqual(total['calls'], 2)
+            self.assertEqual(total['unpriced_calls'], 1)
+            self.assertIsNone(total['cost_usd'])
+            self.assertEqual(total['reported_cost_usd'], 0.0042)
+
+    def test_duplicate_finish_is_rejected_instead_of_double_billed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'usage.jsonl'
+            log = usage_log.UsageLog(str(path))
+            call = log.begin('fake', 'task__abcdefg')
+            for _ in range(2):
+                log.finish(call, b'{}', usage_log.Outcome.HTTP_ERROR, 503)
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                usage_log.totals(path, 'task__abcdefg')
+
+    def test_corruption_cannot_silently_remove_a_charge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'usage.jsonl'
+            path.write_bytes(b'{truncated')
+            with self.assertRaisesRegex(ValueError, 'corrupt'):
+                usage_log.totals(path, 'task__abcdefg')
+
+    def test_missing_identity_refused_before_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'usage.jsonl'
+            with self.assertRaisesRegex(ValueError, 'identity'):
+                usage_log.UsageLog(str(path)).begin('fake', None)
+            self.assertFalse(path.exists())
+
+    def test_non_finite_and_negative_costs_are_unknown(self):
+        for price in [float('nan'), float('inf'), -1, True]:
+            self.assertNotIn('cost_usd', usage_log.usage_of(json.dumps({'usage': {'cost': price}}).encode()))
+
+
 class Upstream(BaseHTTPRequestHandler):
     """A provider that streams one answer with its usage."""
     protocol_version = "HTTP/1.0"
@@ -156,7 +199,9 @@ class ProxyLogsUnderTheTrial(unittest.TestCase):
 
                 answer = call("/fake/t/flash-crash-spcx__cq8nbXG/chat/completions")
                 self.assertIn(b'"cost": 0.0042', answer)
-                call("/fake/chat/completions")
+                with self.assertRaises(urllib.error.HTTPError) as unattributed:
+                    call("/fake/chat/completions")
+                self.assertEqual(unattributed.exception.code, 400)
                 with self.assertRaises(urllib.error.HTTPError) as refused:
                     call("/fake/t/not..a..trial/chat/completions")
                 self.assertEqual(refused.exception.code, 404)
@@ -171,8 +216,10 @@ class ProxyLogsUnderTheTrial(unittest.TestCase):
                 self.assertEqual(len(lines), 2)
                 self.assertEqual(lines[0]["trial"], "flash-crash-spcx__cq8nbXG")
                 self.assertEqual(lines[0]["route"], "fake")
-                self.assertEqual(lines[0]["cost_usd"], 0.0042)
-                self.assertIsNone(lines[1]["trial"])
+                self.assertEqual(lines[0]["outcome"], "started")
+                self.assertEqual(lines[1]["cost_usd"], 0.0042)
+                self.assertEqual(lines[1]["call_id"], lines[0]["call_id"])
+                self.assertEqual(lines[1]["http_status"], 200)
                 self.assertNotIn("sk-fake-provider-key", usage.read_text())
             finally:
                 proxy.terminate()
