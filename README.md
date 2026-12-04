@@ -6,110 +6,92 @@
   </picture>
 </div>
 
-<p align="center">
-  <a href="https://hub.harborframework.com/datasets/solana-foundation/machine-trading"><img alt="Harbor dataset" src="https://img.shields.io/badge/harbor-solana--foundation%2Fmachine--trading-blue"></a>
-</p>
+**Machine Trading is a workshop for researching trading strategies and evaluating
+AI models on Solana.** Design a strategy, test it against simulated markets,
+and inspect how it behaves.
 
-**Machine Trading is a workshop for frontier trading agents on Solana.** It
-starts with a benchmark. Agents write trading bots, and the bots are graded
-on hidden market scenarios replayed against an offline copy of Solana
-mainnet. Real programs, real order books and real fees run in a sandbox that
-no bot can cheat.
+## Strategy Research
 
-> [!IMPORTANT]
-> MTX's ability to execute live trading strategies is an experimental by-product
-> of building high-fidelity benchmark tasks, not a production-readiness claim.
-> Live execution can submit real transactions and put real funds at risk. This
-> infrastructure has not been audited and is provided "as is", without
-> warranties. Use it cautiously and at your own risk;
-> you are responsible for your deployment, trading decisions, and any resulting
-> losses.
-
-## Getting started
+Install `mtx` from this checkout with [Rust](https://rustup.rs/) and
+[`just`](https://just.systems):
 
 ```sh
-just install mtx      # build and install the mtx CLI into ~/.cargo/bin
+git clone https://github.com/lgalabru/machine-trading.git
+cd machine-trading
+just install mtx
 ```
 
-A **scenario** is a scripted market: a sequence of changes (prices that
-crash or squeeze, funding, fees, a halt) applied at given slots to an
-offline copy of Solana mainnet, restored from a pinned snapshot. Bots are
-graded on hidden scenarios; `mtx scenario play` has a coding agent write one
-from a request, then plays it on a local surfnet and charts it live:
+See the [development setup](docs/development.md#prerequisites) for the toolchain
+and simulation dependencies.
+
+Create a strategy and open its workspace:
 
 ```sh
-mtx scenario play "SPCX crashes 5% in three legs, then rebounds halfway"
+mtx bot new ~/my-strategy
+mtx studio --bot-path ~/my-strategy
 ```
 
-`mtx bench review` browses a bench's results: each model's skill and costs,
-every run, and every scenario step by step. Give it a published release
-(`bench/results/<version>`, fetched from
-[its dataset](https://huggingface.co/datasets/solana-foundation/machine-trading-results))
-or a batch you ran:
+**Studio is a browser workbench for a strategy and its scenarios.** Edit the
+Rust strategy, ask a coding agent to help change it, and replay market scenarios
+step by step. Inspect the chart and the strategy's behavior together to understand
+what happened and refine your next experiment.
 
-```sh
-mtx bench review 0.10.0
+![Studio with the tutorial strategy and a development market scenario](docs/assets/studio-readme.png)
+
+Start with the [first strategy guide](https://lgalabru.github.io/machine-trading/guides/bots/first-strategy.html)
+or explore the [bot SDK](crates/kit). Strategies compile to WebAssembly; the
+runtime supplies market observations and executes their orders within a mandate.
+
+## Model Benchmark
+
+Can a model turn a trading objective into a strategy that holds up beyond its
+practice scenarios? Our benchmark evaluates the strategy it produces, through
+its behavior in simulated markets.
+
+Each task gives an agent an objective, market interfaces, risk constraints and
+practice scenarios. The agent writes and tests a bot. After submission, the
+grader runs that artifact on hidden scenarios against an offline copy of Solana
+mainnet, with real protocol programs and transaction costs. Performance is
+measured against task-specific references, with risk and rule violations included
+in the evaluation.
+
+```mermaid
+flowchart LR
+    A[Task and practice scenarios] --> B[Model designs a strategy]
+    B --> C[Build and experiment]
+    C --> B
+    B --> D[Submitted bot]
+    D --> E[Hidden market scenarios]
+    E --> F[Performance and risk evaluation]
 ```
 
-## Write your own bot
+The separation between development and hidden evaluation tests whether a strategy
+generalizes beyond the examples the agent can inspect. Published results let you
+compare models and inspect individual runs. For scoring definitions and their
+limitations, see [how bots are graded](docs/grading.md).
 
-You need Rust with the `wasm32-wasip2` target, [`just`](https://just.systems)
-and `mtx` (above); no Docker. A bot is a strategy that trades one session: the [guide to writing a bot](https://lgalabru.github.io/machine-trading/guides/bots/writing-a-bot.html) has it all.
-You write it on [`mtx-kit`](crates/kit) and build it into a WebAssembly
-component, and the grader does the rest: it reads the market before every
-step, calls your strategy, and sends its orders inside the mandate.
+[Explore the benchmark results](https://lgalabru.github.io/machine-trading/bench/).
 
-```rust
-use mtx_kit::prelude::*;
+[![Benchmark explorer with the highest aggregate score selected for backrun-sol-usdc](docs/assets/bench-readme.png)](https://lgalabru.github.io/machine-trading/bench/#/task/solana-foundation%2Fbackrun-sol-usdc)
 
-#[derive(Default)]
-struct FadeTheDip { peak: f64 }
+### Run, inspect and train
 
-impl Strategy for FadeTheDip {
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        self.peak = self.peak.max(market.mark);
-        if market.mark < self.peak * 0.97 {
-            orders.target_position(market.cap);    // cut to the position cap for you
-        } else if market.mark >= self.peak {
-            orders.target_position(0.0);
-        }
-        Ok(())
-    }
-}
+- **[Harbor](https://hub.harborframework.com/datasets/solana-foundation/machine-trading)**
+  is a framework for running agent evaluations in sandboxed environments. Our
+  task dataset packages the instructions, environment and grader for each task.
+- **[Hugging Face](https://huggingface.co/datasets/solana-foundation/machine-trading-results)**
+  hosts our published benchmark results for download and analysis, including
+  the data used by the results explorer.
+- **[Prime Intellect](https://app.primeintellect.ai/dashboard/environments)**
+  provides an environment hub and tooling for evaluating and training models
+  with reinforcement learning. It is a starting point for exploring model
+  training with executable environments and rewards.
 
-mtx_kit::export!(FadeTheDip);
-```
+See the [benchmark development guide](docs/development.md) for running and
+publishing evaluations.
 
-```sh
-mtx bot new ~/my-bot          # a strategy that watches the market and never trades
-cd ~/my-bot
-mtx bot run --debug           # watch it play one session, step by step
-mtx bot practice              # build it, and grade it on a task's practice scenarios
-```
-
-The [step-by-step guide](https://lgalabru.github.io/machine-trading/guides/bots/first-strategy.html)
-builds a first strategy and watches it trade. `Market` is a plain value (the step, mark, oracle, index and best bid and
-ask, position, estimated PnL and drawdown, the mandate's room), and `Orders`
-records intentions (`target_position`, `quote`, `buy`, `sell`, `bid`,
-`ask`, `cancel_all`), so a strategy can be unit-tested without a chain;
-`mtx_kit::rpc` reads anything else from the chain.
-`mtx bot practice --task <name>` practises another task in `bench/tasks`,
-and scenarios `mtx scenario generate` draws can be graded too:
-`mtx bot practice more/*.json` (on your own machine: the agents' image of a
-task made by `mtx task new` holds an `mtx` with no generator, so an agent has
-only the task's practice set). `mtx bot check` and `mtx bot pack` check
-a bot directory and package its source. The strategy is `src/lib.rs`, and
-`just build` builds it into `bot.wasm`, the one file the grader loads: no
-files, network or clock inside, and the same result on any machine.
-
-The rest (the bench's own bots, grading, publishing and comparing releases)
-is in [docs/development.md](docs/development.md).
-
-## The bench
-
-```sh
-harbor run -d solana-foundation/machine-trading -a claude-code -m anthropic/claude-sonnet-5-5 -k 3
-```
+<details>
+<summary>Browse the task catalog</summary>
 
 <!-- mtx:tasks begin: generated by `mtx task sync` from bench/tasks/*/task.toml -->
 | Task | A good bot… |
@@ -123,40 +105,34 @@ harbor run -d solana-foundation/machine-trading -a claude-code -m anthropic/clau
 | [🌙 `weekend-gap-spcx`](bench/tasks/weekend-gap-spcx) | positions the SPCX perp into the weekend's reopen, on a weekend measured from mainnet: what the reopen keeps of the makers' weekend move, and which of the few traders positioning into it know where it opens |
 <!-- mtx:tasks end -->
 
-Results are published at
-[lgalabru.github.io/machine-trading/bench](https://lgalabru.github.io/machine-trading/bench/),
-the same view `mtx bench review` gives locally.
+</details>
 
-Planned tasks are tracked as
-[issues labelled `new task`](https://github.com/lgalabru/machine-trading/issues?q=label%3A%22new+task%22).
+## Trading concepts
 
-**How bots are judged.** The score is PnL: `skill` is a bot's total PnL over
-the hidden set, divided by a reference bot's on the same sessions. Risk is a
-set of hard limits that work like a trading desk's: one market, a position
-cap, and a loss limit. A bot that breaks one in any session scores 0.
-Statistics such as tail loss, drawdown and Sharpe are reported alongside
-the score. The details are in the [dataset README](bench/tasks/README.md).
+Our guides connect market mechanics to strategy design: instruments, liquidity,
+execution costs, arbitrage, risk constraints and writing your first bot. Use
+them alongside Studio to understand both the code and the economics of an
+experiment.
 
-## Where this is going
+[Read the trading guides →](https://lgalabru.github.io/machine-trading/guides/index.html)
 
-| | | |
-| --- | --- | --- |
-| 📊 **Bench** | Harbor tasks: each one is both an eval and an RL environment | Shipping |
-| 🛠️ **Harness** | An agent harness for trading on Solana, over [`mtx-kit`](crates/kit) | Next |
-| 🧠 **Models** | Trading models trained on the bench's rewards and trajectories | Later |
+## Contribution guide
 
-## Repository
+This repository is in flight and actively developed. Interfaces, tasks and
+workflows are evolving. **Opening an issue with a bug report or feature request
+may be more useful than starting a pull request**, especially for larger changes.
+An issue gives us a chance to discuss the problem and coordinate ongoing work.
 
-```
-bench/      📊 tasks (the Harbor dataset), checks, images, published results
-crates/     🦀 mtx (CLI), mtx-grader, mtx-runtime (the strategy host, its desk and the live runtime), mtx-geyser (the runtime as a validator plugin), mtx-kit (trading and the bot SDK), mtx-core (shared types and the mandate)
-bots/       🤖 starter, reference and baseline bots
-snapshots/  📸 pinned mainnet state
-specs/      📜 the mandate: what an agent may trade, and its limits
-skills/     🧠 agent skills, starting with how to design trading tasks
-docs/       📐 development guide, grading explainer and decision records
-```
+[Report a bug or suggest a feature](https://github.com/lgalabru/machine-trading/issues).
+For bug reports, include the command, version, expected behavior and a minimal
+reproduction. If you would like to contribute code, start with the
+[development guide](docs/development.md).
 
-To build, grade, review a bench or add a task, see
-[docs/development.md](docs/development.md). How scores are worked out is in
-[docs/grading.md](docs/grading.md).
+mtx is public infrastructure. Contributions should use public or synthetic
+fixtures and reusable interfaces. Keep private strategies, wallet identities
+and deployment evidence out of issues and pull requests.
+
+> [!IMPORTANT]
+> Live execution is experimental and unaudited. It can submit real transactions
+> and put funds at risk. Benchmark results are not evidence of live profitability
+> or production readiness.
