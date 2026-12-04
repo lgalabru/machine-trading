@@ -628,7 +628,7 @@ mint and at most four lookup tables. Live hosting requires exactly one of
 WSOL bridge, a Meteora inventory pool and a Raydium settlement pool.
 The profile wallet must equal the runtime signer. A finite positive mandate
 drawdown limit and funded setup are mandatory. Inventory wallets are exclusive
-across live strategies even after setup. A preexisting balance is not adopted:
+across live strategies even after setup. A preexisting balance is not implicitly adopted:
 admission refuses a finalized balance different from the tracked position.
 
 `setup::Target.atoms = 0` requires an initialized, unfrozen associated token
@@ -637,6 +637,31 @@ setup deficits and consume only the explicitly bounded native setup budget.
 The installer supports extension-free SPL and Token-2022 mints. Account-only
 reservations persist zero token input and output, with positive native cost.
 An inventory profile requires this zero-quantity target for its inventory mint.
+
+### Explicit inventory adoption
+
+`InventoryProfile.opening` optionally declares an `OpeningPosition`: quantity,
+settlement-denominated basis, `BasisKind`, finalized evidence slot and evidence
+digest. `AcquisitionCost` means a documented purchase cost; `AdoptionValue` means
+a documented value at adoption. Neither is inferred from a deposit.
+
+`State::adopted` initializes that exposure without a synthetic trade or consuming
+new-buy budgets. `Authority::register_inventory_position` checks fresh finalized
+custody quantity and slot before persisting the opening. Re-registration must
+match its original provenance exactly. Setup activation registers the cycle
+before lifting its hold. `FeeRiskMonitoring.inventory_cycles` exposes durable
+position views keyed by strategy, including pending intent and last receipt.
+
+
+`mtxInventoryPosition` is a local, scoped guest read with exactly `[]` parameters.
+Only a live inventory guest receives this adapter. It exposes its own position,
+registration time, current time and fresh available settlement balance. It never
+forwards this method to a chain RPC or accepts a caller-selected wallet. Missing
+funding evidence returns a null balance and an explicit error, never zero.
+The status encodes cumulative signed realized amounts as decimal strings to
+preserve values outside JSON integer precision. Adoption registration time is
+durable and cannot reset a holding deadline when the process restarts.
+
 ## Artifact recovery verifier
 
 `recovery_verifier:RecoveryVerifier` requires `grader_path`, `grader_sha256`,
@@ -646,3 +671,28 @@ caller must allocate exactly that many container CPUs and at least 2 GiB per
 worker plus 4 GiB overhead. The adapter refuses agent environments and scripts
 without exactly one `--jobs 4` and one `--anchor-jobs 4`. Only those two values
 change. Recovery does not change the draw, session count, strategy or scoring.
+
+
+## Scoped operator context
+
+An inventory profile may set `context_path` to an absolute regular JSON file.
+`mtxStrategyContext` takes exactly `[]`. The host never forwards this virtual
+method to an external RPC. It reads at most 32 KiB and rejects symlinks on Unix.
+The envelope contains `strategy`, `wallet`, `sequence`, `observed_ms`,
+`expires_ms` and `payload`. The first three must match the running strategy and
+current inventory cycle. The lifetime is at most 1000 ms. Future or expired
+contexts fail closed. Operators publish by atomic rename.
+
+The returned payload is advisory input. It grants no signing, wallet selection,
+fee capacity or mandate exception. The host independently quotes and admits
+all resulting orders. Monitoring exposes `inventory_registered_ms` so operator
+holding periods survive a restart. Pool session metadata includes
+`base_decimals` and `quote_decimals` alongside mint identities.
+
+`cargo run -p mtx-runtime --example inventory_quote -- RPC_URL INVENTORY_VENUE
+SETTLEMENT_VENUE buy|sell SOURCE_UNITS_MAX DEPTH_SETTLEMENT_UNITS
+ALTERNATE_SOURCE_UNITS` produces read-only quotes for an inventory/bridge and
+bridge/settlement route. Zero alternate size skips that quote. The initial
+adapter accepts six/nine/six decimal routes, bounds all inputs, batches each
+pair of reads and reuses snapshots across sizes. It has no signer or send path.
+The caller must check quote age, all-in costs, identities and executable depth.

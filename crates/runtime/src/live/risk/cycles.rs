@@ -1,6 +1,6 @@
 //! Inventory and fee reservations share the same write-ahead event and wallet lease.
 use mtx_core::{
-    inventory_cycle::{Intent, Policy, State as CycleState},
+    inventory_cycle::{Intent, OpeningPosition, Policy, State as CycleState},
     risk::accounting::Settlement,
 };
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,8 @@ pub(super) struct Cycle {
     policy: Policy,
     checkpoint: Vec<u8>,
     pending_signature: Option<String>,
+    #[serde(default)]
+    registered_ms: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -41,24 +43,80 @@ impl Authority {
         strategy: &str,
         policy: Policy,
     ) -> Result<(), String> {
+        self.register_inventory_position(strategy, policy, None)
+    }
+
+    /// Only explicit, evidenced opening balances may become managed inventory.
+    /// Register once, then reject changes to quantity, basis or provenance.
+    pub fn register_inventory_position(
+        &mut self,
+        strategy: &str,
+        policy: Policy,
+        opening: Option<OpeningPosition>,
+    ) -> Result<(), String> {
         let wallet = Pubkey::new_from_array(policy.wallet);
         self.check_scope(strategy, wallet)?;
         if self.serial_wallets.contains_key(&wallet) {
             return Err("inventory wallet already belongs to a round trip".into());
         }
         if let Some(previous) = self.state.cycles.get(&wallet.to_string()) {
-            return if previous.strategy == strategy && previous.policy == policy {
+            return if previous.strategy == strategy
+                && previous.policy == policy
+                && previous.state()?.opening() == opening
+            {
                 Ok(())
             } else {
                 Err("inventory wallet ownership or limits changed".into())
             };
         }
+        if let Some(position) = opening {
+            position.validate().map_err(|error| error.to_string())?;
+            let now = super::super::roundtrip::now_ms()?;
+            let units =
+                self.inventory_balance(wallet, Pubkey::new_from_array(policy.inventory_mint), now)?;
+            let status = self
+                .inventory_status
+                .get(&wallet.to_string())
+                .ok_or("opening inventory unavailable")?;
+            if units != position.inventory_units || status.slot < position.finalized_slot {
+                return Err("opening position differs from finalized custody inventory".into());
+            }
+        }
+        let registered_ms = super::super::roundtrip::now_ms()?;
         let mut next = self.state.clone();
-        next.register_cycle(strategy.to_owned(), policy.clone())?;
+        next.register_cycle(strategy.to_owned(), policy.clone(), opening, registered_ms)?;
         self.persist(Event::RegisterCycle {
             strategy: strategy.to_owned(),
             policy,
+            opening,
+            registered_ms,
         })
+    }
+
+    pub(super) fn inventory_cycle_status(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, mtx_core::inventory_cycle::Status>, String> {
+        self.state
+            .cycles
+            .values()
+            .map(|cycle| Ok((cycle.strategy.clone(), cycle.state()?.status())))
+            .collect()
+    }
+
+    pub(super) fn inventory_registration_times(&self) -> std::collections::BTreeMap<String, u64> {
+        self.state
+            .cycles
+            .values()
+            .map(|cycle| (cycle.strategy.clone(), cycle.registered_ms))
+            .collect()
+    }
+
+    pub fn inventory_registered_ms(&self, wallet: Pubkey) -> Result<u64, String> {
+        self.state
+            .cycles
+            .get(&wallet.to_string())
+            .map(|cycle| cycle.registered_ms)
+            .ok_or_else(|| "unregistered inventory wallet".into())
     }
 
     pub fn inventory_cycle(&self, wallet: Pubkey) -> Result<CycleState, String> {
@@ -127,8 +185,17 @@ impl State {
         &mut self,
         strategy: String,
         policy: Policy,
+        opening: Option<OpeningPosition>,
+        registered_ms: u64,
     ) -> Result<(), String> {
-        let state = CycleState::new(policy.clone()).map_err(|error| error.to_string())?;
+        if opening.is_some() && registered_ms == 0 {
+            return Err("opening registration time missing".into());
+        }
+        let state = match opening {
+            Some(position) => CycleState::adopted(policy.clone(), position),
+            None => CycleState::new(policy.clone()),
+        }
+        .map_err(|error| error.to_string())?;
         let wallet = Pubkey::new_from_array(policy.wallet).to_string();
         if !self.wallets.contains_key(&wallet)
             || !self.strategies.contains_key(&strategy)
@@ -151,6 +218,7 @@ impl State {
                 policy,
                 checkpoint,
                 pending_signature: None,
+                registered_ms,
             },
         );
         assert!(self.cycles.len() <= super::SCOPES_MAX);
@@ -239,6 +307,9 @@ impl State {
         let mut strategies = std::collections::BTreeSet::new();
         for (wallet, cycle) in &self.cycles {
             let state = cycle.state()?;
+            if state.opening().is_some() && cycle.registered_ms == 0 {
+                return Err("opening registration time missing".into());
+            }
             if Pubkey::new_from_array(cycle.policy.wallet).to_string() != *wallet
                 || !self.wallets.contains_key(wallet)
                 || !self.strategies.contains_key(&cycle.strategy)
@@ -327,6 +398,164 @@ mod tests {
         config.wallets = [(Pubkey::new_from_array(policy().wallet).to_string(), 10)].into();
         config
     }
+    #[test]
+    fn adoption_requires_matching_finalized_custody_and_is_immutable_after_restart() {
+        use mtx_core::{
+            inventory_cycle::BasisKind,
+            risk::accounting::{InventorySnapshot, TokenHolding},
+        };
+        let config = configured();
+        let wallet = Pubkey::new_from_array(policy().wallet);
+        let opening = OpeningPosition {
+            inventory_units: 9,
+            basis_settlement_units: 900,
+            basis_kind: BasisKind::AdoptionValue,
+            evidence_digest: [8; 32],
+            finalized_slot: 10,
+        };
+        let authority = Authority::open(config.clone()).unwrap();
+        {
+            let mut ledger = authority.lock().unwrap();
+            assert!(
+                ledger
+                    .register_inventory_position("first", policy(), Some(opening))
+                    .is_err()
+            );
+            let snapshot = |slot, units| InventorySnapshot {
+                owner: wallet.to_string(),
+                slot,
+                native_lamports: 100,
+                tokens: vec![TokenHolding {
+                    account: Pubkey::new_from_array([7; 32]).to_string(),
+                    mint: Pubkey::new_from_array(policy().inventory_mint).to_string(),
+                    atoms: units,
+                    frozen: false,
+                    native_backing_and_rent_lamports: 0,
+                }],
+            };
+            ledger.record_inventory(wallet, Ok(snapshot(9, 9)));
+            assert!(
+                ledger
+                    .register_inventory_position("first", policy(), Some(opening))
+                    .is_err()
+            );
+            ledger.record_inventory(wallet, Ok(snapshot(10, 8)));
+            assert!(
+                ledger
+                    .register_inventory_position("first", policy(), Some(opening))
+                    .is_err()
+            );
+            ledger.record_inventory(wallet, Ok(snapshot(11, 9)));
+            ledger
+                .register_inventory_position("first", policy(), Some(opening))
+                .unwrap();
+            assert_eq!(ledger.inventory_cycle(wallet).unwrap().buy_attempts(), 0);
+            assert_eq!(
+                ledger.inventory_cycle_status().unwrap()["first"].opening,
+                Some(opening)
+            );
+        }
+        drop(authority);
+        let reopened = Authority::open(config).unwrap();
+        let mut ledger = reopened.lock().unwrap();
+        ledger
+            .register_inventory_position("first", policy(), Some(opening))
+            .unwrap();
+        assert!(
+            ledger
+                .register_inventory_position("first", policy(), None)
+                .is_err()
+        );
+        assert!(
+            ledger
+                .register_inventory_position(
+                    "first",
+                    policy(),
+                    Some(OpeningPosition {
+                        basis_kind: BasisKind::AcquisitionCost,
+                        ..opening
+                    })
+                )
+                .is_err()
+        );
+        assert_eq!(ledger.inventory_cycle(wallet).unwrap().inventory_units(), 9);
+        assert_eq!(ledger.state.portfolio.reserved().unwrap(), 0);
+        assert!(ledger.inventory_registered_ms(wallet).unwrap() > 0);
+        ledger.state.validate_cycles().unwrap();
+        ledger
+            .state
+            .cycles
+            .get_mut(&wallet.to_string())
+            .unwrap()
+            .registered_ms = 0;
+        assert!(ledger.state.validate_cycles().is_err());
+    }
+
+    struct LocalOnlyReads;
+
+    #[async_trait::async_trait]
+    impl crate::host::Reads for LocalOnlyReads {
+        async fn rpc(
+            &mut self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            assert_eq!(method, "getSlot");
+            assert_eq!(params, serde_json::json!([]));
+            Ok(serde_json::json!(42))
+        }
+    }
+
+    #[tokio::test]
+    async fn guest_position_is_scoped_local_and_preserves_unknown_funding() {
+        use crate::host::Reads;
+        let authority = Authority::open(configured()).unwrap();
+        let wallet = Pubkey::new_from_array(policy().wallet);
+        let mut reads = super::super::super::inventory_route::PositionReads {
+            inner: Box::new(LocalOnlyReads),
+            strategy: "first".into(),
+            context_path: None,
+            risk: authority.clone(),
+            wallet,
+        };
+        assert!(
+            reads
+                .rpc("mtxInventoryPosition", serde_json::json!([]))
+                .await
+                .is_err()
+        );
+        authority
+            .lock()
+            .unwrap()
+            .register_inventory_cycle("first", policy())
+            .unwrap();
+        assert!(
+            reads
+                .rpc(
+                    "mtxInventoryPosition",
+                    serde_json::json!([wallet.to_string()])
+                )
+                .await
+                .is_err()
+        );
+        let view = reads
+            .rpc("mtxInventoryPosition", serde_json::json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            view["position"]["policy"]["wallet"],
+            serde_json::json!(policy().wallet)
+        );
+        assert_eq!(view["position"]["inventory_units"], 0);
+        assert!(view["available_settlement_units"].is_null());
+        assert!(view["funding_error"].is_string());
+        assert!(view["registered_ms"].as_u64().unwrap() > 0);
+        assert_eq!(
+            reads.rpc("getSlot", serde_json::json!([])).await.unwrap(),
+            42
+        );
+    }
+
     #[test]
     fn fee_failure_and_wrong_identity_consume_neither_reservation() {
         let authority = Authority::open(configured()).unwrap();

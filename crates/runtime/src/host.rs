@@ -300,6 +300,9 @@ impl Reads for HttpReads {
         method: &str,
         params: serde_json::Value,
     ) -> std::result::Result<serde_json::Value, String> {
+        if matches!(method, "mtxInventoryPosition" | "mtxStrategyContext") {
+            return Err("inventory position reads require a scoped live inventory host".into());
+        }
         let body =
             serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
         let response = self

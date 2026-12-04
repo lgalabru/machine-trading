@@ -643,3 +643,27 @@ cost, and waits for its receipt and subsequent finalized inventory. Failed or
 missing accounts cannot be mistaken for readiness. Positive targets retain the
 existing bounded acquisition path. This prevents setup purchases from creating
 an untracked inventory position before the strategy starts.
+
+### Adopted inventory
+
+A caller can explicitly declare an inherited position in the inventory profile.
+Its opening quantity must equal fresh finalized custody inventory; the snapshot
+must include the declared evidence slot. The caller audits the basis and its
+evidence digest. An adoption mark is distinguished from acquisition cost, so
+post-adoption gains cannot be presented as lifetime investment profit.
+
+The opening is journaled once after setup and before its hold lifts. It consumes
+no new-buy quota and cannot change on reload. Partial sales conserve its remaining
+basis using the same integer accounting as acquired positions. Subsequent deposits
+still require explicit reconciliation. A read-only control status exposes the
+position and exact last receipt to sidecars without granting signing authority.
+
+
+## Operator policy context
+
+Private policy workers can supply bounded, sequence-bound input to inventory
+components through `mtxStrategyContext`. File IO runs outside the executor's
+admission path. An expired or mismatched context fails closed. The runtime's
+inventory and fee WAL, mandate checks and receipt reconciliation remain the
+execution authority. The [contract](CONTRACTS.md#scoped-operator-context)
+defines the envelope and the separate read-only quote utility.

@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+libc.workspace = true
 async-trait = "0.1"
 mtx-core.workspace = true
 # The kit's strategy types, which the host converts to and from the WIT
@@ -65,6 +66,8 @@ rustls = { version = "0.23", optional = true, default-features = false, features
 webpki-roots = { version = "1", optional = true }
 
 [dev-dependencies]
+# Isolated files for context lifetime, size and symlink rejection tests.
+tempfile = "3"
 # Virtual time for deterministic transport timeout tests.
 tokio = { workspace = true, features = ["test-util"] }
 # Property tests (the step's tape, live/journal.rs).

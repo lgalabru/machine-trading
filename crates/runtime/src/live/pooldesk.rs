@@ -90,7 +90,9 @@ pub fn metadata(pools: &[amm::Pool]) -> String {
                 "address": pool.address.to_string(),
                 "program": pool.program.id().to_string(),
                 "base_mint": pool.base.mint.to_string(),
+                "base_decimals": pool.base.asset.decimals,
                 "quote_mint": pool.quote.mint.to_string(),
+                "quote_decimals": pool.quote.asset.decimals,
             })
         })
         .collect();
@@ -348,6 +350,8 @@ mod tests {
         use mtx_core::{control::InventoryProfile, inventory_cycle::Policy};
         let mint = Pubkey::new_from_array([2; 32]);
         let profile = InventoryProfile {
+            context_path: None,
+            opening: None,
             cycle: Policy {
                 wallet: [1; 32],
                 inventory_mint: mint.to_bytes(),
