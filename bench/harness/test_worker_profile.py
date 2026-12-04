@@ -5,9 +5,18 @@ from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from worker_profile import Profile
+from release_version import requires_worker_canary
 
 
 class ProfileTests(unittest.TestCase):
+    def test_canary_version_policy_handles_corrected_version(self):
+        for version in ['0.14.0', '0.17.0', '0.17.1', '17.0.0']:
+            self.assertFalse(requires_worker_canary(version))
+        for version in ['0.18.0', '0.19.0', '1.0.0']:
+            self.assertTrue(requires_worker_canary(version))
+        with self.assertRaises(ValueError):
+            requires_worker_canary('latest')
+
     def test_large_host_reserves_headroom_and_64_gib_per_grade(self):
         profile = Profile()
         self.assertEqual(profile.capacity(128, 1128 * 1024), 12)

@@ -700,7 +700,7 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     production_profile=0
     preflight_receipt=""
     if [ "${#hermes_models[@]}" -gt 0 ]; then
-      if [ "$(printf '%s' '{{tag}}' | cut -d. -f1)" -ge 18 ]; then
+      if [ "$(python3 -I bench/harness/release_version.py '{{tag}}')" = 1 ]; then
         production_profile=1
         preflight_receipt="$(mktemp)"
         export MTX_AGENTS_PER_MODEL="{{agents}}"
@@ -958,7 +958,7 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     fi
 
 # Stop admission; active trials finish through grading and artifact collection.
-# Complete a real no-inference acceptance run before admitting an 18.x batch.
+# Complete a real no-inference acceptance run before admitting a 0.18.0-or-newer batch.
 bench-canary output:
     #!/usr/bin/env bash
     set -euo pipefail
