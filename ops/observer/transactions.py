@@ -12,9 +12,10 @@ from pathlib import Path
 import accounts
 import swaps
 
-# At most 200 signatures per poll; overflowing stops the poll without advancing.
-PAGE_SIZE = 50
-PAGES_MAX = 4
+# Solana permits 1,000 signatures per page. Two pages bound outage recovery
+# at 2,000 signatures while retaining the 4 MiB per-response and poll deadlines.
+PAGE_SIZE = 1000
+PAGES_MAX = 2
 # Bound operator exclusions independently from the transaction account-key bound.
 EXCLUSIONS_MAX = 32
 # Each RPC has a ten-second deadline; admit no new RPC after 45 seconds.

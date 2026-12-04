@@ -33,7 +33,8 @@ prospective DAMM v2 observation window. Configuration fields are `rpc_url`,
 `pool`, `excluded_signers`, `interval_seconds`, and `samples_max`. Bounds match
 the account worker. No credentials or configured identities are built into MTX.
 
-Each poll reads at most four pages of 50 finalized signatures. It retrieves
+Each poll reads at most two pages of 1,000 finalized signatures. This bounds
+outage recovery to 2,000 signatures and amortizes signature lookup requests. It retrieves
 exact finalized transactions, verifies slot and signature identity, decodes
 program-owned `EvtSwap2` CPI events, and archives both events and raw evidence.
 Amounts are decimal strings in raw token units. Operator-signed transactions

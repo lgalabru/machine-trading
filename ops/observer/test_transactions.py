@@ -91,6 +91,31 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(transactions.retry_interval(600, 4), 600)
         with self.assertRaises(ValueError): transactions.retry_interval(60, 5)
 
+    def test_outage_backlog_is_batched_without_skipping_the_saved_cursor(self):
+        page = [{"signature": swaps.encode58(n.to_bytes(8, "big") * 8), "slot": 3000 - n}
+                for n in range(1, transactions.PAGE_SIZE + 1)]
+        calls = []
+        def reader(settings, method, params):
+            calls.append(params[1])
+            if len(calls) == 1: return page
+            return [{"signature": OLDER, "slot": 1999}]
+        pending = transactions.signatures(SETTINGS, OLDER, reader)
+        self.assertEqual(len(pending), 1000)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1]["before"], page[-1]["signature"])
+        self.assertEqual(calls[0]["limit"], 1000)
+
+    def test_backlog_bound_and_missing_cursor_never_skip_history(self):
+        calls = []
+        def reader(settings, method, params):
+            start = len(calls) * transactions.PAGE_SIZE + 1
+            calls.append(params)
+            return [{"signature": swaps.encode58(n.to_bytes(8, "big") * 8), "slot": 3000 - n}
+                    for n in range(start, start + transactions.PAGE_SIZE)]
+        with self.assertRaisesRegex(ValueError, "backlog exceeds"):
+            transactions.signatures(SETTINGS, OLDER, reader)
+        self.assertEqual(len(calls), transactions.PAGES_MAX)
+
     def test_archive_failures_are_fatal_and_manifest_bound(self):
         with patch("accounts.write_record", side_effect=OSError("disk full")):
             with self.assertRaises(transactions.ArchiveError): transactions.write(None, {})
