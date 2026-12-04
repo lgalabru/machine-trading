@@ -146,3 +146,17 @@ upstream = "https://openrouter.ai/api/v1"
 reasoning = "openrouter"
 model = "thinkingmachines/inkling"
 key = "OPENROUTER_API_KEY"
+
+[amazon-ergo]
+api = "chat"
+upstream = "https://inference-api.nousresearch.com/v1"
+reasoning = "openrouter"
+model = "amazon/ergo-1.0:US"
+key = "HERMES_API_KEY"
+
+[gemini-neon]
+api = "chat"
+upstream = "https://inference-api.nousresearch.com/v1"
+reasoning = "openrouter"
+model = "google/gemini-4-neon"
+key = "HERMES_API_KEY"

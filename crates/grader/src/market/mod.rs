@@ -13,7 +13,7 @@
 //!   real asset's.
 //!
 //! "Market calibration" is not `mtx calibrate`, which writes a scenario's
-//! reference PnL. See `docs/market-calibration.md`.
+//! reference PnL. See `docs/reference/market-calibration.md`.
 
 pub mod calendar;
 pub mod calibration;
@@ -96,6 +96,7 @@ pub(crate) mod tests {
             oracles: None,
             lending: None,
             warps: Vec::new(),
+            amm: None,
         }
     }
 

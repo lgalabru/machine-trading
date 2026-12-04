@@ -16,7 +16,7 @@ use std::{
 use mtx_core::{
     Mandate,
     control::{
-        self, AddStrategy, Command, CommandKind, ErrorCode, OnPause, Reply, StrategyState,
+        self, AddStrategy, Command, CommandKind, ErrorCode, Hold, OnPause, Reply, StrategyState,
         StrategyStatus,
     },
     events::{Event, PROTOCOL},
@@ -47,6 +47,33 @@ fn ask(socket: &Path, command: Command) -> Vec<StrategyStatus> {
     match control::request(socket, &command).expect("the runtime answers") {
         Reply::Ok { strategies, .. } => strategies,
         Reply::Error { error } => panic!("{command:?} refused: {error}"),
+        Reply::Markets { .. } | Reply::Risk { .. } => panic!("{command:?} answered with markets"),
+    }
+}
+
+/// Kill and remove can build the same cancel transaction under a cached
+/// blockhash. Admission correctly refuses to charge or submit it twice.
+/// Only that transient refusal is retried; every other control error fails.
+async fn remove_after_cancel(socket: &Path, name: &str) -> Vec<StrategyStatus> {
+    let deadline = Instant::now() + WITHIN;
+    loop {
+        let command = Command::Remove { name: name.into() };
+        match control::request(socket, &command).expect("the runtime answers") {
+            Reply::Ok { strategies, .. } => return strategies,
+            Reply::Error { error }
+                if error.code == ErrorCode::OrdersNotCancelled
+                    && error.error.contains(
+                        "transaction already admitted; reconcile its original signature",
+                    ) =>
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "cleanup remained blocked: {error}"
+                );
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            reply => panic!("{command:?} returned an unexpected reply: {reply:?}"),
+        }
     }
 }
 
@@ -93,6 +120,23 @@ fn unload(rpc: &RpcClient, name: &str) {
         .expect("the surfnet unloads the plugin");
 }
 
+/// Synthetic fee capacity for this bounded local control exercise. Each scope
+/// can cover 50 maximum-fee sends, including two reserved host exits.
+fn risk_config(dir: &Path, wallet: solana_pubkey::Pubkey) -> mtx_core::risk::FeeRiskConfig {
+    mtx_core::risk::FeeRiskConfig {
+        state: dir.join("risk.json"),
+        portfolio_fee_lamports: 100_000_000,
+        transaction_fee_lamports_max: 1_000_000,
+        pending_max: 64,
+        exit_reserve: Some(mtx_core::risk::ExitReserve {
+            fee_lamports: 2_000_000,
+            pending: 2,
+        }),
+        wallets: [(wallet.to_string(), 100_000_000)].into(),
+        strategies: [("a".into(), 50_000_000), ("b".into(), 50_000_000)].into(),
+    }
+}
+
 fn mandate(cap: f64) -> Mandate {
     Mandate::perp("phoenix", SYMBOL, cap, 1_000.0)
 }
@@ -105,7 +149,7 @@ async fn a_live_runtime_is_controlled_while_it_runs() {
         std::env::var("MTX_TEST_GEYSER_PLUGIN").expect("MTX_TEST_GEYSER_PLUGIN: the built plugin"),
     );
     let component =
-        mtx_grader::wasm::component_in(&root.join("bench/tasks/flash-crash-spcx/reference"))
+        mtx_grader::wasm::component_in(&root.join("bench/tasks/flash-crash-nvda/reference"))
             .expect("the built reference");
     let dir = std::env::temp_dir().join(format!("mtx-live-control-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -165,6 +209,7 @@ async fn a_live_runtime_is_controlled_while_it_runs() {
                     "socket": socket,
                     "events": events,
                     "state": dir.join("strategies.json"),
+                    "risk": risk_config(&dir, key.pubkey()),
                     "rpc_url": world.surfnet.rpc_url(),
                     "logs": dir.join("logs"),
                 },
@@ -187,11 +232,13 @@ async fn a_live_runtime_is_controlled_while_it_runs() {
             run,
             close_on_breach: false,
             shadow: false,
+            pools: None,
+            family: None,
         })
     };
 
     // A sidecar listening before anything runs: a hello, then the add
-    // and the steps, pushed as they happen (docs/sidecar.md).
+    // and the steps, pushed as they happen (docs/reference/sidecar.md).
     let (sidecar, heard) = std::sync::mpsc::channel();
     let events_socket = events.clone();
     std::thread::spawn(move || {
@@ -381,20 +428,27 @@ async fn a_live_runtime_is_controlled_while_it_runs() {
     // The kill switch pauses everything.
     let killed = ask(&socket, Command::Kill);
     for strategy in &killed {
-        assert_eq!(
-            strategy.state,
-            StrategyState::Paused {
-                why: "the kill switch".into()
-            }
-        );
+        // Whoever else holds it (b was added paused), the kill switch does
+        // too, and is the reason told.
+        assert!(matches!(
+            &strategy.state,
+            StrategyState::Paused { holds, why }
+                if holds.contains(&Hold::Kill) && why == "the kill switch"
+        ));
     }
 
     // Removed, it's gone, and stays gone after a restart.
-    let removed = ask(&socket, Command::Remove { name: "b".into() });
+    let removed = remove_after_cancel(&socket, "b").await;
     assert_eq!(removed.len(), 1);
     unload(&rpc, &name);
     let name = load(&rpc, &config);
-    until(&socket, "only a back", |s| s.len() == 1 && s[0].name == "a").await;
+    // The kill switch outlives the restart: a comes back held by it.
+    until(&socket, "only a back, still killed", |s| {
+        s.len() == 1
+            && s[0].name == "a"
+            && matches!(&s[0].state, StrategyState::Paused { holds, .. } if holds == &[Hold::Kill])
+    })
+    .await;
     unload(&rpc, &name);
     std::fs::remove_dir_all(&dir).unwrap();
 }

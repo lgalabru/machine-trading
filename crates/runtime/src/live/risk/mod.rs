@@ -1,0 +1,811 @@
+//! Shared, durable transaction-fee admission for hosted live strategies.
+//!
+//! This supplements mandate enforcement. It does not value positions or
+//! authorize pool trading. One state file is owned by one runtime process.
+mod accounting;
+mod cycles;
+mod evidence;
+mod exits;
+mod fees;
+mod inventory;
+mod inventory_cycle;
+mod maintenance;
+mod migration;
+mod roundtrip;
+mod staged;
+mod store;
+pub use staged::InventoryPlan;
+#[cfg(test)]
+mod tests;
+mod transport;
+mod wal;
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+pub use inventory_cycle::InventoryCycle;
+use mtx_core::risk::{Budget, Reservation, RiskEnforcer, RiskPolicy};
+use serde::{Deserialize, Serialize};
+use solana_pubkey::Pubkey;
+use solana_transaction::{Hash, Signature};
+pub use transport::GuardedChain;
+
+/// Bounds configuration scans and journal size; operators split larger desks
+/// into separately funded authorities rather than silently dropping checks.
+const SCOPES_MAX: usize = 128;
+/// Bound replay evidence. Only finalized transactions with expired recent
+/// blockhashes may retire; uncertain outcomes never release capacity.
+const RECORDS_MAX: usize = 4_096;
+const NAME_BYTES_MAX: usize = 128;
+
+pub use mtx_core::risk::FeeRiskConfig as Config;
+
+fn validate_config(config: &Config) -> Result<(), String> {
+    if config.state.as_os_str().is_empty()
+        || config.pending_max == 0
+        || config.pending_max > mtx_core::risk::PENDING_MAX
+    {
+        return Err("invalid risk path or pending capacity".into());
+    }
+    for scopes in [&config.wallets, &config.strategies] {
+        if scopes.is_empty() || scopes.len() > SCOPES_MAX {
+            return Err("risk requires 1..=128 wallet and strategy limits".into());
+        }
+        if scopes
+            .keys()
+            .any(|name| name.is_empty() || name.len() > NAME_BYTES_MAX)
+        {
+            return Err("invalid risk scope name".into());
+        }
+    }
+    for wallet in config.wallets.keys() {
+        wallet
+            .parse::<Pubkey>()
+            .map_err(|_| "invalid risk wallet")?;
+    }
+    exits::validate(config)?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    #[serde(default)]
+    settlement_digest: Option<[u8; 32]>,
+    digest: [u8; 32],
+    #[serde(default)]
+    blockhash: Option<Hash>,
+    #[serde(default)]
+    purpose: exits::Purpose,
+    wallet: String,
+    strategy: String,
+    reservations: [Reservation; 3],
+    fee_reserved_lamports: u64,
+    fee_paid_lamports: Option<u64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct State {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    cycles: BTreeMap<String, cycles::Cycle>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    roundtrip_runs: BTreeMap<String, roundtrip::Run>,
+    #[serde(default)]
+    accounting: mtx_core::risk::accounting::Ledger,
+    #[serde(default)]
+    inventory: BTreeMap<String, mtx_core::risk::accounting::InventorySnapshot>,
+    version: u32,
+    #[serde(default)]
+    sequence: u64,
+    #[serde(default)]
+    archived: Archived,
+    config: Config,
+    portfolio: RiskEnforcer,
+    wallets: BTreeMap<String, RiskEnforcer>,
+    strategies: BTreeMap<String, RiskEnforcer>,
+    records: BTreeMap<String, Record>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+enum Event {
+    RegisterCycle {
+        strategy: String,
+        policy: mtx_core::inventory_cycle::Policy,
+        #[serde(default)]
+        opening: Option<mtx_core::inventory_cycle::OpeningPosition>,
+        #[serde(default)]
+        registered_ms: u64,
+    },
+    RenewRun {
+        wallet: String,
+        renewed_at_ms: u64,
+        duration_ms: u64,
+    },
+    Reserve {
+        #[serde(default)]
+        inventory: Option<Box<cycles::Admission>>,
+        #[serde(default)]
+        roundtrip: Option<roundtrip::Run>,
+        strategy: String,
+        wallet: String,
+        signature: String,
+        digest: [u8; 32],
+        #[serde(default)]
+        blockhash: Option<Hash>,
+        #[serde(default)]
+        purpose: exits::Purpose,
+        fee: u64,
+        balance_lamports: u64,
+    },
+    Receipt {
+        signature: String,
+        fee: u64,
+    },
+    Settlement {
+        signature: String,
+        receipt: mtx_core::risk::accounting::Settlement,
+    },
+    Hold {
+        held: bool,
+    },
+    Inventory {
+        snapshot: mtx_core::risk::accounting::InventorySnapshot,
+    },
+    Configure {
+        config: Config,
+    },
+    Fault,
+    Retire {
+        signature: String,
+    },
+}
+
+/// One shared authority, including all strategies and all transports.
+pub struct Authority {
+    staged_inventory: BTreeMap<Pubkey, (String, InventoryPlan)>,
+    pub balances: Option<mtx_kit::chain::inventory::service::Service>,
+    serial_wallets: BTreeMap<Pubkey, mtx_core::roundtrip::Policy>,
+    state: State,
+    store: store::Store,
+    inventory_status: BTreeMap<String, mtx_core::risk::accounting::InventoryStatus>,
+    receipt_cursor: usize,
+    retirement_cursor: usize,
+    monitoring: mtx_core::risk::FeeRiskMonitoring,
+}
+
+impl Authority {
+    pub fn open(config: Config) -> Result<Arc<Mutex<Self>>, String> {
+        validate_config(&config)?;
+        let mut store = store::Store::open(&config.state)?;
+        let mut state = match store.read()? {
+            Some(bytes) => {
+                let state: State =
+                    serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+                state.validate(&state.config)?;
+                state
+            }
+            None => {
+                let state = State::new(config.clone())?;
+                store.write(&serde_json::to_vec(&state).map_err(|error| error.to_string())?)?;
+                store.initialize_log()?;
+                state
+            }
+        };
+        for bytes in store.events(state.sequence)? {
+            let event: Event = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+            state.apply(event)?;
+        }
+        state.sequence = store.sequence();
+        state.validate(&config)?;
+        Ok(Arc::new(Mutex::new(Self {
+            staged_inventory: BTreeMap::new(),
+            state,
+            store,
+            inventory_status: BTreeMap::new(),
+            balances: None,
+            serial_wallets: BTreeMap::new(),
+            receipt_cursor: 0,
+            retirement_cursor: 0,
+            monitoring: mtx_core::risk::FeeRiskMonitoring {
+                started_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+                ..Default::default()
+            },
+        })))
+    }
+
+    fn reserve(
+        &mut self,
+        strategy: &str,
+        wallet: &Pubkey,
+        signature: Signature,
+        identity: impl Into<TransactionIdentity>,
+        fee: u64,
+        balance_lamports: u64,
+    ) -> Result<(), String> {
+        if self.state.cycles.contains_key(&wallet.to_string()) {
+            return Err("inventory wallet requires inventory admission".into());
+        }
+        if self.serial_wallets.contains_key(wallet)
+            || self.state.roundtrip_runs.contains_key(&wallet.to_string())
+        {
+            // The durable fee reservation is also an exclusive wallet lease.
+            // Every transport shares this lock; unknown outcomes keep the lease.
+            self.check_setup_pending(&wallet.to_string(), None)?;
+        }
+        let identity = identity.into();
+        self.state.preflight(
+            strategy,
+            wallet,
+            signature,
+            fee,
+            balance_lamports,
+            identity.purpose,
+        )?;
+        let roundtrip = self.next_roundtrip(wallet, super::roundtrip::now_ms()?)?;
+        self.persist(Event::Reserve {
+            inventory: None,
+            roundtrip,
+            strategy: strategy.into(),
+            wallet: wallet.to_string(),
+            signature: signature.to_string(),
+            digest: identity.digest,
+            blockhash: identity.blockhash,
+            purpose: identity.purpose,
+            fee,
+            balance_lamports,
+        })
+    }
+
+    #[cfg(test)]
+    fn reconcile(&mut self, signature: Signature, fee: u64) -> Result<(), String> {
+        let key = signature.to_string();
+        let record = self.state.records.get(&key).ok_or("unreserved receipt")?;
+        if self.state.cycles.contains_key(&record.wallet) {
+            return Err("inventory requires a complete accounting settlement".into());
+        }
+        if let Some(paid) = record.fee_paid_lamports {
+            return if paid == fee {
+                Ok(())
+            } else {
+                Err("conflicting receipt".into())
+            };
+        }
+        if let Err(error) = self.state.check_receipt(&key, fee) {
+            self.persist(Event::Fault)?;
+            return Err(error);
+        }
+        self.persist(Event::Receipt {
+            signature: key,
+            fee,
+        })
+    }
+
+    pub fn check_scope(&self, strategy: &str, wallet: Pubkey) -> Result<(), String> {
+        if !self.state.strategies.contains_key(strategy) {
+            return Err("strategy has no risk budget".into());
+        }
+        if !self.state.wallets.contains_key(&wallet.to_string()) {
+            return Err("wallet has no risk budget".into());
+        }
+        Ok(())
+    }
+
+    pub fn status(&self) -> Result<mtx_core::risk::FeeRiskStatus, String> {
+        use mtx_core::risk::{FeeRiskStatus, FeeScopeStatus};
+        let authority_held = self.state.portfolio.is_held() || self.store.is_failed();
+        let scope = |ledger: &RiskEnforcer| -> Result<FeeScopeStatus, String> {
+            Ok(FeeScopeStatus {
+                limit_lamports: ledger.budget().limit,
+                paid_lamports: ledger.budget().committed,
+                reserved_lamports: ledger.reserved().map_err(debug)?,
+                held: ledger.is_held() || authority_held,
+            })
+        };
+        let scopes = |ledgers: &BTreeMap<String, RiskEnforcer>| {
+            ledgers
+                .iter()
+                .map(|(name, ledger)| Ok((name.clone(), scope(ledger)?)))
+                .collect::<Result<BTreeMap<_, _>, String>>()
+        };
+        let mut portfolio = scope(&self.state.portfolio)?;
+        portfolio.held |= self.store.is_failed();
+        let mut monitoring = self.monitoring.clone();
+        monitoring.pending = self
+            .state
+            .records
+            .values()
+            .filter(|r| r.fee_paid_lamports.is_none())
+            .count() as u32;
+        monitoring.inventory_registered_ms = Some(self.inventory_registration_times());
+        monitoring.pending_max = self.state.config.pending_max;
+        monitoring.transaction_fee_lamports_max = self.state.config.transaction_fee_lamports_max;
+        monitoring.storage_fault = self.store.is_failed();
+        monitoring.exit_reserve = self.state.config.exit_reserve;
+        monitoring.host_exits_pending = Some(
+            self.state
+                .records
+                .values()
+                .filter(|record| {
+                    matches!(record.purpose, exits::Purpose::HostExit)
+                        && record.fee_paid_lamports.is_none()
+                })
+                .count() as u32,
+        );
+        monitoring.host_exits_admitted = Some(monitoring.host_exits_admitted.unwrap_or(0));
+        monitoring.roundtrip_runs = Some(
+            self.state
+                .roundtrip_runs
+                .iter()
+                .map(|(wallet, run)| Ok((wallet.clone(), run.status(super::roundtrip::now_ms()?)?)))
+                .collect::<Result<_, String>>()?,
+        );
+        monitoring.inventory_cycles = Some(self.inventory_cycle_status()?);
+        monitoring.records_retired = Some(self.state.archived.records);
+        monitoring.ledger_sequence = Some(self.state.sequence);
+        Ok(FeeRiskStatus {
+            accounting: Some(Box::new(self.state.accounting.summary())),
+            inventory: Some(Box::new(self.inventory_status.clone())),
+            portfolio,
+            wallets: scopes(&self.state.wallets)?,
+            strategies: scopes(&self.state.strategies)?,
+            records: self.state.records.len() as u32,
+            records_max: RECORDS_MAX as u32,
+            monitoring: Some(Box::new(monitoring)),
+        })
+    }
+
+    fn next_pending(&mut self) -> Option<Signature> {
+        let pending = self.pending();
+        if pending.is_empty() {
+            return None;
+        }
+        self.receipt_cursor %= pending.len();
+        let signature = pending[self.receipt_cursor];
+        self.receipt_cursor += 1;
+        Some(signature)
+    }
+
+    fn pending(&self) -> Vec<Signature> {
+        assert!(self.state.records.len() <= RECORDS_MAX);
+        self.state
+            .records
+            .iter()
+            .filter(|(_, record)| record.fee_paid_lamports.is_none())
+            .map(|(signature, _)| signature.parse().expect("validated signature"))
+            .collect()
+    }
+
+    /// Operator holds are durable and cannot clear sticky accounting faults.
+    pub fn hold(&mut self, held: bool) -> Result<(), String> {
+        self.persist(Event::Hold { held })
+    }
+
+    fn persist(&mut self, event: Event) -> Result<(), String> {
+        if self.store.checkpoint_due() {
+            self.checkpoint()?;
+        }
+        let bytes = serde_json::to_vec(&event).map_err(|error| error.to_string())?;
+        self.store.append(&bytes)?;
+        // Preflight and append share the authority lock. Replay must agree.
+        self.state
+            .apply(event)
+            .expect("validated durable event must apply");
+        self.state.sequence = self.store.sequence();
+        Ok(())
+    }
+}
+
+struct LimitsOnly;
+impl RiskPolicy<()> for LimitsOnly {
+    type Rejection = std::convert::Infallible;
+    fn assess(&self, _: &()) -> Result<(), Self::Rejection> {
+        Ok(())
+    }
+}
+fn reserve(
+    ledger: &mut RiskEnforcer,
+    fee: u64,
+    purpose: exits::Purpose,
+) -> Result<Reservation, String> {
+    match purpose {
+        exits::Purpose::Orders => ledger.reserve(&LimitsOnly, &(), fee),
+        exits::Purpose::HostExit => ledger.reserve_exit(&LimitsOnly, &(), fee),
+    }
+    .map_err(debug)
+}
+fn debug(error: impl std::fmt::Debug) -> String {
+    format!("risk: {error:?}")
+}
+
+impl State {
+    fn apply(&mut self, event: Event) -> Result<(), String> {
+        match event {
+            Event::RegisterCycle {
+                strategy,
+                policy,
+                opening,
+                registered_ms,
+            } => self.register_cycle(strategy, policy, opening, registered_ms),
+            Event::Reserve {
+                inventory,
+                roundtrip,
+                strategy,
+                wallet,
+                signature,
+                digest,
+                blockhash,
+                purpose,
+                fee,
+                balance_lamports,
+            } => {
+                let cycle = self.reserved_cycle(
+                    &wallet,
+                    &strategy,
+                    &signature,
+                    digest,
+                    inventory.as_deref(),
+                )?;
+                let wallet = wallet.parse().map_err(|_| "invalid event wallet")?;
+                let signature = signature.parse().map_err(|_| "invalid event signature")?;
+                self.preflight(
+                    &strategy,
+                    &wallet,
+                    signature,
+                    fee,
+                    balance_lamports,
+                    purpose,
+                )?;
+                if roundtrip.is_none() && self.roundtrip_runs.contains_key(&wallet.to_string()) {
+                    return Err("round trip reservation omitted durable run limits".into());
+                }
+                if let Some(run) = roundtrip {
+                    run.validate_successor(self.roundtrip_runs.get(&wallet.to_string()))?;
+                    self.roundtrip_runs.insert(wallet.to_string(), run);
+                }
+                self.apply_reservation(
+                    &strategy,
+                    &wallet,
+                    signature,
+                    TransactionIdentity {
+                        digest,
+                        blockhash,
+                        purpose,
+                    },
+                    fee,
+                )?;
+                if let Some(cycle) = cycle {
+                    self.cycles.insert(wallet.to_string(), cycle);
+                }
+                Ok(())
+            }
+            Event::Receipt { signature, fee } => {
+                if self
+                    .records
+                    .get(&signature)
+                    .is_some_and(|record| self.cycles.contains_key(&record.wallet))
+                {
+                    return Err("inventory cannot settle from fee-only evidence".into());
+                }
+                if !self.records.contains_key(&signature) {
+                    return Err("unreserved receipt".into());
+                }
+                self.apply_receipt(&signature, fee)
+            }
+            Event::Settlement { signature, receipt } => self.apply_settlement(&signature, &receipt),
+            Event::Hold { held } => {
+                self.portfolio.set_held(held);
+                Ok(())
+            }
+            Event::Retire { signature } => self.apply_retirement(&signature),
+            Event::Inventory { snapshot } => self.apply_inventory(snapshot),
+            Event::Configure { config } => self.apply_configuration(config),
+            Event::RenewRun {
+                wallet,
+                renewed_at_ms,
+                duration_ms,
+            } => self.apply_run_renewal(&wallet, renewed_at_ms, duration_ms),
+            Event::Fault => {
+                self.portfolio.latch_fault();
+                Ok(())
+            }
+        }
+    }
+
+    fn preflight(
+        &self,
+        strategy: &str,
+        wallet: &Pubkey,
+        signature: Signature,
+        fee: u64,
+        balance_lamports: u64,
+        purpose: exits::Purpose,
+    ) -> Result<(), String> {
+        let headroom = exits::headroom(&self.config, purpose)?;
+        if self.records.contains_key(&signature.to_string()) {
+            // Do not resend uncertain transactions through a fresh admission.
+            return Err("transaction already admitted; reconcile its original signature".into());
+        }
+        if self.records.len() >= RECORDS_MAX - headroom.pending as usize {
+            return Err("risk epoch full".into());
+        }
+        if fee > self.config.transaction_fee_lamports_max {
+            return Err("transaction fee limit".into());
+        }
+        let wallet = wallet.to_string();
+        let reserved = self
+            .wallets
+            .get(&wallet)
+            .ok_or("wallet has no risk budget")?
+            .reserved()
+            .map_err(debug)?;
+        if reserved
+            .checked_add(fee)
+            .and_then(|amount| amount.checked_add(headroom.fee_lamports))
+            .ok_or("wallet fee reservation overflow")?
+            > balance_lamports
+        {
+            return Err("insufficient native balance after pending fee reservations".into());
+        }
+        for ledger in [
+            &self.portfolio,
+            self.wallets
+                .get(&wallet)
+                .ok_or("wallet has no risk budget")?,
+            self.strategies
+                .get(strategy)
+                .ok_or("strategy has no risk budget")?,
+        ] {
+            exits::check(ledger, fee, headroom, self.config.pending_max, purpose)?;
+        }
+        Ok(())
+    }
+
+    fn apply_reservation(
+        &mut self,
+        strategy: &str,
+        wallet: &Pubkey,
+        signature: Signature,
+        identity: TransactionIdentity,
+        fee: u64,
+    ) -> Result<(), String> {
+        let portfolio = reserve(&mut self.portfolio, fee, identity.purpose)?;
+        let wallet_reservation = reserve(
+            self.wallets
+                .get_mut(&wallet.to_string())
+                .ok_or("wallet has no risk budget")?,
+            fee,
+            identity.purpose,
+        )?;
+        let strategy_reservation = reserve(
+            self.strategies
+                .get_mut(strategy)
+                .ok_or("strategy has no risk budget")?,
+            fee,
+            identity.purpose,
+        )?;
+        self.records.insert(
+            signature.to_string(),
+            Record {
+                settlement_digest: None,
+                digest: identity.digest,
+                blockhash: identity.blockhash,
+                purpose: identity.purpose,
+                wallet: wallet.to_string(),
+                strategy: strategy.into(),
+                reservations: [portfolio, wallet_reservation, strategy_reservation],
+                fee_reserved_lamports: fee,
+                fee_paid_lamports: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn check_receipt(&self, key: &str, fee: u64) -> Result<(), String> {
+        let record = self.records.get(key).ok_or("unreserved receipt")?;
+        if record.fee_paid_lamports.is_some() {
+            return Err("duplicate receipt event".into());
+        }
+        self.portfolio
+            .check_reconcile(record.reservations[0], fee)
+            .map_err(debug)?;
+        self.wallets
+            .get(&record.wallet)
+            .ok_or("missing reserved wallet")?
+            .check_reconcile(record.reservations[1], fee)
+            .map_err(debug)?;
+        self.strategies
+            .get(&record.strategy)
+            .ok_or("missing reserved strategy")?
+            .check_reconcile(record.reservations[2], fee)
+            .map_err(debug)?;
+        Ok(())
+    }
+
+    fn apply_receipt(&mut self, key: &str, fee: u64) -> Result<(), String> {
+        self.check_receipt(key, fee)?;
+        let record = self.records.get_mut(key).expect("validated receipt record");
+        self.portfolio
+            .reconcile(record.reservations[0], fee)
+            .map_err(debug)?;
+        self.wallets
+            .get_mut(&record.wallet)
+            .expect("reserved wallet")
+            .reconcile(record.reservations[1], fee)
+            .map_err(debug)?;
+        self.strategies
+            .get_mut(&record.strategy)
+            .expect("reserved strategy")
+            .reconcile(record.reservations[2], fee)
+            .map_err(debug)?;
+        record.fee_paid_lamports = Some(fee);
+        Ok(())
+    }
+
+    fn new(config: Config) -> Result<Self, String> {
+        let ledger = |limit| {
+            RiskEnforcer::new(
+                Budget {
+                    limit,
+                    committed: 0,
+                },
+                config.pending_max,
+            )
+            .map_err(debug)
+        };
+        let ledgers = |limits: &BTreeMap<String, u64>| {
+            limits
+                .iter()
+                .map(|(key, limit)| Ok((key.clone(), ledger(*limit)?)))
+                .collect::<Result<BTreeMap<_, _>, String>>()
+        };
+        Ok(Self {
+            cycles: BTreeMap::new(),
+            roundtrip_runs: BTreeMap::new(),
+            inventory: BTreeMap::new(),
+            accounting: Default::default(),
+            version: 2,
+            sequence: 0,
+            archived: Archived::default(),
+            portfolio: ledger(config.portfolio_fee_lamports)?,
+            wallets: ledgers(&config.wallets)?,
+            strategies: ledgers(&config.strategies)?,
+            records: BTreeMap::new(),
+            config,
+        })
+    }
+
+    fn validate(&self, config: &Config) -> Result<(), String> {
+        if self.version != 2 || &self.config != config {
+            return Err("risk configuration changed; explicit migration required".into());
+        }
+        if self.records.len() > RECORDS_MAX
+            || self.wallets.len() != config.wallets.len()
+            || self.strategies.len() != config.strategies.len()
+        {
+            return Err("invalid risk snapshot counts".into());
+        }
+        self.portfolio.validate().map_err(debug)?;
+        if self.portfolio.budget().limit != config.portfolio_fee_lamports {
+            return Err("portfolio limit mismatch".into());
+        }
+        for (ledgers, limits) in [
+            (&self.wallets, &config.wallets),
+            (&self.strategies, &config.strategies),
+        ] {
+            for (key, limit) in limits {
+                let ledger = ledgers.get(key).ok_or("missing scope")?;
+                ledger.validate().map_err(debug)?;
+                if ledger.budget().limit != *limit {
+                    return Err("scope limit mismatch".into());
+                }
+            }
+        }
+        for (signature, record) in &self.records {
+            if matches!(record.purpose, exits::Purpose::HostExit) && config.exit_reserve.is_none() {
+                return Err("exit record without an authorized reserve".into());
+            }
+            signature
+                .parse::<Signature>()
+                .map_err(|_| "invalid stored signature")?;
+            if !self.wallets.contains_key(&record.wallet)
+                || !self.strategies.contains_key(&record.strategy)
+            {
+                return Err("unknown stored scope".into());
+            }
+        }
+        if self.archived.records > self.sequence {
+            return Err("retired record count exceeds durable event sequence".into());
+        }
+        self.validate_cycles()?;
+        self.validate_roundtrip_runs()?;
+        self.validate_inventory()?;
+        self.accounting.validate()?;
+        if self
+            .accounting
+            .wallets
+            .keys()
+            .any(|key| !self.wallets.contains_key(key))
+            || self
+                .accounting
+                .strategies
+                .keys()
+                .any(|key| !self.strategies.contains_key(key))
+        {
+            return Err("unknown accounting scope".into());
+        }
+        if self.accounting.totals.network_fee_lamports > self.portfolio.budget().committed {
+            return Err("accounted fees exceed durable fee payments".into());
+        }
+        self.archived.validate(&self.config)?;
+        self.validate_records()?;
+        Ok(())
+    }
+    fn validate_records(&self) -> Result<(), String> {
+        let check = |ledger: &RiskEnforcer, scope: Option<(&str, bool)>, index: usize| {
+            let mut pending = std::collections::HashSet::new();
+            let mut paid = match scope {
+                None => self.archived.portfolio,
+                Some((name, true)) => *self.archived.wallets.get(name).unwrap_or(&0),
+                Some((name, false)) => *self.archived.strategies.get(name).unwrap_or(&0),
+            };
+            for record in self.records.values() {
+                if let Some((name, wallet)) = scope {
+                    let actual = if wallet {
+                        &record.wallet
+                    } else {
+                        &record.strategy
+                    };
+                    if actual != name {
+                        continue;
+                    }
+                }
+                if let Some(fee) = record.fee_paid_lamports {
+                    paid = paid.checked_add(fee).ok_or("receipt total overflow")?;
+                } else {
+                    if !pending.insert(record.reservations[index]) {
+                        return Err("duplicate reservation reference");
+                    }
+                    if !ledger.contains(record.reservations[index], record.fee_reserved_lamports) {
+                        return Err("reservation mismatch");
+                    }
+                }
+            }
+            if ledger.pending_count() != pending.len() || ledger.budget().committed != paid {
+                return Err("risk journal accounting mismatch");
+            }
+            Ok(())
+        };
+        check(&self.portfolio, None, 0)?;
+        for (name, ledger) in &self.wallets {
+            check(ledger, Some((name, true)), 1)?;
+        }
+        for (name, ledger) in &self.strategies {
+            check(ledger, Some((name, false)), 2)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TransactionIdentity {
+    purpose: exits::Purpose,
+    digest: [u8; 32],
+    blockhash: Option<Hash>,
+}
+impl From<[u8; 32]> for TransactionIdentity {
+    fn from(digest: [u8; 32]) -> Self {
+        Self {
+            purpose: exits::Purpose::Orders,
+            digest,
+            blockhash: None,
+        }
+    }
+}
+
+use maintenance::Archived;

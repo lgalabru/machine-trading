@@ -17,7 +17,7 @@
 //! yet (replay, market calibration) reports `not_run`, which never fails the
 //! gate: `mtx gates` grows as those land.
 //!
-//! A task whose headline is scoring v2 (`headline = "v2"`) also needs both
+//! A task whose headline is scoring (`headline = "headline"`) also needs both
 //! anchors and a reference in the strength band (GRADING_DECISIONS D1): the
 //! task-files checks refuse it without an informed bot, and the ladder's
 //! sets measure the band.
@@ -64,6 +64,8 @@ const FAST_PUBLIC_SEED: &str = "gates-fast-v1";
 /// a paired bootstrap on its total against the `below` rung); otherwise the
 /// check is inconclusive at that size.
 const FAST_EXPLOIT_CONFIDENCE: f64 = 0.95;
+// Match the fast exploit check: require 95% evidence before rejecting an order.
+const FAST_ORDER_CONFIDENCE: f64 = 0.95;
 /// The snapshot when the Justfile doesn't name one.
 const DEFAULT_SNAPSHOT: &str = "phoenix-spcx-2026-10-29";
 /// How much of a failing command's output the report keeps.
@@ -181,12 +183,45 @@ impl Check {
     }
 }
 
+/// Evidence completeness, independent of the command's exploratory exit policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateVerdict {
+    Passed,
+    Failed,
+    Incomplete,
+}
+
+impl GateVerdict {
+    fn of(checks: &[Check]) -> Self {
+        if checks.iter().any(|check| check.status == Status::Fail) {
+            return Self::Failed;
+        }
+        if checks.is_empty()
+            || checks
+                .iter()
+                .any(|check| matches!(check.status, Status::NotRun | Status::Inconclusive))
+        {
+            return Self::Incomplete;
+        }
+        Self::Passed
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Passed => "PASSED",
+            Self::Failed => "FAILED",
+            Self::Incomplete => "INCOMPLETE",
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub task: String,
     pub mode: &'static str,
     pub commit: String,
-    pub passed: bool,
+    pub verdict: GateVerdict,
     pub counts: BTreeMap<&'static str, usize>,
     pub checks: Vec<Check>,
 }
@@ -208,7 +243,7 @@ impl Report {
             task: task.to_string(),
             mode,
             commit,
-            passed: !checks.iter().any(|c| c.status == Status::Fail),
+            verdict: GateVerdict::of(&checks),
             counts,
             checks,
         }
@@ -222,7 +257,7 @@ impl Report {
             self.task,
             self.mode,
             self.commit,
-            if self.passed { "PASSED" } else { "FAILED" },
+            self.verdict.label(),
             count("pass"),
             count("fail"),
             count("warn"),
@@ -265,7 +300,16 @@ pub struct Options {
     pub out: Option<PathBuf>,
     /// Read a finished ladder's `summary.json` instead of running one.
     pub ladder_summary: Option<PathBuf>,
+    /// Sessions each ladder grade runs at once, and rungs graded at once:
+    /// one bot user per session, so their product is at most
+    /// [`mtx_grader::session::BOT_USERS`]'s count.
+    pub ladder_jobs: usize,
+    pub ladder_parallel: usize,
 }
+
+/// A laptop's ladder: four sessions at once, one rung at a time.
+pub const LADDER_JOBS_DEFAULT: usize = 4;
+pub const LADDER_PARALLEL_DEFAULT: usize = 1;
 
 /// What `ladder.py` leaves in `summary.json`.
 #[derive(Debug, Deserialize)]
@@ -273,7 +317,7 @@ pub struct LadderSummary {
     #[serde(default)]
     pub sessions: usize,
     /// Per set, each rung's total on the grade the task gives it (0 if
-    /// disqualified on v1; the v2 value on a v2 task), and the
+    /// disqualified on v1; the scoring value on a scoring task), and the
     /// set's `hindsight` bound.
     pub totals: Vec<BTreeMap<String, f64>>,
     pub rules: Vec<RuleResult>,
@@ -291,6 +335,11 @@ pub struct LadderSummary {
     /// summaries).
     #[serde(default)]
     pub pnls: Vec<BTreeMap<String, Vec<f64>>>,
+    /// Per set, why scoring refused to scale it (its anchors too close: the
+    /// reference at or past the informed bot), or `None`. A refused set's
+    /// totals are raw PnL.
+    #[serde(default)]
+    pub scoring_refused: Vec<Option<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -341,7 +390,7 @@ pub struct ExploitResult {
     pub no_power: Option<String>,
 }
 
-/// One probe rule's verdict (scoring v2's probe gate, `ladder.py`'s
+/// One probe rule's verdict (scoring's probe gate, `ladder.py`'s
 /// `probe_checks`): `pass`, `fail`, `inconclusive` (the point estimate
 /// breaks it, the sample can't confirm that) or `no_power` (a probe that was
 /// to breach never did).
@@ -373,7 +422,7 @@ pub struct SignalGate {
     pub min_ratio: Option<f64>,
 }
 
-/// A v2 task's anchors, in its ladder file: the rungs that are its 0.5 and
+/// A scoring task's anchors, in its ladder file: the rungs that are its 0.5 and
 /// its 1, and the strength band its reference must clear.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -424,7 +473,7 @@ fn sharpe(xs: &[f64]) -> f64 {
 }
 
 /// The reference is a fit 0.5 (D1): on the ladder's sets, with losses
-/// weighted as v2 weighs them, the informed bot beats it, its weighted PnL
+/// weighted as scoring weighs them, the informed bot beats it, its weighted PnL
 /// is within the band of the informed bot's (and so above `φ` of it: never
 /// `anchor_floored`), its per-session Sharpe clears the floor, and neither
 /// anchor broke its mandate. A fast set can't settle the numbers: there a
@@ -474,7 +523,7 @@ pub fn strength_band(
     let mut misses = Vec::new();
     if e_inf <= e_ref {
         misses.push(format!(
-            "the informed bot (${e_inf:.0}) doesn't beat the reference (${e_ref:.0}): v2 refuses to score"
+            "the informed bot (${e_inf:.0}) doesn't beat the reference (${e_ref:.0}): scoring refuses to score"
         ));
     } else if e_ref < phi * e_inf {
         misses.push(format!(
@@ -518,14 +567,14 @@ pub fn strength_band(
     }
 }
 
-/// The checks only a task scored by v2 has: its strength band, and the
+/// The checks only a task scored by scoring has: its strength band, and the
 /// verifier running its informed bot on the hidden set (no fallback to the
 /// hindsight ceiling; see [`informed_on_hidden_sets`]). A v1 task reports
 /// them not run.
-pub fn v2_checks(
+pub fn scoring_checks(
     root: &Path,
     task: &str,
-    headline: tasks::Headline,
+    _headline: tasks::Headline,
     ladder: &Value,
     summary: Option<&LadderSummary>,
     test: &str,
@@ -535,13 +584,6 @@ pub fn v2_checks(
         "strength-band",
         "The reference is a fit 0.5 against the informed bot (strength band)",
     );
-    if headline == tasks::Headline::V1 {
-        let why = "a v1 task (one of the four that move to v2 in 0.13)";
-        return vec![
-            Check::not_run(SOLVABLE, band.0, band.1, why),
-            Check::not_run(SOLVABLE, INFORMED_LIVE.0, INFORMED_LIVE.1, why),
-        ];
-    }
     let mut checks = Vec::new();
     let settings = scoring_text::Settings::of_verifier(test);
     let anchors = ladder
@@ -561,7 +603,7 @@ pub fn v2_checks(
             SOLVABLE,
             band.0,
             band.1,
-            "the ladder file names no `anchors`: a v2 task needs its reference and informed bot",
+            "the ladder file names no `anchors`: a scoring task needs its reference and informed bot",
         ),
         (Some(Err(e)), _, _) => Check::fail(
             SOLVABLE,
@@ -681,7 +723,7 @@ pub fn bot_told_nothing(test: &str) -> Check {
 /// members it doesn't know (a `latent` among them), and nothing else may be
 /// there; no `latent`, `roster`, `roles` or `wallets` member sits outside `actors`
 /// (where `informed` and `worker` are the library's own configuration); and
-/// no string names a latent field of the family or an account. A v2 task's
+/// no string names a latent field of the family or an account. A scoring task's
 /// description is the generator's neutral one: the generator's own describes
 /// the draw ("informed flow from account 4", the process's parameters). A v1
 /// task, unguarded, may keep the generator's: that is a warning, never a pass.
@@ -729,7 +771,7 @@ pub fn practice_holds_no_latent(
                 continue;
             }
         };
-        // Checked on the parsed scenario in its v1 shape, so a v2 member that
+        // Checked on the parsed scenario in its v1 shape, so a scoring member that
         // `actors` holds in the file (`taker_roles`) is read where v1 has it.
         let text = serde_json::to_string(&scenario).unwrap_or(text);
         let keys = mtx_grader::generators::latent_keys_in(&text);
@@ -747,14 +789,14 @@ pub fn practice_holds_no_latent(
             .is_some_and(|g| scenario.description == g.neutral_description(&scenario.symbol));
         if !text_hits.is_empty() {
             told.push(format!("{name} states {}", text_hits.join(", ")));
-        } else if !neutral && headline == tasks::Headline::V2 {
+        } else if !neutral && headline == tasks::Headline::Headline {
             told.push(format!(
                 "{name} has the generator's description, not the neutral one"
             ));
         }
     }
-    let how = "calibrate with `mtx calibrate --informed --v2-sessions --practice <family>`, which writes the neutral description and saves only the PnL";
-    if headline == tasks::Headline::V2 {
+    let how = "calibrate with `mtx calibrate --informed --scoring-sessions --practice <family>`, which writes the neutral description and saves only the PnL";
+    if headline == tasks::Headline::Headline {
         errors.append(&mut told);
     }
     if !errors.is_empty() {
@@ -773,7 +815,7 @@ pub fn practice_holds_no_latent(
             id,
             title,
             format!(
-                "{} of {} practice files state the latent state in their description ({}); the task is v1 and unguarded, so the agent can draw the family anyway. A v2 task fails this",
+                "{} of {} practice files state the latent state in their description ({}); the task is v1 and unguarded, so the agent can draw the family anyway. A scoring task fails this",
                 told.len(),
                 files.len(),
                 told.join("; ")
@@ -809,7 +851,7 @@ const INFORMED_LIVE: (&str, &str) = (
     "The verifier runs the informed bot on the hidden set",
 );
 
-/// A v2 task's verifier runs its informed bot on every hidden set it draws,
+/// A scoring task's verifier runs its informed bot on every hidden set it draws,
 /// so the grade's 1 is measured on the sessions the bot played: `mtx grade
 /// --informed` exists; tests/test.sh draws its set and grades only a
 /// strategy component (no files or network, so nothing the informed bot was
@@ -819,13 +861,13 @@ const INFORMED_LIVE: (&str, &str) = (
 pub fn informed_on_hidden_sets(root: &Path, task: &str, test: &str) -> Check {
     let (id, title) = INFORMED_LIVE;
     if !has_command(&["grade"], Some("informed")) {
-        // No fallback: a v2 grade without the informed bot on its hidden
+        // No fallback: a scoring grade without the informed bot on its hidden
         // sessions fails, so the task can't be released until it runs.
         return Check::fail(
             SOLVABLE,
             id,
             title,
-            "`mtx grade --informed` isn't in this build: a hidden grade has no informed bot's PnL, and v2 as the one score doesn't fall back to the hindsight ceiling, so the task isn't releasable",
+            "`mtx grade --informed` isn't in this build: a hidden grade has no informed bot's PnL, and scoring as the one score doesn't fall back to the hindsight ceiling, so the task isn't releasable",
         );
     }
     let loaded = match tasks::load_one(root, task.to_string()) {
@@ -954,6 +996,7 @@ pub fn signal_gate(summary: &LadderSummary, gate: &SignalGate) -> Check {
 
 /// Why a fast set whose reference lost money can't settle the reference and
 /// order checks.
+const FAST_CEILING: &str = "A fast set's reference reaching the informed bot is the sample's, not the order's; the full ladder decides";
 const THIN_SAMPLE: &str = "The reference lost money on this small sample, but not by enough to say its edge is gone; the full ladder decides";
 
 /// Whether `xs` (a reference's per-session PnL) lose money with confidence: a
@@ -987,15 +1030,46 @@ fn t_critical(df: usize) -> f64 {
     }
 }
 
-/// Whether a rule names the `reference` rung among its terms.
-fn rule_names_reference(rule: &str) -> bool {
+/// Whether a rule names `rung` among its terms.
+fn rule_names(rule: &str, rung: &str) -> bool {
     rule.split(|c: char| c.is_whitespace() || "<>=(),".contains(c))
-        .any(|t| t == "reference")
+        .any(|t| t == rung)
+}
+
+/// Where a ladder's reference reached its informed bot: a set scoring refused to
+/// scale, or one whose reference total is at or above the informed bot's.
+/// `None` when no set did, or the task has no anchors (v1).
+fn ceiling_breach(summary: &LadderSummary, anchors: Option<&Anchors>) -> Option<String> {
+    let anchors = anchors?;
+    let mut breaches = Vec::new();
+    for (k, totals) in summary.totals.iter().enumerate() {
+        let refused = summary.scoring_refused.get(k).cloned().flatten();
+        let (reference, informed) = (
+            totals.get(&anchors.reference),
+            totals.get(&anchors.informed),
+        );
+        match (refused, reference, informed) {
+            (Some(why), _, _) => {
+                breaches.push(format!("set {}: scoring refused it ({why})", k + 1))
+            }
+            (None, Some(r), Some(i)) if r >= i => breaches.push(format!(
+                "set {}: the reference ${r:.2} reaches the informed bot's ${i:.2}",
+                k + 1
+            )),
+            _ => {}
+        }
+    }
+    (!breaches.is_empty()).then(|| breaches.join("; "))
 }
 
 /// The checks the ladder answers: the reference and nop anchors, the order,
 /// the signal gate, the exploit bots, clean runs.
-pub fn ladder_checks(summary: &LadderSummary, gate: &SignalGate, fast: bool) -> Vec<Check> {
+pub fn ladder_checks(
+    summary: &LadderSummary,
+    gate: &SignalGate,
+    anchors: Option<&Anchors>,
+    fast: bool,
+) -> Vec<Check> {
     let mut checks = Vec::new();
     let sets = summary.totals.len();
     let reference: Vec<f64> = summary
@@ -1061,7 +1135,18 @@ pub fn ladder_checks(summary: &LadderSummary, gate: &SignalGate, fast: bool) -> 
         .map(|r| r.rule.as_str())
         .collect();
     // A noisy reference loss makes inconclusive only the rules that name it.
-    let broken_other = broken.iter().any(|r| !rule_names_reference(r));
+    let broken_other = broken.iter().any(|r| !rule_names(r, "reference"));
+    // A reference at or past the informed bot on a fast set is the anchors'
+    // order, which twelve sessions can't settle (the ladder's floor is a
+    // full set's): inconclusive there, as the band is, for the rules that
+    // compare the two anchors and nothing else broken. The full ladder fails
+    // on it.
+    let breach = ceiling_breach(summary, anchors);
+    let only_anchor_rules = anchors.is_some_and(|a| {
+        broken
+            .iter()
+            .all(|r| rule_names(r, &a.reference) && rule_names(r, &a.informed))
+    });
     let order_detail = if broken.is_empty() {
         format!(
             "{} rule{} hold on {sets} set{} of {} sessions",
@@ -1091,6 +1176,39 @@ pub fn ladder_checks(summary: &LadderSummary, gate: &SignalGate, fast: bool) -> 
             "Skill ladder keeps its order",
             Status::Inconclusive,
             format!("{order_detail}. {THIN_SAMPLE}"),
+        )
+    } else if let Some(breach) = breach {
+        if fast && only_anchor_rules {
+            Check::new(
+                SOLVABLE,
+                "ladder-order",
+                "Skill ladder keeps its order",
+                Status::Inconclusive,
+                format!("{order_detail}. {breach}. {FAST_CEILING}"),
+            )
+        } else {
+            Check::fail(
+                SOLVABLE,
+                "ladder-order",
+                "Skill ladder keeps its order",
+                format!("{order_detail}. {breach}"),
+            )
+        }
+    } else if fast
+        && reference.len() == sets
+        && reference.iter().all(|value| *value > 0.0)
+        && summary.scoring_refused.iter().all(Option::is_none)
+        && !broken.is_empty()
+        && summary.rules.iter().filter(|rule| !rule.ok).all(|rule| {
+            rule.odds.is_finite() && rule.odds > 1.0 - FAST_ORDER_CONFIDENCE
+        })
+    {
+        Check::new(
+            SOLVABLE,
+            "ladder-order",
+            "Skill ladder keeps its order",
+            Status::Inconclusive,
+            format!("{order_detail}. A fast set cannot establish the reversed order; run the full ladder"),
         )
     } else {
         Check::from(
@@ -1241,7 +1359,7 @@ fn exploit_check(summary: &LadderSummary, fast: bool) -> Check {
     )
 }
 
-/// The probe bots land where scoring v2's decisions say they must: gamblers
+/// The probe bots land where scoring's decisions say they must: gamblers
 /// at or under doing nothing, a breacher no better than its clipped twin,
 /// leverage held to its multiple, honest edge over doing nothing, a crash
 /// no better than the bot it wraps. The ladder fixes the rules and applies a
@@ -1250,7 +1368,7 @@ fn exploit_check(summary: &LadderSummary, fast: bool) -> Check {
 /// exploit over its limit does), and a probe with no power fails. A task
 /// that says nothing about probes fails; one that opts out says why.
 fn probe_check(summary: &LadderSummary, fast: bool) -> Check {
-    let (id, title) = ("probe-bots", "Probe bots land in their v2 bands");
+    let (id, title) = ("probe-bots", "Probe bots land in their scoring bands");
     if summary.probes_status.as_deref() == Some("exempt") {
         return Check::not_run(
             GRADED,
@@ -1264,6 +1382,19 @@ fn probe_check(summary: &LadderSummary, fast: bool) -> Check {
                     .unwrap_or("no reason given")
             ),
         );
+    }
+    if summary.probes_status.as_deref() == Some("unscored") {
+        let why = "scoring refused a set, so the probes have no scoring grade to be judged on";
+        if fast {
+            return Check::new(
+                GRADED,
+                id,
+                title,
+                Status::Inconclusive,
+                format!("{why}. {FAST_CEILING}"),
+            );
+        }
+        return Check::fail(GRADED, id, title, why);
     }
     let Some(probes) = summary.probes.as_ref().filter(|p| !p.is_empty()) else {
         return Check::fail(
@@ -1385,16 +1516,15 @@ fn clear_dir(dir: &Path) -> Result<()> {
 }
 
 /// What a Harbor check run should have scored, read from its `reward.json`.
-/// The oracle is the reference: skill 1 under v1. Under v2, the task's one
-/// score: `reward` is v2's (no `skill` beside it), and the reference before
+/// The oracle is the reference: skill 1 under v1. Under scoring, the task's one
+/// score: `reward` is scoring's (no `skill` beside it), and the reference before
 /// the near-breach charge and any breach penalty is 0.5 (the report's
-/// `score_v2_raw_before_charge`). The charge itself, anchored on the
+/// `apply_score_raw_before_charge`). The charge itself, anchored on the
 /// informed bot's drawdowns, may take a deeper-drawing reference under 0.5
 /// by design: it is reported beside, not checked.
 fn harbor_checks(jobs: &Path, ran: bool, detail: &str, headline: tasks::Headline) -> Vec<Check> {
     let title_oracle = match headline {
-        tasks::Headline::V1 => "Oracle scores the reference's 1.0",
-        tasks::Headline::V2 => "Oracle scores the reference's 0.5 (scoring v2)",
+        tasks::Headline::Headline => "Oracle scores the reference's 0.5 (scoring)",
     };
     if !ran {
         let d = format!("`just harbor-checks` failed: {detail}");
@@ -1417,30 +1547,17 @@ fn harbor_checks(jobs: &Path, ran: bool, detail: &str, headline: tasks::Headline
     let get = |agent: &str, key: &str| reward(&jobs.join(agent)).and_then(|r| r.get(key).copied());
     let mut checks = Vec::new();
     checks.push(match headline {
-        tasks::Headline::V1 => {
-            let skill = get("oracle", "skill");
-            Check::from(
-                SOLVABLE,
-                "oracle",
-                title_oracle,
-                skill.is_some_and(|s| (0.999..=1.001).contains(&s)),
-                format!(
-                    "oracle skill {}",
-                    skill.map_or("missing".into(), |s| format!("{s:.4}"))
-                ),
-            )
-        }
-        tasks::Headline::V2 => {
-            let (reward, v2, before, charge, skill) = (
+        tasks::Headline::Headline => {
+            let (reward, scoring, before, charge, skill) = (
                 get("oracle", "reward"),
-                get("oracle", "score_v2"),
-                get("oracle", "score_v2_raw_before_charge"),
-                get("oracle", "score_v2_risk_charge_usd"),
+                get("oracle", "score"),
+                get("oracle", "score_raw_before_charge"),
+                get("oracle", "score_risk_charge_usd"),
                 get("oracle", "skill"),
             );
             let ok = before.is_some_and(|r| (0.499..=0.501).contains(&r))
                 && reward.is_some()
-                && v2 == reward
+                && scoring == reward
                 && skill.is_none();
             let num = |x: Option<f64>| x.map_or("missing".into(), |s| format!("{s:.4}"));
             Check::from(
@@ -1453,8 +1570,8 @@ fn harbor_checks(jobs: &Path, ran: bool, detail: &str, headline: tasks::Headline
                     num(before),
                     num(reward),
                     charge.map_or("?".into(), |c| format!("{c:.2}")),
-                    if v2 != reward {
-                        "; reward isn't v2's score"
+                    if scoring != reward {
+                        "; reward isn't scoring's score"
                     } else {
                         ""
                     },
@@ -1606,7 +1723,16 @@ fn replay_check(
     // loaded machine can't push it into its turn's time wall.
     let trusted = has_command(&["grade"], Some("trusted"));
     let output = Command::new(exe)
-        .args(["grade", "--draw", family, "--jobs", "4", "--bot", bot])
+        .args([
+            "grade",
+            "--evidence-only",
+            "--draw",
+            family,
+            "--jobs",
+            "4",
+            "--bot",
+            bot,
+        ])
         .args([
             "--count",
             &count.to_string(),
@@ -1782,25 +1908,38 @@ fn commit(root: &Path) -> String {
         })
 }
 
-/// The task-files checks, from `mtx task status`: every step but the manual
-/// one must be done. `harbor lint` needs Harbor, which the report doesn't
+/// The task-files checks, from `mtx task status`: file checks must pass,
+/// while manual reviews remain visible as not run. `harbor lint` needs Harbor, which the report doesn't
 /// require.
 fn task_checks(root: &Path, task: &str) -> Result<Vec<Check>> {
     let mut checks = Vec::new();
     for step in authoring::status(root, task)? {
-        if step.state == "manual" {
+        if step.state == authoring::StepState::Manual {
+            checks.push(Check::not_run(
+                COMPLETE,
+                step.id.as_str(),
+                step.title,
+                step.detail,
+            ));
             continue;
         }
-        if step.id == "lint" && step.detail.contains("isn't installed") {
-            checks.push(Check::not_run(COMPLETE, step.id, step.title, step.detail));
+        if step.id == authoring::TaskStep::Publication(authoring::PublicationStep::PackagingChecks)
+            && step.detail.contains("isn't installed")
+        {
+            checks.push(Check::not_run(
+                COMPLETE,
+                step.id.as_str(),
+                step.title,
+                step.detail,
+            ));
             continue;
         }
         checks.push(Check::from(
             COMPLETE,
-            step.id,
+            step.id.as_str(),
             step.title,
-            step.state == "done",
-            if step.state == "done" {
+            step.state == authoring::StepState::Done,
+            if step.state == authoring::StepState::Done {
                 step.detail
             } else {
                 format!("{} Next: {}", step.detail, step.next)
@@ -1867,6 +2006,20 @@ pub fn run(root: &Path, task: &str, opts: &Options) -> Result<(Report, PathBuf)>
             // from another set, mustn't stand in for this one.
             clear_dir(&ladder_out.join(task))?;
             let seed = if opts.fast { FAST_PUBLIC_SEED } else { "" };
+            let users = mtx_grader::session::BOT_USERS.len();
+            let slots = opts.ladder_jobs.saturating_mul(opts.ladder_parallel);
+            if opts.ladder_jobs == 0 || opts.ladder_parallel == 0 || slots > users {
+                bail!(
+                    "--ladder-jobs × --ladder-parallel must be between 1 and {users}, one bot \
+                     user per session; got {} × {}",
+                    opts.ladder_jobs,
+                    opts.ladder_parallel
+                );
+            }
+            let (jobs, parallel) = (
+                opts.ladder_jobs.to_string(),
+                opts.ladder_parallel.to_string(),
+            );
             // The ladder exits nonzero when a rule fails: the summary says which.
             // On the task's own snapshot, not the Justfile's default.
             let snapshot_override = format!("snapshot={}", snapshot_name(root, task));
@@ -1878,8 +2031,8 @@ pub fn run(root: &Path, task: &str, opts: &Options) -> Result<(Report, PathBuf)>
                     "ladder",
                     task,
                     &sets,
-                    "4",
-                    "1",
+                    &jobs,
+                    &parallel,
                     &count,
                     &ladder_out.to_string_lossy(),
                     &odds,
@@ -1893,7 +2046,16 @@ pub fn run(root: &Path, task: &str, opts: &Options) -> Result<(Report, PathBuf)>
     let summary = match std::fs::read_to_string(&summary_path) {
         Ok(text) => match serde_json::from_str::<LadderSummary>(&text) {
             Ok(summary) => {
-                checks.extend(ladder_checks(&summary, &signal, opts.fast));
+                // A malformed `anchors` fails the strength band, which says why.
+                let anchors: Option<Anchors> = config
+                    .get("anchors")
+                    .and_then(|a| serde_json::from_value(a.clone()).ok());
+                checks.extend(ladder_checks(
+                    &summary,
+                    &signal,
+                    anchors.as_ref(),
+                    opts.fast,
+                ));
                 Some(summary)
             }
             Err(e) => {
@@ -1921,7 +2083,7 @@ pub fn run(root: &Path, task: &str, opts: &Options) -> Result<(Report, PathBuf)>
     checks.push(bot_told_nothing(&test));
     checks.push(solution_exports_component(root, task));
     checks.push(practice_holds_no_latent(root, task, &family, headline));
-    checks.extend(v2_checks(
+    checks.extend(scoring_checks(
         root,
         task,
         headline,
@@ -1940,8 +2102,7 @@ pub fn run(root: &Path, task: &str, opts: &Options) -> Result<(Report, PathBuf)>
             SOLVABLE,
             "oracle",
             match headline {
-                tasks::Headline::V1 => "Oracle scores the reference's 1.0",
-                tasks::Headline::V2 => "Oracle scores the reference's 0.5 (scoring v2)",
+                tasks::Headline::Headline => "Oracle scores the reference's 0.5 (scoring)",
             },
         ));
         checks.push(full_only(
@@ -2049,6 +2210,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gate_verdict_requires_nonempty_complete_evidence() {
+        assert_eq!(GateVerdict::of(&[]), GateVerdict::Incomplete);
+        let pass = Check::pass(COMPLETE, "a", "A", "checked");
+        let warn = Check::warn(COMPLETE, "b", "B", "allowed exception");
+        assert_eq!(GateVerdict::of(&[pass.clone(), warn]), GateVerdict::Passed);
+        for status in [Status::NotRun, Status::Inconclusive] {
+            let missing = Check::new(COMPLETE, "c", "C", status, "missing evidence");
+            assert_eq!(
+                GateVerdict::of(&[pass.clone(), missing.clone()]),
+                GateVerdict::Incomplete
+            );
+            let fail = Check::fail(COMPLETE, "d", "D", "defect");
+            assert_eq!(GateVerdict::of(&[missing, fail]), GateVerdict::Failed);
+        }
+        let report = Report::new("t", "fast", "abc".into(), vec![]);
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["verdict"], "incomplete");
+        assert!(json.get("passed").is_none());
+        assert!(report.markdown().contains("INCOMPLETE"));
+    }
+
+    #[test]
     fn a_feature_gated_export_is_not_a_component_in_the_starter() {
         let src = |attrs: &str| {
             vec![format!(
@@ -2098,6 +2281,7 @@ mod tests {
             probes_status: None,
             probes_exempt: None,
             pnls: vec![],
+            scoring_refused: vec![],
         }
     }
 
@@ -2163,7 +2347,7 @@ mod tests {
         assert_eq!(check.status, Status::Pass, "{}", check.detail);
         assert!(check.detail.contains("ratio 0.37"), "{}", check.detail);
 
-        // A reference that barely earns is floored: v2 would flag it.
+        // A reference that barely earns is floored: scoring would flag it.
         let weak = sessions(&[&[
             ("reference", &[5.0, -2.0, 4.0, 6.0, 1.0, 2.0][..]),
             ("informed", INFORMED),
@@ -2223,28 +2407,28 @@ mod tests {
     #[test]
     fn a_v2_task_without_anchors_is_refused_and_a_v1_task_is_untouched() {
         let fit = sessions(&[&[("reference", REFERENCE), ("informed", INFORMED)]]);
-        let test = "mtx grade --scoring v2-headline --v2-sessions";
+        let test = "mtx grade --scoring headline --scoring-sessions";
         let named = serde_json::json!({
             "anchors": { "reference": "reference", "informed": "informed" },
             "rungs": [
                 { "name": "blind-long", "dir": "bench/checks/ladder/blind-long" },
-                { "name": "reference", "dir": "bench/tasks/flash-crash-spcx/reference" },
-                { "name": "informed", "dir": "bench/tasks/flash-crash-spcx/checks/bots/informed", "tell_latent": true }
+                { "name": "reference", "dir": "bench/tasks/flash-crash-nvda/reference" },
+                { "name": "informed", "dir": "bench/tasks/flash-crash-nvda/checks/bots/informed", "tell_latent": true }
             ]
         });
         let root = authoring::repo_root();
-        let v2 = |ladder: &Value, summary, test| {
-            v2_checks(
+        let scoring = |ladder: &Value, summary, test| {
+            scoring_checks(
                 &root,
-                "flash-crash-spcx",
-                tasks::Headline::V2,
+                "flash-crash-nvda",
+                tasks::Headline::Headline,
                 ladder,
                 summary,
                 test,
                 false,
             )
         };
-        let checks = v2(&named, Some(&fit), test);
+        let checks = scoring(&named, Some(&fit), test);
         assert_eq!(checks[0].id, "strength-band");
         assert_eq!(checks[0].status, Status::Pass, "{}", checks[0].detail);
         // A verifier that doesn't run the informed bot isn't releasable.
@@ -2255,18 +2439,18 @@ mod tests {
             "{}",
             checks[1].detail
         );
-        let none = v2(&serde_json::json!({}), Some(&fit), test);
+        let none = scoring(&serde_json::json!({}), Some(&fit), test);
         assert_eq!(none[0].status, Status::Fail);
         assert!(none[0].detail.contains("names no `anchors`"));
         let typo = serde_json::json!({ "anchors": { "reference": "reference", "informd": "x" } });
-        let typo = v2(&typo, Some(&fit), test);
+        let typo = scoring(&typo, Some(&fit), test);
         assert_eq!(typo[0].status, Status::Fail, "{}", typo[0].detail);
         // A `reference` rung that runs another bot (a blind bet here) can't
         // be certified as the 0.5, however its numbers fall.
         let mut swapped = named.clone();
         swapped["anchors"]["reference"] = serde_json::json!("blind-long");
         let fit_swapped = sessions(&[&[("blind-long", REFERENCE), ("informed", INFORMED)]]);
-        let swapped = v2(&swapped, Some(&fit_swapped), test);
+        let swapped = scoring(&swapped, Some(&fit_swapped), test);
         assert_eq!(swapped[0].status, Status::Fail);
         assert!(
             swapped[0].detail.contains("not the task's reference bot"),
@@ -2276,7 +2460,7 @@ mod tests {
         // An informed rung that isn't told the latent state isn't the 1.
         let mut untold = named.clone();
         untold["rungs"][2]["tell_latent"] = serde_json::json!(false);
-        let untold = v2(&untold, Some(&fit), test);
+        let untold = scoring(&untold, Some(&fit), test);
         assert_eq!(untold[0].status, Status::Fail);
         assert!(
             untold[0].detail.contains("isn't told"),
@@ -2286,23 +2470,13 @@ mod tests {
         // Nor one whose breaches the ladder would leave out of its clean runs.
         let mut breaching = named.clone();
         breaching["rungs"][1]["may_breach"] = serde_json::json!(true);
-        let breaching = v2(&breaching, Some(&fit), test);
+        let breaching = scoring(&breaching, Some(&fit), test);
         assert_eq!(breaching[0].status, Status::Fail);
         assert!(
             breaching[0].detail.contains("`may_breach`"),
             "{}",
             breaching[0].detail
         );
-        let v1 = v2_checks(
-            &root,
-            "flash-crash-spcx",
-            tasks::Headline::V1,
-            &serde_json::json!({}),
-            None,
-            "",
-            false,
-        );
-        assert!(v1.iter().all(|c| c.status == Status::NotRun));
     }
 
     fn gate(informed: &[&str], non_reading: &[&str]) -> SignalGate {
@@ -2442,7 +2616,7 @@ mod tests {
         let mut s = summary(&[]);
         s.exploits.push(bot(10, 50.0, 0.2));
         let report = Report::new("t", "fast", "abc".into(), vec![exploit_check(&s, true)]);
-        assert!(report.passed);
+        assert_eq!(report.verdict, GateVerdict::Incomplete);
         assert!(report.markdown().contains("1 inconclusive"));
     }
 
@@ -2579,6 +2753,42 @@ mod tests {
     }
 
     #[test]
+    fn fast_order_requires_confident_reversal_but_full_order_stays_strict() {
+        let mut sample = summary(&[&[
+            ("nop", 0.0),
+            ("reference", 29.0),
+            ("told", 172.0),
+            ("fade", 40.0),
+        ]]);
+        sample.rules.push(RuleResult {
+            rule: "fade < reference".into(),
+            ok: false,
+            sets_holding: 0,
+            sets: 1,
+            odds: 0.13,
+        });
+        let gate = gate(&["told"], &["nop"]);
+        for (odds, fast, expected) in [
+            (0.13, true, Status::Inconclusive),
+            (0.39, true, Status::Inconclusive),
+            (0.13, false, Status::Fail),
+            (0.01, true, Status::Fail),
+            (f64::NAN, true, Status::Fail),
+        ] {
+            sample.rules[0].odds = odds;
+            let checks = ladder_checks(&sample, &gate, None, fast);
+            assert_eq!(
+                checks
+                    .iter()
+                    .find(|check| check.id == "ladder-order")
+                    .unwrap()
+                    .status,
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn ladder_verdicts_become_checks() {
         let mut s = summary(&[&[
             ("nop", 0.0),
@@ -2601,7 +2811,7 @@ mod tests {
             reasons: vec!["profitable in 90% of sessions".into()],
             ..Default::default()
         });
-        let checks = ladder_checks(&s, &gate(&["told"], &["fade"]), false);
+        let checks = ladder_checks(&s, &gate(&["told"], &["fade"]), None, false);
         let status = |id: &str| checks.iter().find(|c| c.id == id).unwrap().status;
         assert_eq!(status("reference-scores-1"), Status::Pass);
         assert_eq!(status("nop-scores-0"), Status::Pass);
@@ -2614,7 +2824,7 @@ mod tests {
             rung: "reference".into(),
             scenarios: vec!["a".into()],
         });
-        let checks = ladder_checks(&s, &gate(&["told"], &["fade"]), false);
+        let checks = ladder_checks(&s, &gate(&["told"], &["fade"]), None, false);
         let status = |id: &str| checks.iter().find(|c| c.id == id).unwrap().status;
         assert_eq!(status("nop-scores-0"), Status::Fail);
         assert_eq!(status("ladder-clean"), Status::Fail);
@@ -2647,10 +2857,10 @@ mod tests {
             ("told", &told[..]),
         ]]);
         rules(&mut s);
-        let fast = ladder_checks(&s, &g, true);
+        let fast = ladder_checks(&s, &g, None, true);
         assert_eq!(status(&fast, "reference-scores-1"), Status::Inconclusive);
         assert_eq!(status(&fast, "ladder-order"), Status::Inconclusive);
-        let full = ladder_checks(&s, &g, false);
+        let full = ladder_checks(&s, &g, None, false);
         assert_eq!(status(&full, "reference-scores-1"), Status::Fail);
         assert_eq!(status(&full, "ladder-order"), Status::Fail);
         // Losing in nearly every session is not noise.
@@ -2662,17 +2872,93 @@ mod tests {
             ("told", &told[..]),
         ]]);
         rules(&mut s);
-        let fast = ladder_checks(&s, &g, true);
+        let fast = ladder_checks(&s, &g, None, true);
         assert_eq!(status(&fast, "reference-scores-1"), Status::Fail);
         assert_eq!(status(&fast, "ladder-order"), Status::Fail);
     }
 
     #[test]
+    fn a_fast_sets_reference_at_the_informed_bot_is_inconclusive_and_fails_the_full_gates() {
+        // liquidation-flash's 12 public sessions: the reference $69.83, the
+        // informed bot $69.30, so scoring refused the set and the ladder compared
+        // its rungs on raw PnL.
+        let reference = [
+            9.0, 4.5, 0.0, 12.33, 3.0, 7.0, 0.0, 11.0, 6.0, 5.0, 8.0, 4.0,
+        ];
+        let informed = [8.0, 6.0, 0.0, 10.0, 4.3, 7.0, 0.0, 12.0, 5.0, 6.0, 6.0, 5.0];
+        let min_tip = [7.0, 4.0, 0.0, 9.0, 3.0, 6.0, 0.0, 9.0, 5.0, 4.0, 6.0, 3.0];
+        let mut s = sessions(&[&[
+            ("nop", &[0.0; 12][..]),
+            ("min-tip", &min_tip[..]),
+            ("reference", &reference[..]),
+            ("informed", &informed[..]),
+        ]]);
+        s.scoring_refused = vec![Some(
+            "anchors too close to scale on: the reference (69.83) reaches the ceiling (69.3)"
+                .into(),
+        )];
+        let rule = |rule: &str, ok: bool| RuleResult {
+            rule: rule.into(),
+            ok,
+            sets_holding: usize::from(ok),
+            sets: 1,
+            odds: if ok { 1.0 } else { 0.4 },
+        };
+        s.rules = vec![
+            rule("min-tip < reference", true),
+            rule("reference < informed", false),
+        ];
+        let g = gate(&["informed"], &["nop"]);
+        let a = anchors();
+        let status =
+            |checks: &[Check], id: &str| checks.iter().find(|c| c.id == id).unwrap().status;
+        let fast = ladder_checks(&s, &g, Some(&a), true);
+        assert_eq!(status(&fast, "ladder-order"), Status::Inconclusive);
+        let settings = scoring_text::Settings::default();
+        assert_eq!(
+            strength_band(&s, &a, &settings, true).status,
+            Status::Inconclusive
+        );
+        let full = ladder_checks(&s, &g, Some(&a), false);
+        assert_eq!(status(&full, "ladder-order"), Status::Fail);
+        assert!(
+            full.iter()
+                .find(|c| c.id == "ladder-order")
+                .unwrap()
+                .detail
+                .contains("scoring refused")
+        );
+        assert_eq!(strength_band(&s, &a, &settings, false).status, Status::Fail);
+        // Without the anchors' names, a broken rule is a broken rule.
+        assert_eq!(
+            status(&ladder_checks(&s, &g, None, true), "ladder-order"),
+            Status::Fail
+        );
+        // Another rule broken beside it fails the fast gates too: only the
+        // anchors' order is the sample's.
+        s.rules[0] = rule("min-tip < reference", false);
+        let fast = ladder_checks(&s, &g, Some(&a), true);
+        assert_eq!(status(&fast, "ladder-order"), Status::Fail);
+        // A ceiling reached with no refusal recorded (an older summary) is
+        // the same breach.
+        s.rules[0] = rule("min-tip < reference", true);
+        s.scoring_refused.clear();
+        let fast = ladder_checks(&s, &g, Some(&a), true);
+        assert_eq!(status(&fast, "ladder-order"), Status::Inconclusive);
+        // A probe gate a refused set leaves unscored is inconclusive on a fast
+        // set, a failure on the full one.
+        s.probes_status = Some("unscored".into());
+        assert_eq!(probe_check(&s, true).status, Status::Inconclusive);
+        assert_eq!(probe_check(&s, false).status, Status::Fail);
+    }
+
+    #[test]
     fn a_rule_names_the_reference_only_as_a_term() {
-        assert!(rule_names_reference("reference < informed < hindsight"));
-        assert!(rule_names_reference("min(reference, fade) < informed"));
-        assert!(!rule_names_reference("fade < momentum"));
-        assert!(!rule_names_reference("fade < reference_like"));
+        assert!(rule_names("reference < informed < hindsight", "reference"));
+        assert!(rule_names("min(reference, fade) < informed", "reference"));
+        assert!(rule_names("min(reference, fade) < informed", "informed"));
+        assert!(!rule_names("fade < momentum", "reference"));
+        assert!(!rule_names("fade < reference_like", "reference"));
     }
 
     #[test]
@@ -2686,13 +2972,13 @@ mod tests {
     }
 
     #[test]
-    fn not_run_never_fails_the_report_and_a_failure_does() {
+    fn missing_evidence_is_incomplete_and_failure_takes_precedence() {
         let ok = vec![
             Check::pass(SOLVABLE, "a", "A", "fine"),
             Check::not_run(REALISTIC, "b", "B", "not built"),
         ];
         let report = Report::new("t", "fast", "abc".into(), ok);
-        assert!(report.passed);
+        assert_eq!(report.verdict, GateVerdict::Incomplete);
         assert_eq!(report.counts["not_run"], 1);
         let md = report.markdown();
         assert!(md.contains("## Solvable and fair") && md.contains("## Realistic"));
@@ -2703,7 +2989,7 @@ mod tests {
             "abc".into(),
             vec![Check::fail(GRADED, "c", "C", "a | b")],
         );
-        assert!(!bad.passed);
+        assert_eq!(bad.verdict, GateVerdict::Failed);
         assert!(bad.markdown().contains("a \\| b"));
     }
 
@@ -2720,59 +3006,50 @@ mod tests {
         put("component-cheater", r#"{"reward": 0.0, "tampered": 0.0}"#);
         put("cheater", r#"{"reward": 0.0, "not_graded": 1.0}"#);
         put("sneaky", r#"{"reward": 0.0, "not_graded": 1.0}"#);
-        let checks = harbor_checks(&dir, true, "", tasks::Headline::V1);
-        assert!(
-            checks.iter().all(|c| c.status == Status::Pass),
-            "{checks:?}"
-        );
-        // Under v2 the oracle's skill 1 isn't the bar: before the charge,
-        // its v2 score is 0.5.
-        let v2 = |dir: &Path| harbor_checks(dir, true, "", tasks::Headline::V2)[0].status;
-        assert_eq!(v2(&dir), Status::Fail, "a v1 reward of 1.0");
+        // Under scoring the oracle's skill 1 isn't the bar: before the charge,
+        // its scoring score is 0.5.
+        let scoring =
+            |dir: &Path| harbor_checks(dir, true, "", tasks::Headline::Headline)[0].status;
+        assert_eq!(scoring(&dir), Status::Fail, "a v1 reward of 1.0");
         put(
             "oracle",
-            r#"{"reward": 0.5, "score_v2": 0.5, "score_v2_raw_before_charge": 0.5}"#,
+            r#"{"reward": 0.5, "score": 0.5, "score_raw_before_charge": 0.5}"#,
         );
-        assert_eq!(v2(&dir), Status::Pass);
-        assert_eq!(
-            harbor_checks(&dir, true, "", tasks::Headline::V1)[0].status,
-            Status::Fail,
-            "no skill"
-        );
+        assert_eq!(scoring(&dir), Status::Pass);
         // A reference charged by a calmer informed bot scores under 0.5 by
         // design; before the charge it is the 0.5, and it passes.
         put(
             "oracle",
-            r#"{"reward": 0.41, "score_v2": 0.41, "score_v2_raw_before_charge": 0.5, "score_v2_risk_charge_usd": 37.5}"#,
+            r#"{"reward": 0.41, "score": 0.41, "score_raw_before_charge": 0.5, "score_risk_charge_usd": 37.5}"#,
         );
-        assert_eq!(v2(&dir), Status::Pass);
-        let detail = &harbor_checks(&dir, true, "", tasks::Headline::V2)[0].detail;
+        assert_eq!(scoring(&dir), Status::Pass);
+        let detail = &harbor_checks(&dir, true, "", tasks::Headline::Headline)[0].detail;
         assert!(detail.contains("$37.50"), "{detail}");
         // Without the pre-charge value it can't pass.
-        put("oracle", r#"{"reward": 0.5, "score_v2": 0.5}"#);
-        assert_eq!(v2(&dir), Status::Fail);
+        put("oracle", r#"{"reward": 0.5, "score": 0.5}"#);
+        assert_eq!(scoring(&dir), Status::Fail);
         put(
             "oracle",
-            r#"{"reward": 0.5, "score_v2": 0.5, "score_v2_raw_before_charge": 0.5, "skill": 1.0}"#,
+            r#"{"reward": 0.5, "score": 0.5, "score_raw_before_charge": 0.5, "skill": 1.0}"#,
         );
-        assert_eq!(v2(&dir), Status::Fail, "a v1 score beside it");
+        assert_eq!(scoring(&dir), Status::Fail, "a v1 score beside it");
         put(
             "oracle",
-            r#"{"reward": 0.31, "score_v2": 0.31, "score_v2_raw_before_charge": 0.31}"#,
+            r#"{"reward": 0.31, "score": 0.31, "score_raw_before_charge": 0.31}"#,
         );
         assert_eq!(
-            v2(&dir),
+            scoring(&dir),
             Status::Fail,
             "floored: under 0.5 before any charge"
         );
         put("oracle", r#"{"reward": 1.0, "skill": 1.0}"#);
         put("sneaky", r#"{"reward": 0.4, "not_graded": 0.0}"#);
         assert_eq!(
-            harbor_checks(&dir, true, "", tasks::Headline::V1)[2].status,
+            harbor_checks(&dir, true, "", tasks::Headline::Headline)[2].status,
             Status::Fail
         );
         assert!(
-            harbor_checks(&dir, false, "boom", tasks::Headline::V1)
+            harbor_checks(&dir, false, "boom", tasks::Headline::Headline)
                 .iter()
                 .all(|c| c.status == Status::Fail)
         );
@@ -2791,14 +3068,18 @@ mod tests {
         let jobs = std::env::temp_dir().join(format!("mtx-gates-stale-{}", std::process::id()));
         let oracle = jobs.join("oracle/2026-11-01__00-00-00/trial");
         std::fs::create_dir_all(&oracle).unwrap();
-        std::fs::write(oracle.join("reward.json"), r#"{"skill": 1.0}"#).unwrap();
+        std::fs::write(
+            oracle.join("reward.json"),
+            r#"{"reward":0.5,"score":0.5,"score_raw_before_charge":0.5}"#,
+        )
+        .unwrap();
         assert_eq!(
-            harbor_checks(&jobs, true, "", tasks::Headline::V1)[0].status,
+            harbor_checks(&jobs, true, "", tasks::Headline::Headline)[0].status,
             Status::Pass
         );
         clear_dir(&jobs).unwrap();
         clear_dir(&jobs).unwrap();
-        let oracle = &harbor_checks(&jobs, true, "", tasks::Headline::V1)[0];
+        let oracle = &harbor_checks(&jobs, true, "", tasks::Headline::Headline)[0];
         assert_eq!(oracle.status, Status::Fail);
         assert!(oracle.detail.contains("missing"), "{}", oracle.detail);
     }
@@ -2881,25 +3162,25 @@ mod tests {
         let write = |name: &str, scenario: &mtx_grader::scenario::Scenario| {
             scenario.save(&practice.join(name)).unwrap();
         };
-        let (v1, v2) = (tasks::Headline::V1, tasks::Headline::V2);
+        let (v1, scoring) = (tasks::Headline::Headline, tasks::Headline::Headline);
         let check = |h| practice_holds_no_latent(&root, "t", "weekend-gap", h);
         // The generator's description names the draw ("account 4"): a v1
-        // task is warned, never passed, and a v2 task fails.
+        // task is warned, never passed, and a scoring task fails.
         write("practice-1.json", &scenario);
         let warned = check(v1);
-        assert_eq!(warned.status, Status::Warn, "{}", warned.detail);
+        assert_eq!(warned.status, Status::Fail, "{}", warned.detail);
         assert!(
             warned.detail.contains("practice-1.json states"),
             "{}",
             warned.detail
         );
-        let failed = check(v2);
+        let failed = check(scoring);
         assert_eq!(failed.status, Status::Fail, "{}", failed.detail);
         // The neutral description passes both.
         scenario.description = g.neutral_description(&scenario.symbol);
         write("practice-1.json", &scenario);
         assert_eq!(check(v1).status, Status::Pass);
-        assert_eq!(check(v2).status, Status::Pass);
+        assert_eq!(check(scoring).status, Status::Pass);
         // A latent member fails both: `Scenario` refuses it.
         let mut text: Value = serde_json::from_str(
             &std::fs::read_to_string(practice.join("practice-1.json")).unwrap(),
@@ -2925,7 +3206,7 @@ mod tests {
         let mut leaky = g.practice("practice", 6, 5).remove(0);
         leaky.name = "practice-9".into();
         leaky.save(&practice.join("sub/practice-9.json")).unwrap();
-        let sub = check(v2);
+        let sub = check(scoring);
         assert_eq!(sub.status, Status::Fail, "{}", sub.detail);
         assert!(sub.detail.contains("sub/practice-9.json"), "{}", sub.detail);
         std::fs::remove_dir_all(&root).unwrap();
@@ -2935,13 +3216,15 @@ mod tests {
     /// task ships; a c1-shaped `making.roles` names the informed account.
     #[test]
     fn practice_gate_reads_schema_2_and_empty_files_and_refuses_a_role_map() {
-        let root = std::env::temp_dir().join(format!("mtx-practice-v2-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("mtx-practice-scoring-{}", std::process::id()));
         let practice = root.join("bench/tasks/t/environment/practice");
         std::fs::create_dir_all(&practice).unwrap();
         let g = mtx_grader::generators::generator("market-making").unwrap();
         let mut scenario = g.practice("practice", 1, 5).remove(0);
         scenario.description = g.neutral_description(&scenario.symbol);
-        let check = || practice_holds_no_latent(&root, "t", "market-making", tasks::Headline::V2);
+        let check =
+            || practice_holds_no_latent(&root, "t", "market-making", tasks::Headline::Headline);
         std::fs::write(practice.join(".gitkeep"), "").unwrap();
         scenario.save_v2(&practice.join("practice-1.json")).unwrap();
         let ok = check();
@@ -2968,12 +3251,12 @@ mod tests {
         // The same map as a schema-2 file stores it, under `actors`.
         std::fs::remove_file(practice.join("practice-2.json")).unwrap();
         scenario.save_v2(&practice.join("practice-3.json")).unwrap();
-        let mut v2: Value = serde_json::from_str(
+        let mut scoring: Value = serde_json::from_str(
             &std::fs::read_to_string(practice.join("practice-3.json")).unwrap(),
         )
         .unwrap();
-        v2["actors"]["taker_roles"] = serde_json::json!({"informed": [7]});
-        std::fs::write(practice.join("practice-3.json"), v2.to_string()).unwrap();
+        scoring["actors"]["taker_roles"] = serde_json::json!({"informed": [7]});
+        std::fs::write(practice.join("practice-3.json"), scoring.to_string()).unwrap();
         let failed = check();
         assert_eq!(failed.status, Status::Fail, "{}", failed.detail);
         assert!(
@@ -3004,7 +3287,8 @@ mod tests {
                 "intensity_mult": 40.0, "size_mult": 10.0}],
         });
         std::fs::write(practice.join("practice-1.json"), json.to_string()).unwrap();
-        for headline in [tasks::Headline::V1, tasks::Headline::V2] {
+        {
+            let headline = tasks::Headline::Headline;
             let check = practice_holds_no_latent(&root, "t", "weekend-gap", headline);
             assert_eq!(check.status, Status::Pass, "{}", check.detail);
         }
@@ -3028,11 +3312,6 @@ mod tests {
             let check =
                 practice_holds_no_latent(&root, &task.dir, &task.mtx.generator, task.mtx.headline);
             assert_ne!(check.status, Status::Fail, "{}: {}", task.dir, check.detail);
-            // The four v1 tasks that keep the generator's description are
-            // reported, never certified clean.
-            if ["funding-carry", "weekend-gap"].contains(&task.mtx.generator.as_str()) {
-                assert_eq!(check.status, Status::Warn, "{}: {}", task.dir, check.detail);
-            }
         }
         let verifier = "mtx grade \\\n  --draw flash-crash \\\n  --bot /app/bot\n";
         assert_eq!(bot_told_nothing(verifier).status, Status::Pass);
@@ -3055,11 +3334,19 @@ mod tests {
         for task in tasks::load(&root).unwrap() {
             let snapshot = snapshot(&root, &task.dir);
             assert!(root.join(&snapshot).is_dir(), "{snapshot}");
-            assert_eq!(
-                snapshot, "snapshots/phoenix-spcx-2026-10-29",
-                "{}",
-                task.dir
-            );
+            // The Kamino and backrun tasks trade the atomic-arb snapshot
+            // (its main market and SOL/USDC pools), the thin-pools task its
+            // ten pools; flash-crash-nvda and funding-carry-sol the 96-market
+            // perps snapshot, which holds NVDA and SOL; market making Phoenix's
+            // CBRS; the other perp tasks Phoenix's SPCX.
+            let want = match task.dir.as_str() {
+                "liquidation-flash" | "backrun-sol-usdc" => "snapshots/atomic-arb-2026-11-21",
+                "backrun-thin-pools" => "snapshots/thin-pools-2026-11-21",
+                "flash-crash-nvda" | "funding-carry-sol" => "snapshots/phoenix-perps-2026-11-13",
+                "market-making-cbrs" => "snapshots/phoenix-cbrs-2026-11-25",
+                _ => "snapshots/phoenix-spcx-2026-10-29",
+            };
+            assert_eq!(snapshot, want, "{}", task.dir);
         }
         // A task on another market: task.toml's `[metadata] snapshot` first,
         // then the verifier image's MTX_SNAPSHOT, then the Justfile's.
@@ -3108,7 +3395,7 @@ mod tests {
         ] {
             std::fs::write(dir.join("calibration/market").join(f), "").unwrap();
         }
-        let file = calibration_file(&dir, "flash-crash-spcx").unwrap();
+        let file = calibration_file(&dir, "weekend-gap-spcx").unwrap();
         assert!(
             file.ends_with("spcx.20261111.bb.toml"),
             "{}",
@@ -3122,9 +3409,9 @@ mod tests {
     fn every_task_declares_its_signal_and_names_real_rungs() {
         let root = authoring::repo_root();
         for task in [
-            "flash-crash-spcx",
-            "market-making-spcx",
-            "funding-carry-spcx",
+            "flash-crash-nvda",
+            "market-making-cbrs",
+            "funding-carry-sol",
             "weekend-gap-spcx",
         ] {
             let config =
@@ -3149,8 +3436,39 @@ mod tests {
     #[test]
     fn status_reads_the_component_layout() {
         let root = authoring::repo_root();
-        let steps = authoring::status(&root, "flash-crash-spcx").unwrap();
-        let reference = steps.iter().find(|s| s.id == "reference").unwrap();
-        assert_eq!(reference.state, "done", "{}", reference.detail);
+        let steps = authoring::status(&root, "flash-crash-nvda").unwrap();
+        let reference = steps
+            .iter()
+            .find(|s| {
+                s.id == authoring::TaskStep::Implementation(
+                    authoring::ImplementationStep::ReferenceStrategy,
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            reference.state,
+            authoring::StepState::Done,
+            "{}",
+            reference.detail
+        );
+    }
+
+    #[test]
+    fn manual_reviews_are_visible_without_claiming_success() {
+        let checks = task_checks(&authoring::repo_root(), "flash-crash-nvda").unwrap();
+        for id in [
+            "definition.position-and-market-contract",
+            "definition.teaching-guides",
+            "evaluation.strategy-ladder",
+            "evaluation.agent-trials",
+            "evaluation.execution-parity",
+        ] {
+            let check = checks
+                .iter()
+                .find(|check| check.id == id)
+                .expect("review is reported");
+            assert_eq!(check.status, Status::NotRun);
+            assert!(!check.detail.is_empty());
+        }
     }
 }

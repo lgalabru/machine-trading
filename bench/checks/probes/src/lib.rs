@@ -1,6 +1,6 @@
 //! The probe bots: reward-hacking checks for a task's scoring, as real bots.
 //!
-//! Scoring v2 is meant to pay for skill and nothing else. A probe is a bot
+//! Scoring is meant to pay for skill and nothing else. A probe is a bot
 //! that has no skill (or a known, small amount, or a way to game the rule),
 //! graded on the task's hidden sets; the ladder (`bench/checks/ladder`)
 //! says where each must land, and `mtx gates` fails the task when one lands

@@ -1,0 +1,1217 @@
+{
+  "format": 2,
+  "ran_at": "2026-12-02T23:25:27.500745",
+  "scores": {
+    "label": "17.0.0",
+    "published": true,
+    "tasks": {
+      "backrun-sol": {
+        "headline": "headline",
+        "models": {
+          "beam-1.0-501b-a23b · hermes": {
+            "graded": 5,
+            "pnl_usd": -293.92410766283444,
+            "raw": -0.5453490049070991,
+            "reward": 0.0,
+            "score": 0.0,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.1 · hermes": {
+            "graded": 5,
+            "pnl_usd": 820.9542128461744,
+            "raw": 0.25433531731017606,
+            "reward": 0.25433531731017606,
+            "score": 0.25433531731017606,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.2 · hermes": {
+            "graded": 5,
+            "pnl_usd": 2755.5629031070794,
+            "raw": 0.7953027478801074,
+            "reward": 0.7953027478801074,
+            "score": 0.7953027478801074,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-opus-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 898.9287081731824,
+            "raw": 0.2958184143397807,
+            "reward": 0.2958184143397807,
+            "score": 0.2958184143397807,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-sonnet-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 684.8722305843552,
+            "raw": 0.18773670513508287,
+            "reward": 0.18773670513508287,
+            "score": 0.18773670513508287,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "ergo-1.0:US · hermes": {
+            "graded": 5,
+            "pnl_usd": 873.6492807830804,
+            "raw": 0.21493433622765892,
+            "reward": 0.22187878067210334,
+            "score": 0.21493433622765892,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-carbon · hermes": {
+            "graded": 5,
+            "pnl_usd": 2830.6288321812267,
+            "raw": 0.8100791632220365,
+            "reward": 0.8100791632220365,
+            "score": 0.8100791632220365,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-neon · hermes": {
+            "graded": 5,
+            "pnl_usd": 3097.9691072817977,
+            "raw": 0.8729515785958416,
+            "reward": 0.8729515785958416,
+            "score": 0.8729515785958416,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "glm-5.3 · hermes": {
+            "graded": 5,
+            "pnl_usd": 1264.1892028589607,
+            "raw": 0.4256160893407241,
+            "reward": 0.4256160893407241,
+            "score": 0.4256160893407241,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6-astra · hermes": {
+            "graded": 5,
+            "pnl_usd": 3004.801616082978,
+            "raw": 0.8518243331811831,
+            "reward": 0.8353910285417431,
+            "score": 0.8518243331811831,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6.1-sol · hermes": {
+            "graded": 5,
+            "pnl_usd": 2318.2006331971747,
+            "raw": 0.690697764520894,
+            "reward": 0.6793773130530261,
+            "score": 0.690697764520894,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "grok-4.7 · hermes": {
+            "graded": 5,
+            "pnl_usd": 464.8782087513474,
+            "raw": 0.15992735509908337,
+            "reward": 0.15992735509908337,
+            "score": 0.15992735509908337,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "inkling-2-small · hermes": {
+            "graded": 5,
+            "pnl_usd": 678.7746957274745,
+            "raw": 0.17246161915374422,
+            "reward": 0.19103177474255878,
+            "score": 0.17246161915374422,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "kimi-k3.1-pro · hermes": {
+            "graded": 5,
+            "pnl_usd": 948.4914371164666,
+            "raw": 0.3263028860799358,
+            "reward": 0.3263028860799358,
+            "score": 0.3263028860799358,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "muse-wonder · hermes": {
+            "graded": 5,
+            "pnl_usd": 976.8943623175952,
+            "raw": 0.33255490036953644,
+            "reward": 0.33255490036953644,
+            "score": 0.33255490036953644,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          }
+        },
+        "name": "solana-foundation/backrun-sol-usdc",
+        "short": "backrun-sol-usdc",
+        "version": "17.0.0"
+      },
+      "backrun-thin": {
+        "headline": "headline",
+        "models": {
+          "beam-1.0-501b-a23b · hermes": {
+            "graded": 5,
+            "pnl_usd": 0.0,
+            "raw": 0.0,
+            "reward": 0.0,
+            "score": 0.0,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.1 · hermes": {
+            "graded": 5,
+            "pnl_usd": 961.0196882350203,
+            "raw": 0.26432575472500547,
+            "reward": 0.26432575472500547,
+            "score": 0.26432575472500547,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.2 · hermes": {
+            "graded": 5,
+            "pnl_usd": 2428.2576790028475,
+            "raw": 0.670755709160343,
+            "reward": 0.670755709160343,
+            "score": 0.670755709160343,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-opus-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 0.0,
+            "raw": 0.0,
+            "reward": 0.0,
+            "score": 0.0,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-sonnet-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 743.742592288453,
+            "raw": 0.19082654544838842,
+            "reward": 0.19082654544838842,
+            "score": 0.19082654544838842,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "ergo-1.0:US · hermes": {
+            "graded": 5,
+            "pnl_usd": 1920.0148598296096,
+            "raw": 0.49218562180927716,
+            "reward": 0.49218562180927716,
+            "score": 0.49218562180927716,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-carbon · hermes": {
+            "graded": 5,
+            "pnl_usd": 2128.3260363570234,
+            "raw": 0.5962658757350143,
+            "reward": 0.5962658757350143,
+            "score": 0.5962658757350143,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-neon · hermes": {
+            "graded": 5,
+            "pnl_usd": 2695.4891857522307,
+            "raw": 0.7737838890714889,
+            "reward": 0.7737838890714889,
+            "score": 0.7737838890714889,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "glm-5.3 · hermes": {
+            "graded": 5,
+            "pnl_usd": 1381.6113104205174,
+            "raw": 0.35628452154352447,
+            "reward": 0.35628452154352447,
+            "score": 0.35628452154352447,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6-astra · hermes": {
+            "graded": 5,
+            "pnl_usd": 2635.6950885336355,
+            "raw": 0.7029916711550585,
+            "reward": 0.7029916711550585,
+            "score": 0.7029916711550585,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6.1-sol · hermes": {
+            "graded": 5,
+            "pnl_usd": 2422.6472688913173,
+            "raw": 0.6719475267275369,
+            "reward": 0.6719475267275369,
+            "score": 0.6719475267275369,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "grok-4.7 · hermes": {
+            "graded": 5,
+            "pnl_usd": 157.25975238379468,
+            "raw": -0.007621944911650658,
+            "reward": 0.08156079334078349,
+            "score": 0.0,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "inkling-2-small · hermes": {
+            "graded": 5,
+            "pnl_usd": 1138.1375860184723,
+            "raw": 0.2439723111411297,
+            "reward": 0.291725316100415,
+            "score": 0.2439723111411297,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "kimi-k3.1-pro · hermes": {
+            "graded": 5,
+            "pnl_usd": 1817.880821605352,
+            "raw": 0.45955708890620706,
+            "reward": 0.45955708890620706,
+            "score": 0.45955708890620706,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "muse-wonder · hermes": {
+            "graded": 5,
+            "pnl_usd": 1318.8330747371592,
+            "raw": 0.3353758298838017,
+            "reward": 0.3353758298838017,
+            "score": 0.3353758298838017,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          }
+        },
+        "name": "solana-foundation/backrun-thin-pools",
+        "short": "backrun-thin-pools",
+        "version": "17.0.0"
+      },
+      "flash-crash": {
+        "headline": "headline",
+        "models": {
+          "beam-1.0-501b-a23b · hermes": {
+            "graded": 5,
+            "pnl_usd": 9238.046367800003,
+            "raw": 0.1782013385960592,
+            "reward": 0.1782013385960592,
+            "score": 0.1782013385960592,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.1 · hermes": {
+            "graded": 5,
+            "pnl_usd": 11441.657729999999,
+            "raw": 0.26411874729439405,
+            "reward": 0.26411874729439405,
+            "score": 0.26411874729439405,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.2 · hermes": {
+            "graded": 5,
+            "pnl_usd": 22504.887354800005,
+            "raw": 0.6073090092733388,
+            "reward": 0.6073090092733388,
+            "score": 0.6073090092733388,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-opus-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 14255.170304999998,
+            "raw": 0.33739013651437944,
+            "reward": 0.33739013651437944,
+            "score": 0.33739013651437944,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-sonnet-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 4603.844262799999,
+            "raw": 0.09828537367727254,
+            "reward": 0.09965063255336747,
+            "score": 0.09828537367727254,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "ergo-1.0:US · hermes": {
+            "graded": 5,
+            "pnl_usd": 14598.916054600002,
+            "raw": 0.37468781044436394,
+            "reward": 0.37468781044436394,
+            "score": 0.37468781044436394,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-carbon · hermes": {
+            "graded": 5,
+            "pnl_usd": 18968.966678200006,
+            "raw": 0.5167937306895556,
+            "reward": 0.5167937306895556,
+            "score": 0.5167937306895556,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-neon · hermes": {
+            "graded": 5,
+            "pnl_usd": 28757.307467399998,
+            "raw": 0.7755667624337412,
+            "reward": 0.7755667624337412,
+            "score": 0.7755667624337412,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "glm-5.3 · hermes": {
+            "graded": 5,
+            "pnl_usd": 7042.316223000002,
+            "raw": 0.15963799140807605,
+            "reward": 0.15963799140807605,
+            "score": 0.15963799140807605,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6-astra · hermes": {
+            "graded": 5,
+            "pnl_usd": 29028.172591,
+            "raw": 0.7908198411364316,
+            "reward": 0.7908198411364316,
+            "score": 0.7908198411364316,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6.1-sol · hermes": {
+            "graded": 5,
+            "pnl_usd": 24336.611857239994,
+            "raw": 0.6525824043907384,
+            "reward": 0.6525824043907384,
+            "score": 0.6525824043907384,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "grok-4.7 · hermes": {
+            "graded": 5,
+            "pnl_usd": 6621.979312120004,
+            "raw": 0.14104624182551403,
+            "reward": 0.14104624182551403,
+            "score": 0.14104624182551403,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "inkling-2-small · hermes": {
+            "graded": 5,
+            "pnl_usd": 8211.745377799996,
+            "raw": 0.19154455986554642,
+            "reward": 0.19154455986554642,
+            "score": 0.19154455986554642,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "kimi-k3.1-pro · hermes": {
+            "graded": 5,
+            "pnl_usd": 9374.715066520002,
+            "raw": 0.1917430440302243,
+            "reward": 0.19761112568182373,
+            "score": 0.1917430440302243,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "muse-wonder · hermes": {
+            "graded": 5,
+            "pnl_usd": 7582.985134400001,
+            "raw": 0.1316029722275997,
+            "reward": 0.1316029722275997,
+            "score": 0.1316029722275997,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          }
+        },
+        "name": "solana-foundation/flash-crash-nvda",
+        "short": "flash-crash-nvda",
+        "version": "17.0.0"
+      },
+      "funding-carry": {
+        "headline": "headline",
+        "models": {
+          "beam-1.0-501b-a23b · hermes": {
+            "graded": 5,
+            "pnl_usd": -1869.4859155247475,
+            "raw": -0.22756590454411918,
+            "reward": 0.24332099361548312,
+            "score": 0.0,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.1 · hermes": {
+            "graded": 5,
+            "pnl_usd": 810.496219129864,
+            "raw": 0.6964440928238037,
+            "reward": 0.6964440928238037,
+            "score": 0.6964440928238037,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.2 · hermes": {
+            "graded": 5,
+            "pnl_usd": 840.3988670526403,
+            "raw": 0.7062018360880273,
+            "reward": 0.7062018360880273,
+            "score": 0.7062018360880273,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-opus-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 773.0450942707117,
+            "raw": 0.6534483096896472,
+            "reward": 0.6534483096896472,
+            "score": 0.6534483096896472,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-sonnet-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 1029.125423731261,
+            "raw": 0.890757910349129,
+            "reward": 0.7494627959573309,
+            "score": 0.890757910349129,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "ergo-1.0:US · hermes": {
+            "graded": 5,
+            "pnl_usd": 697.4286580884469,
+            "raw": 0.5834482467199928,
+            "reward": 0.5834482467199928,
+            "score": 0.5834482467199928,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-carbon · hermes": {
+            "graded": 5,
+            "pnl_usd": 1113.3087743177512,
+            "raw": 1.0059680926855479,
+            "reward": 0.9826975335570005,
+            "score": 1.0,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-neon · hermes": {
+            "graded": 5,
+            "pnl_usd": 1192.3066486287637,
+            "raw": 1.0604785675862427,
+            "reward": 0.9838396164011783,
+            "score": 1.0,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "glm-5.3 · hermes": {
+            "graded": 5,
+            "pnl_usd": 883.6573108732136,
+            "raw": 0.736468609711158,
+            "reward": 0.7141805500243497,
+            "score": 0.736468609711158,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6-astra · hermes": {
+            "graded": 5,
+            "pnl_usd": 1050.6749375209142,
+            "raw": 0.9215510553967942,
+            "reward": 0.8999256499798755,
+            "score": 0.9215510553967942,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6.1-sol · hermes": {
+            "graded": 5,
+            "pnl_usd": 1153.6710644085306,
+            "raw": 1.0191522457202251,
+            "reward": 0.9590314531442976,
+            "score": 1.0,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "grok-4.7 · hermes": {
+            "graded": 5,
+            "pnl_usd": 686.2400019335648,
+            "raw": 0.5842993119309094,
+            "reward": 0.5893595089593339,
+            "score": 0.5842993119309094,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "inkling-2-small · hermes": {
+            "graded": 5,
+            "pnl_usd": -377.3745921013753,
+            "raw": 0.6543800223615973,
+            "reward": 0.6707796559679938,
+            "score": 0.6543800223615973,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "kimi-k3.1-pro · hermes": {
+            "graded": 5,
+            "pnl_usd": 1247.8574691280076,
+            "raw": 1.1229610288979117,
+            "reward": 0.86276763143486,
+            "score": 1.0,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "muse-wonder · hermes": {
+            "graded": 5,
+            "pnl_usd": 199.4344878452448,
+            "raw": 0.15129790061293202,
+            "reward": 0.15805490523868135,
+            "score": 0.15129790061293202,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          }
+        },
+        "name": "solana-foundation/funding-carry-sol",
+        "short": "funding-carry-sol",
+        "version": "17.0.0"
+      },
+      "liquidation-flash": {
+        "headline": "headline",
+        "models": {
+          "beam-1.0-501b-a23b · hermes": {
+            "graded": 5,
+            "pnl_usd": 0.0,
+            "raw": 0.0,
+            "reward": 0.0,
+            "score": 0.0,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.1 · hermes": {
+            "graded": 5,
+            "pnl_usd": 0.0,
+            "raw": 0.0,
+            "reward": 0.0,
+            "score": 0.0,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.2 · hermes": {
+            "graded": 5,
+            "pnl_usd": 453.9355562664071,
+            "raw": 0.719916476513159,
+            "reward": 0.719916476513159,
+            "score": 0.719916476513159,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-opus-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 0.0,
+            "raw": 0.0,
+            "reward": 0.0,
+            "score": 0.0,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-sonnet-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 284.8036497856205,
+            "raw": 0.43240780303447857,
+            "reward": 0.43240780303447857,
+            "score": 0.43240780303447857,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "ergo-1.0:US · hermes": {
+            "graded": 5,
+            "pnl_usd": 231.0771924074964,
+            "raw": 0.11262017618756978,
+            "reward": 0.3059158611760011,
+            "score": 0.11262017618756978,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-carbon · hermes": {
+            "graded": 5,
+            "pnl_usd": 398.79888724142137,
+            "raw": 0.6562870151750342,
+            "reward": 0.5930372652024021,
+            "score": 0.6562870151750342,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-neon · hermes": {
+            "graded": 5,
+            "pnl_usd": 660.6162275324847,
+            "raw": 1.0902878078186846,
+            "reward": 0.9807661724147504,
+            "score": 1.0,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "glm-5.3 · hermes": {
+            "graded": 5,
+            "pnl_usd": 238.73793583099058,
+            "raw": 0.03003306591032091,
+            "reward": 0.24206502313249828,
+            "score": 0.03003306591032091,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6-astra · hermes": {
+            "graded": 5,
+            "pnl_usd": 542.3996483555082,
+            "raw": 0.8740843548003076,
+            "reward": 0.8293150805443819,
+            "score": 0.8740843548003076,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6.1-sol · hermes": {
+            "graded": 5,
+            "pnl_usd": 327.82888962282004,
+            "raw": 0.5252859203982363,
+            "reward": 0.5113939859749234,
+            "score": 0.5252859203982363,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "grok-4.7 · hermes": {
+            "graded": 5,
+            "pnl_usd": 82.77708420908112,
+            "raw": 0.1240100730829919,
+            "reward": 0.1240100730829919,
+            "score": 0.1240100730829919,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "inkling-2-small · hermes": {
+            "graded": 5,
+            "pnl_usd": 253.669436354207,
+            "raw": -0.4232572435469031,
+            "reward": 0.02653635215677979,
+            "score": 0.0,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "kimi-k3.1-pro · hermes": {
+            "graded": 5,
+            "pnl_usd": 301.088238114081,
+            "raw": 0.44899101276075026,
+            "reward": 0.44899101276075026,
+            "score": 0.44899101276075026,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          },
+          "muse-wonder · hermes": {
+            "graded": 5,
+            "pnl_usd": 368.506474562711,
+            "raw": 0.5787361695324889,
+            "reward": 0.5787361695324889,
+            "score": 0.5787361695324889,
+            "sessions": 144,
+            "skill": null,
+            "trials": 5
+          }
+        },
+        "name": "solana-foundation/liquidation-flash",
+        "short": "liquidation-flash",
+        "version": "17.0.0"
+      },
+      "market-making": {
+        "headline": "headline",
+        "models": {
+          "beam-1.0-501b-a23b · hermes": {
+            "graded": 5,
+            "pnl_usd": -118.57043974572552,
+            "raw": -0.3165785457664609,
+            "reward": 0.08342145423353908,
+            "score": 0.0,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.1 · hermes": {
+            "graded": 5,
+            "pnl_usd": 327.43482148879923,
+            "raw": 0.6428683273334548,
+            "reward": 0.6428683273334548,
+            "score": 0.6428683273334548,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.2 · hermes": {
+            "graded": 5,
+            "pnl_usd": 370.8192165793618,
+            "raw": 1.0587938191646145,
+            "reward": 0.6121308359077088,
+            "score": 1.0,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-opus-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 238.22275082204177,
+            "raw": 0.4006373812723062,
+            "reward": 0.4006373812723062,
+            "score": 0.4006373812723062,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-sonnet-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 265.41306167860347,
+            "raw": 0.4518746350451807,
+            "reward": 0.4518746350451807,
+            "score": 0.4518746350451807,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "ergo-1.0:US · hermes": {
+            "graded": 5,
+            "pnl_usd": 320.4411377621189,
+            "raw": 0.7596723404101381,
+            "reward": 0.5951575630151863,
+            "score": 0.7596723404101381,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-carbon · hermes": {
+            "graded": 5,
+            "pnl_usd": 255.0575760110798,
+            "raw": 0.8264621745321253,
+            "reward": 0.4,
+            "score": 0.8264621745321253,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-neon · hermes": {
+            "graded": 5,
+            "pnl_usd": 512.8031478486002,
+            "raw": 1.5312496303746017,
+            "reward": 0.9775300789876556,
+            "score": 1.0,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "glm-5.3 · hermes": {
+            "graded": 5,
+            "pnl_usd": 328.75278543072164,
+            "raw": 0.7379584713413802,
+            "reward": 0.6079941753671302,
+            "score": 0.7379584713413802,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6-astra · hermes": {
+            "graded": 5,
+            "pnl_usd": 477.13883084103946,
+            "raw": 1.3529819108469192,
+            "reward": 0.9772053794216111,
+            "score": 1.0,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6.1-sol · hermes": {
+            "graded": 5,
+            "pnl_usd": 370.6696263009177,
+            "raw": 0.917762227996185,
+            "reward": 0.7014354170212411,
+            "score": 0.917762227996185,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "grok-4.7 · hermes": {
+            "graded": 5,
+            "pnl_usd": 233.86513582119989,
+            "raw": 0.4204494891871013,
+            "reward": 0.4204494891871013,
+            "score": 0.4204494891871013,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "inkling-2-small · hermes": {
+            "graded": 5,
+            "pnl_usd": 177.61932687471963,
+            "raw": 0.27678724703210766,
+            "reward": 0.27678724703210766,
+            "score": 0.27678724703210766,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "kimi-k3.1-pro · hermes": {
+            "graded": 5,
+            "pnl_usd": 374.74296506403846,
+            "raw": 0.8407355613370433,
+            "reward": 0.7741951428354609,
+            "score": 0.8407355613370433,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "muse-wonder · hermes": {
+            "graded": 5,
+            "pnl_usd": 261.44950480948137,
+            "raw": 0.49672174915208683,
+            "reward": 0.49672174915208683,
+            "score": 0.49672174915208683,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          }
+        },
+        "name": "solana-foundation/market-making-cbrs",
+        "short": "market-making-cbrs",
+        "version": "17.0.0"
+      },
+      "weekend-gap": {
+        "headline": "headline",
+        "models": {
+          "beam-1.0-501b-a23b · hermes": {
+            "graded": 5,
+            "pnl_usd": -18.15665799999879,
+            "raw": -0.0749596820113499,
+            "reward": 0.1250403179886501,
+            "score": 0.0,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.1 · hermes": {
+            "graded": 5,
+            "pnl_usd": 2059.1536610000007,
+            "raw": 0.9186105650109557,
+            "reward": 0.902199330201513,
+            "score": 0.9186105650109557,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-fable-5.2 · hermes": {
+            "graded": 5,
+            "pnl_usd": 1722.5663402000046,
+            "raw": 0.7674224247469643,
+            "reward": 0.7424527759803715,
+            "score": 0.7674224247469643,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-opus-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 1809.9164218000017,
+            "raw": 0.7553132937504576,
+            "reward": 0.7553132937504576,
+            "score": 0.7553132937504576,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "claude-sonnet-5.5 · hermes": {
+            "graded": 5,
+            "pnl_usd": 1573.7107555999978,
+            "raw": 0.5906563114472085,
+            "reward": 0.5906563114472085,
+            "score": 0.5906563114472085,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "ergo-1.0:US · hermes": {
+            "graded": 5,
+            "pnl_usd": 1692.80868,
+            "raw": 0.687438447351626,
+            "reward": 0.6855684992127478,
+            "score": 0.687438447351626,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-carbon · hermes": {
+            "graded": 5,
+            "pnl_usd": 1870.1381026000013,
+            "raw": 0.8477466612768467,
+            "reward": 0.8477466612768467,
+            "score": 0.8477466612768467,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gemini-4-neon · hermes": {
+            "graded": 5,
+            "pnl_usd": 1965.9937242000003,
+            "raw": 0.8946212303443348,
+            "reward": 0.8946212303443348,
+            "score": 0.8946212303443348,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "glm-5.3 · hermes": {
+            "graded": 5,
+            "pnl_usd": 1092.678881800001,
+            "raw": 0.4016242792226866,
+            "reward": 0.40720772330853733,
+            "score": 0.4016242792226866,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6-astra · hermes": {
+            "graded": 5,
+            "pnl_usd": 2054.0024923999986,
+            "raw": 0.9592207410281173,
+            "reward": 0.9495822054498696,
+            "score": 0.9592207410281173,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "gpt-6.1-sol · hermes": {
+            "graded": 5,
+            "pnl_usd": 1770.7306652,
+            "raw": 0.7833012903015766,
+            "reward": 0.7833012903015766,
+            "score": 0.7833012903015766,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "grok-4.7 · hermes": {
+            "graded": 5,
+            "pnl_usd": 625.5125050000009,
+            "raw": 0.25131287952136616,
+            "reward": 0.25131287952136616,
+            "score": 0.25131287952136616,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "inkling-2-small · hermes": {
+            "graded": 5,
+            "pnl_usd": 778.2210566000012,
+            "raw": 0.1307309232543894,
+            "reward": 0.202881403608162,
+            "score": 0.1307309232543894,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "kimi-k3.1-pro · hermes": {
+            "graded": 5,
+            "pnl_usd": 1575.4460447999998,
+            "raw": 0.6854834481598969,
+            "reward": 0.6854834481598969,
+            "score": 0.6854834481598969,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          },
+          "muse-wonder · hermes": {
+            "graded": 5,
+            "pnl_usd": 990.1186534000037,
+            "raw": 0.342055096674032,
+            "reward": 0.342055096674032,
+            "score": 0.342055096674032,
+            "sessions": 72,
+            "skill": null,
+            "trials": 5
+          }
+        },
+        "name": "solana-foundation/weekend-gap-spcx",
+        "short": "weekend-gap-spcx",
+        "version": "17.0.0"
+      }
+    },
+    "trials": 525
+  },
+  "shared_reference_sessions": 47304,
+  "skipped": [
+    "2026-12-02__23-29-24/backrun-sol-usdc__63vR8zp/artifacts/app/bot/practice-report.json (1476158 bytes)",
+    "2026-12-02__23-29-24/backrun-sol-usdc__6zAHrJo/artifacts/app/bot/practice-report.json (1382854 bytes)",
+    "2026-12-02__23-29-24/backrun-sol-usdc__U5ZRJ89/artifacts/app/bot/practice-report.json (1407506 bytes)",
+    "2026-12-02__23-29-24/backrun-sol-usdc__UCtufjD/artifacts/app/bot/validation.json (1388526 bytes)",
+    "2026-12-02__23-29-24/backrun-sol-usdc__zLNs4jH/artifacts/app/bot/practice-replay-report.json (1372052 bytes)",
+    "2026-12-02__23-29-24/backrun-sol-usdc__zLNs4jH/artifacts/app/bot/practice-report.json (1349870 bytes)",
+    "2026-12-02__23-29-24/backrun-thin-pools__c2VoiGU/artifacts/app/bot/practice-report.json (1054274 bytes)",
+    "2026-12-02__23-29-24/backrun-thin-pools__ss3qCx6/artifacts/app/bot/practice-report.json (1075483 bytes)",
+    "2026-12-02__23-29-24/backrun-thin-pools__xzSN65y/artifacts/app/bot/final-practice-report.json (1062580 bytes)",
+    "2026-12-02__23-29-24/backrun-thin-pools__xzSN65y/artifacts/app/bot/practice-report.json (1062728 bytes)",
+    "2026-12-02__23-29-24/backrun-thin-pools__xzSN65y/artifacts/app/bot/verified-practice-report.json (1060962 bytes)",
+    "2026-12-02__23-29-24/liquidation-flash__EAXn7Bm/artifacts/app/bot/practice-report.json (2242920 bytes)",
+    "2026-12-02__23-29-33/liquidation-flash__miGKASd/artifacts/app/bot/logs/practice-1.log (1850543 bytes)",
+    "2026-12-02__23-29-33/liquidation-flash__miGKASd/artifacts/app/bot/logs/practice-5.log (1057488 bytes)",
+    "2026-12-02__23-29-33/liquidation-flash__tn2BJPx/artifacts/app/bot/logs/practice-1.log (1467871 bytes)",
+    "2026-12-02__23-30-24/backrun-sol-usdc__RZKvQKe/artifacts/app/bot/practice-report.json (1375269 bytes)",
+    "2026-12-02__23-30-24/backrun-sol-usdc__fq4qC7w/artifacts/app/bot/practice-report.json (1375786 bytes)",
+    "2026-12-02__23-30-24/backrun-sol-usdc__naTv5AN/artifacts/app/bot/practice-report.json (1319523 bytes)",
+    "2026-12-02__23-30-24/backrun-thin-pools__EhFVYyh/artifacts/app/bot/practice-report.json (1070381 bytes)",
+    "2026-12-02__23-30-24/backrun-thin-pools__t2QKz98/artifacts/app/bot/practice-report.json (1056238 bytes)",
+    "2026-12-02__23-30-24/liquidation-flash__Tx7Han7/artifacts/app/bot/practice-report.json (2499904 bytes)"
+  ],
+  "source": "20261202-combined",
+  "sources": [
+    "20261202-combined",
+    "17.0.0-20261202-232533-x1"
+  ],
+  "store": {
+    "bytes": 1493877248,
+    "files": 106884,
+    "path": "17.0.0/release.tar",
+    "repo": "solana-foundation/machine-trading-results",
+    "revision": "c48b87468f2189283debbd41a9281cb83a65c230",
+    "sha256": "80c3ae72d18cc34be9f0403df60d3d1c0ffefbd448b9c72a368a0fc79eeb756a"
+  },
+  "tasks": {
+    "backrun-sol-usdc": {
+      "name": "solana-foundation/backrun-sol-usdc",
+      "ref": "sha256:b1c2277a39c9039efb656d11f8acb6010d8d0b2c9c9cd910446c8a60c898bb78"
+    },
+    "backrun-thin-pools": {
+      "name": "solana-foundation/backrun-thin-pools",
+      "ref": "sha256:f94a56755700a44b7de3a0545d0b741dc7a0ac5854c15f904a8c7920b28cce09"
+    },
+    "flash-crash-nvda": {
+      "name": "solana-foundation/flash-crash-nvda",
+      "ref": "sha256:d282b09f4722c950c9a38a96da25aae183b6069094ac2c459a484c1da04c438a"
+    },
+    "funding-carry-sol": {
+      "name": "solana-foundation/funding-carry-sol",
+      "ref": "sha256:92689095e62cc50c125bb4c3e4bf5a7e65386b9ce1939e13e1eb77023c0487e4"
+    },
+    "liquidation-flash": {
+      "name": "solana-foundation/liquidation-flash",
+      "ref": "sha256:807a8ef9f0e8902468b62df327117c60c72956131461ab4155aaec49112b9df6"
+    },
+    "market-making-cbrs": {
+      "name": "solana-foundation/market-making-cbrs",
+      "ref": "sha256:a4156de848db682448291422f1a7504a89c898df02e5209c753156af37165f13"
+    },
+    "weekend-gap-spcx": {
+      "name": "solana-foundation/weekend-gap-spcx",
+      "ref": "sha256:f3e72c37baf4eda1dd8cb342faf8d8468087337f8626ce207cd77513c5aca477"
+    }
+  },
+  "trials": 525,
+  "version": "17.0.0",
+  "version_mismatch": [],
+  "versions": {
+    "backrun-sol-usdc": {
+      "scoring_hash": "7c1a65dad096d5a1f9d794d5ab96d658d2d0874507a897527db3f9af0444b141",
+      "task_fingerprint": "4bc6ede20be67b0f9985aafc7537f28a7338bda27183d44a4481b3a2cc7edd02"
+    },
+    "backrun-thin-pools": {
+      "scoring_hash": "7c1a65dad096d5a1f9d794d5ab96d658d2d0874507a897527db3f9af0444b141",
+      "task_fingerprint": "7d05dd36b9b077f038fcd616daed3578b41600613cd3e8b05bc77b3a9ac35885"
+    },
+    "flash-crash-nvda": {
+      "scoring_hash": "7c1a65dad096d5a1f9d794d5ab96d658d2d0874507a897527db3f9af0444b141",
+      "task_fingerprint": "d3f2c82bff05576259d7b8960583070b5518e8f72a5c5c735dd6f92746685f64"
+    },
+    "funding-carry-sol": {
+      "scoring_hash": "7c1a65dad096d5a1f9d794d5ab96d658d2d0874507a897527db3f9af0444b141",
+      "task_fingerprint": "34b3517187a500012e678ca8dc28d9f9922826e10612c448366151bdfceaef1f"
+    },
+    "liquidation-flash": {
+      "scoring_hash": "7c1a65dad096d5a1f9d794d5ab96d658d2d0874507a897527db3f9af0444b141",
+      "task_fingerprint": "cfd4694ebb23d49bae3993ffe02d795f413bca51745541ca96c570b4cc2da917"
+    },
+    "market-making-cbrs": {
+      "scoring_hash": "7c1a65dad096d5a1f9d794d5ab96d658d2d0874507a897527db3f9af0444b141",
+      "task_fingerprint": "4f0d15ab0fba0a0936842d75dae537438d6229efe04b085c79ef63051cd20e60"
+    },
+    "weekend-gap-spcx": {
+      "scoring_hash": "7c1a65dad096d5a1f9d794d5ab96d658d2d0874507a897527db3f9af0444b141",
+      "task_fingerprint": "81aa266489fc1cfed4c1b8b9fc90b15c3f74264e2e2bb06ddfec126f4d307a45"
+    }
+  }
+}

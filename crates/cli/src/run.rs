@@ -96,8 +96,9 @@ pub async fn run(options: Run<'_>) -> Result<String> {
         trusted: false,
         observer,
         keys: &mtx_grader::keys::SessionKeys::random(),
-        v2_sessions: false,
+        scoring_sessions: false,
         host: None,
+        anchors_from: None,
     })
     .await?;
     let log = logs.join(format!("{}.log", scenario.name));
@@ -298,6 +299,12 @@ impl StepObserver for Debugger {
                     action_text(action),
                     paint(DIM, why)
                 ),
+                SendState::Responded(_) => {
+                    format!("{} {}", paint(ACCENT, "✓"), action_text(action))
+                }
+                SendState::Submitted(_) => {
+                    format!("… {} {}", action_text(action), paint(DIM, "submitted"))
+                }
                 SendState::Delayed => {
                     format!("… {} {}", action_text(action), paint(DIM, "delayed"))
                 }
@@ -484,35 +491,37 @@ fn options_text(options: &LineOptions) -> String {
 
 fn action_text(action: &Action) -> String {
     match action {
-        Action::Market { side, size, limit } => match side {
+        Action::Book(mtx_kit::BookAction::Market { side, size, limit }) => match side {
             Side::Bid => format!("market buy {} ≤ {}", units(*size), price(*limit)),
             Side::Ask => format!("market sell {} ≥ {}", units(*size), price(*limit)),
         },
-        Action::Limit {
+        Action::Book(mtx_kit::BookAction::Limit {
             side,
             price: p,
             size,
-        } => match side {
+        }) => match side {
             Side::Bid => format!("bid {} @ {}", units(*size), price(*p)),
             Side::Ask => format!("ask {} @ {}", units(*size), price(*p)),
         },
-        Action::PostOnly {
+        Action::Book(mtx_kit::BookAction::PostOnly {
             side,
             price: p,
             size,
-        } => match side {
+        }) => match side {
             Side::Bid => format!("post-only bid {} @ {}", units(*size), price(*p)),
             Side::Ask => format!("post-only ask {} @ {}", units(*size), price(*p)),
         },
-        Action::CancelAll => "cancel all".into(),
-        Action::Cancel { client_id } => format!("cancel {client_id}"),
-        Action::Respond { id, bid, ask, .. } => respond_text(id, *bid, *ask),
-        Action::Swap {
+        Action::Book(mtx_kit::BookAction::CancelAll) => "cancel all".into(),
+        Action::Book(mtx_kit::BookAction::Cancel { client_id }) => format!("cancel {client_id}"),
+        Action::Rfq(mtx_kit::RfqAction::Respond { id, bid, ask, .. }) => {
+            respond_text(id, *bid, *ask)
+        }
+        Action::Pool(mtx_kit::PoolAction::Swap {
             side,
             amount,
             unit,
             limit,
-        } => swap_text(*side, *amount, *unit, *limit),
+        }) => swap_text(*side, *amount, *unit, *limit),
         other => format!("{other:?}"),
     }
 }

@@ -2,6 +2,8 @@
 //! what became of each of the bot's sends, and what it paid. The blocks are
 //! in the session report, so a replay compares ordering too.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::{RouteKind, fees::FeeLedger};
@@ -17,6 +19,27 @@ pub struct TxLayerReport {
     pub fees: FeeLedger,
     /// Entries still pending when the session ended: they never landed.
     pub pending_at_end: usize,
+    /// What became of the actors' sends, by sender: each competed in the
+    /// same blocks as the bot's (see `docs/reference/tx-layer.md`, "Actors'
+    /// sends"). Empty where no actor sends through the layer.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub senders: BTreeMap<String, SenderRecord>,
+}
+
+/// One actor's sends, counted by what became of them, and what its landed
+/// transactions paid, in lamports.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SenderRecord {
+    pub sends: u64,
+    /// Landed and ran, landed and failed (paying its fee), failed without
+    /// running, expired, or still pending at the end.
+    pub landed: u64,
+    pub failed_on_chain: u64,
+    pub refused: u64,
+    pub expired: u64,
+    pub pending: u64,
+    pub fees: u64,
+    pub tips: u64,
 }
 
 /// One slot's block.
@@ -58,6 +81,31 @@ pub struct Refused {
     pub reason: String,
 }
 
+/// Terminal or pending state of a transaction-layer send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendRecordState {
+    Landed,
+    Failed,
+    Expired,
+    Lost,
+    Pending,
+    Merged,
+}
+
+impl SendRecordState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Landed => "landed",
+            Self::Failed => "failed",
+            Self::Expired => "expired",
+            Self::Lost => "lost",
+            Self::Pending => "pending",
+            Self::Merged => "merged",
+        }
+    }
+}
+
 /// One of the bot's entries.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SendRecord {
@@ -70,7 +118,7 @@ pub struct SendRecord {
     pub bundle: bool,
     /// `landed`, `failed`, `expired`, `lost`, `pending`, or `merged` (signed
     /// again into another of its sends).
-    pub state: String,
+    pub state: SendRecordState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
     pub fee: u64,
@@ -89,6 +137,26 @@ fn is_zero(value: &u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_states_preserve_wire_values_and_reject_unknown_states() {
+        for state in [
+            SendRecordState::Landed,
+            SendRecordState::Failed,
+            SendRecordState::Expired,
+            SendRecordState::Lost,
+            SendRecordState::Pending,
+            SendRecordState::Merged,
+        ] {
+            let json = serde_json::to_string(&state).unwrap();
+            assert_eq!(json, format!("\"{}\"", state.as_str()));
+            assert_eq!(
+                serde_json::from_str::<SendRecordState>(&json).unwrap(),
+                state
+            );
+        }
+        assert!(serde_json::from_str::<SendRecordState>("\"executed\"").is_err());
+    }
 
     /// A grade's report reads back (see [`crate::grade::rescore`]), fields
     /// it leaves out included.
@@ -118,7 +186,7 @@ mod tests {
                 route: RouteKind::Rpc,
                 transactions: 1,
                 bundle: false,
-                state: "landed".into(),
+                state: SendRecordState::Landed,
                 at: Some(3),
                 fee: 5_000,
                 tip: 0,
@@ -128,9 +196,11 @@ mod tests {
             }],
             fees: FeeLedger::default(),
             pending_at_end: 0,
+            senders: BTreeMap::new(),
         };
         let json = serde_json::to_string(&report).unwrap();
         assert!(!json.contains("refused") && !json.contains("resigned"));
+        assert!(!json.contains("senders"), "no actor sent");
         assert_eq!(
             serde_json::from_str::<TxLayerReport>(&json).unwrap(),
             report

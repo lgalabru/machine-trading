@@ -261,7 +261,7 @@ impl Rig {
     }
 
     async fn value(&self, account: usize, unsettled_funding: bool) -> f64 {
-        let id = self.perp.instrument().id();
+        let id = self.perp.market_ref().id();
         let measured = self
             .meter(account, unsettled_funding)
             .measure(std::slice::from_ref(&id))

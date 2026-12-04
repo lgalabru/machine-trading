@@ -5,7 +5,7 @@ set -euo pipefail
 if [ "$#" -eq 0 ]; then
   set -- /opt/mtx/practice/*.json
 fi
-# A task scored by v2 sets the verifier's scoring flags in its image
+# A task using headline scoring sets the verifier's scoring flags in its image
 # (MTX_PRACTICE_SCORING, which `mtx task sync` writes from its tests/test.sh),
 # so practice reports the same score the hidden sessions get, and only it.
 read -ra scoring <<< "${MTX_PRACTICE_SCORING:-}"

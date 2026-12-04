@@ -1,6 +1,6 @@
 //! Controlling a live runtime while it runs (`docs/rfd/0004`, step 4): the
 //! commands `mtx live` and a sidecar send to the runtime's Unix socket, and
-//! what the runtime answers (`docs/sidecar.md`). One JSON object a line each
+//! what the runtime answers (`docs/reference/sidecar.md`). One JSON object a line each
 //! way: a connection may carry one command or many, each answered before
 //! the next is read, in order. [`request`] sends one; a [`Client`] keeps the
 //! connection for the next.
@@ -15,7 +15,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::Mandate;
+pub use crate::lifecycle::{Hold, StopCause, StrategyState};
+use crate::{Mandate, mandate::MarketRef};
 
 /// What a strategy's resting orders become when it is paused.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -41,9 +42,12 @@ pub struct AddStrategy {
     pub mandate: Mandate,
     /// The keypair file it trades with: its own account.
     pub keypair: PathBuf,
-    /// A file holding Phoenix's `/exchange` response for its market.
+    /// A file holding Phoenix's `/exchange` response for its market. A
+    /// strategy on pools has none.
+    #[serde(default, skip_serializing_if = "is_no_path")]
     pub exchange: PathBuf,
-    /// Its market, as Phoenix names it (`SOL`).
+    /// Its market, as Phoenix names it (`SOL`). For a strategy on pools,
+    /// what it counts in.
     pub symbol: String,
     /// Slots between its steps.
     pub slots_per_step: u64,
@@ -58,14 +62,94 @@ pub struct AddStrategy {
     /// have sent is written to `<name>.shadow.jsonl` in the runtime's logs.
     #[serde(default)]
     pub shadow: bool,
+    /// The pools it trades, for a strategy whose market is pools rather
+    /// than a perp: an arbitrage across them. In a shadow run only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pools: Option<PoolsSpec>,
+    /// The family of strategies it is a variant of (`book-maker`), as
+    /// whoever adds it names it: what a sidecar groups strategies by. The
+    /// runtime only carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+}
+
+/// The most bytes of a family's name: a label a page shows.
+pub const FAMILY_BYTES_MAX: usize = 64;
+
+fn is_no_path(path: &std::path::Path) -> bool {
+    path.as_os_str().is_empty()
+}
+
+/// Explicit bounded inventory hosting, separate from atomic round trips.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct InventoryProfile {
+    /// Optional operator-published context. This is input, never transaction authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<crate::inventory_cycle::OpeningPosition>,
+    pub cycle: crate::inventory_cycle::Policy,
+    pub bridge_mint: [u8; 32],
+    #[serde(default)]
+    pub lookup_tables: Vec<String>,
+}
+
+/// The pools a strategy trades, and what it is shown of them.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PoolsSpec {
+    /// Only this explicit profile permits live pool hosting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roundtrip: Option<Box<crate::roundtrip::Policy>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory: Option<Box<InventoryProfile>>,
+    /// The pools, as mandates name them: `orca:amm:<address>`,
+    /// `raydium:amm:<address>`.
+    pub venues: Vec<MarketRef>,
+    /// What a shadow run holds on paper, in the pools' common token (the
+    /// strategy's `symbol`): a strategy sizes its routes on what it holds,
+    /// and a shadow key holds nothing.
+    pub paper_base: f64,
+    /// A pool whose price moved this many bps since the strategy's last
+    /// step is told to it as the step's trigger, as a session tells a
+    /// large swap.
+    #[serde(default = "default_trigger_bps")]
+    pub trigger_bps: f64,
+}
+
+/// Ten: past the fee band of a pair's two 4 bp pools, under the 30 bp a
+/// 500 SOL swap opened on Raydium's SOL/USDC pool (`docs/RESEARCH.md`).
+fn default_trigger_bps() -> f64 {
+    10.0
 }
 
 /// What `mtx live` asks of the runtime.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    /// Durably hold fee admission. Releasing cannot clear accounting faults.
+    RiskHold { held: bool },
+    /// Renew only an expired round-trip time window, preserving cumulative limits.
+    RiskRenewRun {
+        wallet: String,
+        expected_sequence: u64,
+        duration_ms: u64,
+    },
+    /// Shared fee budgets, reservations and holds.
+    RiskStatus,
+    /// Explicit fee limit migration. Requires held, reconciled state and exact sequence.
+    RiskConfigure {
+        expected_sequence: u64,
+        config: Box<crate::risk::FeeRiskConfig>,
+    },
     /// Every strategy and how it is doing.
     Status,
+    /// The markets the runtime watches (`control.watch`), as a survey
+    /// reads them.
+    Markets,
+    /// Advance installation by at most one bounded acquisition or reconciliation.
+    Setup { name: String },
     /// Stop stepping `name`, or every strategy.
     Pause {
         #[serde(default)]
@@ -83,6 +167,11 @@ pub enum Command {
     Mandate { name: String, mandate: Mandate },
     /// Compile, start and keep a strategy, paused unless it says `run`.
     Add(AddStrategy),
+    /// Swap `name`'s component for another (a new build of it): it ends,
+    /// and starts again on the new one under the same name, key and
+    /// mandate, paused or running as it was. If the new one doesn't start,
+    /// the old one starts again and the command is refused.
+    Upgrade { name: String, component: PathBuf },
     /// Pause `name`, cancel its orders, `end` it and forget it.
     Remove { name: String },
     /// The kill switch: pause everything and cancel every order.
@@ -94,11 +183,18 @@ pub enum Command {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandKind {
+    Setup,
+    RiskHold,
+    RiskStatus,
+    RiskConfigure,
+    RiskRenewRun,
     Status,
+    Markets,
     Pause,
     Resume,
     Mandate,
     Add,
+    Upgrade,
     Remove,
     Kill,
 }
@@ -106,11 +202,18 @@ pub enum CommandKind {
 impl Command {
     pub fn kind(&self) -> CommandKind {
         match self {
+            Command::Setup { .. } => CommandKind::Setup,
+            Command::RiskStatus => CommandKind::RiskStatus,
+            Command::RiskConfigure { .. } => CommandKind::RiskConfigure,
+            Command::RiskRenewRun { .. } => CommandKind::RiskRenewRun,
+            Command::RiskHold { .. } => CommandKind::RiskHold,
             Command::Status => CommandKind::Status,
+            Command::Markets => CommandKind::Markets,
             Command::Pause { .. } => CommandKind::Pause,
             Command::Resume { .. } => CommandKind::Resume,
             Command::Mandate { .. } => CommandKind::Mandate,
             Command::Add(_) => CommandKind::Add,
+            Command::Upgrade { .. } => CommandKind::Upgrade,
             Command::Remove { .. } => CommandKind::Remove,
             Command::Kill => CommandKind::Kill,
         }
@@ -120,19 +223,29 @@ impl Command {
 impl CommandKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            CommandKind::Setup => "setup",
             CommandKind::Status => "status",
+            CommandKind::Markets => "markets",
             CommandKind::Pause => "pause",
             CommandKind::Resume => "resume",
             CommandKind::Mandate => "mandate",
             CommandKind::Add => "add",
+            CommandKind::Upgrade => "upgrade",
             CommandKind::Remove => "remove",
             CommandKind::Kill => "kill",
+            CommandKind::RiskStatus => "risk_status",
+            CommandKind::RiskConfigure => "risk_configure",
+            CommandKind::RiskRenewRun => "risk_renew_run",
+            CommandKind::RiskHold => "risk_hold",
         }
     }
 
-    /// Whether it may change what runs: every command but `status`.
+    /// Whether it can mutate runtime or risk state.
     pub fn changes(self) -> bool {
-        self != CommandKind::Status
+        !matches!(
+            self,
+            CommandKind::Status | CommandKind::Markets | CommandKind::RiskStatus
+        )
     }
 }
 
@@ -157,6 +270,9 @@ pub enum ErrorCode {
     /// The strategy couldn't start: its component didn't load, its
     /// accounts couldn't be read from the node, or its `start` failed.
     StartFailed,
+    /// A `resume` left it paused: the enforcer still holds it (a mandate
+    /// still broken, a feed still stale), or it is stopped.
+    Held,
     /// Its resting orders couldn't all be cancelled.
     OrdersNotCancelled,
     /// The runtime's desired state couldn't be written: the change is in
@@ -200,24 +316,12 @@ impl From<String> for ControlError {
     }
 }
 
-/// Why a strategy isn't stepping.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum StrategyState {
-    Running,
-    /// Paused by a command, or by the enforcer (`why`).
-    Paused {
-        why: String,
-    },
-    /// It can't step again: it trapped, or didn't load.
-    Stopped {
-        why: String,
-    },
-}
-
 /// One strategy, as `mtx live status` shows it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StrategyStatus {
+    /// Installation readiness inside the deployed lifecycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<crate::setup::Status>,
     pub name: String,
     #[serde(flatten)]
     pub state: StrategyState,
@@ -249,6 +353,17 @@ pub struct StrategyStatus {
     pub position: Option<f64>,
     pub pnl: Option<f64>,
     pub drawdown: Option<f64>,
+    /// When its state last changed, by the runtime's clock, in
+    /// milliseconds since the epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
+    /// The family it was added as a variant of, if it was named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    /// Its component's SHA-256, in hex: two strategies with the same one
+    /// run the same code, whatever they are called.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
 }
 
 /// The feed the runtime reads the chain from, as `mtx live status` shows
@@ -267,13 +382,21 @@ pub struct FeedStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
+    Risk {
+        risk: crate::risk::FeeRiskStatus,
+    },
     /// Done: the feed, and every strategy as it stands after the command.
     Ok {
         feed: FeedStatus,
         strategies: Vec<StrategyStatus>,
     },
-    /// Refused, and nothing changed (but with [`ErrorCode::NotPersisted`],
-    /// where the change is in force and wasn't written down).
+    /// The watched markets, for `markets`.
+    Markets {
+        markets: Vec<crate::market::MarketInfo>,
+    },
+    /// Refused or incomplete. A hold may already be in force when an exit
+    /// fails. With [`ErrorCode::NotPersisted`], a change may be in memory but
+    /// not durable. Read status after an error rather than assuming no change.
     Error {
         #[serde(flatten)]
         error: ControlError,
@@ -340,6 +463,54 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn risk_commands_round_trip_without_implicit_resume() {
+        assert!(!Command::RiskStatus.kind().changes());
+        assert!(Command::RiskHold { held: true }.kind().changes());
+        for command in [
+            Command::RiskStatus,
+            Command::RiskHold { held: true },
+            Command::RiskHold { held: false },
+        ] {
+            let encoded = serde_json::to_string(&command).unwrap();
+            assert_eq!(serde_json::from_str::<Command>(&encoded).unwrap(), command);
+        }
+        assert!(serde_json::from_str::<Command>(r#"{"command":"risk_hold"}"#).is_err());
+    }
+
+    #[test]
+    fn an_add_on_pools_names_them_and_a_perp_s_add_reads_as_ever() {
+        let add: Command = serde_json::from_str(
+            r#"{"command":"add","name":"arb","component":"/b.wasm","mandate":{"version":"v0.3.0","universe":[],"limits":{}},
+                "keypair":"/k.json","symbol":"SOL","slots_per_step":2,"shadow":true,
+                "pools":{"venues":["orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE","raydium:amm:3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv"],"paper_base":100.0}}"#,
+        )
+        .unwrap();
+        let Command::Add(spec) = &add else {
+            panic!("an add");
+        };
+        let pools = spec.pools.as_ref().expect("its pools");
+        assert_eq!(pools.venues.len(), 2);
+        assert_eq!((pools.paper_base, pools.trigger_bps), (100.0, 10.0));
+        assert!(spec.exchange.as_os_str().is_empty());
+        // Written back, it names no exchange; a perp's add names no pools.
+        let text = serde_json::to_string(&add).unwrap();
+        assert!(!text.contains("exchange") && text.contains(r#""paper_base":100.0"#));
+        let perp: Command = serde_json::from_str(
+            r#"{"command":"add","name":"mm","component":"/b.wasm","mandate":{"version":"v0.3.0","universe":[],"limits":{}},
+                "keypair":"/k.json","exchange":"/e.json","symbol":"SOL","slots_per_step":2}"#,
+        )
+        .unwrap();
+        let text = serde_json::to_string(&perp).unwrap();
+        assert!(text.contains(r#""exchange":"/e.json""#) && !text.contains("pools"));
+        // A field it doesn't know is still refused.
+        assert!(serde_json::from_str::<Command>(
+            r#"{"command":"add","name":"mm","component":"/b.wasm","mandate":{"version":"v0.3.0","universe":[],"limits":{}},
+                "keypair":"/k.json","symbol":"SOL","slots_per_step":2,"pools":{"venues":[],"paper_base":1.0,"size":3}}"#
+        )
+        .is_err());
+    }
 
     #[test]
     fn commands_read_as_mtx_live_writes_them() {

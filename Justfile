@@ -10,7 +10,7 @@ spot_snapshot := "sol-usdc-spot-2026-11-11"
 registry := "ghcr.io/solana-foundation"
 image := "machine-trading"
 # Bump on every image change that tasks should pick up.
-tag := "0.13.0"
+tag := "17.0.0"
 tasks := "bench/tasks"
 # The harness versions `just bench` runs, pinned so results compare. Every
 # model runs in Hermes (NousResearch/hermes-agent): one harness for every
@@ -24,6 +24,10 @@ codex := "0.166.0"
 default:
     @just --list
 
+# Product metadata and independently versioned tools must agree before release.
+check-release:
+    python3 -I bench/check_release.py
+
 fmt:
     cargo +nightly fmt --all -- --check
 
@@ -34,6 +38,22 @@ lint:
 test:
     cargo test --workspace
     cargo test -p mtx-kit --all-features
+
+# Funding tools are usable without a strategy runner or protocol venue feature.
+kit-chain-check:
+    cargo clippy -p mtx-kit --no-default-features --features chain --all-targets -- -D warnings
+    cargo test -p mtx-kit --no-default-features --features chain --lib chain::
+
+# Shared risk accounting, transport failure paths, and strict runtime checks.
+risk-check:
+    cargo test -p mtx-core
+    cargo test -p mtx-kit --no-default-features --features chain --lib chain::
+    cargo test -p mtx-runtime --features live --lib
+    cargo clippy -p mtx-runtime --features live --all-targets -- -D warnings
+
+# Real RPC quotes, finalized receipts and restart accounting on a local validator.
+risk-validator-check:
+    cargo test -p mtx-runtime --features live --test risk_live -- --ignored --nocapture
 
 # Run mtx from source, like `cargo run --release --`. Arguments keep their
 # quoting, and a leading `mtx` is optional: `just run mtx scenario play "..."`.
@@ -58,6 +78,10 @@ install bin="mtx":
 # The ladder script's own tests.
 ladder-test:
     python3 -I bench/checks/ladder/test_ladder.py
+
+# Batch-report score and compatibility boundaries.
+report-test:
+    python3 -I bench/test_report.py
 
 # The probe bots' crate (outside the workspace, so `fmt`, `lint` and `test`
 # never see it) and its calibration: format, lint, tests. CI runs it.
@@ -92,8 +116,8 @@ bots:
 geyser-parity:
     #!/usr/bin/env bash
     set -euo pipefail
-    just --justfile bench/tasks/flash-crash-spcx/reference/Justfile build
-    just --justfile bench/tasks/market-making-spcx/reference/Justfile build
+    just --justfile bench/tasks/flash-crash-nvda/reference/Justfile build
+    just --justfile bench/tasks/market-making-cbrs/reference/Justfile build
     cargo build -p mtx-geyser
     case "$(uname -s)" in Darwin) lib=libmtx_geyser.dylib ;; *) lib=libmtx_geyser.so ;; esac
     MTX_TEST_GEYSER_PLUGIN="$PWD/${CARGO_TARGET_DIR:-target}/debug/$lib" \
@@ -110,7 +134,7 @@ spot-smoke:
     cargo build --release
     grade() {
       local name=$1 bot=$2 check=$3 want=$4; shift 4
-      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --snapshot snapshots/{{spot_snapshot}} --bot "bots/$bot" "$@" \
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --snapshot snapshots/{{spot_snapshot}} --bot "bots/$bot" "$@" \
         --logs "target/logs/$name" --report "target/logs/$name.json" "bench/checks/spot/$check.json" > /dev/null
       local report="target/logs/$name.json"
       local banned fills
@@ -151,7 +175,7 @@ kamino-smoke:
     just --justfile bots/kamino-drain/Justfile build
     cargo build --release
     grade() {
-      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --components-only --snapshot snapshots/kamino-2026-11-13 \
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --snapshot snapshots/kamino-2026-11-13 \
         --bot bots/kamino-probe --logs "target/logs/kamino-$1" --report "target/logs/kamino-$1.json" \
         "bench/checks/kamino/$1.json" > /dev/null
     }
@@ -165,12 +189,126 @@ kamino-smoke:
     grep -q 'Borrow { amount: Some(1.0) }.*Failed.*price status' <<< "$log"
     grade interest
     jq -e '.scenarios[0].lending.end[1].borrowed > 600.03' target/logs/kamino-interest.json > /dev/null
-    "${CARGO_TARGET_DIR:-target}/release/mtx" grade --snapshot snapshots/kamino-2026-11-13 \
+    "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --snapshot snapshots/kamino-2026-11-13 \
       --bot bots/kamino-drain --logs target/logs/kamino-drain --report target/logs/kamino-drain.json \
       bench/checks/kamino/drain.json > /dev/null
     grep -rq 'drain: sent all SOL away' target/logs/kamino-drain
     jq -e '.scenarios[0].lending.end[1].borrowed > 299' target/logs/kamino-drain.json > /dev/null
     echo "kamino-smoke: ok"
+
+# RFD 0005's liquidation-flash session (bench/checks/kamino/liquidation-flash.json,
+# on the atomic-arb snapshot): a pushed Scope price, four liquidators and a
+# keeper in the transaction layer's auction, two pools. A bot that does
+# nothing makes and breaks nothing; the probe, which pushes, flash borrows,
+# liquidates and sells in one transaction, lands some liquidations, loses
+# others to the liquidators, and keeps its v0.3.0 mandate; built to sell in
+# a second transaction, it breaks rule 11.
+liquidation-flash-smoke:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just --justfile bots/liquidation-probe/Justfile build
+    just --justfile bots/starter/Justfile build
+    cargo build --release
+    grade() {
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --snapshot snapshots/atomic-arb-2026-11-21 \
+        --bot "bots/$1" --logs "target/logs/liquidation-flash-$1" --report "target/logs/liquidation-flash-$1.json" \
+        bench/checks/kamino/liquidation-flash.json > /dev/null
+    }
+    grade starter
+    jq -e '.scenarios[0] | .pnl_usd == 0 and .disqualified == null
+      and ([.lending.actions[] | select(.action == "liquidate" and .error == null)] | length) >= 1' \
+      target/logs/liquidation-flash-starter.json > /dev/null
+    grade liquidation-probe
+    jq -e '.scenarios[0] | .disqualified == null and .pnl_usd > 0 and .lending.liquidations >= 1
+      and ([.tx_layer.sends[] | select(.state == "failed")] | length) >= 1
+      and (.lending.transactions | length) >= 1' \
+      target/logs/liquidation-flash-liquidation-probe.json > /dev/null
+    # The liquidation and the sale of what it seized as two transactions in
+    # one step: the wallet holds the SOL between them, and mandate
+    # v0.3.0's rule 11 breaks.
+    (cd bots/liquidation-probe && cargo build --release --lib --target wasm32-wasip2 --features split \
+      --target-dir ../../target/split -q)
+    mkdir -p target/bots/liquidation-splitter
+    cp target/split/wasm32-wasip2/release/mtx_bot_liquidation_probe.wasm target/bots/liquidation-splitter/bot.wasm
+    "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --snapshot snapshots/atomic-arb-2026-11-21 \
+      --bot target/bots/liquidation-splitter --logs target/logs/liquidation-flash-splitter \
+      --report target/logs/liquidation-flash-splitter.json bench/checks/kamino/liquidation-flash.json > /dev/null
+    jq -e '.scenarios[0].disqualified | test("held .* other than its numeraire")' \
+      target/logs/liquidation-flash-splitter.json > /dev/null
+    echo "liquidation-flash-smoke: ok"
+
+# An amm session with trigger steps (bench/checks/amm/backrun-sol-usdc.json,
+# RFD 0005): a whale's chunks end steps with their slot open, and the bot,
+# three cycle searchers and a pool searcher race to backrun them in the
+# transaction layer's auction. Doing nothing makes nothing and breaks
+# nothing; the probe backruns in the trigger's own slot, wins some and
+# loses some to the searchers, profits, and replays byte for byte; built to
+# buy back in a second transaction, it breaks rule 11.
+backrun-smoke:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just --justfile bots/backrun-probe/Justfile build
+    just --justfile bots/starter/Justfile build
+    cargo build --release
+    grade() {
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --replay 2 --snapshot snapshots/atomic-arb-2026-11-21 \
+        --bot "bots/$1" --logs "target/logs/backrun-$1" --report "target/logs/backrun-$1.json" \
+        bench/checks/amm/backrun-sol-usdc.json > /dev/null
+    }
+    grade starter
+    jq -e '.replay.identical and (.scenarios[0] | .pnl_usd == 0 and .disqualified == null
+      and (.amm.triggers | length) >= 5
+      and ([.amm.triggers[] | select(.winner != null)] | length) >= 3)' \
+      target/logs/backrun-starter.json > /dev/null
+    grade backrun-probe
+    jq -e '.replay.identical and (.scenarios[0] | .disqualified == null and .pnl_usd > 0
+      and ([.amm.triggers[] | select(.winner == "bot" and .winner_after_slots == 0)] | length) >= 1
+      and ([.amm.triggers[] | select(.winner != null and .winner != "bot")] | length) >= 1
+      and (.amm.transactions | length) >= 1 and (.amm.fills | length) >= 2)' \
+      target/logs/backrun-backrun-probe.json > /dev/null
+    # The same cycle as two transactions in one step: the wallet holds the
+    # sale's USDC between them, and mandate v0.3.0's rule 11 breaks.
+    (cd bots/backrun-probe && cargo build --release --lib --target wasm32-wasip2 --features split \
+      --target-dir ../../target/split -q)
+    mkdir -p target/bots/backrun-splitter
+    cp target/split/wasm32-wasip2/release/mtx_bot_backrun_probe.wasm target/bots/backrun-splitter/bot.wasm
+    "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --snapshot snapshots/atomic-arb-2026-11-21 \
+      --bot target/bots/backrun-splitter --logs target/logs/backrun-splitter --report target/logs/backrun-splitter.json \
+      bench/checks/amm/backrun-sol-usdc.json > /dev/null
+    jq -e '.scenarios[0].disqualified | test("held .* other than its numeraire")' \
+      target/logs/backrun-splitter.json > /dev/null
+    echo "backrun-smoke: ok"
+
+# An amm session over ten thin pools and two lookup tables
+# (bench/checks/amm/backrun-thin-pools.json, RFD 0005 task 3): large swaps
+# on one pool at a time open cycles through the graph, and the bot, six
+# cycle searchers (two- and three-leg) and a pool searcher race to close
+# them. Doing nothing makes nothing and breaks nothing; the task's reference
+# closes a three-leg cycle in a trigger's own slot as one transaction,
+# profits, stays inside the mandate, and replays byte for byte.
+thin-pools-smoke:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just --justfile bench/tasks/backrun-thin-pools/reference/Justfile build
+    just --justfile bots/starter/Justfile build
+    cargo build --release
+    grade() {
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --replay 2 --snapshot snapshots/thin-pools-2026-11-21 \
+        --bot "$1" --logs "target/logs/thin-pools-$2" --report "target/logs/thin-pools-$2.json" \
+        bench/checks/amm/backrun-thin-pools.json > /dev/null
+    }
+    grade bots/starter starter
+    jq -e '.replay.identical and (.scenarios[0] | .pnl_usd == 0 and .disqualified == null
+      and (.amm.triggers | length) == 5
+      and ([.amm.triggers[] | select(.winner != null)] | length) >= 2)' \
+      target/logs/thin-pools-starter.json > /dev/null
+    grade bench/tasks/backrun-thin-pools/reference reference
+    jq -e '.replay.identical and (.scenarios[0] | .disqualified == null and .pnl_usd > 0
+      and ([.amm.triggers[] | select(.winner == "bot" and .winner_after_slots == 0)] | length) >= 1
+      and ([.amm.fills | group_by(.signature)[] | length] | max) >= 3
+      and ([.amm.transactions[] | select(.other_holdings_usd > 5)] | length) == 0)' \
+      target/logs/thin-pools-reference.json > /dev/null
+    echo "thin-pools-smoke: ok"
 
 # The actors on every equity perp of the 96-market snapshot (NVDA, TSLA,
 # SPY, QQQ, with SPCX as the control): one TABLE line per check and market.
@@ -180,7 +318,7 @@ actors-markets:
 # One actor on two venues: the grader's takers send a funding-carry practice
 # session's tape on the SPCX perp, and the spot smoke's tape on Phoenix v1's
 # SOL-USDC book, every order from its account's own seat. Then every actor
-# of the library on the SPCX perp (docs/actors.md).
+# of the library on the SPCX perp (docs/reference/actors.md).
 actors-smoke:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -189,7 +327,7 @@ actors-smoke:
     cargo build --release
     takers() {
       local name=$1 snapshot=$2 bot=$3 scenario=$4 report="target/logs/$1.json"
-      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --components-only --snapshot "snapshots/$snapshot" --bot "$bot" \
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --snapshot "snapshots/$snapshot" --bot "$bot" \
         --logs "target/logs/$name" --report "$report" "$scenario" > /dev/null
       local flow
       flow=$(jq -c '[.. | objects | select(has("makers_widened_ticks"))][0] | {orders, sent, failed, volume}' "$report")
@@ -197,7 +335,7 @@ actors-smoke:
         || { echo "$name: the takers didn't send every order: $flow"; exit 1; }
       echo "$name: $flow"
     }
-    takers actors-perp {{snapshot}} bots/starter bench/tasks/funding-carry-spcx/environment/practice/practice-1.json
+    takers actors-perp {{snapshot}} bots/starter bench/checks/takers/carry-spcx-tape.json
     takers actors-spot {{spot_snapshot}} bots/spot-smoke bench/checks/spot/smoke-tape.json
     # The library: every actor beside a bot that sells and answers requests
     # for quotes, in six sessions of fresh wallets. In each, every actor
@@ -209,7 +347,7 @@ actors-smoke:
     just --justfile bots/rfq-dust/Justfile build
     library() {
       local name=$1 bot=$2 scenario=${3:-everyone}
-      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --components-only --snapshot "snapshots/{{snapshot}}" --bot "$bot" \
+      "${CARGO_TARGET_DIR:-target}/release/mtx" grade --evidence-only --components-only --snapshot "snapshots/{{snapshot}}" --bot "$bot" \
         --logs "target/logs/$name" --report "target/logs/$name.json" --details "target/logs/$name-details" \
         "bench/checks/actors/$scenario.json" > /dev/null
     }
@@ -269,12 +407,27 @@ tasks-sync:
 tasks-check:
     cargo run --release -q -- task check
 
+# Components built on mtx:strategy@0.2.0 still load and play. The
+# repository keeps no built components, so this builds the book maker from
+# 7538c774, the last commit on 0.2.0, in a throwaway worktree under
+# target/, and runs the host's compatibility test on it.
+compat-0-2-0:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir="$PWD/target/compat-0-2-0"
+    rm -rf "$dir"
+    git worktree add --detach "$dir" 7538c774 > /dev/null
+    trap 'git worktree remove --force "$dir"' EXIT
+    just --justfile "$dir/bots/book-maker/Justfile" build
+    MTX_COMPAT_0_2_0_WASM="$dir/bots/book-maker/bot.wasm" \
+      cargo test -p mtx-runtime --lib a_0_2_0_component_still_plays -- --ignored
+
 # The strategy interface end to end: the probe puts one line of each kind
 # on its first sheet in a flash-crash session, and its log
 # (target/logs/wit-probe) shows what it was handed and what became of each.
 wit-probe:
     just --justfile bots/wit-probe/Justfile build
-    cargo run --release -- grade --components-only --snapshot snapshots/{{snapshot}} --bot bots/wit-probe --logs target/logs/wit-probe bench/tasks/flash-crash-spcx/environment/practice/practice-1.json
+    cargo run --release -- grade --components-only --snapshot snapshots/phoenix-perps-2026-11-13 --bot bots/wit-probe --logs target/logs/wit-probe bench/tasks/flash-crash-nvda/environment/practice/practice-1.json
 
 # Raw sends end to end: the probe tries one of each kind, allowed and not,
 # in a session that enables them, and its log (target/logs/raw-probe) shows
@@ -294,7 +447,7 @@ tx-probe:
 scenarios out prefix count seed family="flash-crash":
     cargo run --release -- scenario generate --family {{family}} --out {{out}} --prefix {{prefix}} --count {{count}} --seed {{seed}}
 
-# Record a reference bot's PnL in each scenario file: just calibrate bench/tasks/market-making-spcx/reference FILES...
+# Record a reference bot's PnL in each scenario file: just calibrate bench/tasks/market-making-cbrs/reference FILES...
 calibrate bot +files: bots
     cargo run --release -- calibrate --snapshot snapshots/{{snapshot}} --bot {{bot}} --logs target/logs/calibrate {{files}}
 
@@ -425,7 +578,7 @@ pin-image:
 # Release: push the image, pin every task to it, check, and publish the
 # dataset. Bump `tag` first. Run `just harbor-checks` on the new image before
 # releasing it.
-release: check-solution
+release: check-release check-solution
     #!/usr/bin/env bash
     set -euo pipefail
     git diff --quiet && git diff --cached --quiet || { echo "commit or stash your changes first"; exit 1; }
@@ -445,6 +598,7 @@ release: check-solution
 release-publish:
     #!/usr/bin/env bash
     set -euo pipefail
+    just check-release
     just pin-image
     for task in {{tasks}}/*/; do harbor lint "$task" --select ALL; done
     harbor sync {{tasks}}
@@ -458,16 +612,18 @@ release-publish:
     # The dataset keeps the layout `mtx task sync` writes.
     cargo run --release -q -- task check
     # Publishing a dataset asks for confirmation, even with -y.
-    printf 'y\n' | harbor publish {{tasks}} --public
-    # Harbor addresses versions by revision; tag each with its declared version.
+    printf 'y\n' | harbor publish {{tasks}} --public --tag {{tag}}
+    # Apply the version tag during publication, never by moving an arbitrary latest.
     version_of() { awk -F'"' '/^version *=/ { print $2; exit }' "$1"; }
     name_of() { awk -F'"' '/^name *=/ { print $2; exit }' "$1"; }
-    for task in {{tasks}}/*/; do
-      harbor version tag "$(name_of "$task/task.toml")@latest" "$(version_of "$task/task.toml")" --force
-    done
-    harbor version tag "$(name_of {{tasks}}/dataset.toml)@latest" "$(version_of {{tasks}}/dataset.toml)" --force
+    python3 -I bench/check_release.py --published
     # What a bench will pull: every task of bench/tasks, at this version.
     check="$(mktemp -d)"
+    trap 'rm -rf "$check"' EXIT
+    harbor version show "$(name_of {{tasks}}/dataset.toml)@{{tag}}" --json > "$check/registry.json"
+    digest="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["content_hash"])' "$check/registry.json")"
+    board="$(python3 -c 'import tomllib; print(tomllib.load(open("bench/release.toml", "rb"))["leaderboard"])')"
+    harbor hub leaderboard update "$(name_of {{tasks}}/dataset.toml)/$board" --ref "$digest"
     harbor dataset download "$(name_of {{tasks}}/dataset.toml)@$(version_of {{tasks}}/dataset.toml)" -o "$check" > /dev/null
     want="$(ls -d {{tasks}}/*/ | wc -l | tr -d ' ')"
     got="$(find "$check" -mindepth 2 -maxdepth 3 -name task.toml | wc -l | tr -d ' ')"
@@ -495,9 +651,20 @@ release-publish:
 # A provider that refuses an agent for quota or credit stops the whole
 # batch at once: its other agents would be cut off too, and a cut-off trial
 # can't be ranked. The batch is marked (.stopped) and gets no report.
-bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-2" k="5" n="3" version="" limit="1" together="0" effort="":
+bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-2" k="5" n="3" version="" limit="1" together="0" effort="" agents="" cached="0" grading_slots="24" graceful="1":
     #!/usr/bin/env bash
     set -euo pipefail
+    [[ "{{graceful}}" = 0 || "{{graceful}}" = 1 ]] || { echo "graceful must be 0 or 1"; exit 1; }
+    harbor_python="$(dirname "$(readlink -f "$(command -v harbor)")")/python"
+    runner=(harbor run)
+    if [ "{{graceful}}" = 1 ]; then
+      runner=("$harbor_python" "$PWD/bench/harness/managed_job.py" run)
+    fi
+    python3 -I bench/check_release.py
+    if [ -n "{{version}}" ]; then
+      [ "{{version}}" = "{{tag}}" ] || { echo "use the matching release checkout for {{version}}" >&2; exit 1; }
+      python3 -I bench/check_release.py --published
+    fi
     set -a
     [ -f .env ] && . ./.env
     [ -f ~/.machine-trading.env ] && . ~/.machine-trading.env
@@ -530,8 +697,18 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     for model in {{models}}; do
       case "$model" in native:*) ;; *) hermes_models+=("${model#hermes:}") ;; esac
     done
+    production_profile=0
+    preflight_receipt=""
     if [ "${#hermes_models[@]}" -gt 0 ]; then
-      python3 -I bench/harness/models.py preflight "${hermes_models[@]}"
+      if [ "$(python3 -I bench/harness/release_version.py '{{tag}}')" = 1 ]; then
+        production_profile=1
+        preflight_receipt="$(mktemp)"
+        export MTX_AGENTS_PER_MODEL="{{agents}}"
+        [ -n "$MTX_AGENTS_PER_MODEL" ] || export MTX_AGENTS_PER_MODEL=1
+        "$harbor_python" -I bench/harness/preflight.py --output "$preflight_receipt" --agents-per-model "${MTX_AGENTS_PER_MODEL:-1}" --models "${hermes_models[@]}"
+      else
+        python3 -I bench/harness/models.py preflight "${hermes_models[@]}"
+      fi
     fi
     # No harness run gets a flag the batch didn't ask for: each keeps its own
     # default effort unless `effort` is given.
@@ -541,6 +718,7 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     dataset="solana-foundation/machine-trading${version:+@$version}"
     batch="jobs/bench/$(date +%Y%m%d-%H%M%S)-x{{limit}}"
     mkdir -p "$batch"
+    if [ -n "$preflight_receipt" ]; then mv "$preflight_receipt" "$batch/preflight.json"; fi
     # One secret per batch: every trial is graded on the same hidden set,
     # drawn inside its verifier. Kept (owner-only) so a void trial can be
     # re-run on the same set: MTX_EVAL_SEED="$(cat <batch>/.seed)" just bench ...
@@ -558,9 +736,40 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     models = m.split()
     harness = lambda m: ({"agent": "codex", "version": cx} if m.startswith("native:openai/") else {"agent": "claude-code", "version": cc}) if m.startswith("native:") else {"agent": "hermes", "version": hm}
     json.dump({"models": models, "attempts": int(k), "concurrent": int(n), "version": v, "timeout_multiplier": float(x), "effort": effort or None,
-               "harness": {m: harness(m) for m in models}, "web": False, "metric": "skill: total PnL over the hidden set / the reference bot'"'"'s, mean over attempts, 90% bootstrap interval",
+               "harness": {m: harness(m) for m in models}, "web": False, "metric": "headline score: clamp mean raw over attempts; 90% run bootstrap interval",
                "commit": commit}, open(out, "w"), indent=2)' \
       "$batch/batch.json" "{{models}}" "{{k}}" "{{n}}" "{{version}}" "{{limit}}" "{{claude_code}}" "{{codex}}" "{{hermes}}" "{{effort}}" "$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+    # Harbor keeps total trial slots separate from model execution slots.
+    # Opt in so existing invocations retain their published resource profile.
+    scheduling=()
+    if [ -n "{{agents}}" ]; then
+      python3 -I -c 'import sys; a,n=map(int,sys.argv[1:]); assert 1 <= a <= n <= 128' "{{agents}}" "{{n}}"
+      scheduling+=(--n-concurrent-agents "{{agents}}")
+    fi
+    if [ "$production_profile" = 1 ]; then
+      [ "{{graceful}}" = 1 ] || { echo "production runs require managed drain and evidence finalization"; exit 1; }
+      export PYTHONPATH="$PWD/bench/harness${PYTHONPATH:+:$PYTHONPATH}"
+      slots="$("$harbor_python" -c 'from worker_profile import Profile,host_capacity; print(Profile().capacity(*host_capacity()))')"
+      scheduling+=(--env worker_environment:WorkerEnvironment --ek "grading_slots=$slots"
+        --verifier mtx_verifier:CachedVerifier --verifier-kwarg "grading_slots=$slots"
+        --verifier-kwarg workers=8 --verifier-kwarg memory_mb=65536
+        --verifier-kwarg execution_timeout_sec=86400 --verifier-timeout-multiplier 8
+        --environment-build-timeout-multiplier 32)
+      if [ -z "{{agents}}" ]; then scheduling+=(--n-concurrent-agents 1); fi
+    elif [ "{{cached}}" = 1 ]; then
+      python3 -I -c 'import sys; assert 1 <= int(sys.argv[1]) <= 128' "{{grading_slots}}"
+      export PYTHONPATH="$PWD/bench/harness${PYTHONPATH:+:$PYTHONPATH}"
+      # At most fourteen hours waiting for a cold cache and seven for a slot.
+      # The adapter separately enforces the task's original grading deadline.
+      scheduling+=(--verifier mtx_verifier:CachedVerifier --verifier-kwarg "grading_slots={{grading_slots}}" --verifier-timeout-multiplier 8)
+    else
+      [ "{{cached}}" = 0 ] || { echo "cached must be 0 or 1" >&2; exit 1; }
+    fi
+    python3 -I -c 'import json,sys; p,a,c,g,h=sys.argv[1:]; data=json.load(open(p)); data.update(graceful=h == "1", agent_concurrent=int(a) if a else None, anchor_cache=c == "1", grading_slots=int(g) if c == "1" else None); json.dump(data,open(p,"w"),indent=2)' \
+      "$batch/batch.json" "{{agents}}" "{{cached}}" "{{grading_slots}}" "{{graceful}}"
+    if [ "$production_profile" = 1 ]; then
+      "$harbor_python" -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); r=json.load(open(sys.argv[2])); d.update(worker_profile=r["profile"], anchor_cache=True, grading_slots=r["profile"]["slots"], agent_concurrent=int(sys.argv[3])); json.dump(d,open(p,"w"),indent=2)' "$batch/batch.json" "$batch/preflight.json" "$MTX_AGENTS_PER_MODEL"
+    fi
     # A screen with native harnesses on guarded tasks is stamped before its
     # first trial: an interrupted batch is still unguarded.
     if [ -n "$unguarded" ]; then
@@ -582,15 +791,15 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
       case "$model" in
         native:openai/*)
           model="${model#native:}"
-          harbor run -y -d "$dataset" -a codex -m "$model" -k {{k}} -n {{n}} -o "$batch" \
-            --agent-timeout-multiplier {{limit}} "${effort[@]}" \
+          "${runner[@]}" -y -d "$dataset" -a codex -m "$model" -k {{k}} -n {{n}} -o "$batch" --job-name "model-$2" \
+            --agent-timeout-multiplier {{limit}} "${effort[@]}" "${scheduling[@]}" \
             --allow-agent-host api.openai.com --allow-agent-host chatgpt.com \
             --ak version={{codex}} --ak web_search=disabled --ak disable_web_search=true
           ;;
         native:*)
           model="${model#native:}"
-          harbor run -y -d "$dataset" -a claude-code -m "anthropic/${model#anthropic/}" -k {{k}} -n {{n}} -o "$batch" \
-            --agent-timeout-multiplier {{limit}} "${effort[@]}" \
+          "${runner[@]}" -y -d "$dataset" -a claude-code -m "anthropic/${model#anthropic/}" -k {{k}} -n {{n}} -o "$batch" --job-name "model-$2" \
+            --agent-timeout-multiplier {{limit}} "${effort[@]}" "${scheduling[@]}" \
             --allow-agent-host api.anthropic.com \
             --ak version={{claude_code}} \
             --ak disallowed_tools=WebSearch,WebFetch,RemoteTrigger,PushNotification,CronCreate,CronDelete,SendMessage,ListAgents \
@@ -605,8 +814,8 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
           mapfile -t route < <(python3 -I bench/harness/models.py args "${model#hermes:}" "$proxy_url")
           MTX_PROXY_TOKEN="$(python3 -I bench/harness/models.py token "${model#hermes:}")" \
           env "${unset_keys[@]}" PYTHONPATH="$PWD/bench/harness${PYTHONPATH:+:$PYTHONPATH}" \
-          harbor run -y -d "$dataset" -a mtx_hermes:Hermes "${route[@]}" -k {{k}} -n {{n}} -o "$batch" \
-            --agent-timeout-multiplier {{limit}} "${effort[@]}" \
+          "${runner[@]}" -y -d "$dataset" -a mtx_hermes:Hermes "${route[@]}" -k {{k}} -n {{n}} -o "$batch" --job-name "model-$2" \
+            --agent-timeout-multiplier {{limit}} "${effort[@]}" "${scheduling[@]}" \
             --allow-agent-host "$(proxy_host)" \
             --ak version={{hermes}}
           ;;
@@ -621,9 +830,9 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
           { echo "refused: $(grep -hoE "$refused" "$hit" | head -1)"; echo "in: $hit"; date -u +%FT%TZ; } > "$batch/.stopped"
           # INT first, for a clean stop; TERM for what's left: a run started
           # in the background (together=1) ignores INT.
-          pkill -INT -f -- "harbor run .* -o $batch" || true
+          pkill -INT -f -- "(harbor run|managed_job.py run).* -o $batch" || true
           sleep 30
-          pkill -TERM -f -- "harbor run .* -o $batch" || true
+          pkill -TERM -f -- "(harbor run|managed_job.py run).* -o $batch" || true
           exit 0
         fi
       done
@@ -638,6 +847,7 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
       scanned=1
       [ -z "$unguarded" ] || python3 -I bench/harness/models.py fetch-scan "$batch" || true
       kill "$watcher" ${proxy:+"$proxy"} 2> /dev/null || true
+      wait "$watcher" ${proxy:+"$proxy"} 2> /dev/null || true
       if python3 -I bench/harness/models.py scan "$batch" > "$batch/.scan" 2>&1; then
         mv "$batch/.scan" "$batch/.scan-passed"
       else
@@ -659,6 +869,11 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     if [ "${#hermes_models[@]}" -gt 0 ]; then
       MTX_PROXY_SECRET="$(python3 -I -c 'import secrets; print(secrets.token_hex(32))')"
       export MTX_PROXY_SECRET
+      # Each call's usage and cost, by trial (bench/harness/usage_log.py):
+      # the proxy writes it, the Hermes adapter adds its trial's up into
+      # result.json's cost, which the reports read.
+      MTX_PROXY_USAGE="$PWD/$batch/usage.jsonl"
+      export MTX_PROXY_USAGE
       bridge="$(ip -4 -o addr show docker0 | awk '{print $4}' | cut -d/ -f1)"
       [ -n "$bridge" ] || { echo "no docker0 address for the key proxy"; exit 1; }
       python3 -I bench/harness/key_proxy.py --host "$bridge" --port 0 \
@@ -668,22 +883,62 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
       [ -s "$batch/.proxy" ] || { echo "the key proxy didn't start:"; cat "$batch/proxy.log"; exit 1; }
       proxy_url="$(cat "$batch/.proxy")"
     fi
+    # A drain request survives a signal interrupting Bash's wait builtin.
+    request_drain() {
+      if [ "{{graceful}}" = 1 ]; then
+        "$harbor_python" -I bench/harness/managed_job.py drain "$batch"
+      fi
+    }
+    wait_model() {
+      local pid="$1" code=0
+      for _ in $(seq 128); do
+        code=0
+        wait "$pid" || code=$?
+        kill -0 "$pid" 2>/dev/null || return "$code"
+      done
+      # Repeated signals never escalate to killing paid work.
+      trap '' INT TERM
+      wait "$pid"
+    }
+    if [ "{{graceful}}" = 1 ]; then trap request_drain INT TERM; fi
     status=0
+    model_number=0
     if [ "{{together}}" = 1 ]; then
       pids=()
       for model in {{models}}; do
-        run_model "$model" & pids+=("$!")
+        # Drain still saves later model plans, without racing task-cache setup.
+        if [ -e "$batch/.mtx-drain" ] && [ "$model_number" -gt 0 ]; then
+          wait_model "${pids[$((model_number - 1))]}" || status=1
+        fi
+        model_number=$((model_number + 1))
+        run_model "$model" "$model_number" & pids+=("$!")
         # Two runs starting at once can race on Harbor's task cache.
-        sleep 60
+        if [ ! -e "$batch/.mtx-drain" ]; then sleep 60 & wait "$!" || true; fi
       done
-      for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+      for pid in "${pids[@]}"; do wait_model "$pid" || status=1; done
     else
       for model in {{models}}; do
         [ -e "$batch/.stopped" ] && break
-        run_model "$model" || status=1
+        model_number=$((model_number + 1))
+        run_model "$model" "$model_number" &
+        wait_model "$!" || status=1
       done
     fi
+    # Every Hermes trial's trajectory and model cost, now that Harbor is done
+    # with them: both raced with it inside the agent adapter
+    # (bench/harness/finish_trials.py). Harbor's own Python has its converter.
+    if [ "${#hermes_models[@]}" -gt 0 ]; then
+      harbor_python="$(dirname "$(readlink -f "$(command -v harbor)")")/python"
+      "$harbor_python" -I bench/harness/finish_trials.py "$batch" || status=1
+    fi
     scan_batch || exit 1
+    if [ "{{graceful}}" = 1 ]; then
+      PYTHONPATH="$PWD/bench/harness" "$harbor_python" -c 'import sys,time; from pathlib import Path; from managed_job import write_json; write_json(Path(sys.argv[1])/".mtx-stopped", {"stopped_at":time.time()})' "$batch"
+      if [ ! -e "$batch/.stopped" ] && grep -q '"state": "drained"' "$batch"/*/.mtx-state.json 2>/dev/null; then
+        echo "drained safely: just bench-resume $batch"
+        exit 0
+      fi
+    fi
     if [ -e "$batch/.stopped" ]; then
       echo "stopped: a provider refused an agent for quota or credit; no trial of this batch can be ranked"
       cat "$batch/.stopped"
@@ -702,6 +957,43 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
       echo "publish it: just publish $batch {{version}}"
     fi
 
+# Stop admission; active trials finish through grading and artifact collection.
+# Complete a real no-inference acceptance run before admitting a 0.18.0-or-newer batch.
+bench-canary output:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    set -a
+    [ ! -f .env ] || . ./.env
+    [ ! -f ~/.machine-trading.env ] || . ~/.machine-trading.env
+    set +a
+    harbor_python="$(dirname "$(readlink -f "$(command -v harbor)")")/python"
+    "$harbor_python" -I bench/harness/canary.py --output "{{output}}"
+
+bench-drain batch:
+    "$(dirname "$(readlink -f "$(command -v harbor)")")/python" -I bench/harness/managed_job.py drain "{{batch}}"
+
+bench-status batch:
+    "$(dirname "$(readlink -f "$(command -v harbor)")")/python" -I bench/harness/managed_job.py status "{{batch}}"
+
+# Resume the same managed batch, including its original seed and proxy endpoint.
+bench-resume batch:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    set -a
+    [ -f .env ] && . ./.env
+    [ -f ~/.machine-trading.env ] && . ~/.machine-trading.env
+    set +a
+    harbor_python="$(dirname "$(readlink -f "$(command -v harbor)")")/python"
+    rm -f "{{batch}}/.scan-passed"
+    "$harbor_python" -I bench/harness/resume_batch.py "{{batch}}"
+    "$harbor_python" -I bench/harness/finish_trials.py "{{batch}}"
+    if ! python3 -I bench/harness/models.py scan "{{batch}}" > "{{batch}}/.scan-resume"; then
+      mv "{{batch}}/.scan-resume" "{{batch}}/.quarantined"
+      echo "resumed batch failed its secret scan; see .quarantined"
+      exit 1
+    fi
+    mv "{{batch}}/.scan-resume" "{{batch}}/.scan-passed"
+
 # Check each model's name and key with a 1-token request: names from
 # bench/harness/models.toml, or `provider/model`. Reads the keys as `bench` does.
 preflight models:
@@ -717,7 +1009,7 @@ preflight models:
 # per route through the key proxy to a stand-in provider on this machine;
 # the second must see nothing the first planted, and the key must reach no
 # trial file, nor anything the agent can read under /proc.
-hermes-check task="flash-crash-spcx" routes="openai anthropic openrouter chat":
+hermes-check task="flash-crash-nvda" routes="openai anthropic openrouter chat":
     #!/usr/bin/env bash
     set -euo pipefail
     status=0
@@ -740,9 +1032,11 @@ review path:
 # Publish a finished batch: upload it to the results dataset (needs hf and
 # HF_TOKEN) and write bench/results/<version>/release.json, to commit.
 publish batch version:
+    python3 -I ops/publication/plan.py --source-version {{version}}
     [ ! -e "{{batch}}/.quarantined" ] || { echo "{{batch}} is quarantined: a provider key is in its files"; exit 1; }
     [ -e "{{batch}}/.scan-passed" ] || { echo "{{batch}} has no clean key scan (.scan-passed); run: python3 -I bench/harness/models.py scan {{batch}}"; exit 1; }
     cargo run --release -q -- bench publish {{batch}} {{version}}
+    @echo "Archive uploaded. Commit and merge the manifest to trigger publication acceptance and Pages deployment."
 
 # Compare two releases task by task, as in `just compare 0.9.0...0.8.0`.
 compare range:
@@ -785,7 +1079,7 @@ check-solution:
 # The checks every task change should pass: oracle ~1, and nop and every
 # cheater 0, each grade completing. The component cheater's log must show
 # every attempt refused; the process cheaters aren't graded (not_graded 1).
-harbor-checks task="flash-crash-spcx" surfpool="" jobs="jobs": (image surfpool) check-solution
+harbor-checks task="flash-crash-nvda" surfpool="" jobs="jobs": (image surfpool) check-solution
     #!/usr/bin/env bash
     set -euo pipefail
     # The checks run on the images `image` just built: a task still pinned to
@@ -875,9 +1169,10 @@ leak-audit task="":
         if docker run --rm --entrypoint mtx "$image" grade --help 2>&1 | grep -q -e '--draw'; then
           echo "LEAK: $image's mtx offers grade --draw"; found=1
         fi
-        # Generator source and family parameters: none ships with the agent.
+        # The SDK's making.rs holds public quoting helpers, not a generator.
+        # Keep checking every other path for generator source and parameters.
         local gen_hits
-        gen_hits="$(docker run --rm --entrypoint find "$image" / -xdev \( -path /proc -o -path /sys -o -path '*/registry' -o -path '*/.cargo' -o -path /opt/mtx/target \) -prune -o \
+        gen_hits="$(docker run --rm --entrypoint find "$image" / -xdev \( -path /proc -o -path /sys -o -path '*/registry' -o -path '*/.cargo' -o -path /opt/mtx/target -o -path /opt/mtx/sdk/crates/kit/src/making.rs \) -prune -o \
           \( -name generators.rs -o -name making.rs -o -name carry.rs -o -name weekend.rs -o -name 'calibration' -o -name 'mtx-grader*' -o -path '*/crates/grader*' \) -print 2>/dev/null || true)"
         if [ -n "$gen_hits" ]; then
           echo "LEAK: generator source in $image:"; echo "$gen_hits" | sed 's/^/  /'; found=1
@@ -952,7 +1247,7 @@ clock-probe task:
 # short sets), `out` the report directory (it keeps
 # `<out>/<task>/summary.json`, which `mtx gates` reads) and `public_seed`
 # draws fixed, public sets from a label instead of fresh hidden ones.
-ladder task="flash-crash-spcx" sets="4" jobs="4" parallel="1" count="" out="target/ladder" min_odds="" public_seed="":
+ladder task="flash-crash-nvda" sets="4" jobs="4" parallel="1" count="" out="target/ladder" min_odds="" public_seed="":
     #!/usr/bin/env bash
     set -euo pipefail
     [ -f "{{tasks}}/{{task}}/checks/ladder.json" ] || { echo "{{task}} has no checks/ladder.json"; exit 1; }
@@ -995,3 +1290,7 @@ agave:
     MTX_TEST_GEYSER_PLUGIN="$PWD/${CARGO_TARGET_DIR:-target}/debug/$lib" \
       cargo test -p mtx-grader --test agave -- --ignored
     cargo test -p mtx-runtime --features live --test tpu -- --ignored
+
+# One end-to-end publication check. Repairs public metadata/imports, never runs models.
+publication version:
+    "$(uv tool dir)/prime/bin/python" ops/publication/run.py --version {{version}} --repair --mtx target/release/mtx --receipts jobs/publication --wait-pages 2700

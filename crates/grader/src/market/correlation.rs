@@ -13,7 +13,7 @@
 //! innovations). It is not the correlation of the generated returns, which is
 //! lower because each asset has its own Student-t factor, jumps and volatility
 //! level; `realized_target` is what the draw reproduces, as the median
-//! 30-minute-window correlation of 1 m returns. See `docs/market-calibration.md`.
+//! 30-minute-window correlation of 1 m returns. See `docs/reference/market-calibration.md`.
 
 use std::{collections::BTreeMap, path::Path};
 

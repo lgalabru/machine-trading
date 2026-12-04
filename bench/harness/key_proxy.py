@@ -25,6 +25,11 @@ head within HEAD_DEADLINE seconds or stalls for CLIENT_TIMEOUT seconds,
 logs a provider silent for UPSTREAM_TIMEOUT seconds, and keeps headers
 naming the account (organisation, project, cookies) out of answers.
 
+A trial may name itself in the path, `/<route>/t/<trial>/...` (the bench's
+Hermes adapter does): with `MTX_PROXY_USAGE` set, each answered call's
+usage and cost go to that file as one JSON line, under the trial
+(usage_log.py), so a report can say what each trial's strategy cost.
+
 Routes come from models.toml, for the models named on the command line.
 The batch's secret is read from MTX_PROXY_SECRET; the address it listens
 on is printed once it is up. Refused requests are logged (method, path,
@@ -54,6 +59,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import body_policy  # noqa: E402
 import limits  # noqa: E402
+import usage_log  # noqa: E402
 from models import entry, key_forms, route_token  # noqa: E402
 
 # Each API's one model-call path, under the route.
@@ -73,6 +79,10 @@ HOP = {"connection", "transfer-encoding", "content-length", "keep-alive", "conte
 # A long agent conversation is a few MB; the cap keeps one request from
 # holding the proxy's memory.
 MAX_BODY = 16 * 1024 * 1024
+# At 64 KiB per read, bound pathological responses to 256 MiB.
+RESPONSE_CHUNKS_MAX = 4096
+# A disconnected client cannot reserve a relay forever.
+RESPONSE_SECONDS_MAX = 3600
 LENGTH = re.compile(r"[0-9]{1,9}")
 # At most this many connections at once, and this many from one address
 # (one trial's container), so one container can't take every slot: twice
@@ -114,6 +124,8 @@ class Server(ThreadingHTTPServer):
         self.per_client: dict[str, int] = {}
         self.over_cap: dict[str, int] = {}
         self.over_cap_logged = 0.0
+        # Replaced in main() when MTX_PROXY_USAGE names a file.
+        self.usage = usage_log.UsageLog(None)
 
     def process_request(self, request, client_address):
         address = client_address[0]
@@ -223,6 +235,12 @@ class Proxy(BaseHTTPRequestHandler):
         route = self.server.routes.get(name)
         if route is None:
             raise Refused(404, "no such route")
+        # `t/<trial>/` before the call path names the trial, for the usage log.
+        trial = None
+        if rest.startswith("t/"):
+            trial, _, rest = rest[2:].partition("/")
+            if not usage_log.TRIAL.fullmatch(trial):
+                raise Refused(404, "not a trial name", name)
         bearer = self.headers.get("Authorization", "")
         offered = bearer[7:] if bearer.startswith("Bearer ") else self.headers.get("x-api-key", "")
         if not hmac.compare_digest(offered.encode(), route["token"].encode()):
@@ -250,15 +268,23 @@ class Proxy(BaseHTTPRequestHandler):
             raise Refused(403, str(e), name) from None
         except (TypeError, ValueError, RecursionError, AttributeError) as e:
             raise Refused(403, f"the body doesn't fit a model call: {type(e).__name__}", name) from None
-        return name, route, body
+        return name, trial, route, body
 
     def do_POST(self):
         self.head_in()
         try:
-            name, route, body = self.checked()
+            name, trial, route, body = self.checked()
         except Refused as refused:
             self.refuse(refused)
             return
+        if self.server.usage.path is not None and trial is None:
+            self.refuse(Refused(400, "trial identity required for usage accounting", name))
+            return
+        # Persist before forwarding: a crash must not erase a possibly billed call.
+        call = self.server.usage.begin(name, trial)
+        capture = usage_log.Capture()
+        outcome = usage_log.Outcome.INTERRUPTED
+        status, request_id = None, None
         headers = {k: v for k, v in self.headers.items() if k.lower() in FORWARDED}
         betas = [b.strip() for b in self.headers.get("anthropic-beta", "").split(",") if b.strip()]
         if route["api"] == "anthropic" and betas:
@@ -283,8 +309,14 @@ class Proxy(BaseHTTPRequestHandler):
         try:
             connection.request("POST", upstream.path.rstrip("/") + CALL_PATHS[route["api"]], body=body, headers=headers)
             response = connection.getresponse()
+            status = response.status
+            request_id = response.getheader("x-request-id") or response.getheader("request-id")
+            if request_id and any(form in request_id.encode() for form in route["forms"]):
+                request_id = None
             if response.status >= 400:
-                data = response.read()
+                data = response.read(usage_log.KEEP_BYTES)
+                capture.add(data)
+                outcome = usage_log.Outcome.HTTP_ERROR
                 for form in route["forms"]:
                     data = data.replace(form, b"<key>")
                 side = "client"
@@ -301,14 +333,29 @@ class Proxy(BaseHTTPRequestHandler):
                     self.send_header(k, v)
             self.end_headers()
             started = True
-            while True:
+            disconnected = False
+            response_deadline = time.monotonic() + RESPONSE_SECONDS_MAX
+            # 256 MiB bounds a pathological stream without truncating ordinary responses.
+            for _ in range(RESPONSE_CHUNKS_MAX):
+                if time.monotonic() >= response_deadline:
+                    raise TimeoutError("upstream response deadline exceeded")
                 side = "upstream"
                 chunk = response.read1(65536)
                 if not chunk:
                     break
+                capture.add(chunk)
                 side = "client"
-                self.wfile.write(chunk)
-                self.wfile.flush()
+                if not disconnected:
+                    try:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    except OSError:
+                        # Continue reading the already-paid response to retain final usage.
+                        disconnected = True
+                        self.close_connection = True
+            else:
+                raise OSError("upstream response exceeds 256 MiB bound")
+            outcome = usage_log.Outcome.COMPLETE
         except (OSError, http.client.HTTPException) as e:
             if isinstance(e, TimeoutError) and side == "upstream":
                 print(f"upstream silent for {UPSTREAM_TIMEOUT} s route={name}", file=sys.stderr, flush=True)
@@ -323,6 +370,7 @@ class Proxy(BaseHTTPRequestHandler):
                 self.refuse(Refused(502, f"upstream: {type(e).__name__}", name))
         finally:
             connection.close()
+            self.server.usage.finish(call, capture.data(), outcome, status, request_id)
 
     def do_GET(self):
         self.head_in()
@@ -369,6 +417,7 @@ def main():
     Proxy.client_timeout = float(os.environ.get("MTX_PROXY_CLIENT_TIMEOUT", CLIENT_TIMEOUT))
     server = Server((args.host, args.port), Proxy)
     server.routes = routes_for(args.models)
+    server.usage = usage_log.UsageLog(os.environ.get("MTX_PROXY_USAGE"))
     print(f"http://{args.host}:{server.server_address[1]}", flush=True)
     server.serve_forever()
 

@@ -58,7 +58,7 @@ impl SessionKeys {
     }
 
     /// Salt the seed each of the bot's sessions hands its strategy with
-    /// the grade's secret (every drawn grade, and scoring v2's session
+    /// the grade's secret (every drawn grade, and scoring's session
     /// rules). Unsalted, a session's
     /// seed is a hash of its scenario's name, the same in every grade, so a
     /// bot could tell which session it is in; salted, nothing without the
@@ -94,6 +94,26 @@ pub struct RoleKeys<'a> {
 }
 
 impl<'a> RoleKeys<'a> {
+    /// Domain-separated identity only; never persist the private session keys.
+    pub(crate) fn checkpoint_identity(self) -> String {
+        let salted = [u8::from(self.keys.salted)];
+        let hash = digest(&[
+            b"mtx-grader/checkpoint/v1",
+            &self.keys.secret,
+            self.role.as_bytes(),
+            &salted,
+        ]);
+        hash.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// Own the same key derivation inputs while a worker outlives this borrow.
+    pub(crate) fn owned(self) -> OwnedRoleKeys {
+        OwnedRoleKeys {
+            keys: self.keys.clone(),
+            role: self.role,
+        }
+    }
+
     /// The keys of the `index`th session, on `scenario`. Its keypairs are
     /// the role's own, but the world's randomness (see
     /// [`SessionKeyring::seed`]) is the scenario's, whichever role plays it:
@@ -108,6 +128,17 @@ impl<'a> RoleKeys<'a> {
                 .keys
                 .session(&format!("{}/{index}/{scenario}", self.role))
         }
+    }
+}
+
+pub(crate) struct OwnedRoleKeys {
+    keys: SessionKeys,
+    role: &'static str,
+}
+
+impl OwnedRoleKeys {
+    pub(crate) fn session(&self, index: usize, scenario: &str) -> SessionKeyring<'_> {
+        self.keys.role(self.role).session(index, scenario)
     }
 }
 
@@ -218,6 +249,26 @@ fn digest(parts: &[&[u8]]) -> [u8; 32] {
 mod tests {
     use std::collections::HashSet;
 
+    #[test]
+    fn owned_roles_preserve_every_key_and_strategy_seed() {
+        let keys = super::SessionKeys::from_eval_seed(b"synthetic-worker-parity-seed")
+            .salt_strategy_seeds();
+        for role in ["bot", "reference", "informed", "nop"] {
+            let borrowed = keys.role(role);
+            let owned = borrowed.owned();
+            for index in 0..3 {
+                let a = borrowed.session(index, "scenario");
+                let b = owned.session(index, "scenario");
+                assert_eq!(
+                    a.keypair("taker", 1).to_bytes(),
+                    b.keypair("taker", 1).to_bytes()
+                );
+                assert_eq!(a.seed("flow", 2), b.seed("flow", 2));
+                assert_eq!(a.strategy_seed("scenario"), b.strategy_seed("scenario"));
+            }
+        }
+    }
+
     use solana_signer::Signer;
 
     use super::*;
@@ -226,7 +277,7 @@ mod tests {
     fn a_salted_strategy_seed_hides_the_session_and_replays() {
         let secret = b"a batch secret of at least 32 chars";
         let plain = SessionKeys::from_eval_seed(secret);
-        // Unsalted, as every grade before v2's rules: the scenario's hash.
+        // Legacy unsalted identity: the scenario hash.
         assert_eq!(
             plain
                 .role("bot")

@@ -13,6 +13,12 @@ on:
     # Weekly: catch a Surfpool or Phoenix change that breaks the task image.
     - cron: "0 6 * * 1"
 
+# A newer commit contains the older commit's changes. Keep runner capacity
+# for the exact head that can be released, rather than duplicate full suites.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -61,6 +67,19 @@ jobs:
       - name: Install Harbor
         run: uv tool install harbor==0.25.0
       - uses: extractions/setup-just@v2
+      - name: Release versions and tool pins agree
+        run: |
+          just check-release
+          python3 -I bench/test_release.py
+      - name: Cached verifier preserves Harbor evidence
+        run: |
+          "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_mtx_verifier.py
+          "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_hermes_lifecycle.py
+          "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_worker_profile.py
+          "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_preflight.py
+          "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_managed_job.py
+          "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_recovery_verifier.py
+          "$(uv tool dir)/harbor/bin/python" -I bench/harness/test_grading_state.py
       - name: Each oracle is its task's reference bot
         # The Justfile's `check-solution`: every source file, and the model
         # the bot reads, if any, for each task in bench/tasks/tasks.just.
@@ -78,21 +97,33 @@ jobs:
         run: |
           sed -n '/<script>/,/<\/script>/p' crates/cli/src/viewer.html | sed '1d;$d' > "$RUNNER_TEMP/viewer.js"
           node --check "$RUNNER_TEMP/viewer.js"
+      - name: Benchmark viewer preserves historical scores
+        run: node bench/test_review.mjs
+      - name: Publication plans and failure paths
+        run: python3 -m unittest discover -s ops/publication/tests
+      - name: Bounded read-only account observer
+        run: python3 -m unittest discover -s ops/observer -p 'test_*.py'
       - name: Scenarios carry a reference baseline
         # The rest of a scenario, its mandate included, is checked by
         # crates/grader/tests/files.rs. A task that keeps its reference out of
         # practice (`practice_reference = false` in task.toml) carries none:
         # agents shown the reference's PnL tune toward it.
         run: |
+          # A v1 scenario keeps both at its top; a v2 one (`"schema": 2`)
+          # keeps the baseline in `scoring` and the path in `market_model`.
+          # A lending session has no path: its prices move through its
+          # oracle feeds (docs/reference/scenario-format.md).
+          baseline='if .schema == 2 then .scoring.reference_pnl_usd else .reference_pnl_usd end'
+          moves='if .schema == 2 then ((.market_model.path | length > 0) or (.venues.lending != null)) else (.path | length > 0) end'
           for f in bench/tasks/*/environment/practice/*.json; do
             task="${f%%/environment/*}"
             if grep -q '^practice_reference *= *false' "$task/task.toml"; then
               echo "$f: no baseline expected ($task hides its reference from practice)"
-              jq -e '(.reference_pnl_usd == null) and (.path | length > 0)' "$f" > /dev/null \
+              jq -e "(($baseline) == null) and ($moves)" "$f" > /dev/null \
                 || { echo "::error file=$f::a hidden reference's practice scenario has a baseline, or no path"; exit 1; }
               continue
             fi
-            jq -e '(.reference_pnl_usd | type == "number") and (.path | length > 0)' "$f" > /dev/null \
+            jq -e "(($baseline) | type == \"number\") and ($moves)" "$f" > /dev/null \
               || { echo "::error file=$f::missing reference_pnl_usd or path"; exit 1; }
           done
 
@@ -106,15 +137,41 @@ jobs:
 
   rust:
     needs: ci-image
+    # Feature builds and fork snapshots share a finite runner disk. Keep
+    # assertions and overflow checks, but omit symbols and incremental state.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    container: ${{ needs.ci-image.outputs.image }}
+    # A run with no build cache takes about 80 minutes, then saves a 6 GB
+    # cache: at 90 the save was cut off, so the next run was as cold.
+    timeout-minutes: 150
+    container:
+      image: ${{ needs.ci-image.outputs.image }}
+      # The runner's own disk, so the first step can clear it.
+      volumes:
+        - /:/host
     steps:
+      - name: Free the runner's disk
+        # The workspace's debug builds (every reference, informed bot and
+        # check bot links the Solana crates) outgrew the runner's disk: the
+        # job died with "No space left on device". The toolchains the
+        # runner ships that this job never uses are about 25 GB.
+        run: |
+          cd /host
+          rm -rf usr/share/dotnet usr/local/lib/android opt/ghc opt/hostedtoolcache/CodeQL usr/local/.ghcup usr/share/swift
+          df -h /host
       - uses: actions/checkout@v4
       - name: Toolchain and libraries
         if: needs.ci-image.outputs.prebuilt != 'true'
         run: bash bench/ci/setup.sh
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Do not restore the previous symbol-heavy cache onto the runner.
+          key: rust-no-debug-v1
+      - name: Record disk budget
+        run: df -h . /tmp
       - name: Format
         run: cargo +nightly fmt --all -- --check
       - name: Clippy
@@ -139,13 +196,23 @@ jobs:
         run: cargo test -p mtx-grader --features generators --test informed_boundary
       - name: Bench harness
         # `just bench` refuses a native harness on a guarded task.
-        run: python3 -I bench/harness/test_native_guard.py
+        run: |
+          python3 -I bench/test_report.py
+          python3 -I bench/harness/test_native_guard.py
+          python3 -I bench/harness/test_usage_log.py
+          python3 -I bench/harness/test_hermes_sessions.py
+          python3 -I bench/harness/test_hermes_install.py
+          python3 -I bench/harness/test_verifier_cache.py
       - name: mtx-kit, every feature
         # The workspace builds mtx-kit with the features its users ask for;
         # the rest (adapters no bot uses yet, test-util) only build here.
         run: |
           cargo clippy -p mtx-kit --all-features --all-targets -- -D warnings
           cargo test -p mtx-kit --all-features
+      - name: mtx-kit, chain without a runner
+        run: just kit-chain-check
+      - name: Shared risk admission and recovery
+        run: just risk-check
       - name: Strategy components
         # The starter, the references and the spot smoke build for
         # wasm32-wasip2 too, as do the kit's spot venue decoders, the
@@ -153,7 +220,9 @@ jobs:
         # the grader's host, the probe's sheet and market round-trip
         # through the interface, the raw-send probe is answered in a
         # session as its scenario allows, and the transaction-layer probe's
-        # sends land as its fee spike lets them.
+        # sends land as its fee spike lets them. The 0.2.0 compatibility
+        # test is skipped: it needs a component built from an old commit,
+        # which `just compat-0-2-0` does on a full clone.
         run: |
           rustup target add wasm32-wasip2
           for package in mtx-bot-starter mtx-bot-printer mtx-bot-first-strategy mtx-bot-spot-smoke mtx-bot-kamino-probe mtx-bot-wit-probe mtx-bot-raw-probe mtx-bot-tx-probe mtx-bot-actors-smoke mtx-bot-rfq-desk mtx-bot-rfq-dust mtx-bot-keeper-race mtx-bot-making-probe mtx-bot-candle-mlp $(just --evaluate reference_packages); do
@@ -161,18 +230,20 @@ jobs:
           done
           cargo clippy -p mtx-kit --no-default-features --features component,venue,phoenix-v1-venue,openbook-v2-venue --lib --target wasm32-wasip2 -- -D warnings
           just --justfile bots/starter/Justfile build
-          just --justfile bench/tasks/flash-crash-spcx/reference/Justfile build
+          just --justfile bench/tasks/flash-crash-nvda/reference/Justfile build
           just --justfile bots/spot-smoke/Justfile build
           just --justfile bots/wit-probe/Justfile build
           just --justfile bots/raw-probe/Justfile build
-          MTX_TEST_WASM="$PWD/bench/tasks/flash-crash-spcx/reference/bot.wasm" MTX_TEST_PROBE_WASM="$PWD/bots/wit-probe/bot.wasm" \
-            cargo test -p mtx-runtime host::tests -- --ignored
+          MTX_TEST_WASM="$PWD/bench/tasks/flash-crash-nvda/reference/bot.wasm" MTX_TEST_PROBE_WASM="$PWD/bots/wit-probe/bot.wasm" \
+            cargo test -p mtx-runtime host::tests -- --ignored --skip a_0_2_0_component_still_plays
           MTX_TEST_SPOT_WASM="$PWD/bots/spot-smoke/buyer/bot.wasm" cargo test -p mtx-runtime the_spot_smoke_component -- --ignored
           MTX_TEST_RAW_PROBE_WASM="$PWD/bots/raw-probe/bot.wasm" \
             cargo test -p mtx-grader raw::tests -- --ignored
           just --justfile bots/tx-probe/Justfile build
           MTX_TEST_TX_PROBE_WASM="$PWD/bots/tx-probe/bot.wasm" \
             cargo test -p mtx-grader txlayer::live -- --ignored
+      - name: Record disk before fork integration tests
+        run: df -h . /tmp
       - name: Geyser plugin
         # The plugin a validator loads (docs/rfd/0004-strategies-on-mainnet.md)
         # is loaded into a flash-crash and a market-making session's surfnet:
@@ -181,7 +252,7 @@ jobs:
         # grader does. On a surfnet in real time it runs a strategy on its own
         # and takes `mtx live`'s commands.
         run: |
-          just --justfile bench/tasks/market-making-spcx/reference/Justfile build
+          just --justfile bench/tasks/market-making-cbrs/reference/Justfile build
           cargo build -p mtx-geyser
           MTX_TEST_GEYSER_PLUGIN="$PWD/target/debug/libmtx_geyser.so" \
             cargo test -p mtx-grader --test geyser_parity --test live_control -- --ignored
@@ -370,6 +441,9 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - uses: extractions/setup-just@v2
       - uses: docker/setup-buildx-action@v3
+        with:
+          # Task images consume the base images loaded into this Docker daemon.
+          driver: docker
       - name: Install Harbor
         run: uv tool install harbor==0.25.0
       - name: Build the task image
@@ -377,10 +451,22 @@ jobs:
       - name: The oracle grades as the reference, on a fresh hidden set
         # The verifier grades the reference on the same drawn sessions, and
         # the world waits for each bot's turn, so the oracle (the reference
-        # itself) scores skill 1 exactly.
+        # itself) scores 0.5 before risk charges under the single scorer.
         run: |
-          export MTX_EVAL_SEED="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-          harbor run -p bench/tasks/flash-crash-spcx -a oracle -o jobs
-          skill=$(jq '.skill' "$(find jobs -name reward.json | head -1)")
-          echo "oracle skill: $skill"
-          jq -en "$skill > 0.999 and $skill < 1.001" > /dev/null
+          MTX_EVAL_SEED="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          export MTX_EVAL_SEED
+          harbor run -y -p bench/tasks/flash-crash-nvda -a oracle -o jobs
+          reward_file="$(find jobs -name reward.json | head -1)"
+          jq -e '
+            (.score_raw_before_charge | type == "number" and . >= 0.499 and . <= 0.501)
+            and (.reward | type == "number")
+            and (.score == .reward)
+            and (has("skill") | not)
+          ' "$reward_file" > /dev/null
+
+  prime-publication:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - run: uv run --python 3.13 --with prime==0.30.0 python -m unittest discover -s ops/prime/tests

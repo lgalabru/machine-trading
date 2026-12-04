@@ -23,7 +23,7 @@
 //! [`Participation`] prices taking too much of a venue's volume. It is a
 //! charge in the PnL, not a rule: a bot that trades big pays for it.
 
-use mtx_core::{Side, mandate::InstrumentRef};
+use mtx_core::{Side, mandate::MarketRef};
 use serde::{Deserialize, Serialize};
 
 /// A quantity to trade by the end of the session.
@@ -34,7 +34,7 @@ pub struct ExecutionOrder {
     /// market when absent). A spot order is in the wallet's base asset,
     /// wherever it trades.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instrument: Option<InstrumentRef>,
+    pub instrument: Option<MarketRef>,
     /// `sell` to get rid of the quantity, `buy` to acquire it.
     pub side: Side,
     /// Base units the bot is to trade by the end.
@@ -129,7 +129,7 @@ impl ExecutionOrder {
 pub struct OrderReport {
     /// The order's market, for a perp session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instrument: Option<InstrumentRef>,
+    pub instrument: Option<MarketRef>,
     pub side: Side,
     pub quantity: f64,
     /// Base units traded toward the order by the end, at most the quantity.

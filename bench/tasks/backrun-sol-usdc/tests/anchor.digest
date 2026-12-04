@@ -1,0 +1,11 @@
+# Written by `mtx task sync`; do not edit.
+# What the engine does to this task's anchors on a fixed public draw
+# (12 sessions of the task's family): the SHA-256 of their results,
+# without wall times, compute units and signatures. CI recomputes it when
+# the engine changes (`mtx task anchor-digest --check`); a difference
+# means the engine changed what this task does: run
+# `mtx task sync --anchors` and commit the result.
+format: 1
+anchors: reference and informed bot
+inputs: 579c9bd3b62f11f6363770f7b2446c56fcecd40420e437ac39af03e52ac0c4f2
+digest: a399e08e22537f05d9a6713935b15432f05749a90cf996c2cc1b3cecb73724e1

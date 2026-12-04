@@ -108,6 +108,7 @@ pub async fn start(
         reader: desk.reader,
         sends,
         rfqs: desk.rfqs.map(|board| Arc::new(board) as Arc<dyn Rfqs>),
+        references: None,
     };
     Ok(WasmBot::start(
         path,
@@ -173,12 +174,5 @@ impl RawDesk for RawSender {
 
     async fn flush(&mut self, signer: &Keypair) -> Vec<SendStatus> {
         RawSender::flush(self, signer).await
-    }
-
-    fn take_pooled(&mut self) -> Vec<(u32, String)> {
-        RawSender::take_pooled(self)
-            .into_iter()
-            .map(|(id, signature)| (id, signature.to_string()))
-            .collect()
     }
 }

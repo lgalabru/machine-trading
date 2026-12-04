@@ -3,8 +3,7 @@
 //! ones, with no RPC hop.
 //!
 //! Anza's `solana-tpu-client-next` holds the connections: it connects to
-//! the next leaders ahead of their slots, so a send never waits for a
-//! handshake, and with a staked identity its certificate gets the stake's
+//! the next leaders ahead of their slots to reduce cold handshakes, and with a staked identity its certificate gets the stake's
 //! share of the leaders' streams. Who leads comes from two places: the
 //! slot from the feed (the geyser's `FirstShredReceived` and `Completed`,
 //! as the client expects), and the epoch's schedule and the cluster's TPU
@@ -19,7 +18,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use async_trait::async_trait;
@@ -30,7 +29,6 @@ use mtx_kit::chain::{
 use serde::Deserialize;
 use solana_account::Account;
 use solana_commitment_config::CommitmentConfig;
-use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
 use solana_tpu_client_next::{
     ClientBuilder, TransactionSender,
@@ -40,6 +38,8 @@ use solana_tpu_client_next::{
 use solana_transaction::{Hash, Signature, versioned::VersionedTransaction};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+use super::delivery::{Delivery, DeliveryConfig, Fate, Observation, REQUEST_WITHIN, watch};
 
 /// How the runtime sends: the `tpu` member of its `control` configuration.
 #[derive(Debug, Clone, Deserialize)]
@@ -61,6 +61,22 @@ pub struct TpuConfig {
     /// (5,000 lamports), which a post-only order that came too late is.
     #[serde(default)]
     pub preflight: bool,
+    /// Recovery bounds, shared by hosted sends and confirmations.
+    #[serde(default)]
+    pub delivery: DeliveryConfig,
+}
+
+impl TpuConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        self.delivery.validate()?;
+        if !(1..=FANOUT_MAX).contains(&self.fanout) {
+            return Err(format!(
+                "a TPU fanout of 1 to {FANOUT_MAX}, not {}",
+                self.fanout
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn default_fanout() -> usize {
@@ -68,7 +84,7 @@ fn default_fanout() -> usize {
 }
 
 /// The current leader and the next: a send made at the end of a leader's
-/// window still lands.
+/// window can reach the next leader too. Queue acceptance does not prove landing.
 const DEFAULT_FANOUT: usize = 2;
 
 /// The most leaders a send may go to: past a few, a send only costs
@@ -83,12 +99,9 @@ const CONNECTIONS_MAX: usize = 32;
 /// seconds of slots.
 const SLOT_EVENTS_MAX: usize = 1_024;
 
-/// How long a sent transaction is watched for landing before it counts as
-/// expired: a blockhash lives 150 slots, about a minute.
-const CONFIRM_WITHIN: Duration = Duration::from_secs(75);
-
-/// How often a sent transaction's status is asked for while it's watched.
-const CONFIRM_LOOKS_EVERY: Duration = Duration::from_millis(400);
+/// Bound retained signed packets to about 320 KiB, plus transaction structures.
+/// Admission refuses overload before transmitting instead of losing supervision.
+const CONFIRMS_IN_FLIGHT_MAX: usize = 256;
 
 /// The leader tracker's view of the slots: what the feed hands it.
 #[derive(Debug, Clone)]
@@ -118,6 +131,10 @@ pub fn slot_events() -> (SlotEvents, mpsc::Receiver<SlotEvent>) {
 /// A running TPU client: what sends, and what keeps its connections.
 pub struct Tpu {
     sender: TransactionSender,
+    delivery: DeliveryConfig,
+    /// A permit for each send watched for its fate
+    /// ([`CONFIRMS_IN_FLIGHT_MAX`]).
+    confirms: Arc<tokio::sync::Semaphore>,
     /// Holds the connection workers and the leader tracker; they stop
     /// with the token.
     _client: Client,
@@ -139,14 +156,9 @@ impl Tpu {
         rpc_url: &str,
         slots: mpsc::Receiver<SlotEvent>,
     ) -> Result<Self, String> {
-        if !(1..=FANOUT_MAX).contains(&config.fanout) {
-            return Err(format!(
-                "a TPU fanout of 1 to {FANOUT_MAX}, not {}",
-                config.fanout
-            ));
-        }
+        config.validate()?;
         let identity = match &config.identity {
-            Some(path) => Some(read_keypair(path)?),
+            Some(path) => Some(super::read_keypair(path)?),
             None => None,
         };
         let cancel = CancellationToken::new();
@@ -179,8 +191,17 @@ impl Tpu {
             )
             .build()
             .map_err(|e| format!("the TPU client: {e}"))?;
+        tracing::info!(
+            fanout = config.fanout,
+            attempts_max = config.delivery.attempts_max,
+            deadline_ms = config.delivery.deadline_ms,
+            rpc_fallback = config.delivery.rpc_fallback,
+            "TPU delivery ready"
+        );
         Ok(Self {
             sender,
+            delivery: config.delivery,
+            confirms: Arc::new(tokio::sync::Semaphore::new(CONFIRMS_IN_FLIGHT_MAX)),
             _client: client,
             cancel,
         })
@@ -193,11 +214,15 @@ impl Tpu {
             .signatures
             .first()
             .ok_or("an unsigned transaction")?;
-        let wire = wincode::serialize(transaction).map_err(|e| e.to_string())?;
-        self.sender
-            .try_send_transaction(bytes::Bytes::from(wire))
-            .map_err(|e| format!("the TPU client: {e}"))?;
+        self.enqueue(prepare(transaction)?)?;
         Ok(signature)
+    }
+
+    fn enqueue(&self, wire: bytes::Bytes) -> Result<(), String> {
+        assert!(wire.len() <= 1232);
+        self.sender
+            .try_send_transaction(wire)
+            .map_err(|e| format!("the TPU client: {e}"))
     }
 }
 
@@ -208,9 +233,6 @@ pub struct TpuChainClient {
     tpu: Arc<Tpu>,
     /// The strategy whose sends these are, for their metrics and fates.
     strategy: String,
-    /// The newest blockhash the plugin told of, signed on with no round
-    /// trip while it is fresh.
-    blockhash: Arc<super::blockhash::LatestBlockhash>,
     /// Where a send's fate is told, once the watcher knows it.
     events: super::events::Events,
 }
@@ -221,42 +243,37 @@ impl TpuChainClient {
         rpc: RpcChainClient,
         tpu: Arc<Tpu>,
         strategy: &str,
-        blockhash: Arc<super::blockhash::LatestBlockhash>,
         events: super::events::Events,
     ) -> Self {
         Self {
             rpc: Arc::new(rpc),
             tpu,
             strategy: strategy.to_string(),
-            blockhash,
             events,
         }
     }
 
-    /// Send over the TPU, or over the RPC if the TPU client can't take it.
-    async fn send_once(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
-        match self.tpu.send(transaction) {
-            Ok(signature) => {
-                tracing::info!(
-                    counter.mtx_tpu_sends = 1_u64,
-                    strategy = %self.strategy,
-                    route = "tpu",
-                    %signature,
-                    "sent to the leaders"
-                );
-                Ok(signature)
-            }
-            Err(error) => {
-                tracing::warn!(
-                    counter.mtx_tpu_sends = 1_u64,
-                    strategy = %self.strategy,
-                    route = "rpc",
-                    %error,
-                    "the TPU didn't take a send; it goes through the RPC"
-                );
-                self.rpc.send(transaction).await
-            }
-        }
+    fn pending(&self, transaction: &VersionedTransaction) -> Result<Pending, ChainError> {
+        let signature = *transaction
+            .signatures
+            .first()
+            .ok_or_else(|| ChainError::Rpc("unsigned transaction".into()))?;
+        let wire = prepare(transaction).map_err(ChainError::Rpc)?;
+        Ok(Pending {
+            rpc: self.rpc.clone(),
+            tpu: self.tpu.clone(),
+            transaction: transaction.clone(),
+            wire,
+            signature,
+        })
+    }
+
+    fn permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ChainError> {
+        self.tpu.confirms.clone().try_acquire_owned().map_err(|_| {
+            ChainError::Rpc(format!(
+                "delivery capacity exhausted: {CONFIRMS_IN_FLIGHT_MAX}"
+            ))
+        })
     }
 }
 
@@ -264,6 +281,13 @@ impl TpuChainClient {
 impl ChainClient for TpuChainClient {
     async fn get_account(&self, pubkey: &Pubkey) -> Result<Option<Account>, ChainError> {
         self.rpc.get_account(pubkey).await
+    }
+
+    async fn account_snapshot(
+        &self,
+        keys: &[Pubkey],
+    ) -> Result<mtx_kit::chain::client::AccountSnapshot, ChainError> {
+        self.rpc.account_snapshot(keys).await
     }
 
     async fn get_multiple_accounts(
@@ -298,10 +322,9 @@ impl ChainClient for TpuChainClient {
     }
 
     async fn get_latest_blockhash(&self) -> Result<Hash, ChainError> {
-        match self.blockhash.fresh() {
-            Some(hash) => Ok(hash),
-            None => self.rpc.get_latest_blockhash().await,
-        }
+        // Feed receipt age is not canonical chain age. Hosted risk admission supplies
+        // its background-quoted hash; direct callers use confirmed RPC evidence.
+        self.rpc.get_latest_blockhash().await
     }
 
     async fn simulate(
@@ -319,37 +342,43 @@ impl ChainClient for TpuChainClient {
         &self,
         transaction: &VersionedTransaction,
     ) -> Result<Signature, ChainError> {
-        let signature = self.send_once(transaction).await?;
-        match confirm(&self.rpc, &self.strategy, signature, Instant::now()).await {
+        let _permit = self.permit()?;
+        let pending = self.pending(transaction)?;
+        pending.initial().await.map_err(ChainError::Rpc)?;
+        let signature = pending.signature;
+        match watch(&pending, self.tpu.delivery).await {
             Fate::Landed { .. } => Ok(signature),
             Fate::Failed { error, .. } => Err(ChainError::Failed {
                 label: "a TPU send".into(),
                 signature,
                 error,
             }),
-            Fate::Unseen => Err(ChainError::Rpc(format!(
-                "{signature} wasn't seen landed in {}s",
-                CONFIRM_WITHIN.as_secs()
-            ))),
-            Fate::Unknown(error) => Err(ChainError::Rpc(error)),
+            Fate::Unknown(error) => Err(ChainError::Rpc(format!("{signature}: {error}"))),
         }
     }
 
-    /// Send and return at once; a watcher learns its fate and tells it on
-    /// the event stream (`fate`): a live strategy doesn't spend its steps
-    /// waiting on its orders.
+    /// Return after queue acceptance. Bounded recovery retains the exact signed bytes.
     async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
-        let signature = self.send_once(transaction).await?;
+        let permit = self.permit()?;
+        let pending = self.pending(transaction)?;
+        pending.initial().await.map_err(ChainError::Rpc)?;
+        let signature = pending.signature;
         let sent_at = Instant::now();
-        let (rpc, strategy, events) =
-            (self.rpc.clone(), self.strategy.clone(), self.events.clone());
+        let (strategy, events, config) = (
+            self.strategy.clone(),
+            self.events.clone(),
+            self.tpu.delivery,
+        );
         tokio::spawn(async move {
-            let fate = confirm(&rpc, &strategy, signature, sent_at).await;
+            let _permit = permit;
+            let fate = tokio::select! {
+                fate = watch(&pending, config) => fate,
+                () = pending.tpu.cancel.cancelled() => Fate::Unknown("delivery stopped with runtime".into()),
+            };
             let after_us = u64::try_from(sent_at.elapsed().as_micros()).unwrap_or(u64::MAX);
             let (landed, slot, error) = match fate {
                 Fate::Landed { slot } => (true, Some(slot), None),
                 Fate::Failed { slot, error } => (false, Some(slot), Some(error.to_string())),
-                Fate::Unseen => (false, None, None),
                 Fate::Unknown(error) => (false, None, Some(error)),
             };
             events.emit(mtx_core::events::Event::Fate {
@@ -380,75 +409,185 @@ impl ChainClient for TpuChainClient {
     }
 }
 
-/// What became of a sent transaction.
-enum Fate {
-    Landed {
-        slot: u64,
-    },
-    Failed {
-        slot: u64,
-        error: solana_transaction::TransactionError,
-    },
-    /// Not seen landing within [`CONFIRM_WITHIN`].
-    Unseen,
-    /// The node couldn't be asked.
-    Unknown(String),
+// Solana's maximum packet payload. Serialize once; retries clone the byte handle.
+fn prepare(transaction: &VersionedTransaction) -> Result<bytes::Bytes, String> {
+    const PACKET_BYTES_MAX: usize = 1232;
+    let mut buffer = [0_u8; PACKET_BYTES_MAX];
+    let mut remaining = buffer.as_mut_slice();
+    // A fixed writer refuses oversize input before allocating or walking an
+    // unbounded message. Sanitize only after proving the encoded packet fits.
+    wincode::serialize_into(&mut remaining, transaction).map_err(|e| e.to_string())?;
+    let used = PACKET_BYTES_MAX - remaining.len();
+    transaction.sanitize().map_err(|e| e.to_string())?;
+    assert!(used > 0 && used <= PACKET_BYTES_MAX);
+    Ok(bytes::Bytes::copy_from_slice(&buffer[..used]))
 }
 
-/// Watch `signature` until it lands at `confirmed`, fails, or the watch
-/// gives up.
-async fn confirm(
-    rpc: &RpcChainClient,
-    strategy: &str,
+struct Pending {
+    rpc: Arc<RpcChainClient>,
+    tpu: Arc<Tpu>,
+    transaction: VersionedTransaction,
+    wire: bytes::Bytes,
     signature: Signature,
-    sent_at: Instant,
-) -> Fate {
-    let deadline = sent_at + CONFIRM_WITHIN;
-    loop {
-        let status = match rpc.rpc().get_signature_statuses(&[signature]).await {
-            Ok(statuses) => statuses.value.into_iter().next().flatten(),
-            Err(error) => return Fate::Unknown(error.to_string()),
-        };
-        // A failure is final once seen; a success counts at `confirmed`,
-        // the commitment the RPC client confirms at, so a read that
-        // follows sees what the send did.
-        match status {
-            Some(status) if status.err.is_some() => {
-                return Fate::Failed {
-                    slot: status.slot,
-                    error: status.err.expect("matched a failure"),
-                };
+}
+
+impl Pending {
+    async fn initial(&self) -> Result<(), String> {
+        match self.tpu.enqueue(self.wire.clone()) {
+            Ok(()) => Ok(()),
+            Err(error) if self.tpu.delivery.rpc_fallback => {
+                tracing::debug!(%error, "TPU queue refused; trying RPC");
+                tokio::time::timeout(REQUEST_WITHIN, self.submit(true))
+                    .await
+                    .map_err(|_| "initial RPC delivery timed out".to_string())?
             }
-            Some(status) if status.satisfies_commitment(CommitmentConfig::confirmed()) => {
-                tracing::info!(
-                    histogram.mtx_tpu_confirm_ms =
-                        u64::try_from(sent_at.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    strategy,
-                    landed_slot = status.slot,
-                    %signature,
-                    "a send landed"
-                );
-                return Fate::Landed { slot: status.slot };
-            }
-            _ => {}
+            Err(error) => Err(error),
         }
-        if Instant::now() >= deadline {
-            return Fate::Unseen;
-        }
-        tokio::time::sleep(CONFIRM_LOOKS_EVERY).await;
     }
 }
 
-fn read_keypair(path: &std::path::Path) -> Result<Keypair, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let bytes: Vec<u8> =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Keypair::try_from(bytes.as_slice()).map_err(|_| format!("{} is not a keypair", path.display()))
+#[async_trait]
+impl Delivery for Pending {
+    async fn observe(&self) -> Result<Observation, String> {
+        let response = self
+            .rpc
+            .rpc()
+            .get_signature_statuses(&[self.signature])
+            .await
+            .map_err(|e| e.to_string())?;
+        match response.value.into_iter().next().flatten() {
+            Some(status) if status.satisfies_commitment(CommitmentConfig::confirmed()) => {
+                Ok(Observation::Confirmed {
+                    slot: status.slot,
+                    error: status.err,
+                })
+            }
+            Some(_) => Ok(Observation::Processed),
+            None => Ok(Observation::Missing),
+        }
+    }
+
+    async fn is_valid(&self) -> Result<bool, String> {
+        self.rpc
+            .rpc()
+            .is_blockhash_valid(
+                self.transaction.message.recent_blockhash(),
+                CommitmentConfig::confirmed(),
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn submit(&self, via_rpc: bool) -> Result<(), String> {
+        tracing::info!(counter.mtx_delivery_attempts = 1_u64, via_rpc,
+            bytes = self.wire.len(), signature = %self.signature, "submitting identical signed transaction");
+        if via_rpc {
+            let config = solana_rpc_client_api::config::RpcSendTransactionConfig {
+                skip_preflight: true,
+                preflight_commitment: Some(CommitmentConfig::confirmed().commitment),
+                max_retries: Some(0),
+                ..Default::default()
+            };
+            let signature = self
+                .rpc
+                .rpc()
+                .send_transaction_with_config(&self.transaction, config)
+                .await
+                .map_err(|e| e.to_string())?;
+            if signature != self.signature {
+                return Err("RPC returned a different signature".into());
+            }
+            Ok(())
+        } else {
+            self.tpu.enqueue(self.wire.clone())
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn transaction(data_bytes: usize) -> VersionedTransaction {
+        use solana_signer::Signer;
+        let payer = solana_keypair::Keypair::new();
+        VersionedTransaction::from(solana_transaction::Transaction::new_signed_with_payer(
+            &[solana_transaction::Instruction {
+                program_id: Pubkey::new_unique(),
+                accounts: vec![],
+                data: vec![7; data_bytes],
+            }],
+            Some(&payer.pubkey()),
+            &[&payer],
+            Hash::new_unique(),
+        ))
+    }
+
+    #[test]
+    fn retry_handles_preserve_signed_wire_bytes() {
+        let transaction = transaction(64);
+        let bytes = prepare(&transaction).unwrap();
+        assert_eq!(&bytes[..], wincode::serialize(&transaction).unwrap());
+        let signature = transaction.signatures[0];
+        for _ in 0..16 {
+            let retry = bytes.clone();
+            assert_eq!(retry.as_ptr(), bytes.as_ptr());
+            let decoded: VersionedTransaction = wincode::deserialize(&retry).unwrap();
+            assert_eq!(decoded.signatures[0], signature);
+            assert_eq!(decoded, transaction);
+        }
+    }
+
+    #[test]
+    fn oversized_or_unsigned_packets_are_refused() {
+        assert!(prepare(&transaction(1232)).is_err());
+        let mut unsigned = transaction(0);
+        unsigned.signatures.clear();
+        assert!(prepare(&unsigned).is_err());
+    }
+
+    #[test]
+    #[ignore = "manual packet preparation and retry benchmark"]
+    fn packet_preparation_and_retry_latency() {
+        let transaction = transaction(64);
+        let wire = prepare(&transaction).unwrap();
+        const SAMPLES: usize = 10_000;
+        #[derive(Debug)]
+        enum Measurement {
+            Serialize,
+            Prepare,
+            RetryClone,
+        }
+        for measurement in [
+            Measurement::Serialize,
+            Measurement::Prepare,
+            Measurement::RetryClone,
+        ] {
+            let mut elapsed = Vec::with_capacity(SAMPLES);
+            for _ in 0..SAMPLES {
+                let start = Instant::now();
+                match measurement {
+                    Measurement::Serialize => {
+                        std::hint::black_box(wincode::serialize(&transaction).unwrap());
+                    }
+                    Measurement::Prepare => {
+                        std::hint::black_box(prepare(&transaction).unwrap());
+                    }
+                    Measurement::RetryClone => {
+                        std::hint::black_box(wire.clone());
+                    }
+                }
+                elapsed.push(start.elapsed().as_nanos());
+            }
+            elapsed.sort_unstable();
+            eprintln!(
+                "{measurement:?}: n={SAMPLES} p50_ns={} p99_ns={} max_ns={}",
+                elapsed[SAMPLES / 2],
+                elapsed[SAMPLES * 99 / 100],
+                elapsed[SAMPLES - 1]
+            );
+        }
+    }
 
     #[test]
     fn only_a_slots_start_and_end_reach_the_leader_tracker() {
@@ -468,6 +607,7 @@ mod tests {
             identity: None,
             fanout: FANOUT_MAX + 1,
             preflight: false,
+            delivery: DeliveryConfig::default(),
         };
         let error = Tpu::start(&config, "http://127.0.0.1:1", slots)
             .await

@@ -10,7 +10,7 @@ root="$here/../../.."
 bot=${4:-$root/bots/fault-probe}
 rm -rf "$out"
 mkdir -p "$out"
-"$mtx" grade --snapshot "$snapshot" --bot "$bot" --logs "$out/logs" \
+"$mtx" grade --evidence-only --snapshot "$snapshot" --bot "$bot" --logs "$out/logs" \
   --report "$out/report.json" --details "$out/details" "$here/smoke.json" >"$out/stdout.log" 2>"$out/stderr.log"
 python3 -I - "$out" <<'PY'
 import gzip, json, sys

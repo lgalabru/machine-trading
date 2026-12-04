@@ -16,7 +16,7 @@ name: Release
 # The `release` environment holds the only secrets: GHCR_TOKEN (a classic
 # token with write:packages, to push to the solana-foundation package) and
 # HARBOR_API_KEY. It only deploys tags v*, and asks a reviewer first. See
-# docs/development.md, "Automation".
+# docs/reference/development.md, "Automation".
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
@@ -64,6 +64,8 @@ jobs:
           echo "stage=ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/machine-trading-release" >> "$GITHUB_OUTPUT"
       - name: Each oracle is its task's reference bot
         run: just check-solution
+      - name: Release versions and tool pins agree
+        run: just check-release
 
   image:
     needs: check
@@ -166,3 +168,11 @@ jobs:
             echo "- Dataset: \`solana-foundation/machine-trading@$VERSION\` on Harbor"
             echo "- Pins: [open a pull request](https://github.com/$GITHUB_REPOSITORY/compare/main...release/$VERSION?expand=1) from \`release/$VERSION\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  prime:
+    needs: [check, publish]
+    uses: ./.github/workflows/prime.yml
+    with:
+      mode: dataset
+      version: ${{ needs.check.outputs.version }}
+    secrets: inherit

@@ -77,7 +77,7 @@ pub struct CloseOrder {
     /// Its market, in a session on several markets; a session on one
     /// trades only its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub market: Option<mtx_core::mandate::InstrumentRef>,
+    pub market: Option<mtx_core::mandate::MarketRef>,
     /// `buy` or `sell`, in base units.
     pub side: String,
     pub size: f64,

@@ -1,4 +1,4 @@
-//! What the spot venues share: how the spot profile (`specs/instruments/spot.md`)
+//! What the spot venues share: how the spot profile (`specs/positions/spot.md`)
 //! values an account's holdings, and their fills ([`MarketFill`], shared with
 //! every order-book venue).
 

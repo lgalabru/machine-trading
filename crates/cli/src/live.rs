@@ -14,8 +14,33 @@ use mtx_core::{
 
 #[derive(Subcommand)]
 pub enum LiveCommand {
+    /// Inspect shared fee budgets and unresolved reservations.
+    RiskStatus,
+    /// Migrate fee budgets while held, retaining costs. Update launch configuration before restart.
+    RiskConfigure {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        expected_sequence: u64,
+    },
+    /// Renew an expired run while risk is held. Costs and submission counts are retained.
+    RiskRenewRun {
+        #[arg(long)]
+        wallet: String,
+        #[arg(long)]
+        expected_sequence: u64,
+        #[arg(long)]
+        duration_ms: u64,
+    },
+    /// Durably block ordinary fee admission. Reserved host exits remain available.
+    RiskHold,
+    /// Release the operator fee hold. Accounting faults remain held.
+    RiskResume,
     /// Every strategy: its state, position, PnL, steps and skipped steps.
     Status,
+    /// The markets the runtime watches without trading them
+    /// (`control.watch`): tick, lot, fees.
+    Markets,
     /// Stop stepping a strategy, or every one. Its resting orders are
     /// cancelled and its position kept, unless told otherwise.
     Pause {
@@ -28,6 +53,8 @@ pub enum LiveCommand {
         #[arg(long)]
         flatten: bool,
     },
+    /// Advance setup; other lifecycle holds remain in force.
+    Setup { name: String },
     /// Step a paused strategy again, or every paused one.
     Resume {
         /// The strategy (default: every paused one).
@@ -38,6 +65,14 @@ pub enum LiveCommand {
         name: String,
         /// The mandate file.
         mandate: PathBuf,
+    },
+    /// Swap a strategy's component for a new build: same name, key and
+    /// mandate, no runtime restart. The old one comes back if the new one
+    /// doesn't start.
+    Upgrade {
+        name: String,
+        /// The new component (`bot.wasm`), as the node's runtime reads it.
+        component: PathBuf,
     },
     /// Start a strategy component under a mandate, with its own key. It
     /// begins paused unless `--run`.
@@ -50,9 +85,25 @@ pub enum LiveCommand {
         /// The keypair file it trades with.
         #[arg(long)]
         key: PathBuf,
-        /// A file holding Phoenix's `/exchange` response.
+        /// A file holding Phoenix's `/exchange` response: a perp strategy's.
+        #[arg(long, required_unless_present = "pool")]
+        exchange: Option<PathBuf>,
+        /// A pool it trades (`orca:amm:<address>`, `raydium:amm:<address>`),
+        /// once each: a strategy on pools, in a shadow run only. `--symbol`
+        /// is then what it counts in (`SOL`).
+        #[arg(long, requires = "paper_base")]
+        pool: Vec<mtx_core::mandate::MarketRef>,
+        /// What a strategy on pools holds on paper, in its symbol.
+        #[arg(long, requires = "pool")]
+        paper_base: Option<f64>,
+        /// A pool that moved this many bps since its last step is its
+        /// step's trigger.
+        #[arg(long, requires = "pool", default_value_t = 10.0)]
+        trigger_bps: f64,
+        /// The family of strategies it is a variant of (`book-maker`): what
+        /// a sidecar groups strategies by.
         #[arg(long)]
-        exchange: PathBuf,
+        family: Option<String>,
         /// Its market, as Phoenix names it (`SOL`).
         #[arg(long)]
         symbol: String,
@@ -77,7 +128,7 @@ pub enum LiveCommand {
     Kill,
     /// Follow the runtime's events as they happen, from its event socket
     /// (its configuration's `control.events`): what a sidecar reads
-    /// (`docs/sidecar.md`). `--json` prints each line as the runtime sent
+    /// (`docs/reference/sidecar.md`). `--json` prints each line as the runtime sent
     /// it.
     Watch {
         /// The event socket.
@@ -118,6 +169,29 @@ pub fn run(socket: &Path, command: LiveCommand, json: bool) -> Result<()> {
                     feed.slot, feed.behind, feed.dropped
                 );
                 print!("{}", table(&strategies));
+            }
+            Ok(())
+        }
+        Reply::Risk { risk } => {
+            println!("{}", serde_json::to_string_pretty(&risk)?);
+            Ok(())
+        }
+        Reply::Markets { markets } => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&markets)?);
+            } else {
+                println!("{} watched markets", markets.len());
+                for m in &markets {
+                    println!(
+                        "  {:<24} tick {:<12} lot {:<10} maker {:+.2} bp  taker {:+.2} bp{}",
+                        m.instrument.to_string(),
+                        m.tick,
+                        m.lot,
+                        m.maker_fee_bps,
+                        m.taker_fee_bps,
+                        if m.active { "" } else { "  (not trading)" }
+                    );
+                }
             }
             Ok(())
         }
@@ -199,6 +273,23 @@ fn watch(socket: &Path, json: bool) -> Result<()> {
                 format!("{strategy}: step at {slot} skipped, the one before still ran")
             }
             Event::Stopped { strategy, why } => format!("{strategy}: stopped: {why}"),
+            Event::State {
+                strategy, state, ..
+            } => match state {
+                StrategyState::Starting { why } => format!("{strategy}: starting: {why}"),
+                StrategyState::Running => format!("{strategy}: running"),
+                StrategyState::Paused { holds, why } => {
+                    let by: Vec<String> = holds
+                        .iter()
+                        .map(|hold| format!("{hold:?}").to_lowercase())
+                        .collect();
+                    format!("{strategy}: paused by {}: {why}", by.join(", "))
+                }
+                StrategyState::Stopped { cause, why } => {
+                    let cause = format!("{cause:?}").to_lowercase();
+                    format!("{strategy}: stopped ({cause}): {why}")
+                }
+            },
             Event::Fate {
                 strategy,
                 signature,
@@ -217,6 +308,72 @@ fn watch(socket: &Path, json: bool) -> Result<()> {
             Event::Lagged { dropped } => {
                 format!("lagged: {dropped} events lost; run `mtx live status`")
             }
+            Event::Touch {
+                symbol,
+                index,
+                best_bid,
+                best_bid_size,
+                best_ask,
+                best_ask_size,
+                ..
+            } => {
+                let side = |p: &Option<f64>, s: &Option<f64>| match (p, s) {
+                    (Some(p), Some(s)) => format!("{s}@{p}"),
+                    (Some(p), None) => format!("{p}"),
+                    _ => "–".to_string(),
+                };
+                format!(
+                    "{symbol}: {} / {} (index {index})",
+                    side(best_bid, best_bid_size),
+                    side(best_ask, best_ask_size)
+                )
+            }
+            Event::Quote {
+                symbol,
+                best_bid,
+                best_ask,
+                mark,
+                ..
+            } => {
+                let side = |p: &Option<f64>| p.map_or("–".to_string(), |p| format!("{p}"));
+                format!(
+                    "{symbol}: {} / {} (mark {mark})",
+                    side(best_bid),
+                    side(best_ask)
+                )
+            }
+            Event::Pool {
+                venue,
+                address,
+                written_slot,
+                mid,
+                fee_bps,
+                sells,
+                buys,
+                read_us,
+                ..
+            } => format!(
+                "{venue} pool {address}: {mid} at a {fee_bps} bp fee, written in slot \
+                 {written_slot}, {} rungs down and {} up, read in {read_us} us",
+                sells.len(),
+                buys.len()
+            ),
+            Event::Obligation {
+                address,
+                debt_usd,
+                limit_usd,
+                written_slot,
+                ..
+            } => format!(
+                "obligation {address}: ${debt_usd:.0} of debt against a limit of \
+                 ${limit_usd:.0}, written in slot {written_slot}"
+            ),
+            Event::Reserve {
+                address,
+                mint,
+                price,
+                ..
+            } => format!("reserve {address} of {mint}: ${price}"),
         };
         println!("{text}");
     }
@@ -340,6 +497,7 @@ fn latency(control: &Path, events: &Path, seconds: u64, json: bool) -> Result<()
 fn to_request(command: LiveCommand) -> Result<Command> {
     Ok(match command {
         LiveCommand::Status => Command::Status,
+        LiveCommand::Markets => Command::Markets,
         LiveCommand::Watch { .. } | LiveCommand::Latency { .. } => {
             unreachable!("reads events, sends no command")
         }
@@ -355,6 +513,7 @@ fn to_request(command: LiveCommand) -> Result<Command> {
                 _ => OnPause::Cancel,
             },
         },
+        LiveCommand::Setup { name } => Command::Setup { name },
         LiveCommand::Resume { name } => Command::Resume { name },
         LiveCommand::Mandate { name, mandate } => Command::Mandate {
             name,
@@ -366,6 +525,10 @@ fn to_request(command: LiveCommand) -> Result<Command> {
             mandate,
             key,
             exchange,
+            pool,
+            paper_base,
+            trigger_bps,
+            family,
             symbol,
             slots_per_step,
             run,
@@ -377,14 +540,57 @@ fn to_request(command: LiveCommand) -> Result<Command> {
             component: absolute(&component)?,
             mandate: load_mandate(&mandate)?,
             keypair: absolute(&key)?,
-            exchange: absolute(&exchange)?,
+            exchange: match &exchange {
+                Some(exchange) => absolute(exchange)?,
+                None => PathBuf::new(),
+            },
             symbol,
             slots_per_step,
             run,
             close_on_breach,
             shadow,
+            pools: paper_base.map(|paper_base| mtx_core::control::PoolsSpec {
+                roundtrip: None,
+                inventory: None,
+                venues: pool,
+                paper_base,
+                trigger_bps,
+            }),
+            family,
         }),
         LiveCommand::Remove { name } => Command::Remove { name },
+        LiveCommand::Upgrade { name, component } => Command::Upgrade { name, component },
+        LiveCommand::RiskStatus => Command::RiskStatus,
+        LiveCommand::RiskConfigure {
+            config,
+            expected_sequence,
+        } => {
+            use std::io::Read;
+            // 128 bounded scope names per map fit within 64 KiB.
+            const CONFIG_BYTES_MAX: u64 = 64 * 1024;
+            let mut bytes = Vec::new();
+            std::fs::File::open(&config)?
+                .take(CONFIG_BYTES_MAX + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > CONFIG_BYTES_MAX {
+                bail!("risk configuration exceeds 64 KiB");
+            }
+            Command::RiskConfigure {
+                expected_sequence,
+                config: Box::new(serde_json::from_slice(&bytes)?),
+            }
+        }
+        LiveCommand::RiskRenewRun {
+            wallet,
+            expected_sequence,
+            duration_ms,
+        } => Command::RiskRenewRun {
+            wallet,
+            expected_sequence,
+            duration_ms,
+        },
+        LiveCommand::RiskHold => Command::RiskHold { held: true },
+        LiveCommand::RiskResume => Command::RiskHold { held: false },
         LiveCommand::Kill => Command::Kill,
     })
 }
@@ -412,8 +618,9 @@ fn table(strategies: &[StrategyStatus]) -> String {
         let (state, why) = match (&s.state, s.shadow) {
             (StrategyState::Running, false) => ("running", ""),
             (StrategyState::Running, true) => ("shadow", ""),
-            (StrategyState::Paused { why }, _) => ("paused", why.as_str()),
-            (StrategyState::Stopped { why }, _) => ("stopped", why.as_str()),
+            (StrategyState::Starting { why }, _) => ("starting", why.as_str()),
+            (StrategyState::Paused { why, .. }, _) => ("paused", why.as_str()),
+            (StrategyState::Stopped { why, .. }, _) => ("stopped", why.as_str()),
         };
         let step_ms = s.last_step_ms.map_or("-".to_string(), |ms| ms.to_string());
         out.push_str(&format!(
@@ -457,8 +664,10 @@ mod tests {
     #[test]
     fn a_table_says_why_a_strategy_isnt_running() {
         let status = StrategyStatus {
+            setup: None,
             name: "carry".into(),
             state: StrategyState::Paused {
+                holds: vec![mtx_core::control::Hold::Kill],
                 why: "the kill switch".into(),
             },
             symbol: "SOL".into(),
@@ -476,6 +685,9 @@ mod tests {
             position: Some(0.5),
             pnl: None,
             drawdown: None,
+            since_ms: None,
+            family: None,
+            component: None,
         };
         let table = table(&[status]);
         assert!(table.contains("paused"), "{table}");

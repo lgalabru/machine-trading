@@ -1,6 +1,8 @@
 //! Shared logic for the mtx Solana trading benchmark.
 
 pub mod actors;
+pub mod amm;
+pub mod backrun;
 pub mod carry;
 pub mod chain;
 pub mod crank;
@@ -14,6 +16,7 @@ pub mod keeper;
 pub mod keys;
 pub mod latent;
 pub mod lending;
+pub mod liquidation_flash;
 pub mod making;
 pub mod market;
 pub mod obligations;
@@ -22,22 +25,30 @@ pub mod oracles;
 pub mod orders;
 pub mod perp;
 pub mod phoenix;
+pub mod pools;
 pub mod raw;
 pub mod recipe;
 pub mod replay;
 pub mod risk;
+pub mod saved_anchors;
 pub mod scenario;
 pub mod scenario_v2;
-pub mod scoring_v2;
+pub mod scope;
+pub mod scoring;
 pub mod session;
+mod session_checkpoint;
+mod session_workers;
 pub mod simulated;
 pub mod snapshot;
 pub mod spot;
 pub mod taking;
+pub mod thin_pools;
+pub mod trigger;
 pub mod txlayer;
 pub use mtx_runtime::venue;
 pub mod versions;
 pub mod wasm;
 pub mod weekend;
+pub mod weekend_measured;
 
 pub use error::{Error, Result};

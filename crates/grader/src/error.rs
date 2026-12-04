@@ -4,6 +4,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("session checkpoint: {0}")]
+    Checkpoint(String),
+    #[error("session worker: {0}")]
+    SessionWorker(#[from] tokio::task::JoinError),
     #[error(transparent)]
     Kit(#[from] mtx_kit::Error),
     #[error(transparent)]
@@ -87,9 +91,19 @@ pub enum Error {
     /// Two runs of the same grade disagreed (see [`crate::replay`]).
     #[error("the grade didn't replay: {0}")]
     Replay(String),
-    /// Scoring v2 couldn't score a grade's sessions (see [`crate::scoring_v2`]).
-    #[error("scoring v2: {0}")]
-    ScoringV2(String),
+    /// Saved anchor sessions that can't be saved, or can't stand in for this
+    /// grade's own (see [`crate::saved_anchors`]).
+    #[error("saved anchors: {0}")]
+    SavedAnchors(String),
+    /// A grader running as root was asked to run a bot as a bot user the
+    /// machine doesn't have: the bot would run as root.
+    #[error(
+        "bot user {0} doesn't exist: a grader running as root runs each session's bot as its own user (bench/ci/setup.sh creates them)"
+    )]
+    MissingBotUser(String),
+    /// Scoring couldn't score a grade's sessions (see [`crate::scoring`]).
+    #[error("scoring: {0}")]
+    Scoring(String),
     #[error("invalid scenario {}: {reason}", path.display())]
     InvalidScenario { path: PathBuf, reason: String },
     #[error("invalid market calibration {}: {reason}", path.display())]
@@ -121,6 +135,13 @@ pub enum Error {
         "the machine was too loaded to run these sessions on time, so they can't be scored: {0}; rerun on an idle machine"
     )]
     Degraded(String),
+    /// An anchor (the reference or the informed bot) crashed, breached or
+    /// overran turns: the bot can't be scored against it. Not the machine's
+    /// load: sessions run on no clock.
+    #[error(
+        "{0}: the anchor didn't run cleanly, so the bot can't be scored against it; its session logs say why"
+    )]
+    AnchorBroken(String),
     #[error(
         "{0} is not calibrated: run `mtx calibrate`, and keep the set's total reference PnL positive"
     )]

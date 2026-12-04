@@ -20,11 +20,14 @@
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    os::unix::{
+        fs::OpenOptionsExt,
+        net::{UnixListener, UnixStream},
+    },
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -36,7 +39,9 @@ use mtx_core::{
         OnPause, Reply, StrategyState, StrategyStatus,
     },
     events::{Event, PauseReason, Side as EventSide, StepTimings},
-    mandate::{InstrumentRef, Observed},
+    feed::Address,
+    lifecycle::{Cures, Hold, Lifecycle, StopCause},
+    mandate::{MarketRef, Observed},
 };
 use mtx_kit::chain::RpcChainClient;
 use serde::{Deserialize, Serialize};
@@ -62,6 +67,9 @@ pub struct ControlConfig {
     pub socket: PathBuf,
     /// The desired state, rewritten on every change and read at start.
     pub state: PathBuf,
+    /// Mandatory shared fee admission for live sends. Shadow runs need none.
+    #[serde(default)]
+    pub risk: Option<super::risk::Config>,
     /// The node strategies send through and read what the cache doesn't
     /// hold from, and new strategies' accounts are backfilled from.
     pub rpc_url: String,
@@ -83,10 +91,42 @@ pub struct ControlConfig {
     #[serde(default)]
     pub cores: Option<Vec<usize>>,
     /// The Unix socket a sidecar reads the runtime's events on
-    /// ([`super::events`], `docs/sidecar.md`). A file already there is
+    /// ([`super::events`], `docs/reference/sidecar.md`). A file already there is
     /// removed first.
     #[serde(default)]
     pub events: Option<PathBuf>,
+    /// Exchanges' public prices, read as venues by every strategy
+    /// (`live::reference`): none by default.
+    #[serde(default)]
+    pub references: Vec<super::reference::ReferenceConfig>,
+    /// Markets watched without trading them, each told as a `quote` and
+    /// its trades (`live::watching`): none by default.
+    #[serde(default)]
+    pub watch: Option<super::watching::WatchConfig>,
+    /// Pools watched without trading them, each told as a `pool` when a
+    /// write changes it (`live::pools`): none by default.
+    #[serde(default)]
+    pub pools: Option<super::pools::PoolsConfig>,
+    /// Whether the node has an account index, so that a strategy's own
+    /// reads may list accounts by owner (`live::bot::SCANS`). Without one
+    /// each such read makes the node read every account: refused.
+    #[serde(default)]
+    pub rpc_scans: bool,
+    /// Optional endpoint for declared balance accounts. Defaults to the main RPC.
+    /// Batched address reads require no account index or owner-wide scans.
+    #[serde(default)]
+    pub inventory_rpc_url: Option<String>,
+    /// Dedicated balance worker intervals, including idle portfolio refreshes.
+    #[serde(default)]
+    pub balance_polling: mtx_kit::chain::inventory::service::Config,
+    /// Optional transaction-history reader, separate from the low-latency send node.
+    #[serde(default)]
+    pub receipt_rpc_url: Option<String>,
+    /// Lending obligations watched without touching them, each told as an
+    /// `obligation` and its reserves' prices as `reserve`
+    /// (`live::lending`): none by default.
+    #[serde(default)]
+    pub lending: Option<super::lending::LendingConfig>,
 }
 
 /// Four: a step is a fraction of a millisecond of one core, and four let
@@ -161,6 +201,18 @@ struct Stored {
     /// The component's SHA-256 when it was added: one that changed since
     /// isn't restarted.
     component_sha256: String,
+    /// Who held it paused, and why: a restart brings it back under the
+    /// same holds, so a breach or the kill switch outlives the process.
+    /// Absent from a state written before the holds: `spec.run` says then
+    /// whether the operator held it.
+    #[serde(default)]
+    holds: BTreeMap<Hold, String>,
+}
+
+/// What the desired state kept of a strategy a restart brings back.
+struct Restored {
+    component_sha256: String,
+    holds: BTreeMap<Hold, String>,
 }
 
 /// The parts of the runtime a strategy reads its market through.
@@ -175,6 +227,9 @@ pub struct Shared {
     pub blockhash: Arc<super::blockhash::LatestBlockhash>,
     /// Market readings, shared across strategies.
     pub readings: Arc<super::bot::Readings>,
+    /// The exchanges' latest prices (`control.references`), as every
+    /// strategy reads them.
+    pub references: Arc<super::reference::Latest>,
 }
 
 /// What the strategies' thread starts with besides the configuration.
@@ -190,7 +245,10 @@ pub struct Inputs {
 
 /// Start the strategies' thread: restore the desired state, then step the
 /// running strategies on `slots`, and serve commands on the socket.
-pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<(), String> {
+pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<std::thread::JoinHandle<()>, String> {
+    if let Some(tpu) = &config.tpu {
+        tpu.validate()?;
+    }
     let Inputs {
         shared,
         slots,
@@ -198,12 +256,24 @@ pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<(), String> {
     } = inputs;
     std::fs::create_dir_all(&config.logs).map_err(|e| format!("{}: {e}", config.logs.display()))?;
     let (commands, received) = mpsc::channel(COMMANDS_WAITING_MAX);
-    listen(&config.socket, commands.clone())?;
+    let connections = Arc::new(super::stopping::Connections::default());
+    listen(&config.socket, commands.clone(), connections.clone())?;
     if let Some(socket) = &config.events {
-        super::events::listen(socket, shared.events.clone(), commands.clone())?;
+        super::events::listen(
+            socket,
+            shared.events.clone(),
+            commands.clone(),
+            connections.clone(),
+        )?;
     }
+    super::reference::spawn(
+        &config.references,
+        shared.references.clone(),
+        &config.logs,
+        &connections,
+    )?;
     let sockets = (config.socket.clone(), config.events.clone());
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("mtx-live-strategies".into())
         .spawn(move || {
             let runtime = match strategies_runtime(&config) {
@@ -219,8 +289,8 @@ pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<(), String> {
                         match super::tpu::Tpu::start(tpu, &config.rpc_url, events).await {
                             Ok(tpu) => Some(Arc::new(tpu)),
                             Err(error) => {
-                                // Strategies still run, sending through the RPC.
-                                tracing::error!(%error, "the TPU client didn't start; sends go through the RPC");
+                                // Shadow work continues; live sends refuse missing transport.
+                                tracing::error!(%error, "the TPU client did not start; live sends are refused");
                                 None
                             }
                         }
@@ -229,6 +299,9 @@ pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<(), String> {
                 };
                 let mut manager = Manager::new(config, shared, tpu);
                 manager.restore().await;
+                manager.start_watching().await;
+                manager.start_pools().await;
+                manager.start_lending().await;
                 manager.serve(slots, received).await;
             });
             // The commands' receiver is gone with the manager: the
@@ -237,9 +310,15 @@ pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<(), String> {
             if let Some(events) = &sockets.1 {
                 wake(events);
             }
+            // Every connection shut and every socket thread joined: a
+            // sidecar's kept connection sees the runtime close it.
+            let left = connections.stop();
+            if left > 0 {
+                tracing::error!(left, "socket threads still ran after the strategies stopped");
+            }
         })
         .map_err(|e| format!("the strategies' thread: {e}"))?;
-    Ok(())
+    Ok(thread)
 }
 
 /// The strategies' async runtime: its worker threads, pinned to the cores
@@ -267,7 +346,11 @@ type Request = super::events::Request;
 /// Take commands on `socket`, on threads of their own, and hand each to
 /// the manager. A connection may carry many commands, each answered before
 /// the next is read: a sidecar connects once.
-fn listen(socket: &Path, commands: mpsc::Sender<Request>) -> Result<(), String> {
+fn listen(
+    socket: &Path,
+    commands: mpsc::Sender<Request>,
+    connections: Arc<super::stopping::Connections>,
+) -> Result<(), String> {
     match std::fs::remove_file(socket) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -278,12 +361,13 @@ fn listen(socket: &Path, commands: mpsc::Sender<Request>) -> Result<(), String> 
     // sees them gone and ends ([`wake`]).
     let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
     let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    std::thread::Builder::new()
-        .name("mtx-live-control".into())
-        .spawn(move || {
+    let kept = connections.clone();
+    connections
+        .spawn("mtx-live-control", move || {
+            let connections = kept;
             loop {
                 let accepted = listener.accept();
-                if commands.is_closed() {
+                if commands.is_closed() || connections.stopped() {
                     return;
                 }
                 match accepted {
@@ -295,17 +379,27 @@ fn listen(socket: &Path, commands: mpsc::Sender<Request>) -> Result<(), String> 
                             );
                             continue;
                         }
+                        let kept = match connections.keep(&stream) {
+                            Ok(kept) => kept,
+                            Err(error) => {
+                                tracing::warn!(%error, "a control connection can't be kept");
+                                continue;
+                            }
+                        };
                         open.fetch_add(1, Ordering::AcqRel);
-                        let (commands, open) = (commands.clone(), open.clone());
-                        let spawned = std::thread::Builder::new()
-                            .name("mtx-live-control-connection".into())
-                            .spawn(move || {
-                                if let Err(error) = answer(stream, &commands) {
-                                    tracing::warn!(%error, "a control connection failed");
-                                }
-                                open.fetch_sub(1, Ordering::AcqRel);
-                            });
+                        let (commands, opened) = (commands.clone(), open.clone());
+                        let spawned = connections.spawn("mtx-live-control-connection", move || {
+                            if let Err(error) = answer(stream, &commands) {
+                                tracing::warn!(%error, "a control connection failed");
+                            }
+                            // Shut for the peer too, whichever side ended it.
+                            drop(kept);
+                            opened.fetch_sub(1, Ordering::AcqRel);
+                        });
                         if let Err(error) = spawned {
+                            // The connection went with the thread that
+                            // never ran: it no longer counts.
+                            open.fetch_sub(1, Ordering::AcqRel);
                             tracing::warn!(%error, "a control connection's thread didn't start");
                         }
                     }
@@ -369,11 +463,17 @@ fn stopped() -> Reply {
 
 /// One strategy the runtime runs.
 struct Strategy {
+    _balances: Option<watch::Receiver<Option<mtx_kit::chain::inventory::service::Update>>>,
+    setup_cancelled: Arc<AtomicBool>,
+    setup_interrupt: watch::Sender<bool>,
     spec: AddStrategy,
     component_sha256: String,
     authority: Pubkey,
     keypair: Arc<Keypair>,
-    reader: PerpReader,
+    /// How its perp market is read. `None` for a strategy on pools.
+    reader: Option<PerpReader>,
+    /// The pools it trades, read once, for a strategy on pools.
+    pools: Option<Arc<Vec<crate::venue::amm::Pool>>>,
     /// The slot its market is read at: its step's.
     slot: Arc<AtomicU64>,
     cap: f64,
@@ -384,6 +484,24 @@ struct Strategy {
     stats: Arc<Mutex<Stats>>,
 }
 
+impl Strategy {
+    fn interrupt_setup(&self) {
+        self.setup_cancelled.store(true, Ordering::Release);
+        self.setup_interrupt.send_replace(true);
+    }
+
+    fn invalidate_setup_result(&self) -> Done {
+        let mut stats = lock(&self.stats);
+        stats.setup_generation = stats
+            .setup_generation
+            .checked_add(1)
+            .ok_or_else(|| invalid("setup generation exhausted".into()))?;
+        stats.setup_running = false;
+        stats.setup_result = None;
+        Ok(())
+    }
+}
+
 struct Inner {
     /// `None` if it couldn't start: a component that changed or didn't
     /// load. It is kept so that the desired state still holds it.
@@ -392,11 +510,22 @@ struct Inner {
     k: u64,
     /// What the enforcer has seen of it under its current mandate.
     observed: Observed,
+    /// Its market's trades, read each step into `market.tape`. `None` if
+    /// the exchange file couldn't be read for them: it steps on, blind to
+    /// the tape.
+    tape: Option<super::journal::TapeReader>,
+    /// A strategy on pools: its pools, read each step for its paper
+    /// wallet and its trigger.
+    pool_reads: Option<super::pooldesk::PoolReads>,
 }
 
 #[derive(Debug, Clone)]
 struct Stats {
-    state: StrategyState,
+    setup_generation: u64,
+    setup_running: bool,
+    setup_result: Option<mtx_core::setup::Status>,
+    /// Who holds it and whether it stopped: its state is derived.
+    life: Lifecycle,
     steps: u64,
     skipped: u64,
     /// The slot its next step is due at.
@@ -411,11 +540,40 @@ struct Stats {
     drawdown: Option<f64>,
 }
 
-/// What a strategy is started with, apart from the manager: cloned onto
-/// a task, so that an `add`'s slow work (its files, its accounts from the
-/// node, its component) doesn't hold the other strategies' steps.
+impl Stats {
+    /// A strategy just added: paused until its component starts, nothing
+    /// stepped or sent yet.
+    fn added() -> Self {
+        Self {
+            setup_generation: 0,
+            setup_running: false,
+            setup_result: None,
+            life: Lifecycle::added(false, now_ms()),
+            steps: 0,
+            skipped: 0,
+            due: 0,
+            last_step_ms: None,
+            sends_landed: 0,
+            sends_failed: 0,
+            last_send_error: None,
+            last_slot: None,
+            position: None,
+            pnl: None,
+            drawdown: None,
+        }
+    }
+}
+
+/// Keep trusted host exits separate from guest order transport.
+struct HostedTransports {
+    orders: Option<Arc<dyn mtx_kit::chain::ChainClient>>,
+    exits: Option<Arc<dyn mtx_kit::chain::ChainClient>>,
+}
+
+/// Startup context keeps slow account reads outside other strategies' steps.
 #[derive(Clone)]
 struct Ctx {
+    risk: Result<Option<Arc<std::sync::Mutex<super::risk::Authority>>>, String>,
     config: ControlConfig,
     shared: Shared,
     tpu: Option<Arc<super::tpu::Tpu>>,
@@ -425,25 +583,112 @@ impl Ctx {
     /// Read `spec`'s files and accounts, and start its component: the
     /// strategy, paused unless it runs, or stopped if its component didn't
     /// start (kept, so the desired state still holds it). `restored` is
-    /// the component's hash when the desired state brings it back.
+    /// what the desired state kept of it, when a restart brings it back.
     async fn prepare(
         &self,
         spec: AddStrategy,
-        restored: Option<String>,
+        restored: Option<Restored>,
         slot: u64,
     ) -> Result<Strategy, ControlError> {
-        let (cap, max_drawdown) = limits(&spec.mandate, &spec.symbol).map_err(invalid)?;
+        // Before any file is read.
+        spec_limits(&spec).map_err(invalid)?;
         let component =
             std::fs::read(&spec.component).map_err(|e| unreadable(&spec.component, e))?;
         let component_sha256 = format!("{:x}", Sha256::digest(&component));
-        let keypair =
-            read_keypair(&spec.keypair).map_err(|e| ControlError::new(ErrorCode::Unreadable, e))?;
+        let keypair = super::read_keypair(&spec.keypair)
+            .map_err(|e| ControlError::new(ErrorCode::Unreadable, e))?;
         let authority = solana_signer::Signer::pubkey(&keypair);
+        let market = match &spec.pools {
+            Some(pools) => self.prepare_pools(&spec, pools, authority).await?,
+            None => self.prepare_perp(&spec, &authority).await?,
+        };
+        let balances = self
+            .subscribe_balances(&spec, authority)
+            .await
+            .map_err(invalid)?;
+        let strategy = Strategy {
+            _balances: balances,
+            component_sha256: component_sha256.clone(),
+            setup_cancelled: Arc::new(AtomicBool::new(false)),
+            setup_interrupt: watch::channel(false).0,
+            authority,
+            keypair: Arc::new(keypair),
+            reader: market.reader,
+            pools: market.pools,
+            slot: Arc::new(AtomicU64::new(slot)),
+            cap: market.cap,
+            max_drawdown: market.max_drawdown,
+            inner: Arc::new(tokio::sync::Mutex::new(Inner {
+                bot: None,
+                k: 0,
+                observed: Observed::default(),
+                tape: market.tape,
+                pool_reads: market.pool_reads,
+            })),
+            stats: Arc::new(Mutex::new(Stats::added())),
+            spec: spec.clone(),
+        };
+        let (kept_hash, kept_holds) = match restored {
+            Some(restored) => (Some(restored.component_sha256), restored.holds),
+            None => (None, BTreeMap::new()),
+        };
+        let started = match kept_hash {
+            Some(hash) if hash != component_sha256 => Err((
+                StopCause::Changed,
+                format!(
+                    "its component changed since it was added (sha256 {hash}, now {component_sha256})"
+                ),
+            )),
+            _ => self
+                .start_bot(&spec, &strategy, slot)
+                .await
+                .map_err(|why| (StopCause::Start, why)),
+        };
+        // It comes back under the holds a restart kept. With none kept
+        // (a new add, or a state written before the holds), `run` says
+        // whether the operator holds it.
+        let now = now_ms();
+        let mut life = match kept_holds.is_empty() {
+            true => Lifecycle::added(spec.run, now),
+            false => Lifecycle::restored(kept_holds, now),
+        };
+        if spec.mandate.setup.is_some() && !spec.shadow {
+            life.hold(Hold::Setup, "deployment inventory must be verified", now);
+        }
+        match started {
+            Ok(bot) => {
+                strategy.inner.lock().await.bot = Some(bot);
+                let mut stats = lock(&strategy.stats);
+                stats.due = slot;
+                stats.life = life;
+            }
+            Err((cause, why)) => {
+                // Kept, stopped, so the desired state still holds it: the
+                // add is done, and the event says it can't step.
+                self.shared.events.emit(Event::Stopped {
+                    strategy: spec.name.clone(),
+                    why: why.clone(),
+                });
+                life.stop(cause, why, now);
+                lock(&strategy.stats).life = life;
+            }
+        }
+        Ok(strategy)
+    }
+
+    /// A perp strategy's market: its limits under the mandate, its reader
+    /// with its accounts watched and read, and its tape.
+    async fn prepare_perp(
+        &self,
+        spec: &AddStrategy,
+        authority: &Pubkey,
+    ) -> Result<PreparedMarket, ControlError> {
+        let (cap, max_drawdown) = limits(&spec.mandate, &spec.symbol).map_err(invalid)?;
         let exchange =
             std::fs::read_to_string(&spec.exchange).map_err(|e| unreadable(&spec.exchange, e))?;
         let exchange =
             serde_json::from_str(&exchange).map_err(|e| unreadable(&spec.exchange, e))?;
-        let reader = PerpReader::new(exchange, &spec.symbol, &authority).map_err(invalid)?;
+        let reader = PerpReader::new(exchange, &spec.symbol, authority).map_err(invalid)?;
         // A shadow run's key may have no account on the venue: flat, since
         // it sends nothing.
         let reader = match spec.shadow {
@@ -453,63 +698,213 @@ impl Ctx {
         self.backfill(&reader)
             .await
             .map_err(|e| ControlError::new(ErrorCode::StartFailed, e))?;
-        let strategy = Strategy {
-            component_sha256: component_sha256.clone(),
-            authority,
-            keypair: Arc::new(keypair),
-            reader,
-            slot: Arc::new(AtomicU64::new(slot)),
+        let tape = match self.tape_reader(spec) {
+            Ok(reader) => Some(reader),
+            Err(error) => {
+                tracing::warn!(strategy = spec.name, %error, "its market's tape can't be read; it steps without it");
+                None
+            }
+        };
+        Ok(PreparedMarket {
             cap,
             max_drawdown,
-            inner: Arc::new(tokio::sync::Mutex::new(Inner {
-                bot: None,
-                k: 0,
-                observed: Observed::default(),
-            })),
-            stats: Arc::new(Mutex::new(Stats {
-                state: StrategyState::Paused {
-                    why: "added".into(),
-                },
-                steps: 0,
-                skipped: 0,
-                due: 0,
-                last_step_ms: None,
-                sends_landed: 0,
-                sends_failed: 0,
-                last_send_error: None,
-                last_slot: None,
-                position: None,
-                pnl: None,
-                drawdown: None,
-            })),
-            spec: spec.clone(),
-        };
-        let state = match restored {
-            Some(hash) if hash != component_sha256 => Err(format!(
-                "its component changed since it was added (sha256 {hash}, now {component_sha256})"
-            )),
-            _ => self.start_bot(&spec, &strategy, slot).await,
-        };
-        match state {
-            Ok(bot) => {
-                strategy.inner.lock().await.bot = Some(bot);
-                let mut stats = lock(&strategy.stats);
-                stats.due = slot;
-                if spec.run {
-                    stats.state = StrategyState::Running;
+            reader: Some(reader),
+            pools: None,
+            tape,
+            pool_reads: None,
+        })
+    }
+
+    fn risk_authority(&self) -> Result<Arc<Mutex<super::risk::Authority>>, ControlError> {
+        self.risk
+            .as_ref()
+            .map_err(|error| invalid(error.clone()))?
+            .clone()
+            .ok_or_else(|| invalid("live pools require risk authority".into()))
+    }
+
+    /// A pool strategy's market: its pools, read once from the node, and
+    /// what reads them each step. It holds `paper_base` on paper.
+    async fn prepare_pools(
+        &self,
+        spec: &AddStrategy,
+        pools_spec: &mtx_core::control::PoolsSpec,
+        wallet: Pubkey,
+    ) -> Result<PreparedMarket, ControlError> {
+        let chain: Arc<dyn mtx_kit::chain::ChainClient> = Arc::new(RpcChainClient::with_timeout(
+            &self.config.rpc_url,
+            BACKFILL_TIMEOUT,
+        ));
+        let pools = super::pooldesk::pools(&*chain, &pools_spec.venues)
+            .await
+            .map_err(|e| ControlError::new(ErrorCode::StartFailed, e))?;
+        if !spec.shadow {
+            match (&pools_spec.roundtrip, &pools_spec.inventory) {
+                (Some(_), None) => super::roundtrip::validate_pools(&pools).map_err(invalid)?,
+                (None, Some(profile)) => {
+                    if profile.cycle.wallet != wallet.to_bytes() {
+                        return Err(invalid(
+                            "inventory profile wallet differs from signer".into(),
+                        ));
+                    }
+                    super::inventory_route::validate_pools(
+                        &pools,
+                        &profile.cycle,
+                        Pubkey::new_from_array(profile.bridge_mint),
+                    )
+                    .map_err(invalid)?;
+                }
+                _ => {
+                    return Err(invalid(
+                        "live pools require exactly one execution profile".into(),
+                    ));
                 }
             }
-            Err(why) => {
-                // Kept, stopped, so the desired state still holds it: the
-                // add is done, and the event says it can't step.
-                self.shared.events.emit(Event::Stopped {
-                    strategy: spec.name.clone(),
-                    why: why.clone(),
-                });
-                lock(&strategy.stats).state = StrategyState::Stopped { why };
-            }
         }
-        Ok(strategy)
+        let pools = Arc::new(pools);
+        let mut reads = super::pooldesk::PoolReads::new(pools.clone(), chain, pools_spec.clone());
+        if !spec.shadow {
+            reads = reads.funded(wallet, self.risk_authority()?);
+        }
+        let (cap, max_drawdown) = spec_limits(spec).map_err(invalid)?;
+        Ok(PreparedMarket {
+            cap,
+            max_drawdown,
+            reader: None,
+            pools: Some(pools.clone()),
+            tape: None,
+            pool_reads: Some(reads),
+        })
+    }
+
+    /// Start a pool strategy's component: a seat on each pool through the
+    /// shadow chain, and the paper wallet at the pools' prices now.
+    async fn start_pool_bot(
+        &self,
+        spec: &AddStrategy,
+        strategy: &Strategy,
+        pools: &[crate::venue::amm::Pool],
+        log: std::fs::File,
+        clock: Clock,
+        end_slot: u64,
+    ) -> Result<WasmBot, String> {
+        let pools_spec = spec
+            .pools
+            .as_ref()
+            .expect("a pool strategy has its pools' spec");
+        let sends = self
+            .sends(spec, solana_signer::Signer::pubkey(&strategy.keypair))?
+            .orders
+            .ok_or("a strategy on pools sends through a shadow chain")?;
+        // The wallet it starts with, from a reading of its own: the
+        // strategy's lock may be held by whoever starts it.
+        let chain: Arc<dyn mtx_kit::chain::ChainClient> = Arc::new(RpcChainClient::with_timeout(
+            &self.config.rpc_url,
+            BACKFILL_TIMEOUT,
+        ));
+        let shared = strategy
+            .pools
+            .clone()
+            .expect("a pool strategy has its pools");
+        let table_addresses = pools_spec
+            .roundtrip
+            .as_ref()
+            .map(|policy| policy.lookup_tables.as_slice())
+            .or_else(|| {
+                pools_spec
+                    .inventory
+                    .as_ref()
+                    .map(|profile| profile.lookup_tables.as_slice())
+            })
+            .unwrap_or_default();
+        let mut lookup_tables = Vec::with_capacity(table_addresses.len());
+        for address in table_addresses {
+            let address = address
+                .parse::<Pubkey>()
+                .map_err(|_| "invalid pool lookup table")?;
+            lookup_tables.push(
+                mtx_kit::chain::lookup::lookup_table(&*chain, &address)
+                    .await
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        let mut reads = super::pooldesk::PoolReads::new(shared, chain, pools_spec.clone());
+        let (mut wallet, _) = reads.step(strategy.slot.load(Ordering::Acquire)).await?;
+        let guard = if spec.shadow {
+            None
+        } else {
+            // Startup occurs before setup. Zero spendable inventory prevents
+            // treating the paper allocation as live funding during initialization.
+            wallet.base = 0.0;
+            wallet.quote = 0.0;
+            wallet.value_usd = 0.0;
+            let risk = self.risk_authority().map_err(|e| e.error)?;
+            let guard: Arc<dyn crate::venue::amm::ExecutionGuard> =
+                match (&pools_spec.roundtrip, &pools_spec.inventory) {
+                    (Some(policy), None) => super::roundtrip::Guard::new(
+                        *policy.clone(),
+                        pools,
+                        strategy.authority,
+                        risk,
+                    )?,
+                    (None, Some(profile)) => super::inventory_route::Guard::new(
+                        profile.cycle.clone(),
+                        profile.opening,
+                        Pubkey::new_from_array(profile.bridge_mint),
+                        pools,
+                        spec.name.clone(),
+                        risk,
+                    )?,
+                    _ => return Err("live pools require exactly one execution profile".into()),
+                };
+            Some(guard)
+        };
+        bot::start_pools(bot::PoolBotSpec {
+            guard,
+            lookup_tables,
+            component: &spec.component,
+            rpc_url: &self.config.rpc_url,
+            keypair: &strategy.keypair,
+            symbol: &spec.symbol,
+            mandate: &spec.mandate,
+            clock,
+            end_slot,
+            cap: strategy.cap,
+            max_drawdown: strategy.max_drawdown,
+            pools,
+            wallet,
+            log: Box::new(log),
+            sends,
+            reads: if !spec.shadow && pools_spec.inventory.is_some() {
+                Box::new(super::inventory_route::PositionReads {
+                    inner: self.reads(),
+                    risk: self.risk_authority().map_err(|error| error.error)?,
+                    wallet: strategy.authority,
+                    strategy: spec.name.clone(),
+                    context_path: pools_spec
+                        .inventory
+                        .as_ref()
+                        .and_then(|profile| profile.context_path.clone()),
+                })
+            } else {
+                self.reads()
+            },
+            references: (!self.config.references.is_empty())
+                .then(|| self.shared.references.clone()),
+            // Its steps are journaled; a pool has no book to fill on
+            // paper.
+            observer: Some(Arc::new(
+                super::journal::Journal::open(
+                    &self.config.logs,
+                    &spec.name,
+                    false,
+                    None,
+                    self.shared.events.clone(),
+                )?
+                .behind()?,
+            )),
+        })
+        .await
     }
 
     async fn start_bot(
@@ -533,6 +928,29 @@ impl Ctx {
             Some(_) => end_slot.saturating_sub(start_slot) / spec.slots_per_step,
             None => NO_TERM_STEPS,
         };
+        if let Some(pools) = &strategy.pools {
+            let clock = Clock {
+                seed: mtx_core::turns::scenario_seed(&spec.name),
+                steps,
+                slots_per_step: spec.slots_per_step,
+                start_slot,
+                vars: Vec::new(),
+                reports: mtx_kit::Reports::default(),
+                step_deadline: Some(Duration::from_millis(self.config.step_deadline_ms)),
+            };
+            return self
+                .start_pool_bot(spec, strategy, pools, log, clock, end_slot)
+                .await;
+        }
+        let reader = strategy
+            .reader
+            .clone()
+            .ok_or("a perp strategy reads its market")?;
+        // A shadow reads its strict paper book's position as its own.
+        let paper_position = spec
+            .shadow
+            .then(|| Arc::new(super::journal::PaperPosition::default()));
+        let transports = self.sends(spec, solana_signer::Signer::pubkey(&strategy.keypair))?;
         bot::start(BotSpec {
             component: &spec.component,
             rpc_url: &self.config.rpc_url,
@@ -546,19 +964,28 @@ impl Ctx {
                 slots_per_step: spec.slots_per_step,
                 start_slot,
                 vars: Vec::new(),
-                reports: mtx_kit::Reports::default(),
+                // The tape: its market's trades since its last step.
+                reports: mtx_kit::Reports {
+                    tape: true,
+                    ..mtx_kit::Reports::default()
+                },
                 step_deadline: Some(Duration::from_millis(self.config.step_deadline_ms)),
             },
             end_slot,
             cap: strategy.cap,
             max_drawdown: strategy.max_drawdown,
-            reader: strategy.reader.clone(),
+            reader,
             cache: self.shared.cache.clone(),
             slot: strategy.slot.clone(),
             readings: self.shared.readings.clone(),
             log: Box::new(log),
-            sends: self.sends(spec)?,
+            sends: transports.orders,
+            exit_sends: transports.exits,
+            paper_position: paper_position.clone(),
+            references: (!self.config.references.is_empty())
+                .then(|| self.shared.references.clone()),
             dispatch: self.dispatch(spec),
+            reads: self.reads(),
             observer: Some(Arc::new(
                 super::journal::Journal::open(
                     &self.config.logs,
@@ -567,20 +994,41 @@ impl Ctx {
                     Some(self.tape_reader(spec)?),
                     self.shared.events.clone(),
                 )?
+                .sharing_position_if(paper_position.clone())
                 .behind()?,
             )),
         })
         .await
     }
 
+    /// What answers a strategy's own reads of the node: within its step's
+    /// deadline, and never one that would scan the node's accounts unless
+    /// the configuration says it has an index.
+    fn reads(&self) -> Box<dyn crate::host::Reads> {
+        bot::LiveReads::boxed(
+            &self.config.rpc_url,
+            Some(Duration::from_millis(self.config.step_deadline_ms)),
+            self.config.rpc_scans,
+        )
+    }
+
     /// Where a strategy's journal reads its market's trades.
     fn tape_reader(&self, spec: &AddStrategy) -> Result<super::journal::TapeReader, String> {
-        let json = std::fs::read_to_string(&spec.exchange)
-            .map_err(|e| format!("{}: {e}", spec.exchange.display()))?;
+        self.tape_reader_for(&spec.exchange, &spec.symbol)
+    }
+
+    /// Where `symbol`'s trades are read, from the `/exchange` at `exchange`.
+    fn tape_reader_for(
+        &self,
+        exchange: &Path,
+        symbol: &str,
+    ) -> Result<super::journal::TapeReader, String> {
+        let json = std::fs::read_to_string(exchange)
+            .map_err(|e| format!("{}: {e}", exchange.display()))?;
         let venue = mtx_kit::venue::PhoenixVenue::from_json(&json)?;
         let market =
             mtx_kit::protocols::phoenix::eternal::PhoenixExchange::new(venue.exchange().clone())
-                .market(&spec.symbol)
+                .market(symbol)
                 .map_err(|e| e.to_string())?;
         Ok(super::journal::TapeReader::new(
             self.shared.watch.clone(),
@@ -602,47 +1050,217 @@ impl Ctx {
         }
     }
 
-    /// The chain a strategy's orders go through: nowhere in a shadow run,
-    /// the leaders' TPU when the runtime sends so, else the node's RPC.
+    /// Live deployments declare their funding and target accounts once.
+    async fn subscribe_balances(
+        &self,
+        spec: &AddStrategy,
+        owner: Pubkey,
+    ) -> Result<Option<watch::Receiver<Option<mtx_kit::chain::inventory::service::Update>>>, String>
+    {
+        if spec.shadow {
+            return Ok(None);
+        }
+        let authority = self
+            .risk
+            .as_ref()
+            .map_err(Clone::clone)?
+            .as_ref()
+            .ok_or("live inventory requires risk authority")?;
+        let service = authority
+            .lock()
+            .expect("risk poisoned")
+            .balances
+            .clone()
+            .ok_or("balance worker unavailable")?;
+        let mut mints = std::collections::BTreeSet::new();
+        if let Some(policy) = &spec.mandate.setup {
+            for target in &policy.targets {
+                mints.insert(
+                    target
+                        .mint
+                        .parse::<Pubkey>()
+                        .map_err(|_| "invalid setup mint")?,
+                );
+            }
+            mints.insert(
+                policy
+                    .funding_mint
+                    .parse::<Pubkey>()
+                    .map_err(|_| "invalid funding mint")?,
+            );
+        }
+        let mut programs = std::collections::BTreeMap::new();
+        if let Some(profile) = spec
+            .pools
+            .as_ref()
+            .and_then(|pools| pools.inventory.as_ref())
+        {
+            let chain = RpcChainClient::with_timeout(&self.config.rpc_url, BACKFILL_TIMEOUT);
+            programs = super::inventory_route::mint_programs(&chain, profile).await?;
+            mints.extend(programs.keys().copied());
+        }
+        let tokens = mints
+            .into_iter()
+            .map(|mint| {
+                let program = programs
+                    .get(&mint)
+                    .copied()
+                    .unwrap_or(mtx_kit::token::TOKEN_PROGRAM_ID);
+                mtx_kit::chain::inventory::batch::TokenAccount {
+                    address: mtx_kit::token::associated_token_address(&owner, &mint, &program),
+                    mint,
+                    program,
+                }
+            })
+            .collect();
+        service
+            .subscribe(mtx_kit::chain::inventory::batch::Wallet { owner, tokens })
+            .await
+            .map(Some)
+    }
+
     fn sends(
         &self,
         spec: &AddStrategy,
-    ) -> Result<Option<Arc<dyn mtx_kit::chain::ChainClient>>, String> {
+        wallet: solana_pubkey::Pubkey,
+    ) -> Result<HostedTransports, String> {
         let rpc = || RpcChainClient::new(self.config.rpc_url.clone());
         if spec.shadow {
             let journal = self.config.logs.join(format!("{}.shadow.jsonl", spec.name));
-            return Ok(Some(Arc::new(super::shadow::ShadowChain::live(
-                rpc(),
-                &journal,
-                &spec.name,
-                self.shared.blockhash.clone(),
-                Some(self.shared.progress.clone()),
-            )?)));
+            let chain: Arc<dyn mtx_kit::chain::ChainClient> = Arc::new(
+                super::shadow::ShadowChain::live(
+                    rpc(),
+                    &journal,
+                    &spec.name,
+                    self.shared.blockhash.clone(),
+                    Some(self.shared.progress.clone()),
+                )?
+                .scanning(self.config.rpc_scans),
+            );
+            return Ok(HostedTransports {
+                orders: Some(chain.clone()),
+                exits: Some(chain),
+            });
         }
-        Ok(self.tpu.as_ref().map(|tpu| {
-            Arc::new(super::tpu::TpuChainClient::new(
+        let guarded = self.live_guard(spec, wallet)?.with_cached_evidence()?;
+        let exits = guarded.host_exits();
+        Ok(HostedTransports {
+            orders: Some(guarded),
+            exits: Some(exits),
+        })
+    }
+
+    fn live_guard(
+        &self,
+        spec: &AddStrategy,
+        wallet: Pubkey,
+    ) -> Result<super::risk::GuardedChain, String> {
+        assert!(
+            !spec.shadow,
+            "shadow execution must use its journal transport"
+        );
+        let rpc = || RpcChainClient::new(self.config.rpc_url.clone());
+        if self.config.tpu.is_some() && self.tpu.is_none() {
+            return Err("configured TPU delivery is unavailable".into());
+        }
+        let authority = self
+            .risk
+            .as_ref()
+            .map_err(Clone::clone)?
+            .as_ref()
+            .ok_or("live sends require control.risk and explicit fee budgets")?
+            .clone();
+        authority
+            .lock()
+            .expect("risk authority poisoned")
+            .check_scope(&spec.name, wallet)?;
+        let reader: Arc<dyn mtx_kit::chain::ChainClient> =
+            Arc::new(rpc().with_receipt_endpoint(self.config.receipt_rpc_url.as_deref()));
+        let transport: Arc<dyn mtx_kit::chain::ChainClient> = match &self.tpu {
+            Some(tpu) => Arc::new(super::tpu::TpuChainClient::new(
                 rpc(),
                 tpu.clone(),
                 &spec.name,
-                self.shared.blockhash.clone(),
                 self.shared.events.clone(),
-            )) as Arc<dyn mtx_kit::chain::ChainClient>
-        }))
+            )),
+            None => reader.clone(),
+        };
+        Ok(super::risk::GuardedChain::new(
+            reader,
+            transport,
+            authority,
+            spec.name.clone(),
+            wallet,
+        ))
     }
 
     /// Watch a new strategy's accounts, and read them once from the node:
     /// the feed only tells of writes.
     async fn backfill(&self, reader: &PerpReader) -> Result<(), String> {
-        let addresses = reader.addresses();
-        for address in &addresses {
-            self.shared.watch.add(*address);
+        self.backfill_addresses(&reader.addresses()).await
+    }
+
+    /// Watch `addresses`, and read them once from the node.
+    async fn backfill_addresses(&self, addresses: &[Address]) -> Result<(), String> {
+        for address in addresses {
+            self.shared.watch.add(*address)?;
         }
         let chain = RpcChainClient::with_timeout(&self.config.rpc_url, BACKFILL_TIMEOUT);
         let mut found = AccountCache::default();
-        super::backfill(&chain, &addresses, &mut found).await?;
+        super::backfill(&chain, addresses, &mut found).await?;
         lock(&self.shared.cache).merge(found);
         Ok(())
     }
+}
+
+/// What of the watches couldn't start (`control.watch`, `pools`,
+/// `lending`), and when to try again (`super::retry`).
+#[derive(Default)]
+struct Retrying {
+    backoff: super::retry::Backoff,
+    /// The background read of what is missing, while one runs.
+    task: Option<tokio::task::JoinHandle<()>>,
+    /// What a background read found of the pools, for the loop to take.
+    found: Arc<Mutex<Vec<(MarketRef, super::pools::Watched)>>>,
+    /// The watched markets' exchange file, for their tapes.
+    exchange: Option<PathBuf>,
+    markets: Vec<(String, PerpReader, Option<mtx_core::market::MarketInfo>)>,
+    pools: Vec<MarketRef>,
+    lending: Option<super::lending::Lending>,
+}
+
+impl Retrying {
+    fn is_empty(&self) -> bool {
+        self.markets.is_empty() && self.pools.is_empty() && self.lending.is_none()
+    }
+
+    /// The accounts the waiting markets and obligations still lack.
+    fn missing(&self, cache: &impl super::feed::Accounts) -> Vec<Address> {
+        let mut wanted: Vec<Address> = self
+            .markets
+            .iter()
+            .flat_map(|(_, reader, _)| reader.addresses())
+            .collect();
+        if let Some(lending) = &self.lending {
+            wanted.extend(lending.addresses());
+            wanted.extend(lending.reserves_named(cache).iter().map(Pubkey::to_bytes));
+        }
+        wanted.retain(|address| cache.data(address).is_none());
+        wanted.sort_unstable();
+        wanted.dedup();
+        wanted
+    }
+}
+
+/// What a strategy trades on, as its kind prepares it: a perp's reader
+/// and tape, or a pool strategy's pools.
+struct PreparedMarket {
+    cap: f64,
+    max_drawdown: f64,
+    reader: Option<PerpReader>,
+    pools: Option<Arc<Vec<crate::venue::amm::Pool>>>,
+    tape: Option<super::journal::TapeReader>,
+    pool_reads: Option<super::pooldesk::PoolReads>,
 }
 
 /// An `add` prepared off the strategies' loop, and where its answer goes.
@@ -653,6 +1271,7 @@ struct Prepared {
 }
 
 struct Manager {
+    risk: Result<Option<Arc<std::sync::Mutex<super::risk::Authority>>>, String>,
     config: ControlConfig,
     shared: Shared,
     /// The TPU client strategies send through, if the runtime sends so.
@@ -668,15 +1287,47 @@ struct Manager {
     /// The trades of each market a strategy runs on, by symbol, read once
     /// for the event socket however many strategies share the market.
     tapes: BTreeMap<String, super::journal::TapeReader>,
+    /// The markets watched without trading them (`control.watch`).
+    watching: Option<super::watching::Watching>,
+    /// The pools watched without trading them (`control.pools`).
+    pools: Option<super::pools::Pools>,
+    /// The lending obligations watched (`control.lending`).
+    lending: Option<super::lending::Lending>,
+    /// What of the three watches couldn't start, tried again.
+    retrying: Retrying,
     /// Strategies being added, off the loop: their names are taken.
     adding: std::collections::BTreeSet<String>,
     /// Where an `add`'s task hands back the strategy it prepared.
     prepared: (mpsc::Sender<Prepared>, Option<mpsc::Receiver<Prepared>>),
+    /// Set when a step changed a strategy's holds (the enforcer, a trap):
+    /// the desired state is written again at the next slot, so a restart
+    /// doesn't run what the enforcer paused.
+    unsaved: Arc<AtomicBool>,
 }
 
 impl Manager {
     fn new(config: ControlConfig, shared: Shared, tpu: Option<Arc<super::tpu::Tpu>>) -> Self {
+        let risk = config
+            .risk
+            .clone()
+            .map(super::risk::Authority::open)
+            .transpose()
+            .and_then(|authority| {
+                let inventory_url = config
+                    .inventory_rpc_url
+                    .as_deref()
+                    .or(Some(config.rpc_url.as_str()));
+                if let (Some(authority), Some(url)) = (&authority, inventory_url) {
+                    super::risk::Authority::start_inventory(
+                        authority,
+                        url,
+                        config.balance_polling.clone(),
+                    )?;
+                }
+                Ok(authority)
+            });
         Self {
+            risk,
             config,
             shared,
             tpu,
@@ -684,16 +1335,22 @@ impl Manager {
             held: Vec::new(),
             slot: 0,
             tapes: BTreeMap::new(),
+            watching: None,
+            retrying: Retrying::default(),
+            pools: None,
+            lending: None,
             adding: std::collections::BTreeSet::new(),
             prepared: {
                 let (sender, receiver) = mpsc::channel(STRATEGIES_MAX);
                 (sender, Some(receiver))
             },
+            unsaved: Arc::new(AtomicBool::new(false)),
         }
     }
 
     fn ctx(&self) -> Ctx {
         Ctx {
+            risk: self.risk.clone(),
             config: self.config.clone(),
             shared: self.shared.clone(),
             tpu: self.tpu.clone(),
@@ -703,6 +1360,420 @@ impl Manager {
     /// Tell the event socket the trades on every market a strategy runs
     /// on, since the last slot. A market whose exchange file can't be read
     /// has no trades to tell, and its strategy fails on the same file.
+    /// Start watching `control.watch`'s markets: their accounts into the
+    /// feed and the cache, their trades onto the event stream. A market that
+    /// can't be read is left out, and said so.
+    async fn start_watching(&mut self) {
+        let Some(config) = self.config.watch.clone() else {
+            return;
+        };
+        let venue = match std::fs::read_to_string(&config.exchange)
+            .map_err(|e| format!("{}: {e}", config.exchange.display()))
+            .and_then(|json| mtx_kit::venue::PhoenixVenue::from_json(&json))
+        {
+            Ok(venue) => venue,
+            Err(error) => {
+                tracing::error!(%error, "the watched markets can't be listed; none is watched");
+                return;
+            }
+        };
+        let (mut markets, mut infos) = (Vec::new(), Vec::new());
+        for symbol in super::watching::symbols(&venue, &config.symbols) {
+            let reader =
+                match PerpReader::new(venue.exchange().clone(), &symbol, &Pubkey::default()) {
+                    Ok(reader) => reader.flat_without_account(),
+                    Err(error) => {
+                        tracing::warn!(symbol, %error, "a watched market can't be read");
+                        continue;
+                    }
+                };
+            let info = venue
+                .markets()
+                .into_iter()
+                .find(|m| m.instrument.symbol == symbol);
+            if let Err(error) = self.ctx().backfill(&reader).await {
+                tracing::warn!(symbol, %error, "a watched market's accounts weren't found; trying again");
+                self.retrying.markets.push((symbol, reader, info));
+                continue;
+            }
+            if !self.tapes.contains_key(&symbol) {
+                match self.ctx().tape_reader_for(&config.exchange, &symbol) {
+                    Ok(tape) => {
+                        self.tapes.insert(symbol.clone(), tape);
+                    }
+                    Err(error) => {
+                        tracing::warn!(symbol, %error, "a watched market's trades can't be read")
+                    }
+                }
+            }
+            infos.extend(info);
+            markets.push((symbol, reader));
+        }
+        self.retrying.exchange = Some(config.exchange.clone());
+        tracing::info!(
+            markets = markets.len(),
+            every_slots = config.every_slots,
+            "watching markets"
+        );
+        let watching =
+            super::watching::Watching::new(markets, infos, config.every_slots, &config.touch);
+        for symbol in &config.touch {
+            if !watching.touches(symbol) {
+                tracing::warn!(symbol, "a market to read every slot isn't watched");
+            }
+        }
+        self.watching = Some(watching);
+    }
+
+    /// Start watching `control.pools`' pools: each read once from the node
+    /// for what never changes about it, its account into the feed and the
+    /// cache. A pool that can't be read is left out, and said so.
+    async fn start_pools(&mut self) {
+        let Some(config) = self.config.pools.clone() else {
+            return;
+        };
+        if let Err(error) = config.validate() {
+            tracing::error!(%error, "the watched pools' configuration is refused; none is watched");
+            return;
+        }
+        let chain = RpcChainClient::with_timeout(&self.config.rpc_url, BACKFILL_TIMEOUT);
+        let mut watched = Vec::new();
+        for instrument in &config.pools {
+            let pool = match crate::venue::amm::Pool::read(&chain, instrument).await {
+                Ok(pool) => pool,
+                Err(error) => {
+                    tracing::warn!(%instrument, %error, "a watched pool can't be read; trying again");
+                    self.retrying.pools.push(instrument.clone());
+                    continue;
+                }
+            };
+            let pool = super::pools::Watched::new(pool);
+            if let Err(error) = self.ctx().backfill_addresses(&pool.addresses()).await {
+                tracing::warn!(%instrument, %error, "a watched pool's account wasn't found; trying again");
+                self.retrying.pools.push(instrument.clone());
+                continue;
+            }
+            watched.push(pool);
+        }
+        tracing::info!(pools = watched.len(), "watching pools");
+        self.pools = Some(super::pools::Pools::new(watched, &config));
+    }
+
+    /// Start watching `control.lending`'s obligations: their accounts into
+    /// the feed and the cache, then the reserves they name. A file that
+    /// can't be read watches none, and says so.
+    async fn start_lending(&mut self) {
+        let Some(config) = self.config.lending.clone() else {
+            return;
+        };
+        let listed = config
+            .market()
+            .and_then(|market| Ok((market, config.listed()?)));
+        let (market, obligations) = match listed {
+            Ok(listed) => listed,
+            Err(error) => {
+                tracing::error!(%error, "the watched obligations can't be listed; none is watched");
+                return;
+            }
+        };
+        let lending = super::lending::Lending::new(market, obligations, config.every_slots);
+        if let Err(error) = self.ctx().backfill_addresses(&lending.addresses()).await {
+            tracing::error!(%error, "the watched obligations weren't read; trying again");
+            self.retrying.lending = Some(lending);
+            return;
+        }
+        let reserves = lending.reserves_named(&*lock(&self.shared.cache));
+        let addresses: Vec<Address> = reserves.iter().map(Pubkey::to_bytes).collect();
+        if let Err(error) = self.ctx().backfill_addresses(&addresses).await {
+            tracing::error!(%error, "the obligations' reserves weren't read; trying again");
+            self.retrying.lending = Some(lending);
+            return;
+        }
+        self.watch_lending(lending);
+    }
+
+    /// Start watching `lending`, its obligations and reserves in the cache.
+    fn watch_lending(&mut self, mut lending: super::lending::Lending) {
+        let reserves = lending.reserves_named(&*lock(&self.shared.cache));
+        for reserve in &reserves {
+            lending.ask(*reserve);
+        }
+        tracing::info!(
+            obligations = lending.len(),
+            reserves = reserves.len(),
+            "watching lending obligations"
+        );
+        self.lending = Some(lending);
+    }
+
+    /// Try again what of the watches couldn't start: start watching what
+    /// the cache now holds, and when the backoff says so, read the rest
+    /// from the node in the background. Nothing here waits on the node.
+    fn retry_watches(&mut self, slot: u64) {
+        if self.retrying.is_empty() {
+            return;
+        }
+        self.finish_retried();
+        if self.retrying.is_empty() {
+            tracing::info!("every watch that couldn't start is now watched");
+            return;
+        }
+        let running = self
+            .retrying
+            .task
+            .as_ref()
+            .is_some_and(|t| !t.is_finished());
+        if running || !self.retrying.backoff.due(slot) {
+            return;
+        }
+        let missing = self.retrying.missing(&*lock(&self.shared.cache));
+        let pools = self.retrying.pools.clone();
+        if self.retrying.backoff.worth_logging() {
+            tracing::warn!(
+                attempt = self.retrying.backoff.attempts(),
+                markets = self.retrying.markets.len(),
+                pools = pools.len(),
+                lending = self.retrying.lending.is_some(),
+                "watches still missing their accounts; reading them again"
+            );
+        }
+        let ctx = self.ctx();
+        let found = self.retrying.found.clone();
+        self.retrying.task = Some(tokio::spawn(async move {
+            if let Err(error) = ctx.backfill_addresses(&missing).await {
+                tracing::debug!(%error, "a watch's accounts still aren't there");
+            }
+            let chain = RpcChainClient::with_timeout(&ctx.config.rpc_url, BACKFILL_TIMEOUT);
+            for instrument in pools {
+                let Ok(pool) = crate::venue::amm::Pool::read(&chain, &instrument).await else {
+                    continue;
+                };
+                let pool = super::pools::Watched::new(pool);
+                if ctx.backfill_addresses(&pool.addresses()).await.is_ok() {
+                    lock(&found).push((instrument, pool));
+                }
+            }
+        }));
+    }
+
+    /// Start watching what a retry found: the markets and the obligations
+    /// whose accounts the cache now holds, and the pools the task read.
+    fn finish_retried(&mut self) {
+        let found = std::mem::take(&mut *lock(&self.retrying.found));
+        for (instrument, pool) in found {
+            self.retrying.pools.retain(|p| p != &instrument);
+            if let Some(pools) = self.pools.as_mut() {
+                tracing::info!(%instrument, "a watched pool is watched after all");
+                pools.add(pool);
+            }
+        }
+        let ready: Vec<(String, PerpReader, Option<mtx_core::market::MarketInfo>)> = {
+            let cache = lock(&self.shared.cache);
+            let (ready, waiting) = std::mem::take(&mut self.retrying.markets)
+                .into_iter()
+                .partition(|(_, reader, _)| super::retry::all_seen(&*cache, &reader.addresses()));
+            self.retrying.markets = waiting;
+            ready
+        };
+        for (symbol, reader, info) in ready {
+            if let Some(exchange) = self.retrying.exchange.clone()
+                && !self.tapes.contains_key(&symbol)
+                && let Ok(tape) = self.ctx().tape_reader_for(&exchange, &symbol)
+            {
+                self.tapes.insert(symbol.clone(), tape);
+            }
+            if let Some(watching) = self.watching.as_mut() {
+                tracing::info!(symbol, "a watched market is watched after all");
+                watching.add(symbol, reader, info);
+            }
+        }
+        let lending_ready = self.retrying.lending.as_ref().is_some_and(|lending| {
+            let cache = lock(&self.shared.cache);
+            let reserves: Vec<Address> = lending
+                .reserves_named(&*cache)
+                .iter()
+                .map(Pubkey::to_bytes)
+                .collect();
+            super::retry::all_seen(&*cache, &lending.addresses())
+                && super::retry::all_seen(&*cache, &reserves)
+        });
+        if lending_ready && let Some(lending) = self.retrying.lending.take() {
+            self.watch_lending(lending);
+        }
+    }
+
+    /// Tell the reserves whose price changed and the obligations a write
+    /// changed or that are due again: only when someone listens. A reserve
+    /// an obligation newly names is read from the node by a task, and the
+    /// obligation told once it is in.
+    fn emit_lending(&mut self, slot: u64) {
+        if !self.shared.events.has_listeners() {
+            return;
+        }
+        let Some(lending) = self.lending.as_mut() else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        let told = {
+            let cache = lock(&self.shared.cache);
+            lending.tell(slot, &|address| cache.slot(&address.to_bytes()), &*cache)
+        };
+        let asked: Vec<Address> = told
+            .missing
+            .iter()
+            .filter(|reserve| lending.ask(**reserve))
+            .map(Pubkey::to_bytes)
+            .collect();
+        if !told.events.is_empty() {
+            tracing::info!(
+                histogram.mtx_lending_tell_us =
+                    u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                counter.mtx_lending_events = told.events.len() as u64,
+                "lending accounts were told"
+            );
+        }
+        for event in told.events {
+            self.shared.events.emit(event);
+        }
+        if !asked.is_empty() {
+            let ctx = self.ctx();
+            tokio::spawn(async move {
+                if let Err(error) = ctx.backfill_addresses(&asked).await {
+                    tracing::warn!(%error, "a reserve an obligation names wasn't read");
+                }
+            });
+        }
+    }
+
+    /// Read every watched pool a write changed, or that is due again, each
+    /// told as a `pool`: only when someone listens. Nothing here waits on
+    /// the node: a pool whose price needs accounts not read yet is left
+    /// for a later slot, while a task reads them.
+    fn emit_pools(&mut self, slot: u64) {
+        if !self.shared.events.has_listeners() {
+            return;
+        }
+        // Taken out for the reads, which borrow the manager's context.
+        let Some(mut pools) = self.pools.take() else {
+            return;
+        };
+        for pool in &mut pools.watched {
+            let written_slot = {
+                let cache = lock(&self.shared.cache);
+                cache.slot(&pool.pool.address.to_bytes())
+            };
+            // A write of a later slot than the one stepped on is read
+            // when its slot is.
+            let Some(written_slot) = written_slot.filter(|written| *written <= slot) else {
+                continue;
+            };
+            if !pool.due(slot, written_slot, pools.every_slots) {
+                continue;
+            }
+            let started = std::time::Instant::now();
+            match self.read_pool(pool) {
+                Ok(Some(state)) => {
+                    let event = pool.told(&state, &pools.rungs_bps, slot, written_slot, started);
+                    if let Event::Pool { read_us, .. } = &event {
+                        tracing::info!(
+                            histogram.mtx_pool_read_us = *read_us,
+                            counter.mtx_pool_reads = 1_u64,
+                            pool = %pool.pool.instrument,
+                            "a watched pool was read"
+                        );
+                    }
+                    self.shared.events.emit(event);
+                }
+                // Its accounts are on their way from the node.
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        counter.mtx_pool_read_failures = 1_u64,
+                        pool = %pool.pool.instrument,
+                        %error,
+                        "a watched pool wasn't read"
+                    );
+                }
+            }
+        }
+        self.pools = Some(pools);
+    }
+
+    /// A pool's state from the cache, or `None` while the accounts its
+    /// price newly needs are read from the node, off this loop.
+    fn read_pool(
+        &self,
+        pool: &mut super::pools::Watched,
+    ) -> Result<Option<crate::venue::amm::State>, String> {
+        use crate::venue::amm::Assembly;
+        if !pool.fetched()? {
+            return Ok(None);
+        }
+        let timestamp_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let snapshot = lock(&self.shared.cache).snapshot(&pool.addresses());
+        match pool.assemble(&snapshot, timestamp_s)? {
+            Assembly::Ready(state) => Ok(Some(*state)),
+            Assembly::Needs(keys) => {
+                let ctx = self.ctx();
+                let addresses: Vec<Address> = keys.iter().map(Pubkey::to_bytes).collect();
+                let outcome = pool.fetch(keys)?;
+                tokio::spawn(async move {
+                    // Set once, by this task alone.
+                    let _ = outcome.set(ctx.backfill_addresses(&addresses).await);
+                });
+                Ok(None)
+            }
+        }
+    }
+
+    /// Read this slot's share of the watched markets, each told as a
+    /// `quote`: only when someone listens.
+    fn emit_quotes(&mut self, slot: u64) {
+        let Some(watching) = self.watching.as_mut() else {
+            return;
+        };
+        for touched in watching.touched() {
+            let changed = {
+                let cache = lock(&self.shared.cache);
+                touched.changed(|reader| reader.read_touch(&*cache, slot))
+            };
+            match changed {
+                Ok(Some(touch)) => self.shared.events.emit(Event::Touch {
+                    symbol: touched.symbol.clone(),
+                    slot,
+                    index: touch.index,
+                    mark: touch.mark,
+                    best_bid: touch.bid.map(|(price, _)| price),
+                    best_bid_size: touch.bid.map(|(_, size)| size),
+                    best_ask: touch.ask.map(|(price, _)| price),
+                    best_ask_size: touch.ask.map(|(_, size)| size),
+                }),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::debug!(symbol = touched.symbol, %error, "a touched market wasn't read")
+                }
+            }
+        }
+        for (symbol, reader) in watching.due() {
+            let reading = {
+                let cache = lock(&self.shared.cache);
+                reader.read(&*cache, slot)
+            };
+            match reading {
+                Ok(reading) => self.shared.events.emit(Event::Quote {
+                    symbol: symbol.clone(),
+                    slot,
+                    best_bid: reading.best_bid,
+                    best_ask: reading.best_ask,
+                    mark: reading.mark,
+                }),
+                Err(error) => tracing::debug!(symbol, %error, "a watched market wasn't read"),
+            }
+        }
+    }
+
     fn emit_trades(&mut self) {
         let wanted: Vec<AddStrategy> = self
             .strategies
@@ -754,6 +1825,16 @@ impl Manager {
                 return;
             }
         };
+        if stored.len() > STRATEGIES_MAX {
+            // Only a state written by hand, or under a larger bound, holds
+            // more: what is past the bound is not restored, and the next
+            // write of the desired state forgets it.
+            tracing::error!(
+                stored = stored.len(),
+                max = STRATEGIES_MAX,
+                "the desired state holds more strategies than a runtime runs; the rest are dropped"
+            );
+        }
         self.held = stored
             .into_iter()
             .take(STRATEGIES_MAX)
@@ -765,6 +1846,8 @@ impl Manager {
     /// `getHealth`): its accounts are then the chain's, and a strategy can
     /// start on them.
     async fn node_is_healthy(&self) -> bool {
+        // An error or no answer in time is a node not to start on yet: the
+        // held strategies are asked about again in HEALTH_EVERY_SLOTS.
         RpcChainClient::with_timeout(&self.config.rpc_url, HEALTH_TIMEOUT)
             .rpc()
             .get_health()
@@ -784,10 +1867,11 @@ impl Manager {
         self.held.retain(|(_, why)| why.is_some());
         for stored in waiting {
             let name = stored.spec.name.clone();
-            match self
-                .add(stored.spec.clone(), Some(stored.component_sha256.clone()))
-                .await
-            {
+            let restored = Restored {
+                component_sha256: stored.component_sha256.clone(),
+                holds: stored.holds.clone(),
+            };
+            match self.add(stored.spec.clone(), Some(restored)).await {
                 Ok(()) => tracing::info!(name, "a strategy was restored"),
                 Err(error) => {
                     tracing::warn!(name, %error, "a strategy couldn't be restored");
@@ -826,10 +1910,21 @@ impl Manager {
                             tracing::error!(%error, "the desired state can't be written");
                         }
                     }
+                    if self.unsaved.swap(false, Ordering::Relaxed)
+                        && let Err(error) = self.persist()
+                    {
+                        self.unsaved.store(true, Ordering::Relaxed);
+                        tracing::error!(%error, "the desired state can't be written");
+                    }
                     self.step(self.slot).await;
                     // After the steps are on their way: decoding the tape
-                    // for the event stream is no strategy's business.
+                    // and the watched markets for the event stream is no
+                    // strategy's business.
                     self.emit_trades();
+                    self.emit_quotes(self.slot);
+                    self.emit_pools(self.slot);
+                    self.emit_lending(self.slot);
+                    self.retry_watches(self.slot);
                 }
                 request = commands.recv() => {
                     let Some((command, reply)) = request else {
@@ -847,9 +1942,52 @@ impl Manager {
         }
     }
 
-    /// Step every running strategy whose step is due at `slot`.
+    /// Step every running strategy whose step is due at `slot`, each on a
+    /// task of its own: unless the feed is stale, which pauses them all.
     async fn step(&mut self, slot: u64) {
         let woke = std::time::Instant::now();
+        self.report_feed(slot);
+        if let Some(why) = self.feed_staleness() {
+            self.pause_running_for_feed(why).await;
+            return;
+        }
+        for (name, strategy) in &self.strategies {
+            let Some(inner) = self.take_due(name, strategy, slot) else {
+                continue;
+            };
+            let task = StepTask {
+                name: name.clone(),
+                slot,
+                woke,
+                // The step's clock starts as its slot reaches the strategies.
+                started: std::time::Instant::now(),
+                clock: self.shared.progress.clocks().get(slot),
+                progress: self.shared.progress.clone(),
+                events: self.shared.events.clone(),
+                slot_cell: strategy.slot.clone(),
+                stats: strategy.stats.clone(),
+                mandate: strategy.spec.mandate.clone(),
+                close_on_breach: strategy.spec.close_on_breach,
+                instrument: instrument_of(&strategy.spec.symbol),
+                shadow: strategy.spec.shadow,
+                unsaved: self.unsaved.clone(),
+                risk: self.risk.clone(),
+            };
+            let span = tracing::info_span!(
+                "strategy.step",
+                strategy = %name,
+                slot,
+                k = inner.k,
+                shadow = task.shadow,
+                answered = tracing::field::Empty,
+                step_ms = tracing::field::Empty,
+            );
+            tokio::spawn(tracing::Instrument::instrument(task.run(inner), span));
+        }
+    }
+
+    /// Tell the event stream of `slot`, and the metrics every few slots.
+    fn report_feed(&self, slot: u64) {
         let progress = &self.shared.progress;
         self.shared.events.emit(Event::Slot {
             slot,
@@ -865,231 +2003,82 @@ impl Manager {
                 "feed"
             );
         }
-        let stale = match (progress.dropped(), progress.slots_behind()) {
+    }
+
+    /// Why nothing should be traded on the cache now, if so: the feed
+    /// dropped an event, or lags the chain past [`FEED_SLOTS_BEHIND_MAX`].
+    fn feed_staleness(&self) -> Option<String> {
+        let progress = &self.shared.progress;
+        match (progress.dropped(), progress.slots_behind()) {
             (0, behind) if behind <= FEED_SLOTS_BEHIND_MAX => None,
             (0, behind) => Some(format!("the feed is {behind} slots behind the chain")),
             (dropped, _) => Some(format!(
                 "the feed dropped {dropped} events: the cache may be stale"
             )),
-        };
-        if let Some(why) = stale {
-            let running: Vec<String> = self
-                .strategies
-                .iter()
-                .filter(|(_, s)| lock(&s.stats).state == StrategyState::Running)
-                .map(|(name, _)| name.clone())
-                .collect();
-            for name in running {
-                tracing::warn!(
-                    counter.mtx_enforcer_pauses = 1_u64,
-                    strategy = %name,
-                    reason = "feed",
-                    why = %why,
-                    "the enforcer pauses a strategy"
-                );
-                self.shared.events.emit(Event::Paused {
-                    strategy: name.clone(),
-                    reason: PauseReason::Feed,
-                    why: why.clone(),
-                });
-                if let Err(error) = self.pause(&name, OnPause::Cancel, why.clone()).await {
-                    tracing::warn!(name, %error, "a strategy couldn't be paused");
-                }
-            }
-            return;
         }
-        for (name, strategy) in &self.strategies {
-            let mut stats = lock(&strategy.stats);
-            if stats.state != StrategyState::Running || slot < stats.due {
-                continue;
+    }
+
+    /// The enforcer: pause every running strategy, cancelling its orders,
+    /// because the feed is stale (`why`).
+    async fn pause_running_for_feed(&self, why: String) {
+        let running: Vec<String> = self
+            .strategies
+            .iter()
+            .filter(|(_, s)| lock(&s.stats).life.is_running())
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in running {
+            tracing::warn!(
+                counter.mtx_enforcer_pauses = 1_u64,
+                strategy = %name,
+                reason = "feed",
+                why = %why,
+                "the enforcer pauses a strategy"
+            );
+            self.shared.events.emit(Event::Paused {
+                strategy: name.clone(),
+                reason: PauseReason::Feed,
+                why: why.clone(),
+            });
+            let held = self
+                .hold(&name, Hold::Feed, OnPause::Cancel, why.clone())
+                .await;
+            if let Err(error) = held {
+                tracing::warn!(name, %error, "a strategy couldn't be paused");
             }
-            stats.due = slot + strategy.spec.slots_per_step;
-            let Ok(mut inner) = strategy.inner.clone().try_lock_owned() else {
-                stats.skipped += 1;
-                tracing::warn!(
-                    counter.mtx_strategy_steps_skipped = 1_u64,
-                    strategy = %name,
-                    slot,
-                    "a step is skipped: the one before still runs"
-                );
-                self.shared.events.emit(Event::StepSkipped {
-                    strategy: name.clone(),
-                    slot,
-                });
-                continue;
-            };
-            drop(stats);
-            let (name, progress) = (name.clone(), self.shared.progress.clone());
-            let (slot_cell, stats) = (strategy.slot.clone(), strategy.stats.clone());
-            let (mandate, close_on_breach) =
-                (strategy.spec.mandate.clone(), strategy.spec.close_on_breach);
-            let instrument = instrument_of(&strategy.spec.symbol);
-            let shadow = strategy.spec.shadow;
-            let events = self.shared.events.clone();
-            let clock = self.shared.progress.clocks().get(slot);
-            // The step's clock starts as its slot reaches the strategies.
-            let started = std::time::Instant::now();
-            let span = tracing::info_span!(
-                "strategy.step",
+        }
+    }
+
+    /// `strategy`'s component, locked for a step at `slot`, if it runs and
+    /// its step is due: its next one is then set. A step still under way
+    /// skips this one, counted, never queued.
+    fn take_due(
+        &self,
+        name: &str,
+        strategy: &Strategy,
+        slot: u64,
+    ) -> Option<tokio::sync::OwnedMutexGuard<Inner>> {
+        let mut stats = lock(&strategy.stats);
+        if !stats.life.is_running() || slot < stats.due {
+            return None;
+        }
+        stats.due = next_due(slot, strategy.spec.slots_per_step);
+        assert!(stats.due > slot, "a strategy's next step is after this one");
+        let Ok(inner) = strategy.inner.clone().try_lock_owned() else {
+            stats.skipped += 1;
+            tracing::warn!(
+                counter.mtx_strategy_steps_skipped = 1_u64,
                 strategy = %name,
                 slot,
-                k = inner.k,
-                shadow,
-                answered = tracing::field::Empty,
-                step_ms = tracing::field::Empty,
+                "a step is skipped: the one before still runs"
             );
-            tokio::spawn(tracing::Instrument::instrument(
-                async move {
-                    let inner = &mut *inner;
-                    let Some(bot) = inner.bot.as_mut() else {
-                        return;
-                    };
-                    let settling = std::time::Instant::now();
-                    let settled = tokio::task::block_in_place(|| progress.settle(SETTLE_WITHIN));
-                    let settle_us = micros(settling);
-                    if !settled {
-                        tracing::warn!(
-                            name,
-                            slot,
-                            "the feed is behind; the step reads what the cache holds"
-                        );
-                    }
-                    slot_cell.store(slot, Ordering::Release);
-                    let step = mtx_core::Step::new(inner.k, slot, false);
-                    let answered = bot.turn(&step, None).await;
-                    let ended = std::time::Instant::now();
-                    let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    let timings = step_timings(clock, woke, settle_us, bot.last_timings(), ended);
-                    let current = tracing::Span::current();
-                    current.record("answered", answered);
-                    current.record("step_ms", took_ms);
-                    inner.k += 1;
-                    let market = bot.last_market().cloned();
-                    // After the trade: what the step left, into what the
-                    // enforcer has seen, and the mandate's audit of it all.
-                    if let Some(market) = &market {
-                        let observed = &mut inner.observed;
-                        observed.record(&instrument, market.position.size);
-                        observed.max_drawdown_usd = observed.max_drawdown_usd.max(market.drawdown);
-                        if market.resting_bids > 0.0 {
-                            observed.record_open_order(&instrument, mtx_core::Side::Buy);
-                        }
-                        if market.resting_asks > 0.0 {
-                            observed.record_open_order(&instrument, mtx_core::Side::Sell);
-                        }
-                    }
-                    let breach = mandate.audit(&inner.observed);
-                    let paused = {
-                        let mut stats = lock(&stats);
-                        stats.steps += u64::from(answered);
-                        stats.last_step_ms = Some(took_ms);
-                        if let Some(market) = &market {
-                            // What became of the step before's orders, as this
-                            // step's market reports them.
-                            for send in &market.sends {
-                                let outcome = match &send.state {
-                                    mtx_kit::SendState::Landed(_) => "landed",
-                                    mtx_kit::SendState::Failed { .. } => "failed",
-                                    mtx_kit::SendState::NotSent(_) => "not_sent",
-                                    mtx_kit::SendState::Delayed => "delayed",
-                                    mtx_kit::SendState::Expired => "expired",
-                                };
-                                tracing::info!(
-                                    counter.mtx_strategy_sends = 1_u64,
-                                    strategy = %name,
-                                    outcome,
-                                    "a send's fate"
-                                );
-                                match &send.state {
-                                    mtx_kit::SendState::Landed(_) => stats.sends_landed += 1,
-                                    mtx_kit::SendState::Failed { reason, .. }
-                                    | mtx_kit::SendState::NotSent(reason) => {
-                                        stats.sends_failed += 1;
-                                        // The step's first failure, not the
-                                        // orders it stopped after it.
-                                        if reason != crate::desk::EARLIER_ORDER_FAILED {
-                                            stats.last_send_error = Some(reason.clone());
-                                        }
-                                    }
-                                    mtx_kit::SendState::Delayed | mtx_kit::SendState::Expired => {}
-                                }
-                            }
-                            stats.last_slot = Some(market.slot);
-                            stats.position = Some(market.position.size);
-                            stats.pnl = Some(market.pnl);
-                            stats.drawdown = Some(market.drawdown);
-                        }
-                        if let Some(why) = &bot.stopped
-                            && !matches!(stats.state, StrategyState::Stopped { .. })
-                        {
-                            stats.state = StrategyState::Stopped { why: why.clone() };
-                            events.emit(Event::Stopped {
-                                strategy: name.clone(),
-                                why: why.clone(),
-                            });
-                        }
-                        let paused = match (&breach, &stats.state) {
-                            (Some(breach), StrategyState::Running) => {
-                                tracing::warn!(
-                                    counter.mtx_enforcer_pauses = 1_u64,
-                                    strategy = %name,
-                                    reason = "mandate",
-                                    breach = %breach,
-                                    "the enforcer pauses a strategy"
-                                );
-                                events.emit(Event::Paused {
-                                    strategy: name.clone(),
-                                    reason: PauseReason::Mandate,
-                                    why: breach.to_string(),
-                                });
-                                stats.state = StrategyState::Paused {
-                                    why: format!("the enforcer: {breach}"),
-                                };
-                                true
-                            }
-                            _ => false,
-                        };
-                        tracing::info!(
-                            counter.mtx_strategy_steps = 1_u64,
-                            histogram.mtx_strategy_step_ms = took_ms,
-                            gauge.mtx_strategy_position = stats.position.unwrap_or(0.0),
-                            gauge.mtx_strategy_pnl_usd = stats.pnl.unwrap_or(0.0),
-                            gauge.mtx_strategy_drawdown_usd = stats.drawdown.unwrap_or(0.0),
-                            gauge.mtx_strategy_running =
-                                u64::from(stats.state == StrategyState::Running),
-                            strategy = %name,
-                            shadow,
-                            answered,
-                            "a strategy stepped"
-                        );
-                        events.emit(Event::Step {
-                            strategy: name.clone(),
-                            slot,
-                            k: inner.k - 1,
-                            step_ms: took_ms,
-                            timings,
-                            answered,
-                            shadow,
-                            orders: bot.last_orders(),
-                            position: stats.position.unwrap_or(0.0),
-                            pnl_usd: stats.pnl.unwrap_or(0.0),
-                            drawdown_usd: stats.drawdown.unwrap_or(0.0),
-                            running: stats.state == StrategyState::Running,
-                        });
-                        paused
-                    };
-                    if paused {
-                        for failed in bot.cancel_all().await {
-                            tracing::warn!(name, failed, "an order couldn't be cancelled");
-                        }
-                        if close_on_breach && let Err(error) = bot.flatten(FLATTEN_SLIPPAGE).await {
-                            tracing::warn!(name, %error, "the position couldn't be closed");
-                        }
-                    }
-                },
-                span,
-            ));
-        }
+            self.shared.events.emit(Event::StepSkipped {
+                strategy: name.to_string(),
+                slot,
+            });
+            return None;
+        };
+        Some(inner)
     }
 
     async fn handle(&mut self, command: Command) -> Reply {
@@ -1108,7 +2097,7 @@ impl Manager {
         }
         let error = match reply {
             Reply::Error { error } => Some(error.clone()),
-            Reply::Ok { .. } => None,
+            Reply::Ok { .. } | Reply::Markets { .. } | Reply::Risk { .. } => None,
         };
         match &error {
             Some(error) => tracing::warn!(
@@ -1145,22 +2134,112 @@ impl Manager {
     }
 
     async fn handle_in_span(&mut self, command: Command) -> Reply {
+        if matches!(command, Command::RiskStatus) {
+            let status = self
+                .risk
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|authority| {
+                    authority
+                        .as_ref()
+                        .ok_or("risk admission not configured".into())
+                })
+                .and_then(|authority| authority.lock().expect("risk authority poisoned").status());
+            return match status {
+                Ok(risk) => Reply::Risk { risk },
+                Err(error) => Reply::Error {
+                    error: invalid(error),
+                },
+            };
+        }
+        if matches!(command, Command::Markets) {
+            return Reply::Markets {
+                markets: self
+                    .watching
+                    .as_ref()
+                    .map(|w| w.markets().to_vec())
+                    .unwrap_or_default(),
+            };
+        }
         // Only a command that changes something rewrites the desired state.
-        let changes = !matches!(command, Command::Status);
+        let changes = !matches!(
+            command,
+            Command::Status
+                | Command::RiskHold { .. }
+                | Command::RiskConfigure { .. }
+                | Command::RiskRenewRun { .. }
+        );
         let done = match command {
-            Command::Status => Ok(()),
-            Command::Pause { name, orders } => {
-                self.each(name, |m, name| m.pause_by_command(name, orders))
-                    .await
+            Command::Status | Command::Markets | Command::RiskStatus => Ok(()),
+            Command::RiskHold { held } => self
+                .risk
+                .as_ref()
+                .map_err(|error| invalid(error.clone()))
+                .and_then(|authority| {
+                    authority
+                        .as_ref()
+                        .ok_or_else(|| invalid("risk admission not configured".into()))
+                })
+                .and_then(|authority| {
+                    authority
+                        .lock()
+                        .expect("risk authority poisoned")
+                        .hold(held)
+                        .map_err(invalid)
+                }),
+            Command::RiskConfigure {
+                expected_sequence,
+                config,
+            } => self
+                .risk
+                .as_ref()
+                .map_err(|error| invalid(error.clone()))
+                .and_then(|authority| {
+                    authority
+                        .as_ref()
+                        .ok_or_else(|| invalid("risk admission not configured".into()))
+                })
+                .and_then(|authority| {
+                    authority
+                        .lock()
+                        .expect("risk authority poisoned")
+                        .configure(expected_sequence, *config)
+                        .map_err(invalid)
+                }),
+            Command::RiskRenewRun {
+                wallet,
+                expected_sequence,
+                duration_ms,
+            } => {
+                let renew = || -> Result<(), String> {
+                    let wallet = wallet.parse().map_err(|_| "invalid renewal wallet")?;
+                    self.risk
+                        .as_ref()
+                        .map_err(Clone::clone)?
+                        .as_ref()
+                        .ok_or("risk admission not configured")?
+                        .lock()
+                        .expect("risk authority poisoned")
+                        .renew_run(
+                            expected_sequence,
+                            wallet,
+                            duration_ms,
+                            super::roundtrip::now_ms()?,
+                        )
+                };
+                renew().map_err(invalid)
             }
-            Command::Resume { name } => self.each(name, Self::resume).await,
-            Command::Kill => {
-                self.each(None, |m, name| {
-                    m.pause(name, OnPause::Cancel, "the kill switch".to_string())
+            Command::Pause { name, orders } => {
+                self.each(name, |m, name| {
+                    m.hold(name, Hold::Operator, orders, "paused".to_string())
                 })
                 .await
             }
+            Command::Resume { name } => self.each(name, Self::resume).await,
+            Command::Setup { name } => self.begin_setup(&name),
+            Command::Kill => self.kill().await,
             Command::Mandate { name, mandate } => self.change_mandate(&name, mandate).await,
+            Command::Upgrade { name, component } => self.upgrade(&name, component).await,
             Command::Add(spec) => self.add(spec, None).await,
             Command::Remove { name } => self.remove(&name).await,
         };
@@ -1192,33 +2271,81 @@ impl Manager {
                 action(this, name).await
             }
             None => {
+                // Every strategy, whatever the ones before it answered:
+                // a kill that stopped at the first order it couldn't
+                // cancel would leave the rest running.
+                let mut failed = Vec::new();
                 for name in this.strategies.keys() {
-                    action(this, name).await?;
+                    if let Err(error) = action(this, name).await {
+                        failed.push((name.as_str(), error));
+                    }
                 }
-                Ok(())
+                all_done(failed)
             }
         }
     }
 
-    async fn pause_by_command(&self, name: &str, orders: OnPause) -> Done {
-        self.pause(name, orders, "paused".to_string()).await
+    /// The kill switch: every strategy is held first, at once, so none
+    /// steps again while another's orders are being cancelled; then each
+    /// one's orders are cancelled, and the ones that couldn't be are told.
+    async fn kill(&mut self) -> Done {
+        let now = now_ms();
+        for (name, strategy) in &self.strategies {
+            let mut stats = lock(&strategy.stats);
+            let changed = stats.life.hold(Hold::Kill, "the kill switch", now);
+            tell(&self.shared.events, name, &stats.life, changed);
+        }
+        // Stop an already-running step at the shared admission boundary too.
+        // The exit capability can use its reserve while this hold is active.
+        if let Ok(Some(authority)) = &self.risk {
+            authority
+                .lock()
+                .expect("risk authority poisoned")
+                .hold(true)
+                .map_err(|error| ControlError::new(ErrorCode::NotPersisted, error))?;
+        }
+        self.persist()
+            .map_err(|error| ControlError::new(ErrorCode::NotPersisted, error))?;
+        self.each(None, |m, name| {
+            m.hold(
+                name,
+                Hold::Kill,
+                OnPause::Cancel,
+                "the kill switch".to_string(),
+            )
+        })
+        .await
     }
 
-    /// Stop stepping `name`, at its step boundary, and do `orders` to its
-    /// resting orders. A stopped strategy stays stopped.
-    async fn pause(&self, name: &str, orders: OnPause, why: String) -> Done {
+    /// `hold` takes `name`: it stops stepping at its step boundary, and
+    /// `orders` is done to its resting orders. Stopping a component does not
+    /// establish that its previously submitted orders were cancelled.
+    async fn hold(&self, name: &str, hold: Hold, orders: OnPause, why: String) -> Done {
         let strategy = self.get(name)?;
+        strategy.interrupt_setup();
         let mut inner = strategy.inner.lock().await;
         {
             let mut stats = lock(&strategy.stats);
-            if matches!(stats.state, StrategyState::Stopped { .. }) {
+            let changed = stats.life.hold(hold, why, now_ms());
+            tell(&self.shared.events, name, &stats.life, changed);
+        }
+        // Publish the hold before an exit can wait on the network or fail.
+        self.persist()
+            .map_err(|error| ControlError::new(ErrorCode::NotPersisted, error))?;
+        let Some(bot) = inner.bot.as_mut() else {
+            if spec_has_no_live_exit(&strategy.spec, orders) {
                 return Ok(());
             }
-            stats.state = StrategyState::Paused { why };
-        }
-        let Some(bot) = inner.bot.as_mut() else {
-            return Ok(());
+            return Err(ControlError::new(
+                ErrorCode::OrdersNotCancelled,
+                "no execution seat; cancellation cannot be established",
+            ));
         };
+        // A strategy on pools rests no order and holds its wallet on
+        // paper: nothing to cancel, nothing to close.
+        if strategy.pools.is_some() {
+            return Ok(());
+        }
         match orders {
             OnPause::Keep => Ok(()),
             OnPause::Cancel => cancelled(bot.cancel_all().await),
@@ -1234,26 +2361,57 @@ impl Manager {
         }
     }
 
+    /// A person's will to run `name`: their own holds go. The enforcer's
+    /// go only if cured: the feed fresh again, the mandate not broken by
+    /// what was observed under it. Still held or stopped, it is refused
+    /// with why, and what could be lifted was.
     async fn resume(&self, name: &str) -> Done {
         let strategy = self.get(name)?;
+        if lock(&strategy.stats).setup_running {
+            return Err(invalid("setup is still active".into()));
+        }
+        // A step under way finishes first: what it observes is judged.
+        let breach = {
+            let inner = strategy.inner.lock().await;
+            strategy.spec.mandate.audit(&inner.observed).failure()
+        };
+        if let Some(setup) = self.setup_status(strategy) {
+            if matches!(setup, mtx_core::setup::Status::Ready { .. }) {
+                self.activate_inventory(strategy)?;
+            }
+            let mut stats = lock(&strategy.stats);
+            let changed = match setup {
+                mtx_core::setup::Status::Ready { .. } => stats.life.lift(Hold::Setup, now_ms()),
+                _ => stats
+                    .life
+                    .hold(Hold::Setup, "deployment setup is incomplete", now_ms()),
+            };
+            tell(&self.shared.events, name, &stats.life, changed);
+        }
+        let cures = Cures {
+            feed_stale: self.feed_staleness(),
+            breach: breach.map(|breach| format!("the enforcer: {breach}")),
+        };
         let mut stats = lock(&strategy.stats);
-        if let StrategyState::Paused { .. } = stats.state {
-            stats.state = StrategyState::Running;
+        let (changed, left) = stats.life.resume(&cures, now_ms());
+        tell(&self.shared.events, name, &stats.life, changed);
+        if stats.life.is_running() {
             stats.due = self.slot;
         }
-        Ok(())
+        left.map_err(|left| ControlError::new(ErrorCode::Held, left.to_string()))
     }
 
     /// Restart `name` under `mandate`, paused or running as it was.
     async fn change_mandate(&mut self, name: &str, mandate: Mandate) -> Done {
         mandate.validate().map_err(invalid)?;
-        let (cap, max_drawdown) =
-            limits(&mandate, &self.get(name)?.spec.symbol).map_err(invalid)?;
         let start_slot = self.slot;
         let strategy = self.get(name)?;
         let mut spec = strategy.spec.clone();
         spec.mandate = mandate;
+        let (cap, max_drawdown) = spec_limits(&spec).map_err(invalid)?;
+        strategy.interrupt_setup();
         let mut inner = strategy.inner.lock().await;
+        strategy.invalidate_setup_result()?;
         if let Some(mut bot) = inner.bot.take() {
             bot.end().await;
         }
@@ -1271,19 +2429,105 @@ impl Manager {
         strategy.spec = spec;
         strategy.cap = cap;
         strategy.max_drawdown = max_drawdown;
-        if let Some(why) = stopped {
-            lock(&strategy.stats).state = StrategyState::Stopped { why: why.clone() };
-            return Err(ControlError::new(ErrorCode::StartFailed, why));
+        let now = now_ms();
+        let mut stats = lock(&strategy.stats);
+        // A new mandate audits from here on: the enforcer's hold under
+        // the old one goes with it, started or not.
+        if strategy.spec.mandate.setup.is_some() && !strategy.spec.shadow {
+            stats
+                .life
+                .hold(Hold::Setup, "new mandate requires setup verification", now);
         }
-        Ok(())
+        let lifted = stats.life.lift(Hold::Mandate, now);
+        let restarted = match &stopped {
+            Some(why) => stats.life.stop(StopCause::Start, why.clone(), now),
+            None => stats.life.started(now),
+        };
+        tell(&self.shared.events, name, &stats.life, restarted.or(lifted));
+        match stopped {
+            Some(why) => Err(ControlError::new(ErrorCode::StartFailed, why)),
+            None => Ok(()),
+        }
+    }
+
+    /// Swap `name`'s component: end it, start the new one in its place
+    /// (same name, key, mandate and state), and if that fails start the old
+    /// one again, so a bad build costs a restart, not the strategy.
+    async fn upgrade(&mut self, name: &str, component: PathBuf) -> Done {
+        let bytes = std::fs::read(&component).map_err(|e| unreadable(&component, e))?;
+        let component_sha256 = format!("{:x}", Sha256::digest(&bytes));
+        let start_slot = self.slot;
+        let strategy = self.get(name)?;
+        let mut spec = strategy.spec.clone();
+        spec.component = component;
+        strategy.interrupt_setup();
+        let mut inner = strategy.inner.lock().await;
+        strategy.invalidate_setup_result()?;
+        if let Some(mut bot) = inner.bot.take() {
+            bot.end().await;
+        }
+        // A component that didn't load or whose `start` trapped still
+        // makes a bot, stopped: for an upgrade, that is a failed start.
+        let started = match self.ctx().start_bot(&spec, strategy, start_slot).await {
+            Ok(mut bot) => match bot.stopped.clone() {
+                Some(why) => {
+                    bot.end().await;
+                    Err(why)
+                }
+                None => Ok(bot),
+            },
+            Err(why) => Err(why),
+        };
+        let (bot, failed) = match started {
+            Ok(bot) => (Ok(bot), None),
+            Err(why) => {
+                tracing::warn!(strategy = name, %why, "the new component didn't start; the old one starts again");
+                let old = self
+                    .ctx()
+                    .start_bot(&strategy.spec, strategy, start_slot)
+                    .await;
+                (old, Some(why))
+            }
+        };
+        let stopped = bot.as_ref().err().cloned();
+        inner.bot = bot.ok();
+        inner.k = 0;
+        drop(inner);
+        let strategy = self
+            .strategies
+            .get_mut(name)
+            .expect("the strategy was got above");
+        if failed.is_none() {
+            strategy.spec = spec;
+            strategy.component_sha256 = component_sha256;
+        }
+        {
+            // Whichever component started is a new instance: it is no
+            // longer stopped, and whoever held it still does.
+            let now = now_ms();
+            let mut stats = lock(&strategy.stats);
+            let changed = match stopped {
+                Some(why) => stats.life.stop(StopCause::Start, why, now),
+                None => stats.life.started(now),
+            };
+            tell(&self.shared.events, name, &stats.life, changed);
+        }
+        match failed {
+            Some(why) => Err(ControlError::new(
+                ErrorCode::StartFailed,
+                format!("the new component didn't start ({why}); the old one runs again"),
+            )),
+            None => Ok(()),
+        }
     }
 
     /// Compile, start and keep `spec`: paused unless it runs. `restored`
     /// is the component's hash when the desired state brings it back.
-    async fn add(&mut self, spec: AddStrategy, restored: Option<String>) -> Done {
+    async fn add(&mut self, spec: AddStrategy, restored: Option<Restored>) -> Done {
         self.check_add(&spec, restored.is_some())?;
         let name = spec.name.clone();
         let strategy = self.ctx().prepare(spec, restored, self.slot).await?;
+        self.check_setup_wallet(&strategy)?;
         self.strategies.insert(name, strategy);
         Ok(())
     }
@@ -1305,19 +2549,33 @@ impl Manager {
                 format!("a strategy is already named {}", spec.name),
             ));
         }
-        if self.strategies.len() + self.adding.len() >= STRATEGIES_MAX {
+        // Held strategies count: the desired state keeps them, and a restart
+        // brings back at most STRATEGIES_MAX of what it holds.
+        if self.strategies.len() + self.adding.len() + self.held.len() >= STRATEGIES_MAX {
             return Err(ControlError::new(
                 ErrorCode::TooMany,
                 format!("a runtime runs at most {STRATEGIES_MAX} strategies"),
             ));
         }
+        check_name(&spec.name)?;
         if spec.slots_per_step == 0 {
             return Err(invalid(
                 "a strategy steps every slot at most: slots_per_step is at least 1".into(),
             ));
         }
         spec.mandate.validate().map_err(invalid)?;
-        limits(&spec.mandate, &spec.symbol).map_err(invalid)?;
+        spec_limits(spec).map_err(invalid)?;
+        if let Some(family) = &spec.family {
+            let is_label = !family.is_empty()
+                && family.len() <= mtx_core::control::FAMILY_BYTES_MAX
+                && !family.chars().any(char::is_control);
+            if !is_label {
+                return Err(invalid(format!(
+                    "a family's name is 1 to {} bytes of text",
+                    mtx_core::control::FAMILY_BYTES_MAX
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -1354,10 +2612,17 @@ impl Manager {
             reply,
         } = prepared;
         self.adding.remove(&spec.name);
+        // Preparation is asynchronous. Recheck exclusivity at publication,
+        // before this strategy can take its first step.
+        let outcome = outcome.and_then(|strategy| {
+            self.check_setup_wallet(&strategy)?;
+            Ok(strategy)
+        });
         let answer = match outcome {
             Ok(strategy) => {
-                if let Ok(mut stats) = strategy.stats.lock() {
+                {
                     // It was prepared at an earlier slot: it steps from now.
+                    let mut stats = lock(&strategy.stats);
                     stats.due = stats.due.max(self.slot);
                 }
                 self.strategies.insert(spec.name.clone(), strategy);
@@ -1375,6 +2640,40 @@ impl Manager {
         let _ = reply.send(answer);
     }
 
+    /// A setup hold owns its wallet until acquisition and reconciliation finish.
+    fn check_setup_wallet(&self, incoming: &Strategy) -> Done {
+        if incoming.spec.shadow {
+            return Ok(());
+        }
+        let incoming_setup = lock(&incoming.stats).life.is_held_by(Hold::Setup);
+        for existing in self.strategies.values() {
+            if existing.spec.name == incoming.spec.name
+                || existing.spec.shadow
+                || existing.authority != incoming.authority
+            {
+                continue;
+            }
+            if incoming_setup
+                || lock(&existing.stats).life.is_held_by(Hold::Setup)
+                || incoming
+                    .spec
+                    .pools
+                    .as_ref()
+                    .is_some_and(|pools| pools.inventory.is_some())
+                || existing
+                    .spec
+                    .pools
+                    .as_ref()
+                    .is_some_and(|pools| pools.inventory.is_some())
+            {
+                return Err(invalid(
+                    "setup and inventory profiles require an exclusive live wallet".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Pause `name`, cancel its orders, `end` it and forget it.
     async fn remove(&mut self, name: &str) -> Done {
         let held = self.held.len();
@@ -1382,7 +2681,8 @@ impl Manager {
         if self.held.len() < held {
             return Ok(());
         }
-        self.pause(name, OnPause::Cancel, "removed".into()).await?;
+        self.hold(name, Hold::Operator, OnPause::Cancel, "removed".into())
+            .await?;
         let strategy = self.strategies.remove(name).expect("paused above");
         let mut inner = strategy.inner.lock().await;
         if let Some(mut bot) = inner.bot.take() {
@@ -1395,14 +2695,242 @@ impl Manager {
         self.strategies.get(name).ok_or_else(|| unknown(name))
     }
 
+    /// Advance setup outside the slot loop, lifting only its own hold when ready.
+    fn begin_setup(&self, name: &str) -> Done {
+        let strategy = self.get(name)?;
+        let policy = strategy
+            .spec
+            .mandate
+            .setup
+            .clone()
+            .ok_or_else(|| invalid("no setup mandate".into()))?;
+        self.check_setup(strategy, &policy)?;
+        let status = self.setup_status(strategy);
+        if matches!(status, Some(mtx_core::setup::Status::Ready { .. })) {
+            self.activate_inventory(strategy)?;
+            let mut stats = lock(&strategy.stats);
+            let changed = stats.life.lift(Hold::Setup, now_ms());
+            tell(&self.shared.events, name, &stats.life, changed);
+            drop(stats);
+            return self
+                .persist()
+                .map_err(|error| ControlError::new(ErrorCode::NotPersisted, error));
+        }
+        if !matches!(status, Some(mtx_core::setup::Status::Reconciling { .. }))
+            && let Ok(Some(authority)) = &self.risk
+        {
+            authority
+                .lock()
+                .expect("risk poisoned")
+                .check_setup_admission(name, strategy.authority)
+                .map_err(invalid)?;
+        }
+        let mut stats = lock(&strategy.stats);
+        if stats.life.is_stopped() {
+            return Err(invalid("stopped deployment cannot run setup".into()));
+        }
+        if stats.setup_running {
+            return Err(invalid("setup already active".into()));
+        }
+        // Setup has no warm fast path. Read admission evidence in this worker
+        // instead of racing a newly spawned trading-cache refresher.
+        let chain = Arc::new(
+            self.ctx()
+                .live_guard(&strategy.spec, strategy.authority)
+                .map_err(invalid)?,
+        );
+        stats
+            .life
+            .hold(Hold::Setup, "deployment setup in progress", now_ms());
+        stats.setup_running = true;
+        stats.setup_result = None;
+        drop(stats);
+        if let Err(error) = self.persist() {
+            lock(&strategy.stats).setup_running = false;
+            return Err(ControlError::new(ErrorCode::NotPersisted, error));
+        }
+        strategy.setup_cancelled.store(false, Ordering::Release);
+        strategy.setup_interrupt.send_replace(false);
+        let request = super::setup::Request {
+            term: strategy.spec.mandate.term,
+            policy,
+            path: super::setup::path(&self.config.logs, name),
+            rpc_url: self.config.rpc_url.clone(),
+            inventory: self
+                .risk
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .and_then(|authority| {
+                    let authority = authority.lock().expect("risk poisoned");
+                    authority.setup_inventory(strategy.authority)
+                }),
+            signer: strategy.keypair.clone(),
+            chain,
+            cancelled: strategy.setup_cancelled.clone(),
+        };
+        // The bounded worker publishes completion through Stats.
+        drop(Self::spawn_setup(
+            strategy,
+            async move { request.run().await },
+        ));
+        Ok(())
+    }
+
+    fn check_setup(&self, strategy: &Strategy, policy: &mtx_core::setup::Policy) -> Done {
+        let name = strategy.spec.name.as_str();
+        if let Some(term) = strategy.spec.mandate.term
+            && (self.slot > term.until_slot || term.from_slot.is_some_and(|from| self.slot < from))
+        {
+            return Err(invalid("setup is outside its mandate term".into()));
+        }
+        if strategy.spec.shadow {
+            return Err(invalid("shadow deployments cannot acquire assets".into()));
+        }
+        if !lock(&strategy.stats).life.is_held_by(Hold::Setup) {
+            return Err(invalid(
+                "setup is only available inside a held deployment".into(),
+            ));
+        }
+        self.check_setup_wallet(strategy)?;
+        let pending = super::setup::pending(
+            &super::setup::path(&self.config.logs, name),
+            policy,
+            &strategy.authority.to_string(),
+        )
+        .map_err(invalid)?;
+        let allowed = match &pending {
+            Some(mtx_core::setup::Status::Reconciling { signature }) => Some(signature.as_str()),
+            _ => None,
+        };
+        if let Ok(Some(authority)) = &self.risk {
+            authority
+                .lock()
+                .expect("risk poisoned")
+                .check_setup_pending(&strategy.authority.to_string(), allowed)
+                .map_err(invalid)?;
+        }
+        Ok(())
+    }
+
+    fn spawn_setup(
+        strategy: &Strategy,
+        work: impl std::future::Future<Output = Result<mtx_core::setup::Status, String>>
+        + Send
+        + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        let inner = strategy.inner.clone();
+        let stats = strategy.stats.clone();
+        // Subscribe before spawning so an immediately following pause cannot be lost.
+        let mut interrupted = strategy.setup_interrupt.subscribe();
+        let generation = lock(&strategy.stats).setup_generation;
+        tokio::spawn(async move {
+            // Retain the boundary until status is published, even when the RPC
+            // future is dropped. A following mandate cannot see old worker state.
+            let mut step_boundary = None;
+            let work = async {
+                step_boundary = Some(inner.lock().await);
+                work.await
+            };
+            let result = tokio::select! {
+                biased;
+                // A dropped strategy owner also cancels its worker.
+                _ = interrupted.changed() => mtx_core::setup::Status::Blocked {
+                    why: "setup interrupted; reconcile before retry".into(),
+                },
+                result = tokio::time::timeout(super::setup::DEADLINE, work) => match result {
+                    Ok(Ok(status)) => status,
+                    Ok(Err(why)) => mtx_core::setup::Status::Blocked { why },
+                    Err(_) => mtx_core::setup::Status::Blocked {
+                        why: "setup timed out; reconcile before retry".into(),
+                    },
+                },
+            };
+            let mut stats = lock(&stats);
+            if stats.setup_generation == generation {
+                stats.setup_result = Some(result);
+                stats.setup_running = false;
+            }
+            drop(stats);
+            drop(step_boundary);
+        })
+    }
+
+    /// Registration follows verified setup and precedes lifting its hold.
+    fn activate_inventory(&self, strategy: &Strategy) -> Done {
+        if strategy.spec.shadow {
+            return Ok(());
+        }
+        let Some(profile) = strategy
+            .spec
+            .pools
+            .as_ref()
+            .and_then(|pools| pools.inventory.as_ref())
+        else {
+            return Ok(());
+        };
+        self.ctx()
+            .risk_authority()?
+            .lock()
+            .expect("risk poisoned")
+            .register_inventory_position(
+                &strategy.spec.name,
+                profile.cycle.clone(),
+                profile.opening,
+            )
+            .map_err(invalid)
+    }
+
+    fn setup_status(&self, strategy: &Strategy) -> Option<mtx_core::setup::Status> {
+        if strategy.spec.shadow {
+            return None;
+        }
+        let policy = strategy.spec.mandate.setup.as_ref()?;
+        {
+            let stats = lock(&strategy.stats);
+            if stats.setup_running {
+                return Some(mtx_core::setup::Status::Checking);
+            }
+        }
+        let path = super::setup::path(&self.config.logs, &strategy.spec.name);
+        match super::setup::pending(&path, policy, &strategy.authority.to_string()) {
+            Ok(Some(status)) => return Some(status),
+            Err(why) => return Some(mtx_core::setup::Status::Blocked { why }),
+            Ok(None) => {}
+        }
+        let status = match &self.risk {
+            Ok(Some(authority)) => authority.lock().expect("risk poisoned").setup_status(
+                policy,
+                &strategy.authority.to_string(),
+                now_ms(),
+            ),
+            _ => mtx_core::setup::Status::Blocked {
+                why: "setup requires risk inventory".into(),
+            },
+        };
+        if let mtx_core::setup::Status::Ready { slot, .. } = &status
+            && let Err(why) = super::setup::check_ready(&path, *slot)
+        {
+            return Some(mtx_core::setup::Status::Blocked { why });
+        }
+        if !matches!(status, mtx_core::setup::Status::Ready { .. })
+            && let Some(result @ mtx_core::setup::Status::Blocked { .. }) =
+                &lock(&strategy.stats).setup_result
+        {
+            return Some(result.clone());
+        }
+        Some(status)
+    }
+
     fn status(&self) -> Vec<StrategyStatus> {
         self.strategies
             .iter()
             .map(|(name, strategy)| {
                 let stats = lock(&strategy.stats).clone();
                 StrategyStatus {
+                    setup: self.setup_status(strategy),
                     name: name.clone(),
-                    state: stats.state,
+                    state: stats.life.state(),
                     symbol: strategy.spec.symbol.clone(),
                     authority: strategy.authority.to_string(),
                     cap: strategy.cap,
@@ -1418,6 +2946,9 @@ impl Manager {
                     position: stats.position,
                     pnl: stats.pnl,
                     drawdown: stats.drawdown,
+                    since_ms: Some(stats.life.since_ms()),
+                    family: strategy.spec.family.clone(),
+                    component: Some(strategy.component_sha256.clone()),
                 }
             })
             .chain(
@@ -1432,16 +2963,25 @@ impl Manager {
     /// hash, and whether it runs. Written beside the file and renamed over
     /// it, so a crash leaves the old state or the new, never half of one.
     fn persist(&self) -> Result<(), String> {
+        assert!(
+            self.strategies.len() + self.held.len() <= STRATEGIES_MAX,
+            "an add counts the running and the held strategies"
+        );
         let state = DesiredState {
             strategies: self
                 .strategies
                 .values()
-                .map(|strategy| Stored {
-                    spec: AddStrategy {
-                        run: lock(&strategy.stats).state == StrategyState::Running,
-                        ..strategy.spec.clone()
-                    },
-                    component_sha256: strategy.component_sha256.clone(),
+                .map(|strategy| {
+                    let life = lock(&strategy.stats).life.clone();
+                    Stored {
+                        // What a runtime older than the holds reads.
+                        spec: AddStrategy {
+                            run: !life.is_held_by(Hold::Operator),
+                            ..strategy.spec.clone()
+                        },
+                        component_sha256: strategy.component_sha256.clone(),
+                        holds: life.kept(),
+                    }
                 })
                 .chain(self.held.iter().map(|(stored, _)| stored.clone()))
                 .collect(),
@@ -1449,8 +2989,325 @@ impl Manager {
         let text = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
         let path = &self.config.state;
         let partial = path.with_extension("partial");
-        std::fs::write(&partial, text).map_err(|e| format!("{}: {e}", partial.display()))?;
-        std::fs::rename(&partial, path).map_err(|e| format!("{}: {e}", path.display()))
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&partial)
+            .map_err(|e| format!("{}: {e}", partial.display()))?;
+        file.write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|e| format!("{}: {e}", partial.display()))?;
+        std::fs::rename(&partial, path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let parent = path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|e| format!("{}: {e}", parent.display()))
+    }
+}
+
+/// One strategy's step, run on a task of its own off the strategies' loop:
+/// what it needs of the manager, cloned.
+struct StepTask {
+    name: String,
+    slot: u64,
+    /// When the strategies' loop woke for `slot`.
+    woke: std::time::Instant,
+    /// When this step was handed its task: what `step_ms` counts from.
+    started: std::time::Instant,
+    /// When the validator told of `slot`, and the feed applied it.
+    clock: Option<SlotClock>,
+    progress: FeedProgress,
+    events: super::events::Events,
+    /// The slot its market is read at.
+    slot_cell: Arc<AtomicU64>,
+    stats: Arc<Mutex<Stats>>,
+    mandate: Mandate,
+    close_on_breach: bool,
+    instrument: MarketRef,
+    shadow: bool,
+    risk: Result<Option<Arc<Mutex<super::risk::Authority>>>, String>,
+    /// Set when the step changed what a restart must bring back.
+    unsaved: Arc<AtomicBool>,
+}
+
+/// What a step came to, for its strategy's stats and the event stream.
+struct Stepped {
+    answered: bool,
+    took_ms: u64,
+    timings: StepTimings,
+    market: Option<mtx_kit::Market>,
+}
+
+impl StepTask {
+    /// Step the component once, record what it did, and enforce the
+    /// mandate on what it left: a breach pauses it, cancels its orders,
+    /// and closes its position if its spec says so.
+    async fn run(self, mut inner: tokio::sync::OwnedMutexGuard<Inner>) {
+        let Inner {
+            bot,
+            k,
+            observed,
+            tape,
+            pool_reads,
+        } = &mut *inner;
+        let Some(bot) = bot.as_mut() else {
+            return;
+        };
+        let on_pools = pool_reads.is_some();
+        let stepped = self.turn(bot, tape.as_mut(), pool_reads.as_mut(), *k).await;
+        let k = {
+            *k += 1;
+            *k - 1
+        };
+        // A pool strategy holds a paper wallet that never moves and rests
+        // no order: nothing of it for the enforcer to see on a perp.
+        if let (Some(market), false) = (&stepped.market, on_pools) {
+            observe(observed, &self.instrument, market);
+        }
+        let breach = self.mandate.audit(observed).failure();
+        let paused = self.record(bot, k, &stepped, breach.as_ref());
+        // On pools there is no order to cancel and no position to close.
+        if paused && !on_pools {
+            let failures = bot.cancel_all().await;
+            let cancelled = failures.is_empty();
+            for failed in failures {
+                tracing::warn!(name = self.name, failed, "an order couldn't be cancelled");
+            }
+            if self.close_on_breach
+                && cancelled
+                && let Err(error) = bot.flatten(FLATTEN_SLIPPAGE).await
+            {
+                tracing::warn!(name = self.name, %error, "the position couldn't be closed");
+            }
+        }
+    }
+
+    /// The component's turn `k`, on the cache once the feed has applied
+    /// what came before `slot` (or after [`SETTLE_WITHIN`], on what it holds).
+    async fn turn(
+        &self,
+        bot: &mut WasmBot,
+        tape: Option<&mut super::journal::TapeReader>,
+        pool_reads: Option<&mut super::pooldesk::PoolReads>,
+        k: u64,
+    ) -> Stepped {
+        let settling = std::time::Instant::now();
+        let settled = tokio::task::block_in_place(|| self.progress.settle(SETTLE_WITHIN));
+        let settle_us = micros(settling);
+        if !settled {
+            tracing::warn!(
+                name = self.name,
+                slot = self.slot,
+                "the feed is behind; the step reads what the cache holds"
+            );
+        }
+        self.slot_cell.store(self.slot, Ordering::Release);
+        let mut step = mtx_core::Step::new(k, self.slot, false);
+        if let Some(tape) = tape {
+            step.tape =
+                super::journal::step_tape(&tape.trades(&self.name), &self.instrument.to_string());
+        }
+        // A pool strategy's wallet and trigger; without a reading of its
+        // pools it skips the step, as a session without its wallet does.
+        let mut wallet = None;
+        if let Some(reads) = pool_reads {
+            match reads.step(self.slot).await {
+                Ok((read, trigger)) => {
+                    wallet = Some(read);
+                    step.trigger = trigger;
+                }
+                Err(error) => {
+                    tracing::warn!(name = self.name, slot = self.slot, %error, "its pools couldn't be read")
+                }
+            }
+        }
+        let answered = bot.turn(&step, wallet.as_ref()).await;
+        let ended = std::time::Instant::now();
+        let took_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let timings = step_timings(self.clock, self.woke, settle_us, bot.last_timings(), ended);
+        let current = tracing::Span::current();
+        current.record("answered", answered);
+        current.record("step_ms", took_ms);
+        Stepped {
+            answered,
+            took_ms,
+            timings,
+            market: bot.last_market().cloned(),
+        }
+    }
+
+    /// Fold step `k` into the strategy's stats, stop or pause it if it must,
+    /// and tell the metrics and the event stream. Whether the enforcer
+    /// paused it for `breach`.
+    fn record(
+        &self,
+        bot: &WasmBot,
+        k: u64,
+        stepped: &Stepped,
+        breach: Option<&mtx_core::mandate::AuditFailure>,
+    ) -> bool {
+        let name = &self.name;
+        let mut stats = lock(&self.stats);
+        stats.steps += u64::from(stepped.answered);
+        stats.last_step_ms = Some(stepped.took_ms);
+        if let Some(market) = &stepped.market {
+            record_market(&mut stats, name, market);
+        }
+        if let Some(why) = &bot.stopped
+            && !stats.life.is_stopped()
+        {
+            let changed = stats.life.stop(StopCause::Trap, why.clone(), now_ms());
+            self.events.emit(Event::Stopped {
+                strategy: name.clone(),
+                why: why.clone(),
+            });
+            tell(&self.events, name, &stats.life, changed);
+        }
+        let paused = match breach {
+            Some(breach) if stats.life.is_running() => {
+                // A lifecycle save runs later. Close durable admission now so
+                // a crash in that interval cannot resume ordinary live sends.
+                if let Err(error) = hold_for_breach(&self.risk, self.shadow) {
+                    tracing::error!(name, %error, "mandate hold could not be persisted");
+                }
+                self.pause_for_breach(&mut stats, breach);
+                // A restart must not run what the enforcer paused.
+                self.unsaved.store(true, Ordering::Relaxed);
+                true
+            }
+            _ => false,
+        };
+        tracing::info!(
+            counter.mtx_strategy_steps = 1_u64,
+            histogram.mtx_strategy_step_ms = stepped.took_ms,
+            gauge.mtx_strategy_position = stats.position.unwrap_or(0.0),
+            gauge.mtx_strategy_pnl_usd = stats.pnl.unwrap_or(0.0),
+            gauge.mtx_strategy_drawdown_usd = stats.drawdown.unwrap_or(0.0),
+            gauge.mtx_strategy_running = u64::from(stats.life.is_running()),
+            strategy = %name,
+            shadow = self.shadow,
+            answered = stepped.answered,
+            "a strategy stepped"
+        );
+        self.events.emit(Event::Step {
+            strategy: name.clone(),
+            slot: self.slot,
+            k,
+            step_ms: stepped.took_ms,
+            timings: stepped.timings,
+            answered: stepped.answered,
+            shadow: self.shadow,
+            orders: bot.last_orders(),
+            position: stats.position.unwrap_or(0.0),
+            pnl_usd: stats.pnl.unwrap_or(0.0),
+            drawdown_usd: stats.drawdown.unwrap_or(0.0),
+            running: stats.life.is_running(),
+        });
+        paused
+    }
+
+    /// The enforcer pauses a running strategy whose step breached its
+    /// mandate.
+    fn pause_for_breach(&self, stats: &mut Stats, breach: &mtx_core::mandate::AuditFailure) {
+        assert!(stats.life.is_running(), "only a running strategy is paused");
+        tracing::warn!(
+            counter.mtx_enforcer_pauses = 1_u64,
+            strategy = %self.name,
+            reason = "mandate",
+            breach = %breach,
+            "the enforcer pauses a strategy"
+        );
+        self.events.emit(Event::Paused {
+            strategy: self.name.clone(),
+            reason: PauseReason::Mandate,
+            why: breach.to_string(),
+        });
+        let why = format!("the enforcer: {breach}");
+        let changed = stats.life.hold(Hold::Mandate, why, now_ms());
+        tell(&self.events, &self.name, &stats.life, changed);
+    }
+}
+
+/// Shadow breaches must not stop unrelated live execution. For live breaches,
+/// the shared hold survives a restart even before lifecycle persistence runs.
+fn hold_for_breach(
+    risk: &Result<Option<Arc<Mutex<super::risk::Authority>>>, String>,
+    shadow: bool,
+) -> Result<(), String> {
+    if shadow {
+        return Ok(());
+    }
+    let authority = risk
+        .as_ref()
+        .map_err(Clone::clone)?
+        .as_ref()
+        .ok_or("live mandate breach has no risk authority")?;
+    let mut authority = authority.lock().expect("risk authority poisoned");
+    authority.hold(true)?;
+    assert!(authority.status()?.portfolio.held);
+    Ok(())
+}
+
+/// What a step left, into what the enforcer has seen of its strategy: the
+/// position, the worst drawdown, and which sides rest orders.
+fn observe(observed: &mut Observed, instrument: &MarketRef, market: &mtx_kit::Market) {
+    observed.record(instrument, market.position.size);
+    observed.max_drawdown_usd = observed.max_drawdown_usd.max(market.drawdown);
+    if market.resting_bids > 0.0 {
+        observed.record_open_order(instrument, mtx_core::Side::Buy);
+    }
+    if market.resting_asks > 0.0 {
+        observed.record_open_order(instrument, mtx_core::Side::Sell);
+    }
+}
+
+/// What became of the step before's orders, as this step's market reports
+/// them, and where the strategy stands: into its stats and the metrics.
+fn record_market(stats: &mut Stats, strategy: &str, market: &mtx_kit::Market) {
+    for send in &market.sends {
+        tracing::info!(
+            counter.mtx_strategy_sends = 1_u64,
+            strategy,
+            outcome = send_outcome(&send.state),
+            "a send's fate"
+        );
+        match &send.state {
+            mtx_kit::SendState::Landed(_) => stats.sends_landed += 1,
+            mtx_kit::SendState::Failed { reason, .. } | mtx_kit::SendState::NotSent(reason) => {
+                stats.sends_failed += 1;
+                // The step's first failure, not the orders it stopped
+                // after it.
+                if reason != crate::desk::EARLIER_ORDER_FAILED {
+                    stats.last_send_error = Some(reason.clone());
+                }
+            }
+            mtx_kit::SendState::Submitted(_)
+            | mtx_kit::SendState::Responded(_)
+            | mtx_kit::SendState::Delayed
+            | mtx_kit::SendState::Expired => {}
+        }
+    }
+    stats.last_slot = Some(market.slot);
+    stats.position = Some(market.position.size);
+    stats.pnl = Some(market.pnl);
+    stats.drawdown = Some(market.drawdown);
+}
+
+/// A send's fate, as the metrics label it.
+fn send_outcome(state: &mtx_kit::SendState) -> &'static str {
+    match state {
+        mtx_kit::SendState::Landed(_) => "landed",
+        mtx_kit::SendState::Submitted(_) => "submitted",
+        mtx_kit::SendState::Responded(_) => "responded",
+        mtx_kit::SendState::Failed { .. } => "failed",
+        mtx_kit::SendState::NotSent(_) => "not_sent",
+        mtx_kit::SendState::Delayed => "delayed",
+        mtx_kit::SendState::Expired => "expired",
     }
 }
 
@@ -1458,13 +3315,25 @@ impl Manager {
 /// not restored.
 fn held_status(stored: &Stored, why: &Option<String>) -> StrategyStatus {
     let spec = &stored.spec;
-    let (cap, max_drawdown) = limits(&spec.mandate, &spec.symbol).unwrap_or((0.0, 0.0));
+    // A held strategy's mandate passed its add's check once; one that no
+    // longer reads (a mandate format that changed since) shows no limits,
+    // and it is held all the same, never run.
+    let (cap, max_drawdown) = spec_limits(spec).unwrap_or((0.0, 0.0));
     StrategyStatus {
+        setup: spec
+            .mandate
+            .setup
+            .as_ref()
+            .map(|_| mtx_core::setup::Status::Checking),
         name: spec.name.clone(),
-        state: StrategyState::Stopped {
-            why: why
-                .clone()
-                .unwrap_or_else(|| "waiting for the node to catch up".into()),
+        state: match why {
+            Some(why) => StrategyState::Stopped {
+                cause: StopCause::Start,
+                why: why.clone(),
+            },
+            None => StrategyState::Starting {
+                why: "waiting for the node to catch up".into(),
+            },
         },
         symbol: spec.symbol.clone(),
         authority: String::new(),
@@ -1481,7 +3350,54 @@ fn held_status(stored: &Stored, why: &Option<String>) -> StrategyStatus {
         position: None,
         pnl: None,
         drawdown: None,
+        since_ms: None,
+        family: spec.family.clone(),
+        component: Some(stored.component_sha256.clone()),
     }
+}
+
+/// Tell the event stream of a strategy's new state, if it changed.
+fn tell(
+    events: &super::events::Events,
+    name: &str,
+    life: &Lifecycle,
+    changed: Option<StrategyState>,
+) {
+    let Some(state) = changed else {
+        return;
+    };
+    tracing::info!(
+        counter.mtx_strategy_state_changes = 1_u64,
+        strategy = name,
+        state = ?state,
+        "a strategy's state changed"
+    );
+    events.emit(Event::State {
+        strategy: name.to_string(),
+        state,
+        since_ms: life.since_ms(),
+    });
+}
+
+/// What a command done to every strategy came to: done, or the ones it
+/// failed on, each with why, under the first one's code.
+fn all_done(failed: Vec<(&str, ControlError)>) -> Done {
+    let Some((_, first)) = failed.first() else {
+        return Ok(());
+    };
+    let told: Vec<String> = failed
+        .iter()
+        .map(|(name, error)| format!("{name}: {}", error.error))
+        .collect();
+    Err(ControlError::new(first.code, told.join("; ")))
+}
+
+/// The runtime's clock, in milliseconds since the epoch: when a state
+/// changed, as a sidecar's clock would say it.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
 }
 
 /// The mandate's position cap on `symbol`'s perpetual, and its drawdown
@@ -1497,7 +3413,83 @@ fn limits(mandate: &Mandate, symbol: &str) -> Result<(f64, f64), String> {
     ))
 }
 
-/// `symbol`'s perpetual, as mandates name it.
+/// A strategy's position cap and drawdown limit under its mandate, or why
+/// it can't be hosted. A perp strategy's are its market's allowance; a
+/// pool planner uses a base-size ceiling, while live admission independently
+/// enforces integer settlement limits against finalized wallet inventory.
+fn spec_limits(spec: &AddStrategy) -> Result<(f64, f64), String> {
+    let Some(pools) = &spec.pools else {
+        return limits(&spec.mandate, &spec.symbol);
+    };
+    if !spec.shadow && pools.inventory.is_some() {
+        super::inventory_route::validate_spec(spec)?;
+    } else if !spec.shadow {
+        let policy = pools
+            .roundtrip
+            .as_ref()
+            .ok_or("pools are shadow only without explicit round trip limits")?;
+        policy.validate()?;
+        if pools.venues.len() != 2 || spec.mandate.setup.is_none() {
+            return Err("live round trip requires two pools and deployment setup".into());
+        }
+        let setup = spec.mandate.setup.as_ref().expect("setup checked above");
+        setup.validate()?;
+        let settlement = mtx_kit::protocols::USDC_MINT.to_string();
+        let intermediate = super::roundtrip::WRAPPED_SOL_MINT.to_string();
+        if setup.funding_mint != settlement
+            || !setup
+                .targets
+                .iter()
+                .any(|target| target.mint == settlement && target.atoms >= policy.input_atoms_max)
+            || !setup
+                .targets
+                .iter()
+                .any(|target| target.mint == intermediate)
+        {
+            return Err("live round trip setup must fund its USDC ceiling and WSOL account".into());
+        }
+    }
+    super::pooldesk::validate(pools)?;
+    Ok((
+        pools.paper_base,
+        spec.mandate
+            .limits
+            .max_drawdown_usd
+            .unwrap_or(f64::INFINITY),
+    ))
+}
+
+/// The most bytes of a strategy's name: it names its files in the logs
+/// directory (`<name>.steps.jsonl`, the longest), well under a file
+/// system's 255-byte names.
+const STRATEGY_NAME_BYTES_MAX: usize = 128;
+
+/// Whether `name` can name a strategy: its files go in the logs directory as
+/// `<name>.log` and the like, so it is a plain file name there, no path. A
+/// `/` would put them in another directory, and a name that is a path from
+/// the root would put them anywhere (`Path::join` replaces with one).
+fn check_name(name: &str) -> Done {
+    if name.is_empty() || name.len() > STRATEGY_NAME_BYTES_MAX {
+        return Err(invalid(format!(
+            "a strategy's name is 1 to {STRATEGY_NAME_BYTES_MAX} bytes"
+        )));
+    }
+    if name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return Err(invalid(format!(
+            "a strategy's name {name:?} names its log files: no path, no `/`"
+        )));
+    }
+    Ok(())
+}
+
+/// The slot a strategy that stepped at `slot` steps next. Saturating: a
+/// `slots_per_step` as large as a command may send would otherwise wrap in
+/// a release build to a slot already past, and step it every slot.
+fn next_due(slot: u64, slots_per_step: u64) -> u64 {
+    assert!(slots_per_step > 0, "an add refuses a step of no slots");
+    slot.saturating_add(slots_per_step)
+}
+
 fn micros(since: std::time::Instant) -> u64 {
     u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
@@ -1543,19 +3535,17 @@ fn step_timings(
     timings
 }
 
-fn instrument_of(symbol: &str) -> InstrumentRef {
-    InstrumentRef {
+/// `symbol`'s perpetual, as mandates name it.
+fn instrument_of(symbol: &str) -> MarketRef {
+    MarketRef {
         venue: crate::venue::perps::VENUE.into(),
-        kind: mtx_core::mandate::Kind::Perp,
+        kind: mtx_core::mandate::MarketKind::OrderBook(mtx_core::InstrumentKind::Perpetual),
         symbol: symbol.into(),
     }
 }
 
-fn read_keypair(path: &Path) -> Result<Keypair, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let bytes: Vec<u8> =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Keypair::try_from(bytes.as_slice()).map_err(|_| format!("{} is not a keypair", path.display()))
+fn spec_has_no_live_exit(spec: &AddStrategy, orders: OnPause) -> bool {
+    spec.shadow || matches!(orders, OnPause::Keep)
 }
 
 /// Every cancel went through, or why not.
@@ -1599,6 +3589,53 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
+    /// A cache that lacks a watched market's accounts at first and gains
+    /// them later: what a retry still asks the node for shrinks to nothing,
+    /// and the market is then ready to watch.
+    #[test]
+    fn a_retry_asks_only_for_what_the_cache_still_lacks() {
+        struct Cache(BTreeMap<Address, Vec<u8>>);
+        impl super::super::feed::Accounts for Cache {
+            fn data(&self, address: &Address) -> Option<&[u8]> {
+                self.0.get(address).map(Vec::as_slice)
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let json =
+            std::fs::read_to_string(root.join("snapshots/phoenix-spcx-2026-10-29/exchange.json"))
+                .unwrap();
+        let reader = PerpReader::new(
+            serde_json::from_str(&json).unwrap(),
+            "SOL",
+            &Pubkey::default(),
+        )
+        .unwrap()
+        .flat_without_account();
+        let addresses = reader.addresses();
+        let mut retrying = Retrying::default();
+        retrying.markets.push(("SOL".into(), reader, None));
+        assert!(!retrying.is_empty());
+        let mut cache = Cache(BTreeMap::new());
+        let mut missing = retrying.missing(&cache);
+        missing.sort_unstable();
+        let mut wanted = addresses.clone();
+        wanted.sort_unstable();
+        wanted.dedup();
+        assert_eq!(missing, wanted);
+        // Half arrive: only the rest is asked for.
+        for address in &addresses[..addresses.len() / 2] {
+            cache.0.insert(*address, vec![0]);
+        }
+        let missing = retrying.missing(&cache);
+        assert!(!missing.is_empty() && missing.len() < wanted.len());
+        assert!(!super::super::retry::all_seen(&cache, &addresses));
+        for address in &addresses {
+            cache.0.insert(*address, vec![0]);
+        }
+        assert!(retrying.missing(&cache).is_empty());
+        assert!(super::super::retry::all_seen(&cache, &addresses));
+    }
+
     #[test]
     fn a_mandate_gives_the_cap_on_its_market_and_its_drawdown_limit() {
         let mandate = Mandate::perp("phoenix", "SOL", 2.5, 300.0);
@@ -1625,8 +3662,11 @@ mod tests {
                     run: true,
                     close_on_breach: false,
                     shadow: false,
+                    pools: None,
+                    family: None,
                 },
                 component_sha256: "ab".into(),
+                holds: BTreeMap::from([(Hold::Mandate, "the enforcer: drawdown".into())]),
             }],
         };
         let text = serde_json::to_string(&state).unwrap();
@@ -1634,6 +3674,715 @@ mod tests {
         assert_eq!(back.strategies.len(), 1);
         assert_eq!(back.strategies[0].spec, state.strategies[0].spec);
         assert_eq!(back.strategies[0].component_sha256, "ab");
+        // The enforcer's hold outlives the restart: it comes back paused,
+        // whatever `run` said.
+        assert_eq!(back.strategies[0].holds, state.strategies[0].holds);
+        let life = Lifecycle::restored(back.strategies[0].holds.clone(), 7);
+        assert!(life.is_held_by(Hold::Mandate) && !life.is_running());
+        // A state written before the holds has none.
+        let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+        old["strategies"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("holds");
+        let old: DesiredState = serde_json::from_value(old).unwrap();
+        assert!(old.strategies[0].holds.is_empty());
+    }
+
+    fn spec(name: &str) -> AddStrategy {
+        AddStrategy {
+            name: name.into(),
+            component: "/bots/carry.wasm".into(),
+            mandate: Mandate::perp("phoenix", "SOL", 1.0, 100.0),
+            keypair: "/keys/carry.json".into(),
+            exchange: "/data/exchange.json".into(),
+            symbol: "SOL".into(),
+            slots_per_step: 2,
+            run: true,
+            close_on_breach: false,
+            shadow: false,
+            pools: None,
+            family: None,
+        }
+    }
+
+    /// `spec` on two pools, holding 50 on paper.
+    fn on_pools(mut spec: AddStrategy, shadow: bool) -> AddStrategy {
+        let pool = |address: &str| -> MarketRef { format!("orca:amm:{address}").parse().unwrap() };
+        spec.shadow = shadow;
+        spec.pools = Some(mtx_core::control::PoolsSpec {
+            roundtrip: None,
+            inventory: None,
+            venues: vec![
+                pool("Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE"),
+                pool("Hp53XEtt4S8SvPCXarsLSdGfZBuUr5mMmZmX2DRNXQKp"),
+            ],
+            paper_base: 50.0,
+            trigger_bps: 10.0,
+        });
+        spec
+    }
+
+    #[test]
+    fn a_strategy_on_pools_holds_its_paper_wallet_and_only_in_shadow() {
+        // A perp's limits are its market's allowance, as ever.
+        assert_eq!(spec_limits(&spec("a")), Ok((1.0, 100.0)));
+        // On pools: the paper wallet and the mandate's drawdown, whatever
+        // the mandate says of the perp.
+        assert_eq!(spec_limits(&on_pools(spec("a"), true)), Ok((50.0, 100.0)));
+        let refused = spec_limits(&on_pools(spec("a"), false)).unwrap_err();
+        assert!(refused.contains("shadow only"), "{refused}");
+        let mut one_pool = on_pools(spec("a"), true);
+        one_pool.pools.as_mut().unwrap().venues.truncate(1);
+        assert!(spec_limits(&one_pool).is_err());
+        // The add's check refuses it the same, before anything is read.
+        let manager = manager();
+        assert_eq!(manager.check_add(&on_pools(spec("a"), true), false), Ok(()));
+        let refused = manager
+            .check_add(&on_pools(spec("a"), false), false)
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Invalid);
+    }
+
+    #[test]
+    fn inventory_profile_requires_explicit_setup_and_separate_limits() {
+        use mtx_core::{control::InventoryProfile, inventory_cycle::Policy, setup};
+        let mut spec = on_pools(spec("inventory"), false);
+        let settlement = mtx_kit::protocols::USDC_MINT;
+        let bridge = super::super::roundtrip::WRAPPED_SOL_MINT;
+        let profile = InventoryProfile {
+            context_path: None,
+            opening: None,
+            cycle: Policy {
+                wallet: [1; 32],
+                inventory_mint: [2; 32],
+                settlement_mint: settlement.to_bytes(),
+                buy_input_units_max: 100,
+                buy_reserved_units_max: 300,
+                buy_attempts_max: 3,
+                quote_age_ms_max: 1000,
+            },
+            bridge_mint: bridge.to_bytes(),
+            lookup_tables: vec![],
+        };
+        spec.pools.as_mut().unwrap().inventory = Some(Box::new(profile));
+        assert!(spec_limits(&spec).is_err());
+        spec.mandate.setup = Some(setup::Policy {
+            funding_mint: settlement.to_string(),
+            spend_atoms_max: 10,
+            cost_lamports_max: 10,
+            native_reserve_lamports: 5,
+            slippage_bps_max: 100,
+            venues: vec![],
+            targets: vec![
+                setup::Target {
+                    mint: settlement.to_string(),
+                    atoms: 100,
+                },
+                setup::Target {
+                    mint: bridge.to_string(),
+                    atoms: 1,
+                },
+                setup::Target {
+                    mint: Pubkey::new_from_array([2; 32]).to_string(),
+                    atoms: 0,
+                },
+            ],
+        });
+        assert_eq!(spec_limits(&spec), Ok((50.0, 100.0)));
+        let mut invalid = spec.clone();
+        invalid.mandate.setup.as_mut().unwrap().targets[0].atoms = 99;
+        assert!(spec_limits(&invalid).is_err());
+        invalid = spec.clone();
+        invalid.mandate.limits.max_drawdown_usd = None;
+        assert!(spec_limits(&invalid).is_err());
+        invalid = spec.clone();
+        invalid
+            .pools
+            .as_mut()
+            .unwrap()
+            .inventory
+            .as_mut()
+            .unwrap()
+            .bridge_mint = [9; 32];
+        assert!(spec_limits(&invalid).is_err());
+        invalid = spec.clone();
+        invalid
+            .pools
+            .as_mut()
+            .unwrap()
+            .inventory
+            .as_mut()
+            .unwrap()
+            .lookup_tables = vec!["table".into(); 5];
+        assert!(spec_limits(&invalid).is_err());
+        spec.mandate
+            .setup
+            .as_mut()
+            .unwrap()
+            .targets
+            .push(setup::Target {
+                mint: Pubkey::new_from_array([2; 32]).to_string(),
+                atoms: 1,
+            });
+        assert!(spec_limits(&spec).is_err());
+    }
+
+    #[test]
+    fn live_rpc_cannot_start_without_risk_configuration() {
+        let manager = manager();
+        let result = manager.ctx().sends(&spec("test"), Pubkey::default());
+        assert!(
+            result
+                .err()
+                .expect("missing risk refused")
+                .contains("control.risk")
+        );
+    }
+
+    #[tokio::test]
+    async fn risk_control_reports_and_persists_operator_holds() {
+        let mut manager = manager();
+        let directory = std::env::temp_dir().join(format!(
+            "mtx-risk-control-{}-{}",
+            std::process::id(),
+            Pubkey::new_unique()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let config = mtx_core::risk::FeeRiskConfig {
+            exit_reserve: None,
+            state: directory.join("risk.json"),
+            portfolio_fee_lamports: 10,
+            transaction_fee_lamports_max: 10,
+            pending_max: 1,
+            wallets: [(Pubkey::default().to_string(), 10)].into(),
+            strategies: [("synthetic".into(), 10)].into(),
+        };
+        manager.risk = Ok(Some(
+            super::super::risk::Authority::open(config.clone()).unwrap(),
+        ));
+        assert!(matches!(
+            manager.handle(Command::RiskHold { held: true }).await,
+            Reply::Ok { .. }
+        ));
+        let Reply::Risk { risk } = manager.handle(Command::RiskStatus).await else {
+            panic!("risk status reply");
+        };
+        assert!(risk.portfolio.held);
+        assert!(risk.strategies["synthetic"].held);
+        drop(manager);
+        let authority = super::super::risk::Authority::open(config).unwrap();
+        assert!(authority.lock().unwrap().status().unwrap().portfolio.held);
+    }
+
+    #[test]
+    fn failed_tpu_startup_cannot_bypass_the_configured_delivery_policy() {
+        let mut manager = manager();
+        manager.config.tpu = Some(serde_json::from_str("{}").unwrap());
+        let mut strategy = spec("synthetic");
+        strategy.shadow = false;
+        let error = manager
+            .ctx()
+            .sends(&strategy, Pubkey::default())
+            .err()
+            .expect("refused");
+        assert!(error.contains("TPU delivery is unavailable"), "{error}");
+    }
+
+    fn manager() -> Manager {
+        let directory = std::env::temp_dir().join(format!(
+            "mtx-control-{}",
+            solana_signer::Signer::pubkey(&solana_keypair::Keypair::new())
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let config: ControlConfig = serde_json::from_value(serde_json::json!({
+            "socket": "/nonexistent/control.sock",
+            "state": directory.join("strategies.json"),
+            "rpc_url": "http://127.0.0.1:1",
+            "logs": "/nonexistent/logs",
+        }))
+        .unwrap();
+        let (_, receiver) = super::super::feed::channel(Arc::default());
+        let shared = Shared {
+            cache: Arc::default(),
+            watch: Arc::default(),
+            progress: receiver.progress(),
+            events: super::super::events::Events::default(),
+            blockhash: Arc::default(),
+            readings: Arc::default(),
+            references: Arc::default(),
+        };
+        Manager::new(config, shared, None)
+    }
+
+    /// A strategy with no component: what a command does to its life is
+    /// all there is to see.
+    fn idle(name: &str, run: bool) -> Strategy {
+        let keypair = Keypair::new();
+        let mut stats = Stats::added();
+        stats.life = Lifecycle::added(run, 0);
+        Strategy {
+            _balances: None,
+            setup_cancelled: Arc::new(AtomicBool::new(false)),
+            setup_interrupt: watch::channel(false).0,
+            spec: AddStrategy {
+                run,
+                shadow: true,
+                ..spec(name)
+            },
+            component_sha256: "ab".into(),
+            authority: solana_signer::Signer::pubkey(&keypair),
+            keypair: Arc::new(keypair),
+            reader: None,
+            pools: None,
+            slot: Arc::default(),
+            cap: 1.0,
+            max_drawdown: 100.0,
+            inner: Arc::new(tokio::sync::Mutex::new(Inner {
+                bot: None,
+                k: 0,
+                observed: Observed::default(),
+                tape: None,
+                pool_reads: None,
+            })),
+            stats: Arc::new(Mutex::new(stats)),
+        }
+    }
+
+    fn running(names: &[(&str, bool)]) -> Manager {
+        let mut manager = manager();
+        for (name, run) in names {
+            manager.strategies.insert((*name).into(), idle(name, *run));
+        }
+        manager
+    }
+
+    fn state(manager: &Manager, name: &str) -> StrategyState {
+        lock(&manager.strategies[name].stats).life.state()
+    }
+
+    fn holds(manager: &Manager, name: &str) -> Vec<Hold> {
+        match state(manager, name) {
+            StrategyState::Paused { holds, .. } => holds,
+            other => panic!("{name} is {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn pause_interrupts_setup_without_waiting_for_the_network_deadline() {
+        let mut manager = manager();
+        let strategy = idle("setup-pause", false);
+        {
+            let mut stats = lock(&strategy.stats);
+            stats.life.hold(Hold::Setup, "deployment setup", 1);
+            stats.setup_running = true;
+        }
+        let (started, waiting) = oneshot::channel();
+        let worker = Manager::spawn_setup(&strategy, async move {
+            started.send(()).expect("test is waiting for setup");
+            std::future::pending().await
+        });
+        manager.strategies.insert("setup-pause".into(), strategy);
+        // This is a deadline for a local cancellation, not a sleep-based race.
+        let deadline = std::time::Duration::from_secs(1);
+        tokio::time::timeout(deadline, waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            tokio::time::timeout(deadline, manager.resume("setup-pause"))
+                .await
+                .unwrap()
+                .is_err()
+        );
+        tokio::time::timeout(
+            deadline,
+            manager.hold("setup-pause", Hold::Operator, OnPause::Keep, "pause".into()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tokio::time::timeout(deadline, worker)
+            .await
+            .unwrap()
+            .unwrap();
+        let strategy = manager.get("setup-pause").unwrap();
+        {
+            let stats = lock(&strategy.stats);
+            assert!(!stats.setup_running);
+            assert!(stats.life.is_held_by(Hold::Setup));
+            assert!(stats.life.is_held_by(Hold::Operator));
+        }
+        assert!(strategy.setup_cancelled.load(Ordering::Acquire));
+        // A new worker starts from a new version, not an old cancellation permit.
+        strategy.setup_interrupt.send_replace(false);
+        let (started, waiting) = oneshot::channel();
+        let replacement = Manager::spawn_setup(strategy, async move {
+            started.send(()).expect("test is waiting for replacement");
+            Ok(mtx_core::setup::Status::Checking)
+        });
+        tokio::time::timeout(deadline, waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(deadline, replacement)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_queued_setup_cannot_replace_a_new_mandates_result() {
+        let strategy = idle("setup-generation", false);
+        let old = Manager::spawn_setup(&strategy, async {
+            panic!("an interrupted queued worker must never run");
+        });
+        strategy.interrupt_setup();
+        strategy.invalidate_setup_result().unwrap();
+        strategy.setup_interrupt.send_replace(false);
+        let (started, waiting) = oneshot::channel();
+        let new = Manager::spawn_setup(&strategy, async move {
+            started.send(()).expect("waiting for the new worker");
+            Ok(mtx_core::setup::Status::Checking)
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), old)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), new)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            lock(&strategy.stats).setup_result,
+            Some(mtx_core::setup::Status::Checking)
+        ));
+    }
+
+    #[tokio::test]
+    async fn asynchronous_add_cannot_enter_a_wallet_held_for_setup() {
+        let mut manager = manager();
+        let mut preparing = idle("preparing", true);
+        preparing.spec.shadow = false;
+        lock(&preparing.stats)
+            .life
+            .hold(Hold::Setup, "preparing inventory", 0);
+        let mut incoming = idle("late", true);
+        incoming.spec.shadow = false;
+        incoming.authority = preparing.authority;
+        // Both preparations completed before either was published.
+        for (strategy, accepted) in [(preparing, true), (incoming, false)] {
+            let (reply, receiver) = oneshot::channel();
+            manager.finish_add(Prepared {
+                spec: strategy.spec.clone(),
+                outcome: Ok(strategy),
+                reply,
+            });
+            assert_eq!(
+                matches!(receiver.await.unwrap(), Reply::Ok { .. }),
+                accepted
+            );
+        }
+        assert_eq!(manager.strategies.len(), 1);
+        assert!(!manager.strategies.contains_key("late"));
+        assert_eq!(holds(&manager, "preparing"), [Hold::Setup]);
+    }
+
+    #[test]
+    fn setup_wallet_exclusivity_is_symmetric_and_ends_with_the_hold() {
+        let mut manager = manager();
+        let mut existing = idle("existing", true);
+        existing.spec.shadow = false;
+        let mut incoming = idle("incoming", true);
+        incoming.spec.shadow = false;
+        incoming.authority = existing.authority;
+        manager.strategies.insert("existing".into(), existing);
+        assert!(manager.check_setup_wallet(&incoming).is_ok());
+        lock(&incoming.stats).life.hold(Hold::Setup, "setup", 0);
+        assert!(manager.check_setup_wallet(&incoming).is_err());
+        incoming.spec.shadow = true;
+        assert!(manager.check_setup_wallet(&incoming).is_ok());
+        incoming.spec.shadow = false;
+        lock(&incoming.stats).life.lift(Hold::Setup, 1);
+        let existing = &manager.strategies["existing"];
+        lock(&existing.stats).life.hold(Hold::Setup, "setup", 0);
+        assert!(manager.check_setup_wallet(&incoming).is_err());
+        incoming.authority = Pubkey::new_unique();
+        assert!(manager.check_setup_wallet(&incoming).is_ok());
+        incoming.authority = existing.authority;
+        lock(&existing.stats).life.lift(Hold::Setup, 1);
+        assert!(manager.check_setup_wallet(&incoming).is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_kill_switch_holds_every_strategy_and_a_resume_takes_it_back() {
+        let mut manager = running(&[("a", true), ("b", true), ("c", false)]);
+        assert_eq!(manager.kill().await, Ok(()));
+        assert_eq!(holds(&manager, "a"), [Hold::Kill]);
+        assert_eq!(holds(&manager, "b"), [Hold::Kill]);
+        // The one a person had paused is held by both.
+        assert_eq!(holds(&manager, "c"), [Hold::Operator, Hold::Kill]);
+        // One by its name, then all of them: a resume is a person's will,
+        // and takes back the kill switch and their own pause.
+        assert_eq!(manager.resume("a").await, Ok(()));
+        assert_eq!(state(&manager, "a"), StrategyState::Running);
+        assert_eq!(holds(&manager, "b"), [Hold::Kill]);
+        assert_eq!(manager.each(None, Manager::resume).await, Ok(()));
+        for name in ["a", "b", "c"] {
+            assert_eq!(state(&manager, name), StrategyState::Running, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_doesn_t_talk_the_enforcer_out_of_a_breach() {
+        let mut manager = running(&[("breached", true), ("fine", true)]);
+        // The enforcer saw a drawdown past the mandate's 100, and paused it.
+        {
+            let strategy = &manager.strategies["breached"];
+            strategy.inner.lock().await.observed.max_drawdown_usd = 150.0;
+            lock(&strategy.stats)
+                .life
+                .hold(Hold::Mandate, "the enforcer: drawdown", 1);
+        }
+        manager.kill().await.unwrap();
+        let refused = manager.resume("breached").await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Held);
+        assert!(refused.error.contains("new mandate"), "{}", refused.error);
+        // The kill switch went; the enforcer's hold stands.
+        assert_eq!(holds(&manager, "breached"), [Hold::Mandate]);
+        // Every strategy resumed: the one that can runs, the other is told.
+        manager.kill().await.unwrap();
+        let refused = manager.each(None, Manager::resume).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Held);
+        assert!(refused.error.starts_with("breached: "), "{}", refused.error);
+        assert_eq!(state(&manager, "fine"), StrategyState::Running);
+        assert_eq!(holds(&manager, "breached"), [Hold::Mandate]);
+        // What was observed no longer breaks it: it runs.
+        manager.strategies["breached"]
+            .inner
+            .lock()
+            .await
+            .observed
+            .max_drawdown_usd = 0.0;
+        assert_eq!(manager.resume("breached").await, Ok(()));
+        assert_eq!(state(&manager, "breached"), StrategyState::Running);
+    }
+
+    #[tokio::test]
+    async fn a_command_to_every_strategy_reaches_them_all_whatever_one_answers() {
+        let mut manager = running(&[("a", true), ("b", true), ("c", true)]);
+        let done = manager
+            .each(None, |m, name| async move {
+                m.hold(name, Hold::Operator, OnPause::Keep, "paused".into())
+                    .await?;
+                match name {
+                    "a" | "b" => Err(ControlError::new(
+                        ErrorCode::OrdersNotCancelled,
+                        "an order rests",
+                    )),
+                    _ => Ok(()),
+                }
+            })
+            .await;
+        let failed = done.unwrap_err();
+        assert_eq!(failed.code, ErrorCode::OrdersNotCancelled);
+        assert_eq!(failed.error, "a: an order rests; b: an order rests");
+        for name in ["a", "b", "c"] {
+            assert_eq!(holds(&manager, name), [Hold::Operator], "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_the_enforcer_paused_is_written_down_and_comes_back_paused() {
+        let dir = std::env::temp_dir().join(format!("mtx-holds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut manager = running(&[("a", true), ("b", false)]);
+        manager.config.state = dir.join("strategies.json");
+        lock(&manager.strategies["a"].stats)
+            .life
+            .hold(Hold::Mandate, "the enforcer: drawdown", 1);
+        lock(&manager.strategies["a"].stats)
+            .life
+            .hold(Hold::Feed, "the feed is behind", 2);
+        manager.persist().unwrap();
+        let text = std::fs::read_to_string(&manager.config.state).unwrap();
+        let kept: DesiredState = serde_json::from_str(&text).unwrap();
+        let of = |name: &str| {
+            kept.strategies
+                .iter()
+                .find(|stored| stored.spec.name == name)
+                .unwrap()
+        };
+        // The breach is kept, with its reason; the stale feed is not: the
+        // next process judges its own.
+        assert_eq!(
+            of("a").holds,
+            BTreeMap::from([(Hold::Mandate, "the enforcer: drawdown".to_string())])
+        );
+        assert!(Lifecycle::restored(of("a").holds.clone(), 9).is_held_by(Hold::Mandate));
+        // What a runtime older than the holds reads: whether the operator
+        // holds it.
+        assert!(of("a").spec.run && !of("b").spec.run);
+        assert_eq!(
+            of("b").holds.keys().copied().collect::<Vec<_>>(),
+            [Hold::Operator]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A strategy held because it couldn't be restored still takes a place:
+    /// the desired state never holds more than a restart brings back.
+    #[test]
+    fn held_strategies_count_against_the_bound() {
+        let mut manager = manager();
+        assert_eq!(manager.check_add(&spec("new"), false), Ok(()));
+        manager.held = (0..STRATEGIES_MAX)
+            .map(|n| {
+                let stored = Stored {
+                    spec: spec(&format!("held-{n}")),
+                    component_sha256: "ab".into(),
+                    holds: BTreeMap::new(),
+                };
+                (stored, Some("not restored".into()))
+            })
+            .collect();
+        let refused = manager.check_add(&spec("new"), false).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::TooMany);
+        manager.held.pop();
+        assert_eq!(manager.check_add(&spec("new"), false), Ok(()));
+        // A held name is taken, unless it is the one being restored.
+        let taken = manager.check_add(&spec("held-0"), false).unwrap_err();
+        assert_eq!(taken.code, ErrorCode::Exists);
+    }
+
+    /// A family is a label a page shows: text, and short. A held strategy
+    /// tells it back, with the code it would run.
+    #[test]
+    fn a_family_is_a_short_label_the_status_gives_back() {
+        let manager = manager();
+        let named = |family: &str| AddStrategy {
+            family: Some(family.into()),
+            ..spec("new")
+        };
+        assert_eq!(manager.check_add(&named("book-maker"), false), Ok(()));
+        let longest = "f".repeat(mtx_core::control::FAMILY_BYTES_MAX);
+        assert_eq!(manager.check_add(&named(&longest), false), Ok(()));
+        for bad in ["", "two\nlines", &format!("{longest}f")] {
+            let refused = manager.check_add(&named(bad), false).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Invalid, "{bad:?}");
+        }
+        let stored = Stored {
+            spec: named("book-maker"),
+            component_sha256: "ab".into(),
+            holds: BTreeMap::new(),
+        };
+        let status = held_status(&stored, &None);
+        assert_eq!(status.family.as_deref(), Some("book-maker"));
+        assert_eq!(status.component.as_deref(), Some("ab"));
+    }
+
+    #[test]
+    fn a_strategy_s_next_step_is_after_this_one_whatever_its_period() {
+        assert_eq!(next_due(100, 2), 102);
+        assert_eq!(next_due(100, u64::MAX), u64::MAX);
+        assert!(next_due(u64::MAX - 1, 5) > u64::MAX - 1);
+    }
+
+    /// A name is a file name in the logs directory, never a path out of it.
+    #[test]
+    fn a_strategy_s_name_names_no_path() {
+        let manager = manager();
+        for name in ["carry", "maker-1", "my bot", "SOL.v2"] {
+            assert_eq!(manager.check_add(&spec(name), false), Ok(()), "{name}");
+        }
+        let long = "x".repeat(STRATEGY_NAME_BYTES_MAX + 1);
+        for name in [
+            "", ".", "..", "../state", "/tmp/x", "a/b", "a\\b", "a\0b", &long,
+        ] {
+            let refused = manager.check_add(&spec(name), false).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Invalid, "{name:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn live_kill_without_a_seat_retains_hold_and_reports_unknown_cancellation() {
+        let mut manager = running(&[("synthetic", true)]);
+        manager.strategies.get_mut("synthetic").unwrap().spec.shadow = false;
+        let error = manager.kill().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::OrdersNotCancelled);
+        assert_eq!(holds(&manager, "synthetic"), [Hold::Kill]);
+        let persisted: DesiredState =
+            serde_json::from_slice(&std::fs::read(&manager.config.state).unwrap()).unwrap();
+        let restored = Lifecycle::restored(persisted.strategies[0].holds.clone(), 1);
+        assert!(restored.is_held_by(Hold::Kill));
+    }
+
+    #[tokio::test]
+    async fn kill_closes_the_fee_gate_even_when_cancellation_cannot_complete() {
+        let mut manager = running(&[("synthetic", true)]);
+        manager.strategies.get_mut("synthetic").unwrap().spec.shadow = false;
+        let config = mtx_core::risk::FeeRiskConfig {
+            state: manager.config.state.with_file_name("risk.json"),
+            portfolio_fee_lamports: 10,
+            transaction_fee_lamports_max: 1,
+            pending_max: 4,
+            exit_reserve: None,
+            wallets: [(Pubkey::default().to_string(), 10)].into(),
+            strategies: [("synthetic".into(), 10)].into(),
+        };
+        let authority = super::super::risk::Authority::open(config.clone()).unwrap();
+        manager.risk = Ok(Some(authority.clone()));
+        assert!(manager.kill().await.is_err());
+        assert!(authority.lock().unwrap().status().unwrap().portfolio.held);
+        drop(manager);
+        drop(authority);
+        let restarted = super::super::risk::Authority::open(config).unwrap();
+        assert!(restarted.lock().unwrap().status().unwrap().portfolio.held);
+    }
+
+    #[tokio::test]
+    async fn live_breach_hold_survives_without_a_lifecycle_save() {
+        let manager = running(&[("synthetic", true)]);
+        let config = mtx_core::risk::FeeRiskConfig {
+            state: manager.config.state.with_file_name("breach-risk.json"),
+            portfolio_fee_lamports: 10,
+            transaction_fee_lamports_max: 1,
+            pending_max: 4,
+            exit_reserve: None,
+            wallets: [(Pubkey::default().to_string(), 10)].into(),
+            strategies: [("synthetic".into(), 10)].into(),
+        };
+        let authority = super::super::risk::Authority::open(config.clone()).unwrap();
+        let risk = Ok(Some(authority.clone()));
+        hold_for_breach(&risk, true).unwrap();
+        assert!(!authority.lock().unwrap().status().unwrap().portfolio.held);
+        hold_for_breach(&risk, false).unwrap();
+        assert!(authority.lock().unwrap().status().unwrap().portfolio.held);
+        drop(risk);
+        drop(authority);
+        let restarted = super::super::risk::Authority::open(config).unwrap();
+        assert!(restarted.lock().unwrap().status().unwrap().portfolio.held);
+    }
+
+    #[test]
+    fn live_breach_requires_an_available_authority_but_shadow_does_not() {
+        assert!(hold_for_breach(&Ok(None), false).is_err());
+        assert!(hold_for_breach(&Err("storage failed".into()), false).is_err());
+        assert!(hold_for_breach(&Ok(None), true).is_ok());
+    }
+
+    #[tokio::test]
+    async fn failed_hold_persistence_is_reported_without_resuming_memory_state() {
+        let mut manager = running(&[("synthetic", true)]);
+        // A directory cannot be replaced by the state file's atomic rename.
+        std::fs::create_dir(&manager.config.state).unwrap();
+        let error = manager.kill().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotPersisted);
+        assert_eq!(holds(&manager, "synthetic"), [Hold::Kill]);
     }
 
     #[test]

@@ -45,6 +45,10 @@ pub enum PlanError {
 /// Errors from talking to the chain or executing a plan.
 #[derive(Debug, Error)]
 pub enum ChainError {
+    /// This invocation was refused before calling the transaction transport.
+    /// This does not prove anything about an earlier submission of its signature.
+    #[error("not submitted: {0}")]
+    NotSubmitted(String),
     /// The RPC node returned an error or was unreachable.
     #[error("rpc: {0}")]
     Rpc(String),

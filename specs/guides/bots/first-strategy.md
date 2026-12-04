@@ -20,6 +20,35 @@ short scenarios made for reading step by step:
 The strategy may hold up to 70 SPCX either way. `mtx bot run` plays
 `practice-101` unless you name another.
 
+## Learn this guide
+
+Use the [learning method](../learning.md) to work one question at a time.
+Answer the diagnostic before reading the explanations below. Unknown is a useful
+starting point; write your reasoning rather than guessing.
+
+### Starting questions
+
+1. What can you learn by running a strategy that never trades?
+2. Does printing a buy decision establish that an order filled?
+3. What assumption makes buying a dip profitable, and what path would break it?
+
+### Your skill map
+
+Record a level from 0 to 5 for each skill using the learning method. Aim for
+4, demonstrated independently, rather than counting sections read.
+
+| Skill | Starting level | Evidence from practice |
+| --- | --- | --- |
+| Session and step hooks | Unassessed | |
+| Observations versus orders | Unassessed | |
+| Dip entry and exit | Unassessed | |
+| Failure cases and grading | Unassessed | |
+
+### Predict, test, explain
+
+Pause before each debug step and write the expected observation, decision, and resulting position separately. Compare with the next output. Repeat on practice-102 without copying the practice-101 predictions. Record the first mismatch and explain its cause.
+
+
 :::glance
 - **You write:** a `Strategy`, in Rust, built into `bot.wasm`
 - **It prints:** with `println!`, into the session's log
@@ -244,6 +273,25 @@ mandate it must not break: a position past the cap, or a drawdown past the
 limit, scores the whole grade 0. The [guide to writing a
 bot](writing-a-bot.md) covers those rules, the order sheet in full, and how
 to read anything else from the chain.
+
+## Final challenge
+
+Close the explanations and answer from memory. Work through each part in order;
+with a tutor, ask for only one part at a time.
+
+Explain the strategy to someone who has not read its code. Trace an entry, a recovery exit, and a dip that keeps falling. Use the debug output to distinguish an intended order from a position change. Then explain why one profitable practice run cannot establish performance across the graded task.
+
+:::check Review the reasoning after attempting the challenge
+A complete answer traces the actual entry and exit conditions, checks the resulting position rather than relying on a print, and identifies the continued-fall loss case. It separates debugging on a known path from evidence across other scenarios, including costs and mandate failures.
+:::
+
+## Return and recall
+
+At your next study session, explain one mechanism without opening this page.
+Change a number or assumption in the final challenge and solve it again.
+Count a skill as independent only after two successful checks, including one
+from memory. Revisit any skill whose explanation no longer holds. Save your
+evidence with the [session record](../learning.md#save-and-resume).
 
 ## Glossary
 

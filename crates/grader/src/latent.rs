@@ -23,7 +23,7 @@
 //! ever matches and it silently trades uninformed.
 //!
 //! The grader hands the latent to the informed bot as `MTX_REGIME`, and to no
-//! other (see `docs/gates.md`). A regime with no `roster` is handed over
+//! other (see `docs/reference/gates.md`). A regime with no `roster` is handed over
 //! byte for byte as it is.
 
 use serde::Serialize;

@@ -1,0 +1,6 @@
+# Product version and independently versioned build dependencies.
+version = "17.0.0"
+rust = "1.97.1"
+harbor = "0.25.0"
+hermes = "v0.23.1"
+leaderboard = "machine-trading-17"

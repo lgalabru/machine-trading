@@ -242,6 +242,28 @@ impl Trader {
             .await?)
     }
 
+    /// Submit a venue-enforced reduce-only IOC and wait for confirmation.
+    /// Confirmation alone does not mean the entire position filled.
+    pub async fn reduce_position(
+        &self,
+        side: Side,
+        base_units: f64,
+        limit_usd: f64,
+    ) -> Result<Signature> {
+        let order = PhoenixOrder::Market {
+            side: core_side(side),
+            quantity: self.quantity(base_units)?,
+            worst_price: Some(self.price(side, limit_usd)?),
+            all_or_none: false,
+        };
+        let options = PhoenixOrderOptions {
+            reduce_only: true,
+            last_valid_slot: None,
+        };
+        let plan = self.inner.plan_with(&order, options).await?;
+        Ok(self.inner.execute_confirmed(&plan, &self.keypair).await?)
+    }
+
     /// Whether [`Trader::send_planned`] executes `action`: market, limit
     /// and post-only orders, and cancelling everything. A session plans its
     /// sheets with this (`mtx_kit::plan_sheet_with`), so a line it won't
@@ -249,10 +271,10 @@ impl Trader {
     pub fn executes(action: &Action) -> bool {
         matches!(
             action,
-            Action::Market { .. }
-                | Action::Limit { .. }
-                | Action::PostOnly { .. }
-                | Action::CancelAll
+            Action::Book(crate::BookAction::Market { .. })
+                | Action::Book(crate::BookAction::Limit { .. })
+                | Action::Book(crate::BookAction::PostOnly { .. })
+                | Action::Book(crate::BookAction::CancelAll)
         )
     }
 
@@ -276,22 +298,26 @@ impl Trader {
             last_valid_slot: planned.expires_slot,
         };
         let order = match planned.action {
-            Action::Market { side, size, limit } => self.order(size, |quantity| {
-                Ok(PhoenixOrder::Market {
-                    side: core_side(side),
-                    quantity,
-                    worst_price: Some(self.price(side, limit)?),
-                    all_or_none: false,
+            Action::Book(crate::BookAction::Market { side, size, limit }) => {
+                self.order(size, |quantity| {
+                    Ok(PhoenixOrder::Market {
+                        side: core_side(side),
+                        quantity,
+                        worst_price: Some(self.price(side, limit)?),
+                        all_or_none: false,
+                    })
                 })
-            }),
-            Action::Limit { side, price, size } => self.order(size, |quantity| {
-                Ok(PhoenixOrder::Limit {
-                    side: core_side(side),
-                    price: self.price(side, price)?,
-                    quantity,
+            }
+            Action::Book(crate::BookAction::Limit { side, price, size }) => {
+                self.order(size, |quantity| {
+                    Ok(PhoenixOrder::Limit {
+                        side: core_side(side),
+                        price: self.price(side, price)?,
+                        quantity,
+                    })
                 })
-            }),
-            Action::PostOnly { side, price, size } => {
+            }
+            Action::Book(crate::BookAction::PostOnly { side, price, size }) => {
                 let crosses = |top: Top| {
                     let price = self.price(side, price)?.to_string();
                     let price: f64 = price.parse().unwrap_or(f64::NAN);
@@ -320,10 +346,10 @@ impl Trader {
                     }
                 }
             }
-            Action::CancelAll => {
+            Action::Book(crate::BookAction::CancelAll) => {
                 return Sent::reached(self.cancel_all());
             }
-            Action::Respond { .. } => {
+            Action::Rfq(crate::RfqAction::Respond { .. }) => {
                 return Sent::not_sent("no requests for quotes in this session");
             }
             _ => return Sent::not_sent("unsupported in this session"),

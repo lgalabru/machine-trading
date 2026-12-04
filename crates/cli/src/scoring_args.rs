@@ -4,75 +4,86 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
-use mtx_grader::scoring_v2::{self, Ceiling, Params};
+use mtx_grader::scoring::{self, Ceiling, Params};
 
 /// Which scores a grade reports.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Scoring {
-    /// `reward` and `skill`, as always.
+    /// Benchmark score with reference and informed anchors.
     #[default]
-    V1,
-    /// Those, and scoring v2 beside them (`v2` in the report, `score_v2*`
-    /// in the rewards): 0 = doing nothing, 0.5 = the reference, 1 = the
-    /// task's informed bot, losses counted 1.5 times, a breach scored per
-    /// session and capping the run, and a charge for drawing down far more
-    /// than the anchor. Report-only: `reward` and `skill` don't change.
-    V2,
-    /// Scoring v2 as the grade's one score, what a released task grades by:
-    /// `reward` is v2's clamped score, `skill` and `reference_ratio` are
-    /// left out, and the 1 must be the task's informed bot: a grade without
-    /// it on every session fails rather than fall back to the hindsight
-    /// ceiling. `--eta` and `--ceiling` are refused.
-    #[value(name = "v2-headline")]
-    V2Headline,
+    Headline,
+    /// The same formula with an optional diagnostic ceiling.
+    Diagnostic,
 }
 
 /// How a grade is scored: `mtx grade`, `mtx rescore` and `mtx bench rescore`.
-#[derive(Debug, Clone, Default, clap::Args)]
+#[derive(Debug, Clone, clap::Args)]
 pub struct ScoringArgs {
-    #[arg(long, value_enum, default_value_t = Scoring::V1)]
-    pub scoring: Scoring,
-    /// For analysis only, never a task's setting: force v2's ceiling, for a
+    #[arg(long, value_enum)]
+    pub scoring: Option<Scoring>,
+    /// For analysis only, never a task's setting: force scoring's ceiling, for a
     /// task whose scenarios carry no informed bot's PnL, to this share of
     /// each session's hindsight bound instead of the cost-aware hindsight
     /// bound (the score says `ceiling: eta_override`). `<task>=<eta>` gives
     /// one task's (as named in bench/tasks), for a batch of several.
     #[arg(long, value_name = "[TASK=]ETA")]
     pub eta: Vec<String>,
-    /// v2's ceiling given outright instead: a JSON object from scenario
+    /// scoring's ceiling given outright instead: a JSON object from scenario
     /// name to ceiling PnL in USD.
     #[arg(long, conflicts_with = "eta")]
     pub ceiling: Option<PathBuf>,
-    /// v2: how many times a loss counts.
-    #[arg(long, default_value_t = scoring_v2::LOSS_WEIGHT)]
+    /// scoring: how many times a loss counts.
+    #[arg(long, default_value_t = scoring::LOSS_WEIGHT)]
     pub loss_weight: f64,
-    /// v2: the least the reference anchor can be, as a share of the
+    /// scoring: the least the reference anchor can be, as a share of the
     /// ceiling; a weaker reference is floored there and flagged (default
     /// 0.10, or 0.05 of the cost-aware hindsight ceiling).
     #[arg(long)]
     pub anchor_floor: Option<f64>,
-    /// v2: what the cost-aware hindsight ceiling pays per trade, in basis
+    /// scoring: what the cost-aware hindsight ceiling pays per trade, in basis
     /// points of the price: the venue's taker fee plus half-spread.
-    #[arg(long, default_value_t = scoring_v2::HINDSIGHT_COST * 1e4)]
+    #[arg(long, default_value_t = scoring::HINDSIGHT_COST * 1e4)]
     pub ceiling_cost_bps: f64,
-    /// v2: the near-breach charge's weight λ (1 by default; 0 turns it
+    /// scoring: the near-breach charge's weight λ (1 by default; 0 turns it
     /// off). `<task>=<λ>` gives one task's, as `--eta` does.
     #[arg(long, value_name = "[TASK=]LAMBDA")]
     pub risk_weight: Vec<String>,
 }
 
-impl ScoringArgs {
-    /// v2's parameters for a grade of `task`, or `None` under v1.
-    pub fn params(&self, task: Option<&str>) -> Result<Option<Params>> {
-        if self.scoring == Scoring::V1 {
-            if !self.eta.is_empty() || self.ceiling.is_some() || !self.risk_weight.is_empty() {
-                bail!("--eta, --ceiling and --risk-weight are for --scoring v2");
-            }
-            return Ok(None);
+impl Default for ScoringArgs {
+    fn default() -> Self {
+        Self {
+            scoring: None,
+            eta: Vec::new(),
+            ceiling: None,
+            loss_weight: scoring::LOSS_WEIGHT,
+            anchor_floor: None,
+            ceiling_cost_bps: scoring::HINDSIGHT_COST * 1e4,
+            risk_weight: Vec::new(),
         }
-        let headline = self.scoring == Scoring::V2Headline;
+    }
+}
+
+impl ScoringArgs {
+    /// Whether a rescore replaces saved settings instead of preserving them.
+    #[cfg(feature = "host")]
+    pub fn is_override(&self) -> bool {
+        self.scoring.is_some()
+            || !self.eta.is_empty()
+            || self.ceiling.is_some()
+            || self.loss_weight != scoring::LOSS_WEIGHT
+            || self.anchor_floor.is_some()
+            || self.ceiling_cost_bps != scoring::HINDSIGHT_COST * 1e4
+            || !self.risk_weight.is_empty()
+    }
+
+    /// scoring's parameters for a grade of `task`, for the selected purpose.
+    pub fn params(&self, task: Option<&str>) -> Result<Params> {
+        let headline = self.scoring.unwrap_or_default() == Scoring::Headline;
         if headline && (!self.eta.is_empty() || self.ceiling.is_some()) {
-            bail!("--eta and --ceiling replace the 1, and a v2 headline takes the informed bot's");
+            bail!(
+                "--eta and --ceiling replace the 1, and a scoring headline takes the informed bot's"
+            );
         }
         let ceiling = match &self.ceiling {
             Some(path) => Ceiling::Given(
@@ -85,15 +96,19 @@ impl ScoringArgs {
                 eta_override: self.eta(task)?,
             },
         };
-        Ok(Some(Params {
+        Ok(Params {
             loss_weight: self.loss_weight,
             anchor_floor: self.anchor_floor,
             hindsight_cost: self.ceiling_cost_bps / 1e4,
             risk_weight: per_task("--risk-weight", &self.risk_weight, task)?
-                .unwrap_or(scoring_v2::RISK_WEIGHT),
-            headline,
+                .unwrap_or(scoring::RISK_WEIGHT),
+            plan: if headline {
+                scoring::ScoringPlan::Headline
+            } else {
+                scoring::ScoringPlan::Diagnostic(ceiling.clone())
+            },
             ..Params::new(ceiling)
-        }))
+        })
     }
 
     /// The `--eta` for `task`: its own, else the one without a task.
@@ -133,12 +148,12 @@ fn per_task(flag: &str, given: &[String], task: Option<&str>) -> Result<Option<f
 #[cfg(test)]
 pub(crate) fn args(scoring: Scoring, eta: &[&str]) -> ScoringArgs {
     ScoringArgs {
-        scoring,
+        scoring: Some(scoring),
         eta: eta.iter().map(|e| e.to_string()).collect(),
         ceiling: None,
-        loss_weight: scoring_v2::LOSS_WEIGHT,
+        loss_weight: scoring::LOSS_WEIGHT,
         anchor_floor: None,
-        ceiling_cost_bps: scoring_v2::HINDSIGHT_COST * 1e4,
+        ceiling_cost_bps: scoring::HINDSIGHT_COST * 1e4,
         risk_weight: Vec::new(),
     }
 }
@@ -148,34 +163,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn v2s_risk_weight_defaults_to_one_and_can_be_set_per_task() {
-        let lambda = |given: &ScoringArgs, task| given.params(task).unwrap().unwrap().risk_weight;
-        let mut given = args(Scoring::V2, &["0.3"]);
+    fn scorings_risk_weight_defaults_to_one_and_can_be_set_per_task() {
+        let lambda = |given: &ScoringArgs, task| given.params(task).unwrap().risk_weight;
+        let mut given = args(Scoring::Diagnostic, &["0.3"]);
         assert_eq!(lambda(&given, Some("flash-crash-spcx")), 1.0);
-        given.risk_weight = vec!["2".into(), "market-making-spcx=0".into()];
+        given.risk_weight = vec!["2".into(), "market-making-cbrs=0".into()];
         assert_eq!(lambda(&given, Some("flash-crash-spcx")), 2.0);
-        assert_eq!(lambda(&given, Some("market-making-spcx")), 0.0);
-        let mut v1 = args(Scoring::V1, &[]);
-        v1.risk_weight = vec!["2".into()];
-        assert!(v1.params(None).is_err());
+        assert_eq!(lambda(&given, Some("market-making-cbrs")), 0.0);
+        assert!(args(Scoring::Headline, &["0.3"]).params(None).is_err());
     }
 
     #[test]
-    fn v2_takes_a_tasks_own_eta_before_the_default() {
-        let given = args(Scoring::V2, &["0.3", "flash-crash-spcx=0.37"]);
-        let eta = |given: &ScoringArgs, task| match given.params(task).unwrap().unwrap().ceiling {
-            Ceiling::Informed { eta_override } => eta_override,
-            Ceiling::Given(_) => unreachable!(),
-        };
+    fn scoring_takes_a_tasks_own_eta_before_the_default() {
+        let given = args(Scoring::Diagnostic, &["0.3", "flash-crash-spcx=0.37"]);
+        let eta =
+            |given: &ScoringArgs, task| match given.params(task).unwrap().plan.ceiling().clone() {
+                Ceiling::Informed { eta_override } => eta_override,
+                Ceiling::Given(_) => unreachable!(),
+            };
         assert_eq!(eta(&given, Some("flash-crash-spcx")), Some(0.37));
         assert_eq!(eta(&given, Some("weekend-gap-spcx")), Some(0.3));
         assert_eq!(eta(&given, None), Some(0.3));
-        let only = args(Scoring::V2, &["flash-crash-spcx=0.37"]);
+        let only = args(Scoring::Diagnostic, &["flash-crash-spcx=0.37"]);
         assert_eq!(eta(&only, Some("weekend-gap-spcx")), None);
         // Without η, only an informed bot's PnL can be the ceiling.
-        assert_eq!(eta(&args(Scoring::V2, &[]), None), None);
-        assert!(args(Scoring::V2, &["2"]).params(None).is_err());
-        assert!(args(Scoring::V1, &[]).params(None).unwrap().is_none());
-        assert!(args(Scoring::V1, &["0.3"]).params(None).is_err());
+        assert_eq!(eta(&args(Scoring::Diagnostic, &[]), None), None);
+        assert!(args(Scoring::Diagnostic, &["2"]).params(None).is_err());
+        assert!(
+            args(Scoring::Headline, &[])
+                .params(None)
+                .unwrap()
+                .plan
+                .is_headline()
+        );
+        assert!(args(Scoring::Headline, &["0.3"]).params(None).is_err());
     }
 }
