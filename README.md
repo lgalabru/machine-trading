@@ -91,7 +91,7 @@ limitations, see [how bots are graded](docs/reference/grading.md).
 - **[Hugging Face](https://huggingface.co/datasets/solana-foundation/machine-trading-results)**:
   our benchmark result archives, trial and session records, and the data behind
   the results explorer.
-- **[Prime Intellect](https://app.primeintellect.ai/dashboard/environments)**:
+- **[Prime Intellect](https://app.primeintellect.ai/dashboard/environments/solana-foundation/machine-trading)**:
   our benchmark packaged as a Verifiers taskset, reusing the published Harbor
   tasks and graders for model evaluation and training experiments.
 
