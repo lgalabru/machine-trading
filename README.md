@@ -10,6 +10,15 @@
 AI models on Solana.** Design a strategy, test it against simulated markets,
 and inspect how it behaves.
 
+> [!IMPORTANT]
+> MTX's ability to execute live trading strategies is an experimental by-product
+> of building high-fidelity benchmark tasks, not a production-readiness claim.
+> Live execution can submit real transactions and put real funds at risk. This
+> infrastructure has not been audited and is provided "as is", without
+> warranties. Use it cautiously and at your own risk;
+> you are responsible for your deployment, trading decisions, and any resulting
+> losses.
+
 ## Strategy Research
 
 Install `mtx` from this checkout with [Rust](https://rustup.rs/) and
@@ -131,8 +140,3 @@ reproduction. If you would like to contribute code, start with the
 mtx is public infrastructure. Contributions should use public or synthetic
 fixtures and reusable interfaces. Keep private strategies, wallet identities
 and deployment evidence out of issues and pull requests.
-
-> [!IMPORTANT]
-> Live execution is experimental and unaudited. It can submit real transactions
-> and put funds at risk. Benchmark results are not evidence of live profitability
-> or production readiness.
