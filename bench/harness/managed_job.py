@@ -130,6 +130,11 @@ class ManagedJob(Job):
     def _restore_plan(self):
         path = self.job_dir / '.mtx-plan.json'
         for config in self._trial_configs:
+            if config.environment.import_path == 'worker_environment:WorkerEnvironment' and config.is_regrade:
+                source = config.source_trial.path
+                if source is None:
+                    raise ValueError('checkpoint replay requires a validated local source artifact')
+                config.environment.kwargs['checkpoint_identity'] = source.name
             if config.verifier.import_path in ('mtx_verifier:CachedVerifier',
                     'pinned_grader_verifier:PinnedGraderVerifier', 'recovery_verifier:RecoveryVerifier'):
                 if config.task.path is None:
@@ -181,7 +186,7 @@ class ManagedJob(Job):
         })
 
     async def finalize_attempt(self, result):
-        if result.config.agent.import_path != 'mtx_hermes:Hermes':
+        if result.config.install_only or result.config.agent.import_path != 'mtx_hermes:Hermes':
             return
         from finish_trials import finish_trial
         directory = self.job_dir / result.trial_name

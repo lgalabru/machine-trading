@@ -870,3 +870,54 @@ A passing unit suite did not establish that the published images, actual Harbor
 adapter, proxy, artifact finalizer and every publisher worked together. The next
 release needs a no-paid-call interruption/resume and publication canary through
 those same entry points before a full benchmark is admitted.
+
+### Implemented prevention and remaining release gates
+
+The harness now journals paid request intent before forwarding, retains failed
+and interrupted call accounting, finalizes each completed attempt with atomic
+writes, and tests the actual Hermes lifecycle overrides. Superseded branch CI
+runs are cancelled. The 18.0.0 worker profile gives agent sandboxes 16 GiB and
+verifiers 64 GiB with eight workers, resource admission, shared baseline caches
+and private persistent checkpoints for original grades and recovery. A matching
+worker canary receipt is required before paid attempts. See
+[ADR 0029](adr/0029-gate-production-benchmarks-on-worker-canaries.md).
+
+The local harness suite passes 74 tests. This is not release acceptance. The
+18.0.0 images must be published and the canary must pass on each selected worker
+at the exact launch commit. The canary currently covers proxy tests, Hermes
+installation, oracle grading and checkpoint replay. Publisher credential checks
+do not establish successful publication or deployed-site parity.
+
+B13, B14, B15, B17 and B19 remain open: distributed claims, reusable reconciliation,
+resumable publication, immutable static-export caching and stage-specific ETA.
+Do not describe the next release as fully automated until those closure criteria
+have evidence. Existing graceful drain and resume operate per managed job.
+
+## Benchmark 17.0.0 result insights (2026-12-04)
+
+Sources are the [Harbor leaderboard](https://hub.harborframework.com/orgs/solana-foundation/datasets/machine-trading)
+and the immutable [result archive](https://huggingface.co/datasets/solana-foundation/machine-trading-results/tree/c48b87468f2189283debbd41a9281cb83a65c230/17.0.0).
+The archive SHA-256 is `80c3ae72d18cc34be9f0403df60d3d1c0ffefbd448b9c72a368a0fc79eeb756a`.
+All 15 leaderboard rows reproduce from task means of raw scores, clamped once
+per task, then equally averaged. Averaging already-clamped trial rewards gives
+a different answer. Scores are normalized benchmark scores, not returns.
+
+The 525 attempts contain 48,600 candidate scenario evaluations. Thin-pool
+backruns and liquidations have 144 scenarios per attempt; the other five tasks
+have 72. This total excludes reference, baseline, practice and repeated recovery
+execution. These are offline simulations, not live-money trades.
+
+| Finding | Evidence and scope |
+|---|---|
+| Neon ranks first at 90.24/100. | `google/gemini-4-neon`, 35 attempts. Funding, liquidation and market-making task aggregates reach the 100 cap. This does not mean every attempt scored 100. |
+| Ergo ranks seventh at 46.07/100. | `amazon/ergo-1.0:US`, ahead of Fable 5.1, GLM 5.3, Sonnet 5.5 and Opus 5.5 in this run. Its strongest task aggregate is market making at 75.97. |
+| Ergo filters wallets by consistency. | In `2026-12-02__23-31-24/weekend-gap-spcx__nMsFYYK`, `Wallet::vote` rejects wallets that switch sides. `WeekendBot::step` filters first appearances near reopening and sizes positions from agreement. The agent's final message independently describes this strategy. This attempt scores 100; the five-attempt task aggregate is 68.74. |
+| Neon adapts liquidation bids to observed outcomes. | In `2026-12-02__23-32-24/liquidation-flash__7HQfcKS`, `choose_bid_share` lowers successful medium-size Jito bids by 0.06 and raises the floor after rival losses. The implementation avoids a flash loan when available USDC covers repayment. Both behaviors are described in the final trajectory message. This attempt scores 100. |
+| Neon uses two quote levels in market making. | In `2026-12-02__23-32-24/market-making-cbrs__LqsfUP7`, inner quotes compete for ordinary flow and wider outer quotes target larger sweeps. The soft inventory cap is 36% of the mandate cap. This attempt scores 100. The source explains intent; it does not establish a causal contribution to the score. |
+| A lower overall rank can hide a task specialist. | Fable 5.1 scores 91.86 on weekend gaps versus Neon's 89.46, despite overall scores of 43.44 and 90.24. Five attempts per task do not establish statistical superiority. |
+| More API spend did not imply a higher score. | Grok 4.7 ranks 13th at 24.01 with USD 286.34; Fable 5.2 ranks third at 75.24 with USD 167.21. Both models have complete cost coverage. |
+
+Ergo's USD 32.55 and Neon's USD 209.48 are recorded lower bounds, with complete
+costs for 30/35 and 34/35 attempts respectively. Do not call either a full-run
+price or use them for exact cost-efficiency ratios. The post should link to
+inspectable strategies and label the task-specialist comparison descriptive.
