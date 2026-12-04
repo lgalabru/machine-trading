@@ -572,6 +572,41 @@ class Proxy(unittest.TestCase):
         self.assertEqual(connection.getresponse().status, 401)
 
 
+class LedgerRecovery(unittest.TestCase):
+    def test_corrupt_counters_cannot_bypass_a_zero_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ledger.json"
+            for spent, calls in [(float("nan"), 0), (float("inf"), 0), (-1, 0),
+                                 (0, -1), (0, True), (0, 1.5), (0, 2**63)]:
+                path.write_text(json.dumps({"spent": spent, "calls": calls}))
+                with self.subTest(spent=spent, calls=calls), self.assertRaises(ValueError):
+                    x.Ledger(0, str(path))
+            path.write_text(" " * (x.LEDGER_BYTES_MAX + 1))
+            with self.assertRaises(ValueError):
+                x.Ledger(0, str(path))
+
+    def test_nonfinite_budget_and_payment_are_refused(self):
+        for amount in [float("nan"), float("inf"), -1]:
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                x.Ledger(amount)
+            with self.subTest(payment=amount), self.assertRaises(x.PaymentRefused):
+                x.Ledger(0).hold(amount)
+
+    def test_restart_retains_spending_and_release_cannot_underflow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "ledger.json")
+            ledger = x.Ledger(0.001, path)
+            ledger.hold(0.001)
+            recovered = x.Ledger(0.001, path)
+            with self.assertRaises(x.PaymentRefused):
+                recovered.hold(0.001)
+            with self.assertRaises(AssertionError):
+                recovered.release(0.002)
+            recovered.release(0.001)
+            final = x.Ledger(0.001, path)
+            self.assertEqual((final.spent, final.calls), (0, 0))
+
+
 class Registry(unittest.TestCase):
     def test_x402_fields_are_checked(self):
         bad = {

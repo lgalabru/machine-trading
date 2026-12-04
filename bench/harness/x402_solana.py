@@ -32,6 +32,7 @@ import binascii
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import threading
@@ -465,6 +466,12 @@ def reports_payment(response, body: dict) -> bool:
     return bool(header(response, "X-Payment-Receipt") or header(response, "PAYMENT-RESPONSE"))
 
 
+# Two counters fit in a few dozen bytes; refuse corrupted or oversized journals.
+LEDGER_BYTES_MAX = 4096
+# Persisted counters use the positive range of a signed 64-bit integer.
+LEDGER_CALLS_MAX = 2**63 - 1
+
+
 class Ledger:
     """What the batch has signed for, in USD, against an optional budget. A
     payment is held before it is signed and let go if the gateway proves it
@@ -475,6 +482,8 @@ class Ledger:
     after the other, spend against the same budget (MTX_X402_LEDGER)."""
 
     def __init__(self, budget: float | None = None, path: str | None = None):
+        if budget is not None and (not math.isfinite(budget) or budget < 0):
+            raise ValueError("x402 budget must be finite and nonnegative")
         self.budget = budget
         self.path = path
         self.spent = 0.0
@@ -483,9 +492,17 @@ class Ledger:
         if path and os.path.exists(path):
             try:
                 with open(path) as f:
-                    saved = json.load(f)
-                self.spent, self.calls = float(saved["spent"]), int(saved["calls"])
-            except (OSError, ValueError, KeyError, TypeError):
+                    # Two scalar fields need far less than this fixed wire limit.
+                    wire = f.read(LEDGER_BYTES_MAX + 1)
+                if len(wire) > LEDGER_BYTES_MAX:
+                    raise ValueError("ledger exceeds wire limit")
+                saved = json.loads(wire)
+                spent, calls = saved["spent"], saved["calls"]
+                if (type(spent) not in (int, float) or not math.isfinite(spent)
+                        or spent < 0 or type(calls) is not int or not 0 <= calls <= LEDGER_CALLS_MAX):
+                    raise ValueError("invalid ledger counters")
+                self.spent, self.calls = float(spent), calls
+            except (OSError, ValueError, KeyError, TypeError, OverflowError):
                 raise ValueError(f"the x402 ledger {path} can't be read") from None
 
     @classmethod
@@ -506,10 +523,21 @@ class Ledger:
         temporary = f"{self.path}.{os.getpid()}.tmp"
         with open(temporary, "w") as f:
             json.dump({"spent": round(self.spent, 9), "calls": self.calls}, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(temporary, self.path)
+        directory = os.open(os.path.dirname(os.path.abspath(self.path)), os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
     def hold(self, amount: float) -> None:
         with self.lock:
+            if not math.isfinite(amount) or amount <= 0 or not math.isfinite(self.spent + amount):
+                raise PaymentRefused("x402 payment amount is invalid")
+            if self.calls >= LEDGER_CALLS_MAX:
+                raise PaymentRefused("x402 ledger call limit reached")
             if self.budget is not None and self.spent + amount > self.budget + 1e-12:
                 raise PaymentRefused(
                     f"x402 budget spent: ${self.spent:.6f} of ${self.budget:.2f} (MTX_X402_BUDGET_USD); "
@@ -521,7 +549,9 @@ class Ledger:
 
     def release(self, amount: float) -> None:
         with self.lock:
-            self.spent -= amount
+            assert math.isfinite(amount) and amount > 0
+            assert self.calls > 0 and amount <= self.spent + 1e-12
+            self.spent = max(0.0, self.spent - amount)
             self.calls -= 1
             self._save()
 
