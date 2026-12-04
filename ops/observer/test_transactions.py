@@ -30,8 +30,8 @@ class TransactionTests(unittest.TestCase):
         with tempfile.TemporaryFile("w+b") as file:
             self.assertEqual(transactions.poll(SETTINGS, OLDER, file, threading.Event(), reader), SIGNATURE)
             file.seek(0); rows = [json.loads(line) for line in file]
-            self.assertEqual([row["kind"] for row in rows], ["transaction", "checkpoint"])
-            self.assertEqual(rows[0]["events"][0]["input_units"], "100")
+            self.assertEqual([row["kind"] for row in rows], ["scan_begin", "scan_page", "scan_ready", "transaction", "checkpoint", "scan_end", "poll"])
+            self.assertEqual(rows[3]["events"][0]["input_units"], "100")
             self.assertEqual(transactions.restore(file), SIGNATURE)
         self.assertTrue(all(params[1]["commitment"] == "finalized" for _, params in calls))
 
@@ -50,7 +50,7 @@ class TransactionTests(unittest.TestCase):
             reader = lambda *args: [{"signature": OLDER, "slot": 9}]
             self.assertEqual(transactions.poll(SETTINGS, OLDER, file, threading.Event(), reader), OLDER)
             file.seek(0)
-            row = json.loads(file.readline())
+            row = [json.loads(line) for line in file.readlines()][-1]
             self.assertEqual(row["kind"], "poll")
             self.assertEqual(row["through_signature"], OLDER)
             self.assertIsNone(transactions.restore(file))

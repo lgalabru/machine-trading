@@ -63,3 +63,12 @@ Repeated failures back off from one minute to at most five minutes, while
 preserving any longer configured interval. A successful full poll resets the
 backoff. HTTP failures record only their numeric status, never response bodies
 or endpoint credentials. Backoff is not readiness: gaps remain unavailable.
+
+### Durable backlog discovery
+
+Pagination persists a frozen newest-to-oldest signature scan, two pages per poll,
+up to 50,000 signatures. Discovery records do not advance verified coverage.
+Only after the saved receipt cursor is reached are transactions read oldest first.
+Every receipt checkpoint removes one pending signature. Restart resumes discovery
+or receipt collection without dropping the backlog. Missing cursors, oversized
+scans and unavailable receipts fail closed. Existing archive manifests remain valid.

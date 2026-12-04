@@ -11,6 +11,7 @@ from pathlib import Path
 
 import accounts
 import swaps
+import pagination
 
 # Solana permits 1,000 signatures per page. Two pages bound outage recovery
 # at 2,000 signatures while retaining the 4 MiB per-response and poll deadlines.
@@ -111,27 +112,62 @@ def signatures(settings, cursor, reader):
     raise ValueError("signature backlog exceeds poll bound")
 
 
-def poll(settings, cursor, file, stop, reader=rpc):
+def discover(settings, cursor, scan, file, reader):
+    if scan.cursor is None:
+        scan.append(file, {"kind": "scan_begin", "cursor": cursor}, write)
+    if scan.cursor != cursor:
+        raise ValueError("scan and receipt cursor differ")
+    for _ in range(PAGES_MAX):
+        if scan.complete:
+            return
+        options = {"commitment": "finalized", "limit": PAGE_SIZE}
+        if scan.pending:
+            options["before"] = scan.pending[-1]["signature"]
+        page = reader(settings, "getSignaturesForAddress", [settings["pool"], options])
+        if not isinstance(page, list) or len(page) > PAGE_SIZE:
+            raise ValueError("invalid signature page")
+        items, found = [], False
+        for item in page:
+            if not isinstance(item, dict) or not signature(item.get("signature")) or not accounts.integer(item.get("slot"), 1, 2**64-1):
+                raise ValueError("invalid signature observation")
+            if item["signature"] == cursor:
+                found = True
+                break
+            items.append({"signature": item["signature"], "slot": item["slot"]})
+        if not found and len(page) < PAGE_SIZE:
+            raise ValueError("previous cursor missing from finalized history")
+        if items:
+            scan.append(file, {"kind": "scan_page", "items": items}, write)
+        if found:
+            scan.append(file, {"kind": "scan_ready"}, write)
+            return
+
+
+def poll(settings, cursor, file, stop, reader=rpc, scan=None):
     deadline = time.monotonic() + POLL_SECONDS_MAX
     def bounded_reader(configured, method, params):
         if time.monotonic() >= deadline:
             raise TimeoutError("poll deadline exceeded")
         return reader(configured, method, params)
-    newest = signatures(settings, cursor, bounded_reader)
-    if not newest:
-        # A successful lookup is not proof that the RPC node itself is fresh.
-        write(file, {"kind": "poll", "through_signature": cursor,
-                     "captured_ms": time.time_ns() // 1_000_000})
-        return cursor
     if cursor is None:
-        # Start a prospective observation window. Do not fabricate a historical baseline.
+        newest = signatures(settings, None, bounded_reader)
+        if not newest:
+            return None
         head = newest[0]
         write(file, {"kind": "baseline", "through_signature": head["signature"],
-                                     "through_slot": head["slot"], "captured_ms": time.time_ns() // 1_000_000})
+                     "through_slot": head["slot"], "captured_ms": time.time_ns() // 1_000_000})
         return head["signature"]
-    for item in reversed(newest):
-        if stop.is_set():
-            return cursor
+    if scan is None:
+        scan = pagination.restore(file, accounts.ARCHIVE_BYTES_MAX,
+                                  accounts.RESPONSE_BYTES_MAX + accounts.HEADER_BYTES_MAX)
+    discover(settings, cursor, scan, file, bounded_reader)
+    if not scan.complete:
+        return cursor
+    # Oldest first. Each receipt completes a contiguous prefix of the frozen scan.
+    for _ in range(pagination.SIGNATURES_MAX):
+        if not scan.pending or stop.is_set() or time.monotonic() >= deadline:
+            break
+        item = scan.pending[-1]
         key = item["signature"]
         try:
             wire = bounded_reader(settings, "getTransaction", [key, {"commitment": "finalized", "encoding": "json", "maxSupportedTransactionVersion": 1}])
@@ -142,11 +178,13 @@ def poll(settings, cursor, file, stop, reader=rpc):
             raise ProgressError(cursor, error) from error
         write(file, {"kind": "transaction", "signature": key, "slot": item["slot"],
                      "events": events, "evidence": wire})
-        # The full signature range was verified before reading receipts. Oldest
-        # first means each receipt completes a contiguous prefix of that range.
-        write(file, {"kind": "checkpoint", "through_signature": key,
-                     "through_slot": item["slot"], "captured_ms": time.time_ns() // 1_000_000})
+        scan.append(file, {"kind": "checkpoint", "through_signature": key,
+                          "through_slot": item["slot"], "captured_ms": time.time_ns() // 1_000_000}, write)
         cursor = key
+    if not scan.pending:
+        scan.append(file, {"kind": "scan_end"}, write)
+        write(file, {"kind": "poll", "through_signature": cursor,
+                     "captured_ms": time.time_ns() // 1_000_000})
     return cursor
 
 
@@ -178,12 +216,14 @@ def collect(settings, output, stop, reader=rpc):
     failures = 0
     with accounts.archive(output, settings, metadata) as file:
         cursor = restore(file)
+        scan = pagination.restore(file, accounts.ARCHIVE_BYTES_MAX,
+                                  accounts.RESPONSE_BYTES_MAX + accounts.HEADER_BYTES_MAX)
         for index in range(settings["samples_max"]):
             if stop.is_set():
                 break
             started = time.monotonic()
             try:
-                cursor = poll(settings, cursor, file, stop, reader)
+                cursor = poll(settings, cursor, file, stop, reader, scan)
                 counts["polls"] += 1
                 failures = 0
             except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
