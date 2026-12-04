@@ -14,6 +14,23 @@ SETTINGS = {"rpc_url": "http://localhost:8899", "pool": POOL, "excluded_signers"
 
 
 class TransactionTests(unittest.TestCase):
+    def test_rpc_pacing_is_bounded(self):
+        for value in [200, 1000, 10_000]:
+            self.assertEqual(transactions.config({**SETTINGS, "rpc_interval_ms": value})["rpc_interval_ms"], value)
+        for value in [True, 0, 199, 10_001]:
+            with self.assertRaises(ValueError): transactions.config({**SETTINGS, "rpc_interval_ms": value})
+
+    def test_idle_coverage_requires_a_finished_scan(self):
+        import pagination
+        scan = pagination.Scan()
+        with tempfile.TemporaryFile("w+b") as file:
+            marker = {"slot": 20, "timestamp_ms": 60_000}
+            transactions.poll(SETTINGS, OLDER, file, threading.Event(), lambda *args: [{"signature": OLDER, "slot":9}], scan, marker)
+            file.seek(0)
+            rows = [json.loads(line) for line in file]
+            self.assertEqual(rows[-2], {"kind":"coverage", "through_signature":OLDER, "through_slot":20, "timestamp_ms":60_000})
+            self.assertEqual(rows[-3]["kind"], "scan_end")
+
     def test_baseline_does_not_claim_backfill(self):
         with tempfile.TemporaryFile("w+b") as file:
             cursor = transactions.poll(SETTINGS, None, file, threading.Event(), lambda *args: [{"signature": SIGNATURE, "slot": 10}])
@@ -30,8 +47,8 @@ class TransactionTests(unittest.TestCase):
         with tempfile.TemporaryFile("w+b") as file:
             self.assertEqual(transactions.poll(SETTINGS, OLDER, file, threading.Event(), reader), SIGNATURE)
             file.seek(0); rows = [json.loads(line) for line in file]
-            self.assertEqual([row["kind"] for row in rows], ["transaction", "checkpoint"])
-            self.assertEqual(rows[0]["events"][0]["input_units"], "100")
+            self.assertEqual([row["kind"] for row in rows], ["scan_begin", "scan_page", "scan_ready", "transaction", "checkpoint", "scan_end", "poll"])
+            self.assertEqual(rows[3]["events"][0]["input_units"], "100")
             self.assertEqual(transactions.restore(file), SIGNATURE)
         self.assertTrue(all(params[1]["commitment"] == "finalized" for _, params in calls))
 
@@ -50,7 +67,7 @@ class TransactionTests(unittest.TestCase):
             reader = lambda *args: [{"signature": OLDER, "slot": 9}]
             self.assertEqual(transactions.poll(SETTINGS, OLDER, file, threading.Event(), reader), OLDER)
             file.seek(0)
-            row = json.loads(file.readline())
+            row = [json.loads(line) for line in file.readlines()][-1]
             self.assertEqual(row["kind"], "poll")
             self.assertEqual(row["through_signature"], OLDER)
             self.assertIsNone(transactions.restore(file))

@@ -63,3 +63,25 @@ Repeated failures back off from one minute to at most five minutes, while
 preserving any longer configured interval. A successful full poll resets the
 backoff. HTTP failures record only their numeric status, never response bodies
 or endpoint credentials. Backoff is not readiness: gaps remain unavailable.
+
+### Durable backlog discovery
+
+Pagination persists a frozen newest-to-oldest signature scan, two pages per poll,
+up to 50,000 signatures. Discovery records do not advance verified coverage.
+Only after the saved receipt cursor is reached are transactions read oldest first.
+Every receipt checkpoint removes one pending signature. Restart resumes discovery
+or receipt collection without dropping the backlog. Missing cursors, oversized
+scans and unavailable receipts fail closed. Existing archive manifests remain valid.
+
+Transaction observers accept optional `rpc_interval_ms`, from 200 through 10000.
+The default is 1000 ms. Authenticated providers may use 200 ms, at most five
+serial requests per second, with the same throttling backoff. It is not part of
+the archive identity because it changes transport pacing, not observed facts.
+Archives are streamed and capped at 1 GiB, sufficient for a bounded 50,000-item
+catch-up at roughly 20 KiB per receipt. Full archives stop instead of dropping
+old evidence or resetting coverage.
+
+A new scan captures `getSlot(finalized)` and `getBlockTime` before address
+discovery. Its watermark is persisted with `scan_begin`. Only `scan_end` may
+publish a matching `coverage` record. Idle finalized intervals are therefore
+distinct from missing transactions or a successful provider heartbeat.
