@@ -745,3 +745,27 @@ Total CPU time rises about 4% and 7%, respectively. The benefit comes from
 using otherwise idle cores, not reducing simulation coverage. These small
 samples do not establish a full-batch ETA or speedups for other tasks or bots.
 No model calls were used in this comparison.
+
+## DAMM v2 swap event observations (2026-12-03)
+
+MeteoraAg/damm-v2 revision `ca5cc75a691520751e0942808a2ec02602ce5380`
+defines `EvtSwap2` in `programs/cp-amm/src/event.rs`. Its payload is 188 bytes,
+including the discriminator. `SwapParameters2` is 17 bytes and `SwapResult2`
+is 80 bytes. The event ends with six u64 fields, including transfer-fee-aware
+input/output quantities, timestamp and reserves. We decode only this exact
+layout from program-owned CPI instructions. Unknown layouts fail closed.
+
+We preserve finalized transaction evidence and operator-trade tags. Neither
+pool snapshots nor these raw token quantities establish complete USDC-valued
+market history. See `ops/observer/README.md` for archive and cursor semantics.
+
+Source: https://github.com/MeteoraAg/damm-v2/tree/ca5cc75a691520751e0942808a2ec02602ce5380
+
+The JSON transaction reader opts into transaction version 1. Solana's current
+RPC schema preserves compiled instruction and signer fields, adds
+`transactionConfig` and omits address lookup tables for v1. The observer accepts
+legacy, v0 and v1, rejects unknown versions, and verifies the v1 shape before
+resolving instruction programs. This does not change transaction signing.
+
+Sources: https://solana.com/developers/docs/rpc/http/gettransaction and
+https://solana.com/developers/docs/rpc/json-structures

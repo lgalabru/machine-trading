@@ -21,7 +21,9 @@ ACCOUNTS_MAX = 100
 CONFIG_BYTES_MAX = 16 * 1024
 RESPONSE_BYTES_MAX = 4 * 1024 * 1024
 ACCOUNT_BYTES_MAX = 64 * 1024
-ARCHIVE_BYTES_MAX = 128 * 1024 * 1024
+# A 50,000-receipt catch-up at about 20 KiB per receipt fits this disk ceiling.
+# Reads remain streaming and every response keeps its separate 4 MiB bound.
+ARCHIVE_BYTES_MAX = 1024 * 1024 * 1024
 HEADER_BYTES_MAX = 8192
 SAMPLES_MAX = 7 * 24 * 60
 # Entire request deadline, not just the socket's per-read timeout.
@@ -142,8 +144,8 @@ def write_record(file, record):
 
 
 @contextlib.contextmanager
-def archive(path, settings):
-    metadata = {"kind": "manifest", "version": 1, "commitment": "finalized",
+def archive(path, settings, metadata=None):
+    metadata = dict(metadata) if metadata is not None else {"kind": "manifest", "version": 1, "commitment": "finalized",
                 "accounts": settings["accounts"], "interval_seconds": settings["interval_seconds"]}
     # Endpoint credentials never enter the archive or logs.
     metadata["source_digest"] = hashlib.sha256(json.dumps(metadata, sort_keys=True).encode()).hexdigest()
