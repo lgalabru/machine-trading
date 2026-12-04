@@ -598,3 +598,13 @@ input/output direction and rejects nonzero intermediate-token residuals. Failed
 transactions must have zero net token movement. Identical receipts are idempotent
 through this adapter as well. Account ownership and signature finality remain the
 trusted reader's responsibility.
+
+## Artifact recovery verifier
+
+`recovery_verifier:RecoveryVerifier` requires `grader_path`, `grader_sha256`,
+`grader_revision`, `workers` and `execution_timeout_sec`. It accepts 1–16 workers
+and an execution budget between the published task budget and 24 hours. The
+caller must allocate exactly that many container CPUs and at least 2 GiB per
+worker plus 4 GiB overhead. The adapter refuses agent environments and scripts
+without exactly one `--jobs 4` and one `--anchor-jobs 4`. Only those two values
+change. Recovery does not change the draw, session count, strategy or scoring.

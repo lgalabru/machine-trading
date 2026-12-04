@@ -357,6 +357,16 @@ separated by executable hash. Recovery must establish score and trajectory
 parity before selecting a replacement; the adapter verifies identity, not
 semantic equivalence. Harbor retains the source agent output and cost record.
 
+Artifact recovery can select `recovery_verifier:RecoveryVerifier` with explicit
+`workers` and `execution_timeout_sec` limits. This adapter verifies the container
+CPU and memory allocation, pins the grader by digest, and changes only the two
+session-concurrency arguments in the bundled test script. It runs each grade
+independently, without baseline-cache locks. Its execution budget is explicit
+and bounded at 24 hours; the normal verifier keeps the published task budget.
+An audit records the binary, script hashes, worker count and recovery budget.
+Recovery selection checks missing verifier results and trial logs as well as
+the top-level exception: an earlier agent error can mask a later grading timeout.
+
 ## Benchmark drain and resume
 
 New `just bench` runs use `managed_job.py` around pinned Harbor 0.25.0.
