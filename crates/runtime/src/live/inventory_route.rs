@@ -50,6 +50,7 @@ pub fn validate_spec(spec: &mtx_core::control::AddStrategy) -> Result<(), String
     // settlement assets need an independent valuation adapter before admission.
     if profile.cycle.settlement_mint != mtx_kit::protocols::USDC_MINT.to_bytes()
         || profile.bridge_mint != super::roundtrip::WRAPPED_SOL_MINT.to_bytes()
+        || profile.cycle.inventory_mint == profile.bridge_mint
     {
         return Err("inventory hosting requires USDC settlement and WSOL bridge".into());
     }
@@ -66,8 +67,9 @@ pub fn validate_spec(spec: &mtx_core::control::AddStrategy) -> Result<(), String
             target.mint == settlement && target.atoms >= profile.cycle.buy_input_units_max
         })
         || !setup.targets.iter().any(|target| target.mint == bridge)
-        || setup.targets.iter().any(|target| {
+        || !setup.targets.iter().any(|target| {
             target.mint == Pubkey::new_from_array(profile.cycle.inventory_mint).to_string()
+                && target.atoms == 0
         })
     {
         return Err(
@@ -97,6 +99,9 @@ pub async fn mint_programs(
         profile.bridge_mint,
     ]
     .map(Pubkey::new_from_array);
+    if mints[0] == mints[1] || mints[0] == mints[2] || mints[1] == mints[2] {
+        return Err("inventory profile assets must be distinct".into());
+    }
     let accounts = chain
         .get_multiple_accounts(&mints)
         .await

@@ -71,7 +71,15 @@ pub(crate) fn associated_inventory(
         let Ok(mint) = token.mint.parse::<Pubkey>() else {
             return false;
         };
-        token.account == mtx_kit::chain::token::ata(&owner, &mint).to_string()
+        [
+            mtx_kit::token::TOKEN_PROGRAM_ID,
+            mtx_kit::token::TOKEN_2022_PROGRAM_ID,
+        ]
+        .iter()
+        .any(|program| {
+            token.account
+                == mtx_kit::token::associated_token_address(&owner, &mint, program).to_string()
+        })
     });
     Ok(inventory)
 }
@@ -136,7 +144,7 @@ impl Request {
         }
         let Some(target) = deficits
             .iter()
-            .find(|target| target.mint != self.policy.funding_mint)
+            .find(|target| target.mint != self.policy.funding_mint || target.atoms == 0)
         else {
             return Ok(Status::FundingRequired {
                 deficits,
@@ -231,21 +239,11 @@ impl Request {
         rent: u64,
     ) -> Result<(VersionedTransaction, u64, u64), String> {
         let quoted_at = std::time::Instant::now();
-        let (pool, state, quote) = self.quote(target).await?;
-        let input = u128::from(quote.amount_in)
-            .checked_mul(u128::from(10_000 + self.policy.slippage_bps_max))
-            .ok_or("setup slippage overflow")?
-            .div_ceil(10_000);
-        let input = u64::try_from(input).map_err(|_| "setup input overflow")?;
-        self.check_funding(inventory, input)?;
-        let order = amm::SwapOrder {
-            direction: quote.direction,
-            mode: Mode::ExactOut,
-            amount: target.atoms,
-            other_amount_threshold: input,
+        let (instructions, input) = if target.atoms == 0 {
+            (self.create_account(target).await?, 0)
+        } else {
+            self.acquisition_instructions(target, inventory).await?
         };
-        let seat = amm::PoolSeat::new(pool, self.chain.clone(), self.signer.insecure_clone());
-        let instructions = seat.swap_instructions(&state, &order, &quote)?;
         let plan = TransactionPlan::from_group(
             &InstructionGroup::new("deployment setup", instructions),
             COMPUTE_MAX,
@@ -298,6 +296,60 @@ impl Request {
             .await
             .map_err(|e| e.to_string())?;
         Ok((transaction, input, cost))
+    }
+
+    /// Account installation grants no authority to acquire the asset.
+    async fn create_account(
+        &self,
+        target: &Target,
+    ) -> Result<Vec<solana_transaction::Instruction>, String> {
+        assert_eq!(target.atoms, 0);
+        let mint = target
+            .mint
+            .parse::<Pubkey>()
+            .map_err(|_| "invalid account target mint")?;
+        let account = self
+            .chain
+            .get_account(&mint)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or("account target mint missing")?;
+        let decoded = mtx_kit::token::Mint::decode(&account.owner, &account.data)
+            .map_err(|error| error.to_string())?;
+        // Extension-specific rent and transfer behavior require explicit support.
+        if !decoded.extensions.is_empty() || decoded.paused || decoded.frozen_by_default {
+            return Err("account installation requires an extension-free mint".into());
+        }
+        let owner = self.signer.address();
+        Ok(vec![mtx_kit::chain::token::create_ata_idempotent_for(
+            &owner,
+            &owner,
+            &mint,
+            &account.owner,
+        )])
+    }
+
+    async fn acquisition_instructions(
+        &self,
+        target: &Target,
+        inventory: &InventorySnapshot,
+    ) -> Result<(Vec<solana_transaction::Instruction>, u64), String> {
+        let (pool, state, quote) = self.quote(target).await?;
+        let input = u128::from(quote.amount_in)
+            .checked_mul(u128::from(10_000 + self.policy.slippage_bps_max))
+            .ok_or("setup slippage overflow")?
+            .div_ceil(10_000);
+        let input = u64::try_from(input).map_err(|_| "setup input overflow")?;
+        self.check_funding(inventory, input)?;
+        let order = amm::SwapOrder {
+            direction: quote.direction,
+            mode: Mode::ExactOut,
+            amount: target.atoms,
+            other_amount_threshold: input,
+        };
+        let seat = amm::PoolSeat::new(pool, self.chain.clone(), self.signer.insecure_clone());
+        let instructions = seat.swap_instructions(&state, &order, &quote)?;
+        Ok((instructions, input))
     }
 
     async fn quote(&self, target: &Target) -> Result<(amm::Pool, amm::State, amm::Quoted), String> {
@@ -571,6 +623,53 @@ mod tests {
         };
         (request, store, receipt)
     }
+    #[tokio::test]
+    async fn account_installation_never_builds_a_swap_or_accepts_missing_mints() {
+        let (mut request, _store, _) = fixture();
+        let chain = Arc::new(mtx_kit::chain::mock::MockChainClient::new());
+        request.chain = chain.clone();
+        let mut target = request.policy.targets[0].clone();
+        target.atoms = 0;
+        assert!(request.create_account(&target).await.is_err());
+        let mint = target.mint.parse::<Pubkey>().unwrap();
+        let mut data = vec![0; mtx_kit::token::MINT_LEN];
+        data[45] = 1;
+        for program in [
+            mtx_kit::token::TOKEN_PROGRAM_ID,
+            mtx_kit::token::TOKEN_2022_PROGRAM_ID,
+        ] {
+            chain.set_account(
+                mint,
+                Account {
+                    lamports: 1,
+                    data: data.clone(),
+                    owner: program,
+                    executable: false,
+                    rent_epoch: 0,
+                },
+            );
+            let instructions = request.create_account(&target).await.unwrap();
+            assert_eq!(instructions.len(), 1);
+            let owner = request.signer.address();
+            assert_eq!(
+                instructions[0],
+                mtx_kit::chain::token::create_ata_idempotent_for(&owner, &owner, &mint, &program)
+            );
+            assert!(chain.sent().is_empty());
+        }
+        chain.set_account(
+            mint,
+            Account {
+                lamports: 1,
+                data,
+                owner: Pubkey::new_unique(),
+                executable: false,
+                rent_epoch: 0,
+            },
+        );
+        assert!(request.create_account(&target).await.is_err());
+    }
+
     #[test]
     fn only_associated_accounts_establish_spendable_setup_inventory() {
         use mtx_core::risk::accounting::TokenHolding;

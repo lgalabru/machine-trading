@@ -625,3 +625,11 @@ entry is admitted. Deposits and withdrawals outside tracked receipts require
 explicit reconciliation rather than silently changing position cost basis.
 Private signal assembly, complete historical inputs and existing-position
 adoption remain separate requirements; this profile alone is not a strategy.
+
+Setup can install a receiving account without acquiring its token. A zero
+quantity target is satisfied only by an observed unfrozen account. The host
+builds one idempotent ATA creation instruction, simulates it, reserves native
+cost, and waits for its receipt and subsequent finalized inventory. Failed or
+missing accounts cannot be mistaken for readiness. Positive targets retain the
+existing bounded acquisition path. This prevents setup purchases from creating
+an untracked inventory position before the strategy starts.

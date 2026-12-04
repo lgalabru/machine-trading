@@ -630,3 +630,10 @@ The profile wallet must equal the runtime signer. A finite positive mandate
 drawdown limit and funded setup are mandatory. Inventory wallets are exclusive
 across live strategies even after setup. A preexisting balance is not adopted:
 admission refuses a finalized balance different from the tracked position.
+
+`setup::Target.atoms = 0` requires an initialized, unfrozen associated token
+account. It grants no token acquisition authority. Missing accounts remain
+setup deficits and consume only the explicitly bounded native setup budget.
+The installer supports extension-free SPL and Token-2022 mints. Account-only
+reservations persist zero token input and output, with positive native cost.
+An inventory profile requires this zero-quantity target for its inventory mint.

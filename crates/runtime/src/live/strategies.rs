@@ -3738,6 +3738,10 @@ mod tests {
                     mint: bridge.to_string(),
                     atoms: 1,
                 },
+                setup::Target {
+                    mint: Pubkey::new_from_array([2; 32]).to_string(),
+                    atoms: 0,
+                },
             ],
         });
         assert_eq!(spec_limits(&spec), Ok((50.0, 100.0)));
