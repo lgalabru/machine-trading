@@ -165,17 +165,8 @@ jobs:
           git commit -m "chore(bench): publish $VERSION from $BATCH"
           git push origin "$branch"
           {
-            echo "## Published $VERSION from $BATCH"
+            echo "## Archive uploaded; publication acceptance pending for $VERSION"
             echo
             echo "- Files: [the results dataset](https://huggingface.co/datasets/solana-foundation/machine-trading-results/tree/main/$VERSION)"
-            echo "- Repo: [open a pull request](https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1) from \`$branch\`; merging it republishes the site"
+            echo "- Repo: [open a pull request](https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1) from \`$branch\`; merging it triggers the site build and publication acceptance"
           } >> "$GITHUB_STEP_SUMMARY"
-
-  prime:
-    needs: publish
-    uses: ./.github/workflows/prime.yml
-    with:
-      mode: results
-      version: ${{ inputs.version }}
-      results-ref: results/${{ inputs.version }}-${{ inputs.batch }}
-    secrets: inherit

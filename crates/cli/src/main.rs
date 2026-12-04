@@ -759,6 +759,15 @@ enum BenchCommand {
         #[arg(long)]
         results: Option<PathBuf>,
     },
+    /// Render the current dataset card without rebuilding or uploading result tables.
+    Card {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        upload: bool,
+        #[arg(long)]
+        results: Option<PathBuf>,
+    },
     /// Move a release whose files are in bench/results to the results
     /// dataset: upload them, and leave its release.json, with where they
     /// went and its scores. For a release in the dataset already, upload
@@ -1360,6 +1369,20 @@ async fn run() -> Result<()> {
             }
             let summary = slim::slim_in_place(&release, &artifacts)?;
             serde_json::to_string_pretty(&summary)?
+        }
+        #[cfg(feature = "host")]
+        Command::Bench(BenchCommand::Card {
+            output,
+            upload,
+            results,
+        }) => {
+            let results = results.unwrap_or_else(publish::results_dir);
+            let card = tables::card(&results)?;
+            std::fs::write(&output, &card)?;
+            if upload {
+                store::upload_beside(None, &[], Some(&card))?;
+            }
+            serde_json::to_string(&serde_json::json!({"card": output, "uploaded": upload}))?
         }
         #[cfg(feature = "host")]
         Command::Bench(BenchCommand::Upload { version, results }) => {

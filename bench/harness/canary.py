@@ -12,6 +12,7 @@ from evidence_io import read_json, write_json
 from managed_job import ManagedJob
 from preflight import infrastructure, publishers, command
 from worker_profile import Profile
+from release_version import requires_worker_canary
 from harbor.models.job.config import JobConfig
 
 # One complete reference attempt per task and one artifact-only replay, bounded.
@@ -99,8 +100,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     receipt = infrastructure(args.root, Profile())
-    if int(receipt['version'].split('.')[0]) < 18:
-        raise ValueError('production checkpoint canary requires released 18.0.0 or newer images')
+    if not requires_worker_canary(receipt['version']):
+        raise ValueError('production checkpoint canary requires released 0.18.0 or newer images')
     receipt['publishers'] = publishers(['harbor', 'hf'])
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False, mode=0o700)

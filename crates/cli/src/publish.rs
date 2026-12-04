@@ -305,6 +305,8 @@ fn fetched(store: &store::Store) -> Result<PathBuf> {
 
 /// `0.10.0` after `0.9.0`.
 pub(crate) fn version_key(label: &str) -> Vec<(u64, String)> {
+    // Preserve the immutable archive name while ordering its corrected public version.
+    let label = if label == "17.0.0" { "0.17.0" } else { label };
     label
         .split(['.', '-'])
         .map(|part| match part.parse() {
@@ -1369,9 +1371,9 @@ mod tests {
 
     #[test]
     fn versions_sort_numerically() {
-        let mut v = vec!["0.9.0", "0.10.0", "0.8.1"];
+        let mut v = vec!["0.9.0", "0.10.0", "0.8.1", "17.0.0", "0.18.0"];
         v.sort_by_key(|x| std::cmp::Reverse(version_key(x)));
-        assert_eq!(v, ["0.10.0", "0.9.0", "0.8.1"]);
+        assert_eq!(v, ["0.18.0", "17.0.0", "0.10.0", "0.9.0", "0.8.1"]);
     }
 
     #[test]

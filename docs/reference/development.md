@@ -612,3 +612,33 @@ import; prior published results remain available.
 
 Checks: `python -m unittest discover -s ops/prime/tests`. These use synthetic
 records and mock APIs. No credentials or remote mutations are required.
+
+
+## Accept a benchmark publication
+
+Before `just publish`, commit `bench/publications/<version>.json`. Copy the
+existing plan's fields and use the same public and source version for new runs,
+starting with `0.18.0`. Publish the Harbor dataset and leaderboard first. A
+README change to an immutable registry package needs a documentation patch
+version in the plan. The task digests must remain those measured by the run.
+
+Run `just publication 0.17.0` to reconcile the generated Hugging Face card and
+missing Prime evaluations, then verify all destinations. This needs the pinned
+Prime and Harbor tools, the release `mtx` binary, `HF_TOKEN`, `PRIME_API_KEY` and
+`PRIME_TEAM_ID`. It performs no inference. For read-only verification:
+
+```sh
+"$(uv tool dir)/prime/bin/python" ops/publication/run.py \
+  --version 0.17.0 --mtx target/release/mtx --receipts jobs/publication
+```
+
+Main commits trigger `Benchmark publication acceptance`. Its existing `bench`
+environment retains deployment protection and stores `HF_TOKEN` and
+`PRIME_API_KEY`, with `PRIME_TEAM_ID` as a variable. A successful Specs deployment
+also triggers acceptance. The workflow waits at most 45 minutes for Pages;
+an expired wait fails instead of reporting that an upload is deployed.
+
+Read the uploaded `publication-receipts` artifact for the last verified stage.
+Rerun after resolving a failed stage. Existing evaluations are discovered and
+validated before reuse. Partial or conflicting samples fail closed. An archive,
+package, or green upload command alone does not establish publication success.
