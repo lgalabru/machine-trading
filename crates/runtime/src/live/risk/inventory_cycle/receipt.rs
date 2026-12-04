@@ -6,7 +6,7 @@ use mtx_core::{
 };
 use solana_pubkey::Pubkey;
 
-pub(super) fn convert(
+pub(in crate::live::risk) fn convert(
     policy: &Policy,
     intent: Intent,
     digest: [u8; 32],
@@ -97,6 +97,7 @@ mod tests {
             transaction_digest: [4; 32],
             side: Side::Buy,
             input_units: 100,
+            input_mode: mtx_core::inventory_cycle::InputMode::Exact,
             output_units_min: 3,
             quoted_ms: 1000,
             last_valid_block_height: 10,

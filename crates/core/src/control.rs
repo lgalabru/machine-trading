@@ -80,6 +80,21 @@ fn is_no_path(path: &std::path::Path) -> bool {
     path.as_os_str().is_empty()
 }
 
+/// Explicit bounded inventory hosting, separate from atomic round trips.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct InventoryProfile {
+    /// Optional operator-published context. This is input, never transaction authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<crate::inventory_cycle::OpeningPosition>,
+    pub cycle: crate::inventory_cycle::Policy,
+    pub bridge_mint: [u8; 32],
+    #[serde(default)]
+    pub lookup_tables: Vec<String>,
+}
+
 /// The pools a strategy trades, and what it is shown of them.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -87,6 +102,8 @@ pub struct PoolsSpec {
     /// Only this explicit profile permits live pool hosting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roundtrip: Option<Box<crate::roundtrip::Policy>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory: Option<Box<InventoryProfile>>,
     /// The pools, as mandates name them: `orca:amm:<address>`,
     /// `raydium:amm:<address>`.
     pub venues: Vec<MarketRef>,

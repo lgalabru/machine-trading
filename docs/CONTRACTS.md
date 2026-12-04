@@ -599,6 +599,69 @@ transactions must have zero net token movement. Identical receipts are idempoten
 through this adapter as well. Account ownership and signature finality remain the
 trusted reader's responsibility.
 
+
+## Inventory-cycle admission
+
+`inventory_cycle::Intent::input_mode` defaults to `Exact` for existing records.
+`UpTo` permits a positive actual source spend no greater than `input_units`.
+Both modes enforce `output_units_min`. Reservations charge the full maximum;
+settlements use verified actual deltas for inventory and cost basis.
+
+`Authority::register_inventory_cycle` permanently binds a configured wallet to
+one configured strategy and policy. `stage_inventory_plan` accepts a host-verified
+plan, not a guest instruction stream. Registration alone cannot send. Every send
+must match the staged compiled message and pass shared inventory and fee checks.
+An ordinary send through a registered wallet is rejected. Inventory, signature
+provenance and fee reservations share one durable event; finalized settlement
+updates both ledgers in one event.
+
+`ChainClient::latest_blockhash_context` returns a blockhash and optional
+last-valid block height. Its default reports no height. The RPC implementation
+reads both from one response. Inventory admission requires a known height for
+the exact transaction blockhash; other strategies retain their existing behavior.
+
+### Inventory live profile
+
+`PoolsSpec.inventory` selects `InventoryProfile`, with a cycle policy, bridge
+mint and at most four lookup tables. Live hosting requires exactly one of
+`roundtrip` or `inventory`. The current adapter requires USDC settlement,
+WSOL bridge, a Meteora inventory pool and a Raydium settlement pool.
+The profile wallet must equal the runtime signer. A finite positive mandate
+drawdown limit and funded setup are mandatory. Inventory wallets are exclusive
+across live strategies even after setup. A preexisting balance is not implicitly adopted:
+admission refuses a finalized balance different from the tracked position.
+
+`setup::Target.atoms = 0` requires an initialized, unfrozen associated token
+account. It grants no token acquisition authority. Missing accounts remain
+setup deficits and consume only the explicitly bounded native setup budget.
+The installer supports extension-free SPL and Token-2022 mints. Account-only
+reservations persist zero token input and output, with positive native cost.
+An inventory profile requires this zero-quantity target for its inventory mint.
+
+### Explicit inventory adoption
+
+`InventoryProfile.opening` optionally declares an `OpeningPosition`: quantity,
+settlement-denominated basis, `BasisKind`, finalized evidence slot and evidence
+digest. `AcquisitionCost` means a documented purchase cost; `AdoptionValue` means
+a documented value at adoption. Neither is inferred from a deposit.
+
+`State::adopted` initializes that exposure without a synthetic trade or consuming
+new-buy budgets. `Authority::register_inventory_position` checks fresh finalized
+custody quantity and slot before persisting the opening. Re-registration must
+match its original provenance exactly. Setup activation registers the cycle
+before lifting its hold. `FeeRiskMonitoring.inventory_cycles` exposes durable
+position views keyed by strategy, including pending intent and last receipt.
+
+
+`mtxInventoryPosition` is a local, scoped guest read with exactly `[]` parameters.
+Only a live inventory guest receives this adapter. It exposes its own position,
+registration time, current time and fresh available settlement balance. It never
+forwards this method to a chain RPC or accepts a caller-selected wallet. Missing
+funding evidence returns a null balance and an explicit error, never zero.
+The status encodes cumulative signed realized amounts as decimal strings to
+preserve values outside JSON integer precision. Adoption registration time is
+durable and cannot reset a holding deadline when the process restarts.
+
 ## Artifact recovery verifier
 
 `recovery_verifier:RecoveryVerifier` requires `grader_path`, `grader_sha256`,
@@ -632,3 +695,27 @@ change. Recovery does not change the draw, session count, strategy or scoring.
   uploaded with benchmark results. Only isolated component sessions are resumed.
   The caller retains the same directory across process restarts. Changed inputs
   select a different identity; corrupt completed records are an error.
+
+## Scoped operator context
+
+An inventory profile may set `context_path` to an absolute regular JSON file.
+`mtxStrategyContext` takes exactly `[]`. The host never forwards this virtual
+method to an external RPC. It reads at most 32 KiB and rejects symlinks on Unix.
+The envelope contains `strategy`, `wallet`, `sequence`, `observed_ms`,
+`expires_ms` and `payload`. The first three must match the running strategy and
+current inventory cycle. The lifetime is at most 1000 ms. Future or expired
+contexts fail closed. Operators publish by atomic rename.
+
+The returned payload is advisory input. It grants no signing, wallet selection,
+fee capacity or mandate exception. The host independently quotes and admits
+all resulting orders. Monitoring exposes `inventory_registered_ms` so operator
+holding periods survive a restart. Pool session metadata includes
+`base_decimals` and `quote_decimals` alongside mint identities.
+
+`cargo run -p mtx-runtime --example inventory_quote -- RPC_URL INVENTORY_VENUE
+SETTLEMENT_VENUE buy|sell SOURCE_UNITS_MAX DEPTH_SETTLEMENT_UNITS
+ALTERNATE_SOURCE_UNITS` produces read-only quotes for an inventory/bridge and
+bridge/settlement route. Zero alternate size skips that quote. The initial
+adapter accepts six/nine/six decimal routes, bounds all inputs, batches each
+pair of reads and reuses snapshots across sizes. It has no signer or send path.
+The caller must check quote age, all-in costs, identities and executable depth.

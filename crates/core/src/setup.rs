@@ -14,6 +14,7 @@ pub const INVENTORY_AGE_MS_MAX: u64 = 15_000;
 #[serde(deny_unknown_fields)]
 pub struct Target {
     pub mint: String,
+    /// Zero requires an initialized spendable account, without acquiring tokens.
     pub atoms: u64,
 }
 
@@ -44,8 +45,8 @@ impl Policy {
         }
         for (index, target) in self.targets.iter().enumerate() {
             valid_mint(&target.mint)?;
-            if target.atoms == 0 || self.targets[..index].iter().any(|t| t.mint == target.mint) {
-                return Err("setup targets must be positive and unique".into());
+            if self.targets[..index].iter().any(|t| t.mint == target.mint) {
+                return Err("setup targets must be unique".into());
             }
         }
         for (index, venue) in self.venues.iter().enumerate() {
@@ -66,7 +67,7 @@ impl Policy {
     pub fn native_required(&self, deficits: &[Target]) -> Result<u64, String> {
         if deficits
             .iter()
-            .any(|target| target.mint != self.funding_mint)
+            .any(|target| target.mint != self.funding_mint || target.atoms == 0)
         {
             self.native_reserve_lamports
                 .checked_add(self.cost_lamports_max)
@@ -96,7 +97,11 @@ impl Policy {
                 .filter(|token| token.mint == target.mint && !token.frozen)
                 .try_fold(0u64, |sum, token| sum.checked_add(token.atoms))
                 .ok_or("setup inventory overflow")?;
-            if balance < target.atoms {
+            let has_account = inventory
+                .tokens
+                .iter()
+                .any(|token| token.mint == target.mint && !token.frozen);
+            if balance < target.atoms || !has_account {
                 deficits.push(Target {
                     mint: target.mint.clone(),
                     atoms: target.atoms - balance,
@@ -268,8 +273,23 @@ mod tests {
         assert!(policy.validate().is_err());
         policy.slippage_bps_max = 0;
         policy.targets[0].atoms = 0;
-        assert!(policy.validate().is_err());
+        assert!(policy.validate().is_ok());
     }
+    #[test]
+    fn empty_account_targets_require_a_spendable_account() {
+        let mut policy = policy();
+        policy.targets[0].atoms = 0;
+        let mut snapshot = inventory();
+        snapshot.tokens.clear();
+        assert_eq!(policy.deficits(&snapshot).unwrap(), policy.targets);
+        snapshot = inventory();
+        snapshot.tokens[0].atoms = 0;
+        snapshot.tokens[0].frozen = false;
+        assert!(policy.deficits(&snapshot).unwrap().is_empty());
+        snapshot.tokens[0].frozen = true;
+        assert_eq!(policy.deficits(&snapshot).unwrap(), policy.targets);
+    }
+
     #[test]
     fn old_mandate_version_cannot_silently_accept_setup() {
         let mut mandate = crate::Mandate::perp("synthetic", "X", 1.0, 1.0);

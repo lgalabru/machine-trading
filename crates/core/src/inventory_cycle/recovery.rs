@@ -28,15 +28,23 @@ impl State {
         Ok(state)
     }
 
-    fn validate(&self) -> Result<(), Error> {
+    pub(super) fn validate(&self) -> Result<(), Error> {
         let record = &self.0;
         record.policy.validate()?;
+        let opening_basis = record
+            .opening
+            .map_or(0, |opening| opening.basis_settlement_units);
+        if let Some(opening) = record.opening {
+            opening.validate()?;
+        }
         if record.version != 1
             || record.buy_attempts > record.policy.buy_attempts_max
             || record.buy_reserved_units > record.policy.buy_reserved_units_max
             || (record.inventory_units == 0) != (record.cost_basis_settlement_units == 0)
-            || record.cost_basis_settlement_units > record.policy.buy_input_units_max
-            || record.cost_basis_settlement_units > record.buy_reserved_units
+            || record.cost_basis_settlement_units
+                > record.policy.buy_input_units_max.max(opening_basis)
+            || u128::from(record.cost_basis_settlement_units)
+                > u128::from(record.buy_reserved_units) + u128::from(opening_basis)
             || u64::from(record.buy_attempts) > record.buy_reserved_units
             || u128::from(record.buy_reserved_units)
                 > u128::from(record.buy_attempts) * u128::from(record.policy.buy_input_units_max)
@@ -48,9 +56,19 @@ impl State {
             return Err(Error::State);
         }
         if record.buy_attempts == 0
+            && record.opening.is_none()
             && (record.inventory_units != 0 || record.realized_settlement_units != 0)
         {
             return Err(Error::State);
+        }
+        if record.sequence == 0 {
+            let opening_units = record.opening.map_or(0, |opening| opening.inventory_units);
+            if record.inventory_units != opening_units
+                || record.cost_basis_settlement_units != opening_basis
+                || record.realized_settlement_units != 0
+            {
+                return Err(Error::State);
+            }
         }
         validate_receipt(record)?;
         if let Some(intent) = record.pending {
@@ -85,6 +103,9 @@ fn validate_receipt(record: &Record) -> Result<(), Error> {
     if receipt.sequence != record.sequence
         || receipt.sequence == 0
         || receipt.finalized_slot == 0
+        || record
+            .opening
+            .is_some_and(|opening| receipt.finalized_slot <= opening.finalized_slot)
         || receipt.transaction_digest == [0; 32]
         || intent.sequence != receipt.sequence
         || intent.transaction_digest != receipt.transaction_digest
@@ -99,7 +120,7 @@ fn validate_receipt(record: &Record) -> Result<(), Error> {
             input_units,
             output_units,
         } => {
-            if input_units != intent.input_units || output_units < intent.output_units_min {
+            if !intent.accepts_input(input_units) || output_units < intent.output_units_min {
                 return Err(Error::State);
             }
         }

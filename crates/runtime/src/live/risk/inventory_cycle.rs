@@ -5,7 +5,7 @@ use std::path::Path;
 use mtx_core::inventory_cycle::{CHECKPOINT_BYTES_MAX, Intent, Policy, Receipt, State};
 
 use super::store::Store;
-mod receipt;
+pub(super) mod receipt;
 
 pub struct InventoryCycle {
     state: State,
@@ -127,6 +127,7 @@ mod tests {
             transaction_digest: [4; 32],
             side: Side::Buy,
             input_units: 100,
+            input_mode: mtx_core::inventory_cycle::InputMode::Exact,
             output_units_min: 3,
             quoted_ms: 1000,
             last_valid_block_height: 10,

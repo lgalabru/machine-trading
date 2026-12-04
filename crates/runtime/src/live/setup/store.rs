@@ -157,10 +157,10 @@ impl State {
                 .find(|target| target.mint == pending.output.mint)
                 .ok_or("unapproved setup target")?;
             if self.attempts == 0
-                || pending.input_atoms_max == 0
+                || (pending.input_atoms_max == 0) != (target.atoms == 0)
                 || pending.input_atoms_max > self.spent_atoms
                 || pending.cost_lamports_max > self.spent_lamports
-                || pending.output.atoms == 0
+                || (pending.output.atoms == 0) != (target.atoms == 0)
                 || pending.output.atoms > target.atoms
             {
                 return Err("invalid setup reservation".into());
@@ -261,6 +261,24 @@ mod tests {
         recovered.state.pending = None;
         assert!(recovered.state.reserve(reservation(&policy)).is_err());
     }
+    #[test]
+    fn account_only_reservations_recover_without_token_spend_authority() {
+        let (path, mut policy) = fixture();
+        policy.targets[0].atoms = 0;
+        policy.spend_atoms_max = 0;
+        let mut store = Store::open(&path, &policy, "synthetic").unwrap();
+        let mut pending = reservation(&policy);
+        pending.input_atoms_max = 0;
+        store.state.reserve(pending).unwrap();
+        store.save().unwrap();
+        drop(store);
+        let mut recovered = Store::open(&path, &policy, "synthetic").unwrap();
+        assert_eq!(recovered.state.spent_atoms, 0);
+        assert_eq!(recovered.state.spent_lamports, 10);
+        recovered.state.pending.as_mut().unwrap().output.atoms = 1;
+        assert!(recovered.state.validate(&policy, "synthetic").is_err());
+    }
+
     #[test]
     fn budget_rejection_does_not_partially_mutate() {
         let (path, policy) = fixture();

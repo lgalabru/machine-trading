@@ -1,4 +1,4 @@
-//! DAMM v2 exact-input execution, without strategy selection or signing keys.
+//! DAMM v2 bounded swap execution, without strategy selection or signing keys.
 //!
 //! Layout and math are pinned to MeteoraAg/damm-v2 revision
 //! ca5cc75a691520751e0942808a2ec02602ce5380. Quotes include protocol trading
@@ -6,7 +6,9 @@
 //! transfer fees, hooks and unknown extensions fail closed. No referral.
 //! Use a coherent bank snapshot, validate it, then build a bounded plan.
 //! Execute through the existing chain simulation/signing/confirmation path.
+mod exact_out;
 mod fee;
+pub use exact_out::quote_exact_out;
 pub mod ix;
 mod quote;
 #[cfg(feature = "meteora-damm-v2")]
@@ -15,7 +17,7 @@ mod snapshot;
 mod state;
 
 pub use quote::{Direction, Quote, quote_exact_in};
-pub use snapshot::{AccountView, Limits, Observation, Plan, Snapshot};
+pub use snapshot::{AccountView, ExactOutputPlan, Limits, Observation, Plan, Snapshot};
 use solana_pubkey::Pubkey;
 pub use state::{Activation, CollectFee, Pool};
 

@@ -189,6 +189,12 @@ pub trait ChainClient: Send + Sync {
     /// A recent blockhash for building transactions.
     async fn get_latest_blockhash(&self) -> Result<Hash, ChainError>;
 
+    /// A blockhash and its explicit last-valid height when the reader supplies it.
+    /// Legacy readers report no expiry; inventory execution must refuse that case.
+    async fn latest_blockhash_context(&self) -> Result<(Hash, Option<u64>), ChainError> {
+        self.get_latest_blockhash().await.map(|hash| (hash, None))
+    }
+
     /// Whether a recent blockhash remains valid in the finalized bank. Readers
     /// without this evidence refuse maintenance rather than infer expiry.
     async fn finalized_blockhash_valid(&self, blockhash: &Hash) -> Result<bool, ChainError> {
@@ -686,6 +692,14 @@ impl ChainClient for RpcChainClient {
             .get_latest_blockhash()
             .await
             .map_err(|e| self.rpc_err(e))
+    }
+
+    async fn latest_blockhash_context(&self) -> Result<(Hash, Option<u64>), ChainError> {
+        self.rpc
+            .get_latest_blockhash_with_commitment(CommitmentConfig::confirmed())
+            .await
+            .map(|(hash, height)| (hash, Some(height)))
+            .map_err(|error| self.rpc_err(error))
     }
 
     async fn simulate(

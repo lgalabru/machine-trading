@@ -20,6 +20,7 @@ const QUOTE_FRESH_FOR: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy)]
 struct FeeQuote {
     blockhash: Hash,
+    last_valid_block_height: Option<u64>,
     base_fee_lamports: u64,
     observed: Instant,
 }
@@ -27,6 +28,7 @@ struct FeeQuote {
 #[derive(Clone, Copy)]
 pub(super) struct Snapshot {
     pub blockhash: Hash,
+    pub last_valid_block_height: Option<u64>,
     base_fee_lamports: u64,
     balance_lamports: u64,
     paid_lamports: u64,
@@ -35,6 +37,21 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn expiry(&self, hash: Hash) -> Result<u64, ChainError> {
+        self.fresh(Instant::now())?;
+        let height = if hash == self.blockhash {
+            self.last_valid_block_height
+        } else {
+            self.previous
+                .iter()
+                .flatten()
+                .find(|quote| quote.blockhash == hash && quote.observed.elapsed() < QUOTE_FRESH_FOR)
+                .and_then(|quote| quote.last_valid_block_height)
+        };
+        height
+            .filter(|height| *height > 0)
+            .ok_or_else(|| refused("inventory blockhash expiry unavailable"))
+    }
     pub fn fresh(&self, now: Instant) -> Result<(), ChainError> {
         if now.saturating_duration_since(self.observed) >= FRESH_FOR {
             return Err(refused("risk evidence stale"));
@@ -114,8 +131,11 @@ impl GuardedChain {
 
     pub(super) async fn refresh_evidence(&self) -> Result<(), ChainError> {
         let started = Instant::now();
-        let (blockhash, (balance_lamports, paid_lamports, balance_observed)) = tokio::try_join!(
-            bounded(self.reader.get_latest_blockhash()),
+        let (
+            (blockhash, last_valid_block_height),
+            (balance_lamports, paid_lamports, balance_observed),
+        ) = tokio::try_join!(
+            bounded(self.reader.latest_blockhash_context()),
             self.balance_evidence(),
         )?;
         let observed = started.min(balance_observed);
@@ -141,6 +161,7 @@ impl GuardedChain {
         {
             previous[0] = Some(FeeQuote {
                 blockhash: old.blockhash,
+                last_valid_block_height: old.last_valid_block_height,
                 base_fee_lamports: old.base_fee_lamports,
                 observed: old.observed,
             });
@@ -148,6 +169,7 @@ impl GuardedChain {
         }
         let snapshot = Snapshot {
             blockhash,
+            last_valid_block_height,
             base_fee_lamports,
             balance_lamports,
             paid_lamports,
@@ -207,6 +229,7 @@ mod tests {
         let wallet = solana_pubkey::Pubkey::new_unique();
         let snapshot = Snapshot {
             blockhash: Hash::new_unique(),
+            last_valid_block_height: None,
             base_fee_lamports: 5000,
             balance_lamports: 10000,
             paid_lamports: 10,

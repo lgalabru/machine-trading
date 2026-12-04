@@ -621,3 +621,77 @@ key derivation identity, scoring rules, scenario, session index and latent input
 Observers and external turn hosts are rejected because replaying a stored result
 would skip their effects. A namespace lock rejects concurrent writers. Existing
 running graders are not retrofitted with checkpoints.
+
+### Inventory admission and exact-output routes
+
+Inventory-cycle registration binds one wallet to one strategy and immutable
+caller-supplied limits. A reservation writes its inventory intent, exact signature,
+blockhash and fee reservations in one authority event. Finalized wallet deltas
+settle both ledgers together. Unknown outcomes retain the wallet lease. Other
+senders cannot use the registered wallet. An unaccounted bridge-token residual
+faults admission and leaves the pending inventory reservation intact.
+
+A host venue guard stages a bounded route plan. The guarded transport compares
+the complete compiled message before accepting its signed identity. Staging is
+not durable authority. A restart discards staged proofs and preserves admitted
+transactions. Spendable tokens come from the shared finalized inventory index.
+Blockhash expiry comes from the same cached RPC response as the blockhash.
+
+Inventory intents support exact source spend and bounded source spend. Bounded
+spend reserves the maximum and settles actual cost and quantity. The attempt and
+turnover reservation is not refunded. Older checkpoints default to exact spend.
+
+The DAMM v2 adapter supports exact-output swaps with a fixed received quantity
+and maximum source spend. It checks the same snapshot identities, token behavior,
+fees, vault liquidity and freshness as exact-input plans. Upstream synthetic
+vectors cover both modes. The isolated fork tests verify actual wallet deltas
+and on-chain refusal of impossible input or output thresholds.
+
+
+This adds host admission primitives and a route guard. Strategy lifecycle setup,
+market-history inputs and operator policy assembly must explicitly select and
+connect them. Registering an inventory wallet is irreversible through ordinary
+configuration reload. Older runtimes refuse the new journal events; do not roll
+back to a binary without inventory admission support after registration.
+
+The live pool host selects the inventory guard through `PoolsSpec.inventory`.
+It subscribes to the declared mints through the shared balance worker, verifies
+the signer against the profile, and values the held inventory through its
+WSOL/USDC reference. Setup must fund settlement and bridge accounts without
+purchasing the inventory token. The inventory account must exist before an
+entry is admitted. Deposits and withdrawals outside tracked receipts require
+explicit reconciliation rather than silently changing position cost basis.
+Private signal assembly, complete historical inputs and existing-position
+adoption remain separate requirements; this profile alone is not a strategy.
+
+Setup can install a receiving account without acquiring its token. A zero
+quantity target is satisfied only by an observed unfrozen account. The host
+builds one idempotent ATA creation instruction, simulates it, reserves native
+cost, and waits for its receipt and subsequent finalized inventory. Failed or
+missing accounts cannot be mistaken for readiness. Positive targets retain the
+existing bounded acquisition path. This prevents setup purchases from creating
+an untracked inventory position before the strategy starts.
+
+### Adopted inventory
+
+A caller can explicitly declare an inherited position in the inventory profile.
+Its opening quantity must equal fresh finalized custody inventory; the snapshot
+must include the declared evidence slot. The caller audits the basis and its
+evidence digest. An adoption mark is distinguished from acquisition cost, so
+post-adoption gains cannot be presented as lifetime investment profit.
+
+The opening is journaled once after setup and before its hold lifts. It consumes
+no new-buy quota and cannot change on reload. Partial sales conserve its remaining
+basis using the same integer accounting as acquired positions. Subsequent deposits
+still require explicit reconciliation. A read-only control status exposes the
+position and exact last receipt to sidecars without granting signing authority.
+
+
+## Operator policy context
+
+Private policy workers can supply bounded, sequence-bound input to inventory
+components through `mtxStrategyContext`. File IO runs outside the executor's
+admission path. An expired or mismatched context fails closed. The runtime's
+inventory and fee WAL, mandate checks and receipt reconciliation remain the
+execution authority. The [contract](CONTRACTS.md#scoped-operator-context)
+defines the envelope and the separate read-only quote utility.
