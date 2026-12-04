@@ -41,7 +41,9 @@ are tagged for exclusion, never discarded from audit evidence. Maximum poll
 work is 45 seconds plus one ten-second in-flight request.
 
 The baseline marks the start of observation, not a completed historical scan.
-A checkpoint follows the entire batch. A failed batch retains the previous
+A checkpoint follows the entire batch. Successful idle polls append a `poll`
+record without advancing the cursor. This proves a lookup succeeded, not that
+the provider itself is fresh. A failed batch retains the previous
 cursor; consumers must deduplicate by signature and event index. Missing
 history or an excessive backlog emits unavailable evidence and does not skip
 forward. Storage errors are fatal. Archives share the account observer's

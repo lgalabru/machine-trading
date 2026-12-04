@@ -45,6 +45,25 @@ class TransactionTests(unittest.TestCase):
             with self.assertRaises(ValueError): transactions.poll(SETTINGS, OLDER, file, threading.Event(), reader)
             self.assertIsNone(transactions.restore(file))
 
+    def test_idle_poll_is_visible_without_advancing_cursor(self):
+        with tempfile.TemporaryFile("w+b") as file:
+            reader = lambda *args: [{"signature": OLDER, "slot": 9}]
+            self.assertEqual(transactions.poll(SETTINGS, OLDER, file, threading.Event(), reader), OLDER)
+            file.seek(0)
+            row = json.loads(file.readline())
+            self.assertEqual(row["kind"], "poll")
+            self.assertEqual(row["through_signature"], OLDER)
+            self.assertIsNone(transactions.restore(file))
+
+    def test_unordered_history_and_malformed_archive_are_rejected(self):
+        reader = lambda *args: [{"signature": SIGNATURE, "slot": 9}, {"signature": OLDER, "slot": 10}]
+        with self.assertRaises(ValueError):
+            transactions.signatures(SETTINGS, OLDER, reader)
+        with tempfile.TemporaryFile("w+b") as file:
+            file.write(b"null\n")
+            with self.assertRaises(ValueError):
+                transactions.restore(file)
+
     def test_archive_failures_are_fatal_and_manifest_bound(self):
         with patch("accounts.write_record", side_effect=OSError("disk full")):
             with self.assertRaises(transactions.ArchiveError): transactions.write(None, {})

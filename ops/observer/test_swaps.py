@@ -51,6 +51,32 @@ class SwapTests(unittest.TestCase):
         wire["transaction"]["message"]["addressTableLookups"] = []
         with self.assertRaises(ValueError): swaps.transaction(wire, SIGNATURE, POOL, [])
 
+    def test_malformed_rpc_shapes_are_rejected(self):
+        for version in (True, False, 1.0, None, 2):
+            wire = fixture()
+            wire["version"] = version
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                swaps.transaction(wire, SIGNATURE, POOL, [])
+        for key in ("message",):
+            wire = fixture()
+            wire["transaction"][key] = None
+            with self.assertRaises(ValueError):
+                swaps.transaction(wire, SIGNATURE, POOL, [])
+        for groups in ([None], [{"instructions": [None]}]):
+            wire = fixture()
+            wire["meta"]["innerInstructions"] = groups
+            with self.assertRaises(ValueError):
+                swaps.transaction(wire, SIGNATURE, POOL, [])
+
+    def test_transfer_fee_cannot_increase_output(self):
+        wire = fixture()
+        instruction = wire["meta"]["innerInstructions"][0]["instructions"][0]
+        data = bytearray(swaps.decode58(instruction["data"]))
+        struct.pack_into("<Q", data, 8 + 140 + 16, 96)
+        instruction["data"] = swaps.encode58(bytes(data))
+        with self.assertRaises(ValueError):
+            swaps.transaction(wire, SIGNATURE, POOL, [])
+
     def test_lookup_program_resolution(self):
         wire = fixture(); wire["transaction"]["message"]["accountKeys"].pop()
         wire["meta"]["loadedAddresses"] = {"writable": [], "readonly": [swaps.PROGRAM]}

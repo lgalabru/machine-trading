@@ -55,7 +55,7 @@ def event(data, pool):
     if direction > 1 or fee_mode > 2 or referral > 1 or swap_mode > 2:
         raise ValueError("unsupported DAMM swap flags")
     amount_in, amount_out_included, amount_out, timestamp, reserve_a, reserve_b = struct.unpack_from("<6Q", data, 140)
-    if not amount_in or not amount_out or not timestamp:
+    if not amount_in or not amount_out or not timestamp or amount_out > amount_out_included:
         raise ValueError("invalid DAMM swap amounts or time")
     return {"direction": "a_to_b" if direction == 0 else "b_to_a",
             "input_units": str(amount_in), "output_units": str(amount_out),
@@ -71,7 +71,7 @@ def transaction(wire, signature, pool, excluded_signers):
     arbitrary log text. Every signer is considered when excluding operator trades.
     Returned quantities are raw token units, not USDC prices or completed bars.
     """
-    if not isinstance(wire, dict) or wire.get("version") not in (0, 1, "legacy"):
+    if not isinstance(wire, dict) or (type(wire.get("version")) is not int and wire.get("version") != "legacy") or wire.get("version") not in (0, 1, "legacy"):
         raise ValueError("missing transaction or unsupported version")
     tx, meta = wire.get("transaction"), wire.get("meta")
     if not isinstance(tx, dict) or not isinstance(meta, dict):
@@ -81,7 +81,9 @@ def transaction(wire, signature, pool, excluded_signers):
         raise ValueError("transaction signature mismatch")
     if len(decode58(signature, 64)) != 64:
         raise ValueError("invalid transaction signature")
-    message = tx.get("message", {})
+    message = tx.get("message")
+    if not isinstance(message, dict) or not isinstance(message.get("header"), dict):
+        raise ValueError("invalid transaction message")
     static = message.get("accountKeys")
     loaded = meta.get("loadedAddresses", {})
     if not isinstance(static, list) or not isinstance(loaded, dict):
@@ -106,6 +108,8 @@ def transaction(wire, signature, pool, excluded_signers):
         raise ValueError("inner instruction evidence unavailable")
     instructions = []
     for group in groups:
+        if not isinstance(group, dict):
+            raise ValueError("invalid inner instruction group")
         items = group.get("instructions")
         if not isinstance(items, list) or len(instructions) + len(items) > INSTRUCTIONS_MAX:
             raise ValueError("inner instruction bound exceeded")
@@ -113,6 +117,8 @@ def transaction(wire, signature, pool, excluded_signers):
     own = any(key in excluded_signers for key in static[:required])
     result = []
     for index, instruction in enumerate(instructions):
+        if not isinstance(instruction, dict):
+            raise ValueError("invalid inner instruction")
         program = instruction.get("programIdIndex")
         if type(program) is not int or not 0 <= program < len(keys):
             raise ValueError("invalid instruction program index")

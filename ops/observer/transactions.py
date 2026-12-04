@@ -62,6 +62,7 @@ def signature(value):
 
 def signatures(settings, cursor, reader):
     result, before, seen = [], None, set()
+    previous_slot = 2**64 - 1
     for _ in range(PAGES_MAX):
         options = {"commitment": "finalized", "limit": PAGE_SIZE}
         if before is not None:
@@ -72,6 +73,9 @@ def signatures(settings, cursor, reader):
         for item in page:
             if not isinstance(item, dict) or not signature(item.get("signature")) or not accounts.integer(item.get("slot"), 1, 2**64-1):
                 raise ValueError("invalid signature observation")
+            if item["slot"] > previous_slot:
+                raise ValueError("signature page is not newest first")
+            previous_slot = item["slot"]
             key = item["signature"]
             if key == cursor:
                 return result
@@ -95,6 +99,9 @@ def poll(settings, cursor, file, stop, reader=rpc):
         return reader(configured, method, params)
     newest = signatures(settings, cursor, bounded_reader)
     if not newest:
+        # A successful lookup is not proof that the RPC node itself is fresh.
+        write(file, {"kind": "poll", "through_signature": cursor,
+                     "captured_ms": time.time_ns() // 1_000_000})
         return cursor
     if cursor is None:
         # Start a prospective observation window. Do not fabricate a historical baseline.
@@ -129,6 +136,8 @@ def restore(file):
         if not line.endswith(b"\n") or len(line) > accounts.RESPONSE_BYTES_MAX + accounts.HEADER_BYTES_MAX:
             raise ValueError("invalid archive record")
         record = json.loads(line)
+        if not isinstance(record, dict):
+            raise ValueError("invalid archive record envelope")
         if record.get("kind") in ("checkpoint", "baseline"):
             if not signature(record.get("through_signature")):
                 raise ValueError("invalid saved cursor")
