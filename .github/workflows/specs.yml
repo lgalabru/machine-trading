@@ -65,6 +65,7 @@ jobs:
         run: |
           python3 bench/refresh_viewer.py specs/site/_site/bench
           python3 bench/check_export.py specs/site/_site/bench
+          python3 specs/site/social_preview.py specs/site/_site
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
