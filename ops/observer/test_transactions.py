@@ -64,6 +64,28 @@ class TransactionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 transactions.restore(file)
 
+    def test_partial_failure_resumes_after_durable_prefix(self):
+        newest = swaps.encode58(bytes([7]) * 64)
+        def reader(settings, method, params):
+            if method == "getSignaturesForAddress":
+                return [{"signature": newest, "slot": 11}, {"signature": SIGNATURE, "slot": 10}, {"signature": OLDER, "slot": 9}]
+            if params[0] == newest: raise TimeoutError("provider unavailable")
+            return {**fixture(), "slot": 10}
+        with tempfile.TemporaryFile("w+b") as file:
+            with self.assertRaises(transactions.ProgressError) as raised:
+                transactions.poll(SETTINGS, OLDER, file, threading.Event(), reader)
+            self.assertEqual(raised.exception.cursor, SIGNATURE)
+            self.assertEqual(transactions.restore(file), SIGNATURE)
+            self.assertIsInstance(raised.exception.error, TimeoutError)
+
+    def test_rpc_pacing_is_bounded(self):
+        with patch.object(transactions, "_rpc_started", 10.0), \
+             patch("transactions.time.monotonic", return_value=10.25), \
+             patch("transactions.time.sleep") as sleep, \
+             patch("transactions.urllib.request.urlopen", side_effect=OSError("offline")):
+            with self.assertRaises(OSError): transactions.rpc(SETTINGS, "getSlot", [])
+            sleep.assert_called_once_with(0.75)
+
     def test_archive_failures_are_fatal_and_manifest_bound(self):
         with patch("accounts.write_record", side_effect=OSError("disk full")):
             with self.assertRaises(transactions.ArchiveError): transactions.write(None, {})

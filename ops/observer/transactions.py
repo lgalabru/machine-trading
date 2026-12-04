@@ -6,6 +6,7 @@ import signal
 import threading
 import time
 import urllib.request
+import urllib.error
 from pathlib import Path
 
 import accounts
@@ -18,10 +19,21 @@ PAGES_MAX = 4
 EXCLUSIONS_MAX = 32
 # Each RPC has a ten-second deadline; admit no new RPC after 45 seconds.
 POLL_SECONDS_MAX = 45
+# One serial request per second stays below public RPC per-method burst quotas.
+RPC_INTERVAL_SECONDS = 1.0
+_rpc_started = 0.0
 
 
 class ArchiveError(RuntimeError):
     pass
+
+
+class ProgressError(ValueError):
+    """A failed suffix does not erase an already durable contiguous prefix."""
+    def __init__(self, cursor, error):
+        super().__init__("transaction suffix unavailable")
+        self.cursor = cursor
+        self.error = error
 
 
 def write(file, record):
@@ -43,6 +55,11 @@ def config(raw):
 
 
 def rpc(settings, method, params):
+    global _rpc_started
+    wait = max(0.0, RPC_INTERVAL_SECONDS - (time.monotonic() - _rpc_started))
+    if wait:
+        time.sleep(min(wait, RPC_INTERVAL_SECONDS))
+    _rpc_started = time.monotonic()
     request = urllib.request.Request(settings["rpc_url"], data=json.dumps({
         "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
     }).encode(), headers={"Content-Type": "application/json"})
@@ -113,16 +130,21 @@ def poll(settings, cursor, file, stop, reader=rpc):
         if stop.is_set():
             return cursor
         key = item["signature"]
-        wire = bounded_reader(settings, "getTransaction", [key, {"commitment": "finalized", "encoding": "json", "maxSupportedTransactionVersion": 1}])
-        if not isinstance(wire, dict) or wire.get("slot") != item["slot"]:
-            raise ValueError("missing transaction or slot mismatch")
-        events = swaps.transaction(wire, key, settings["pool"], settings["excluded_signers"])
+        try:
+            wire = bounded_reader(settings, "getTransaction", [key, {"commitment": "finalized", "encoding": "json", "maxSupportedTransactionVersion": 1}])
+            if not isinstance(wire, dict) or wire.get("slot") != item["slot"]:
+                raise ValueError("missing transaction or slot mismatch")
+            events = swaps.transaction(wire, key, settings["pool"], settings["excluded_signers"])
+        except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+            raise ProgressError(cursor, error) from error
         write(file, {"kind": "transaction", "signature": key, "slot": item["slot"],
-                                     "events": events, "evidence": wire})
-    head = newest[0]
-    write(file, {"kind": "checkpoint", "through_signature": head["signature"],
-                                 "through_slot": head["slot"], "captured_ms": time.time_ns() // 1_000_000})
-    return head["signature"]
+                     "events": events, "evidence": wire})
+        # The full signature range was verified before reading receipts. Oldest
+        # first means each receipt completes a contiguous prefix of that range.
+        write(file, {"kind": "checkpoint", "through_signature": key,
+                     "through_slot": item["slot"], "captured_ms": time.time_ns() // 1_000_000})
+        cursor = key
+    return cursor
 
 
 def restore(file):
@@ -160,9 +182,14 @@ def collect(settings, output, stop, reader=rpc):
                 cursor = poll(settings, cursor, file, stop, reader)
                 counts["polls"] += 1
             except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
-                # Keep the prior cursor. A partial batch replays by signature/event index.
-                write(file, {"kind": "unavailable", "error_type": type(error).__name__,
-                                             "captured_ms": time.time_ns() // 1_000_000})
+                if isinstance(error, ProgressError):
+                    cursor, error = error.cursor, error.error
+                # Record a status code, never a provider URL, header or response body.
+                record = {"kind": "unavailable", "error_type": type(error).__name__,
+                          "captured_ms": time.time_ns() // 1_000_000}
+                if isinstance(error, urllib.error.HTTPError):
+                    record["http_status"] = error.code
+                write(file, record)
                 counts["unavailable"] += 1
             if index + 1 < settings["samples_max"]:
                 stop.wait(max(0, settings["interval_seconds"] - (time.monotonic() - started)))
