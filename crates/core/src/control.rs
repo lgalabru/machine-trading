@@ -128,6 +128,8 @@ fn default_trigger_bps() -> f64 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    /// Durable execution evidence, paginated independently of transient events.
+    Executions { after_revision: u64, limit: u32 },
     /// Prove nonlanding through bounded finalized ancestry before releasing a fee reservation.
     RiskReconcileExpired {
         signature: String,
@@ -189,6 +191,7 @@ pub enum Command {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandKind {
+    Executions,
     RiskReconcileExpired,
     Setup,
     RiskHold,
@@ -210,6 +213,7 @@ impl Command {
     pub fn kind(&self) -> CommandKind {
         match self {
             Command::RiskReconcileExpired { .. } => CommandKind::RiskReconcileExpired,
+            Command::Executions { .. } => CommandKind::Executions,
             Command::Setup { .. } => CommandKind::Setup,
             Command::RiskStatus => CommandKind::RiskStatus,
             Command::RiskConfigure { .. } => CommandKind::RiskConfigure,
@@ -232,6 +236,7 @@ impl CommandKind {
     pub fn as_str(self) -> &'static str {
         match self {
             CommandKind::RiskReconcileExpired => "risk_reconcile_expired",
+            CommandKind::Executions => "executions",
             CommandKind::Setup => "setup",
             CommandKind::Status => "status",
             CommandKind::Markets => "markets",
@@ -253,7 +258,10 @@ impl CommandKind {
     pub fn changes(self) -> bool {
         !matches!(
             self,
-            CommandKind::Status | CommandKind::Markets | CommandKind::RiskStatus
+            CommandKind::Status
+                | CommandKind::Markets
+                | CommandKind::RiskStatus
+                | CommandKind::Executions
         )
     }
 }
@@ -391,6 +399,9 @@ pub struct FeedStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
+    Executions {
+        page: crate::execution::Page,
+    },
     Risk {
         risk: crate::risk::FeeRiskStatus,
     },

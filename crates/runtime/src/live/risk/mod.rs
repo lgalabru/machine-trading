@@ -5,6 +5,7 @@
 mod accounting;
 mod cycles;
 mod evidence;
+mod execution;
 mod exits;
 mod expiry;
 mod fees;
@@ -92,6 +93,8 @@ struct Record {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
+    #[serde(default)]
+    execution: execution::Book,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     cycles: BTreeMap<String, cycles::Cycle>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -115,7 +118,14 @@ struct State {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Event {
+    DeliveryObserved {
+        signature: String,
+        accepted: bool,
+        at_ms: u64,
+    },
     Expired {
+        #[serde(default)]
+        at_ms: u64,
         proof: mtx_kit::chain::expiry::Proof,
     },
     RegisterCycle {
@@ -132,6 +142,8 @@ enum Event {
         duration_ms: u64,
     },
     Reserve {
+        #[serde(default)]
+        at_ms: u64,
         #[serde(default)]
         inventory: Option<Box<cycles::Admission>>,
         #[serde(default)]
@@ -152,6 +164,10 @@ enum Event {
         fee: u64,
     },
     Settlement {
+        #[serde(default)]
+        at_ms: u64,
+        #[serde(default)]
+        error: Option<String>,
         signature: String,
         receipt: mtx_core::risk::accounting::Settlement,
     },
@@ -207,6 +223,10 @@ impl Authority {
         }
         state.sequence = store.sequence();
         state.validate(&config)?;
+        if state.backfill_executions() {
+            state.validate(&config)?;
+            store.checkpoint(&serde_json::to_vec(&state).map_err(|e| e.to_string())?)?;
+        }
         Ok(Arc::new(Mutex::new(Self {
             staged_inventory: BTreeMap::new(),
             state,
@@ -255,6 +275,7 @@ impl Authority {
         )?;
         let roundtrip = self.next_roundtrip(wallet, super::roundtrip::now_ms()?)?;
         self.persist(Event::Reserve {
+            at_ms: super::roundtrip::now_ms()?,
             inventory: None,
             roundtrip,
             strategy: strategy.into(),
@@ -393,6 +414,9 @@ impl Authority {
     }
 
     fn persist(&mut self, event: Event) -> Result<(), String> {
+        if !self.state.execution.has_capacity() {
+            return Err("execution revision exhausted".into());
+        }
         if self.store.checkpoint_due() {
             self.checkpoint()?;
         }
@@ -432,7 +456,23 @@ fn debug(error: impl std::fmt::Debug) -> String {
 impl State {
     fn apply(&mut self, event: Event) -> Result<(), String> {
         match event {
-            Event::Expired { proof } => self.apply_expiry(proof),
+            Event::DeliveryObserved {
+                signature,
+                accepted,
+                at_ms,
+            } => {
+                if !self.records.contains_key(&signature) {
+                    return Err("delivery observation lacks a reservation".into());
+                }
+                self.observe_delivery(&signature, accepted, at_ms);
+                Ok(())
+            }
+            Event::Expired { proof, at_ms } => {
+                let signature = proof.signature.to_string();
+                self.apply_expiry(proof)?;
+                self.execution_expired(&signature, at_ms);
+                Ok(())
+            }
             Event::RegisterCycle {
                 strategy,
                 policy,
@@ -440,6 +480,7 @@ impl State {
                 registered_ms,
             } => self.register_cycle(strategy, policy, opening, registered_ms),
             Event::Reserve {
+                at_ms,
                 inventory,
                 roundtrip,
                 strategy,
@@ -486,6 +527,7 @@ impl State {
                     },
                     fee,
                 )?;
+                self.ensure_execution(&signature.to_string(), at_ms);
                 if let Some(cycle) = cycle {
                     self.cycles.insert(wallet.to_string(), cycle);
                 }
@@ -502,9 +544,20 @@ impl State {
                 if !self.records.contains_key(&signature) {
                     return Err("unreserved receipt".into());
                 }
-                self.apply_receipt(&signature, fee)
+                self.apply_receipt(&signature, fee)?;
+                self.execution_legacy(&signature, fee);
+                Ok(())
             }
-            Event::Settlement { signature, receipt } => self.apply_settlement(&signature, &receipt),
+            Event::Settlement {
+                signature,
+                receipt,
+                at_ms,
+                error,
+            } => {
+                self.apply_settlement(&signature, &receipt)?;
+                self.execution_settled(&signature, &receipt, at_ms, error);
+                Ok(())
+            }
             Event::Hold { held } => {
                 self.portfolio.set_held(held);
                 Ok(())
@@ -673,6 +726,7 @@ impl State {
                 .collect::<Result<BTreeMap<_, _>, String>>()
         };
         Ok(Self {
+            execution: execution::Book::default(),
             cycles: BTreeMap::new(),
             roundtrip_runs: BTreeMap::new(),
             inventory: BTreeMap::new(),
@@ -751,6 +805,7 @@ impl State {
         if self.accounting.totals.network_fee_lamports > self.portfolio.budget().committed {
             return Err("accounted fees exceed durable fee payments".into());
         }
+        self.execution.validate()?;
         self.archived.validate(&self.config)?;
         self.validate_records()?;
         Ok(())

@@ -2097,7 +2097,10 @@ impl Manager {
         }
         let error = match reply {
             Reply::Error { error } => Some(error.clone()),
-            Reply::Ok { .. } | Reply::Markets { .. } | Reply::Risk { .. } => None,
+            Reply::Ok { .. }
+            | Reply::Markets { .. }
+            | Reply::Risk { .. }
+            | Reply::Executions { .. } => None,
         };
         match &error {
             Some(error) => tracing::warn!(
@@ -2134,6 +2137,28 @@ impl Manager {
     }
 
     async fn handle_in_span(&mut self, command: Command) -> Reply {
+        if let Command::Executions {
+            after_revision,
+            limit,
+        } = command
+        {
+            let page = self
+                .risk
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|a| a.as_ref().ok_or("risk admission not configured".into()))
+                .and_then(|a| {
+                    a.lock()
+                        .expect("risk authority poisoned")
+                        .executions(after_revision, limit)
+                });
+            return match page {
+                Ok(page) => Reply::Executions { page },
+                Err(error) => Reply::Error {
+                    error: invalid(error),
+                },
+            };
+        }
         if matches!(command, Command::RiskStatus) {
             let status = self
                 .risk
@@ -2171,7 +2196,10 @@ impl Manager {
                 | Command::RiskReconcileExpired { .. }
         );
         let done = match command {
-            Command::Status | Command::Markets | Command::RiskStatus => Ok(()),
+            Command::Executions { .. }
+            | Command::Status
+            | Command::Markets
+            | Command::RiskStatus => Ok(()),
             Command::RiskHold { held } => self
                 .risk
                 .as_ref()

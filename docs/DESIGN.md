@@ -828,3 +828,18 @@ receive the completed benchmark without relabeling its results. Trial rewards
 remain unchanged. Prime's mean trial reward is distinct from the official
 `benchmark_score`, which averages recorded task scores after task-level raw
 aggregation and clamping. Both are retained, with the per-task scores in metadata.
+
+### Durable execution history
+
+The risk journal records submission observations and finalized execution
+snapshots alongside accounting mutations. A bounded snapshot book survives
+reservation retirement and checkpoints. Sidecars recover it through the local
+control protocol described in `CONTRACTS.md`, without chain requests in the
+strategy evaluation path. Finalized accounting and the corresponding execution
+outcome are applied from one journal event. Delivery observations add a durable
+write after transport returns, while the pre-send reservation still protects
+unknown outcomes if the process stops between those writes.
+
+Older fee-only records retain an unknown execution result. Historical timestamps
+are not reconstructed. The new snapshot and event formats require an upgraded
+runtime for recovery; rollback to a runtime that cannot decode them is unsupported.

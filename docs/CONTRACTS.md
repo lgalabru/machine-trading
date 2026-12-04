@@ -786,3 +786,25 @@ The CLI equivalent is `mtx live risk-reconcile-expired --signature <signature>
 --end-slot <slot> --expected-sequence <sequence>`. This does not renew run windows,
 raise limits, or authorize trading. Retained `expiry_proof` records distinguish
 proven nonlanding from a confirmed zero-fee receipt.
+
+## Durable execution observations
+
+`Command::Executions { after_revision, limit }` reads the risk authority's
+retained execution snapshots. `limit` is 1 through 64. The reply contains
+`records`, `next_revision`, `latest_revision`, and `gap`. Consumers persist
+records and their cursor atomically. Snapshots may skip intermediate states;
+this is a recovery feed, not an exhaustive transport-attempt audit log.
+
+A reservation is `admitted`. Transport acceptance is `submitted`, never proof
+of landing. An uncertain transport result is `unconfirmed`. Finalized receipts
+produce `finalized` or `finalized_failed`, with slot, network fee and bounded
+error text. `expired` requires the existing finalized nonlanding proof.
+`settled_unclassified` preserves older fee-only evidence without inventing
+success. Missing historical timestamps stay absent.
+
+The authority retains 8192 snapshots and never evicts an unresolved snapshot.
+`gap` reports eviction past the consumer cursor or a cursor beyond the ledger.
+Consumers continue from `next_revision` and disclose incomplete older history.
+Asset deltas use signed decimal strings in integer token units. Native deltas
+include network fees. They are not a valuation or realized profit calculation.
+At most eight asset flows are returned; `flows_complete` declares truncation.
