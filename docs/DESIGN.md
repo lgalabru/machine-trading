@@ -344,6 +344,12 @@ Queue waits have separate bounds and do not consume the original grading deadlin
 The outer Harbor timeout includes that waiting allowance.
 Per-trial `verifier/cache.json` records reuse and resources without publishing secrets.
 
+Managed jobs finalize each completed Hermes attempt before admitting its
+replacement. The finalizer retains the original result and atomically syncs
+usage, trajectory and completion records. Missing trajectory evidence drains
+admission after already-active work finishes, without rerunning the paid agent.
+Job cost aggregates are refreshed from the finalized trial records.
+
 Scheduling overrides apply when a Harbor job starts. An existing job does not
 reload its configuration file. We do not interrupt paid model work to apply them.
 

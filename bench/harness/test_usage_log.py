@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -110,6 +111,19 @@ class Totals(unittest.TestCase):
         usage_log.UsageLog(None).write("r", None, b"{}")
 
 
+class AtomicEvidenceTests(unittest.TestCase):
+    def test_failed_replace_preserves_original_and_removes_staging_file(self):
+        from evidence_io import write_json, read_json
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'result.json'
+            write_json(path, {'cost': 1})
+            with patch.object(Path, 'replace', side_effect=OSError('synthetic disk error')):
+                with self.assertRaises(OSError):
+                    write_json(path, {'cost': 2})
+            self.assertEqual(read_json(path), {'cost': 1})
+            self.assertEqual(list(Path(directory).iterdir()), [path])
+
+
 class JournalTests(unittest.TestCase):
     def test_interrupted_call_remains_unknown_and_finished_call_counts_once(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -202,12 +216,15 @@ class ProxyLogsUnderTheTrial(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError) as unattributed:
                     call("/fake/chat/completions")
                 self.assertEqual(unattributed.exception.code, 400)
+                unattributed.exception.close()
                 with self.assertRaises(urllib.error.HTTPError) as refused:
                     call("/fake/t/not..a..trial/chat/completions")
                 self.assertEqual(refused.exception.code, 404)
+                refused.exception.close()
                 with self.assertRaises(urllib.error.HTTPError) as refused:
                     call("/fake/t/Bad_Name/chat/completions")
                 self.assertEqual(refused.exception.code, 404)
+                refused.exception.close()
                 for _ in range(50):
                     if usage.exists() and len(usage.read_text().splitlines()) >= 2:
                         break

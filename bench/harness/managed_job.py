@@ -180,6 +180,27 @@ class ManagedJob(Job):
             'total': len(self._trial_configs),
         })
 
+    async def finalize_attempt(self, result):
+        if result.config.agent.import_path != 'mtx_hermes:Hermes':
+            return
+        from finish_trials import finish_trial
+        directory = self.job_dir / result.trial_name
+        usage = os.environ.get('MTX_PROXY_USAGE')
+        done = await asyncio.to_thread(finish_trial, directory, Path(usage) if usage else None)
+        write_json(directory / 'finalization.json', done)
+        # A setup failure has no model trajectory. Preserve its failure evidence
+        # for explicit setup retry, rather than claiming a completed model run.
+        if result.agent_result is not None and done['trajectory'] == 'MISSING':
+            raise ValueError('completed model attempt has no recoverable trajectory')
+        updated = TrialResult.model_validate(read_json(directory / 'result.json'))
+        async with self._trial_completion_lock:
+            previous = self._previous_trial_results.get(result.trial_name)
+            self._job_result.stats.update_trial(new_result=updated, previous_result=previous)
+            self._previous_trial_results[result.trial_name] = updated
+            result.agent_result = updated.agent_result
+            await self._write_job_result_async(exclude_trial_results=True)
+        assert (directory / 'finalization.json').is_file()
+
     async def _run_trials_with_queue(self, *args, **kwargs):
         return await dispatch(self)
 
@@ -214,7 +235,9 @@ async def dispatch(job):
             for task in done:
                 del active[task]
                 try:
-                    results.append(task.result())
+                    result = task.result()
+                    await job.finalize_attempt(result)
+                    results.append(result)
                     completed += 1
                 except Exception as error:
                     failure = error
@@ -225,7 +248,10 @@ async def dispatch(job):
         if active:
             outcomes = await asyncio.gather(*active, return_exceptions=True)
             failure = next((value for value in outcomes if isinstance(value, BaseException)), failure)
-            results.extend(value for value in outcomes if not isinstance(value, BaseException))
+            for value in outcomes:
+                if not isinstance(value, BaseException):
+                    await job.finalize_attempt(value)
+                    results.append(value)
             completed += sum(not isinstance(value, BaseException) for value in outcomes)
         if failure is not None:
             job.record(State.FAILED, [], pending_count, completed)

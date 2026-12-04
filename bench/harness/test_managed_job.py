@@ -11,7 +11,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ['HARBOR_TELEMETRY'] = '0'
 from managed_job import ManagedJob, Drained, State, acquire, read_json, request
@@ -86,6 +86,18 @@ class DrainTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(started), 4)
             self.assertTrue(all(p.read_bytes() == content for p, content in snapshots.items()))
             self.assertEqual(read_json(resumed.job_dir / '.mtx-state.json')['state'], State.COMPLETE)
+
+    async def test_each_completed_attempt_is_finalized_before_next_admission(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            job = await self.make_job(Path(temporary))
+            started = []; release = asyncio.Event(); release.set()
+            job._trial_queue._execute_trial_with_retries = self.executor(job, started, release)
+            job.finalize_attempt = AsyncMock(side_effect=ValueError('synthetic missing evidence'))
+            with self.assertRaisesRegex(RuntimeError, 'admitted trial failed'):
+                await asyncio.wait_for(job.run(), TEST_SECONDS)
+            self.assertEqual(len(started), 2)
+            self.assertEqual(job.finalize_attempt.await_count, 2)
+            self.assertEqual(read_json(job.job_dir / '.mtx-state.json')['state'], State.FAILED)
 
     async def test_cli_uses_managed_scheduler_before_any_trial_starts(self):
         with tempfile.TemporaryDirectory() as temporary:

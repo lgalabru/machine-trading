@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import sys
 import uuid
 from pathlib import Path
@@ -35,6 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hermes_sessions  # noqa: E402
 import usage_log  # noqa: E402
+from evidence_io import read_json, write_json  # noqa: E402
 
 
 def trajectory_of(session_text: str, model_name: str | None, version: str | None):
@@ -85,7 +85,7 @@ def finish_trial(trial: Path, usage: Path | None) -> dict:
     if not (agent / "trajectory.json").exists():
         hermes_sessions.recover_main_sessions(agent)
         session = agent / hermes_sessions.SESSION_FILE
-        result = json.loads((trial / "result.json").read_text())
+        result = read_json(trial / "result.json")
         model_name = ((result.get("config") or {}).get("agent") or {}).get("model_name")
         version = (result.get("agent_info") or {}).get("version")
         trajectory = None
@@ -98,12 +98,12 @@ def finish_trial(trial: Path, usage: Path | None) -> dict:
         if trajectory is None:
             done["trajectory"] = "MISSING"
         else:
-            (agent / "trajectory.json").write_text(json.dumps(trajectory.to_json_dict(), indent=2))
+            write_json(agent / "trajectory.json", trajectory.to_json_dict())
             done["trajectory"] = "built"
     total = usage_log.totals(usage, trial.name) if usage else None
     if total is not None:
         result_path = trial / "result.json"
-        result = json.loads(result_path.read_text())
+        result = read_json(result_path)
         context = result.get("agent_result") or {}
         context.update({
             "n_input_tokens": total["input_tokens"],
@@ -119,9 +119,9 @@ def finish_trial(trial: Path, usage: Path | None) -> dict:
         result["agent_result"] = context
         original = trial / "result.json.orig"
         if not original.exists():
-            shutil.copy2(result_path, original)
-        result_path.write_text(json.dumps(result, indent=2))
-        (agent / "usage.json").write_text(json.dumps(total, indent=2) + "\n")
+            write_json(original, read_json(result_path))
+        write_json(result_path, result)
+        write_json(agent / "usage.json", total)
         done["cost"] = "unpriced" if total["cost_usd"] is None else f"${total['cost_usd']:.4f}"
     return done
 
