@@ -21,8 +21,6 @@ PAGES_MAX = 2
 EXCLUSIONS_MAX = 32
 # Each RPC has a ten-second deadline; admit no new RPC after 45 seconds.
 POLL_SECONDS_MAX = 45
-# One serial request per second stays below public RPC per-method burst quotas.
-RPC_INTERVAL_SECONDS = 1.0
 # Bound throttling recovery without retry storms or indefinite sleeps.
 BACKOFF_SECONDS_MAX = 300
 _rpc_started = 0.0
@@ -48,8 +46,10 @@ def write(file, record):
 
 
 def config(raw):
-    if set(raw) != {"rpc_url", "pool", "excluded_signers", "interval_seconds", "samples_max"}:
+    if set(raw) - {"rpc_interval_ms"} != {"rpc_url", "pool", "excluded_signers", "interval_seconds", "samples_max"}:
         raise ValueError("invalid transaction observer configuration")
+    if not accounts.integer(raw.get("rpc_interval_ms", 1000), 200, 10_000):
+        raise ValueError("invalid RPC pacing bound")
     excluded = raw["excluded_signers"]
     if not isinstance(excluded, list) or len(excluded) > EXCLUSIONS_MAX:
         raise ValueError("invalid operator exclusions")
@@ -60,9 +60,10 @@ def config(raw):
 
 def rpc(settings, method, params):
     global _rpc_started
-    wait = max(0.0, RPC_INTERVAL_SECONDS - (time.monotonic() - _rpc_started))
+    interval = settings.get("rpc_interval_ms", 1000) / 1000
+    wait = max(0.0, interval - (time.monotonic() - _rpc_started))
     if wait:
-        time.sleep(min(wait, RPC_INTERVAL_SECONDS))
+        time.sleep(min(wait, interval))
     _rpc_started = time.monotonic()
     request = urllib.request.Request(settings["rpc_url"], data=json.dumps({
         "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
@@ -112,9 +113,9 @@ def signatures(settings, cursor, reader):
     raise ValueError("signature backlog exceeds poll bound")
 
 
-def discover(settings, cursor, scan, file, reader):
+def discover(settings, cursor, scan, file, reader, coverage=None):
     if scan.cursor is None:
-        scan.append(file, {"kind": "scan_begin", "cursor": cursor}, write)
+        scan.append(file, {"kind": "scan_begin", "cursor": cursor, **({"coverage": coverage} if coverage else {})}, write)
     if scan.cursor != cursor:
         raise ValueError("scan and receipt cursor differ")
     for _ in range(PAGES_MAX):
@@ -143,7 +144,7 @@ def discover(settings, cursor, scan, file, reader):
             return
 
 
-def poll(settings, cursor, file, stop, reader=rpc, scan=None):
+def poll(settings, cursor, file, stop, reader=rpc, scan=None, coverage=None):
     deadline = time.monotonic() + POLL_SECONDS_MAX
     def bounded_reader(configured, method, params):
         if time.monotonic() >= deadline:
@@ -160,7 +161,7 @@ def poll(settings, cursor, file, stop, reader=rpc, scan=None):
     if scan is None:
         scan = pagination.restore(file, accounts.ARCHIVE_BYTES_MAX,
                                   accounts.RESPONSE_BYTES_MAX + accounts.HEADER_BYTES_MAX)
-    discover(settings, cursor, scan, file, bounded_reader)
+    discover(settings, cursor, scan, file, bounded_reader, coverage)
     if not scan.complete:
         return cursor
     # Oldest first. Each receipt completes a contiguous prefix of the frozen scan.
@@ -182,7 +183,11 @@ def poll(settings, cursor, file, stop, reader=rpc, scan=None):
                           "through_slot": item["slot"], "captured_ms": time.time_ns() // 1_000_000}, write)
         cursor = key
     if not scan.pending:
+        coverage = scan.coverage
         scan.append(file, {"kind": "scan_end"}, write)
+        if coverage is not None:
+            write(file, {"kind": "coverage", "through_signature": cursor,
+                         "through_slot": coverage["slot"], "timestamp_ms": coverage["timestamp_ms"]})
         write(file, {"kind": "poll", "through_signature": cursor,
                      "captured_ms": time.time_ns() // 1_000_000})
     return cursor
@@ -223,7 +228,8 @@ def collect(settings, output, stop, reader=rpc):
                 break
             started = time.monotonic()
             try:
-                cursor = poll(settings, cursor, file, stop, reader, scan)
+                coverage = finalized_watermark(settings, reader) if cursor is not None and scan.cursor is None else None
+                cursor = poll(settings, cursor, file, stop, reader, scan, coverage)
                 counts["polls"] += 1
                 failures = 0
             except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
@@ -241,6 +247,16 @@ def collect(settings, output, stop, reader=rpc):
                 interval = retry_interval(settings["interval_seconds"], failures)
                 stop.wait(max(0, interval - (time.monotonic() - started)))
     return counts
+
+
+def finalized_watermark(settings, reader):
+    # Capture the finalized head BEFORE address discovery. A completed scan then
+    # proves no relevant transaction was omitted through this bank, even if idle.
+    slot = reader(settings, "getSlot", [{"commitment": "finalized"}])
+    if not accounts.integer(slot, 1, 2**64-1): raise ValueError("invalid finalized slot")
+    timestamp = reader(settings, "getBlockTime", [slot])
+    if not accounts.integer(timestamp, 1, 2**53-1): raise ValueError("finalized block time unavailable")
+    return {"slot": slot, "timestamp_ms": timestamp * 1000}
 
 
 def retry_interval(interval, failures):

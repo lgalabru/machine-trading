@@ -12,12 +12,18 @@ class Scan:
         self.cursor = None
         self.pending = []
         self.complete = False
+        self.coverage = None
 
     def apply(self, record):
         kind = record.get("kind")
         if kind == "scan_begin":
             if len(swaps.decode58(record["cursor"], 64)) != 64:
                 raise ValueError("invalid scan baseline")
+            coverage = record.get("coverage")
+            if coverage is not None:
+                if not isinstance(coverage, dict) or set(coverage) != {"slot", "timestamp_ms"} or not accounts.integer(coverage["slot"], 1, 2**64-1) or not accounts.integer(coverage["timestamp_ms"], 1, 2**63-1):
+                    raise ValueError("invalid scan coverage")
+            self.coverage = coverage
             self.cursor = record["cursor"]
             self.pending = []
             self.complete = False

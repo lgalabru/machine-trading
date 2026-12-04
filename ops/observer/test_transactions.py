@@ -14,6 +14,23 @@ SETTINGS = {"rpc_url": "http://localhost:8899", "pool": POOL, "excluded_signers"
 
 
 class TransactionTests(unittest.TestCase):
+    def test_rpc_pacing_is_bounded(self):
+        for value in [200, 1000, 10_000]:
+            self.assertEqual(transactions.config({**SETTINGS, "rpc_interval_ms": value})["rpc_interval_ms"], value)
+        for value in [True, 0, 199, 10_001]:
+            with self.assertRaises(ValueError): transactions.config({**SETTINGS, "rpc_interval_ms": value})
+
+    def test_idle_coverage_requires_a_finished_scan(self):
+        import pagination
+        scan = pagination.Scan()
+        with tempfile.TemporaryFile("w+b") as file:
+            marker = {"slot": 20, "timestamp_ms": 60_000}
+            transactions.poll(SETTINGS, OLDER, file, threading.Event(), lambda *args: [{"signature": OLDER, "slot":9}], scan, marker)
+            file.seek(0)
+            rows = [json.loads(line) for line in file]
+            self.assertEqual(rows[-2], {"kind":"coverage", "through_signature":OLDER, "through_slot":20, "timestamp_ms":60_000})
+            self.assertEqual(rows[-3]["kind"], "scan_end")
+
     def test_baseline_does_not_claim_backfill(self):
         with tempfile.TemporaryFile("w+b") as file:
             cursor = transactions.poll(SETTINGS, None, file, threading.Event(), lambda *args: [{"signature": SIGNATURE, "slot": 10}])
