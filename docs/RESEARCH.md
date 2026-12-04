@@ -824,3 +824,49 @@ while a separate training process owns tensor computation. For this study,
 adaptation targets the model designing strategies through the harness, using
 permitted design trajectories. Private operator trajectories and derived
 weights remain outside the public repository.
+
+## Benchmark 17.0.0 post-mortem (2026-12-04)
+
+The run finished with 525 scored attempts across 15 models and seven tasks.
+All 525 trajectories were recovered. This does not mean evidence capture worked
+reliably: recovery required operator intervention. The final usage audit contains
+50,632 API responses, of which 20 have no reported price. Complete costs cover
+511 attempts and eight models. The recorded cost floor is USD 2,802.978011794001.
+Missing provider prices are unknown, never zero or reconstructed invoice values.
+
+### Failure inventory and closure criteria for 18.0.0
+
+| ID | Observed failure or gap | Required prevention and proof |
+|---|---|---|
+| B01 | Model aliases and regional identifiers failed at launch. | Probe the exact configured model route before admitting attempts. Save a redacted preflight receipt tied to the immutable run plan. |
+| B02 | Product, Harbor revision, dataset tags and images disagreed. | Keep `bench/release.toml` authoritative. Validate local and published task digests before launch and publication. Existing `check_release.py` provides these checks. |
+| B03 | New workers lacked Buildx. Installers and publication credentials failed late. | Check Docker, Compose, Buildx, pinned Harbor/Hermes, task images and every selected publisher before spending tokens. Run a complete synthetic canary on each worker. |
+| B04 | Hermes lifecycle methods were nested inside a helper and never overrode the base adapter. | Restore class methods and test actual lifecycle execution, including contamination and timeout. Fixed by `fix(bench): restore Hermes lifecycle isolation hooks`. |
+| B05 | Unfinished Hermes sessions and orphan tool results could lose converted trajectories. | Keep raw session snapshots and final exports. Finalize each attempt durably, validate trajectory content, retain converter diagnostics and original evidence. |
+| B06 | Retry names did not match the usage trial parser. Two dedicated retry ledgers lacked attribution. | Refuse paid calls without a valid attempt identity. Support explicit bounded retry identifiers. Never infer attribution from a mixed ledger. |
+| B07 | Failed HTTP calls, disconnected streams and provider omissions were absent or unpriced. | Persist request intent before forwarding, then completion or failure with provider request ID and HTTP status. Preserve partial usage and interrupted calls. A missing provider price remains unknown. |
+| B08 | Finalization ran after the whole batch and overwrote JSON directly. | Finalize completed attempts before releasing their slot. Use atomic durable writes and preserve originals. A crash must leave either old or new valid evidence. |
+| B09 | Host RAM was abundant but verifier containers had small independent limits. | Admit work against explicit CPU and memory reservations, including agent and host headroom. Configure verifier resources before execution and verify effective cgroup limits. |
+| B10 | Thread-pool grading reached recovery before original grades; live hooks did not survive restart. | Use one immutable, versioned grader/profile for the entire run. Preflight proves the actual image and worker count. No runtime monkey-patching in a production run. |
+| B11 | Cache locks and queue waits consumed grading deadlines; slow strategies timed out. | Separate queue, execution and cleanup budgets. Reuse validated baselines, hold locks only for publication, and classify timeout separately from a zero score. Existing bounded adapters cover part of this. |
+| B12 | Session checkpoints existed but were not enabled in this run. | Persist private component checkpoints across verifier replacement, keyed by complete scoring inputs. Prove interrupted/resumed scoring parity. Native process anchors still run fresh. |
+| B13 | Work distribution and newer failure discovery required manual queues and copies. | Durable shared work inventory, exclusive claims, resource admission, explicit uncertain state after worker loss, and artifact-only recovery. Never automatically repeat an ambiguous paid attempt. |
+| B14 | Recovery reconciliation and multi-machine release assembly were bespoke scripts. | Reusable validation of exact model/task/attempt coverage, unique source identities, seed and scoring parity, artifact hashes, trajectories and cost provenance before selecting results. |
+| B15 | Harbor, Hugging Face, Pages and Prime publication were independent manual actions. | Persist per-destination stages and receipts; retry idempotently, read back counts/scores/costs, and distinguish uploaded from deployed. Prime requires adapter parity before it is an eligible destination. |
+| B16 | The UI interpreted older result formats incorrectly and hid incomplete model costs. | Preserve version-specific score semantics. Test historical fixtures and export count parity. Show known cost floors and coverage. Cost coverage shipped in `85c73934`. |
+| B17 | Pages rebuilt historical evidence on every code change; deployment lagged results. | Cache immutable exports by input and exporter digest, validate assets, and verify the live release after deployment. Respect hosting size limits without discarding evidence. |
+| B18 | Superseded main CI runs occupied capacity; green checks did not test adapter wiring. | Cancel superseded branch runs, run production entry-point and failure-path tests, and gate launch on checks for the exact commit. |
+| B19 | ETA extrapolated pilots and model completion instead of the remaining grading stages. | Report generation, queued grading, active grading, recovered, validated, uploaded and deployed separately. Estimate from task-specific completed grades and expose uncertainty. |
+
+### What was not automated
+
+Graceful drain and resume are implemented for managed jobs. Independent verifier
+state, execution deadlines, baseline caches and optional component checkpoints
+also exist. They are not a complete distributed benchmark controller. The run
+used manual reassignment and result synchronization. We must not describe those
+operations as automatic work distribution or end-to-end recovery.
+
+A passing unit suite did not establish that the published images, actual Harbor
+adapter, proxy, artifact finalizer and every publisher worked together. The next
+release needs a no-paid-call interruption/resume and publication canary through
+those same entry points before a full benchmark is admitted.
