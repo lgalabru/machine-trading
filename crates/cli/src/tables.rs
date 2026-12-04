@@ -243,10 +243,10 @@ Every published run of the [Machine Trading benchmark](",
     out.push_str(
         "): coding agents write a trading
 bot, a WebAssembly component, that is then graded on hidden replays of
-Solana markets it never saw. A bot's **skill** is its total PnL over the
-hidden sessions divided by a reference bot's on the same sessions: 1.0
-matches the reference. Its **reward**, what the agent is scored on, is its
-PnL against the most a bot could have made (`bound_pnl_usd`).
+Solana markets it never saw. Current releases report a normalized **score**:
+raw scores are averaged across attempts and clamped once per task to [0, 1].
+Historical releases may report **skill**, a PnL ratio against a reference bot.
+These metrics have different meanings and must not be compared across scales.
 
 Two tables, across every release (the `version` column):
 
@@ -264,8 +264,9 @@ trials = load_dataset(\"solana-foundation/machine-trading-results\", \"trials\",
 ",
     );
     if let Some((version, release)) = releases.first() {
+        let version = public_version(version);
         out.push_str(&format!(
-            "## Leaderboard: {version}\n\nMean skill over each model's runs (runs in parentheses).\n\n"
+            "## Leaderboard: {version}\n\nRecorded task scores, with attempt counts in parentheses. Normalized scores use a 0–1 scale; historical skill ratios carry ×.\n\n"
         ));
         out.push_str(&leaderboard(&release["scores"]));
         out.push('\n');
@@ -276,7 +277,8 @@ trials = load_dataset(\"solana-foundation/machine-trading-results\", \"trials\",
     for (version, release) in &releases {
         let store = &release["store"];
         out.push_str(&format!(
-            "| {version} | {} | {} | [review]({SITE}#/@{version}/) | [`release.tar`](https://huggingface.co/datasets/{}/blob/{}/{}) ({:.0} MB) |\n",
+            "| {} | {} | {} | [review]({SITE}#/@{version}/) | [`release.tar`](https://huggingface.co/datasets/{}/blob/{}/{}) ({:.0} MB) |\n",
+            public_version(version),
             release["ran_at"].as_str().map_or("", |s| s.get(..10).unwrap_or(s)),
             release["trials"],
             store["repo"].as_str().unwrap_or_default(),
@@ -288,6 +290,10 @@ trials = load_dataset(\"solana-foundation/machine-trading-results\", \"trials\",
     out.push_str(&format!(
         "
 ## What a release holds
+
+The public release **0.17.0** was originally uploaded under `17.0.0`.
+Its archive paths, raw version fields and existing review URLs retain that
+identifier so published evidence and links remain valid.
 
 `<version>/release.tar` is everything the review site shows for that
 release: each run's result and verifier report, every session step by step,
@@ -304,7 +310,16 @@ How a run is set up, graded and published: [docs/reference/development.md]({GITH
     Ok(out)
 }
 
-/// Each task's models by mean skill, as a Markdown table: a row per model,
+// Preserve immutable artifact addresses while correcting the public release label.
+fn public_version(version: &str) -> &str {
+    if version == "17.0.0" {
+        "0.17.0"
+    } else {
+        version
+    }
+}
+
+/// Each task's recorded model scores as a Markdown table: a row per model,
 /// a column per task.
 fn leaderboard(scores: &Value) -> String {
     let Some(tasks) = scores["tasks"].as_object() else {
@@ -333,8 +348,11 @@ fn leaderboard(scores: &Value) -> String {
         out.push_str(&format!("| {model} |"));
         for name in &names {
             let m = &tasks[*name]["models"][model];
-            match m["skill"].as_f64() {
-                Some(skill) => out.push_str(&format!(" {skill:.2}× ({}) |", m["trials"])),
+            let legacy = matches!(tasks[*name]["headline"].as_str(), None | Some("v1"));
+            let field = if legacy { "skill" } else { "score" };
+            let suffix = if legacy { "×" } else { "" };
+            match m[field].as_f64() {
+                Some(value) => out.push_str(&format!(" {value:.2}{suffix} ({}) |", m["trials"])),
                 None => out.push_str(" – |"),
             }
         }
@@ -346,6 +364,35 @@ fn leaderboard(scores: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_release_card_has_all_scores_and_correct_public_version() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/results/17.0.0/release.json");
+        let temporary = std::env::temp_dir().join(format!("mtx-card-{}", uuid::Uuid::new_v4()));
+        let release = temporary.join("17.0.0");
+        std::fs::create_dir_all(&release).expect("release directory");
+        std::fs::copy(fixture, release.join("release.json")).expect("copy committed fixture");
+        let card = card(&temporary).expect("committed release manifest must render");
+        assert!(card.contains("## Leaderboard: 0.17.0"));
+        assert!(card.contains("| 0.17.0 |"));
+        assert!(
+            card.contains("#/@17.0.0/"),
+            "existing review links stay valid"
+        );
+        let leaderboard = card
+            .split("## Releases")
+            .next()
+            .expect("leaderboard section");
+        assert_eq!(leaderboard.matches("(5)").count(), 105);
+        assert!(!leaderboard.contains(" – |"));
+        assert!(
+            leaderboard.contains(" 0.00 (5) |"),
+            "zero is a score, not missing data"
+        );
+        assert_eq!(public_version("0.14.0"), "0.14.0");
+        std::fs::remove_dir_all(temporary).expect("remove temporary fixture");
+    }
 
     #[test]
     fn every_row_has_every_column_in_order() {
@@ -379,7 +426,7 @@ mod tests {
     fn the_leaderboard_has_a_row_per_model_and_a_column_per_task() {
         let scores = json!({ "tasks": {
             "flash-crash": { "short": "flash-crash-spcx", "models": {
-                "gpt-6-astra": { "skill": 1.234, "trials": 5 },
+                "gpt-6-astra": { "skill": 1.234, "score": 0.4, "trials": 5 },
                 "claude-opus-5-5": { "skill": 2.0, "trials": 5 },
             }},
             "weekend-gap": { "short": "weekend-gap-spcx", "models": {

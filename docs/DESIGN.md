@@ -773,3 +773,11 @@ receipt no older than seven days. This expiry gates new admission, not an active
 run's continuation. The receipt is retained beside the batch plan. A canary for
 unreleased 18.0.0 images has not been run merely because these helpers pass unit
 tests. The real receipt is a required release acceptance artifact.
+
+### Public benchmark release labels
+
+The public release 0.17.0 was initially published under `17.0.0`. The viewer
+and dataset card display `0.17.0`; existing review URLs, archive addresses and
+raw provenance retain `17.0.0`. Relabeling does not rewrite graded evidence.
+Dataset cards render recorded `score` values for current score generations and
+`skill` ratios for legacy v1 reports. Zero is a valid score, not missing data.

@@ -62,3 +62,11 @@ assert.ok(diagnostic.includes('Display truncated'));
 assert.ok(diagnostic.length < 17000);
 assert.ok(!source.includes('esc(t.exception.message)'), 'raw exceptions never appear in banners or tooltips');
 console.log('Viewer interruption disclosure checks passed');
+
+const versionHelpers = source.split('// BEGIN RELEASE LABEL HELPERS')[1]?.split('// END RELEASE LABEL HELPERS')[0];
+assert.ok(versionHelpers);
+vm.runInContext(`${versionHelpers}\nglobalThis.publicVersion = publicVersion;`, context);
+assert.equal(context.publicVersion('17.0.0'), '0.17.0');
+assert.equal(context.publicVersion('0.14.0'), '0.14.0');
+assert.equal(context.publicVersion('local-batch'), 'local-batch');
+console.log('Viewer release label checks passed');
