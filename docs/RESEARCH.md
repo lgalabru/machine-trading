@@ -769,3 +769,58 @@ resolving instruction programs. This does not change transaction signing.
 
 Sources: https://solana.com/developers/docs/rpc/http/gettransaction and
 https://solana.com/developers/docs/rpc/json-structures
+
+## Strands Harness and Harness SDK (2026-12-02)
+
+The [harness](https://strandsagents.com/docs/user-guide/harness/) assembles
+tools, context management, persistence, memory and hooks around a model.
+Python, TypeScript and Rust are documented, including `strands-harness` and
+`strands`. The [SDK composition guide](https://strandsagents.com/docs/user-guide/harness/composing-with-sdk/)
+explains that the factory returns a plain `Agent`; defaults can be replaced.
+This is workflow infrastructure, not evidence of trading skill.
+
+The application to mtx is an experimental strategy-design environment. The
+baseline is a general harness with strong skills. Strands is an implementation
+option, not evidence that a custom loop improves strategies. Separate tool
+capabilities from loop changes before attributing a benchmark gain.
+
+[RFD 0012](rfd/0012-trading-harness-and-model-adaptation.md) contains the
+consolidated proposal, updated on 2026-12-03 after Fable's critique: a factorial
+comparison, separate exploration/selection/evaluation boundaries, and a test
+that can reject the need for a custom loop. Productization follows whichever
+capabilities improve hidden strategy quality under controlled budgets. Live
+supervision is outside this study; model adaptation follows environment evidence.
+
+## Amazon Ergo and model adaptation (2026-12-02)
+
+Amazon's [model card](https://huggingface.co/Amazon-FMR/Ergo) describes
+1.1 trillion total parameters, 55 billion active parameters and a 1M-token
+context. It explicitly directs Transformers inference and fine-tuning to
+`Amazon-FMR/Ergo-bf16`. Published download sizes are 626 GB for MXFP4,
+1.17 TB for MXFP8 and 2.22 TB for BF16. Active parameter count does not
+remove the need to store the other experts. Training also needs activations,
+gradients and optimizer state. These are cluster-scale weights.
+
+The card documents Bedrock access and vLLM/SGLang serving. It uses the
+Amazon Ergo Open Weight License, not an assumed Apache license.
+The [SageMaker customization table](https://docs.aws.amazon.com/sagemaker/latest/dg/model-customize-open-weight.html)
+documents SFT, preference optimization and reinforcement recipes for listed
+models, but does not list Ergo on the page inspected. Do not infer an Ergo
+managed recipe or LoRA compatibility from another model's support.
+
+A conventional adaptation stack is Python, PyTorch, Transformers, PEFT for
+adapters, and [TRL](https://huggingface.co/docs/trl/index) for SFT, DPO or
+GRPO. TRL documents distributed training and DeepSpeed integration. This is
+a general stack, not a verified Ergo training recipe. Start with supervised
+successful tool trajectories; consider rewards only after validating them.
+Hold out entire scenario families and market periods, not just trace rows.
+
+Rust options include [Burn](https://github.com/tracel-ai/burn) for training
+and inference, and [Candle](https://github.com/huggingface/candle) for tensor
+operations, model training and deployment. Neither inspected source establishes
+an Ergo fine-tuning recipe. Rust can own the strategy-design tools, experiment
+environment and scoring
+while a separate training process owns tensor computation. For this study,
+adaptation targets the model designing strategies through the harness, using
+permitted design trajectories. Private operator trajectories and derived
+weights remain outside the public repository.

@@ -111,3 +111,4 @@ and never reuse a number. Decisions are listed in [Architecture decision records
 | [0009](rfd/0009-shared-execution-risk.md) | Shared execution risk with operator policy | Discussion |
 | [0010](rfd/0010-leader-aware-transaction-delivery.md) | Leader-aware transaction delivery | Discussion |
 | [0011](rfd/0011-bounded-pumpswap-execution.md) | Bounded PumpSwap execution before graduation trading | Discussion |
+| [0012](rfd/0012-trading-harness-and-model-adaptation.md) | A strategy-design environment evaluated through mtx | Discussion |
