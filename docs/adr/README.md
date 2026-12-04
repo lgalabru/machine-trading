@@ -37,4 +37,5 @@ change a decision, supersede its record rather than editing it.
 
 | [0022](0022-drive-grading-sessions-on-bounded-cpu-workers.md) | Drive grading sessions on bounded CPU workers | accepted |
 | [0023](0023-drain-benchmarks-at-trial-boundaries.md) | Drain benchmarks at trial boundaries | accepted |
-| [0025](0025-persist-inventory-intents-before-transport.md) | Persist inventory intents before transport | accepted |
+| [0025](0025-persist-inventory-intents-before-transport.md) | Persist inventory intents before transport | superseded by 0026 |
+| [0026](0026-admit-inventory-and-fees-atomically.md) | Admit inventory and fees atomically | accepted |

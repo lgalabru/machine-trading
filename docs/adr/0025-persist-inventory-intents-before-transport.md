@@ -1,6 +1,6 @@
 # ADR 0025: Persist inventory intents before transport
 
-Status: accepted (2026-12-03)
+Status: superseded by [0026](0026-admit-inventory-and-fees-atomically.md)
 
 ## Context
 
