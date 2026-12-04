@@ -37,7 +37,9 @@ change a decision, supersede its record rather than editing it.
 
 | [0022](0022-drive-grading-sessions-on-bounded-cpu-workers.md) | Drive grading sessions on bounded CPU workers | accepted |
 | [0023](0023-drain-benchmarks-at-trial-boundaries.md) | Drain benchmarks at trial boundaries | accepted |
-| [0025](0025-persist-inventory-intents-before-transport.md) | Persist inventory intents before transport | superseded by 0026 |
-| [0026](0026-admit-inventory-and-fees-atomically.md) | Admit inventory and fees atomically | accepted |
+| [0025](0025-persist-inventory-intents-before-transport.md) | Persist inventory intents before transport | superseded by 0028 |
+
+| [0026](0026-checkpoint-isolated-component-sessions.md) | Checkpoint isolated component sessions | accepted |
 
 | [0027](0027-keep-operator-context-advisory.md) | Keep operator context advisory and scoped | accepted |
+| [0028](0028-admit-inventory-and-fees-atomically.md) | Admit inventory and fees atomically | accepted |

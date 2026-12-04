@@ -22,22 +22,22 @@ def docker(*arguments):
     return result.stdout
 
 
-def resize(container):
+def resize(container, memory_bytes=MEMORY_BYTES):
+    if not MEMORY_BYTES <= memory_bytes <= 256 << 30:
+        raise ValueError("verifier memory must be between 12 and 256 GiB")
     before = json.loads(docker("inspect", container))[0]
     if before["Config"]["Labels"].get("com.docker.compose.service") != "main":
         raise ValueError("refusing to resize a sidecar")
     if "__verifier__" not in before["Name"]:
         raise ValueError("refusing to resize an agent")
     memory = before["HostConfig"]["Memory"]
-    if memory == MEMORY_BYTES:
+    if memory == 0 or memory >= memory_bytes:
         return None
-    if memory != 6 << 30:
-        raise ValueError("unexpected verifier memory allocation")
-    docker("update", "--memory", str(MEMORY_BYTES), "--memory-swap", str(MEMORY_BYTES), container)
+    docker("update", "--memory", str(memory_bytes), "--memory-swap", str(memory_bytes), container)
     after = json.loads(docker("inspect", container))[0]
     assert after["Id"] == before["Id"]
-    assert after["HostConfig"]["Memory"] == MEMORY_BYTES
-    return {"container": container, "memory_before": memory, "memory_after": MEMORY_BYTES}
+    assert after["HostConfig"]["Memory"] == memory_bytes
+    return {"container": container, "memory_before": memory, "memory_after": memory_bytes}
 
 
 def batch_containers(batch):

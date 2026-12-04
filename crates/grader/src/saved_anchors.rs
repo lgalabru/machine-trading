@@ -353,7 +353,7 @@ fn draw_sha256(scenarios: &[Scenario], latent: Option<&[String]>) -> Result<Stri
 
 /// SHA-256 of an anchor's component. A process bot is refused: see
 /// [`Identity::of`].
-fn component_sha256(bot_dir: &Path) -> Result<String> {
+pub(crate) fn component_sha256(bot_dir: &Path) -> Result<String> {
     match crate::wasm::component_in(bot_dir) {
         Some(component) => file_sha256(&component, COMPONENT_BYTES_MAX),
         None => Err(Error::SavedAnchors(format!(
@@ -365,7 +365,7 @@ fn component_sha256(bot_dir: &Path) -> Result<String> {
 
 /// SHA-256 over every regular file under `dir`, by relative path, in path
 /// order. Bounded in files and bytes: past either, refused.
-fn tree_sha256(dir: &Path) -> Result<String> {
+pub(crate) fn tree_sha256(dir: &Path) -> Result<String> {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(at) = pending.pop() {
@@ -401,7 +401,7 @@ fn tree_sha256(dir: &Path) -> Result<String> {
     ))
 }
 
-fn file_sha256(path: &Path, bytes_max: u64) -> Result<String> {
+pub(crate) fn file_sha256(path: &Path, bytes_max: u64) -> Result<String> {
     let bytes = read_bounded(path, bytes_max)?;
     Ok(Sha256::digest(&bytes)
         .iter()

@@ -13,15 +13,22 @@ from harbor.environments.docker.docker import DockerEnvironment
 from harbor.verifier.verifier import Verifier
 from verifier_cache import LOCK_SECONDS_MAX, EVIDENCE, configure_slots, manifest, permit, restore_evidence, validate
 from verifier_resources import resize
+from grading_state import execute, track
 
 
 class CachedVerifier(Verifier):
-    def __init__(self, *, grading_slots=24, cache_root=None, **kwargs):
+    def __init__(self, *, grading_slots=24, cache_root=None, execution_timeout_sec=None, memory_mb=12288, queue_timeout_sec=600, **kwargs):
         # Published mtx images contain their immutable test script.
         super().__init__(skip_tests_upload=True, **kwargs)
-        self.execution_timeout_sec = self.task.config.verifier.timeout_sec
-        if not 14400 <= self.execution_timeout_sec <= 21600:
-            raise ValueError("cached verifier requires the published four-to-six-hour grading budget")
+        self.execution_timeout_sec = execution_timeout_sec or self.task.config.verifier.timeout_sec
+        if not self.task.config.verifier.timeout_sec <= self.execution_timeout_sec <= 24 * 3600:
+            raise ValueError("execution budget must cover the task and remain within 24 hours")
+        if not 12288 <= memory_mb <= 262144:
+            raise ValueError("verifier memory must be between 12 and 256 GiB")
+        self.memory_mb = memory_mb
+        if not 1 <= queue_timeout_sec <= 3600:
+            raise ValueError("grading queue wait must be between 1 and 3600 seconds")
+        self.queue_timeout_sec = queue_timeout_sec
         self.grading_slots = int(grading_slots)
         if not 1 <= self.grading_slots <= 128:
             raise ValueError("grading_slots must be between 1 and 128")
@@ -38,6 +45,9 @@ class CachedVerifier(Verifier):
         return result.stdout.strip() if result.stdout is not None else ""
 
     async def verify(self):
+        return await track(self.trial_paths.verifier_dir, self.execution_timeout_sec, self.verify_cached)
+
+    async def verify_cached(self):
         if not isinstance(self.environment, DockerEnvironment):
             raise ValueError("cached verifier requires a separate Docker environment")
         session = self.environment.session_id.lower()
@@ -55,8 +65,8 @@ class CachedVerifier(Verifier):
             user="root", timeout_sec=60,
         )
         if check.return_code == 1:
-            async with permit(self.cache_root / "slots", self.grading_slots):
-                await asyncio.to_thread(resize, session + "-main-1")
+            async with permit(self.cache_root / "slots", self.grading_slots, wait_seconds=self.queue_timeout_sec):
+                await asyncio.to_thread(resize, session + "-main-1", self.memory_mb << 20)
                 result = await self.execute_grade()
             self.audit(None, False, "native process anchors require fresh grading")
             return result
@@ -69,21 +79,17 @@ class CachedVerifier(Verifier):
         identity = await self.command("sha256sum /tests/test.sh; command -v mtx")
         key = hashlib.sha256((self.task.config.model_dump_json() + identity + seed_digest).encode()).hexdigest()
         executable = identity.splitlines()[-1]
-        # Only the first writer holds the cache lock through grading. Readers
-        # release it before grading so matching tasks can run concurrently.
-        async with permit(self.cache_root / "locks" / key, wait_seconds=2 * LOCK_SECONDS_MAX):
-            if not (self.cache_root / key).exists():
-                return await self.grade_with_permit(key, seed_digest, executable, session)
+        # Cold readers compute independently. Only atomic publication holds a
+        # cache lock, so a slow grade cannot block unrelated work for hours.
         return await self.grade_with_permit(key, seed_digest, executable, session)
 
     async def execute_grade(self):
         # Queue waits do not consume the published task's grading budget.
-        async with asyncio.timeout(self.execution_timeout_sec):
-            return await super().verify()
+        return await execute(self.trial_paths.verifier_dir, self.execution_timeout_sec, super().verify)
 
     async def grade_with_permit(self, key, seed_digest, executable, session):
-        async with permit(self.cache_root / "slots", self.grading_slots):
-            await asyncio.to_thread(resize, session + "-main-1")
+        async with permit(self.cache_root / "slots", self.grading_slots, wait_seconds=self.queue_timeout_sec):
+            await asyncio.to_thread(resize, session + "-main-1", self.memory_mb << 20)
             return await self.cached_grade(key, seed_digest, executable)
 
     async def cached_grade(self, key, seed_digest, executable):
@@ -109,13 +115,17 @@ class CachedVerifier(Verifier):
             if hit:
                 await asyncio.to_thread(restore_evidence, destination, self.trial_paths.verifier_dir)
             else:
-                await self.save_cache(staging, destination, seed_digest)
+                async with permit(self.cache_root / "locks" / key, wait_seconds=60):
+                    if destination.exists():
+                        await asyncio.to_thread(validate, destination, seed_digest)
+                    else:
+                        await self.save_cache(staging, destination, seed_digest)
         self.audit(key, hit, "component anchors")
         return result
 
     def audit(self, key, hit, reason):
         audit = {"anchor_cache_hit": hit, "anchor_cache_key": key, "grading_slots": self.grading_slots,
-                 "verifier_memory_mb": 12288, "reason": reason}
+                 "verifier_memory_mb": self.memory_mb, "reason": reason}
         (self.trial_paths.verifier_dir / "cache.json").write_text(json.dumps(audit, indent=2) + "\n")
 
     async def save_cache(self, staging, destination, seed_digest):

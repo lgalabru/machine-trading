@@ -594,6 +594,28 @@ signals, allocations and production identities remain outside MTX. See the
 [inventory-cycle contract](CONTRACTS.md#inventory-cycle-transition-kernel).
 
 
+### Bounded verifier execution
+
+The Harbor adapter records grading status separately from agent status. Managed
+jobs reject an outer verifier deadline shorter than execution plus cleanup.
+Cold baseline-cache misses compute independently. Only publishing a validated
+cache entry holds its lock; no grade waits behind another full grade.
+
+### Resumable component grading
+
+`MTX_SESSION_CHECKPOINT_DIR` enables private, durable session checkpoints.
+The caller supplies a persistent directory with mode `0700`, outside agent
+mounts and published trial artifacts. A completed component session records its
+full report, timeline and bot log through an atomic, synced write. A restarted
+grade with identical inputs restores that session. Incomplete writes are ignored;
+corrupt completed records fail the grade. Native process anchors still run fresh.
+
+Checkpoint identity covers the grader executable, snapshot, component, private
+key derivation identity, scoring rules, scenario, session index and latent input.
+Observers and external turn hosts are rejected because replaying a stored result
+would skip their effects. A namespace lock rejects concurrent writers. Existing
+running graders are not retrofitted with checkpoints.
+
 ### Inventory admission and exact-output routes
 
 Inventory-cycle registration binds one wallet to one strategy and immutable

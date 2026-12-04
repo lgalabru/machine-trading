@@ -86,6 +86,19 @@ class CacheTests(unittest.TestCase):
                     resources.resize(name)
                 self.assertEqual(docker.call_count, 1)
 
+    def test_memory_growth_is_verified_and_never_reduces_headroom(self):
+        before = {'Id':'synthetic', 'Name':'/task__verifier__trial-main-1',
+                  'Config':{'Labels':{'com.docker.compose.service':'main'}},
+                  'HostConfig':{'Memory':32 << 30}}
+        after = {**before, 'HostConfig':{'Memory':64 << 30}}
+        with patch.object(resources, 'docker', side_effect=[json.dumps([before]), '', json.dumps([after])]) as docker:
+            change = resources.resize('synthetic', 64 << 30)
+            self.assertEqual(change['memory_after'], 64 << 30)
+            self.assertEqual(docker.call_count, 3)
+        with patch.object(resources, 'docker', return_value=json.dumps([after])) as docker:
+            self.assertIsNone(resources.resize('synthetic', 12 << 30))
+            self.assertEqual(docker.call_count, 1)
+
     def test_batch_selection_excludes_other_runs(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

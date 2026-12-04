@@ -1,4 +1,4 @@
-# ADR 0026: Admit inventory and fees atomically
+# ADR 0028: Admit inventory and fees atomically
 
 Status: accepted (2026-12-03)
 

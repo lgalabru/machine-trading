@@ -16,6 +16,8 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from harbor.job import Job
+from harbor.models.task.task import Task
+from grading_state import validate_budget
 from harbor.models.job.config import JobConfig
 from harbor.models.trial.config import TrialConfig
 from harbor.models.trial.result import TrialResult
@@ -127,6 +129,12 @@ class ManagedJob(Job):
 
     def _restore_plan(self):
         path = self.job_dir / '.mtx-plan.json'
+        for config in self._trial_configs:
+            if config.verifier.import_path in ('mtx_verifier:CachedVerifier',
+                    'pinned_grader_verifier:PinnedGraderVerifier', 'recovery_verifier:RecoveryVerifier'):
+                if config.task.path is None:
+                    raise ValueError('managed custom verifiers require a resolved local task')
+                validate_budget(config, Task(config.task.path).config.verifier.timeout_sec)
         if not 1 <= len(self._trial_configs) <= TRIALS_MAX:
             raise ValueError('trial plan exceeds supported bounds')
         if path.exists():
