@@ -81,6 +81,8 @@ change a decision, supersede its record rather than editing it.
 | [0028](adr/0028-admit-inventory-and-fees-atomically.md) | Admit inventory and fees atomically | Accepted |
 | [0029](adr/0029-gate-production-benchmarks-on-worker-canaries.md) | Gate production benchmarks on worker canaries | Accepted |
 
+| [0030](adr/0030-verify-publication-through-readback.md) | Require public readback before accepting a benchmark publication | Accepted |
+
 ## Requests for discussion
 
 Ideas before they are decisions: rough, possibly wrong, but precise about
