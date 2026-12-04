@@ -85,16 +85,15 @@ limitations, see [how bots are graded](docs/grading.md).
 
 ### Run, inspect and train
 
-- **[Harbor](https://hub.harborframework.com/datasets/solana-foundation/machine-trading)**
-  is a framework for running agent evaluations in sandboxed environments. Our
-  task dataset packages the instructions, environment and grader for each task.
-- **[Hugging Face](https://huggingface.co/datasets/solana-foundation/machine-trading-results)**
-  hosts our published benchmark results for download and analysis, including
-  the data used by the results explorer.
-- **[Prime Intellect](https://app.primeintellect.ai/dashboard/environments)**
-  provides an environment hub and tooling for evaluating and training models
-  with reinforcement learning. It is a starting point for exploring model
-  training with executable environments and rewards.
+- **[Harbor](https://hub.harborframework.com/datasets/solana-foundation/machine-trading)**:
+  our benchmark tasks, each packaged with instructions, a sandbox environment,
+  practice scenarios and a hidden grader.
+- **[Hugging Face](https://huggingface.co/datasets/solana-foundation/machine-trading-results)**:
+  our benchmark result archives, trial and session records, and the data behind
+  the results explorer.
+- **[Prime Intellect](https://app.primeintellect.ai/dashboard/environments)**:
+  our benchmark packaged as a Verifiers taskset, reusing the published Harbor
+  tasks and graders for model evaluation and training experiments.
 
 See the [benchmark development guide](docs/development.md) for running and
 publishing evaluations.
