@@ -239,7 +239,7 @@ mtx scenario play scenario.json                               # replays a saved 
 ```
 
 - **`new`:** a coding agent (`claude-code` or `codex`, over
-  [ACP](https://agentclientprotocol.com)) writes a
+  [ACP](https://agentclientprotocol.com/get-started/introduction)) writes a
   [Surfpool scenario](https://github.com/solana-foundation/surfpool/tree/main/crates/core/src/scenarios).
   The agent works against a surfnet restored from the snapshot. `mtx` checks
   what it writes and sends problems back until the scenario passes.
@@ -472,9 +472,7 @@ public. Pull requests from forks use it from then on.
 ## Automation
 
 Releases and benches can run from GitHub instead of a laptop. Every step
-that spends money or publishes waits for a reviewer. [automation.md](automation.md)
-walks through each one with diagrams: its sequence and what runs in
-parallel.
+that spends money or publishes waits for a reviewer. The [design overview](DESIGN.md#benchmark-release-and-publication) shows the flow.
 
 | What | How | Asks a reviewer |
 | --- | --- | --- |
@@ -483,7 +481,7 @@ parallel.
 | Follow it | `gh workflow run bench.yml -f action=status [-f batch=…]` | No (`bench-status`) |
 | Publish it | `gh workflow run bench.yml -f action=publish -f batch=… -f version=X.Y.Z` | Yes (`bench`) |
 
-- **`release.yml`**, on a tag `vX.Y.Z` on main. It builds both images
+- **`release.yml`**, on a tag `vX.Y.Z` on main. It builds runtime, development and agent images
   natively for amd64 and arm64 and stages them under this repository's
   package, with the workflow's own token. Once approved, it copies them to
   `ghcr.io/solana-foundation/machine-trading`, refusing a tag that exists
@@ -542,7 +540,7 @@ a self-hosted runner: [ADR 0002](adr/0002-bench-machine-over-ssh.md).
 amounts without a keypair, control socket, owner scans or transactions.
 It reports exact native and token shortfalls, account rent and unsynced
 WSOL. It does not select capital, predict returns or enable live hosting.
-See [wallet funding preflight](wallet-preflight.md) for arguments, units,
+See [wallet funding preflight](CONTRACTS.md#wallet-funding-preflight) for arguments, units,
 exit statuses and the scope of the check.
 
 ## Prime publication

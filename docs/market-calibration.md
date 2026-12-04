@@ -165,7 +165,9 @@ lead_seconds = 60
 ```
 
 
-**Stated jump regimes.** The calibration's jump rate and sizes are
+### Stated jump regimes
+
+The calibration's jump rate and sizes are
 averages over a whole regular session, and most of the rate comes from the
 opening hour. Three optional departures state a different regime. None
 changes a draw unless set: a spec without them draws the same path and

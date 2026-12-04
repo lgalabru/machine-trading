@@ -695,3 +695,30 @@ admission path. An expired or mismatched context fails closed. The runtime's
 inventory and fee WAL, mandate checks and receipt reconciliation remain the
 execution authority. The [contract](CONTRACTS.md#scoped-operator-context)
 defines the envelope and the separate read-only quote utility.
+
+## Benchmark release and publication
+
+The release workflow builds runtime, development and agent images for amd64 and
+arm64. Publication pins task images by digest and publishes the Harbor dataset.
+A benchmark consumes a released dataset. Agents develop their artifacts in an
+environment separate from hidden verification. The evaluator supplies the hidden
+seed; it is excluded from agent inputs and published artifacts.
+
+```mermaid
+flowchart LR
+    A[Release tag] --> B[Build and pin images]
+    B --> C[Publish Harbor dataset]
+    C --> D[Run benchmark trials]
+    D --> E[Verify submitted artifacts]
+    E --> F[Publish results to Hugging Face]
+    F --> G[Merge result manifest and rebuild explorer]
+```
+
+Release and benchmark publication have approval gates. A constrained SSH
+dispatcher runs benchmark jobs; API keys stay outside the agent environment.
+[ADR 0002](adr/0002-bench-machine-over-ssh.md) records the dispatcher decision.
+[Development](development.md#automation) owns the commands, environment setup
+and operational instructions. The executable definitions are
+[release.yml](../.github/workflows/release.yml),
+[bench.yml](../.github/workflows/bench.yml) and
+[the dispatcher](../ops/bench/bench-dispatch).

@@ -60,4 +60,4 @@ other programs.
 
 - 2026-11-30: Pool instructions create missing ATAs but do not wrap SOL.
   Exact ATA reads avoid account-owner scans on nodes without an index.
-  The preflight contract lives in `../wallet-preflight.md`.
+  The preflight contract lives in [wallet funding preflight](../CONTRACTS.md#wallet-funding-preflight).
