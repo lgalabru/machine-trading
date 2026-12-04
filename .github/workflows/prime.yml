@@ -9,6 +9,11 @@ on:
       version:
         required: true
         type: string
+      environment-version:
+        description: Prime package version, if different from the benchmark
+        required: false
+        type: string
+        default: ""
       source-version:
         description: Immutable Harbor/source version, if different
         required: false
@@ -27,6 +32,11 @@ on:
       version:
         description: Published benchmark version, X.Y.Z
         required: true
+      environment-version:
+        description: Prime package version, if different from the benchmark
+        required: false
+        type: string
+        default: ""
       source-version:
         description: Immutable Harbor/source version, if different
         required: false
@@ -78,10 +88,12 @@ jobs:
           PRIME_TEAM_ID: ${{ vars.PRIME_TEAM_ID }}
           VERSION: ${{ inputs.version }}
           MODE: ${{ inputs.mode }}
+          ENVIRONMENT_VERSION: ${{ inputs.environment-version }}
           SOURCE_VERSION: ${{ inputs.source-version }}
         run: |
           set -euo pipefail
           args=()
+          if [ -n "$ENVIRONMENT_VERSION" ]; then args+=(--environment-version "$ENVIRONMENT_VERSION"); fi
           if [ -n "$SOURCE_VERSION" ]; then args+=(--source-version "$SOURCE_VERSION"); fi
           if [ "$MODE" = results ]; then args+=(--manifest "$RUNNER_TEMP/prime-release.json"); fi
           "$(uv tool dir)/prime/bin/python" ops/prime/publish.py "$MODE" "$VERSION" "${args[@]}" | tee "$RUNNER_TEMP/prime-publication.txt"

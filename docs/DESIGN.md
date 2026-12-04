@@ -800,3 +800,10 @@ and appends immutable source provenance instead of replacing the README.
 The 0.17.1 Harbor/Prime documentation patch does not create a new benchmark run.
 Results remain 0.17.0. Harbor's documentation revision has the same seven task
 digests; Prime's package retains the original taskset module and dependencies.
+
+Prime evaluation imports distinguish the benchmark version, immutable source
+version and destination package version. A documentation patch can therefore
+receive the completed benchmark without relabeling its results. Trial rewards
+remain unchanged. Prime's mean trial reward is distinct from the official
+`benchmark_score`, which averages recorded task scores after task-level raw
+aggregation and clamping. Both are retained, with the per-task scores in metadata.

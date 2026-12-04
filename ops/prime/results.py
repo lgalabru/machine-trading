@@ -96,25 +96,38 @@ def samples(rows, task_root):
     return dict(groups)
 
 
-def payload(model, rows, source, environment, slug, public_version=None):
+def payload(model, rows, source, environment, slug, public_version=None, environment_version=None):
     release, url, digest = source
     public_version = version(public_version or release["version"])
+    environment_version = version(environment_version or public_version)
     model_name = model.removesuffix(" · " + rows[0]["info"]["agent"])
     counts = collections.Counter(row["task"] for row in rows)
     # Include payload shape in the key so incompatible imports cannot be reused.
     identity = [2, model, digest, rows]
     if public_version != release["version"]:
         identity.append(public_version)
+    if environment_version != public_version:
+        identity.append(environment_version)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     note = (
         "Imported Harbor results with original task instructions. Full agent "
         "conversations and artifacts remain at the per-trial review links."
     )
+    metrics = {"reward": sum(row["reward"] for row in rows) / len(rows)}
+    task_scores = recorded_task_scores(release, model)
+    if task_scores:
+        metrics["benchmark_score"] = sum(task_scores.values()) / len(task_scores)
+        note += (" Prime's average score is the mean trial reward. The separate "
+                 "benchmark_score averages recorded task scores after raw-score "
+                 "aggregation and clamping, matching the benchmark explorer.")
     metadata = {
         "prime_import_key": key,
         "model": model_name,
         "framework": "harbor",
-        "env": f"{slug}@{public_version}",
+        "env": f"{slug}@{environment_version}",
+        "environment_version": environment_version,
+        "benchmark_task_scores": task_scores,
+        "benchmark_score": metrics.get("benchmark_score"),
         "benchmark_version": public_version,
         "source_version": release["version"],
         "harness": rows[0]["info"]["agent"],
@@ -140,5 +153,23 @@ def payload(model, rows, source, environment, slug, public_version=None):
         "description": note,
         "metadata": metadata,
         "is_public": True,
-        "metrics": {"reward": sum(row["reward"] for row in rows) / len(rows)},
+        "metrics": metrics,
     }
+
+
+def recorded_task_scores(release, model):
+    tasks = release["scores"]["tasks"]
+    if not any(task.get("headline") == "headline" for task in tasks.values()):
+        return {}
+    scores = {}
+    for task in tasks.values():
+        if task.get("headline") != "headline":
+            raise ValueError("Mixed score generations cannot be aggregated")
+        score = task["models"][model]["score"]
+        if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score):
+            raise ValueError("Missing recorded benchmark score")
+        if not 0 <= score <= 1:
+            raise ValueError("Recorded task score is outside the normalized range")
+        scores[task["short"]] = score
+    assert scores
+    return scores

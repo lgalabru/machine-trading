@@ -578,6 +578,20 @@ When a public package label differs from immutable source provenance, pass
 The workflow accepts the same `source-version` input. The package uses the public
 version; task digests and imported result provenance retain the source version.
 
+Import the completed 0.17.0 benchmark into the 0.17.1 documentation package:
+
+```sh
+"$(uv tool dir)/prime/bin/python" ops/prime/publish.py results 0.17.0 \
+  --source-version 17.0.0 --environment-version 0.17.1 \
+  --manifest bench/results/17.0.0/release.json
+```
+
+Prime's average score is the mean of the original trial rewards. Current
+benchmark leaderboards instead average raw scores per task before clamping.
+Imports preserve the original rewards and expose the recorded official score as
+`benchmark_score`, with `benchmark_task_scores` and separate benchmark/package
+versions in metadata. Do not label Prime's mean reward as the official score.
+
 Direct `harbor publish` and local `mtx bench publish` do not invoke Prime.
 Run the commands above after those local releases, or dispatch the Prime workflow.
 `--check` validates an already-published package and result inputs without writes.

@@ -121,6 +121,24 @@ class ConversionTests(unittest.TestCase):
         lookup.assert_called_once_with(api, "example/machine-trading", "0.17.0")
         verify.assert_called_once_with(b"wheel", "digest")
 
+    def test_package_patch_and_benchmark_score_remain_distinct(self):
+        row, release = fixture()
+        task = release["scores"]["tasks"]["synthetic-task"]
+        task["headline"] = "headline"
+        task["models"][row["model"]]["score"] = 0.8
+        sample = {"info": row, "task": row["task"], "reward": 0.5}
+        payload = results.payload(row["model"], [sample],
+            (release, "https://example.org", "c" * 64),
+            {"id": "env", "version_id": "version"}, "example/machine-trading",
+            "0.17.0", "0.17.1")
+        self.assertEqual(payload["metadata"]["benchmark_version"], "0.17.0")
+        self.assertEqual(payload["dataset"], "example/machine-trading@0.17.1")
+        self.assertEqual(payload["metrics"], {"reward": 0.5, "benchmark_score": 0.8})
+        self.assertEqual(sample["reward"], 0.5)
+        task["models"][row["model"]]["score"] = float("nan")
+        with self.assertRaisesRegex(ValueError, "recorded benchmark score"):
+            results.recorded_task_scores(release, row["model"])
+
     def test_existing_package_must_match_digest(self):
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as wheel:
