@@ -637,3 +637,12 @@ setup deficits and consume only the explicitly bounded native setup budget.
 The installer supports extension-free SPL and Token-2022 mints. Account-only
 reservations persist zero token input and output, with positive native cost.
 An inventory profile requires this zero-quantity target for its inventory mint.
+## Artifact recovery verifier
+
+`recovery_verifier:RecoveryVerifier` requires `grader_path`, `grader_sha256`,
+`grader_revision`, `workers` and `execution_timeout_sec`. It accepts 1–16 workers
+and an execution budget between the published task budget and 24 hours. The
+caller must allocate exactly that many container CPUs and at least 2 GiB per
+worker plus 4 GiB overhead. The adapter refuses agent environments and scripts
+without exactly one `--jobs 4` and one `--anchor-jobs 4`. Only those two values
+change. Recovery does not change the draw, session count, strategy or scoring.
