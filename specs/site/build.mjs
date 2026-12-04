@@ -345,11 +345,11 @@ function layout({ page, title, head, body }) {
 <meta property="og:title" content="${escape(index ? title : `${title} · ${NAME}`)}">
 <meta property="og:description" content="What an agent may trade on someone else's behalf, and the limits it must stay within.">
 <meta property="og:url" content="${SITE}/${page === "index.html" ? "" : page}">
-<meta property="og:image" content="${SITE}/social.jpg">
+<meta property="og:image" content="${SITE}/social.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="${SITE}/social.jpg">
+<meta name="twitter:image" content="${SITE}/social.png">
 <link rel="apple-touch-icon" href="${SITE}/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="mtx">
 <link rel="stylesheet" href="${link(page, "style.css")}">
@@ -494,7 +494,7 @@ fs.mkdirSync(path.join(out, "guides"), { recursive: true });
 for (const asset of ["mt.js", "mt.css", "terms.js"])
   fs.copyFileSync(path.join(here, "guides", asset), path.join(out, "guides", asset));
 // The link preview, the same image as the repository's social preview.
-fs.copyFileSync(path.join(here, "social.jpg"), path.join(out, "social.jpg"));
+fs.copyFileSync(path.join(here, "social.png"), path.join(out, "social.png"));
 // The icon a phone's home screen shows for the site: square and opaque, the
 // phone rounds it.
 fs.copyFileSync(path.join(here, "apple-touch-icon.png"), path.join(out, "apple-touch-icon.png"));
