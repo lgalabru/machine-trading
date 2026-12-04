@@ -362,95 +362,122 @@ fn fork_round_trip() {
             .parse::<u64>()
             .unwrap()
     };
-    for direction in [Direction::AToB, Direction::BToA] {
-        for amount in [1000, 100_000, 1_000_000] {
-            let snapshot = runtime
-                .block_on(damm::read::read_known(&chain, address, initial.pool()))
-                .unwrap();
-            let now = snapshot.observation();
-            let mints = snapshot.pool().mints();
-            let before = mints.map(balance);
-            let quote = damm::quote_exact_in(
-                snapshot.pool(),
-                direction,
-                amount,
-                now.slot,
-                now.timestamp_s,
-            )
-            .unwrap();
-            let limits = Limits {
-                require_immutable_mints: false,
-                input_max: amount,
-                output_min: quote.amount_out,
-                fee_numerator_max: quote.fee_numerator,
-                slippage_bps_max: 0,
-                age_slots_max: 0,
-                age_seconds_max: 0,
-            };
-            let plan = snapshot
-                .plan(
-                    wallet,
+    // The public pool can sit at its lower range boundary. Fund the quote side
+    // first on this isolated fork before testing the reverse direction.
+    for direction in [Direction::BToA, Direction::AToB] {
+        let amounts = match direction {
+            Direction::BToA => [1000, 100_000, 10_000_000],
+            Direction::AToB => [1000, 100_000, 1_000_000],
+        };
+        for amount in amounts {
+            for exact_output in [false, true] {
+                let snapshot = runtime
+                    .block_on(damm::read::read_known(&chain, address, initial.pool()))
+                    .unwrap();
+                let now = snapshot.observation();
+                let mints = snapshot.pool().mints();
+                let before = mints.map(balance);
+                let quote = (if exact_output {
+                    damm::quote_exact_out
+                } else {
+                    damm::quote_exact_in
+                })(
+                    snapshot.pool(),
                     direction,
                     amount,
-                    before[direction.input_index()],
-                    limits,
-                    now,
+                    now.slot,
+                    now.timestamp_s,
                 )
-                .unwrap();
-            let instruction = plan
-                .instruction(&snapshot, now, before[direction.input_index()])
-                .unwrap();
-            let mut impossible = instruction.clone();
-            impossible.data[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
-            let rejected = Transaction::new_signed_with_payer(
-                &[impossible],
-                Some(&wallet),
-                &[&trader],
-                rpc.get_latest_blockhash().unwrap(),
-            );
-            assert!(
-                rpc.simulate_transaction(&rejected)
-                    .unwrap()
-                    .value
-                    .err
-                    .is_some(),
-                "on-chain minimum output must bind"
-            );
-            assert_eq!(
-                mints.map(balance),
-                before,
-                "simulation cannot consume inventory"
-            );
-            let instructions = [
-                ComputeBudgetInstruction::set_compute_unit_limit(100_000),
-                instruction,
-            ];
-            let tx = Transaction::new_signed_with_payer(
-                &instructions,
-                Some(&wallet),
-                &[&trader],
-                rpc.get_latest_blockhash().unwrap(),
-            );
-            let simulation = rpc.simulate_transaction(&tx).unwrap();
-            assert!(
-                simulation.value.err.is_none(),
-                "{:?}",
-                simulation.value.logs
-            );
-            rpc.send_and_confirm_transaction(&tx).unwrap();
-            let after = mints.map(balance);
-            assert_eq!(
-                before[direction.input_index()] - after[direction.input_index()],
-                amount
-            );
-            assert_eq!(
-                after[direction.output_index()] - before[direction.output_index()],
-                quote.amount_out
-            );
-            println!(
-                "{direction:?}: exact wallet deltas; simulation units {:?}",
-                simulation.value.units_consumed
-            );
+                .unwrap_or_else(|error|panic!("{direction:?} amount={amount} exact_output={exact_output}: {error}; pool={:?}",snapshot.pool()));
+                let limits = Limits {
+                    require_immutable_mints: false,
+                    input_max: quote.amount_in,
+                    output_min: quote.amount_out,
+                    fee_numerator_max: quote.fee_numerator,
+                    slippage_bps_max: 0,
+                    age_slots_max: 0,
+                    age_seconds_max: 0,
+                };
+                let instruction = if exact_output {
+                    snapshot
+                        .plan_exact_out(
+                            wallet,
+                            direction,
+                            amount,
+                            before[direction.input_index()],
+                            limits,
+                            now,
+                        )
+                        .unwrap()
+                        .instruction(&snapshot, now, before[direction.input_index()])
+                        .unwrap()
+                } else {
+                    snapshot
+                        .plan(
+                            wallet,
+                            direction,
+                            amount,
+                            before[direction.input_index()],
+                            limits,
+                            now,
+                        )
+                        .unwrap()
+                        .instruction(&snapshot, now, before[direction.input_index()])
+                        .unwrap()
+                };
+                let mut impossible = instruction.clone();
+                let rejected_threshold = if exact_output { 0_u64 } else { u64::MAX };
+                impossible.data[16..24].copy_from_slice(&rejected_threshold.to_le_bytes());
+                let rejected = Transaction::new_signed_with_payer(
+                    &[impossible],
+                    Some(&wallet),
+                    &[&trader],
+                    rpc.get_latest_blockhash().unwrap(),
+                );
+                assert!(
+                    rpc.simulate_transaction(&rejected)
+                        .unwrap()
+                        .value
+                        .err
+                        .is_some(),
+                    "on-chain input/output bound must bind"
+                );
+                assert_eq!(
+                    mints.map(balance),
+                    before,
+                    "simulation cannot consume inventory"
+                );
+                let instructions = [
+                    ComputeBudgetInstruction::set_compute_unit_limit(100_000),
+                    instruction,
+                ];
+                let tx = Transaction::new_signed_with_payer(
+                    &instructions,
+                    Some(&wallet),
+                    &[&trader],
+                    rpc.get_latest_blockhash().unwrap(),
+                );
+                let simulation = rpc.simulate_transaction(&tx).unwrap();
+                assert!(
+                    simulation.value.err.is_none(),
+                    "{:?}",
+                    simulation.value.logs
+                );
+                rpc.send_and_confirm_transaction(&tx).unwrap();
+                let after = mints.map(balance);
+                assert_eq!(
+                    before[direction.input_index()] - after[direction.input_index()],
+                    quote.amount_in
+                );
+                assert_eq!(
+                    after[direction.output_index()] - before[direction.output_index()],
+                    quote.amount_out
+                );
+                println!(
+                    "{direction:?} exact_output={exact_output}: exact wallet deltas; simulation units {:?}",
+                    simulation.value.units_consumed
+                );
+            }
         }
     }
     // Mirror Surfpool's pool-state and pool-fees templates with pinned ABI offsets.
@@ -509,6 +536,99 @@ fn snapshot_rejects_mixed_banks_and_out_of_context_clock() {
         assert_eq!(
             fixture.snapshot_at(mint, 130),
             Err(damm::Error::Observation)
+        );
+    }
+}
+
+#[test]
+fn exact_output_quotes_match_pinned_meteora_sdk() {
+    let compressed = include_bytes!("fixtures/meteora-damm-v2/quotes-exact-out.json.gz");
+    let mut json = String::new();
+    flate2::read::GzDecoder::new(&compressed[..])
+        .take(1_000_000)
+        .read_to_string(&mut json)
+        .unwrap();
+    let vectors: Vec<Vector> = serde_json::from_str(&json).unwrap();
+    assert_eq!(vectors.len(), 240);
+    for (index, v) in vectors.iter().enumerate() {
+        let pool = Pool::decode(&damm::PROGRAM_ID, &bytes(&v.pool_hex)).unwrap();
+        let direction = if v.a_to_b {
+            Direction::AToB
+        } else {
+            Direction::BToA
+        };
+        let actual = damm::quote_exact_out(&pool, direction, v.input, v.slot, v.timestamp_s);
+        match &v.expected {
+            Some(expected) => {
+                let actual = actual.unwrap_or_else(|error| panic!("vector {index}: {error}"));
+                assert_eq!(actual.amount_in, expected.out, "input vector {index}");
+                assert_eq!(actual.amount_out, v.input, "output vector {index}");
+                assert_eq!(actual.trading_fee, expected.fee, "fee vector {index}");
+            }
+            None => assert!(actual.is_err(), "vector {index}"),
+        }
+    }
+}
+
+#[test]
+fn exact_output_plans_bind_maximum_spend_and_reject_adverse_changes() {
+    let fixture = Fixture::new();
+    let snapshot = fixture.snapshot().unwrap();
+    let now = snapshot.observation();
+    let wallet = Pubkey::new_unique();
+    let plan = snapshot
+        .plan_exact_out(wallet, Direction::AToB, 1000, 10_000, limits(), now)
+        .unwrap();
+    let instruction = plan.instruction(&snapshot, now, 10_000).unwrap();
+    assert_eq!(instruction.data[24], 2);
+    assert_eq!(
+        u64::from_le_bytes(instruction.data[8..16].try_into().unwrap()),
+        1000
+    );
+    assert_eq!(
+        u64::from_le_bytes(instruction.data[16..24].try_into().unwrap()),
+        plan.maximum_input()
+    );
+    assert!(plan.maximum_input() >= plan.quote().amount_in);
+    assert!(
+        plan.instruction(&snapshot, now, plan.maximum_input() - 1)
+            .is_err()
+    );
+    assert!(
+        plan.instruction(
+            &snapshot,
+            Observation {
+                slot: now.slot + 3,
+                ..now
+            },
+            10_000
+        )
+        .is_err()
+    );
+    let mut changed = Fixture::new();
+    changed.pool[8..16].copy_from_slice(&400_000_000u64.to_le_bytes());
+    assert!(
+        plan.instruction(&changed.snapshot().unwrap(), now, 10_000)
+            .is_err()
+    );
+    for bad in [
+        Limits {
+            input_max: 1,
+            ..limits()
+        },
+        Limits {
+            fee_numerator_max: 1,
+            ..limits()
+        },
+        Limits {
+            slippage_bps_max: 10_000,
+            ..limits()
+        },
+    ] {
+        assert!(
+            snapshot
+                .plan_exact_out(wallet, Direction::AToB, 1000, 10_000, bad, now)
+                .is_err()
         );
     }
 }

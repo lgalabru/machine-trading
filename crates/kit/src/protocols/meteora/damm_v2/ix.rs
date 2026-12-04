@@ -10,12 +10,26 @@ pub fn authority() -> Pubkey {
 pub fn event_authority() -> Pubkey {
     Pubkey::find_program_address(&[b"__event_authority"], &PROGRAM_ID).0
 }
+pub(super) enum Mode {
+    ExactIn,
+    ExactOut,
+}
 pub(super) fn swap(
     snapshot: &Snapshot,
     wallet: Pubkey,
     direction: Direction,
     amount: u64,
     minimum: u64,
+) -> Instruction {
+    swap_mode(snapshot, wallet, direction, amount, minimum, Mode::ExactIn)
+}
+pub(super) fn swap_mode(
+    snapshot: &Snapshot,
+    wallet: Pubkey,
+    direction: Direction,
+    amount: u64,
+    minimum: u64,
+    mode: Mode,
 ) -> Instruction {
     assert!(amount > 0);
     assert!(minimum > 0);
@@ -38,12 +52,15 @@ pub(super) fn swap(
         AccountMeta::new_readonly(event_authority(), false),
         AccountMeta::new_readonly(PROGRAM_ID, false),
     ];
-    // sha256("global:swap2")[..8], followed by amount_0, amount_1, ExactIn=0.
+    // sha256("global:swap2")[..8], followed by amounts and the pinned mode tag.
     let mut data = Vec::with_capacity(25);
     data.extend_from_slice(&[65, 75, 63, 76, 235, 91, 91, 136]);
     data.extend_from_slice(&amount.to_le_bytes());
     data.extend_from_slice(&minimum.to_le_bytes());
-    data.push(0);
+    data.push(match mode {
+        Mode::ExactIn => 0,
+        Mode::ExactOut => 2,
+    });
     Instruction {
         program_id: PROGRAM_ID,
         accounts,

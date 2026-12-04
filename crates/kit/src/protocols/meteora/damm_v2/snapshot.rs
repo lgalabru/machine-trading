@@ -279,3 +279,119 @@ fn validate_token_account(
     }
     Ok(token)
 }
+
+/// An exact-output quote locks the received quantity and caps actual source spend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExactOutputPlan {
+    snapshot: Snapshot,
+    wallet: Pubkey,
+    direction: Direction,
+    quote: Quote,
+    maximum_input: u64,
+    limits: Limits,
+}
+
+impl Snapshot {
+    pub fn plan_exact_out(
+        &self,
+        wallet: Pubkey,
+        direction: Direction,
+        amount_out: u64,
+        available_input: u64,
+        limits: Limits,
+        now: Observation,
+    ) -> Result<ExactOutputPlan, Error> {
+        self.fresh(limits, now)?;
+        if limits.require_immutable_mints && !self.immutable_mints {
+            return Err(Error::Unsupported);
+        }
+        if amount_out == 0
+            || amount_out < limits.output_min
+            || limits.output_min == 0
+            || limits.slippage_bps_max >= 10_000
+            || limits.fee_numerator_max >= fee::DENOMINATOR
+        {
+            return Err(Error::Limit);
+        }
+        let quote =
+            super::quote_exact_out(&self.pool, direction, amount_out, now.slot, now.timestamp_s)?;
+        let tolerated = u64::try_from(
+            (u128::from(quote.amount_in) * u128::from(10_000 + limits.slippage_bps_max))
+                .div_ceil(10_000),
+        )
+        .map_err(|_| Error::Arithmetic)?;
+        let maximum_input = tolerated.min(limits.input_max);
+        if quote.fee_numerator > limits.fee_numerator_max
+            || quote.amount_in > maximum_input
+            || maximum_input > available_input
+        {
+            return Err(Error::Limit);
+        }
+        let gross = if quote.fee_on_input {
+            amount_out
+        } else {
+            amount_out
+                .checked_add(quote.trading_fee)
+                .ok_or(Error::Arithmetic)?
+        };
+        if gross > self.vault_balances[direction.output_index()]
+            || gross > self.pool.reserves[direction.output_index()]
+        {
+            return Err(Error::Liquidity);
+        }
+        assert!(quote.amount_in <= maximum_input);
+        Ok(ExactOutputPlan {
+            snapshot: self.clone(),
+            wallet,
+            direction,
+            quote,
+            maximum_input,
+            limits,
+        })
+    }
+}
+
+impl ExactOutputPlan {
+    pub fn quote(&self) -> Quote {
+        self.quote
+    }
+    pub fn maximum_input(&self) -> u64 {
+        self.maximum_input
+    }
+    pub fn instruction(
+        &self,
+        current: &Snapshot,
+        now: Observation,
+        available_input: u64,
+    ) -> Result<Instruction, Error> {
+        if current.address != self.snapshot.address
+            || current.pool.mints != self.snapshot.pool.mints
+            || current.pool.vaults != self.snapshot.pool.vaults
+            || current.programs != self.snapshot.programs
+            || current.observed.slot < self.snapshot.observed.slot
+            || current.observed.timestamp_s < self.snapshot.observed.timestamp_s
+        {
+            return Err(Error::Account);
+        }
+        self.snapshot.fresh(self.limits, now)?;
+        current.plan_exact_out(
+            self.wallet,
+            self.direction,
+            self.quote.amount_out,
+            available_input,
+            Limits {
+                input_max: self.maximum_input,
+                ..self.limits
+            },
+            now,
+        )?;
+        Ok(ix::swap_mode(
+            current,
+            self.wallet,
+            self.direction,
+            self.quote.amount_out,
+            self.maximum_input,
+            ix::Mode::ExactOut,
+        ))
+    }
+}

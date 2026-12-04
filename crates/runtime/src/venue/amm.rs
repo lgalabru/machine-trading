@@ -570,11 +570,14 @@ impl State {
         }
         let (amount_in, amount_out, tick_arrays) = match self {
             Self::MeteoraDammV2 { snapshot } => {
-                if mode != Mode::ExactIn || sqrt_price_limit_x64 != 0 {
-                    return Err("Meteora supports full exact-input swaps only".into());
+                if sqrt_price_limit_x64 != 0 {
+                    return Err("Meteora does not support partial price-limited swaps".into());
                 }
                 let observed = snapshot.observation();
-                let quote = damm::quote_exact_in(
+                let quote = match mode {
+                    Mode::ExactIn => damm::quote_exact_in,
+                    Mode::ExactOut => damm::quote_exact_out,
+                }(
                     snapshot.pool(),
                     meteora_direction(direction),
                     amount,
@@ -1646,9 +1649,13 @@ fn meteora_instruction(
     owner: Pubkey,
     order: &SwapOrder,
 ) -> SeatResult<Instruction> {
-    if order.mode != Mode::ExactIn || order.other_amount_threshold == 0 {
-        return Err("Meteora requires exact input and a positive minimum output".into());
+    if order.amount == 0 || order.other_amount_threshold == 0 {
+        return Err("Meteora requires positive input and output bounds".into());
     }
+    let (input_max, output_min) = match order.mode {
+        Mode::ExactIn => (order.amount, order.other_amount_threshold),
+        Mode::ExactOut => (order.other_amount_threshold, order.amount),
+    };
     let now = snapshot.observation();
     let fee = snapshot
         .pool()
@@ -1656,26 +1663,37 @@ fn meteora_instruction(
         .map_err(|e| e.to_string())?;
     let limits = damm::Limits {
         require_immutable_mints: false,
-        input_max: order.amount,
-        output_min: order.other_amount_threshold,
+        input_max,
+        output_min,
         fee_numerator_max: fee,
         slippage_bps_max: 9_999,
         age_slots_max: 0,
         age_seconds_max: 0,
     };
     // The runtime's shared authority independently reserves spendable inventory.
-    let plan = snapshot
-        .plan(
-            owner,
-            meteora_direction(order.direction),
-            order.amount,
-            order.amount,
-            limits,
-            now,
-        )
-        .map_err(|e| e.to_string())?;
-    plan.instruction(snapshot, now, order.amount)
-        .map_err(|e| e.to_string())
+    match order.mode {
+        Mode::ExactIn => snapshot
+            .plan(
+                owner,
+                meteora_direction(order.direction),
+                order.amount,
+                input_max,
+                limits,
+                now,
+            )
+            .and_then(|plan| plan.instruction(snapshot, now, input_max)),
+        Mode::ExactOut => snapshot
+            .plan_exact_out(
+                owner,
+                meteora_direction(order.direction),
+                order.amount,
+                input_max,
+                limits,
+                now,
+            )
+            .and_then(|plan| plan.instruction(snapshot, now, input_max)),
+    }
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
