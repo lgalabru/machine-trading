@@ -88,6 +88,8 @@ jobs:
           node --check "$RUNNER_TEMP/viewer.js"
       - name: Benchmark viewer preserves historical scores
         run: node bench/test_review.mjs
+      - name: Bounded read-only account observer
+        run: python3 -m unittest discover -s ops/observer -p 'test_*.py'
       - name: Scenarios carry a reference baseline
         # The rest of a scenario, its mandate included, is checked by
         # crates/grader/tests/files.rs. A task that keeps its reference out of

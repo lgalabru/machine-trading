@@ -555,6 +555,14 @@ See [publication operations](development.md#prime-publication).
 
 ## Inventory-cycle recovery
 
+The [account observer](../ops/observer/README.md) archives bounded finalized
+`getMultipleAccounts` snapshots for offline investigation. One request per
+configured interval amortizes RPC overhead across the declared accounts. It
+records missing accounts and unavailable evidence explicitly. The archive has
+a process lock, fixed byte ceiling and per-record synchronization. The observer
+has no signing or submission path and never establishes trading readiness.
+Raw snapshots are not complete candles or verified external trade volume.
+
 The reusable inventory-cycle kernel separates transaction lifecycle from strategy
 signals. It has one pending intent and one held lot, bound to exact transaction
 identity. Unknown outcomes retain the pending reservation. Failed attempts retain
