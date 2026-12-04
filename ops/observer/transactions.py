@@ -106,7 +106,7 @@ def poll(settings, cursor, file, stop, reader=rpc):
         if stop.is_set():
             return cursor
         key = item["signature"]
-        wire = bounded_reader(settings, "getTransaction", [key, {"commitment": "finalized", "encoding": "json", "maxSupportedTransactionVersion": 0}])
+        wire = bounded_reader(settings, "getTransaction", [key, {"commitment": "finalized", "encoding": "json", "maxSupportedTransactionVersion": 1}])
         if not isinstance(wire, dict) or wire.get("slot") != item["slot"]:
             raise ValueError("missing transaction or slot mismatch")
         events = swaps.transaction(wire, key, settings["pool"], settings["excluded_signers"])

@@ -32,6 +32,8 @@ def decode58(text, limit=DATA_BYTES_MAX):
 
 
 def encode58(data):
+    if not isinstance(data, bytes) or len(data) > DATA_BYTES_MAX:
+        raise ValueError("base58 source exceeds bounds")
     value = int.from_bytes(data, "big")
     result = ""
     while value:
@@ -69,7 +71,7 @@ def transaction(wire, signature, pool, excluded_signers):
     arbitrary log text. Every signer is considered when excluding operator trades.
     Returned quantities are raw token units, not USDC prices or completed bars.
     """
-    if not isinstance(wire, dict) or wire.get("version") not in (0, "legacy"):
+    if not isinstance(wire, dict) or wire.get("version") not in (0, 1, "legacy"):
         raise ValueError("missing transaction or unsupported version")
     tx, meta = wire.get("transaction"), wire.get("meta")
     if not isinstance(tx, dict) or not isinstance(meta, dict):
@@ -87,6 +89,8 @@ def transaction(wire, signature, pool, excluded_signers):
     writable, readonly = loaded.get("writable", []), loaded.get("readonly", [])
     if not isinstance(writable, list) or not isinstance(readonly, list):
         raise ValueError("invalid loaded addresses")
+    if wire["version"] == 1 and (not isinstance(message.get("transactionConfig"), dict) or writable or readonly or "addressTableLookups" in message):
+        raise ValueError("invalid v1 transaction message")
     keys = static + writable + readonly
     if not 1 <= len(keys) <= KEYS_MAX or any(len(decode58(key, 32)) != 32 for key in keys):
         raise ValueError("invalid resolved keys")

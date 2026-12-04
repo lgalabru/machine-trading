@@ -43,6 +43,14 @@ class SwapTests(unittest.TestCase):
         wire = fixture(); wire["meta"]["innerInstructions"][0]["instructions"] *= swaps.INSTRUCTIONS_MAX + 1
         with self.assertRaises(ValueError): swaps.transaction(wire, SIGNATURE, POOL, [])
 
+    def test_v1_requires_resource_config_and_forbids_lookups(self):
+        wire = fixture(); wire["version"] = 1
+        with self.assertRaises(ValueError): swaps.transaction(wire, SIGNATURE, POOL, [])
+        wire["transaction"]["message"]["transactionConfig"] = {"computeUnitLimit": 30000}
+        self.assertEqual(len(swaps.transaction(wire, SIGNATURE, POOL, [])), 1)
+        wire["transaction"]["message"]["addressTableLookups"] = []
+        with self.assertRaises(ValueError): swaps.transaction(wire, SIGNATURE, POOL, [])
+
     def test_lookup_program_resolution(self):
         wire = fixture(); wire["transaction"]["message"]["accountKeys"].pop()
         wire["meta"]["loadedAddresses"] = {"writable": [], "readonly": [swaps.PROGRAM]}

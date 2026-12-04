@@ -760,3 +760,12 @@ pool snapshots nor these raw token quantities establish complete USDC-valued
 market history. See `ops/observer/README.md` for archive and cursor semantics.
 
 Source: https://github.com/MeteoraAg/damm-v2/tree/ca5cc75a691520751e0942808a2ec02602ce5380
+
+The JSON transaction reader opts into transaction version 1. Solana's current
+RPC schema preserves compiled instruction and signer fields, adds
+`transactionConfig` and omits address lookup tables for v1. The observer accepts
+legacy, v0 and v1, rejects unknown versions, and verifies the v1 shape before
+resolving instruction programs. This does not change transaction signing.
+
+Sources: https://solana.com/developers/docs/rpc/http/gettransaction and
+https://solana.com/developers/docs/rpc/json-structures
