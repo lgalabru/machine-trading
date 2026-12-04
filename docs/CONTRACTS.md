@@ -608,3 +608,19 @@ caller must allocate exactly that many container CPUs and at least 2 GiB per
 worker plus 4 GiB overhead. The adapter refuses agent environments and scripts
 without exactly one `--jobs 4` and one `--anchor-jobs 4`. Only those two values
 change. Recovery does not change the draw, session count, strategy or scoring.
+
+
+### Grading recovery controls
+
+- `CachedVerifier.execution_timeout_sec`: explicit inner execution budget,
+  at least the task budget and at most 24 hours. `memory_mb` accepts 12–256 GiB;
+  resizing never lowers an existing allocation.
+- `RecoveryVerifier.anchors_directory`: optional validated private anchor cache.
+  The grader independently rejects mismatched executable, snapshot, draw, seed,
+  rules or anchor components. Reuse restores complete anchor trajectory evidence.
+- `verifier/grading-state.json`: independent `running`, `complete`, `timed_out`,
+  `interrupted` or `failed` state, execution budget, timestamp and exception type.
+  An earlier agent error cannot overwrite this record.
+- Managed jobs reject contradictory verifier deadlines before starting a trial.
+  The outer deadline covers execution, the configured queue wait, and 600 seconds
+  cleanup. Cached verifiers default to a 600-second queue limit, at most one hour.

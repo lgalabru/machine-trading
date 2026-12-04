@@ -592,3 +592,11 @@ round-trip profile. Route verification, shared fee admission and receipt reading
 must be connected before a control API can enable an inventory strategy. Operator
 signals, allocations and production identities remain outside MTX. See the
 [inventory-cycle contract](CONTRACTS.md#inventory-cycle-transition-kernel).
+
+
+### Bounded verifier execution
+
+The Harbor adapter records grading status separately from agent status. Managed
+jobs reject an outer verifier deadline shorter than execution plus cleanup.
+Cold baseline-cache misses compute independently. Only publishing a validated
+cache entry holds its lock; no grade waits behind another full grade.
