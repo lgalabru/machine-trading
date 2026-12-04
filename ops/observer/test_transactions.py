@@ -86,6 +86,11 @@ class TransactionTests(unittest.TestCase):
             with self.assertRaises(OSError): transactions.rpc(SETTINGS, "getSlot", [])
             sleep.assert_called_once_with(0.75)
 
+    def test_failures_back_off_with_a_fixed_ceiling(self):
+        self.assertEqual([transactions.retry_interval(60, n) for n in range(5)], [60, 60, 120, 240, 300])
+        self.assertEqual(transactions.retry_interval(600, 4), 600)
+        with self.assertRaises(ValueError): transactions.retry_interval(60, 5)
+
     def test_archive_failures_are_fatal_and_manifest_bound(self):
         with patch("accounts.write_record", side_effect=OSError("disk full")):
             with self.assertRaises(transactions.ArchiveError): transactions.write(None, {})

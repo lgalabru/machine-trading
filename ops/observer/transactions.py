@@ -21,6 +21,8 @@ EXCLUSIONS_MAX = 32
 POLL_SECONDS_MAX = 45
 # One serial request per second stays below public RPC per-method burst quotas.
 RPC_INTERVAL_SECONDS = 1.0
+# Bound throttling recovery without retry storms or indefinite sleeps.
+BACKOFF_SECONDS_MAX = 300
 _rpc_started = 0.0
 
 
@@ -172,6 +174,7 @@ def collect(settings, output, stop, reader=rpc):
                 "pool": settings["pool"], "excluded_signers": settings["excluded_signers"],
                 "program": swaps.PROGRAM, "interval_seconds": settings["interval_seconds"]}
     counts = {"polls": 0, "unavailable": 0}
+    failures = 0
     with accounts.archive(output, settings, metadata) as file:
         cursor = restore(file)
         for index in range(settings["samples_max"]):
@@ -181,6 +184,7 @@ def collect(settings, output, stop, reader=rpc):
             try:
                 cursor = poll(settings, cursor, file, stop, reader)
                 counts["polls"] += 1
+                failures = 0
             except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
                 if isinstance(error, ProgressError):
                     cursor, error = error.cursor, error.error
@@ -191,9 +195,19 @@ def collect(settings, output, stop, reader=rpc):
                     record["http_status"] = error.code
                 write(file, record)
                 counts["unavailable"] += 1
+                failures = min(failures + 1, 4)
             if index + 1 < settings["samples_max"]:
-                stop.wait(max(0, settings["interval_seconds"] - (time.monotonic() - started)))
+                interval = retry_interval(settings["interval_seconds"], failures)
+                stop.wait(max(0, interval - (time.monotonic() - started)))
     return counts
+
+
+def retry_interval(interval, failures):
+    if not 0 <= failures <= 4:
+        raise ValueError("invalid failure counter")
+    if failures == 0:
+        return interval
+    return max(interval, min(BACKOFF_SECONDS_MAX, 60 * 2 ** (failures - 1)))
 
 
 def main():

@@ -57,3 +57,8 @@ mint identity and units, provide a coherent quote-currency conversion, reject
 coverage gaps and construct completed bars before using them for signals.
 
 Run all checks with `python3 -m unittest discover -s ops/observer`.
+
+Repeated failures back off from one minute to at most five minutes, while
+preserving any longer configured interval. A successful full poll resets the
+backoff. HTTP failures record only their numeric status, never response bodies
+or endpoint credentials. Backoff is not readiness: gaps remain unavailable.
