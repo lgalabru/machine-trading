@@ -114,7 +114,7 @@ def main():
     tasks = [tomllib.loads(p.read_text()) for p in (args.root/'bench/tasks').glob('*/task.toml')]
     if agents * max(t['environment']['cpus'] for t in tasks) > receipt['host_cpus'] // 4:
         raise ValueError('agent reservations exceed worker headroom; reduce concurrency or distribute models')
-    if agents * max(t['environment']['memory_mb'] for t in tasks) > receipt['host_memory_mb'] // 4:
+    if agents * receipt['profile']['agent_memory_mb'] > receipt['host_memory_mb'] // 4:
         raise ValueError('agent memory reservations exceed worker headroom')
     receipt['agents_per_model'] = args.agents_per_model
     commit = command(['git', '-C', str(args.root), 'rev-parse', 'HEAD'])

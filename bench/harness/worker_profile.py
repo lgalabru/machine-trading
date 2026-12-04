@@ -17,12 +17,15 @@ class Profile:
     workers: int = 8
     memory_mb: int = 65536
     slots: int | None = None
+    agent_memory_mb: int = 16384
 
     def capacity(self, cpus, memory_mb):
         if not 1 <= self.workers <= WORKERS_MAX:
             raise ValueError('grader workers must be between 1 and 16')
         if not MEMORY_MB_MIN <= self.memory_mb <= MEMORY_MB_MAX:
             raise ValueError('grader memory must be between 12 and 256 GiB')
+        if not 6144 <= self.agent_memory_mb <= 65536:
+            raise ValueError('agent memory must be between 6 and 64 GiB')
         if cpus < 1 or memory_mb < 1:
             raise ValueError('worker capacity unavailable')
         cpu_budget = cpus - max(1, cpus // HEADROOM_DENOMINATOR)

@@ -749,7 +749,8 @@ Starting with 18.0.0, `just bench` selects `WorkerEnvironment` for Docker and
 requests eight CPUs and 64 GiB per verifier. Admission reserves one quarter of
 host CPU and RAM for agents and host services, checks cgroup limits, and rejects
 oversubscription. A shared bounded permit is acquired before verifier startup.
-The agent environment retains its published resources and receives no private
+Agent sandboxes receive 16 GiB, up from the 17.0.0 image
+limit of 6 GiB, and retain their published CPU count. They receive no private
 checkpoint mount. A pool refuses conflicting profiles instead of changing live
 limits. Execution, resource-queue and environment-startup budgets are separate.
 

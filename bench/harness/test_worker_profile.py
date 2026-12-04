@@ -18,7 +18,8 @@ class ProfileTests(unittest.TestCase):
             Profile(slots=2).capacity(128, 128 * 1024)
 
     def test_invalid_worker_and_memory_budgets(self):
-        for profile in [Profile(workers=0), Profile(workers=17), Profile(memory_mb=1), Profile(slots=0)]:
+        for profile in [Profile(workers=0), Profile(workers=17), Profile(memory_mb=1), Profile(slots=0),
+                        Profile(agent_memory_mb=6143), Profile(agent_memory_mb=65537)]:
             with self.assertRaises(ValueError):
                 profile.capacity(128, 1128 * 1024)
 
@@ -49,7 +50,8 @@ class EnvironmentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(config['persistent_env']['MTX_SESSION_CHECKPOINT_DIR'], CHECKPOINT_TARGET)
             agent, config = self.environment(root, verifier=False)
             self.assertNotIn('auto_mounts', config)
-            self.assertNotIn('override_memory_mb', config)
+            self.assertEqual(config['override_memory_mb'], 16384)
+            self.assertNotIn('override_cpus', config)
             self.assertIsNone(agent._worker_profile)
             with patch.object(DockerEnvironment, 'start', AsyncMock(side_effect=OSError('synthetic startup failure'))):
                 with self.assertRaises(OSError):

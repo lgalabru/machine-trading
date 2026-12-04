@@ -17,12 +17,14 @@ QUEUE_SECONDS = 12 * 3600
 
 class WorkerEnvironment(DockerEnvironment):
     def __init__(self, *, session_id, trial_paths, workers=8, memory_mb=65536,
-                 grading_slots=None, checkpoint_root=None, checkpoint_identity=None, **kwargs):
+                 grading_slots=None, checkpoint_root=None, checkpoint_identity=None, agent_memory_mb=16384, **kwargs):
         self._grading_permit = None
         self._worker_profile = None
         self._private_root = None
+        profile = Profile(workers, memory_mb, grading_slots, agent_memory_mb)
+        if not 6144 <= agent_memory_mb <= 65536:
+            raise ValueError('agent memory must be between 6 and 64 GiB')
         if '__verifier__' in session_id:
-            profile = Profile(workers, memory_mb, grading_slots)
             slots = profile.capacity(*host_capacity())
             root = Path(checkpoint_root or Path.home() / '.cache/mtx/worker').resolve()
             root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -52,6 +54,8 @@ class WorkerEnvironment(DockerEnvironment):
             persistent['MTX_SESSION_CHECKPOINT_DIR'] = CHECKPOINT_TARGET
             kwargs['persistent_env'] = persistent
             self._worker_profile, self._private_root = (profile, slots), root
+        else:
+            kwargs['override_memory_mb'] = agent_memory_mb
         super().__init__(session_id=session_id, trial_paths=trial_paths, **kwargs)
 
     async def start(self, force_build=False):
