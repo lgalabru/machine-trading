@@ -23,6 +23,15 @@ pub enum LiveCommand {
         #[arg(long)]
         expected_sequence: u64,
     },
+    /// Release a pending ordinary order only after complete finalized nonlanding proof.
+    RiskReconcileExpired {
+        #[arg(long)]
+        signature: String,
+        #[arg(long)]
+        end_slot: u64,
+        #[arg(long)]
+        expected_sequence: u64,
+    },
     /// Renew an expired run while risk is held. Costs and submission counts are retained.
     RiskRenewRun {
         #[arg(long)]
@@ -580,6 +589,15 @@ fn to_request(command: LiveCommand) -> Result<Command> {
                 config: Box::new(serde_json::from_slice(&bytes)?),
             }
         }
+        LiveCommand::RiskReconcileExpired {
+            signature,
+            end_slot,
+            expected_sequence,
+        } => Command::RiskReconcileExpired {
+            signature,
+            end_slot,
+            expected_sequence,
+        },
         LiveCommand::RiskRenewRun {
             wallet,
             expected_sequence,
