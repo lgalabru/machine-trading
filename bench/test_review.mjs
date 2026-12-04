@@ -23,3 +23,14 @@ assert.equal(scoreOf({headline: 'unknown', skill: 3.2}), null);
 assert.equal(meanScore([{headline: 'headline', raw: -1}, {headline: 'headline', raw: 0.6}]), 0);
 assert.equal(meanScore([archived, {headline: 'headline', raw: 0.6}]), null, 'different scales cannot be averaged');
 console.log('Viewer compatibility checks passed');
+
+const costHelpers = source.split('// BEGIN COST COVERAGE HELPERS')[1]?.split('// END COST COVERAGE HELPERS')[0];
+assert.ok(costHelpers);
+vm.runInContext(`${costHelpers}\nglobalThis.costSummary = costSummary;`, context);
+const summarize = (trials) => JSON.parse(JSON.stringify(context.costSummary(trials)));
+assert.deepEqual(summarize([]), {reported:null, priced:0, total:0, complete:false});
+assert.deepEqual(summarize([{cost_usd:0}]), {reported:0, priced:1, total:1, complete:true});
+assert.deepEqual(summarize([{cost_usd:2, cost_reported_usd:2}, {cost_usd:null, cost_reported_usd:3}, {}]),
+  {reported:5, priced:1, total:3, complete:false});
+assert.deepEqual(summarize([{}]), {reported:null, priced:0, total:1, complete:false});
+console.log('Viewer cost coverage checks passed');

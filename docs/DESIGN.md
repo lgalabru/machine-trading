@@ -357,6 +357,12 @@ separated by executable hash. Recovery must establish score and trajectory
 parity before selecting a replacement; the adapter verifies identity, not
 semantic equivalence. Harbor retains the source agent output and cost record.
 
+The proxy usage ledger preserves recorded API spend even when some responses
+carry no price. Trial metadata records the reported subtotal and priced and
+unpriced call counts. A complete trial cost remains absent until every call
+is priced. The benchmark viewer shows incomplete model totals as lower bounds
+and reports trial coverage. These amounts exclude infrastructure costs.
+
 Artifact recovery can select `recovery_verifier:RecoveryVerifier` with explicit
 `workers` and `execution_timeout_sec` limits. This adapter verifies the container
 CPU and memory allocation, pins the grader by digest, and changes only the two

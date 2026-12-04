@@ -730,6 +730,7 @@ fn summary(root: &Root, n: usize, dir: &FsPath) -> Value {
             "message": e.get("exception_message"),
         })),
         "cost_usd": agent["cost_usd"],
+        "cost_reported_usd": agent["metadata"]["cost_accounting"]["reported_cost_usd"],
         "tokens": {
             "input": agent["n_input_tokens"],
             "cache": agent["n_cache_tokens"],

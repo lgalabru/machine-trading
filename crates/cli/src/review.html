@@ -775,6 +775,14 @@ const mean = (xs) => { const v = xs.filter(isNum); return v.length ? v.reduce((a
 // A model's cost a run, only if every one of its runs reports one: a harness
 // that reports cost for some runs (Hermes) would otherwise show a part as all.
 const fullCost = (ts) => ts.length && ts.every((t) => isNum(t.cost_usd)) ? mean(ts.map((t) => t.cost_usd)) : null;
+// BEGIN COST COVERAGE HELPERS
+const costSummary = (trials) => {
+  const known = trials.map((t) => isNum(t.cost_usd) ? t.cost_usd : t.cost_reported_usd).filter(isNum);
+  const priced = trials.filter((t) => isNum(t.cost_usd)).length;
+  return {reported: known.length ? known.reduce((a, b) => a + b, 0) : null,
+    priced, total: trials.length, complete: trials.length > 0 && priced === trials.length};
+};
+// END COST COVERAGE HELPERS
 // A 90% interval for the mean of a model's attempts: a percentile bootstrap
 // over its attempts, seeded so the page reads the same every time. Attempts
 // vary far more than sessions do, so this is the uncertainty that matters;
@@ -1588,7 +1596,8 @@ function renderOverview() {
   app.innerHTML = ""; delete app.dataset.task;
   const trials = index.trials, b = index.batch;
   const dataset = index.dataset || "solana-foundation/machine-trading";
-  const cost = sum(trials.map((t) => t.cost_usd));
+  const coverage = costSummary(trials);
+  const cost = coverage.reported;
   // Some runs report no cost (Hermes doesn't always): the total is a floor.
   const costed = trials.filter((t) => isNum(t.cost_usd)).length;
   const agentMs = sum(trials.map((t) => span(t.agent_execution)));
@@ -1599,12 +1608,12 @@ function renderOverview() {
   div([
     card("Runs", int(trials.length), `${index.tasks.length} tasks × ${modelOrder.length} models`),
     card("Hidden scenarios", int(sessions), seeds.length === 1 ? `one set · ${esc(seeds[0].slice(0, 10))}…` : seeds.length ? `${seeds.length} sets` : "per run"),
-    card("Agent cost", costed ? `${costed < trials.length ? "≥ " : ""}${usd(cost, 0)}` : "—",
-      costed === trials.length ? `${usd(trials.length ? cost / trials.length : null)} a trial` : costed ? `reported by ${costed} of ${trials.length} runs` : "not reported by the harness"),
+    card("Agent cost", isNum(cost) ? `${costed < trials.length ? "≥ " : ""}${usd(cost, 0)}` : "—",
+      costed === trials.length ? `${usd(trials.length ? cost / trials.length : null)} a trial` : isNum(cost) ? `${costed} of ${trials.length} runs fully priced` : "not reported by the harness"),
     card("Agent time", dur(agentMs), `${dur(trials.length ? agentMs / trials.length : null)} a trial`),
   ].join(""), "ov-stats");
   // The leaderboard: mean skill by model and task.
-  section("Leaderboard", "Scores recorded for this release, on its original scale. Intervals describe variation over attempts.");
+  section("Leaderboard", "Scores recorded for this release, on its original scale. Model cost is API spend across all attempts, excluding infrastructure. ≥ marks incomplete cost coverage.");
   // Each task on its one score (scoring's reward for a scoring task, else skill); the
   // mean only over tasks on one scale.
   const headlines = index.tasks.map((t) => hasHeadline(t.name));
@@ -1612,10 +1621,11 @@ function renderOverview() {
   const rows = modelOrder.map((m) => {
     const runs = index.tasks.map((t) => index.trials.filter((x) => x.task === t.name && x.model === m && x.graded));
     const per = runs.map(meanScore);
-    return { model: m, per, cis: runs.map(scoreInterval), mean: oneScale ? mean(per) : null };
+    return { model: m, per, cis: runs.map(scoreInterval), mean: oneScale ? mean(per) : null,
+      cost: costSummary(index.trials.filter((t) => t.model === m)) };
   }).sort((x, y) => (y.mean ?? -Infinity) - (x.mean ?? -Infinity));
   const chipFor = (v, ci, scoring) => isNum(v) ? `<span class="delta ${atRef(v, scoring) ? "up" : "down"}">${fmtScore(v, scoring)}</span>${ci ? `<div class="muted ci">${ciText(ci)}</div>` : ""}` : `<span class="muted">–</span>`;
-  div(`<table class="cmp-table lb"><thead><tr><th>Model</th>${index.tasks.map((t) => `<th class="num">${esc(taskTitle(t.short))}</th>`).join("")}<th class="num">Mean</th></tr></thead><tbody>${rows.map((r) => `<tr><td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(shortModel(r.model))}</td>${r.per.map((v, i) => `<td class="num cell" data-task="${esc(index.tasks[i].name)}">${chipFor(v, r.cis[i], headlines[i])}</td>`).join("")}<td class="num">${chipFor(r.mean, null, headlines[0])}</td></tr>`).join("")}</tbody></table>`, "cmp-card");
+  div(`<table class="cmp-table lb"><thead><tr><th>Model</th>${index.tasks.map((t) => `<th class="num">${esc(taskTitle(t.short))}</th>`).join("")}<th class="num">Mean</th><th class="num">Model cost</th></tr></thead><tbody>${rows.map((r) => `<tr><td><span class="sw" style="background:${modelColor(r.model)}"></span>${esc(shortModel(r.model))}</td>${r.per.map((v, i) => `<td class="num cell" data-task="${esc(index.tasks[i].name)}">${chipFor(v, r.cis[i], headlines[i])}</td>`).join("")}<td class="num">${chipFor(r.mean, null, headlines[0])}</td><td class="num">${isNum(r.cost.reported) ? `${r.cost.complete ? "" : "≥ "}${usd(r.cost.reported, 2)}` : "—"}<div class="muted ci">${r.cost.complete ? `${usd(r.cost.reported / r.cost.total, 2)} / run` : `${r.cost.priced}/${r.cost.total} runs fully priced`}</div></td></tr>`).join("")}</tbody></table>`, "cmp-card");
   app.querySelectorAll("td.cell").forEach((td) => td.addEventListener("click", () => { location.hash = taskHref(td.dataset.task); }));
   // Each model's PnL scenario by scenario, per task: a box per model, in
   // dollars on the task's own axis. Dollars never compare across tasks.

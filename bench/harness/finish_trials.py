@@ -111,6 +111,11 @@ def finish_trial(trial: Path, usage: Path | None) -> dict:
             "n_output_tokens": total["output_tokens"],
             "cost_usd": total["cost_usd"],
         })
+        metadata = context.get("metadata") or {}
+        metadata["cost_accounting"] = {key: total[key] for key in
+            ("reported_cost_usd", "priced_calls", "unpriced_calls", "calls")}
+        metadata["cost_accounting"]["source"] = "proxy_usage_log"
+        context["metadata"] = metadata
         result["agent_result"] = context
         original = trial / "result.json.orig"
         if not original.exists():

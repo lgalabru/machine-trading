@@ -145,6 +145,8 @@ def totals(path: Path, trial: str) -> Optional[dict]:
     calls = 0
     sums = {"input_tokens": 0.0, "cached_tokens": 0.0, "cache_write_tokens": 0.0, "output_tokens": 0.0}
     cost: Optional[float] = 0.0
+    reported_cost = 0.0
+    priced_calls = 0
     with path.open() as f:
         for raw in f:
             try:
@@ -158,8 +160,15 @@ def totals(path: Path, trial: str) -> Optional[dict]:
             calls += 1
             for key in sums:
                 sums[key] += line.get(key) or 0
+            price = _number(line.get("cost_usd"))
+            if price is not None:
+                reported_cost += price
+                priced_calls += 1
             if cost is not None:
-                cost = cost + line["cost_usd"] if isinstance(line.get("cost_usd"), (int, float)) else None
+                cost = cost + price if price is not None else None
     if calls == 0:
         return None
-    return {"calls": calls, **{k: int(v) for k, v in sums.items()}, "cost_usd": cost}
+    assert 0 <= priced_calls <= calls
+    assert (cost is not None) == (priced_calls == calls)
+    return {"calls": calls, **{k: int(v) for k, v in sums.items()}, "cost_usd": cost, "reported_cost_usd": reported_cost if priced_calls else None,
+            "priced_calls": priced_calls, "unpriced_calls": calls - priced_calls}
