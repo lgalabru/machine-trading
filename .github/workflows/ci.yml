@@ -13,6 +13,12 @@ on:
     # Weekly: catch a Surfpool or Phoenix change that breaks the task image.
     - cron: "0 6 * * 1"
 
+# A newer commit contains the older commit's changes. Keep runner capacity
+# for the exact head that can be released, rather than duplicate full suites.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
