@@ -60,6 +60,10 @@ impl Authority {
         self.retirement_cursor += 1;
         let (signature, record) = candidate.expect("bounded retirement cursor");
         record.fee_paid_lamports?;
+        // Keep explicit nonlanding evidence in the durable checkpoint.
+        if record.expiry_proof.is_some() {
+            return None;
+        }
         Some((
             signature.parse().expect("validated signature"),
             record.blockhash?,

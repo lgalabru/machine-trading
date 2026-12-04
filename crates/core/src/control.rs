@@ -128,6 +128,12 @@ fn default_trigger_bps() -> f64 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    /// Prove nonlanding through bounded finalized ancestry before releasing a fee reservation.
+    RiskReconcileExpired {
+        signature: String,
+        end_slot: u64,
+        expected_sequence: u64,
+    },
     /// Durably hold fee admission. Releasing cannot clear accounting faults.
     RiskHold { held: bool },
     /// Renew only an expired round-trip time window, preserving cumulative limits.
@@ -183,6 +189,7 @@ pub enum Command {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandKind {
+    RiskReconcileExpired,
     Setup,
     RiskHold,
     RiskStatus,
@@ -202,6 +209,7 @@ pub enum CommandKind {
 impl Command {
     pub fn kind(&self) -> CommandKind {
         match self {
+            Command::RiskReconcileExpired { .. } => CommandKind::RiskReconcileExpired,
             Command::Setup { .. } => CommandKind::Setup,
             Command::RiskStatus => CommandKind::RiskStatus,
             Command::RiskConfigure { .. } => CommandKind::RiskConfigure,
@@ -223,6 +231,7 @@ impl Command {
 impl CommandKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            CommandKind::RiskReconcileExpired => "risk_reconcile_expired",
             CommandKind::Setup => "setup",
             CommandKind::Status => "status",
             CommandKind::Markets => "markets",

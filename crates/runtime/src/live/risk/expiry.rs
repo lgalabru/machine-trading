@@ -1,0 +1,286 @@
+//! Explicit recovery of proven nonlanding, without inventing an accounting receipt.
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use mtx_kit::chain::expiry::{Proof, Reader};
+use solana_transaction::{Hash, Signature};
+
+use super::{Authority, Event, Record, State};
+
+/// A 512-block scan at five requests per second leaves time for bounded RPC latency.
+const RECOVERY_TIMEOUT_SECONDS: u64 = 180;
+
+impl Authority {
+    /// Network evidence is collected without holding the authority mutex. The
+    /// exact sequence is checked again before the durable mutation.
+    pub async fn reconcile_expired(
+        authority: &Arc<Mutex<Self>>,
+        reader: &dyn Reader,
+        signature: Signature,
+        end_slot: u64,
+        expected_sequence: u64,
+    ) -> Result<(), String> {
+        let blockhash = authority
+            .lock()
+            .expect("risk authority poisoned")
+            .expiry_candidate(signature, expected_sequence)?;
+        let proof = tokio::time::timeout(
+            Duration::from_secs(RECOVERY_TIMEOUT_SECONDS),
+            mtx_kit::chain::expiry::prove(reader, signature, blockhash, end_slot),
+        )
+        .await
+        .map_err(|_| "expiry evidence deadline exceeded")??;
+        let mut authority = authority.lock().expect("risk authority poisoned");
+        let current = authority.expiry_candidate(signature, expected_sequence)?;
+        assert_eq!(
+            current, blockhash,
+            "unchanged sequence preserves transaction identity"
+        );
+        authority.persist(Event::Expired { proof })
+    }
+
+    fn expiry_candidate(&self, signature: Signature, sequence: u64) -> Result<Hash, String> {
+        if sequence != self.state.sequence || !self.state.portfolio.is_held() {
+            return Err("expiry recovery requires held authority and exact sequence".into());
+        }
+        self.state.expiry_candidate(&signature.to_string())
+    }
+}
+impl State {
+    fn expiry_candidate(&self, signature: &str) -> Result<Hash, String> {
+        let record = self
+            .records
+            .get(signature)
+            .ok_or("unknown expiry reservation")?;
+        if record.fee_paid_lamports.is_some()
+            || record.settlement_digest.is_some()
+            || self.cycles.contains_key(&record.wallet)
+            || !matches!(record.purpose, super::exits::Purpose::Orders)
+        {
+            return Err("expiry recovery requires an unresolved ordinary order reservation".into());
+        }
+        record
+            .blockhash
+            .ok_or_else(|| "reservation lacks recent blockhash evidence".into())
+    }
+    pub(super) fn apply_expiry(&mut self, proof: Proof) -> Result<(), String> {
+        proof.validate()?;
+        if !self.portfolio.is_held() {
+            return Err("expiry recovery requires held authority".into());
+        }
+        let signature = proof.signature.to_string();
+        if self.expiry_candidate(&signature)? != proof.recent_blockhash {
+            return Err("expiry evidence blockhash mismatch".into());
+        }
+        let receipts = self.accounting.clone();
+        self.apply_receipt(&signature, 0)?;
+        self.records
+            .get_mut(&signature)
+            .expect("validated expiry reservation")
+            .expiry_proof = Some(proof);
+        // Nonlanding releases a reservation; it is not a successful transaction.
+        assert_eq!(self.accounting, receipts);
+        Ok(())
+    }
+    pub(super) fn validate_expiry(&self, signature: &str, record: &Record) -> Result<(), String> {
+        if let Some(proof) = &record.expiry_proof {
+            proof.validate()?;
+            if proof.signature.to_string() != signature
+                || Some(proof.recent_blockhash) != record.blockhash
+                || record.fee_paid_lamports != Some(0)
+                || record.settlement_digest.is_some()
+            {
+                return Err("expiry evidence disagrees with reservation".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        super::{TransactionIdentity, tests::config},
+        *,
+    };
+    fn proof(signature: Signature, blockhash: Hash) -> Proof {
+        Proof {
+            signature,
+            recent_blockhash: blockhash,
+            origin_slot: 100,
+            origin_height: 80,
+            end_slot: 450,
+            end_height: 380,
+            end_blockhash: Hash::new_from_array([9; 32]),
+            blocks_checked: 301,
+        }
+    }
+    #[test]
+    fn expiry_is_durable_preserves_accounting_and_rejects_duplicate_mutation() {
+        let config = config();
+        let authority = Authority::open(config.clone()).unwrap();
+        let signature = Signature::default();
+        let blockhash = Hash::new_from_array([3; 32]);
+        {
+            let mut authority = authority.lock().unwrap();
+            authority
+                .reserve(
+                    "first",
+                    &solana_pubkey::Pubkey::default(),
+                    signature,
+                    TransactionIdentity {
+                        digest: [4; 32],
+                        blockhash: Some(blockhash),
+                        purpose: super::super::exits::Purpose::Orders,
+                    },
+                    7,
+                    100,
+                )
+                .unwrap();
+            assert!(
+                authority
+                    .expiry_candidate(signature, authority.state.sequence)
+                    .is_err()
+            );
+            authority.hold(true).unwrap();
+            assert!(
+                authority
+                    .expiry_candidate(signature, authority.state.sequence - 1)
+                    .is_err()
+            );
+            let evidence = proof(signature, blockhash);
+            assert!(
+                authority
+                    .state
+                    .clone()
+                    .apply_expiry(proof(signature, Hash::default()))
+                    .is_err()
+            );
+            authority
+                .persist(Event::Expired {
+                    proof: evidence.clone(),
+                })
+                .unwrap();
+            assert_eq!(authority.state.portfolio.pending_count(), 0);
+            assert_eq!(authority.state.portfolio.budget().committed, 0);
+            assert!(
+                authority
+                    .expiry_candidate(signature, authority.state.sequence)
+                    .is_err()
+            );
+            assert_eq!(
+                authority
+                    .state
+                    .accounting
+                    .summary()
+                    .totals
+                    .network_fee_lamports,
+                0
+            );
+            authority.checkpoint().unwrap();
+        }
+        drop(authority);
+        let authority = Authority::open(config).unwrap();
+        let authority = authority.lock().unwrap();
+        assert_eq!(authority.state.portfolio.pending_count(), 0);
+        assert!(
+            authority.state.records[&signature.to_string()]
+                .expiry_proof
+                .is_some()
+        );
+        authority.state.validate(&authority.state.config).unwrap();
+    }
+    #[derive(Clone, Copy)]
+    enum Change {
+        None,
+        Sequence,
+        Storage,
+    }
+    struct ChangingReader {
+        authority: Arc<Mutex<Authority>>,
+        change: Change,
+    }
+    fn hash(height: u64) -> Hash {
+        let mut bytes = [1; 32];
+        bytes[..8].copy_from_slice(&height.to_le_bytes());
+        Hash::new_from_array(bytes)
+    }
+    #[async_trait::async_trait]
+    impl Reader for ChangingReader {
+        async fn finalized_block(
+            &self,
+            slot: u64,
+        ) -> Result<mtx_kit::chain::expiry::Block, String> {
+            if slot == 400 {
+                let mut authority = self.authority.lock().unwrap();
+                match self.change {
+                    Change::Storage => {
+                        std::fs::remove_file(authority.state.config.state.with_extension("wal"))
+                            .unwrap()
+                    }
+                    Change::Sequence => authority.hold(true).unwrap(),
+                    Change::None => {}
+                }
+            }
+            Ok(mtx_kit::chain::expiry::Block {
+                blockhash: hash(slot),
+                previous_blockhash: hash(slot - 1),
+                parent_slot: slot - 1,
+                block_height: slot,
+                signatures: vec![],
+            })
+        }
+    }
+    #[tokio::test]
+    async fn concurrent_change_and_storage_failure_preserve_reservation() {
+        for change in [Change::None, Change::Sequence, Change::Storage] {
+            let authority = Authority::open(config()).unwrap();
+            let signature = Signature::default();
+            let sequence = {
+                let mut ledger = authority.lock().unwrap();
+                ledger
+                    .reserve(
+                        "first",
+                        &solana_pubkey::Pubkey::default(),
+                        signature,
+                        TransactionIdentity {
+                            digest: [4; 32],
+                            blockhash: Some(hash(100)),
+                            purpose: super::super::exits::Purpose::Orders,
+                        },
+                        7,
+                        100,
+                    )
+                    .unwrap();
+                ledger.hold(true).unwrap();
+                ledger.state.sequence
+            };
+            let reader = ChangingReader {
+                authority: authority.clone(),
+                change,
+            };
+            let result =
+                Authority::reconcile_expired(&authority, &reader, signature, 400, sequence).await;
+            let ledger = authority.lock().unwrap();
+            let succeeded = matches!(change, Change::None);
+            assert_eq!(result.is_ok(), succeeded);
+            assert_eq!(
+                ledger.state.portfolio.pending_count(),
+                if succeeded { 0 } else { 1 }
+            );
+            assert_eq!(ledger.state.portfolio.budget().committed, 0);
+            assert_eq!(
+                ledger.status().unwrap().portfolio.reserved_lamports,
+                if succeeded { 0 } else { 7 }
+            );
+            assert_eq!(
+                ledger.state.records[&signature.to_string()]
+                    .expiry_proof
+                    .is_some(),
+                succeeded
+            );
+        }
+    }
+}

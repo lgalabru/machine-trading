@@ -23,6 +23,7 @@
 pub mod accounting;
 pub mod client;
 pub mod error;
+pub mod expiry;
 pub mod funding;
 pub mod inventory;
 pub mod lookup;

@@ -6,6 +6,7 @@ mod accounting;
 mod cycles;
 mod evidence;
 mod exits;
+mod expiry;
 mod fees;
 mod inventory;
 mod inventory_cycle;
@@ -72,6 +73,8 @@ fn validate_config(config: &Config) -> Result<(), String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expiry_proof: Option<mtx_kit::chain::expiry::Proof>,
     #[serde(default)]
     settlement_digest: Option<[u8; 32]>,
     digest: [u8; 32],
@@ -112,6 +115,9 @@ struct State {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Event {
+    Expired {
+        proof: mtx_kit::chain::expiry::Proof,
+    },
     RegisterCycle {
         strategy: String,
         policy: mtx_core::inventory_cycle::Policy,
@@ -426,6 +432,7 @@ fn debug(error: impl std::fmt::Debug) -> String {
 impl State {
     fn apply(&mut self, event: Event) -> Result<(), String> {
         match event {
+            Event::Expired { proof } => self.apply_expiry(proof),
             Event::RegisterCycle {
                 strategy,
                 policy,
@@ -592,6 +599,7 @@ impl State {
         self.records.insert(
             signature.to_string(),
             Record {
+                expiry_proof: None,
                 settlement_digest: None,
                 digest: identity.digest,
                 blockhash: identity.blockhash,
@@ -707,6 +715,7 @@ impl State {
             }
         }
         for (signature, record) in &self.records {
+            self.validate_expiry(signature, record)?;
             if matches!(record.purpose, exits::Purpose::HostExit) && config.exit_reserve.is_none() {
                 return Err("exit record without an authorized reserve".into());
             }

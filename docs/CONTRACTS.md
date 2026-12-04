@@ -770,3 +770,19 @@ Balances can change after the snapshot. The pool shadow guard remains.
 tests. The default and all-feature builds also check the preflight. The
 native strategy-session RPC import requires its runner; direct funding
 reads use `RpcChainClient` independently of that process transport.
+
+### Explicit nonlanding recovery
+
+Control command `risk_reconcile_expired` takes `signature`, `end_slot`, and
+`expected_sequence`. The authority must be held. The configured history endpoint
+supplies finalized signature-only blocks; callers cannot supply their own proof.
+Any gap, inconsistent ancestry, observed signature, insufficient age, unsupported
+reservation or concurrent sequence change returns an error without releasing the
+reservation. The operation has a 180-second deadline. Clients should allow a
+slightly longer response timeout and inspect `risk_status` after disconnects.
+Repeated recovery of an already resolved record is refused without mutation.
+
+The CLI equivalent is `mtx live risk-reconcile-expired --signature <signature>
+--end-slot <slot> --expected-sequence <sequence>`. This does not renew run windows,
+raise limits, or authorize trading. Retained `expiry_proof` records distinguish
+proven nonlanding from a confirmed zero-fee receipt.
