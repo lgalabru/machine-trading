@@ -643,6 +643,7 @@
   details > summary { cursor: pointer; color: var(--text-2); font: 12px var(--mono); }
   details > summary:hover { color: var(--text); }
   details pre { margin: 6px 0 0; }
+  .run-diagnostics pre { max-height: 320px; overflow: auto; overflow-wrap: anywhere; }
   .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; }
   .kv dt { color: var(--text-3); }
   .kv dd { margin: 0; font-family: var(--mono); color: var(--text); overflow-wrap: anywhere; }
@@ -1119,17 +1120,53 @@ function setCrumbs(state = {}) {
   document.querySelectorAll(".crumb-menu").forEach((d) => d.addEventListener("toggle", () => { if (d.open) document.querySelectorAll(".crumb-menu").forEach((o) => { if (o !== d) o.open = false; }); }));
 }
 addEventListener("click", (e) => { if (!e.target.closest(".crumb-menu")) document.querySelectorAll(".crumb-menu[open]").forEach((d) => { d.open = false; }); });
-function fail(error) { app.innerHTML = `<div class="error">${esc(error.message || error)}</div>`; }
+function fail(error) {
+  app.innerHTML = `<div class="error">This view could not be loaded. Try reloading the page.</div>${exceptionDiagnostics({message: String(error.message || error)})}`;
+}
 function section(title, sub, parent = app) { const h = document.createElement("h2"); h.innerHTML = esc(title) + (sub ? `<small>${sub}</small>` : ""); parent.appendChild(h); return h; }
 function div(html = "", className, parent = app) { const d = document.createElement("div"); if (className) d.className = className; d.innerHTML = html; parent.appendChild(d); return d; }
 const statItem = (k, v, d) => `<div class="rs"><div class="rs-k">${esc(k)}</div><div class="rs-v">${v}</div>${d ? `<div class="rs-d">${d}</div>` : ""}</div>`;
 const card = (k, v, d, big) => `<div class="card"><div class="k">${esc(k)}</div><div class="v ${big ? "big" : ""}">${v}</div>${d ? `<div class="d">${d}</div>` : ""}</div>`;
-function exceptionBadge(t) {
-  if (t.exception?.type === "AgentTimeoutError") return `<span class="limit" title="${esc(t.exception.message)}; the bot as it stood was graded">⏱ time limit</span>`;
-  if (!t.exception) return "";
-  const type = t.exception.type || "error";
-  return `<span class="badge ${type === "AgentTimeoutError" ? "warn" : "bad"}" title="${esc(t.exception.message)}">${esc(type)}</span>`;
+// BEGIN RUN ISSUE HELPERS
+// Exception payloads contain shell commands and transcripts, never display copy.
+function runIssue(t) {
+  if (!t.exception) return null;
+  const type = t.exception.type;
+  // Only inspect a bounded prefix to classify older, unstructured exceptions.
+  const message = String(t.exception.message || "").slice(0, 65536);
+  if (type === "AgentTimeoutError") return {label: "Agent time limit", detail: "The agent reached its time limit."};
+  if (type === "ApiRateLimitError") {
+    const capacity = /at capacity|overloaded|capacity upstream/i.test(message);
+    return {label: capacity ? "Provider capacity limit" : "Provider request limit",
+      detail: capacity ? "The model provider was temporarily at capacity and interrupted the agent session." : "The model provider limited requests and interrupted the agent session."};
+  }
+  if (type === "VerifierTimeoutError") return {label: "Grading time limit", detail: "Grading exceeded its time limit."};
+  return {label: "Run interrupted", detail: "This run encountered an execution problem."};
 }
+function runIssueText(t) {
+  const issue = runIssue(t);
+  if (!issue) return "";
+  return issue.detail + (t.graded ? " A saved strategy was graded; the score remains available." : " No completed grade is available.");
+}
+function exceptionBadge(t) {
+  const issue = runIssue(t);
+  if (!issue) return "";
+  return `<span class="badge warn" title="${esc(runIssueText(t))}">${esc(issue.label)}</span>`;
+}
+function runIssueNotice(t, diagnosticsHref) {
+  const issue = runIssue(t);
+  if (!issue) return "";
+  return `<div class="note-limit" role="note"><b>${esc(issue.label)}.</b> ${esc(runIssueText(t))} <a href="${esc(diagnosticsHref)}">View diagnostics</a></div>`;
+}
+function exceptionDiagnostics(exception) {
+  if (!exception) return "";
+  // Keep an opened diagnostic from taking over the page or rendering megabytes.
+  const limit = 16000;
+  const raw = JSON.stringify(exception, null, 2);
+  const text = raw.slice(0, limit) + (raw.length > limit ? "\n[Display truncated. Full evidence is retained in the result archive.]" : "");
+  return `<details class="run-diagnostics"><summary>Technical diagnostics</summary><pre class="code wrap">${esc(text)}</pre></details>`;
+}
+// END RUN ISSUE HELPERS
 function statusBadges(t) {
   const out = [];
   if (t.status === "pending") out.push(`<span class="badge warn">running</span>`);
@@ -1806,7 +1843,7 @@ function renderGrid(host, task, trials, eq, sel) {
   const rows = runs.map((t) => {
     const first = t.model !== prev; prev = t.model;
     const state = t.status === "pending" ? `<div class="strip-note live">running…</div>`
-      : !t.graded ? `<div class="strip-note bad">${esc(t.exception?.type || "no grade")}</div>`
+      : !t.graded ? `<div class="strip-note bad">No completed grade</div>`
       : !set.has(t.id) ? `<div class="strip-note">graded on another hidden set</div>`
       : strip(names.map((s) => t.pnls?.[s]), "run", t.id);
     return `<div class="g-row run ${first ? "first" : ""} ${picked.has(t.model) ? "picked" : ""}" data-run="${t.id}" style="--mc:${modelColor(t.model)}">
@@ -2564,9 +2601,8 @@ function trialHeader(n, t, tab, trial) {
   const tabs = [["sessions", "Scenarios"], ["agent", "Agent"], ["bot", "Strategy"], ["logs", "Logs"], ["raw", "Report"]];
   document.getElementById("peek-head").innerHTML = runStats(t, trial) +
     `<div class="tabs">${tabs.map(([k, label]) => `<a href="${link({ task: t.task, run: n, tab: k })}" class="${tab === k ? "on" : ""}">${label}</a>`).join("")}</div>`;
-  // Hitting the time limit isn't a failure: the bot as it stood was graded.
-  if (t.exception?.type === "AgentTimeoutError") div(`<div class="note-limit">⏱ The agent used its whole time limit (${dur(span(t.agent_execution))}). The bot in <code>/app/bot</code> when time ran out is what was graded.</div>`);
-  else if (t.exception) div(`<div class="error"><b>${esc(t.exception.type)}</b>: ${esc(t.exception.message)}</div>`);
+  const notice = runIssueNotice(t, link({ task: t.task, run: n, tab: "raw" }));
+  if (notice) div(notice);
 }
 
 async function renderTrial(n, tab, session) {
@@ -2584,7 +2620,7 @@ async function renderTrial(n, tab, session) {
       <details><summary>verifier/reward.json</summary><pre class="code">${jsonHtml(trial.rewards)}</pre></details>
       <details><summary>Harbor config</summary><pre class="code">${jsonHtml(trial.config)}</pre></details>
       <details><summary>Timings</summary><pre class="code">${jsonHtml(trial.timings)}</pre></details>
-      ${trial.exception ? `<details><summary>Exception</summary><pre class="code wrap">${esc(trial.exception.exception_traceback || JSON.stringify(trial.exception, null, 2))}</pre></details>` : ""}`);
+      ${exceptionDiagnostics(trial.exception)}`);
   }
 }
 

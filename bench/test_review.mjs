@@ -34,3 +34,31 @@ assert.deepEqual(summarize([{cost_usd:2, cost_reported_usd:2}, {cost_usd:null, c
   {reported:5, priced:1, total:3, complete:false});
 assert.deepEqual(summarize([{}]), {reported:null, priced:0, total:1, complete:false});
 console.log('Viewer cost coverage checks passed');
+
+const issueHelpers = source.split('// BEGIN RUN ISSUE HELPERS')[1]?.split('// END RUN ISSUE HELPERS')[0];
+assert.ok(issueHelpers);
+vm.runInContext(`const esc = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));\n${issueHelpers}\nglobalThis.issues = {runIssue, exceptionBadge, runIssueNotice, exceptionDiagnostics};`, context);
+const {runIssue, exceptionBadge, runIssueNotice, exceptionDiagnostics} = context.issues;
+const interrupted = {graded:true, exception:{type:'ApiRateLimitError', message:'export PATH=SECRET_COMMAND; <script>unsafe()</script> Provider said: HTTP 429: temporarily at capacity upstream'}};
+assert.equal(runIssue(interrupted).label, 'Provider capacity limit');
+for (const html of [exceptionBadge(interrupted), runIssueNotice(interrupted, '#/report')]) {
+  assert.ok(!html.includes('SECRET_COMMAND'));
+  assert.ok(!html.includes('ApiRateLimitError'));
+  assert.ok(!html.includes('<script>'));
+  assert.ok(html.includes('saved strategy was graded'));
+}
+assert.match(runIssueNotice({...interrupted, graded:false}, '#/report'), /No completed grade/);
+assert.equal(runIssue({}), null);
+assert.equal(runIssueNotice({}, '#/report'), '');
+assert.equal(runIssue({exception:{type:'AgentTimeoutError'}}).label, 'Agent time limit');
+assert.equal(runIssue({exception:{type:'VerifierTimeoutError'}}).label, 'Grading time limit');
+assert.equal(runIssue({exception:{type:'Unknown<script>',message:'sensitive'}}).label, 'Run interrupted');
+assert.equal(runIssue({exception:{type:'ApiRateLimitError',message:'HTTP 429'}}).label, 'Provider request limit');
+const diagnostic = exceptionDiagnostics({exception_message:'<script>unsafe()</script>' + 'x'.repeat(20000)});
+assert.ok(!diagnostic.includes('<script>'));
+assert.ok(!diagnostic.includes('<details open'));
+assert.ok(diagnostic.includes('&lt;script&gt;'));
+assert.ok(diagnostic.includes('Display truncated'));
+assert.ok(diagnostic.length < 17000);
+assert.ok(!source.includes('esc(t.exception.message)'), 'raw exceptions never appear in banners or tooltips');
+console.log('Viewer interruption disclosure checks passed');
