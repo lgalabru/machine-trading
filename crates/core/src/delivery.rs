@@ -36,6 +36,8 @@ pub enum Trace {
         counts: Observations,
     },
     Prepared {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leader_context: Option<crate::leader::LeaderContext>,
         /// Latest locally observed leader-tracker slot, not an inclusion slot.
         feed_slot: Option<u64>,
         packet_base64: String,
@@ -46,6 +48,8 @@ pub enum Trace {
         configured_identity: bool,
     },
     AttemptStarted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leader_context: Option<crate::leader::LeaderContext>,
         attempt: u16,
         transport: Transport,
         feed_slot: Option<u64>,

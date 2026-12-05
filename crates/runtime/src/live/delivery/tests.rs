@@ -109,7 +109,8 @@ async fn attempt_trace_distinguishes_acceptance_rejection_timeout_and_cancellati
         Some(Trace::AttemptStarted {
             attempt: 4,
             feed_slot: Some(7),
-            transport: Transport::Rpc
+            transport: Transport::Rpc,
+            leader_context: None,
         })
     ));
 }

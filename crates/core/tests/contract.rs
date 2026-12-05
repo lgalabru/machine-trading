@@ -129,6 +129,7 @@ fn lines() -> Vec<(Event, &'static str)> {
                 strategy: "synthetic".into(),
                 signature: "synthetic-signature".into(),
                 trace: mtx_core::delivery::Trace::AttemptStarted {
+                    leader_context: None,
                     attempt: 1,
                     transport: mtx_core::delivery::Transport::Tpu,
                     feed_slot: Some(42),

@@ -30,11 +30,11 @@ In the plugin's configuration, beside `control.socket`:
 
 ```json
 "control": {
-  "socket": "/home/sol/mtx/control.sock",
-  "events": "/home/sol/mtx/events.sock",
-  "state": "/home/sol/mtx/strategies.json",
+  "socket": "/var/lib/mtx/control.sock",
+  "events": "/var/lib/mtx/events.sock",
+  "state": "/var/lib/mtx/strategies.json",
   "rpc_url": "http://127.0.0.1:8899",
-  "logs": "/home/sol/mtx/logs"
+  "logs": "/var/lib/mtx/logs"
 }
 ```
 
@@ -55,7 +55,7 @@ The summary distinguishes missing receipts from RPC errors and timeouts.
 An invalid blockhash does not establish that the transaction never executed.
 Existing `fate` and durable execution records remain the outcome authorities.
 
-The trace adds no RPC calls. A packet is bounded to 1,232 bytes and delivery to
+Emitting a trace adds no RPC calls. Background leader discovery is separate. A packet is bounded to 1,232 bytes and delivery to
 sixteen attempts. Initial queue refusal can add one RPC fallback within attempt
 one. Poll counters are summarized, not emitted on every poll. Signed packets and
 trace data belong in protected operator logs. The runtime also writes the trace
@@ -77,7 +77,7 @@ Beside them, what the runtime's speed depends on:
   No account, nothing sent but the subscription.
 - `watch` (none): markets watched without trading them, for a sidecar
   that surveys every market (`live::watching`):
-  `{"exchange": "/home/sol/mtx/exchange.json", "symbols": [], "every_slots": 25}`.
+  `{"exchange": "/var/lib/mtx/exchange.json", "symbols": [], "every_slots": 25}`.
   No symbols watches every market that trades now. Each market's accounts
   join the cache; a few are read each slot after the steps, so each is
   read once in `every_slots` (at least 5) and told as a `quote`, with its
@@ -105,7 +105,7 @@ Beside them, what the runtime's speed depends on:
   step's deadline, answered or not.
 - `lending` (none): lending obligations watched without touching them,
   for a sidecar that looks for liquidations (`live::lending`):
-  `{"market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF", "obligations": "/home/sol/mtx/obligations.json", "obligations_max": 2048, "every_slots": 1500}`.
+  `{"market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF", "obligations": "/var/lib/mtx/obligations.json", "obligations_max": 2048, "every_slots": 1500}`.
   The file names the obligations; `ops/agave/scan-obligations.py` writes
   it from one scan of the node (minutes on a node with no account index),
   the least healthy first. Each joins the cache with the reserves it
@@ -194,7 +194,7 @@ Measured on mainnet (mtx-alpha, Phoenix SOL, two shadow strategies), as
 | a command round trip, one connection each | 145 µs | 201 µs |
 | a component's load, from the code cache | 1–2 ms | |
 
-`mtx live --socket … watch --events /home/sol/mtx/events.sock` prints the
+`mtx live --socket … watch --events /var/lib/mtx/events.sock` prints the
 stream for a person (`--json` for the lines as sent), and `mtx live
 --socket … latency --events … --seconds 60` measures it, stage by stage,
 with command round trips.
@@ -304,3 +304,8 @@ including concurrent strategies, crash recovery, timeouts and receipt replay.
 `just risk-validator-check` additionally starts an isolated local validator and
 checks a real transfer, finalized fees, replay refusal and restart accounting.
 Neither suite certifies pool strategies for live trading.
+
+### Background leader discovery
+
+See [ADR 0003: leader observations and client behavior](../../docs/adr/0003-strategy-lifecycle.md#leader-observations-and-client-behavior)
+for discovery configuration, evidence semantics, client adapters and verification.

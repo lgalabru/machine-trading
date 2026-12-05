@@ -1112,3 +1112,83 @@ quote-only paths, position/side refusal and minimum-output rejection.
 Successful scenarios run twice on isolated local surfpools. The source cache
 is fetched at MTX's full pin, validated before use and published atomically.
 A binary override remains a developer-supplied trust boundary.
+
+
+## Validator identity and queue ordering (2026-12-05)
+
+The reference is source, not a fee tutorial. The inspected Agave checkout is
+clean at `67e3306a9456589499fb6f2f99c26e5c128fcb3a`, package version
+`4.5.0-alpha.2`. `version/src/client_ids.rs` assigns IDs 0..13 to SolanaLabs,
+JitoLabs, Frankendancer, Agave, AgavePaladin, Firedancer, AgaveBam, Sig,
+Rakurai, HarmonicFiredancer, HarmonicAgave, HarmonicFrankendancer, FireBAM
+and Raiku. This is the registered set at this revision, not a claim that
+all implementations or configurations are observable. Unknown IDs/names must
+remain distinguishable through their original RPC report.
+
+`rpc/src/rpc.rs::get_cluster_nodes` exposes `version.client().to_string()`,
+version and feature-set fingerprint as `clientId`, `version`, and `featureSet`.
+That identifies a report, not an independently verified running binary. It
+provides no active scheduler or exact source commit. `getSlotLeaders` returns
+node identities, which join to cluster contacts without converting vote keys.
+
+`core/src/transaction_priority.rs::calculate_priority_and_cost` uses the bank's
+full cost model and validator deposit after fee distribution. Its integer score
+is `reward.saturating_mul(1_000_000) / cost.saturating_add(1)`.
+`core/src/banking_stage/transaction_scheduler/transaction_priority_id.rs`
+breaks equal priorities by earlier arrival and then lower internal ID.
+Validator block-production configuration is separately selectable, including
+through `validator/src/commands/manage_block_production`. The client label
+alone does not identify that configuration.
+
+The inspected Firedancer pack source is clean at
+`439e17fb7e7f3a3cce897534fd12e34a537c9f2d`.
+`src/disco/pack/fd_pack.c::COMPARE_WORSE` compares normal-queue reward/cost
+ratios by cross-multiplying uint rewards and compute estimates into ulong.
+It does not use Agave's integer scaling or denominator offset. Bundle insertion
+and reprioritization have separate paths; account locks and resource limits
+still constrain selection. Our adapter preserves only this comparator's input
+domain and refuses zero or oversized costs. It does not invent a scalar score
+or a final-block ordering guarantee.
+
+Salsa is inspected at [`07ca7751e83fb3c5c01aebafae5539cfb723ccf3`](https://github.com/harmonic/salsa/tree/07ca7751e83fb3c5c01aebafae5539cfb723ccf3).
+`version/src/client_ids.rs::this_client` reports `HarmonicAgave`, not a
+separate Salsa gossip identity. `harmonic-scheduler/src/config.rs` selects
+`fifo`, `fba` or `mrev`, with `fba` as the CLI default. `block_engine.rs`
+sends that selection to an external block engine. This checkout does not
+provide that service's auction implementation, so we do not invent its
+fee comparator or infer the configured strategy from the client label.
+
+`harmonic-scheduler/src/validator/scheduler.rs` waits for a block before
+75 percent slot progress, otherwise selecting its fallback path. The normal
+block path yields to votes at 94 percent. Pre-leader checking holds within
+two slots. `block_stage.rs::execute` dispatches resolved tasks in supplied
+priority order subject to account locks and worker capacity. Independent
+work can execute concurrently; task order is not a final ledger-order promise.
+The Salsa adapter exposes these source-defined stage thresholds and the
+external-builder ordering category, without a fabricated scalar fee score.
+
+Jito is inspected at [`411c96d44b1914b1aac7d5ab853ff34591ad8fb3`](https://github.com/jito-foundation/jito-solana/tree/411c96d44b1914b1aac7d5ab853ff34591ad8fb3).
+`version/src/client_ids.rs::this_client` reports `JitoLabs`.
+`core/src/transaction_priority.rs` uses the same saturating reward-times-million
+over cost-plus-one expression as the pinned Agave implementation.
+`transaction_priority_id.rs` breaks equal scores by earlier arrival, then
+lower internal ID. The adapter shares only the verified arithmetic helper;
+it requires Jito's own exact revision and explicit central-scheduler evidence.
+
+Jito bundles take a separate path. `core/src/proxy/block_engine_stage.rs`
+forwards received bundles to the bundle stage. `bundle_storage.rs::pop_bundle`
+pops a local deque and reinserts cost-buffered bundles at slot boundaries,
+oldest first. This describes local queue handling after external selection,
+not the block engine's auction, tip ranking or final transaction order.
+`Scheduler::JitoBundle` therefore exposes `ReceivedBundleOrder` and no scalar
+priority score. Neither a tip amount nor the Jito gossip label proves auction
+priority. Locks, validation and slot capacity remain separate constraints.
+
+All adapters require explicit matching source revision and scheduler
+evidence. RPC discovery supplies neither, so generic behavior stays unknown.
+The runtime records upgrades and preserves unknown reported versions so later
+analysis can associate observations with a reviewed model. Source thresholds
+are not live observations of a remote leader's active stage.
+
+The current discovery architecture, limits and verification belong to
+[ADR 0003](../../docs/adr/0003-strategy-lifecycle.md#leader-observations-and-client-behavior).
