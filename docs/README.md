@@ -82,6 +82,8 @@ change a decision, supersede its record rather than editing it.
 | [0029](adr/0029-gate-production-benchmarks-on-worker-canaries.md) | Gate production benchmarks on worker canaries | Accepted |
 | [0030](adr/0030-verify-publication-through-readback.md) | Require public readback before accepting a benchmark publication | Accepted |
 
+| [0031](adr/0031-share-declared-balance-observations.md) | Share declared balance observations | Accepted |
+
 ## Requests for discussion
 
 Ideas before they are decisions: rough, possibly wrong, but precise about

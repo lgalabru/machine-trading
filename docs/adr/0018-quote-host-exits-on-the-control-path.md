@@ -5,7 +5,7 @@ Status: accepted (2026-12-02)
 ## Context
 
 Host exits shared the trading fee cache. The shared balance worker introduced
-by [ADR 0016](0016-share-declared-balance-observations.md) can lag a finalized
+by [ADR 0031](0031-share-declared-balance-observations.md) can lag a finalized
 receipt. That correctly invalidates trading evidence and starts refresh backoff.
 The live-control integration test reproduced cancellation failures after plugin
 restart. Retrying the whole kill command did not reliably recover: one strategy's
