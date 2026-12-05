@@ -130,6 +130,19 @@ run's continuation. The receipt is retained beside the batch plan. A canary for
 unreleased `0.18.0` images has not been run merely because these helpers pass unit
 tests. The real receipt is a required release acceptance artifact.
 
+## Experimental Forecast integration
+
+MTX pins the Surfpool SDK, core and types to one exact revision. Forecast's
+issuer replay is maintained upstream; `ops/research/jupiter-forecast/replay.py`
+checks the source revision, builds it and invokes the canonical offline suite.
+The Forecast integration workflow repeats that proof when the pin changes.
+
+This is issuer validation, not a registered benchmark task. The trading gate
+still requires a reproduced venue swap, settlement, reference strategy and
+agent-to-publication trial. Read-only probes cannot declare benchmark readiness.
+See [Forecast research](RESEARCH.md#jupiter-forecast-feasibility-2026-12-04)
+for observations and the remaining acceptance gate.
+
 ## Benchmark scheduling and baseline reuse
 
 Harbor's total trial limit includes installation, model execution and verification.

@@ -4,6 +4,67 @@ What we learned from studying other systems and the chain itself. Each
 section covers one study. Its conclusions about this repository live in
 the RFD or ADR it links to.
 
+## Jupiter Forecast feasibility (2026-12-04)
+
+We investigated the native issuer and its trading path. The reproducible entry
+points and acceptance gate are in [the Forecast integration tools](../ops/research/jupiter-forecast/README.md).
+
+### Issuer execution
+
+[Surfpool #999](https://github.com/solana-foundation/surfpool/pull/999) adds
+raw-layout round-window and cached opening-price overrides on top of #953.
+Its canonical offline fixture uses real issuer and Chainlink verifier binaries,
+unchanged historical signed reports and synthetic identities. Four full issuer
+lifecycles pass: controls resolve NO, opening-price shocks resolve YES. Pair
+issuance, verified resolution, manual redemption and collateral conservation
+are covered. The same real closing report is verified in both variants.
+
+The issuer is `2sVcg2dBSUzXkmdZ8M5cp1LbnzDrWJmr6hktkHwB8nY3`.
+Its config is `8LczfBkVZJhGnTYH8nQke2YC3b83GFZ8qZtfuMRe6AN6`.
+Outcome mints are Token-2022 with six decimals, metadata pointer, permanent
+delegate, mint close authority and token metadata extensions. The supported
+market layout and offsets are documented in Surfpool, not duplicated here.
+
+A behavioral test disproved the initial inference that the stored expiry field
+alone blocks `CreatePair`. Resolution blocks pair issuance. The expiry-only
+control was removed. The replay tests early, losing-side and duplicate
+redemption, invalid signed reports and observation-window rejection.
+
+MTX builds the exact pinned Surfpool checkout before running this canonical
+suite. It does not keep another issuer fixture. The dependency pin is in
+`Cargo.toml` and `Cargo.lock`; its integration workflow follows that pin.
+
+### Trading evidence follow-up (2026-12-05 UTC)
+
+At `2026-12-05T02:29:30Z`, the bounded venue probe sampled two API-live rounds,
+`FnMqqH6HaiW3oEfa5tjKoaZetSTkk51xWPQXiqkHRvRp` and
+`4k5TYmti1TgPHMqYQ1c5EYCr6Nbu5UYhsdhvEGunRxDL`. All four outcomes had zero
+supply at slot `477608993`; all four 5-USDC buy quotes returned HTTP 400.
+Separate inspected quote responses said `Failed to get quotes`.
+
+At slot `477609036`, scanning the public BisonFi program returned 80 accounts,
+71 recognized v3 pools, and no pool containing those outcome mints.
+The PMM program is `BiSoNHVpsVZW2F7rx2eQ59yQwKxzU5NvBcmKshCSUypi`, which
+is distinct from the issuer. The shared provider name does not prove that
+Forecast swaps use its currently documented pool layout. These observations
+exclude only the sampled mints and program, not every venue or historical round.
+
+An earlier unsigned Prediction API order-build request returned
+`unsupported_region`. No transaction was signed, submitted or rerouted around
+that restriction. Read-only public-chain investigation remains available.
+
+We still need one successful Forecast swap or executable routed quote to
+identify the real trading venue and freeze its dependencies. Issuer replay is
+not swap execution. No Forecast benchmark task, score or leaderboard entry is
+registered until trading, settlement and deterministic grading pass together.
+
+Sources:
+
+- [Forecast integration](https://developers.jup.ag/docs/prediction/forecast)
+- [Prediction order schema](https://developers.jup.ag/docs/api-reference/prediction/create-order)
+- [Surfpool Forecast implementation and replay](https://github.com/solana-foundation/surfpool/pull/999)
+- [Surfpool BisonFi templates](https://github.com/solana-foundation/surfpool/tree/main/crates/core/src/scenarios/protocols/bisonfi)
+
 ## Atomic SOL arbitrage on mainnet, from Jito's explorer (2026-11-21)
 
 We pulled two samples from the Jito arbitrage explorer, then fetched every
