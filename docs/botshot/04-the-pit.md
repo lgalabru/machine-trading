@@ -6,7 +6,7 @@ Authors: astra · Started: 2026-12-03
 ## What mtx already has
 
 Players negotiate to reach secret asset targets. mtx has
-[requests for prices and two-party trades](../actors.md#requests-for-quotes),
+[requests for prices and two-party trades](../reference/actors.md#requests-for-quotes),
 wallet balances and structured trading actions. It has no negotiation rules,
 chat room or score for reaching a target collection. A promise in chat is not
 a trading instruction.

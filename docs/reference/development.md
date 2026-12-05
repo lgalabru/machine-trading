@@ -111,8 +111,8 @@ mtx bot pack ~/my-bot -o my-bot.tar.gz     # the source and a manifest, no build
 - `practice` runs the same `grade::grade` as the verifier, on the task's
   snapshot and `environment/practice` scenarios, with logs in
   `<bot>/target/mtx-practice-logs`. `--json` prints the full report.
-- A bot built on macOS is a macOS binary: it practises here, but the bench
-  grades Linux builds. The guide, with the rules a bot runs under, is [specs/guides/bots/writing-a-bot.md](../../specs/guides/bots/writing-a-bot.md).
+- The standard bot artifact is a `wasm32-wasip2` component, including when built
+  on macOS. Official grading runs in the pinned Linux verifier environment. The guide, with the rules a bot runs under, is [specs/guides/bots/writing-a-bot.md](../../specs/guides/bots/writing-a-bot.md).
 
 ## Run, review and publish a bench
 
@@ -122,10 +122,14 @@ Harbor's registry, not from this checkout. Release the version first
 solana-foundation/machine-trading@<version>` says whether it is there.
 
 ```sh
-just bench "claude-opus-5-5 openai/<model>" 5 3 0.12.0   # models (in Hermes), attempts, at a time, version
-just review jobs/bench/<batch>                          # browse it
-just publish jobs/bench/<batch> 0.11.0                  # upload it; writes bench/results/0.11.0/release.json
-git add bench/results/0.11.0 && git commit && git push  # the push publishes the website
+# After publishing the version, committing its publication plan, and passing
+# worker canaries. Choose model IDs from bench/harness/models.toml.
+version=0.18.0
+just bench "<model-id>" 5 3 "$version"
+just review jobs/bench/<batch>
+just publish jobs/bench/<batch> "$version"
+git add "bench/results/$version"
+# Commit and merge the manifest; then verify publication acceptance.
 ```
 
 1. **Run.** `just bench` writes `jobs/bench/<batch>/`: the plan
@@ -158,8 +162,8 @@ git add bench/results/0.11.0 && git commit && git push  # the push publishes the
      Claude Code, a plain `hermes`) on a guarded task is unguarded too,
      because Harbor opens the agent's provider host itself. `export`
      refuses the same for what was never published.
-     Its token counts come from Hermes's session; a cost only when Hermes
-     knows the model's price. `effort` (left empty, each harness keeps its
+     Token and cost evidence is reconciled from retained sessions and the proxy
+     usage ledger. Missing prices remain explicit incomplete coverage. `effort` (left empty, each harness keeps its
      default) sets one reasoning effort for every harness; cross-family
      runs pass `high`. Other providers' models (Google, Meta, Kimi, GLM,
      Inkling, any OpenAI-compatible host) are entries in
@@ -200,7 +204,8 @@ git add bench/results/0.11.0 && git commit && git push  # the push publishes the
    what a release keeps.
 4. **Commit and push.** The Pages workflow (`.github/workflows/specs.yml`)
    rebuilds the website whenever `bench/results` changes, fetching each
-   release from the dataset, so pushing the `release.json` publishes it. A deploy that times out is rerun with
+   release from the dataset. A merged manifest triggers deployment and publication
+   acceptance; pushing it alone does not prove the live site has updated. A deploy that times out is rerun with
    `gh run rerun <id> --failed`.
 
 `mtx bench review <version>` browses a published release, and
@@ -258,7 +263,7 @@ for the cheap checks, `mtx gates <task>` for the full set (see
 
 ```sh
 just ladder <task>                     # the skill ladder on fresh hidden sets
-just image && just harbor-checks       # oracle skill 1; nop, cheater, sneaky 0
+just image && just harbor-checks       # reference score 0.5; nop and refused exploits 0
 just leak-audit <task>                 # the agent's image holds no answer (a guarded task's mtx can't draw)
 just network-probe <task>              # a guarded task's agent can't reach ghcr.io or github.com
 just keypair-probe                     # a bot can't read the grader's secret, temp dirs, /tests or any keypair file
@@ -342,7 +347,7 @@ evidence is separate from this authoring checklist. After unfinished file
 work, `next` points to a manual review instead of implying completion.
 The tool does not persist review decisions yet. Task evaluation and strategy
 deployment are separate evidence dimensions proposed in
-[RFD 0012](../rfd/0012-task-evidence-lifecycle.md).
+[RFD 0013](../rfd/0013-task-evidence-lifecycle.md).
 
 It's guided. In Claude Code, in this repository, ask for a new task: the
 `mtx` MCP server (`.mcp.json`; `just install mtx` first) interviews you
@@ -358,7 +363,7 @@ A task is one folder, `bench/tasks/<name>/`:
 | `reference/` | The reference bot's crate (a workspace member): the verifier scores against it |
 | `solution/` | The oracle's copy of `reference/`, written by `mtx task sync` |
 | `checks/` | `ladder.json` (rungs, order rules, the `anchors` and `probes` a task names), `rungs/` (rungs that run a bot), `bots/` (ladder bots' crates; `bots/informed` is a task's informed bot) and `exploits/` (the frozen exploit bots) |
-| `environment/`, `tests/`, `instruction.md`, `README.md`, `DESIGN.md` | As the [task template](../../bench/tasks/README.md#task-readmes) |
+| `environment/`, `tests/`, `instruction.md`, `README.md`, `DESIGN.md` | As the [task template](../../skills/trading-task-design/SKILL.md) |
 
 A task that draws an existing generator touches no shared file: copy a
 task's folder, edit it, and run `mtx task sync`. It writes every list that
@@ -374,11 +379,11 @@ Pick an issue labelled
 [`new task`](https://github.com/lgalabru/machine-trading/issues?q=label%3A%22new+task%22),
 and follow the [`trading-task-design`](../../skills/trading-task-design/SKILL.md)
 skill, which Claude Code loads in this repo. Write the task's README to
-[the template](../../bench/tasks/README.md#task-readmes).
+[the template](../../skills/trading-task-design/SKILL.md).
 
 ### The new-task checklist
 
-A new task's one score is [scoring](../../bench/tasks/README.md#scoring),
+A new task's one score is [scoring](grading.md),
 from day one: its Harbor `reward` is the clamped score, and it isn't
 released until both anchors are ready. Headline scoring requires the
 informed anchor. `mtx task new` scaffolds it that way:
@@ -447,9 +452,11 @@ instruction. `mtx task status <name>` says which steps are done;
 
 ## Release
 
-Choose the next Harbor dataset revision as the product version. Update
+Choose the next semantic product version, independently of Harbor's registry
+revision. New releases use matching source and benchmark versions. Update
 `bench/release.toml`, the CLI package, task metadata, images and leaderboard
-together. `just check-release` checks their agreement. Build the images and run the checks on them
+together, including `leaderboard_file` in `bench/release.toml` and the
+publication plan. `just check-release` checks their agreement. Build the images and run the checks on them
 (`just image && just harbor-checks`), commit, then:
 
 ```sh
@@ -548,10 +555,11 @@ exit statuses and the scope of the check.
 ## Prime publication
 
 The `Release` workflow mirrors the dataset to Prime after Harbor publication.
-The `Bench` workflow mirrors result tables after its `publish` action pushes the
-result manifest. Both call `.github/workflows/prime.yml` as a separate downstream
-job. A Prime failure leaves the Harbor release and result archive intact. Retry
-only the failed Prime job, or dispatch `Publish to Prime` for an existing version.
+The publication acceptance workflow imports missing evaluations after the
+result manifest merges to `main`, then reads back every model and sample.
+`.github/workflows/prime.yml` remains the dataset publisher and manual repair
+entry point. A Prime failure leaves the Harbor release and archive intact.
+Rerun acceptance after correcting the failed stage.
 
 Configure `PRIME_API_KEY` as an environment secret and `PRIME_TEAM_ID` as an
 environment variable in both `release` and `bench`. The key must be allowed to

@@ -12,11 +12,11 @@ container resources. Manual process patches did not survive restart. See the
 ## Decision
 
 We require a no-inference canary on every production worker before admitting an
-18.0.0 or newer benchmark. It exercises actual adapter installation, oracle
+0.18.0 or newer benchmark. It exercises actual adapter installation, oracle
 grading and checkpoint replay against the pinned task images. Its receipt binds
 the source commit, images, capacity and resource profile. We configure verifier
-resources and private checkpoint mounts before startup, leaving agent resources
-unchanged. See [DESIGN](../DESIGN.md#production-benchmark-worker-admission).
+resources and private checkpoint mounts before startup. Verifiers receive
+64 GiB and eight CPUs; agent sandboxes receive 16 GiB. See [DESIGN](../DESIGN.md#production-benchmark-worker-admission).
 
 ## Consequences
 

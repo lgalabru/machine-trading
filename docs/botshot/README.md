@@ -36,13 +36,13 @@ If we choose a design, record the decision in `docs/adr/`, update
 - [The bot host](../../crates/runtime/src/host.rs) runs WebAssembly, or Wasm,
   bots with memory and computing limits. Wasm is a portable program format.
   Its computing allowance is called fuel. It does not run arbitrary GPU models.
-- [Market actors](../actors.md) are simulated traders, including random traders,
+- [Market actors](../reference/actors.md) are simulated traders, including random traders,
   informed traders, hunters and clients that ask for prices. They have simulator
   permissions that competition entrants must not receive.
-- [Scenarios](../scenario-format.md) can include several markets, with limits
+- [Scenarios](../reference/scenario-format.md) can include several markets, with limits
   that depend on the trading venue. Not every simulated trader supports every
   combination of markets.
-- [Runtime controls](../sidecar.md) show how to start, pause and stop strategies.
+- [Runtime controls](../reference/sidecar.md) show how to start, pause and stop strategies.
   They are not yet controls for a simulated match. Their live updates can be
   dropped, so they cannot serve as the official competition record.
 - [Risk and accounting](../DESIGN.md) cover shared transaction-fee limits and
@@ -51,7 +51,7 @@ If we choose a design, record the decision in `docs/adr/`, update
 - The pending RFD 0012 proposes tools for designing strategies. It is not a
   finished service for calling models during trading. It was an unpublished
   local draft when we read it and is not included here.
-- [Scoring](../grading.md) is changing. Each event must choose and record the
+- [Scoring](../reference/grading.md) is changing. Each event must choose and record the
   exact scoring code and settings it uses.
 
 ## Rules shared by the games

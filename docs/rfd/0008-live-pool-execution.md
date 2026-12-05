@@ -3,6 +3,9 @@
 State: discussion
 Authors: Ludovic Galabru · Started: 2026-11-30
 
+Current implementation: [live reference](../reference/live.md). This RFD
+retains its original proposal and open questions; it is not a readiness report.
+
 ## Problem
 
 The runtime can build an atomic route across pools, but hosted pool

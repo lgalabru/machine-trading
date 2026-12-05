@@ -1,13 +1,14 @@
 # Harbor leaderboard
 
-`leaderboard-17.json` defines the public `machine-trading-17`
-leaderboard for `solana-foundation/machine-trading`. It has no rows until
-the full benchmark completes. The shortened trajectory smoke is not a
-leaderboard submission.
+`bench/release.toml` explicitly selects `leaderboard-17.json`, the definition
+for `machine-trading-17`. Its immutable source version is `17.0.0`; the public
+benchmark label is `0.17.0`. Documentation package `0.17.1` is not a new run.
+For future releases, prepare the definition and publication plan before upload.
+A shortened trajectory smoke is never a leaderboard submission.
 
 Publish the dataset before launching the full jobs. Run against
 `solana-foundation/machine-trading@17.0.0`, with the same hidden draw on
-both workers. Verify publication with `python3 -I bench/check_release.py
+all participating workers. Verify publication with `python3 -I bench/check_release.py
 --published`. After publication, associate only its returned immutable digest:
 
 ```sh
@@ -47,3 +48,5 @@ Read the leaderboard back with `harbor hub leaderboard show
 solana-foundation/machine-trading/machine-trading-17 --json` and compare
 every row to the local summary before declaring publication complete.
 Remove "Results pending." from the description when full results exist.
+
+After uploading, run the [publication acceptance workflow](../../docs/reference/development.md#accept-a-benchmark-publication). A successful Harbor upload alone does not verify the other registries or live explorer.

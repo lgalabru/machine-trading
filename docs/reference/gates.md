@@ -4,7 +4,8 @@
 `target/gates/<task>/gates.json` and `gates.md` (`--out` moves it). It exits 1
 if any check fails. Two statuses never fail it. `not run` marks a check
 whose tool isn't in the build or that needs the full run. `inconclusive`
-marks a check whose sample was too small to decide.
+marks a check whose sample was too small to decide. Either produces an
+`incomplete` verdict, not publication certification; see [exit status](#verdict-and-exit-status).
 
 ```sh
 mtx gates flash-crash-nvda --fast   # task files + a one-set, 12-session public ladder
@@ -24,7 +25,7 @@ rungs at once, up to the grader's sixteen bot users.
 | --- | --- | --- |
 | Task files | design, family, reference (the oracle is the reference bot's `lib.rs`), anchor, practice, instruction, README, CI and dataset, lint | `mtx task status` |
 | | every task: both anchors named in its ladder file, the informed bot written; the verifier grades with `--scoring headline` (current as the one score) and the instruction's scoring rules are current; it opts into the probe gate | `mtx task status` |
-| Solvable and fair | the reference makes money on every set (it is the 1.0 line); doing nothing scores 0 | ladder |
+| Solvable and fair | the reference makes money on every set; its headline anchor is 0.5; doing nothing scores 0 | ladder |
 | | the skill ladder keeps its order, on every set and in the bootstrap (fast mode: a task's reference at or past its informed bot is inconclusive; see "Fast mode") | ladder |
 | | the best informed policy makes at least 2x the best non-reading one's graded total, or a $25 floor when every non-reading rung does worse | ladder rungs |
 | | the oracle (the reference) scores skill 1.0, or under scoring 0.5 before the near-breach charge and any breach penalty (`score_raw_before_charge`), with `reward` current's score and no `skill` beside it; the charge, anchored on the informed bot's drawdowns, can take a reference that draws down deeper under 0.5 by design, and is reported beside it, not checked; nop scores 0 under Harbor | full: `just harbor-checks` |

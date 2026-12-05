@@ -8,6 +8,9 @@ For building and running this repository, use [Development](reference/developmen
 
 | Question | Source of truth |
 | --- | --- |
+| How do I use Studio? | [Studio](reference/studio.md) |
+| What does the benchmark measure? | [Methodology](reference/methodology.md) |
+| How does experimental live execution work? | [Live execution](reference/live.md) |
 | How does the system work? | [Design](DESIGN.md) |
 | What are the API contracts and trust boundaries? | [Contracts](CONTRACTS.md) |
 | Why did we choose this design? | [Architecture decisions](#architecture-decision-records) |
@@ -20,6 +23,8 @@ superseded choices. Keep operational descriptions current in the design and
 reference pages rather than rewriting old decisions.
 
 ## Benchmark references
+
+- [Methodology](reference/methodology.md): the experiment, comparability, uncertainty and limits.
 
 - [Scoring migration](reference/scoring-migration.md): migrating older callers.
 - [Grading](reference/grading.md): score definitions, anchors and limitations.
@@ -81,12 +86,13 @@ change a decision, supersede its record rather than editing it.
 | [0028](adr/0028-admit-inventory-and-fees-atomically.md) | Admit inventory and fees atomically | Accepted |
 | [0029](adr/0029-gate-production-benchmarks-on-worker-canaries.md) | Gate production benchmarks on worker canaries | Accepted |
 | [0030](adr/0030-verify-publication-through-readback.md) | Require public readback before accepting a benchmark publication | Accepted |
-
 | [0031](adr/0031-share-declared-balance-observations.md) | Share declared balance observations | Accepted |
-
 | [0032](adr/0032-draw-hidden-scenarios-from-private-seeds.md) | Draw hidden scenarios from evaluator-owned seeds | Accepted |
-
 | [0033](adr/0033-separate-release-tags-from-registry-revisions.md) | Separate release tags from registry revisions | Accepted |
+
+ADR 0031 repairs the duplicate 0016 identifier; the positions decision keeps 0016.
+Historical records remain available with explicit supersession. They are not
+current operational instructions.
 
 ## Requests for discussion
 
@@ -110,3 +116,8 @@ and never reuse a number. Decisions are listed in [Architecture decision records
 | [0010](rfd/0010-leader-aware-transaction-delivery.md) | Leader-aware transaction delivery | Discussion |
 | [0011](rfd/0011-bounded-pumpswap-execution.md) | Bounded PumpSwap execution before graduation trading | Discussion |
 | [0012](rfd/0012-trading-harness-and-model-adaptation.md) | A strategy-design environment evaluated through mtx | Discussion |
+| [0013](rfd/0013-task-evidence-lifecycle.md) | Derive task maturity from revision-bound evidence | Discussion |
+
+RFD 0013 repairs the duplicate 0012 identifier; model adaptation keeps 0012.
+[Bot Shot](botshot/README.md) collects competition proposals, not implemented
+multi-agent competition infrastructure.

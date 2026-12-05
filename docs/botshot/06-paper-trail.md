@@ -6,7 +6,7 @@ Authors: astra · Started: 2026-12-03
 ## What mtx already has
 
 Models read transactions to guess company events, keeping only a small case
-file. mtx's [simulated traders](../actors.md) already include informed traders,
+file. mtx's [simulated traders](../reference/actors.md) already include informed traders,
 decoys and random traders. Some reference bots may be told who these traders
 are. Ordinary detective entries must never receive that list. We still need
 prediction scoring and a way to restart models with only their case file.
