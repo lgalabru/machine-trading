@@ -199,6 +199,7 @@ jobs:
         run: |
           python3 -I bench/test_report.py
           python3 -I bench/harness/test_native_guard.py
+          python3 -I bench/harness/test_x402_solana.py
           python3 -I bench/harness/test_usage_log.py
           python3 -I bench/harness/test_hermes_sessions.py
           python3 -I bench/harness/test_hermes_install.py
