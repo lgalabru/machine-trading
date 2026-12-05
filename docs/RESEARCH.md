@@ -1084,3 +1084,24 @@ This demonstrates the inspection boundary, not live adapter portability.
 We retain existing mandate position/side checks and refuse evidence-heavy
 policies. [ADR 0034](adr/0034-separate-prediction-contracts-from-venues.md)
 records that decision.
+
+## Authored Forecast execution (2026-12-04)
+
+`execute.py` wraps the pinned upstream harness with pre-send admission.
+Surfpool omits simulation accounts that the transaction never loads. We
+only substitute prior state when the address is absent from the serialized
+transaction's account keys; missing evidence for a referenced account fails.
+The shared MTX auditor admits one exact encoded transaction, and confirmed
+balances must equal the simulated balances.
+
+YES settlement exposed the venue's payout argument: opcode 6 takes a u16
+YES payout in basis points. The binary compares it with the resolved issuer
+field at byte 592. NO uses zero; YES uses 10,000. Boolean-like values failed
+with custom error 32. The runner asserts the issuer value before constructing
+the settlement and verifies conserved collateral afterward.
+
+`verify_execution.py` checks both resolutions, all four trade actions,
+quote-only paths, position/side refusal and minimum-output rejection.
+Successful scenarios run twice on isolated local surfpools. The source cache
+is fetched at MTX's full pin, validated before use and published atomically.
+A binary override remains a developer-supplied trust boundary.

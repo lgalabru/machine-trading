@@ -1,0 +1,43 @@
+{
+  "schema": "mtx-prediction-scenario-1",
+  "venue": "forecast-pmm",
+  "name": "forecast-reversal",
+  "description": "Buy YES at 40%, then buy NO after YES rises to 70%; NO resolves. Synthetic historical round.",
+  "resolution": "no",
+  "mandate": {
+    "version": "v0.1.0",
+    "universe": [
+      {
+        "instrument": "forecast-pmm:spot:2dEbRbnobhptRe17X98vmaksED74ccmhsBLbQf5G1hnu",
+        "max_position": 10,
+        "sides": [
+          "buy",
+          "sell"
+        ]
+      },
+      {
+        "instrument": "forecast-pmm:spot:GbEkiPeqYQ9kg2i42REJPrSjrAMHYw9ELYRdPtquSWsd",
+        "max_position": 10,
+        "sides": [
+          "buy",
+          "sell"
+        ]
+      }
+    ],
+    "limits": {}
+  },
+  "steps": [
+    {
+      "action": "buy_yes",
+      "yes_price_ppm": 400000,
+      "amount_atoms": 2000000,
+      "minimum_output_atoms": 1
+    },
+    {
+      "action": "buy_no",
+      "yes_price_ppm": 700000,
+      "amount_atoms": 1000000,
+      "minimum_output_atoms": 1
+    }
+  ]
+}

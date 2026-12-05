@@ -91,7 +91,13 @@ const SCENARIOS: &str = "scenarios";
 /// The studio's own state in the workspace: the agent picked.
 const SETTINGS: &str = ".mtx/studio.json";
 /// Files the server pushes to the page when they change on disk.
-const WATCHED: &[&str] = &["src", SCENARIOS, "Cargo.toml"];
+const WATCHED: &[&str] = &[
+    "src",
+    SCENARIOS,
+    "predictions",
+    "prediction-runs",
+    "Cargo.toml",
+];
 
 pub struct StudioOptions<'a> {
     pub dir: &'a Path,
@@ -132,6 +138,7 @@ pub async fn studio(options: StudioOptions<'_>) -> Result<()> {
     let task = crate::bot::resolve_task(&root, options.task)?;
     let snapshot = crate::bot::task_snapshot(&root, &task)?;
     seed_scenarios(&dir)?;
+    seed_predictions(&dir)?;
     seed_agents(&dir)?;
     let (events, _) = broadcast::channel(4096);
     let studio = Arc::new(Studio {
@@ -234,6 +241,31 @@ pub(crate) fn builtin_scenario(name: &str) -> Option<&'static [u8]> {
     ASSETS
         .get_file(format!("scenarios/{name}.json"))
         .map(|f| f.contents())
+}
+
+fn seed_predictions(dir: &Path) -> Result<()> {
+    for folder in ["predictions", "prediction-runs"] {
+        let path = dir.join(folder);
+        std::fs::create_dir_all(&path)?;
+        if !path.canonicalize()?.starts_with(dir) {
+            bail!("prediction directories must stay inside the workspace");
+        }
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join("predictions/example.json"))
+    {
+        Ok(mut file) => std::io::Write::write_all(
+            &mut file,
+            include_bytes!("../../core/src/prediction/fixtures/scenario.json"),
+        )?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            // Preserve the operator's authored example, including concurrent edits.
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
 }
 
 /// A workspace without an `AGENTS.md` gets the starter's: the rules the
@@ -534,15 +566,27 @@ async fn handle(studio: &Arc<Studio>, command: &str, args: &Value) -> Result<Val
         "composer/history" => Ok(json!({
             "messages": studio.agent.lock().unwrap_or_else(|e| e.into_inner()).history.clone(),
         })),
+        "prediction/scenario" => {
+            let path = prediction_path(studio, &str_arg("path")?)?;
+            Ok(serde_json::to_value(crate::prediction::scenario(&path)?)?)
+        }
+        "prediction/run" => {
+            let path = prediction_path(studio, &str_arg("path")?)?;
+            let output = studio
+                .dir
+                .join("prediction-runs")
+                .join(format!("{}.json", uuid::Uuid::new_v4()));
+            let parent = output
+                .parent()
+                .context("prediction output has no parent")?
+                .canonicalize()?;
+            if !parent.starts_with(&studio.dir) {
+                bail!("prediction output must stay inside the workspace");
+            }
+            crate::prediction::execute(&path, &output).await
+        }
         "prediction/read" => {
-            let name = str_arg("path")?;
-            if name.len() > mtx_core::prediction::TEXT_BYTES_MAX {
-                bail!("prediction path is too long");
-            }
-            let path = studio.path(&name)?.canonicalize()?;
-            if !path.starts_with(&studio.dir) {
-                bail!("prediction replay must be inside the workspace");
-            }
+            let path = prediction_path(studio, &str_arg("path")?)?;
             crate::prediction::read(&path)
         }
         "file/read" => {
@@ -565,6 +609,10 @@ async fn handle(studio: &Arc<Studio>, command: &str, args: &Value) -> Result<Val
                     body: json!({ "conflict": true, "version": version(&current), "text": current }),
                 }
                 .into());
+            }
+            if rel.starts_with("predictions/") && rel.ends_with(".json") {
+                let plan: mtx_core::prediction::scenario::Scenario = serde_json::from_str(&text)?;
+                crate::prediction::validate_scenario(&plan)?;
             }
             if rel.starts_with(&format!("{SCENARIOS}/"))
                 && rel.ends_with(".json")
@@ -668,6 +716,17 @@ async fn handle(studio: &Arc<Studio>, command: &str, args: &Value) -> Result<Val
         }
         other => bail!("unknown command {other}"),
     }
+}
+
+fn prediction_path(studio: &Studio, name: &str) -> Result<PathBuf> {
+    if name.len() > mtx_core::prediction::TEXT_BYTES_MAX {
+        bail!("prediction path is too long");
+    }
+    let path = studio.path(name)?.canonicalize()?;
+    if !path.starts_with(&studio.dir) {
+        bail!("prediction file must be inside the workspace");
+    }
+    Ok(path)
 }
 
 /// The workspace's files the page may open: sources and scenarios.
@@ -1597,7 +1656,10 @@ When a message carries an image, the image is the market the person means, even 
 When you're asked about a situation (a market described, or a screenshot of a chart):
 1. Reproduce it as a new scenario, named after it: a chart of NVDA falling into earnings is `nvda-earnings-selloff`, and its description names NVDA and the day. Copy the chart, not its gist: read the line at 20 to 40 points along the session (the opening move, each leg and bounce, the low, where it closes) and make each a waypoint, with each level as the chart has it. The sizes are the chart's: read them off its price axis; when it has none, find the day's real move (the ticker's open, low and close; search the web if you can) and scale the line to it. Say where the numbers came from. Check the scenario. The page switches to it when you create it.
 2. Run the current strategy on it, then change src/lib.rs for it, run it again, and run it on the other scenarios to show what the change costs there.
-3. Teach as you answer: the person wants to understand the market, not just get a bot. Open with what the chart shows and why markets do that (who is selling, why bounces fail, what an earnings date does to positioning), in plain words with the chart's own numbers. Then the idea that trades it and why it works here; what the strategy made, step by step at the moments that matter; when the same idea loses (the day that looks like this and isn't). Keep changes small and explained; each message may carry the page's context (the open file, the scenario, the step on screen, the last build's errors)."#,
+3. Teach as you answer: the person wants to understand the market, not just get a bot. Open with what the chart shows and why markets do that (who is selling, why bounces fail, what an earnings date does to positioning), in plain words with the chart's own numbers. Then the idea that trades it and why it works here; what the strategy made, step by step at the moments that matter; when the same idea loses (the day that looks like this and isn't). Keep changes small and explained; each message may carry the page's context (the open file, the scenario, the step on screen, the last build's errors).
+
+{prediction}"#,
+        prediction = include_str!("studio/prediction-authoring.md"),
         dir = studio.dir.display(),
         task = studio.task,
         marks = held_marks(&studio.snapshot),
@@ -1621,10 +1683,14 @@ fn held_marks(task_snapshot: &Path) -> String {
 
 /// The workspace's scenario files, and when each last changed.
 fn scenario_times(dir: &Path) -> HashMap<String, Option<SystemTime>> {
-    scenario_names(dir)
+    workspace_files(dir)
         .into_iter()
+        .filter(|name| {
+            (name.starts_with("scenarios/") || name.starts_with("predictions/"))
+                && name.ends_with(".json")
+        })
         .map(|name| {
-            let modified = std::fs::metadata(dir.join(SCENARIOS).join(format!("{name}.json")))
+            let modified = std::fs::metadata(dir.join(&name))
                 .and_then(|m| m.modified())
                 .ok();
             (name, modified)
@@ -1641,10 +1707,15 @@ fn broken_scenarios(
         .into_iter()
         .filter(|(name, at)| before.get(name) != Some(at))
         .filter_map(|(name, _)| {
-            let path = dir.join(SCENARIOS).join(format!("{name}.json"));
-            Scenario::load(&path)
-                .err()
-                .map(|error| (format!("{SCENARIOS}/{name}.json"), format!("{error:#}")))
+            let path = dir.join(&name);
+            let checked = if name.starts_with("predictions/") {
+                crate::prediction::scenario(&path).map(|_| ())
+            } else {
+                Scenario::load(&path)
+                    .map(|_| ())
+                    .map_err(anyhow::Error::from)
+            };
+            checked.err().map(|error| (name, format!("{error:#}")))
         })
         .collect()
 }
@@ -2083,5 +2154,50 @@ mod tests {
             assert_eq!(agent_named(agent_id(agent)), Some(agent));
         }
         assert_eq!(discover_agents().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod prediction_authoring_tests {
+    use super::*;
+
+    fn workspace() -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("mtx-studio-prediction-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).expect("workspace");
+        path.canonicalize().expect("canonical workspace")
+    }
+
+    #[test]
+    fn authored_prediction_errors_reach_the_composer_repair_loop() {
+        let dir = workspace();
+        seed_predictions(&dir).expect("seed");
+        assert!(broken_scenarios(&dir, &HashMap::new()).is_empty());
+        let path = dir.join("predictions/example.json");
+        let mut plan: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("JSON");
+        plan["steps"][0]["action"] = "invented_action".into();
+        std::fs::write(&path, plan.to_string()).expect("write invalid agent output");
+        let broken = broken_scenarios(&dir, &HashMap::new());
+        assert_eq!(broken.len(), 1);
+        assert_eq!(broken[0].0, "predictions/example.json");
+        seed_predictions(&dir).expect("reopen workspace");
+        assert_eq!(
+            std::fs::read_to_string(path).expect("read"),
+            plan.to_string()
+        );
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prediction_seed_refuses_symlinked_output_directories() {
+        let dir = workspace();
+        let outside = workspace();
+        std::os::unix::fs::symlink(&outside, dir.join("prediction-runs")).expect("symlink");
+        assert!(seed_predictions(&dir).is_err());
+        assert!(!outside.join("example.json").exists());
+        std::fs::remove_dir_all(dir).expect("cleanup workspace");
+        std::fs::remove_dir_all(outside).expect("cleanup outside");
     }
 }

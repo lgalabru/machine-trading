@@ -143,7 +143,7 @@ def document(accounts, pool, fixture, frames):
     }
 
 
-def run_replay(source, binary):
+def run_replay(source, binary, lifecycle=None):
     upstream = module("forecast_upstream_replay", source / "replay.py")
     snapshot = {}
     for name in ["fixture.snapshot.json.gz", "venue.snapshot.json.gz"]:
@@ -164,7 +164,11 @@ def run_replay(source, binary):
             run.mkdir()
             results.append(
                 upstream.replay(
-                    str(binary), run, path, False, str(Path(__file__).resolve())
+                    str(binary),
+                    run,
+                    path,
+                    False,
+                    str(lifecycle or Path(__file__).resolve()),
                 )
             )
         assert results[0] == results[1], "recorded traces differ across fresh runs"

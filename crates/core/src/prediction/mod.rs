@@ -4,6 +4,8 @@
 //! where its outcome tokens trade. A router is only a transport choice; it never
 //! replaces either identity in a mandate. Recorded evidence is not live authority.
 
+pub mod scenario;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{

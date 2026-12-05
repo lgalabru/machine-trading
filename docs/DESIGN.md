@@ -949,8 +949,30 @@ bounded CLI validator and shared mandate auditor. Recorded mode does not
 start a surfnet, authorize transactions or turn a debug file into a live
 strategy. Default scenario play remains the existing Phoenix workflow.
 Unsupported audit evidence is visible as incomplete. Live prediction
-execution and a prediction benchmark family remain separate work.
+execution and a prediction benchmark family remain separate work. Authored
+offline execution is described below.
 
 See [contracts](CONTRACTS.md#prediction-replay-evidence), the
 [venue profile](../specs/venues/jupiter-forecast.md), and
 [ADR 0034](adr/0034-separate-prediction-contracts-from-venues.md).
+
+### Authored prediction execution
+
+Studio's composer distinguishes perps from prediction requests using its
+market-kind context and a dedicated prediction authoring contract. It writes
+validated plans in `predictions/`; new plans switch the market panel to a
+prediction preview. The Run prediction action executes the selected plan,
+and measured output in `prediction-runs/` drives the shared widget. Existing
+Phoenix scenario authoring and strategy execution remain separate.
+
+`prediction::scenario::Scenario` is venue-independent. CLI adapter dispatch
+owns Forecast's price, transfer, policy and fixture-identity limits. The
+executor wraps the pinned upstream harness, freezing the supplied plan and
+checking simulated balances with the same MTX binary's mandate auditor before
+sending each exact transaction once. It compares confirmed balances afterward
+and repeats on another fresh local Surfpool. Studio admits one runner per
+process; subprocesses, plans and diagnostics have explicit bounds.
+
+This is offline protocol execution with fixture identities. It does not add
+live Jupiter routing or a prediction WASM strategy interface. See
+[ADR 0035](adr/0035-admit-offline-prediction-trades-from-simulation.md).
