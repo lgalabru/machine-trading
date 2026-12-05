@@ -69,7 +69,7 @@ change a decision, supersede its record rather than editing it.
 | [0016](adr/0016-separate-positions-from-interaction-endpoints.md) | Separate positions from interaction endpoints | Accepted |
 | [0017](adr/0017-use-one-benchmark-scorer.md) | We support one benchmark scorer | Accepted |
 | [0018](adr/0018-quote-host-exits-on-the-control-path.md) | Quote host exits on the control path | Accepted |
-| [0019](adr/0019-align-product-and-harbor-release-identities.md) | Align product and Harbor release identities | Accepted |
+| [0019](adr/0019-align-product-and-harbor-release-identities.md) | Align product and Harbor release identities | Superseded by 0033 |
 | [0020](adr/0020-cache-pinned-hermes-source-per-worker.md) | Cache pinned Hermes source per benchmark worker | Accepted |
 | [0021](adr/0021-reuse-component-baselines-with-their-evidence.md) | Reuse component baselines with their evidence | Accepted |
 | [0022](adr/0022-drive-grading-sessions-on-bounded-cpu-workers.md) | Drive grading sessions on bounded CPU workers | Accepted |
@@ -85,6 +85,8 @@ change a decision, supersede its record rather than editing it.
 | [0031](adr/0031-share-declared-balance-observations.md) | Share declared balance observations | Accepted |
 
 | [0032](adr/0032-draw-hidden-scenarios-from-private-seeds.md) | Draw hidden scenarios from evaluator-owned seeds | Accepted |
+
+| [0033](adr/0033-separate-release-tags-from-registry-revisions.md) | Separate release tags from registry revisions | Accepted |
 
 ## Requests for discussion
 

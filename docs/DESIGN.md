@@ -1,19 +1,57 @@
 # Design
 
+Machine Trading shares a strategy component and market runtime across research,
+benchmark evaluation and experimental live execution. These modes share code,
+but their evidence and authority differ.
+
+| Mode | Entry point | What it establishes |
+| --- | --- | --- |
+| Studio | `mtx studio --bot-path <directory>` | Interactive editing, builds and scenario replay; no hidden benchmark certification |
+| Benchmark | `just bench`, Harbor and `mtx grade` | Submitted artifact behavior on evaluator-seeded hidden sessions |
+| Live | Embedded runtime, Geyser feed and `mtx live --socket <path>` | Experimental execution under configured mandates, funded setup and durable risk admission |
+| Publication | `just publication <version>` | Registry and explorer readback; no new inference or trading |
+
+Start with [Studio](reference/studio.md), [benchmark methodology](reference/methodology.md)
+or [live execution](reference/live.md). Exact wire and persistence rules live in
+[CONTRACTS](CONTRACTS.md). The [documentation index](README.md) distinguishes
+current behavior, decisions, research and proposals. Neither simulation scores
+nor imported Prime evaluations establish live profitability or hosted parity.
+
+The principal implementation boundaries are `mtx-core` for contracts and pure
+accounting, `mtx-kit` for strategy helpers and venue/chain clients, `mtx-runtime`
+for components and live hosting, `mtx-grader` for scenarios and scoring, and
+`mtx-cli` for commands, Studio and review. `bench/harness` adapts Harbor and keeps
+provider credentials and private verification evidence outside agent sandboxes.
+Operator policy, wallet identities and deployment evidence stay outside this repo.
+
+## Studio research loop
+
+Studio resolves a bot crate and task snapshot, seeds editable practice scenarios,
+and serves its editor and WebSocket control API. Builds compile the strategy;
+launch starts an isolated simulation session with pause, step, restart and replay.
+The composer can invoke an installed coding agent against the workspace. It is
+not the benchmark's isolated agent environment or the live control socket.
+
+Loopback is the default. Off-loopback access requires the generated bearer token;
+this is an editor with local file and agent access, not a public hosted service.
+See [Studio operations](reference/studio.md) and the implementation in
+[`studio.rs`](../crates/cli/src/studio.rs).
+
 ## Release identity
 
-`bench/release.toml` names the product release and its independently versioned
-build tools. The `mtx` CLI, task metadata, image tags, Harbor dataset tag and
-leaderboard use the product version. `just check-release` checks those copies
-before CI, release publication and benchmark launch. Library crate versions
-describe their Rust APIs and do not name benchmark releases.
+`bench/release.toml` pins the CLI/task/image release and independent build tools.
+`just check-release` checks those copies and the explicitly named leaderboard
+schema. Library crate versions describe Rust APIs, not benchmark results.
+Harbor's numeric revision is registry provenance, not our semantic version.
+Publication resolves the explicit tag and verifies every immutable task digest.
 
-Harbor assigns a monotonically increasing dataset revision and exposes revision
-17 as `17.0.0`. Product release 17.0.0 skips the unpublished 0.15 and 0.16 labels
-to match that revision. Historical tags remain unchanged. Publication applies
-the explicit product tag to the content being uploaded and verifies the returned
-revision and every task digest. A leaderboard is associated with that immutable
-dataset digest, never with an arbitrary `latest` revision.
+The current source release remains `17.0.0`; its corrected public benchmark
+label is `0.17.0`. Archives and task images retain their original identities.
+The `0.17.1` registry documentation patch does not represent another run.
+`bench/publications/0.17.0.json` records all destination versions. New releases
+use the same benchmark and source version, starting with `0.18.0`. See
+[publication acceptance](#benchmark-publication-acceptance) and
+[ADR 0033](adr/0033-separate-release-tags-from-registry-revisions.md).
 
 ## Task authoring
 
@@ -24,7 +62,7 @@ Instrument/mandate support, teaching guides, ladder evaluation, agent trials and
 execution parity are explicit reviews that cannot pass merely because a file
 exists. Deployment evidence belongs to the separate operating lifecycle. The
 [process reference](../skills/trading-task-design/references/task-process.md)
-defines the deliverables. [RFD 0012](rfd/0012-task-evidence-lifecycle.md)
+defines the deliverables. [RFD 0013](rfd/0013-task-evidence-lifecycle.md)
 proposes separate task maturity, operating evidence and freshness dimensions;
 no maturity badge or evidence verifier is implemented yet.
 
@@ -32,14 +70,351 @@ Repository skills live in `skills/`. `.claude/skills` is a relative symlink
 to that directory, so Claude discovers the same files without separate copies.
 Edit and add skills at the canonical root path.
 
-## PumpSwap execution proposal
+## Benchmark release and publication
 
-PumpSwap execution is planned, not implemented. The first milestone is a
-bounded buy and sell on a pinned Surfpool fixture, before trading across
-graduation. [RFD 0011](rfd/0011-bounded-pumpswap-execution.md) defines the
-scope; the [validation guide](reference/pumpswap-validation.md) defines the evidence
-needed before enabling an adapter. The existing mandate schema is
-unchanged. Execution requirements complement its outcome limits.
+The release workflow builds runtime, development and agent images for amd64 and
+arm64. Publication pins task images by digest and publishes the Harbor dataset.
+A benchmark consumes a released dataset. Agents develop their artifacts in an
+environment separate from hidden verification. The evaluator supplies the hidden
+seed; it is excluded from agent inputs and published artifacts.
+
+```mermaid
+flowchart LR
+    A[Release tag] --> B[Build and pin images]
+    B --> C[Publish Harbor dataset]
+    C --> D[Run benchmark trials]
+    D --> E[Verify submitted artifacts]
+    E --> F[Publish results to Hugging Face]
+    F --> G[Merge result manifest and rebuild explorer]
+```
+
+Release and benchmark publication have approval gates. A constrained SSH
+dispatcher runs benchmark jobs; API keys stay outside the agent environment.
+[ADR 0002](adr/0002-bench-machine-over-ssh.md) records the dispatcher decision.
+[Development](reference/development.md#automation) owns the commands, environment setup
+and operational instructions. The executable definitions are
+[release.yml](../.github/workflows/release.yml),
+[bench.yml](../.github/workflows/bench.yml) and
+[the dispatcher](../ops/bench/bench-dispatch).
+
+## Production benchmark worker admission
+
+For releases starting with `0.18.0`, batches containing Hermes models select
+`WorkerEnvironment` for Docker and
+`CachedVerifier` for both original and artifact-only grading. The worker profile
+requests eight CPUs and 64 GiB per verifier. Admission reserves one quarter of
+host CPU and RAM for agents and host services, checks cgroup limits, and rejects
+oversubscription. A shared bounded permit is acquired before verifier startup.
+Agent sandboxes receive 16 GiB, up from the 17.0.0 image
+limit of 6 GiB, and retain their published CPU count. They receive no private
+checkpoint mount. A pool refuses conflicting profiles instead of changing live
+limits. Execution, resource-queue and environment-startup budgets are separate.
+
+`WorkerEnvironment` mounts a private persistent checkpoint directory only in
+verifiers. Regrades name the original attempt's checkpoint namespace. Component
+checkpoint keys validate every scoring input; native anchors still run fresh.
+Checkpoint files are outside public trial artifacts and are never uploaded.
+
+`just bench-canary <private-output>` installs the real pinned Hermes adapter,
+runs an oracle attempt on every task, and regrades those saved artifacts. It
+requires identical scores and unchanged completed checkpoint records. It makes
+no inference calls. Proxy and lifecycle failure tests run in the same installed
+Harbor interpreter. The receipt names the exact commit, images and worker profile.
+A canary is never an eligible public benchmark result.
+
+Before paid attempts, `preflight.py` checks Docker, Compose, Buildx, local pinned
+images, installed Rust and Harbor, published task digests, selected model routes,
+agent headroom and Harbor/Hugging Face credentials. It requires a matching canary
+receipt no older than seven days. This expiry gates new admission, not an active
+run's continuation. The receipt is retained beside the batch plan. A canary for
+unreleased `0.18.0` images has not been run merely because these helpers pass unit
+tests. The real receipt is a required release acceptance artifact.
+
+## Benchmark scheduling and baseline reuse
+
+Harbor's total trial limit includes installation, model execution and verification.
+`just bench` accepts separate `agents`, `cached` and `grading_slots` arguments.
+For example, six total slots and three agent slots let grading overlap model work.
+The legacy cached profile and the production worker profile differ in resources.
+Neither reduces attempts, hidden sessions or the agent time budget. The
+[production profile](#production-benchmark-worker-admission) overrides sandbox
+resources before startup for qualifying releases.
+
+With `cached=1`, `mtx_verifier:CachedVerifier` limits grading across jobs on the same
+worker using file locks. Operators must use the same cache root and slot limit for
+those jobs; conflicting limits are refused. Change the stored `grading-slots`
+setting only after all jobs using the cache have stopped. Twenty-four graders at four CPUs reserve 96 logical CPUs; choose a
+smaller limit on smaller workers. The legacy cached profile gives each verifier 12 GiB, enough
+for four sessions under the grader's conservative memory accounting. Agent
+containers retain their task resources. Existing runs can use
+`bench/harness/verifier_resources.py BATCH --hours 48` to raise only that batch's
+verifier memory without restarting trials. A phase already running keeps the worker
+count it chose at startup, so this watcher alone cannot accelerate that phase.
+New verifiers need the larger limit before grading begins. Each adjustment is
+recorded in the batch.
+
+The grader drives each admitted session on Tokio's blocking thread pool. This
+lets CPU work in separate sessions run concurrently while the async runtime
+serves RPC and timers. The existing `--jobs`, bot-user and memory limits bound
+admission. We create owned inputs only when a worker slot opens. Completion
+order does not change scenario order, key derivation or scoring. Early stopping
+cancels and joins admitted workers before another grading phase begins. Cleanup
+has a two-minute deadline; exceeding it fails the grade. Dropping a grade also
+signals cancellation to its workers.
+
+Component anchors can reuse `--anchors-out` results through `--anchors-from`.
+A private worker cache keys entries by task configuration, test script and hidden
+seed digest. The grader independently verifies its executable, snapshot, drawn
+scenarios, seed, anchor components and scoring mode. An incompatible cache fails;
+it never silently supplies another baseline. Native-process anchors still run
+fresh because their complete execution identity is not supported by this format.
+Native anchors in source release `17.0.0` include flash crash, funding carry
+and weekend gap.
+
+The first successful grade saves the anchor data and complete reference/informed
+trajectories and logs. Later grades restore that evidence into their own results.
+A digest manifest detects corrupted or missing evidence. Agent containers never
+receive the cache or a mount of its directory. Only the separate verifier receives
+anchor data. Cold misses compute independently. Writers lock only while publishing a
+validated cache entry; warm readers grade concurrently.
+Queue waits have separate bounds and do not consume the original grading deadline.
+The outer Harbor timeout includes that waiting allowance.
+Per-trial `verifier/cache.json` records reuse and resources without publishing secrets.
+
+Managed jobs finalize each completed Hermes attempt before admitting its
+replacement. The finalizer retains the original result and atomically syncs
+usage, trajectory and completion records. Missing trajectory evidence drains
+admission after already-active work finishes, without rerunning the paid agent.
+Job cost aggregates are refreshed from the finalized trial records.
+
+Scheduling overrides apply when a Harbor job starts. An existing job does not
+reload its configuration file. We do not interrupt paid model work to apply them.
+
+Artifact-only recovery can select
+`pinned_grader_verifier:PinnedGraderVerifier` with explicit `grader_path`,
+`grader_sha256` and `grader_revision` arguments. This verifies the executable
+before upload and after installation in the separate verifier, then records
+both original and replacement hashes in `verifier/grader-override.json`.
+Published images and source attempts remain unchanged. Baseline caches are
+separated by executable hash. Recovery must establish score and trajectory
+parity before selecting a replacement; the adapter verifies identity, not
+semantic equivalence. Harbor retains the source agent output and cost record.
+
+The proxy syncs a request intent before forwarding each paid call. It requires
+an attempt identity and records completion, HTTP failure or interruption under
+the same call ID. Provider request IDs are retained without request bodies or
+credentials. A disconnected client does not discard the upstream usage trailer.
+An unfinished intent remains an unknown charge. Duplicate and corrupt ledger
+records fail validation instead of silently changing cost coverage.
+
+The proxy usage ledger preserves recorded API spend even when some responses
+carry no price. Trial metadata records the reported subtotal and priced and
+unpriced call counts. A complete trial cost remains absent until every call
+is priced. The benchmark viewer shows incomplete model totals as lower bounds
+and reports trial coverage. These amounts exclude infrastructure costs.
+
+Artifact recovery can select `recovery_verifier:RecoveryVerifier` with explicit
+`workers` and `execution_timeout_sec` limits. This adapter verifies the container
+CPU and memory allocation, pins the grader by digest, and changes only the two
+session-concurrency arguments in the bundled test script. It runs each grade
+independently, without baseline-cache locks. Its execution budget is explicit
+and bounded at 24 hours; the normal verifier keeps the published task budget.
+An audit records the binary, script hashes, worker count and recovery budget.
+Recovery selection checks missing verifier results and trial logs as well as
+the top-level exception: an earlier agent error can mask a later grading timeout.
+
+## Bounded verifier execution
+
+The Harbor adapter records grading status separately from agent status. Managed
+jobs reject an outer verifier deadline shorter than execution plus cleanup.
+Cold baseline-cache misses compute independently. Only publishing a validated
+cache entry holds its lock; no grade waits behind another full grade.
+
+## Resumable component grading
+
+`MTX_SESSION_CHECKPOINT_DIR` enables private, durable session checkpoints.
+The caller supplies a persistent directory with mode `0700`, outside agent
+mounts and published trial artifacts. A completed component session records its
+full report, timeline and bot log through an atomic, synced write. A restarted
+grade with identical inputs restores that session. Incomplete writes are ignored;
+corrupt completed records fail the grade. Native process anchors still run fresh.
+
+Checkpoint identity covers the grader executable, snapshot, component, private
+key derivation identity, scoring rules, scenario, session index and latent input.
+Observers and external turn hosts are rejected because replaying a stored result
+would skip their effects. A namespace lock rejects concurrent writers. Existing
+running graders are not retrofitted with checkpoints.
+
+## Benchmark drain and resume
+
+New `just bench` runs use `managed_job.py` around pinned Harbor 0.25.0.
+`just bench-drain BATCH` closes admission. Each admitted trial finishes its
+agent, verifier, artifact collection and existing retry policy. Waiting
+verification remains part of that admitted trial. Nothing is killed to meet a
+drain deadline. `just bench-status BATCH` reports active and pending work.
+
+The dispatcher creates at most the configured number of trial tasks. It records
+an atomic original trial plan before admission, and checkpoints lifecycle state
+separately from Harbor's results. A drained job retains an unset `finished_at`;
+we do not publish partial work as a completed job. SIGINT and SIGTERM request
+this same drain, including repeated signals. The batch launcher keeps its API
+proxy alive until its jobs exit.
+
+`just bench-resume BATCH` runs on the same worker and matching checkout. It
+restores the original evaluation seed, proxy address, task configuration and
+pending trial names. Fresh proxy credentials are issued only to resumed agents.
+Completed trial records, including failures, are retained without rerunning
+model work. Existing trajectories and costs are not rewritten or counted again.
+The resumed batch is scanned for provider-key leaks before its scan marker is
+renewed. Reporting and publication remain separate commands after resume.
+
+An exclusive job lock rejects overlapping runners. Changed plans, incomplete
+trial records and missing batch jobs are errors, never a reason to delete
+artifacts. Forced kills and machine failures cannot finish active work; resume
+refuses such incomplete records for explicit recovery. This is checkpointing
+between trials, not inside a model call or simulation session.
+
+The current legacy launchers and standalone recovery scripts do not acquire
+these controls retroactively. Drain refuses an unmanaged batch. We leave them
+running until an explicit, separately validated migration. Passing `0` for the
+final `graceful` recipe argument retains the legacy launcher for operators that
+need it.
+
+## Benchmark harness installation
+
+Hermes installation uses a pinned source archive cached once per worker under
+an exclusive lock. Each trial receives a fresh copy, verifies its digest and
+Git commit, then runs the pinned installer's dependency and configuration
+stages. We do not clone GitHub from every trial. The cache contains public
+source and the verified installer only, never sessions, credentials or a
+previous trial's home.
+
+## Canonical benchmark generation
+
+Scenario fingerprints include a fixed draw of generated scenarios. Floating
+point math in that draw can differ across operating systems. We generate and
+check canonical fingerprints on Linux, the verifier's platform. `mtx task sync`
+refuses changed fingerprints on other hosts before writing any generated file.
+Local tests still check the other generated files. Linux CI checks all files.
+
+## One benchmark scorer
+
+The benchmark uses one formula with two purposes. Headline scores require
+reference and informed anchors. Diagnostic scores may substitute an analysis
+ceiling but cannot certify a task. The type separates those choices before
+scoring begins. Session aggregation does not compute a fallback reward.
+Reports and rescoring use the same scorer and retain a scoring-spec hash.
+See the [contract](CONTRACTS.md#scoring) and [migration](reference/scoring-migration.md).
+
+Submission is separate from execution. The runtime keeps a submitted signature
+while awaiting a receipt, and never counts it as landed merely because the
+transport accepted it. Gate verdicts similarly separate absent failure from
+complete evidence: missing checks produce `incomplete`. Fast ladder checks also report an
+inconclusive order when the sample does not establish a reversal at 95%
+confidence. Full ladders retain their strict ordering requirement.
+
+## Prime benchmark publication
+
+Harbor remains the task registry and evaluation runner. Prime mirrors its
+immutable dataset releases and the public result tables. The release workflow
+publishes a Verifiers adapter after Harbor succeeds. The bench publication
+acceptance workflow imports missing results after the manifest reaches `main`.
+Neither operation runs inference, training or benchmark compute.
+
+`ops/prime/publish.py` binds the Prime package version to the Harbor dataset
+digest. Result imports validate task digests, trial counts and mean rewards
+against the published release manifest. Samples contain original task prompts,
+stable task IDs, rollout numbers, rewards and provenance. Full conversations
+and artifacts remain in the existing public result archive and review links.
+
+Each import has a content-derived identity. Retries discover and verify existing
+records before enabling public leaderboard visibility. Partial uploads fail
+without appending duplicate samples. Workflow concurrency serializes publishers;
+local operators must likewise run only one publisher at a time. Existing Prime
+versions with a different dataset digest fail instead of being overwritten.
+See [publication operations](reference/development.md#prime-publication).
+
+## Public benchmark release labels
+
+The public release 0.17.0 was initially published under `17.0.0`. The viewer
+and dataset card display `0.17.0`; existing review URLs, archive addresses and
+raw provenance retain `17.0.0`. Relabeling does not rewrite graded evidence.
+Dataset cards render recorded `score` values for current score generations and
+`skill` ratios for legacy v1 reports. Zero is a valid score, not missing data.
+
+Prime publication accepts a public package version separately from an explicit
+source version. It resolves the source in Harbor and verifies the published
+wheel's digest against it. Imported evaluation metadata retains both versions;
+a relabeled destination has its own idempotency key. Existing imports without
+a relabel keep their original keys.
+
+## Registry documentation
+
+Registry pages lead with the GitHub light/dark banner, a shared introduction and
+links to the repository and benchmark explorer. `bench/cards/header.md` is the
+shared text; Harbor and Prime READMEs carry that introduction, while the results
+card includes it at generation time. `bench/cards/results.md` contains the
+results-specific introduction. The Prime publisher retains its package README
+and appends immutable source provenance instead of replacing the README.
+
+The 0.17.1 Harbor/Prime documentation patch does not create a new benchmark run.
+Results remain 0.17.0. Harbor's documentation revision has the same seven task
+digests; Prime's package retains the original taskset module and dependencies.
+
+Prime evaluation imports distinguish the benchmark version, immutable source
+version and destination package version. A documentation patch can therefore
+receive the completed benchmark without relabeling its results. Trial rewards
+remain unchanged. Prime's mean trial reward is distinct from the official
+`benchmark_score`, which averages recorded task scores after task-level raw
+aggregation and clamping. Both are retained, with the per-task scores in metadata.
+
+
+## Benchmark publication acceptance
+
+A result archive upload is not a completed publication. We commit a version map
+in `bench/publications/<public-version>.json` before uploading. It names the
+immutable source release, Prime package, Harbor documentation revision and
+leaderboard. New benchmark and source versions must match. Only the historical
+`17.0.0` archive maps to public `0.17.0`; documentation packages may have a patch
+version without changing the measured task digests.
+
+`ops/publication/run.py` reads the pinned result table and verifies Harbor task
+pins and scores, the generated Hugging Face card, every Prime model and sample,
+and the live Pages data and viewer. The official score remains the mean of
+clamped task means. Prime's native mean trial reward is checked separately.
+Missing cost data stays missing and must agree with the immutable source.
+
+Each stage writes an atomic receipt. Completion requires all five stages.
+Reruns revalidate remote evidence and reuse existing evaluations. Repair mode
+refreshes the generated card and imports missing Prime evaluations. It never
+starts inference. Missing Harbor publication or conflicting immutable evidence
+fails acceptance and needs an explicit corrected publication plan. We do not
+silently replace measured evidence or mutate immutable package versions.
+
+The protected `Benchmark publication acceptance` workflow runs after relevant
+main changes and successful Specs deployments. Receipts are retained as CI
+artifacts. Pages keeps an in-progress deployment alive and caches exported data
+by manifest and exporter inputs. UI changes refresh the viewer over that cache
+and validate the export before deployment. A first cache miss still rebuilds
+historical exports. This pipeline does not implement distributed trial claims
+or replace worker-level graceful drain and resume.
+
+See [ADR 0030](adr/0030-verify-publication-through-readback.md).
+## Positions and interaction mechanisms
+
+We separate the account's economic state from the endpoint where it acts.
+`Holding` represents spot inventory, perpetual positions and lending balances.
+`MarketRef` identifies a mandate-authorized endpoint. `MarketKind` distinguishes
+an order book's product from an AMM or lending mechanism. `InterfaceKind` names
+the component interface profile, which can include reserved unsupported actions.
+Strategies choose actions over these objects; market-making is a strategy.
+
+The [concept definitions](../specs/concepts.md) connect positions, markets,
+venues and strategies. Site navigation and task-authoring reviews follow those
+categories. LP and staking documents remain explicit proposals, not evidence
+that execution, valuation or enforcement exists. Existing mandate wire names
+stay stable; the [contract](CONTRACTS.md#positions-and-interaction-endpoints)
+lists the Rust API changes.
 
 ## Risk policy and enforcement
 
@@ -63,16 +438,17 @@ Any uncertain write stops further admission until recovery. The journal binds
 reservations to signatures and message digests and retains unresolved outcomes.
 The [contracts](CONTRACTS.md) define limits, commands and recovery semantics.
 
-This release adds shared fee risk, not full portfolio valuation. Pool hosting
-remains shadow-only. [RFD 0009](rfd/0009-shared-execution-risk.md) tracks the
+Shared fee risk does not establish full portfolio valuation. Live pools require
+one explicit round-trip or inventory execution profile, funded setup and shared
+risk admission; pools without a live profile are shadow-only. [RFD 0009](rfd/0009-shared-execution-risk.md) tracks the
 broader engine and [RFD 0008](rfd/0008-live-pool-execution.md) the pool launch gates.
 [ADR 0005](adr/0005-shared-fee-admission.md) records this boundary.
 
 ## Resource budget
 
 Hosted admission verifies the signed message and consumes a fresh local evidence
-snapshot. Background refresh quotes a blockhash and base signature fee, reads the
-balance and reconciles receipts. It runs at most once per 250 ms per strategy;
+snapshot. Background refresh quotes a blockhash and base signature fee, consumes
+the shared balance cache and reconciles receipts. It runs at most once per 250 ms per strategy;
 reads have deadlines, no refresh work queues up, and stale evidence denies sends.
 The supported fee calculation uses checked integer arithmetic. It refuses unknown
 fee shapes. [ADR 0007](adr/0007-cache-risk-evidence.md) explains the boundary.
@@ -135,7 +511,7 @@ sidecars. Counters identify their authority-open time because restart resets the
 
 We keep model inference outside transaction admission. The public
 `risk::decision::DecisionSource` contract produces fixed-size proposals from
-operator-defined observations. Luthor owns the observation schema, models,
+operator-defined observations. The operator owns the observation schema, models,
 parameter selection and decision artifacts. An operator may replace a naive
 source without replacing the execution risk authority.
 
@@ -297,196 +673,11 @@ but does not prevent reconciliation. A proven pre-send refusal releases the fres
 setup reservation durably while retaining its attempt count. Unknown transport
 outcomes retain the reservation. Error text never establishes non-submission.
 
-## Benchmark scheduling and baseline reuse
-
-Harbor's total trial limit includes installation, model execution and verification.
-`just bench` accepts separate `agents`, `cached` and `grading_slots` arguments.
-For example, six total slots and three agent slots let grading overlap model work.
-The default invocation retains its original behavior. All attempts, hidden sessions,
-agent time limits and strategy memory limits stay the same.
-
-With `cached=1`, `mtx_verifier:CachedVerifier` limits grading across jobs on the same
-worker using file locks. Operators must use the same cache root and slot limit for
-those jobs; conflicting limits are refused. Change the stored `grading-slots`
-setting only after all jobs using the cache have stopped. Twenty-four graders at four CPUs reserve 96 logical CPUs; choose a
-smaller limit on smaller workers. Each separate verifier receives 12 GiB, enough
-for four sessions under the grader's conservative memory accounting. Agent
-containers retain their task resources. Existing runs can use
-`bench/harness/verifier_resources.py BATCH --hours 48` to raise only that batch's
-verifier memory without restarting trials. A phase already running keeps the worker
-count it chose at startup, so this watcher alone cannot accelerate that phase.
-New verifiers need the larger limit before grading begins. Each adjustment is
-recorded in the batch.
-
-The grader drives each admitted session on Tokio's blocking thread pool. This
-lets CPU work in separate sessions run concurrently while the async runtime
-serves RPC and timers. The existing `--jobs`, bot-user and memory limits bound
-admission. We create owned inputs only when a worker slot opens. Completion
-order does not change scenario order, key derivation or scoring. Early stopping
-cancels and joins admitted workers before another grading phase begins. Cleanup
-has a two-minute deadline; exceeding it fails the grade. Dropping a grade also
-signals cancellation to its workers.
-
-Component anchors can reuse `--anchors-out` results through `--anchors-from`.
-A private worker cache keys entries by task configuration, test script and hidden
-seed digest. The grader independently verifies its executable, snapshot, drawn
-scenarios, seed, anchor components and scoring mode. An incompatible cache fails;
-it never silently supplies another baseline. Native-process anchors still run
-fresh because their complete execution identity is not supported by this format.
-In release 17 this excludes flash crash, funding carry and weekend gap.
-
-The first successful grade saves the anchor data and complete reference/informed
-trajectories and logs. Later grades restore that evidence into their own results.
-A digest manifest detects corrupted or missing evidence. Agent containers never
-receive the cache or a mount of its directory. Only the separate verifier receives
-anchor data. Cache writers serialize per key; warm readers grade concurrently.
-Queue waits have separate bounds and do not consume the original grading deadline.
-The outer Harbor timeout includes that waiting allowance.
-Per-trial `verifier/cache.json` records reuse and resources without publishing secrets.
-
-Managed jobs finalize each completed Hermes attempt before admitting its
-replacement. The finalizer retains the original result and atomically syncs
-usage, trajectory and completion records. Missing trajectory evidence drains
-admission after already-active work finishes, without rerunning the paid agent.
-Job cost aggregates are refreshed from the finalized trial records.
-
-Scheduling overrides apply when a Harbor job starts. An existing job does not
-reload its configuration file. We do not interrupt paid model work to apply them.
-
-Artifact-only recovery can select
-`pinned_grader_verifier:PinnedGraderVerifier` with explicit `grader_path`,
-`grader_sha256` and `grader_revision` arguments. This verifies the executable
-before upload and after installation in the separate verifier, then records
-both original and replacement hashes in `verifier/grader-override.json`.
-Published images and source attempts remain unchanged. Baseline caches are
-separated by executable hash. Recovery must establish score and trajectory
-parity before selecting a replacement; the adapter verifies identity, not
-semantic equivalence. Harbor retains the source agent output and cost record.
-
-The proxy syncs a request intent before forwarding each paid call. It requires
-an attempt identity and records completion, HTTP failure or interruption under
-the same call ID. Provider request IDs are retained without request bodies or
-credentials. A disconnected client does not discard the upstream usage trailer.
-An unfinished intent remains an unknown charge. Duplicate and corrupt ledger
-records fail validation instead of silently changing cost coverage.
-
-The proxy usage ledger preserves recorded API spend even when some responses
-carry no price. Trial metadata records the reported subtotal and priced and
-unpriced call counts. A complete trial cost remains absent until every call
-is priced. The benchmark viewer shows incomplete model totals as lower bounds
-and reports trial coverage. These amounts exclude infrastructure costs.
-
-Artifact recovery can select `recovery_verifier:RecoveryVerifier` with explicit
-`workers` and `execution_timeout_sec` limits. This adapter verifies the container
-CPU and memory allocation, pins the grader by digest, and changes only the two
-session-concurrency arguments in the bundled test script. It runs each grade
-independently, without baseline-cache locks. Its execution budget is explicit
-and bounded at 24 hours; the normal verifier keeps the published task budget.
-An audit records the binary, script hashes, worker count and recovery budget.
-Recovery selection checks missing verifier results and trial logs as well as
-the top-level exception: an earlier agent error can mask a later grading timeout.
-
-## Benchmark drain and resume
-
-New `just bench` runs use `managed_job.py` around pinned Harbor 0.25.0.
-`just bench-drain BATCH` closes admission. Each admitted trial finishes its
-agent, verifier, artifact collection and existing retry policy. Waiting
-verification remains part of that admitted trial. Nothing is killed to meet a
-drain deadline. `just bench-status BATCH` reports active and pending work.
-
-The dispatcher creates at most the configured number of trial tasks. It records
-an atomic original trial plan before admission, and checkpoints lifecycle state
-separately from Harbor's results. A drained job retains an unset `finished_at`;
-we do not publish partial work as a completed job. SIGINT and SIGTERM request
-this same drain, including repeated signals. The batch launcher keeps its API
-proxy alive until its jobs exit.
-
-`just bench-resume BATCH` runs on the same worker and matching checkout. It
-restores the original evaluation seed, proxy address, task configuration and
-pending trial names. Fresh proxy credentials are issued only to resumed agents.
-Completed trial records, including failures, are retained without rerunning
-model work. Existing trajectories and costs are not rewritten or counted again.
-The resumed batch is scanned for provider-key leaks before its scan marker is
-renewed. Reporting and publication remain separate commands after resume.
-
-An exclusive job lock rejects overlapping runners. Changed plans, incomplete
-trial records and missing batch jobs are errors, never a reason to delete
-artifacts. Forced kills and machine failures cannot finish active work; resume
-refuses such incomplete records for explicit recovery. This is checkpointing
-between trials, not inside a model call or simulation session.
-
-The current legacy launchers and standalone recovery scripts do not acquire
-these controls retroactively. Drain refuses an unmanaged batch. We leave them
-running until an explicit, separately validated migration. Passing `0` for the
-final `graceful` recipe argument retains the legacy launcher for operators that
-need it.
-
-## Benchmark harness installation
-
-Hermes installation uses a pinned source archive cached once per worker under
-an exclusive lock. Each trial receives a fresh copy, verifies its digest and
-Git commit, then runs the pinned installer's dependency and configuration
-stages. We do not clone GitHub from every trial. The cache contains public
-source and the verified installer only, never sessions, credentials or a
-previous trial's home.
-
-## Canonical benchmark generation
-
-Scenario fingerprints include a fixed draw of generated scenarios. Floating
-point math in that draw can differ across operating systems. We generate and
-check canonical fingerprints on Linux, the verifier's platform. `mtx task sync`
-refuses changed fingerprints on other hosts before writing any generated file.
-Local tests still check the other generated files. Linux CI checks all files.
-
 Pause, kill, component replacement and mandate changes interrupt a setup
 worker instead of waiting for its network deadline. The worker retains its
 step boundary until it publishes completion. A generation check prevents a
 cancelled queued worker from replacing a new mandate's result. Cancellation
 retains any durable pending signature for reconciliation and lifts no hold.
-
-## Human interaction
-
-`inbox` in `mtx-core` defines notifications, alerts, tasks and expiring
-fixed-choice decisions. The kit re-exports the module. Hosts supply their
-own durable delivery and authenticated identity boundary. This vocabulary
-has no I/O, queues or trading-loop hooks. Human answers are evidence of
-intent, never an exemption from a mandate or risk check.
-
-System prerequisites use `inbox::Kind::Requirement`. Human responses cannot
-satisfy them. Hosts record completion only from the authoritative evidence
-for that prerequisite, such as fresh finalized deployment readiness.
-
-## One benchmark scorer
-
-The benchmark uses one formula with two purposes. Headline scores require
-reference and informed anchors. Diagnostic scores may substitute an analysis
-ceiling but cannot certify a task. The type separates those choices before
-scoring begins. Session aggregation does not compute a fallback reward.
-Reports and rescoring use the same scorer and retain a scoring-spec hash.
-See the [contract](CONTRACTS.md#scoring) and [migration](reference/scoring-migration.md).
-
-Submission is separate from execution. The runtime keeps a submitted signature
-while awaiting a receipt, and never counts it as landed merely because the
-transport accepted it. Gate verdicts similarly separate absent failure from
-complete evidence: missing checks produce `incomplete`. Fast ladder checks also report an
-inconclusive order when the sample does not establish a reversal at 95%
-confidence. Full ladders retain their strict ordering requirement.
-
-## Positions and interaction mechanisms
-
-We separate the account's economic state from the endpoint where it acts.
-`Holding` represents spot inventory, perpetual positions and lending balances.
-`MarketRef` identifies a mandate-authorized endpoint. `MarketKind` distinguishes
-an order book's product from an AMM or lending mechanism. `InterfaceKind` names
-the component interface profile, which can include reserved unsupported actions.
-Strategies choose actions over these objects; market-making is a strategy.
-
-The [concept definitions](../specs/concepts.md) connect positions, markets,
-venues and strategies. Site navigation and task-authoring reviews follow those
-categories. LP and staking documents remain explicit proposals, not evidence
-that execution, valuation or enforcement exists. Existing mandate wire names
-stay stable; the [contract](CONTRACTS.md#positions-and-interaction-endpoints)
-lists the Rust API changes.
 
 ## Funded atomic pool round trips
 
@@ -544,9 +735,9 @@ A host refreshes known pool state with one six-account request, then quotes
 locally without network calls. The live cache retains account ownership and
 write slots; a Meteora observation requires a bank clock and refuses accounts
 from a later slot. Cache observations serve monitoring; executable plans use
-batched RPC snapshots. Existing-inventory live hosting is not yet enabled.
-Its integration must use the shared risk, confirmation and receipt-accounting
-pipeline. Unknown outcomes must retain their reservations.
+batched RPC snapshots. The live inventory profile connects these plans to
+shared risk admission and finalized receipt accounting. Existing inventory
+requires explicit adoption provenance. Unknown outcomes retain reservations.
 
 Positions, cost basis, entry signatures, wallet identities and exit thresholds
 are operator inputs. They do not appear in public examples or protocol tests.
@@ -559,28 +750,8 @@ trailing rules against executable net liquidation values. It tracks one pending
 intent, completed target quantities, realized proceeds and failed-attempt costs.
 Rejected valuations leave state unchanged. The kernel does not persist, sign or
 submit. Its host must bind the policy and state to durable receipt accounting
-before an existing-inventory deployment can use it.
-
-## Prime benchmark publication
-
-Harbor remains the task registry and evaluation runner. Prime mirrors its
-immutable dataset releases and the public result tables. The release workflow
-publishes a Verifiers adapter after Harbor succeeds. The bench publication
-workflow imports results after the result manifest reaches its results branch.
-Neither operation runs inference, training or benchmark compute.
-
-`ops/prime/publish.py` binds the Prime package version to the Harbor dataset
-digest. Result imports validate task digests, trial counts and mean rewards
-against the published release manifest. Samples contain original task prompts,
-stable task IDs, rollout numbers, rewards and provenance. Full conversations
-and artifacts remain in the existing public result archive and review links.
-
-Each import has a content-derived identity. Retries discover and verify existing
-records before enabling public leaderboard visibility. Partial uploads fail
-without appending duplicate samples. Workflow concurrency serializes publishers;
-local operators must likewise run only one publisher at a time. Existing Prime
-versions with a different dataset digest fail instead of being overwritten.
-See [publication operations](reference/development.md#prime-publication).
+before using its decisions in a live inventory strategy. The inventory profile
+does not automatically install this exit policy.
 
 ## Inventory-cycle recovery
 
@@ -606,9 +777,9 @@ work. A checkpoint is at most 8 KiB. A real transition requires file and directo
 synchronization, expected to dominate its fixed-size integer arithmetic. This work
 belongs on order admission and receipt handling, never on every market update.
 
-These components prepare inventory execution but do not widen the current live
-round-trip profile. Route verification, shared fee admission and receipt reading
-must be connected before a control API can enable an inventory strategy. Operator
+The standalone store remains available to offline consumers. Hosted inventory
+uses the shared risk WAL, route guard and finalized receipt reader described
+under [inventory admission](#inventory-admission-and-exact-output-routes). Operator
 signals, allocations and production identities remain outside MTX. See the
 [inventory-cycle contract](CONTRACTS.md#inventory-cycle-transition-kernel).
 
@@ -619,29 +790,7 @@ backlogs. `swaps.py` decodes exact DAMM v2 CPI events and tags configured
 operator signers. It supplies raw observations, not completed signal bars or
 trading authority. Configuration and archives remain operator-owned.
 
-### Bounded verifier execution
-
-The Harbor adapter records grading status separately from agent status. Managed
-jobs reject an outer verifier deadline shorter than execution plus cleanup.
-Cold baseline-cache misses compute independently. Only publishing a validated
-cache entry holds its lock; no grade waits behind another full grade.
-
-### Resumable component grading
-
-`MTX_SESSION_CHECKPOINT_DIR` enables private, durable session checkpoints.
-The caller supplies a persistent directory with mode `0700`, outside agent
-mounts and published trial artifacts. A completed component session records its
-full report, timeline and bot log through an atomic, synced write. A restarted
-grade with identical inputs restores that session. Incomplete writes are ignored;
-corrupt completed records fail the grade. Native process anchors still run fresh.
-
-Checkpoint identity covers the grader executable, snapshot, component, private
-key derivation identity, scoring rules, scenario, session index and latent input.
-Observers and external turn hosts are rejected because replaying a stored result
-would skip their effects. A namespace lock rejects concurrent writers. Existing
-running graders are not retrofitted with checkpoints.
-
-### Inventory admission and exact-output routes
+## Inventory admission and exact-output routes
 
 Inventory-cycle registration binds one wallet to one strategy and immutable
 caller-supplied limits. A reservation writes its inventory intent, exact signature,
@@ -680,8 +829,8 @@ WSOL/USDC reference. Setup must fund settlement and bridge accounts without
 purchasing the inventory token. The inventory account must exist before an
 entry is admitted. Deposits and withdrawals outside tracked receipts require
 explicit reconciliation rather than silently changing position cost basis.
-Private signal assembly, complete historical inputs and existing-position
-adoption remain separate requirements; this profile alone is not a strategy.
+Private signal assembly and complete historical inputs remain operator
+requirements; existing-position adoption is explicit as described below; this profile alone is not a strategy.
 
 Setup can install a receiving account without acquiring its token. A zero
 quantity target is satisfied only by an observed unfrozen account. The host
@@ -691,7 +840,7 @@ missing accounts cannot be mistaken for readiness. Positive targets retain the
 existing bounded acquisition path. This prevents setup purchases from creating
 an untracked inventory position before the strategy starts.
 
-### Adopted inventory
+## Adopted inventory
 
 A caller can explicitly declare an inherited position in the inventory profile.
 Its opening quantity must equal fresh finalized custody inventory; the snapshot
@@ -715,34 +864,7 @@ inventory and fee WAL, mandate checks and receipt reconciliation remain the
 execution authority. The [contract](CONTRACTS.md#scoped-operator-context)
 defines the envelope and the separate read-only quote utility.
 
-## Benchmark release and publication
-
-The release workflow builds runtime, development and agent images for amd64 and
-arm64. Publication pins task images by digest and publishes the Harbor dataset.
-A benchmark consumes a released dataset. Agents develop their artifacts in an
-environment separate from hidden verification. The evaluator supplies the hidden
-seed; it is excluded from agent inputs and published artifacts.
-
-```mermaid
-flowchart LR
-    A[Release tag] --> B[Build and pin images]
-    B --> C[Publish Harbor dataset]
-    C --> D[Run benchmark trials]
-    D --> E[Verify submitted artifacts]
-    E --> F[Publish results to Hugging Face]
-    F --> G[Merge result manifest and rebuild explorer]
-```
-
-Release and benchmark publication have approval gates. A constrained SSH
-dispatcher runs benchmark jobs; API keys stay outside the agent environment.
-[ADR 0002](adr/0002-bench-machine-over-ssh.md) records the dispatcher decision.
-[Development](reference/development.md#automation) owns the commands, environment setup
-and operational instructions. The executable definitions are
-[release.yml](../.github/workflows/release.yml),
-[bench.yml](../.github/workflows/bench.yml) and
-[the dispatcher](../ops/bench/bench-dispatch).
-
-### Proven recent-blockhash nonlanding
+## Proven recent-blockhash nonlanding
 
 `risk_reconcile_expired` is an explicit operator recovery path for an unresolved
 ordinary order. Held admission and an exact ledger sequence are required before
@@ -763,101 +885,23 @@ new admission; it does not discard nonlanding evidence. Missing transaction
 lookups alone remain insufficient. RPC evidence has the same trusted-provider
 boundary as finalized receipt reconciliation.
 
-## Production benchmark worker admission
+## Human interaction
 
-Starting with 18.0.0, `just bench` selects `WorkerEnvironment` for Docker and
-`CachedVerifier` for both original and artifact-only grading. The worker profile
-requests eight CPUs and 64 GiB per verifier. Admission reserves one quarter of
-host CPU and RAM for agents and host services, checks cgroup limits, and rejects
-oversubscription. A shared bounded permit is acquired before verifier startup.
-Agent sandboxes receive 16 GiB, up from the 17.0.0 image
-limit of 6 GiB, and retain their published CPU count. They receive no private
-checkpoint mount. A pool refuses conflicting profiles instead of changing live
-limits. Execution, resource-queue and environment-startup budgets are separate.
+`inbox` in `mtx-core` defines notifications, alerts, tasks and expiring
+fixed-choice decisions. The kit re-exports the module. Hosts supply their
+own durable delivery and authenticated identity boundary. This vocabulary
+has no I/O, queues or trading-loop hooks. Human answers are evidence of
+intent, never an exemption from a mandate or risk check.
 
-`WorkerEnvironment` mounts a private persistent checkpoint directory only in
-verifiers. Regrades name the original attempt's checkpoint namespace. Component
-checkpoint keys validate every scoring input; native anchors still run fresh.
-Checkpoint files are outside public trial artifacts and are never uploaded.
+System prerequisites use `inbox::Kind::Requirement`. Human responses cannot
+satisfy them. Hosts record completion only from the authoritative evidence
+for that prerequisite, such as fresh finalized deployment readiness.
 
-`just bench-canary <private-output>` installs the real pinned Hermes adapter,
-runs an oracle attempt on every task, and regrades those saved artifacts. It
-requires identical scores and unchanged completed checkpoint records. It makes
-no inference calls. Proxy and lifecycle failure tests run in the same installed
-Harbor interpreter. The receipt names the exact commit, images and worker profile.
-A canary is never an eligible public benchmark result.
+## PumpSwap execution proposal
 
-Before paid attempts, `preflight.py` checks Docker, Compose, Buildx, local pinned
-images, installed Rust and Harbor, published task digests, selected model routes,
-agent headroom and Harbor/Hugging Face credentials. It requires a matching canary
-receipt no older than seven days. This expiry gates new admission, not an active
-run's continuation. The receipt is retained beside the batch plan. A canary for
-unreleased 18.0.0 images has not been run merely because these helpers pass unit
-tests. The real receipt is a required release acceptance artifact.
-
-### Public benchmark release labels
-
-The public release 0.17.0 was initially published under `17.0.0`. The viewer
-and dataset card display `0.17.0`; existing review URLs, archive addresses and
-raw provenance retain `17.0.0`. Relabeling does not rewrite graded evidence.
-Dataset cards render recorded `score` values for current score generations and
-`skill` ratios for legacy v1 reports. Zero is a valid score, not missing data.
-
-Prime publication accepts a public package version separately from an explicit
-source version. It resolves the source in Harbor and verifies the published
-wheel's digest against it. Imported evaluation metadata retains both versions;
-a relabeled destination has its own idempotency key. Existing imports without
-a relabel keep their original keys.
-
-### Registry documentation
-
-Registry pages lead with the GitHub light/dark banner, a shared introduction and
-links to the repository and benchmark explorer. `bench/cards/header.md` is the
-shared text; Harbor and Prime READMEs carry that introduction, while the results
-card includes it at generation time. `bench/cards/results.md` contains the
-results-specific introduction. The Prime publisher retains its package README
-and appends immutable source provenance instead of replacing the README.
-
-The 0.17.1 Harbor/Prime documentation patch does not create a new benchmark run.
-Results remain 0.17.0. Harbor's documentation revision has the same seven task
-digests; Prime's package retains the original taskset module and dependencies.
-
-Prime evaluation imports distinguish the benchmark version, immutable source
-version and destination package version. A documentation patch can therefore
-receive the completed benchmark without relabeling its results. Trial rewards
-remain unchanged. Prime's mean trial reward is distinct from the official
-`benchmark_score`, which averages recorded task scores after task-level raw
-aggregation and clamping. Both are retained, with the per-task scores in metadata.
-
-
-## Benchmark publication acceptance
-
-A result archive upload is not a completed publication. We commit a version map
-in `bench/publications/<public-version>.json` before uploading. It names the
-immutable source release, Prime package, Harbor documentation revision and
-leaderboard. New benchmark and source versions must match. Only the historical
-`17.0.0` archive maps to public `0.17.0`; documentation packages may have a patch
-version without changing the measured task digests.
-
-`ops/publication/run.py` reads the pinned result table and verifies Harbor task
-pins and scores, the generated Hugging Face card, every Prime model and sample,
-and the live Pages data and viewer. The official score remains the mean of
-clamped task means. Prime's native mean trial reward is checked separately.
-Missing cost data stays missing and must agree with the immutable source.
-
-Each stage writes an atomic receipt. Completion requires all five stages.
-Reruns revalidate remote evidence and reuse existing evaluations. Repair mode
-refreshes the generated card and imports missing Prime evaluations. It never
-starts inference. Missing Harbor publication or conflicting immutable evidence
-fails acceptance and needs an explicit corrected publication plan. We do not
-silently replace measured evidence or mutate immutable package versions.
-
-The protected `Benchmark publication acceptance` workflow runs after relevant
-main changes and successful Specs deployments. Receipts are retained as CI
-artifacts. Pages keeps an in-progress deployment alive and caches exported data
-by manifest and exporter inputs. UI changes refresh the viewer over that cache
-and validate the export before deployment. A first cache miss still rebuilds
-historical exports. This pipeline does not implement distributed trial claims
-or replace worker-level graceful drain and resume.
-
-See [ADR 0030](adr/0030-verify-publication-through-readback.md).
+PumpSwap execution is planned, not implemented. The first milestone is a
+bounded buy and sell on a pinned Surfpool fixture, before trading across
+graduation. [RFD 0011](rfd/0011-bounded-pumpswap-execution.md) defines the
+scope; the [validation guide](reference/pumpswap-validation.md) defines the evidence
+needed before enabling an adapter. The existing mandate schema is
+unchanged. Execution requirements complement its outcome limits.

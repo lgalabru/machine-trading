@@ -15,7 +15,7 @@ spec.loader.exec_module(release)
 
 
 class ReleaseTests(unittest.TestCase):
-    def test_registry_readback_rejects_old_revision_and_wrong_task_hashes(self):
+    def test_registry_readback_uses_tags_and_task_hashes_not_revision_labels(self):
         dataset = release.tomllib.loads(release.read(ROOT, "bench/tasks/dataset.toml"))
         tasks = []
         for task in dataset["tasks"]:
@@ -30,9 +30,13 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(release.published(ROOT, "17.0.0"), remote)
             remote["version"] = "16.0.0"
             run.return_value = SimpleNamespace(stdout=json.dumps(remote))
-            with self.assertRaisesRegex(ValueError, "revision"):
+            self.assertEqual(release.published(ROOT, "17.0.0"), remote)
+            remote["tags"] = ["0.18.0"]
+            run.return_value = SimpleNamespace(stdout=json.dumps(remote))
+            self.assertEqual(release.published(ROOT, "0.18.0"), remote)
+            with self.assertRaisesRegex(ValueError, "tag missing"):
                 release.published(ROOT, "17.0.0")
-            remote["version"] = "17.0.0"
+            remote["tags"] = ["17.0.0"]
             remote["tasks"][0]["task_version"]["content_hash"] = "0" * 64
             run.return_value = SimpleNamespace(stdout=json.dumps(remote))
             with self.assertRaisesRegex(ValueError, "digests"):
@@ -52,7 +56,15 @@ class ReleaseTests(unittest.TestCase):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / path, target)
             self.assertEqual(release.check(root), "17.0.0")
+            # A semantic minor release must not select leaderboard-0.json.
+            for name in paths:
+                path = root / name
+                path.write_text(path.read_text().replace('17.0.0', '0.18.0'))
+            self.assertEqual(release.check(root), '0.18.0')
+            for name in paths:
+                shutil.copyfile(ROOT / name, root / name)
             mismatches = [
+                ("bench/release.toml", "bench/harbor/leaderboard-17.json", "../outside.json"),
                 ("crates/cli/Cargo.toml", "17.0.0", "0.1.0"),
                 ("bench/tasks/dataset.toml", "17.0.0", "0.14.0"),
                 ("bench/tasks/backrun-sol-usdc/task.toml", ":17.0.0-", ":0.14.0-"),

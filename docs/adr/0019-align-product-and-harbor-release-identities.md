@@ -1,6 +1,6 @@
 # ADR 0019: Align product and Harbor release identities
 
-Status: accepted (2026-12-02)
+Status: superseded by [0033](0033-separate-release-tags-from-registry-revisions.md)
 
 ## Context
 
