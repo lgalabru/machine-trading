@@ -85,3 +85,18 @@ A new scan captures `getSlot(finalized)` and `getBlockTime` before address
 discovery. Its watermark is persisted with `scan_begin`. Only `scan_end` may
 publish a matching `coverage` record. Idle finalized intervals are therefore
 distinct from missing transactions or a successful provider heartbeat.
+
+### Historical initialization
+
+For a **new** transaction archive, set optional `history_start_ms` in the private
+observer configuration to an absolute past Unix timestamp in milliseconds.
+Discovery resumes across polls and restarts, fetching at most two 1,000-signature
+pages per poll and at most 50 pages in total. Existing RPC pacing, response-size
+limits and poll deadlines also apply. The manifest binds the requested start;
+changing it requires a separate archive.
+
+`history_page` records are discovery checkpoints, not coverage. A historical
+`baseline` is only the starting cursor. The usual receipt pipeline must still
+validate all later transactions before claiming coverage. Missing timestamps,
+pruned history and discovery capacity exhaustion fail closed. This option does
+not retrieve historical account states or reconstruct missing conversion prices.

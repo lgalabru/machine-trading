@@ -855,3 +855,30 @@ is published atomically without replacing an existing artifact. Studio never
 uses a partial result as a finished replay. The local runner permits one
 active experiment per process and bounds execution to 30 minutes, with a
 256 KiB diagnostic ceiling.
+
+## Market preparation observations
+
+`mtx_core::preparation` contains pure, bounded background analytics. A caller
+provides a market identity, `Requirements`, and finalized `Observation` values
+with contiguous coverage. `Series::push` rejects invalid or out-of-order input
+without mutation. A forward gap resets the window. A zero-volume interval is
+valid only when the adapter has independently verified coverage.
+
+`Requirements` declares interval, window length, minimum active intervals and
+maximum age. At most 10,081 observations are retained. `backfill_start_ms`
+computes a bounded requested starting time, not a certificate of availability.
+`Profile` separates warming, inactive, stale and ready data. Ready data is not
+permission to place orders. Extrema describe closes, not intrabar prices.
+Strict three-close turning points carry both event and confirmation timestamps.
+The latter is the earliest time a consumer may use the point.
+
+Checkpoints are versioned, bound to market and requirements, and limited to
+2 MiB. Restore validates every observation and rejects gaps rather than silently
+truncating persisted history. Reports use interval log-return volatility and
+close-to-close drawdown; they do not estimate intrabar liquidation risk.
+
+`preparation::stress::simulate` resamples consecutive return blocks using a
+caller-supplied seed, cost and terminal shock. It admits at most 1,024 paths of
+256 intervals. Report quantiles describe these simulated marked-price paths,
+not strategy fills or calibrated forecasts. Loss of liquidity explicitly means
+no executable exit. It must not be interpreted as a fill at the last mark.
