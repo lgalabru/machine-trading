@@ -7,5 +7,5 @@
 # `mtx task sync --anchors` and commit the result.
 format: 1
 anchors: reference and informed bot
-inputs: 579c9bd3b62f11f6363770f7b2446c56fcecd40420e437ac39af03e52ac0c4f2
+inputs: 1db3a332a7b3a64176b7cea3a98341539c378da5e58d29baa210d4987b30b650
 digest: a399e08e22537f05d9a6713935b15432f05749a90cf996c2cc1b3cecb73724e1
