@@ -50,7 +50,7 @@ use tokio_util::sync::CancellationToken;
 use super::delivery::{Delivery, DeliveryConfig, Fate, Observation, watch};
 
 /// How the runtime sends: the `tpu` member of its `control` configuration.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TpuConfig {
     /// The keypair whose stake the sends carry: the validator's identity,
@@ -83,6 +83,21 @@ pub struct TpuConfig {
     pub jito_submission_url: Option<String>,
     #[serde(default)]
     pub priority: Option<super::priority::Config>,
+}
+
+impl std::fmt::Debug for TpuConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TpuConfig")
+            .field("fanout", &self.fanout)
+            .field("preflight", &self.preflight)
+            .field("delivery", &self.delivery)
+            .field("configured_identity", &self.identity.is_some())
+            .field("independent_rpc", &self.submission_rpc_url.is_some())
+            .field("jito", &self.jito_submission_url.is_some())
+            .field("priority", &self.priority.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl TpuConfig {
