@@ -53,10 +53,43 @@ An earlier unsigned Prediction API order-build request returned
 `unsupported_region`. No transaction was signed, submitted or rerouted around
 that restriction. Read-only public-chain investigation remains available.
 
-We still need one successful Forecast swap or executable routed quote to
-identify the real trading venue and freeze its dependencies. Issuer replay is
-not swap execution. No Forecast benchmark task, score or leaderboard entry is
-registered until trading, settlement and deterministic grading pass together.
+The historical [Forecast buy](https://explorer.solana.com/tx/ijXtHvaX8jarpFTCc6zPwGfgZfDAomKb6UqurjvmnKQjudpchNEZRqePqfKE5PUdEN2TuowUhPMoXY85sVWma47)
+identifies the dedicated venue program:
+`2DNbzPochEcyCcWMbL4d9S3u9QqQEj5bbe6cSZFvKsbh`. Its buyer spent 100,000 USDC
+atoms and received 294,810 outcome atoms. The venue supplied the remaining
+194,810 collateral atoms, invoked issuer pair creation, transferred one
+outcome to the buyer and retained the other. Only the buyer signed this
+historical transaction. This does not prove the current program has the same
+requirements or that current API-live rounds have executable liquidity.
+
+A follow-up inventory found 66 venue market accounts linked to Forecast issuer
+markets. The recognized layout has 2,048 bytes, discriminator `PREDMKT\0`,
+and an issuer-market key at bytes 48 through 79. Its PDA seeds are
+`pred_market`, YES mint and NO mint. The read-only probe now scans this program
+separately from the spot PMM. Recent quote updates use transaction version 1;
+transaction reads must accept that version.
+
+Two fresh offline trading lifecycles now pass using the unchanged venue binary,
+real issuer and verifier, synthetic identities, and explicit 50-cent quotes
+with zero spread. The trader buys YES, sells half, buys NO, resolves the round,
+redeems NO and settles the venue. Final balances are 102.5 USDC for the trader
+and 997.5 USDC for the treasury. The initial 1,100 USDC are conserved after every
+trade. Minimum-output, stale-quote and empty-liquidity cases reject with errors
+11, 8 and 7 respectively. Both runs produce identical receipts and balances.
+The canonical replay in Surfpool now covers these alongside four issuer runs.
+
+The first trade fixture rejected with error 7 because copied spread and depth
+settings did not offer executable liquidity in the requested direction.
+Replacing them with explicit synthetic quotes fixed the test. Direct publisher
+quote-update experiments still hit a VM access violation; neither malformed
+instruction construction nor a runtime defect has been established as its
+cause. The accepted replay supplies quote state directly and does not claim to
+validate that publisher path or current live liquidity.
+
+Next we need reusable venue quote controls, a task specification, a reference
+strategy and a deterministic grader, followed by an agent trial through
+publication. No Forecast benchmark score or leaderboard entry is registered
+from this protocol replay alone.
 
 Sources:
 

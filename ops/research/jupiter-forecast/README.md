@@ -1,6 +1,6 @@
 # Jupiter Forecast integration research
 
-Issuer replay is proven. Executable outcome-token trading is not yet proven,
+Issuer and local venue trading replays are proven. Live routed trading is not proven,
 so Forecast is not registered as a scored benchmark task.
 
 The canonical fixture and lifecycle test live in
@@ -43,6 +43,12 @@ The `Forecast integration` GitHub workflow checks the revision guards and
 replays the same source when the dependency pin or these tools change. Its
 result artifact is issuer evidence, not a publishable benchmark result.
 
+Two additional trading lifecycles create a market in the actual prediction
+venue, use synthetic 50-cent quotes, buy YES, sell half, buy NO, resolve,
+redeem and settle. They also test minimum-output, stale-quote and
+empty-liquidity rejection. Receipts and balances must match across fresh runs.
+The shared upstream fixture includes the venue binaries and provenance.
+
 ## Probe live trading evidence
 
 ```sh
@@ -54,7 +60,9 @@ Set `FORECAST_RPC_URL` to a caller-supplied read RPC if the public endpoint
 limits requests. Neither the URL nor credentials are included in reports.
 This samples at most two live rounds and four unsigned buy quotes, reads
 mint supply, and scans at most 2,048 BisonFi program accounts for the exact
-outcome mints in recognized v3 layouts. Responses are bounded to 2 MiB and
+outcome mints in recognized v3 layouts. It also scans at most 4,096 dedicated
+prediction-venue accounts and matches their issuer-market keys. Responses are
+bounded to 2 MiB and
 requests time out after 20 seconds. It never signs or submits transactions.
 
 A positive quote is not a fill. No pool match excludes only these mints in
@@ -67,12 +75,14 @@ is its own scope, not a claim about the separate canonical replay.
 
 ## Remaining trading acceptance gate
 
-1. Identify a successful public Forecast swap or an executable quote with a route.
-2. Freeze its actual venue, token accounts, issuer and dependencies.
-3. Reproduce buy and sell with valid synthetic signatures and reconciled balances.
-4. Resolve through the real verifier and reconcile winning redemption.
-5. Repeat offline, including minimum-output, stale-quote and depleted-liquidity cases.
-6. Build the reference strategy and grader, then run an agent trial through publication.
+Historical swap identification, a frozen venue fixture, buy/sell, verified
+resolution, redemption and venue settlement now pass offline. Two fresh runs
+agree, including minimum-output, stale-quote and empty-liquidity rejection.
+Quotes are explicit synthetic inputs. The publisher quote-update path and live
+API routing remain unproven.
+
+Next add reusable venue quote controls, the benchmark task, reference strategy
+and grader, then run an agent trial through publication.
 
 A synthetic pool in an unrelated venue cannot stand in for evidence of the
 production route. The latest bounded observations are in
