@@ -144,7 +144,7 @@ def main():
         parser.exit(
             1, "Venue probe failed; check connectivity, schema and output path.\n"
         )
-    print("Saved quote and pool evidence; trading execution remains unproven.")
+    print("Saved read-only quote and pool evidence; this probe does not execute trades.")
 
 
 if __name__ == "__main__":

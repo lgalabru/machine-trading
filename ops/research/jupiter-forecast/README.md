@@ -1,7 +1,7 @@
 # Jupiter Forecast integration research
 
-Issuer and local venue trading replays are proven. Live routed trading is not proven,
-so Forecast is not registered as a scored benchmark task.
+Issuer and local venue trading replays are proven with synthetic quotes.
+The scored benchmark task and grader are not implemented yet.
 
 The canonical fixture and lifecycle test live in
 [Surfpool PR #999](https://github.com/solana-foundation/surfpool/pull/999).
@@ -9,7 +9,7 @@ MTX pins all three Surfpool crates to the same full revision in `Cargo.toml`.
 This directory keeps the integration runner and read-only venue probes, not
 another copy of the issuer instructions or binary fixtures.
 
-## Run the pinned issuer replay
+## Run the pinned protocol replays
 
 Supply a clean Surfpool checkout at the exact revision in MTX's `Cargo.toml`:
 
@@ -33,15 +33,15 @@ closing report. Each variant must reproduce balances, supplies and receipts.
 The upstream test registers actual scenario overrides over RPC and checks
 rejection paths, including invalid report signatures and shifted windows.
 
-Acquisition in this proof uses collateral-backed pair issuance. It is not a
-swap. Neither price shocks nor manual redemption establish automatic holder
+Acquisition in the four issuer runs uses collateral-backed pair issuance.
+The two venue runs below execute swaps. Neither establishes automatic holder
 settlement, arbitrary synthetic signed reports or venue liquidity. Changing
 the stored expiry alone was not shown to prevent pair issuance; resolution
 closes issuance. See the upstream README for exact layout preconditions.
 
 The `Forecast integration` GitHub workflow checks the revision guards and
 replays the same source when the dependency pin or these tools change. Its
-result artifact is issuer evidence, not a publishable benchmark result.
+result artifact is protocol execution evidence, not a publishable benchmark result.
 
 Two additional trading lifecycles create a market in the actual prediction
 venue, use synthetic 50-cent quotes, buy YES, sell half, buy NO, resolve,
