@@ -101,3 +101,29 @@ This is recorded inspection, not live authorization. The public sample in
 `crates/core/src/prediction/fixtures/forecast.json` is generated from the
 synthetic fixture. See the [venue profile](../../../specs/venues/jupiter-forecast.md)
 and [Socratic guide](../../../specs/guides/positions/prediction.md).
+
+### Authored scenarios
+
+`mtx prediction check PLAN` validates an executable plan.
+`mtx prediction run PLAN --out RESULT` freezes that plan, prepares the pinned
+toolchain, simulates and admits each trade through MTX, confirms its balances,
+and repeats the experiment before writing the result. Studio's prediction
+composer instructions and Run prediction button use this path.
+
+Quote-only plans use `observe` with both amount fields zero. The common
+scenario model is venue-independent; native adapter dispatch owns Forecast's
+fixture identity, transfer/quote limits and executor selection.
+
+Run admission unit tests with:
+
+```sh
+uv run --with solders==0.29.0 python -m unittest discover \
+  -s ops/research/jupiter-forecast -v
+python3 ops/research/jupiter-forecast/verify_execution.py \
+  --mtx /path/to/mtx --surfpool-source /path/to/pinned-surfpool \
+  --surfpool /path/to/surfpool
+```
+
+The integration verifier checks both winners, all four trade actions, a
+quote-only path and three refusal cases. CI builds both binaries, runs this
+suite, and retains the canonical fixture-drift check.

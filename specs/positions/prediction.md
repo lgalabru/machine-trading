@@ -1,6 +1,6 @@
 # Position profile: binary outcome tokens
 
-Status: experimental, recorded replay only
+Status: experimental, offline scenarios and recorded replay
 
 A binary prediction contract issues two tokens, YES and NO, against one
 collateral asset. In the supported winner-takes-collateral model, one unit
@@ -40,8 +40,8 @@ A successful audit only covers the supplied observations.
 `mtx_core::prediction` contains the common contract, listing, phase, frame
 and replay types. Studio and the recorded mode of `mtx scenario play` use
 those types without branching on Jupiter. The Forecast exporter is the
-protocol-specific adapter. There is no live Forecast bot/grader or
-pre-send mandate admission through this interface.
+protocol-specific adapter. Authored offline plans also use simulated balances for pre-send mandate
+admission. There is no live Forecast bot/grader through this interface.
 
 See the [Forecast venue profile](../venues/jupiter-forecast.md) and
 [learning guide](../guides/positions/prediction.md).

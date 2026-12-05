@@ -128,6 +128,25 @@ Before moving the slider, predict the next balances:
 Check the issuer vault, venue cash and treasury alongside your wallet.
 The viewer is recorded evidence, not a live execution console.
 
+## Author an experiment
+
+In Studio, select **Prediction markets** and ask the configured agent:
+
+> Buy $2 of YES at 40%, then $1 of NO when YES reaches 70%. Resolve NO.
+> Keep each outcome below 10 tokens. Explain the final cash and losing tokens.
+
+Before running, predict which outcome becomes more expensive and which becomes
+cheaper. Then inspect the plan and run it. Explain the difference between
+its synthetic quote path and the historical issuer condition being replayed.
+Change the YES position cap to one token: predict which trade must be refused
+before it reaches the local chain. Restore the original cap only after you
+have explained the refusal, not to hide it.
+
+The [venue profile](../../venues/jupiter-forecast.md#describe-and-run-a-scenario-in-studio)
+lists supported plans, tooling and limits. This exercise uses local fixtures;
+it does not create a new live event contract or trade through Jupiter's API.
+
+
 ## Trading under a mandate
 
 Give YES and NO separate explicit outcome-mint allowances. A maximum of

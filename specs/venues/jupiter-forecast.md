@@ -76,3 +76,67 @@ adapter needs a separate admission, transport and accounting implementation.
 
 The detailed evidence and remaining protocol questions live in
 [research notes](../../docs/RESEARCH.md).
+
+## Describe and run a scenario in Studio
+
+Choose **Prediction markets** beside Composer, or leave **Auto market**
+selected and describe a binary outcome market. With a configured coding
+agent, Studio supplies the prediction authoring contract instead of asking
+for a Phoenix strategy. For example:
+
+> Buy $2 of YES at 40%, then buy $1 of NO after YES reaches 70%. Resolve NO.
+> Keep each outcome holding below 10 tokens. Show where the collateral ends.
+
+The agent writes a plan under `predictions/`, checks it, and runs it. Studio
+shows the plan in the prediction market panel and replaces it with measured
+frames when execution finishes. The same workflow remains available without
+an agent: edit `predictions/example.json`, choose **Preview**, then **Run
+scenario**. The editor's Run prediction button executes that selected plan.
+Selecting **Perpetuals** restores the existing Phoenix chart and strategy path.
+
+The runner starts a fresh local Surfpool twice and requires matching results.
+For each trade it simulates the exact transaction, obtains post-trade account
+balances, runs the shared MTX mandate auditor, and only then submits that
+transaction once. Confirmed balances must match the admitted simulation.
+Position or side violations prevent submission. The completed trace is also
+audited against a frozen copy of the supplied mandate.
+
+This is a synthetic historical binary round, not an arbitrary event contract.
+YES resolution overrides the cached opening observation before the authentic
+closing report; NO uses the original observations. Quotes are synthetic,
+zero-spread inputs. The venue settlement instruction takes a **u16 YES payout
+in basis points**, 10,000 for YES and zero for NO. It is not a boolean winner.
+The runner checks this value against the resolved issuer account.
+
+## Authored plan limits and CLI
+
+The fixture starts with 100 USDC trader cash and 1,000 USDC treasury cash.
+The Forecast adapter accepts 1–24 quote or trade steps, YES quotes from 10% through 90%,
+and at most five input units per trade. Buy inputs are collateral; sell
+inputs are outcome tokens. Amounts are integer atoms with six decimals.
+`minimum_output_atoms` bounds what the trade must return. Quote-only steps
+use `action: "observe"` and zero for both amount fields; no trade is invented. An unsupported
+venue, mint, payout model or policy is refused before execution.
+
+```sh
+mtx prediction check predictions/example.json
+mtx prediction run predictions/example.json --out prediction-runs/example.json
+mtx scenario play predictions/example.json --prediction-scenario \
+  --out prediction-runs/viewer.json
+```
+
+Output files are never overwritten. Each run keeps its frozen `.scenario.json`
+input beside the measured result, and a bounded `.error.log` if execution
+fails. Rejection does not relax a mandate or fall back to fabricated frames.
+
+The first run downloads the exact Surfpool revision in MTX's `Cargo.toml`
+and builds it under `target/forecast`. It requires `git`, `cargo`, `uv` and
+the platform's Surfpool build dependencies. Later runs reuse that toolchain.
+For development, `MTX_FORECAST_SOURCE` selects a clean checkout at the exact
+pin; `MTX_FORECAST_BINARY` selects an already-built binary. The latter is an
+explicit developer override, not binary provenance verification.
+
+A live Jupiter router, arbitrary issuer rounds, prediction WASM strategies,
+production mandate enforcement, fees and valuation-based policies remain
+outside this adapter. A future venue supplies its own validation and executor;
+the common scenario/replay schemas, mandate auditor and widget remain shared.
