@@ -65,6 +65,29 @@ recovery intent. An explicit atomic pool round trip is not generic permission
 to route arbitrary swaps. Economic receipts retain unknown classification
 instead of inventing profit, rent or costs.
 
+## Leader observations and client behavior
+
+The shared TPU transport owns a background discovery task independent of
+blockhash refresh. It captures bounded schedule windows and RPC-reported
+client identities, exact versions and feature-set IDs. A send reads an
+immutable snapshot; network requests, parsing, comparison, logging and retired
+snapshot reclamation remain in the background task. Slow readers cannot grow
+the retirement queue indefinitely. Publication pauses at its bound and stale
+observations expire normally.
+
+Capture time and freshness belong to the evidence. A reported client family
+is not proof of its binary revision or scheduler configuration. Generic
+`ClientBehavior` returns unknown. Source-pinned models are explicit adapters;
+the runtime does not apply a client's model based only on its name, modify
+fees, or widen authority. Unknown clients retain their original reported name.
+Harmonic variants remain separate identities rather than inheriting Agave or
+Firedancer ordering by ancestry.
+
+The [sidecar contract](../../specs/reference/sidecar.md#background-leader-discovery)
+owns limits and wire fields. The [source study](../../ops/research/NOTES.md#validator-identity-and-queue-ordering-2026-12-05)
+pins the implementation evidence. Discovery tests cover stale observations,
+client upgrades, malformed responses, bounded retirement and cancellation.
+
 ## Ownership and limitations
 
 The [risk design](0004-mandate-and-authority.md) owns admission semantics.

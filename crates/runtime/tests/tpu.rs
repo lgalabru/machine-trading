@@ -125,6 +125,7 @@ async fn a_transfer_sent_over_the_tpu_lands_without_an_rpc_send() {
                 fanout: 1,
                 preflight: false,
                 delivery: Default::default(),
+                leader_discovery: Default::default(),
             },
             &url,
             slots,

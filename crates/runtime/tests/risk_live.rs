@@ -276,6 +276,7 @@ async fn tpu_transport(
                 fanout: 1,
                 preflight: false,
                 delivery: Default::default(),
+                leader_discovery: Default::default(),
             },
             url,
             slots,

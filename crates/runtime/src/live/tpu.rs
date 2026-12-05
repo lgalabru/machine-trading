@@ -69,11 +69,15 @@ pub struct TpuConfig {
     /// Recovery bounds, shared by hosted sends and confirmations.
     #[serde(default)]
     pub delivery: DeliveryConfig,
+    /// Background metadata discovery, independent of blockhash freshness.
+    #[serde(default)]
+    pub leader_discovery: super::leaders::DiscoveryConfig,
 }
 
 impl TpuConfig {
     pub fn validate(&self) -> Result<(), String> {
         self.delivery.validate()?;
+        self.leader_discovery.validate()?;
         if !(1..=FANOUT_MAX).contains(&self.fanout) {
             return Err(format!(
                 "a TPU fanout of 1 to {FANOUT_MAX}, not {}",
@@ -138,6 +142,7 @@ pub struct Tpu {
     slot: Arc<AtomicU64>,
     fanout: u8,
     configured_identity: bool,
+    leaders: super::leaders::LeaderRegistry,
     sender: TransactionSender,
     delivery: DeliveryConfig,
     /// A permit for each send watched for its fate
@@ -214,7 +219,14 @@ impl Tpu {
             rpc_fallback = config.delivery.rpc_fallback,
             "TPU delivery ready"
         );
+        let leaders = super::leaders::LeaderRegistry::start(
+            rpc_url,
+            slot.clone(),
+            config.leader_discovery.clone(),
+            cancel.child_token(),
+        )?;
         Ok(Self {
+            leaders,
             slot,
             fanout: u8::try_from(config.fanout).expect("validated fanout"),
             configured_identity: config.identity.is_some(),
@@ -235,6 +247,12 @@ impl Tpu {
             .ok_or("an unsigned transaction")?;
         self.enqueue(prepare(transaction)?)?;
         Ok(signature)
+    }
+
+    /// Cached discovery evidence for policy adapters. No discovery RPC runs here.
+    pub fn leader_context(&self) -> Option<mtx_core::leader::LeaderContext> {
+        self.leaders
+            .context(self.slot.load(Ordering::Relaxed), usize::from(self.fanout))
     }
 
     fn enqueue(&self, wire: bytes::Bytes) -> Result<(), String> {
@@ -288,8 +306,10 @@ impl TpuChainClient {
             signature,
         };
         let (compute_unit_limit, compute_unit_price_micro_lamports) = compute_budget(transaction);
+        let feed_slot = pending.feed_slot();
         pending.trace(Trace::Prepared {
-            feed_slot: pending.feed_slot(),
+            leader_context: feed_slot.and_then(|slot| pending.leader_context(slot)),
+            feed_slot,
             packet_base64: base64::engine::general_purpose::STANDARD.encode(&pending.wire),
             recent_blockhash: transaction.message.recent_blockhash().to_string(),
             compute_unit_limit,
@@ -537,6 +557,9 @@ impl Delivery for Pending {
             slot => Some(slot),
         }
     }
+    fn leader_context(&self, slot: u64) -> Option<mtx_core::leader::LeaderContext> {
+        self.tpu.leaders.context(slot, usize::from(self.tpu.fanout))
+    }
     async fn observe(&self) -> Result<Observation, String> {
         let response = self
             .rpc
@@ -745,6 +768,7 @@ mod tests {
             fanout: FANOUT_MAX + 1,
             preflight: false,
             delivery: DeliveryConfig::default(),
+            leader_discovery: Default::default(),
         };
         let error = Tpu::start(&config, "http://127.0.0.1:1", slots)
             .await

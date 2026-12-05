@@ -74,6 +74,9 @@ pub(super) enum Fate {
 pub(super) trait Delivery: Sync {
     fn trace(&self, trace: Trace);
     fn feed_slot(&self) -> Option<u64>;
+    fn leader_context(&self, _slot: u64) -> Option<mtx_core::leader::LeaderContext> {
+        None
+    }
     async fn observe(&self) -> Result<Observation, String>;
     async fn is_valid(&self) -> Result<bool, String>;
     async fn submit(&self, via_rpc: bool) -> Result<(), String>;
@@ -92,10 +95,12 @@ pub(super) async fn attempt(
     } else {
         Transport::Tpu
     };
+    let feed_slot = delivery.feed_slot();
     delivery.trace(Trace::AttemptStarted {
+        leader_context: feed_slot.and_then(|slot| delivery.leader_context(slot)),
         attempt: number,
         transport,
-        feed_slot: delivery.feed_slot(),
+        feed_slot,
     });
     let started = Instant::now();
     let result = tokio::time::timeout(REQUEST_WITHIN, delivery.submit(via_rpc)).await;

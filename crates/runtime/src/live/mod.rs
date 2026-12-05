@@ -22,6 +22,7 @@ pub mod events;
 pub mod feed;
 pub mod inventory_route;
 pub mod journal;
+pub mod leaders;
 pub mod lending;
 mod operator_context;
 pub mod perp;

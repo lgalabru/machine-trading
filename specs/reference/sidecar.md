@@ -55,7 +55,7 @@ The summary distinguishes missing receipts from RPC errors and timeouts.
 An invalid blockhash does not establish that the transaction never executed.
 Existing `fate` and durable execution records remain the outcome authorities.
 
-The trace adds no RPC calls. A packet is bounded to 1,232 bytes and delivery to
+Emitting a trace adds no RPC calls. Background leader discovery is separate. A packet is bounded to 1,232 bytes and delivery to
 sixteen attempts. Initial queue refusal can add one RPC fallback within attempt
 one. Poll counters are summarized, not emitted on every poll. Signed packets and
 trace data belong in protected operator logs. The runtime also writes the trace
@@ -304,3 +304,47 @@ including concurrent strategies, crash recovery, timeouts and receipt replay.
 `just risk-validator-check` additionally starts an isolated local validator and
 checks a real transfer, finalized fees, replay refusal and restart accounting.
 Neither suite certifies pool strategies for live trading.
+
+### Background leader discovery
+
+With the shared TPU transport, `control.tpu.leader_discovery` configures
+`schedule_refresh_ms` (default 30000), `clients_refresh_ms` (60000), and
+`stale_after_ms` (180000). Each refresh interval must be 1000..300000 ms;
+staleness must cover both intervals and be at most 900000 ms.
+
+One background task captures 512 slots through `getSlotLeaders` and up to
+16384 contacts through `getClusterNodes`. Requests have a five-second deadline
+and an 8 MiB response limit. Slot notifications only update the existing
+atomic feed slot. Discovery is independent of the blockhash cache and never
+runs an RPC from a transaction preparation or retry.
+
+`prepared` and `attempt_started` may carry `leader_context`: schedule capture
+time, the sampled feed slot, and bounded contiguous leader windows. Each
+window has an identity and optionally a `ClientObservation` containing the
+registered client enum, original `clientId`, exact version string, feature-set
+ID and capture time. These are RPC-reported observations, not verified binaries
+or active scheduler configurations. Missing fields, future clients and stale
+metadata remain unknown. A stale or uncovered schedule produces no context.
+The schedule describes observed leaders, not actual QUIC peer acknowledgments.
+
+Structured telemetry retains complete bounded schedule observations, changed
+client/version records and the membership of each successful client refresh.
+Operators must retain these logs to reconstruct historical attribution; this
+is not a new lossless WAL. Preparation and retry traces remain subject to the
+existing collection-gap rules. Discovery adds background RPC traffic, normally
+three calls per minute, independently of strategy and transaction counts.
+
+`mtx_core::leader::ClientBehavior` is the policy extension point. Its default
+`GenericClientBehavior` returns unknown ordering and no priority estimate.
+Source-pinned Agave central-queue, Firedancer normal-pack and Salsa models require an
+explicit source revision and scheduler, which discovery never infers from a
+version string. They model queue comparisons, not final block order, bundle
+auctions, admission, lock conflicts or transaction inclusion. Source evidence
+is recorded in [the validator study](../../ops/research/NOTES.md#validator-identity-and-queue-ordering-2026-12-05).
+
+`SalsaBehavior` recognizes only the reviewed HarmonicAgave source revision
+and an explicit `Scheduler::HarmonicSalsa` configuration with `Fifo`, `Fba`
+or `Mrev`. It exposes block-wait and vote-stage thresholds through
+`ClientBehavior::slot_stages`. Its ordering is `ExternalBlockEngine`, with no
+local priority score. The remote builder's auction implementation is not in
+the Salsa checkout. Gossip alone never activates this model.
