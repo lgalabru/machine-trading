@@ -191,7 +191,7 @@ def issuer_activity(url):
             "getTransaction",
             [
                 row["signature"],
-                {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0},
+                {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 1},
             ],
         )
         if transaction is None:
