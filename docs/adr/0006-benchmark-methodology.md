@@ -1,6 +1,7 @@
-# ADR 0006: Evaluate saved strategies on private matching draws with one scorer
+# ADR 0006: Benchmark methodology
 
-Status: accepted (2026-12-05)
+Status: accepted · Living design
+Updated: 2026-12-05
 
 ## Context
 
@@ -20,12 +21,58 @@ within a model/task, then clamp once. Average task headlines equally. Preserve
 agent status, grading status, raw evidence and cost coverage independently.
 Recovery can grade a saved artifact without repeating paid model calls.
 
+## What the experiment measures
+
+We evaluate the strategy an agent produces under a task and harness, not its
+conversation fluency or future live profitability. A trial includes authoring
+and a saved artifact's verification. A session is one simulated market path;
+several sessions and anchors contribute to a trial. A model/task comparison
+aggregates repeated attempts, and the overall leaderboard aggregates tasks.
+These units must remain distinct in timing, cost and uncertainty claims.
+
+Task fingerprints, image pins, scorer identity, harness configuration, draw
+identity and attempt counts define comparability. Real protocol programs run
+against controlled market paths, synthetic actors and modeled delivery.
+Calibration constrains those models; it does not eliminate model risk.
+
+## Scoring and uncertainty
+
+No-op, reference and informed strategies define the scale at 0, 0.5 and 1 before
+penalties. The informed strategy may know permitted latent state, not future
+randomness. Loss weighting, risk charges and breach penalties are part of the
+single implemented formula. The [scoring reference](../../specs/reference/grading.md)
+owns the exact arithmetic; do not copy a second formula into a viewer or adapter.
+
+Retain raw trial scores, including negative outcomes, before aggregation. Average
+raw attempts within a task, then clamp once; average task headlines equally.
+A mean of already-clamped attempt rewards is a different statistic. Keep Prime's
+native aggregation separate from the imported official benchmark score.
+Session-bootstrap intervals describe a trial, not automatically a model ranking.
+Use compatible paired evidence for model comparisons and state what uncertainty
+has actually been measured.
+
+## Costs, failures and contamination
+
+Record token usage, prices and coverage provenance. A partially priced total is
+a lower bound, not a complete invoice; model costs exclude machine infrastructure.
+Preserve failed attempts and missing usage. Selecting only successful bots changes
+the experiment. Model-generated strategies may learn the public family, but their
+hidden evaluation draw must remain private. Publishing completed trajectories
+makes them unsuitable as fresh holdouts for subsequent selection or tuning.
+
 ## Consequences
 
 Published trajectories are no longer unseen holdouts for later tuning.
 Simulation results do not establish live returns. Release changes can invalidate
 score comparisons. Missing billing data is unknown, not free usage. A point
 ranking does not establish statistical significance.
+
+## Evaluation and automation boundaries
+
+The [evaluation lifecycle](0007-eval-lifecycle.md) owns artifact freezing,
+session execution and evidence-preserving recovery. [Automation](0008-benchmark-automation.md)
+owns worker admission and publication. Neither cache reuse nor a faster worker
+permits fewer required sessions or a different scorer without a new experiment.
 
 ## Implementation and verification
 

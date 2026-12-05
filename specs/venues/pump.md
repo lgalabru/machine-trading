@@ -73,7 +73,7 @@ The mandate parser accepts the reference shape and existing v0.3.0 limits.
 It does not establish that a pool exists or that a host supports its venue.
 There is no PumpSwap kit adapter, runtime seat, grader integration or
 verified round-trip fixture in this change. Live pool hosting remains
-subject to the existing [launch gates](../../docs/adr/0005-durable-execution.md).
+subject to the existing [launch gates](../../docs/adr/0003-strategy-lifecycle.md).
 
 The [bounded-position example](../examples/pumpswap-bounded-position.json)
 uses a synthetic pool address. Its tests cover mandate auditing only.

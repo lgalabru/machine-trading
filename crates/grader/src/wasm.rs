@@ -1,4 +1,4 @@
-//! A strategy component in a grade (`docs/adr/0003-isolated-strategy-components.md`): a
+//! A strategy component in a grade (`docs/adr/0003-strategy-lifecycle.md`): a
 //! bot directory with a `bot.wasm` is a component of the `mtx:strategy`
 //! world, which the grader calls instead of starting a process. The host
 //! and the desk that plays a session are `mtx_runtime`'s; this is what a

@@ -1,4 +1,4 @@
-//! The geyser plugin against a grade (`docs/adr/0005-durable-execution.md`,
+//! The geyser plugin against a grade (`docs/adr/0003-strategy-lifecycle.md`,
 //! step 2): `mtx-geyser` is loaded into a session's surfnet, and what it
 //! reads of the market at each step, from the accounts the feed told it
 //! of, is what the grader read through Phoenix's Hawkeye views.

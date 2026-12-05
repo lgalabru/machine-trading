@@ -818,7 +818,7 @@ These classic-token measurements do not establish Token-2022 execution cost.
 
 The release 17 grader polls `buffer_unordered` session futures inside one
 parent task. This overlaps I/O while serializing CPU work within future polls.
-[ADR 0007](../../docs/adr/0007-bounded-reproducible-grading.md) moves each
+[ADR 0007](../../docs/adr/0007-eval-lifecycle.md) moves each
 admitted session onto Tokio's blocking pool. The existing memory and job limits
 still bound admission.
 
@@ -981,7 +981,7 @@ runs are cancelled. The 18.0.0 worker profile gives agent sandboxes 16 GiB and
 verifiers 64 GiB with eight workers, resource admission, shared baseline caches
 and private persistent checkpoints for original grades and recovery. A matching
 worker canary receipt is required before paid attempts. See
-[ADR 0008](../../docs/adr/0008-benchmark-worker-lifecycle.md).
+[ADR 0008](../../docs/adr/0008-benchmark-automation.md).
 
 The local harness suite passes 74 tests. This is not release acceptance. The
 18.0.0 images must be published and the canary must pass on each selected worker
@@ -1039,7 +1039,7 @@ need hosted evidence; local tests alone do not close that operational issue.
 B13, B14 and B19 remain open: distributed claims, reusable trial reconciliation
 and stage-specific ETA. Prime result imports do not prove hosted runtime parity.
 
-See [ADR 0009](../../docs/adr/0009-publication-identity.md).
+See [ADR 0008](../../docs/adr/0008-benchmark-automation.md).
 
 
 ## Documentation and implementation audit (2026-12-04)
@@ -1089,7 +1089,7 @@ binary replay. A synthetic second-venue test changes listing references
 without changing the issuer, outcome contract or audit implementation.
 This demonstrates the inspection boundary, not live adapter portability.
 We retain existing mandate position/side checks and refuse evidence-heavy
-policies. [ADR 0011](../../docs/adr/0011-prediction-markets.md)
+policies. [ADR 0011](../../docs/adr/0011-prediction-market-support.md)
 records that decision.
 
 ## Authored Forecast execution (2026-12-04)

@@ -1,5 +1,5 @@
 //! What runs a strategy component, shared by the grader and by the runtime
-//! that trades on mainnet (`docs/adr/0005-durable-execution.md`).
+//! that trades on mainnet (`docs/adr/0003-strategy-lifecycle.md`).
 //!
 //! - [`host`] is the sandbox: Wasmtime, the `mtx:strategy` worlds, fuel and
 //!   memory limits. It reads the chain and sends raw transactions only

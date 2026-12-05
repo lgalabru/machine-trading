@@ -1,6 +1,7 @@
-# ADR 0001: Design crates around explicit, composable boundaries
+# ADR 0001: Codebase design
 
-Status: accepted (2026-12-05)
+Status: accepted · Living design
+Updated: 2026-12-05
 
 ## Context
 

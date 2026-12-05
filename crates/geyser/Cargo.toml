@@ -1,6 +1,6 @@
 [package]
 name = "mtx-geyser"
-description = "The mtx runtime as a geyser plugin: what a validator sees, copied to the runtime's own thread (docs/adr/0005-durable-execution.md)."
+description = "The mtx runtime as a geyser plugin: what a validator sees, copied to the runtime's own thread (docs/adr/0003-strategy-lifecycle.md)."
 edition.workspace = true
 version.workspace = true
 license.workspace = true

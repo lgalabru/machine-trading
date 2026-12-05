@@ -249,7 +249,7 @@ jobs:
       - name: Record disk before fork integration tests
         run: df -h . /tmp
       - name: Geyser plugin
-        # The plugin a validator loads (docs/adr/0005-durable-execution.md)
+        # The plugin a validator loads (docs/adr/0003-strategy-lifecycle.md)
         # is loaded into a flash-crash and a market-making session's surfnet:
         # it reads the market from the accounts it is fed as the grader reads
         # it through Phoenix's views, and trades both references as the

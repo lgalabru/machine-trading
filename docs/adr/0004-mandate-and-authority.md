@@ -1,6 +1,7 @@
-# ADR 0004: Keep execution authority below strategies and advisory agents
+# ADR 0004: Mandate and execution authority
 
-Status: accepted (2026-12-05)
+Status: accepted · Living design
+Updated: 2026-12-05
 
 ## Context
 
@@ -18,6 +19,29 @@ Control holds compose; clearing an operator hold cannot clear an accounting
 fault. Host exits use explicitly reserved capability and still obey budgets,
 balances and faults. Human inbox responses and operator context are advisory.
 Neither can rewrite the mandate or grant signing authority.
+
+## Evidence and scope
+
+The mandate defines allowed instruments and exposure; shared fee admission
+accounts for network and priority-fee budgets. These are related but distinct
+checks. A fill-side audit cannot establish valuation limits without valuation
+evidence. A recorded prediction trace can satisfy its supported policy scope
+without granting live submission authority.
+
+Hosted admission uses fresh cached fee/balance evidence outside the send path
+and reserves before transport. Missing scope or inconsistent configuration
+refuses live startup/admission. A finalized failed transaction still consumes
+fees. Receipt uncertainty retains the reservation. The
+[strategy lifecycle](0003-strategy-lifecycle.md) owns operational recovery and
+explains why a restart cannot replenish budgets.
+
+## Extension rules
+
+New transports and venues must use the same authority boundary. Add a supported
+observation or policy to the shared contract and its failure-path tests before
+claiming enforcement. Never implement a weaker copy of the rule in the UI,
+composer, Python executor or provider fallback. Supervisory proposals and human
+approvals remain inputs to policy, not alternate signing paths.
 
 ## Consequences
 

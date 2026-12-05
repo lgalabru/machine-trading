@@ -6,21 +6,29 @@ follow its implementation links, then verify the behavior in code and tests.
 A proposal is not an implemented capability, and a passing simulation is not
 permission to trade a funded wallet.
 
-## Start with the boundary you are changing
+## Read the theme that owns your change
 
-| Work | Decision | Implementation / operational reference |
-| --- | --- | --- |
-| Add or reorganize code | [Codebase design](adr/0001-codebase-design.md) | [Crate boundaries](#crate-boundaries) |
-| Add a market or venue | [Shared trading contracts](adr/0002-shared-trading-contracts.md) | [Venue profiles](../specs/venues), [mandate](../specs/mandate.md) |
-| Change strategy hosting | [Component isolation](adr/0003-isolated-strategy-components.md) | [Runtime](../crates/runtime/src/lib.rs), [bot guide](../specs/guides/bots/writing-a-bot.md) |
-| Change permission or risk policy | [Authority](adr/0004-mandate-and-authority.md) | [Risk contracts](../specs/contracts/live-risk.md) |
-| Change funded execution or recovery | [Durable execution](adr/0005-durable-execution.md) | [Live scope](../specs/reference/live.md), [execution contracts](../specs/contracts/live-execution.md) |
-| Change a task or compare models | [Benchmark methodology](adr/0006-benchmark-methodology.md) | [Methodology](../specs/reference/methodology.md), [scoring](../specs/reference/grading.md), [gates](../specs/reference/gates.md) |
-| Speed up grading or resume it | [Reproducible grading](adr/0007-bounded-reproducible-grading.md) | [Grader](../crates/grader/src/grade.rs), [recovery contracts](../specs/contracts/benchmark.md) |
-| Run a benchmark | [Worker lifecycle](adr/0008-benchmark-worker-lifecycle.md) | [Operations](../specs/reference/development.md#run-review-and-publish-a-bench), [harness](../bench/harness/README.md) |
-| Publish results or update registries | [Release identity](adr/0009-publication-identity.md) | [Acceptance procedure](../specs/reference/development.md#accept-a-benchmark-publication) |
-| Change Studio | [Research loop](adr/0010-studio-research-loop.md) | [Studio usage](../specs/reference/studio.md), [server](../crates/cli/src/studio.rs) |
-| Work on prediction markets | [Prediction execution](adr/0011-prediction-markets.md) | [Forecast test walkthrough](../specs/venues/jupiter-forecast.md#test-the-studio-flow), [schemas](../specs/contracts/prediction.md) |
+ADRs are maintained architecture documents, one per major theme. Read the
+end-to-end flow and its limits before changing an implementation detail.
+
+| Theme | What it owns |
+| --- | --- |
+| [0001: Codebase design](adr/0001-codebase-design.md) | Dependency direction, minimal dependencies, composability, public/private ownership and testing rules |
+| [0002: Shared trading contracts](adr/0002-shared-trading-contracts.md) | Positions, market/venue boundaries, capabilities and atomic composition |
+| [0003: Strategy lifecycle](adr/0003-strategy-lifecycle.md) | Source → component → research/evaluation → configured execution → holds, finality and recovery |
+| [0004: Mandate and authority](adr/0004-mandate-and-authority.md) | Policy scope, evidence, shared budgets and who may authorize actions |
+| [0006: Benchmark methodology](adr/0006-benchmark-methodology.md) | What is measured, private draws, anchors, scoring, aggregation, uncertainty and costs |
+| [0007: Evaluation lifecycle](adr/0007-eval-lifecycle.md) | Task readiness, artifact capture, verification, bounded sessions, caches, checkpoints and regrading |
+| [0008: Benchmark automation](adr/0008-benchmark-automation.md) | Worker canaries, orchestration, drain/resume, resource profiles, release identity and public readback |
+| [0010: Studio research loop](adr/0010-studio-research-loop.md) | Workspace, composer, validation, execution/display and local access boundaries |
+| [0011: Prediction market support](adr/0011-prediction-market-support.md) | Product semantics, Forecast choice/coupling, executor and viewer, extension work and end-to-end tests |
+| [0012: Perpetual support](adr/0012-perpetual-support.md) | Product semantics, Phoenix choice/coupling, simulation/live boundaries, second-venue work and Studio tests |
+
+Start with methodology for **what a score means**, evaluation lifecycle for
+**how one artifact is assessed**, and benchmark automation for **how a run is
+operated and published**. Strategy lifecycle explains **what can happen to a
+strategy**, while mandate/authority defines **what it is allowed to do**.
+This separation keeps each fact owned by one document.
 
 ## Crate boundaries
 
@@ -89,6 +97,7 @@ check while editing, then the required CI checks for the changed boundary.
 | Task / scoring / scenario | [Task checklist](../specs/reference/development.md#the-new-task-checklist), [quality gates](../specs/reference/gates.md), anchor/probe tests |
 | Benchmark orchestration | Adapter tests plus revision-bound worker canaries; unit tests do not establish worker readiness |
 | Publication | `just check-release`, publication tests and public readback |
+| Perpetuals | [Phoenix program checks and Studio walkthrough](adr/0012-perpetual-support.md#implementation-and-automated-verification) |
 | Forecast | [Protocol checks](../ops/research/jupiter-forecast/README.md) plus [Studio walkthrough](../specs/venues/jupiter-forecast.md#test-the-studio-flow) |
 
 Canonical scenario fingerprint generation requires Linux. A macOS scaffold
@@ -114,25 +123,46 @@ resolve its questions.
 | [0004: Task evidence](rfd/0004-task-evidence-lifecycle.md) | How does readiness survive, or become stale after, a revision? |
 | [0005: Competition formats](rfd/0005-competition-formats.md) | Which event should we build and what fairness rules does it require? |
 
-## Keeping this map useful
+## Maintain themes, not a stream of mini-ADRs
 
-`docs/` contains this hub, accepted decisions in `adr/`, and unresolved proposals
-in `rfd/`. Put commands and schemas in the relevant `specs/` reference, code
-contracts beside the implementation, and dated measurements beside research in
-`ops/research/`. Link to the source of truth instead of copying its contents.
+`docs/` contains this hub, living architecture themes in `adr/`, and unresolved
+proposals in `rfd/`. **Update the existing theme in the same change as the code.**
+ADRs are improvable current-state documents, not an append-only decision journal.
+Git preserves old wording and rationale. A small new feature, bug fix, cache or
+resource adjustment does not justify another ADR.
 
-An ADR explains a meaningful choice, its constraints and consequences. Keep it
-short and link implementation plus verification. An RFD states a problem,
-concrete sketch, open questions, risks and dated findings. Do not leave an
-implemented design marked as an open proposal. Add each new record to this map.
+Before creating a document:
 
-This is the explicit 2026-12-05 documentation reboot. The old numbering and
-superseded records remain in the
+1. Find the theme that owns the behavior. Update its flow, rationale, dependency
+   boundary, limitations and verification steps. Remove obsolete claims instead
+   of appending a contradictory dated paragraph.
+2. For a substantial reversal, explain the former choice and the reason for the
+   change briefly in that theme. Keep the current behavior clear. Use the commit
+   history for detailed chronology.
+3. Create a new ADR only for a distinct durable theme that cannot fit coherently
+   in an existing one. Add it to the table above. Identifiers stay stable; numbers
+   retired through consolidation are not reused.
+4. Use an RFD for genuinely unresolved alternatives and measurable questions.
+   When settled, fold the accepted design into its owning ADR and mark the RFD
+   adopted with that link. Do not automatically create an ADR for every RFD.
+
+Each theme explains scope, current design, why it was chosen, end-to-end flow,
+implementation entry points, trade-offs, gaps and verification. A venue-support
+ADR also defines the product, explains the venue choice, identifies coupling,
+shows what a second venue needs, and covers Studio plus automated/manual tests.
+Use enough detail to make the theme useful; no arbitrary one-page limit.
+
+Exact commands, schemas and large procedural checklists stay in the relevant
+`specs/` reference. Dated measurements stay beside research in `ops/research/`.
+Link those sources without duplicating their full contents. This README is the
+navigation glue, not another architecture manual. Keep `Updated` dates honest.
+The local `design-docs` skill follows these same living-theme rules.
+
+The 2026-12-05 reboot's earlier records are preserved in the
 [pre-reboot revision](https://github.com/lgalabru/machine-trading/tree/20e39f1b/docs).
-Bare record numbers inside historical task artifacts and dated source comments
-refer to that pre-reboot series; their evidence is not rewritten by this cleanup.
-Numbers in this new series are stable from here onward: supersede decisions
-with a new record rather than silently reusing an identifier. The reboot
-consolidates existing decisions; it does not claim new runtime capabilities.
-Dated [research evidence](../ops/research/NOTES.md) remains available for provenance,
-not as a second architecture manual.
+Bare record numbers in historical task artifacts and dated source comments refer
+to that old series. In the new series, 0005 was folded into strategy lifecycle
+and 0009 into benchmark automation. Consolidation changes the documentation map,
+not measured benchmark evidence or runtime capabilities.
+Dated [research evidence](../ops/research/NOTES.md) supplies provenance, not a
+second architecture manual.

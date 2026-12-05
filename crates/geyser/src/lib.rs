@@ -1,5 +1,5 @@
 //! The mtx runtime as a geyser plugin
-//! (`docs/adr/0005-durable-execution.md`).
+//! (`docs/adr/0003-strategy-lifecycle.md`).
 //!
 //! A validator (or surfpool) loads this library, and calls it on its own
 //! threads for every account written, every slot and every block. The

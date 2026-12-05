@@ -34,5 +34,5 @@ Private operator identities and capital allocations must not enter fixtures.
 ## What we learned
 
 2026-12-05: The [live scope](../../specs/reference/live.md) separates implemented profiles
-from proposals. [Forecast](../adr/0011-prediction-markets.md) proves a local
+from proposals. [Forecast](../adr/0011-prediction-market-support.md) proves a local
 historical binary round only. Preserve this distinction in UI and docs.

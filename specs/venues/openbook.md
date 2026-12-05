@@ -106,7 +106,7 @@ Its position is the SOL held, its entry is the price at the start, and its
 PnL is the change in the account's value. It gets the mandate in
 `session.mandate`, and the session's markets in `session.venue` and
 `session.venues`. Each line of its sheet goes to the market it names, the
-first venue the scenario lists if it names none. See the [component boundary](../../docs/adr/0003-isolated-strategy-components.md)
+first venue the scenario lists if it names none. See the [component boundary](../../docs/adr/0003-strategy-lifecycle.md)
 and the [grader implementation](../../crates/grader/src/lib.rs).
 
 The grader trades a component's lines on OpenBook v2 as take, limit,

@@ -1,6 +1,6 @@
 # Driving the live runtime from a sidecar
 
-The live runtime (`docs/adr/0005-durable-execution.md`) runs inside a
+The live runtime (`docs/adr/0003-strategy-lifecycle.md`) runs inside a
 validator, as a geyser plugin. Whatever decides *which* strategies it runs
 lives beside it, in a process of its own: a person with `mtx live`, or a
 sidecar such as the harness that runs it on its own (luthor, a separate,

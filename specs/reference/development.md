@@ -479,7 +479,7 @@ public. Pull requests from forks use it from then on.
 ## Automation
 
 Releases and benches can run from GitHub instead of a laptop. Every step
-that spends money or publishes waits for a reviewer. The [design overview](../../docs/adr/0009-publication-identity.md) shows the flow.
+that spends money or publishes waits for a reviewer. The [design overview](../../docs/adr/0008-benchmark-automation.md) shows the flow.
 
 | What | How | Asks a reviewer |
 | --- | --- | --- |
@@ -539,7 +539,7 @@ echo "restrict,command=\"$HOME/bin/bench-dispatch\" $(cat bench.pub)" >> ~/.ssh/
 
 The dispatcher is a copy, not the checkout's file, so a commit on main
 can't widen what a key may run: reinstall it after a change. Why SSH and not
-a self-hosted runner: [ADR 0008](../../docs/adr/0008-benchmark-worker-lifecycle.md).
+a self-hosted runner: [ADR 0008](../../docs/adr/0008-benchmark-automation.md).
 
 ## Read a wallet's funding requirements
 

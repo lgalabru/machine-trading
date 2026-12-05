@@ -70,7 +70,7 @@ completed component sessions can be reused only with matching execution identity
 and full required evidence. Native process anchors run fresh. Resource changes
 and replacement graders need provenance; a matching file hash alone does not
 prove semantic equivalence. Forced interruption of a model call is not transparent
-resume. [Design](../../docs/adr/0008-benchmark-worker-lifecycle.md) explains the boundaries.
+resume. [Design](../../docs/adr/0008-benchmark-automation.md) explains the boundaries.
 
 A release is accepted only after source integrity, Harbor, Hugging Face, Prime
 and live Pages checks pass. Package installation is not evaluation publication;

@@ -1,6 +1,7 @@
-# ADR 0002: Separate economic positions from venue interactions
+# ADR 0002: Shared trading contracts
 
-Status: accepted (2026-12-05)
+Status: accepted · Living design
+Updated: 2026-12-05
 
 ## Context
 
@@ -20,6 +21,30 @@ compute-budget instructions precede the group; flash borrowing and repayment
 surround its body. All lines succeed or fail together. A simulation's trigger
 can end a turn inside a slot so the bot and competitors act after that trigger.
 Unsupported actions or evidence requirements fail explicitly.
+
+## Capability boundaries
+
+| Product or mechanism | Current integration boundary |
+| --- | --- |
+| Perpetual exposure | [Phoenix end-to-end support](0012-perpetual-support.md), with venue-specific runtime and scenario assumptions |
+| Binary outcome claims | [Forecast plans/replays](0011-prediction-market-support.md), outside the strategy-component execution path |
+| Spot order books | Phoenix v1 and OpenBook adapters; shared spot inventory does not make their order semantics identical |
+| AMM swaps | Venue-specific instruction/quote adapters; an inventory change is not an LP position |
+| Lending | Reserve, supplied-asset and debt observations; supported actions and enforcement vary by profile |
+| LP or staking claims | Proposed profiles do not establish executable strategy support |
+
+The [venue profiles](../../specs/venues) specify actual supported measurement and
+action semantics. Add explicit capability checks at the boundary that dispatches
+them. A shared enum variant or schema field is not proof of implementation.
+
+## Extending a contract
+
+Start with the economic state and evidence needed by policy, then define the
+adapter conversion. Keep exact units, valuation rules, identity and missing-data
+behavior explicit. Changes to component wire shapes must account for supported
+interface versions. Update the authoritative specification, producer, consumer,
+audit and refusal tests together. Reuse accounting and scoring where semantics
+match; do not force unrelated instruments into a misleading common field.
 
 ## Consequences
 

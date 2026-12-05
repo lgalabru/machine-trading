@@ -30,7 +30,7 @@ without improving landing; rebuilding signed payloads can duplicate exposure.
 
 ## What we learned
 
-2026-12-05: [Durable execution](../adr/0005-durable-execution.md) already requires identical
+2026-12-05: [Durable execution](../adr/0003-strategy-lifecycle.md) already requires identical
 transaction retry and conservative unresolved accounting. The dated client
 studies remain in [research evidence](../../ops/research/NOTES.md). This proposal
 does not authorize a new funded route.
