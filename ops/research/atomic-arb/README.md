@@ -1,7 +1,7 @@
 # Atomic arbitrage research
 
 The scripts and full notes behind the studies in
-[`docs/RESEARCH.md`](../../../docs/RESEARCH.md), run on 2026-11-21. The
+[`ops/research/NOTES.md`](../NOTES.md), run on 2026-11-21. The
 condensed findings live there; each `NOTES.md` here has every number with
 its sample size.
 

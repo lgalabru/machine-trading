@@ -17,6 +17,6 @@ trials = load_dataset("solana-foundation/machine-trading-results", "trials", spl
 Current task scores average raw scores across attempts and clamp once to [0, 1].
 Historical skill ratios use a different scale. Missing API costs are unknown,
 not zero; consult cost coverage in the benchmark explorer.
-See the [grading guide](https://github.com/lgalabru/machine-trading/blob/main/docs/reference/grading.md)
+See the [grading guide](https://github.com/lgalabru/machine-trading/blob/main/specs/reference/grading.md)
 for definitions and limitations.
 

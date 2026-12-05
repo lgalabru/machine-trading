@@ -1,5 +1,5 @@
 //! A [`Strategy`](crate::Strategy) as a WebAssembly component the grader
-//! calls (feature `component`; `docs/rfd/0002-wasm-strategies.md`). The world
+//! calls (feature `component`; `docs/adr/0003-strategy-lifecycle.md`). The world
 //! is `wit/strategy.wit`, `mtx:strategy@0.3.0`; the grader still loads a
 //! component built on 0.2.0 (`wit/0.2.0/strategy.wit`) or 0.1.0
 //! (`wit/0.1.0/strategy.wit`).

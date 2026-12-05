@@ -1,7 +1,7 @@
 # atomic-arb-2026-11-21
 
 The chain state the three atomic-arbitrage tasks share
-([RFD 0005](../../docs/rfd/0005-atomic-arbitrage-tasks.md), `liquidation-flash`,
+([ADR 0002](../../docs/adr/0002-shared-trading-contracts.md), `liquidation-flash`,
 `backrun-sol-usdc`, `backrun-thin-pools`): a fork of mainnet at slot
 472,329,069 (2026-11-21), SOL at $70.26, 372 accounts.
 

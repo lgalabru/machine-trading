@@ -1,4 +1,4 @@
-//! The runtime's event socket (`docs/reference/sidecar.md`): every connection gets
+//! The runtime's event socket (`specs/reference/sidecar.md`): every connection gets
 //! a hello, then each [`Event`] as the runtime emits it, one JSON line
 //! each ([`mtx_core::events`]).
 //!

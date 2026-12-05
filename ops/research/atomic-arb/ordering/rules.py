@@ -6,7 +6,7 @@ The pipeline: `gtfa.py` and `klend_collect.py` fetch the windows,
 /tmp/arb-research/validation/{sol_usdc_cases,kamino_contests}.json
 (`txfields.py` reads a transaction's units, fees and tips, version 1
 included), `stats.py` summarises them, and this script scores the rules
-docs/reference/tx-layer.md ("Ranking") reports. `lib.py`, `rpc.py`, `b58.py` and
+specs/reference/tx-layer.md ("Ranking") reports. `lib.py`, `rpc.py`, `b58.py` and
 `parse_liq.py` are the studies' own, as the clmm-backrun and
 kamino-liquidations folders keep them (`parse_liq.py` reads version 1
 transactions too). Run with `python3 -I`.

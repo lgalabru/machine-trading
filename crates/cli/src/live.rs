@@ -144,7 +144,7 @@ pub enum LiveCommand {
     Kill,
     /// Follow the runtime's events as they happen, from its event socket
     /// (its configuration's `control.events`): what a sidecar reads
-    /// (`docs/reference/sidecar.md`). `--json` prints each line as the runtime sent
+    /// (`specs/reference/sidecar.md`). `--json` prints each line as the runtime sent
     /// it.
     Watch {
         /// The event socket.

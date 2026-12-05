@@ -1,0 +1,60 @@
+# ADR 0004: Mandate and execution authority
+
+Status: accepted · Living design
+Updated: 2026-12-05
+
+## Context
+
+A model proposal, UI button or transport fallback must not become a second
+route around mandate checks and shared wallet budgets.
+
+## Decision
+
+The host admits actions under explicit caller-supplied policy. All hosted
+transports share fee admission. Admission reserves portfolio, wallet and
+strategy budgets durably before transmission. Missing, stale or inconsistent
+evidence refuses admission. Unknown transaction outcomes retain reservations.
+
+Control holds compose; clearing an operator hold cannot clear an accounting
+fault. Host exits use explicitly reserved capability and still obey budgets,
+balances and faults. Human inbox responses and operator context are advisory.
+Neither can rewrite the mandate or grant signing authority.
+
+## Evidence and scope
+
+The mandate defines allowed instruments and exposure; shared fee admission
+accounts for network and priority-fee budgets. These are related but distinct
+checks. A fill-side audit cannot establish valuation limits without valuation
+evidence. A recorded prediction trace can satisfy its supported policy scope
+without granting live submission authority.
+
+Hosted admission uses fresh cached fee/balance evidence outside the send path
+and reserves before transport. Missing scope or inconsistent configuration
+refuses live startup/admission. A finalized failed transaction still consumes
+fees. Receipt uncertainty retains the reservation. The
+[strategy lifecycle](0003-strategy-lifecycle.md) owns operational recovery and
+explains why a restart cannot replenish budgets.
+
+## Extension rules
+
+New transports and venues must use the same authority boundary. Add a supported
+observation or policy to the shared contract and its failure-path tests before
+claiming enforcement. Never implement a weaker copy of the rule in the UI,
+composer, Python executor or provider fallback. Supervisory proposals and human
+approvals remain inputs to policy, not alternate signing paths.
+
+## Consequences
+
+Strategies sharing a payer must share one authority and ledger. Independent
+state files or external wallet users are not coordinated by a process lock.
+Fee accounting is not complete portfolio valuation. Unsupported policy evidence
+must remain visible as incomplete or refused, never silently compliant.
+
+## Implementation and verification
+
+Read [`mandate.rs`](../../crates/core/src/mandate.rs),
+[`risk`](../../crates/core/src/risk.rs),
+[`hosted risk`](../../crates/runtime/src/live/risk/mod.rs),
+[wire contracts](../../specs/contracts/live-risk.md) and
+[sidecar commands](../../specs/reference/sidecar.md).
+Run `just risk-check`; validator integration is a separate check.

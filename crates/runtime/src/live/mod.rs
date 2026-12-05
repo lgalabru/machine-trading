@@ -1,5 +1,5 @@
 //! The runtime that runs strategies against a live chain
-//! (`docs/rfd/0004-strategies-on-mainnet.md`), fed by what the chain does
+//! (`docs/adr/0003-strategy-lifecycle.md`), fed by what the chain does
 //! as it happens ([`mtx_core::feed`]). It lives in the process that feeds
 //! it (a validator, through `mtx-geyser`; surfpool, in tests) on a thread
 //! of its own.

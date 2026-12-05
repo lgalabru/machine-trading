@@ -1,4 +1,4 @@
-//! The sidecar contract, line by line (`docs/reference/sidecar.md`): every event and
+//! The sidecar contract, line by line (`specs/reference/sidecar.md`): every event and
 //! every reply as it goes over the wire, fixed here. A change to one of
 //! these lines is a change a sidecar sees: it raises
 //! `mtx_core::events::PROTOCOL`, or it is a new variant an old reader

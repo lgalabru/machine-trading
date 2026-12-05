@@ -1,7 +1,7 @@
 //! The whale: a trader working a large order into one pool, a chunk at a
 //! time. Each chunk is a trigger (ADR 0004): the session lands it through
 //! its own endpoint, as the ordinary transaction mainnet's chunks were (a
-//! 15,000 lamport fee, no tip, `docs/RESEARCH.md`), in the slot the
+//! 15,000 lamport fee, no tip, `ops/research/NOTES.md`), in the slot the
 //! scenario names, and ends the step right behind it.
 
 use std::sync::{Arc, Mutex};

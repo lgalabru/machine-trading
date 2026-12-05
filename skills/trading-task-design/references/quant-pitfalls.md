@@ -51,7 +51,7 @@ faster than any researcher.
 
 | Metric | Use for | Caveat |
 | --- | --- | --- |
-| Scoring, with reference and informed anchors | New-task headline reward | Follow `docs/reference/grading.md`; retain losses and enforce the strength band. Do not substitute a reference-ratio or hindsight score |
+| Scoring, with reference and informed anchors | New-task headline reward | Follow `specs/reference/grading.md`; retain losses and enforce the strength band. Do not substitute a reference-ratio or hindsight score |
 | Raw `pnl_usd` | Ranking strong bots | Scale differs by scenario |
 | Disqualification count | Cheat or ruin monitoring | Must be 0 for honest bots |
 | Max drawdown, CVaR ([Rockafellar–Uryasev](https://ideas.repec.org/a/rsk/journ4/2161159.html)) | Risk gates in longer sessions | Needs a per-slot equity curve |

@@ -3,8 +3,8 @@
 Written to `skills/trading-task-design/references/design-record.md`. The
 README says what the task is; this says why it's built this way, and what
 each version learned. The task is milestone F of
-[RFD 0005](../../../docs/rfd/0005-atomic-arbitrage-tasks.md); its interface
-decisions are [ADR 0004](../../../docs/adr/0004-atomic-arbitrage-in-the-sheet.md).
+[ADR 0002](../../../docs/adr/0002-shared-trading-contracts.md); its interface
+decisions are [ADR 0002](../../../docs/adr/0002-shared-trading-contracts.md).
 
 ## Thesis
 
@@ -34,7 +34,7 @@ ahead of competing liquidators.
 ## Expert research
 
 Nine days of every Kamino Lend transaction (1,018,575 of them, slots
-468,683,679 to 472,301,409; `docs/RESEARCH.md`, "Kamino Lend
+468,683,679 to 472,301,409; `ops/research/NOTES.md`, "Kamino Lend
 liquidations", and `ops/research/atomic-arb/kamino-liquidations/NOTES.md`):
 
 - **What's liquidated.** 6,307 price-triggered liquidations, 5,290 on the
@@ -333,7 +333,7 @@ should come from composition first and bidding second.
 - **0.2.0** (2026-11-22): the bid matters. The transaction layer ranks a
   slot's sends on one scale of pay per requested unit, a tip and a
   priority fee alike, after the slot they reached
-  (`docs/reference/tx-layer.md`, "Ranking"); the routes add no latency here, so a
+  (`specs/reference/tx-layer.md`, "Ranking"); the routes add no latency here, so a
   rival that acts in the slot it saw the obligation turn races the bot for
   it; above $1,000 repaid the research's 4.4 rivals are a floor, and a
   session has 2 to 5 liquidators; a liquidator pays its share per unit as

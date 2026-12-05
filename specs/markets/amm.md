@@ -47,7 +47,7 @@ Liquidity claims require the separate proposed position profile.
 
 Most trading through pools on Solana is atomic arbitrage: one transaction
 that swaps through two or more pools and ends holding what it started
-with, plus a profit ([research](../../docs/RESEARCH.md#atomic-sol-arbitrage-on-mainnet-from-jitos-explorer-2026-11-21)).
+with, plus a profit ([research](../../ops/research/NOTES.md#atomic-sol-arbitrage-on-mainnet-from-jitos-explorer-2026-11-21)).
 This profile treats it as follows:
 
 - **Symbol.** A pool's symbol is its account address, in base58. Pairs
@@ -106,7 +106,7 @@ What the grader and the kit implement of this profile (2026-11-21):
   the average.
 - **Valuation**: an `amm` session values the wallet's SOL at the scenario's
   reference price (`venues.amm.reference_usd`, moved by its path) and USDC
-  at a dollar, never at a pool's price (`docs/reference/scenario-format.md`, "An amm
+  at a dollar, never at a pool's price (`specs/reference/scenario-format.md`, "An amm
   session").
 - **Routes**: an atomic group of swap lines is one transaction
   (`tx-options.atomic`); the last line's limit is the route's least

@@ -16,7 +16,7 @@ transaction, racing competing searchers in a Jito-style auction.
 | Anchors | Scoring: 0.5 the reference; 1 the informed bot, searching up to four legs and told each searcher's latency, search depth and bid rule, which bids what pays best against the rivals who can reach the slot and see the cycle |
 
 How every task is scored, and how risk is enforced, is in the
-[dataset README](../README.md#how-a-bot-is-judged).
+[dataset README](../../../specs/reference/grading.md).
 
 ## The skill
 
@@ -120,7 +120,7 @@ Harbor) haven't run yet.
   window: on mainnet arrival within the slot decides more (a richer
   contender that arrives a few hundred transactions later lands after the
   winner), and here only the searchers' latency in slots stands for it
-  (`docs/reference/tx-layer.md`, "Ranking").
+  (`specs/reference/tx-layer.md`, "Ranking").
 - Whether anyone races a trigger is drawn per session, not per trigger
   or pool: a contested session's fast searcher reaches every trigger's
   slot and searches the whole graph at once. On mainnet the fastest rival

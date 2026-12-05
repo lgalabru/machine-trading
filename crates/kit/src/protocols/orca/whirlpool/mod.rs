@@ -1,7 +1,7 @@
 //! Orca Whirlpool concentrated-liquidity pools (feature `orca-whirlpool`):
 //! decoding, an exact swap quote, and the `swap_v2` instruction.
 //!
-//! Atomic arbitrage (`docs/rfd/0005-atomic-arbitrage-tasks.md`) lives on
+//! Atomic arbitrage (`docs/adr/0002-shared-trading-contracts.md`) lives on
 //! the last atom: a route one atom short reverts, and one that leaves an
 //! atom on the table loses to a bot that didn't. So the quote is the
 //! program's own swap, ported line by line from

@@ -7,7 +7,7 @@ within.
 Start with [positions, markets and strategies](concepts.md) to distinguish
 what an account holds, where it acts, and why it trades.
 
-New to trading, or to one of these positions? The [guides](guides/) teach
+New to trading, or to one of these positions? The [guides](guides) teach
 positions and strategies from scratch, with interactive figures, and
 show how to write a bot.
 
@@ -16,6 +16,13 @@ signals or triggers: strategies are code, and agents write code well. What a
 principal needs from an agent is a boundary they can state up front and check
 afterwards, the way an investment mandate bounds a fund manager and a loss
 limit bounds a desk trader.
+
+For contributors, the [architecture map](../docs/README.md) explains ownership
+and verification. Exact host contracts are grouped by
+[benchmark](contracts/benchmark.md), [live risk](contracts/live-risk.md),
+[live execution](contracts/live-execution.md) and [prediction](contracts/prediction.md).
+[Operational references](reference/development.md) cover development and running
+the system; [methodology](reference/methodology.md) explains benchmark claims.
 
 ## Layout
 
@@ -26,12 +33,12 @@ on each rail:
 | Layer | What it defines | Specs |
 | --- | --- | --- |
 | Core | The mandate document, its rules, and how they are enforced | [`mandate.md`](mandate.md) |
-| Positions | Assets, claims and obligations, their valuation and limits | [`positions/`](positions/) |
-| Markets | Interaction mechanisms and the positions their actions change | [`markets/`](markets/) |
-| Venues | How each venue's accounts are measured against a mandate | [`venues/`](venues/) |
-| Guides | Guides that teach instruments, strategies and writing a bot to people, with interactive figures. Not normative | [`guides/`](guides/) |
+| Positions | Assets, claims and obligations, their valuation and limits | [`positions/`](positions) |
+| Markets | Interaction mechanisms and the positions their actions change | [`markets/`](markets) |
+| Venues | How each venue's accounts are measured against a mandate | [`venues/`](venues) |
+| Guides | Guides that teach instruments, strategies and writing a bot to people, with interactive figures. Not normative | [`guides/`](guides) |
 
-Examples live in [`examples/`](examples/). Every example is checked against
+Examples live in [`examples/`](examples). Every example is checked against
 the reference implementation by `cargo test`.
 
 The specs and the guides are published at

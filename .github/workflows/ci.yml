@@ -116,7 +116,7 @@ jobs:
           # A v1 scenario keeps both at its top; a v2 one (`"schema": 2`)
           # keeps the baseline in `scoring` and the path in `market_model`.
           # A lending session has no path: its prices move through its
-          # oracle feeds (docs/reference/scenario-format.md).
+          # oracle feeds (specs/reference/scenario-format.md).
           baseline='if .schema == 2 then .scoring.reference_pnl_usd else .reference_pnl_usd end'
           moves='if .schema == 2 then ((.market_model.path | length > 0) or (.venues.lending != null)) else (.path | length > 0) end'
           for f in bench/tasks/*/environment/practice/*.json; do
@@ -249,7 +249,7 @@ jobs:
       - name: Record disk before fork integration tests
         run: df -h . /tmp
       - name: Geyser plugin
-        # The plugin a validator loads (docs/rfd/0004-strategies-on-mainnet.md)
+        # The plugin a validator loads (docs/adr/0003-strategy-lifecycle.md)
         # is loaded into a flash-crash and a market-making session's surfnet:
         # it reads the market from the accounts it is fed as the grader reads
         # it through Phoenix's views, and trades both references as the

@@ -1,5 +1,5 @@
 //! `mtx market-cal`: market-calibration files, the market model they drive,
-//! and the realism checks (`docs/reference/market-calibration.md`). Not `mtx
+//! and the realism checks (`specs/reference/market-calibration.md`). Not `mtx
 //! calibrate`, which writes scenarios' reference PnL.
 
 use std::path::{Path, PathBuf};

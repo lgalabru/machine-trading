@@ -34,7 +34,7 @@
 //! A seat that can say what it would send without sending it
 //! ([`Seat::instructions`], a [`Built`]) can have its line joined with
 //! others into one transaction: an atomic route
-//! (`docs/rfd/0005-atomic-arbitrage-tasks.md`, "Atomic groups in the
+//! (`docs/adr/0002-shared-trading-contracts.md`, "Atomic groups in the
 //! sheet"). Its own [`Seat::send`] sends the same [`Built`] alone, through
 //! [`send_built`], so a line has one path to the chain either way.
 //!

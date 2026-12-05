@@ -1,13 +1,13 @@
 # thin-pools-2026-11-21
 
 The chain state of `backrun-thin-pools`
-([RFD 0005](../../docs/rfd/0005-atomic-arbitrage-tasks.md)): a fork of mainnet
+([ADR 0002](../../docs/adr/0002-shared-trading-contracts.md)): a fork of mainnet
 at slot 472,390,207 (2026-11-21), SOL at $69.41, 497 accounts (1.7 MB
 gzipped). It holds ten Orca Whirlpool and Raydium CLMM pools over SOL, USDC,
 JitoSOL, JTO and GEOD, and JitoSOL's stake pool.
 
 The pools come from the multi-token cycles in the Jito explorer's top 200
-(`docs/RESEARCH.md`, "LST cycles and epoch steps"). Most of them are thin,
+(`ops/research/NOTES.md`, "LST cycles and epoch steps"). Most of them are thin,
 and thin pools are what the task is about: a retail swap moves them hundreds
 of basis points, and a bot closes the gap at once. Each address was checked
 on mainnet before the build: its owner program, mints, fee, tick spacing,

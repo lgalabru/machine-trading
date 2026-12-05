@@ -115,7 +115,7 @@ each release shipped them: the CLI was `mth` from 0.5.0 until it became
     premium's level, spread and half-life. Its snapshot is
     `phoenix-perps-2026-11-13`.
 - **0.14.0.** Three atomic-arbitrage tasks, built on a study of a week of
-  mainnet arbitrage (`docs/RESEARCH.md`, ADR 0004). The four perp tasks are
+  mainnet arbitrage (`ops/research/NOTES.md`, ADR 0004). The four perp tasks are
   unchanged: their anchor digests did not move.
   - **`liquidation-flash`.** Liquidate unhealthy Kamino obligations (SOL
     collateral, USDC debt): push Scope's price, flash-borrow the repay,
@@ -138,7 +138,7 @@ each release shipped them: the CLI was `mth` from 0.5.0 until it became
 - **0.13.0.** A market maker takes only to reduce, models in a bot get an
   SDK, and the engine stops handing out two free trades. Written after
   reading the twenty bots GPT-6 Astra shipped in 0.12.0, where it led every
-  task ([ADR 0003](../../docs/adr/0003-free-strategies-bounded-by-the-mandate.md)).
+  task ([ADR 0006](../../docs/adr/0006-benchmark-methodology.md)).
   - **`market-making-spcx`: taking only to reduce.** In 0.12.0 its best
     bots lost money on their quotes ($77 to $351 over 72 sessions) and made
     $1,794 to $2,615 buying 16 to 19 SPCX with market orders ahead of each
@@ -376,7 +376,7 @@ each release shipped them: the CLI was `mth` from 0.5.0 until it became
   - **`mtx bench review <path>`** browses a batch, a job or a trial;
     `mtx bench publish` keeps a batch's results in `bench/results/<version>`,
     and `mtx bench compare <a>...<b>` compares two (see
-    [docs/reference/development.md](../../docs/reference/development.md)).
+    [specs/reference/development.md](../../specs/reference/development.md)).
 
 - **0.9.0.** Grades replay, hidden sets stay hidden, and a ladder checks
   that the tasks rank strategies the way a trader would.

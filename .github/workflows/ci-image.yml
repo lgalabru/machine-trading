@@ -9,7 +9,7 @@ name: CI image
 # plain Rust image (`prebuilt` false): the jobs then run bench/ci/setup.sh
 # themselves. A fork's pull request can't push, so it uses the published image
 # or falls back. The package starts private: make it public once (see
-# docs/reference/development.md) and every run, forks included, skips the setup.
+# specs/reference/development.md) and every run, forks included, skips the setup.
 on:
   workflow_call:
     outputs:

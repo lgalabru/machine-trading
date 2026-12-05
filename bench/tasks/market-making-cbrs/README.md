@@ -14,7 +14,7 @@ mainnet. Until 0.14.0 this task was `market-making-spcx`.
 | Reference | It quotes a tick inside the competing makers around the index, skews against inventory, and steps off a side after one-sided fills or a one-sided run on the tape. It never takes. |
 
 How every task is scored, and how risk is enforced, is in the
-[dataset README](../README.md#how-a-bot-is-judged).
+[dataset README](../../../specs/reference/grading.md).
 
 ## The skill
 
@@ -52,7 +52,7 @@ Every number and every departure from the measured market is in
 
 ## Scoring
 
-Scoring (see the [dataset README](../README.md#how-a-bot-is-judged)).
+Scoring (see the [dataset README](../../../specs/reference/grading.md)).
 The informed bot is the reference told which wallets are the informed
 takers: it leans with what they trade and pulls the side they hit. The
 account is valued at the scenario's oracle price, not Phoenix's mark.

@@ -14,7 +14,7 @@ name: Bench
 # bench-dispatch): each environment's SSH key is pinned to it, and the API
 # keys never leave the machine. `bench` (start, publish) asks a reviewer
 # first; `bench-status` holds a key that can only ask for status. Both
-# deploy from main only. See docs/reference/development.md, "Automation".
+# deploy from main only. See specs/reference/development.md, "Automation".
 on:
   workflow_dispatch:
     inputs:

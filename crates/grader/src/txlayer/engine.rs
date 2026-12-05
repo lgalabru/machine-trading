@@ -238,7 +238,7 @@ impl TxEngine {
     /// A trigger step's turns begin (`true`), or the step after it does
     /// (`false`). While the trigger's slot is open, a send reaches it with
     /// no route latency: the bot and the searchers react within the
-    /// trigger's slot, as mainnet's backrunners do (`docs/reference/tx-layer.md`,
+    /// trigger's slot, as mainnet's backrunners do (`specs/reference/tx-layer.md`,
     /// "Trigger steps"). What a sender adds itself (a scenario's latency
     /// fault, a searcher's own latency) still applies, and so does every
     /// route's chance of losing a delivery.

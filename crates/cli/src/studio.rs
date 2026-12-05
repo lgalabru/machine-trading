@@ -1,5 +1,5 @@
 //! `mtx studio`: a workbench for a strategy and its scenarios
-//! (`docs/rfd/0003-studio.md`). This is the server: the page
+//! (`docs/adr/0010-studio-research-loop.md`). This is the server: the page
 //! (`studio.html`) talks to it over one WebSocket, `/ws`, in messages
 //! shaped like the Debug Adapter Protocol's: requests and their responses,
 //! and events.

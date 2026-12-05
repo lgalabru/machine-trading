@@ -1,8 +1,8 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/lgalabru/machine-trading/main/docs/assets/banner-github-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/lgalabru/machine-trading/main/docs/assets/banner-github-light.png">
-    <img alt="Machine Trading" width="100%" src="https://raw.githubusercontent.com/lgalabru/machine-trading/main/docs/assets/banner-github-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/lgalabru/machine-trading/main/assets/banner-github-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/lgalabru/machine-trading/main/assets/banner-github-light.png">
+    <img alt="Machine Trading" width="100%" src="https://raw.githubusercontent.com/lgalabru/machine-trading/main/assets/banner-github-light.png">
   </picture>
 </div>
 

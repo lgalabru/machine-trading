@@ -15,7 +15,7 @@ bot's own price impact.
 | Anchors | The reference (0.5); the informed bot (1) is told the premium's level, spread and half-life, funding's settings and the flow's and arbitrageur's pace, never the path or an order |
 
 How every task is scored, and how risk is enforced, is in the
-[dataset README](../README.md#how-a-bot-is-judged).
+[dataset README](../../../specs/reference/grading.md).
 
 ## The skill
 

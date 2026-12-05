@@ -1797,7 +1797,7 @@ pub fn guide_for(step: TaskStep) -> &'static str {
             "Run `just harbor-checks` and `just ladder <task>` on fresh hidden sets, check the declared ordering and scoring strength band, and record the task and strategy artifact identities. Include blind baselines, control pairs and frozen exploits. See skills/trading-task-design/references/ladder-and-ceilings.md."
         }
         TaskStep::Evaluation(EvaluationStep::ExecutionParity) => {
-            "Prove quote/build/send/confirm/reconcile parity on pinned program bytes and account state. Exercise failures, unavailable exits and restart recovery with synthetic traders. Reuse reviewed evidence only for compatible revisions. Fork parity does not establish mainnet deployment. See docs/reference/pumpswap-validation.md for the first PumpSwap milestone."
+            "Prove quote/build/send/confirm/reconcile parity on pinned program bytes and account state. Exercise failures, unavailable exits and restart recovery with synthetic traders. Reuse reviewed evidence only for compatible revisions. Fork parity does not establish mainnet deployment. See specs/reference/pumpswap-validation.md for the first PumpSwap milestone."
         }
     }
 }

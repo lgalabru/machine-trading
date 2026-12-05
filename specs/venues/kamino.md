@@ -93,7 +93,7 @@ program's `max_liquidatable_borrowed_amount` agree on its shape:
   - The protocol keeps a share of the bonus, the reserve's
     `protocol_liquidation_fee_pct`: 50% on most reserves, so a liquidator
     keeps about 0.5% on SOL and USDC. These figures were read on
-    2026-11-21 ([research](../../docs/RESEARCH.md#kamino-lend-liquidations-2026-11-12-to-2026-11-21)).
+    2026-11-21 ([research](../../ops/research/NOTES.md#kamino-lend-liquidations-2026-11-12-to-2026-11-21)).
 - An obligation whose LTV passes the market's insolvency threshold (95% in
   the docs) can be liquidated in full at once.
 - Kamino also liquidates for other reasons than health: auto-deleveraging,
@@ -187,7 +187,7 @@ the bot's universe.
   restamped, and the TWAP entry with an hour's moving average of the path,
   so a fast move opens the divergence Kamino checks. Every other session
   reserve gets a feed that holds its price fresh. A feed may instead be
-  **pushed** (ADR 0004): its price and TWAP entries become `FixedPrice`
+  **pushed** ([atomic composition](../../docs/adr/0002-shared-trading-contracts.md)): its price and TWAP entries become `FixedPrice`
   before the session starts, the path goes into the mapping's `generic`
   data (the upstream, which anyone reads), and Scope's price moves only
   when someone sends `refresh_price_list`: the session's keeper on
@@ -198,7 +198,7 @@ the bot's universe.
   act in a drawn order after a drawn delay; their liquidations are in the
   report. Under the transaction layer the liquidators bid in its auction
   instead, reading the upstream, at the research's latencies, competition
-  and bids (`docs/reference/actors.md`). Real mainnet obligations are not copied.
+  and bids (`specs/reference/actors.md`). Real mainnet obligations are not copied.
 - **Atomic routes.** `mtx:strategy@0.3.0`'s `flash` and `push-price`
   lines, in an atomic group with the bot's liquidation and a swap through
   a session pool, land as one transaction; the session's lookup table holds

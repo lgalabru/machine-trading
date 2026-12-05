@@ -1,8 +1,8 @@
 //! The host of a strategy built as a WebAssembly component
-//! (`docs/rfd/0002-wasm-strategies.md`): a `bot.wasm` is a component of the
+//! (`docs/adr/0003-strategy-lifecycle.md`): a `bot.wasm` is a component of the
 //! `mtx:strategy` world (`crates/kit/wit`), which a host calls instead of
 //! starting a process. The grader is one host; the runtime that trades on
-//! mainnet (`docs/rfd/0004-strategies-on-mainnet.md`) is the other.
+//! mainnet (`docs/adr/0003-strategy-lifecycle.md`) is the other.
 //!
 //! The component gets no files, no environment and no network. Its WASI
 //! clocks are fixed and its randomness is seeded, so a step's result depends

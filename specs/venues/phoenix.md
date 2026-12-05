@@ -124,7 +124,7 @@ refuses others.
 A trader account crossing its maintenance margin is liquidated by keepers,
 who are anyone: Phoenix's liquidation instructions take any signer, and
 mainnet keepers race for them. The benchmark's keeper (`venues.perp.liquidator`
-in the [scenario format](../../docs/reference/scenario-format.md)) is one such signer. What
+in the [scenario format](../reference/scenario-format.md)) is one such signer. What
 Phoenix does, as `crates/grader/tests/phoenix_liquidation.rs` measures it on
 the fork (NVDA, 14.4x leverage, maintenance at 50% of initial margin, backstop
 at 20%, high risk at 10%):
@@ -249,8 +249,8 @@ Its position is the SOL held, its entry is the price at the start, and its
 PnL is the change in the account's value. It gets the mandate in
 `session.mandate`, and the session's markets in `session.venue` and
 `session.venues`. Each line of its sheet goes to the market it names, the
-first venue the scenario lists if it names none. RFD 0002's "Spot
-sessions" covers the rest.
+first venue the scenario lists if it names none. See the [component boundary](../../docs/adr/0003-strategy-lifecycle.md)
+and the [grader implementation](../../crates/grader/src/lib.rs).
 
 The grader trades a component's lines on Phoenix v1 as market (immediate
 or cancel), limit, post-only and cancel-all orders. A post-only order's

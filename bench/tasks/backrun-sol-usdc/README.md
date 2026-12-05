@@ -16,7 +16,7 @@ the leader most per compute unit lands right behind the trigger.
 | Anchors | Scoring: 0.5 the reference; 1 the informed bot, told each searcher's latency, size and bid rule, which bids what pays best against the rivals who can reach the slot |
 
 How every task is scored, and how risk is enforced, is in the
-[dataset README](../README.md#how-a-bot-is-judged).
+[dataset README](../../../specs/reference/grading.md).
 
 ## The skill
 
@@ -95,7 +95,7 @@ Harbor) haven't run yet.
   window: on mainnet arrival within the slot decides more (a richer
   contender that arrives a few hundred transactions later lands after the
   winner), and here only the searchers' latency in slots stands for it
-  (`docs/reference/tx-layer.md`, "Ranking").
+  (`specs/reference/tx-layer.md`, "Ranking").
 - Searchers send plain swap routes from the session's lookup table, not
   their own programs, and decide on the state after each step's blocks,
   never on pending transactions.

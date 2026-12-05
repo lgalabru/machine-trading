@@ -1,5 +1,5 @@
 //! An atomic group's lines joined into one transaction
-//! (`docs/adr/0004-atomic-arbitrage-in-the-sheet.md`): the lines of a sheet
+//! (`docs/adr/0002-shared-trading-contracts.md`): the lines of a sheet
 //! that share `tx-options.atomic`, in sheet order, land together or not at
 //! all.
 //!

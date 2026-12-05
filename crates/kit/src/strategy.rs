@@ -1,6 +1,6 @@
 //! A trading strategy, and what it decides with: write a [`Strategy`], and
 //! the same code runs as a component the grader calls
-//! (`docs/rfd/0002-wasm-strategies.md`; feature `component`, built for
+//! (`docs/adr/0003-strategy-lifecycle.md`; feature `component`, built for
 //! `wasm32-wasip2`) and as a process ([`run`](crate::run), feature
 //! `chain`), for practice and tests.
 //!

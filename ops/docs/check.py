@@ -76,11 +76,36 @@ def records(root, kind):
     return errors
 
 
+def layout(root):
+    directory = root / 'docs'
+    expected = {'README.md': False, 'adr': True, 'rfd': True}
+    entries = list(itertools.islice(directory.iterdir(), FILES_MAX + 1))
+    if len(entries) > FILES_MAX:
+        raise ValueError('Too many documentation entries')
+    errors = []
+    for name, is_directory in expected.items():
+        path = directory / name
+        if not path.exists() or path.is_dir() != is_directory or path.is_symlink():
+            errors.append(f'docs: expected {"directory" if is_directory else "file"} {name}')
+    for path in entries:
+        if path.name not in expected:
+            errors.append(f'docs: unexpected entry {path.name}; use ADR, RFD or a specification')
+    return errors
+
+
 def check(root=ROOT):
-    paths = [root / 'README.md', *itertools.islice((root / 'docs').rglob('*.md'), FILES_MAX + 1)]
+    errors = layout(root)
+    if errors:
+        return errors
+    candidates = itertools.chain(
+        [root / 'README.md'],
+        (root / 'docs').rglob('*.md'),
+        (root / 'specs').rglob('*.md'),
+        [root / 'ops/research/NOTES.md'],
+    )
+    paths = list(itertools.islice(candidates, FILES_MAX + 1))
     if len(paths) > FILES_MAX:
         raise ValueError('Too many maintained documents')
-    errors = []
     for path in paths:
         errors.extend(links(root, path))
     for kind in ('adr', 'rfd'):
@@ -92,4 +117,4 @@ if __name__ == '__main__':
     failures = check()
     if failures:
         raise SystemExit('\n'.join(failures))
-    print('Documentation links, anchors and ADR/RFD inventory agree.')
+    print('Documentation layout, links, anchors and ADR/RFD inventory agree.')

@@ -20,7 +20,7 @@ pub struct TxLayerReport {
     /// Entries still pending when the session ended: they never landed.
     pub pending_at_end: usize,
     /// What became of the actors' sends, by sender: each competed in the
-    /// same blocks as the bot's (see `docs/reference/tx-layer.md`, "Actors'
+    /// same blocks as the bot's (see `specs/reference/tx-layer.md`, "Actors'
     /// sends"). Empty where no actor sends through the layer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub senders: BTreeMap<String, SenderRecord>,

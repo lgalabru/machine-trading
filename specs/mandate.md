@@ -121,9 +121,9 @@ change still load; a writer MUST write the new form.
 A permitted market is referenced as `<venue>:<kind>:<symbol>`, for example
 `phoenix:perp:SPCX` or `openbook:spot:SOL-USDC`:
 
-- `venue` names a [venue profile](venues/), such as `phoenix` or `openbook`.
+- `venue` names a [venue profile](venues), such as `phoenix` or `openbook`.
 - `kind` selects a market interaction profile and its position measurements
-  ([positions](positions/), [markets](markets/)). This specification
+  ([positions](positions), [markets](markets)). This specification
   defines `perp`, `spot` and `money-market`, and from v0.3.0 `amm`
   ([pools](markets/amm.md)) and `stake-pool`
   ([stake pools](markets/stake-pool.md)). `future` and `option` are
@@ -467,7 +467,7 @@ the account's transactions and each pool's two assets, which the enforcer
 supplies. It rejects documents that use anything else: `min_health`, and
 the `stake-pool` kind. So the example of a money-market mandate below,
 which limits `min_health`, lives here rather than in
-[`examples/`](examples/), which `cargo test` checks against it.
+[`examples/`](examples), which `cargo test` checks against it.
 
 The benchmark's grader enforces less than the reader checks. Its scenarios
 refuse a mandate that sets a v0.2.0 rule their session can't enforce. Of
@@ -516,7 +516,7 @@ session starts flat, so an exposure bounded by a fraction of its start
 would be bounded at zero. Only a market-making perp session without a liquidation keeper tells
 taker fills from maker fills, so only it may use `taking`; it also refuses,
 before they are sent, a strategy component's orders it can tell would break
-the rule (see `docs/reference/scenario-format.md`). The grader's pre-trade gate on raw sends refuses a send that would
+the rule (see `specs/reference/scenario-format.md`). The grader's pre-trade gate on raw sends refuses a send that would
 break a position cap or the drawdown limit, but does not check rules 7 to
 9: a raw send that takes the account over a notional limit is let through,
 and the session is disqualified by the audit.
@@ -528,9 +528,8 @@ Newest first. Every version reads every older one, as
 
 ### v0.3.0 (2026-11-21)
 
-Atomic routes, on top of v0.2.0, which is unchanged. The reasons are in
-[RFD 0005](../docs/rfd/0005-atomic-arbitrage-tasks.md), and the decision in
-[ADR 0004](../docs/adr/0004-atomic-arbitrage-in-the-sheet.md). A route
+Atomic routes, on top of v0.2.0, which is unchanged. The decision is in
+[ADR 0002](../docs/adr/0002-shared-trading-contracts.md). A route
 passes through tokens nobody can list in advance, must end the transaction
 holding what it started with, and may borrow for the length of one
 transaction; v0.2.0 could state none of it:
@@ -612,7 +611,7 @@ A v0.1.0 template, as the `flash-crash-spcx` task carries it:
 ```
 
 The copy a session hands its bot adds the term: `"term": { "until_slot": 412480 }`.
-See [`examples/`](examples/).
+See [`examples/`](examples).
 
 A mandate to sell a treasury's 30,000 SOL on two venues, never below $94:
 
@@ -749,7 +748,7 @@ left for other assets covers the SOL the wallet keeps for fees. See
 ## Deployment setup
 
 A v0.4.0 mandate MAY carry `setup`, as specified in
-[the deployment setup contract](../docs/CONTRACTS.md#deployment-setup).
+[the deployment setup contract](contracts/live-execution.md#deployment-setup).
 Earlier versions MUST reject this member. Setup authority is distinct from
 strategy orders. The host MUST keep execution held until the inventory targets
 and protected native reserve are verified. A pending setup transaction MUST be

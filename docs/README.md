@@ -1,126 +1,168 @@
-# Documentation
+# Working in MTX
 
-For learning trading and writing a strategy, start with the
-[trading guides](https://lgalabru.github.io/machine-trading/guides/index.html).
-For building and running this repository, use [Development](reference/development.md).
+MTX is public infrastructure for developing, evaluating and running trading
+strategies. Start here when changing the project. Read the relevant decision,
+follow its implementation links, then verify the behavior in code and tests.
+A proposal is not an implemented capability, and a passing simulation is not
+permission to trade a funded wallet.
 
-## System and decisions
+## Read the theme that owns your change
 
-| Question | Source of truth |
+ADRs are maintained architecture documents, one per major theme. Read the
+end-to-end flow and its limits before changing an implementation detail.
+
+| Theme | What it owns |
 | --- | --- |
-| How do I use Studio? | [Studio](reference/studio.md) |
-| What does the benchmark measure? | [Methodology](reference/methodology.md) |
-| How does experimental live execution work? | [Live execution](reference/live.md) |
-| How does the system work? | [Design](DESIGN.md) |
-| What are the API contracts and trust boundaries? | [Contracts](CONTRACTS.md) |
-| Why did we choose this design? | [Architecture decisions](#architecture-decision-records) |
-| Which ideas are still being explored? | [Requests for discussion](#requests-for-discussion) |
-| What have we learned from other systems? | [Research](RESEARCH.md) |
+| [0001: Codebase design](adr/0001-codebase-design.md) | Dependency direction, minimal dependencies, composability, public/private ownership and testing rules |
+| [0002: Shared trading contracts](adr/0002-shared-trading-contracts.md) | Positions, market/venue boundaries, capabilities and atomic composition |
+| [0003: Strategy lifecycle](adr/0003-strategy-lifecycle.md) | Source → component → research/evaluation → configured execution → holds, finality and recovery |
+| [0004: Mandate and authority](adr/0004-mandate-and-authority.md) | Policy scope, evidence, shared budgets and who may authorize actions |
+| [0006: Benchmark methodology](adr/0006-benchmark-methodology.md) | What is measured, private draws, anchors, scoring, aggregation, uncertainty and costs |
+| [0007: Evaluation lifecycle](adr/0007-eval-lifecycle.md) | Task readiness, artifact capture, verification, bounded sessions, caches, checkpoints and regrading |
+| [0008: Benchmark automation](adr/0008-benchmark-automation.md) | Worker canaries, orchestration, drain/resume, resource profiles, release identity and public readback |
+| [0010: Studio research loop](adr/0010-studio-research-loop.md) | Workspace, composer, validation, execution/display and local access boundaries |
+| [0011: Prediction market support](adr/0011-prediction-market-support.md) | Product semantics, Forecast choice/coupling, executor and viewer, extension work and end-to-end tests |
+| [0012: Perpetual support](adr/0012-perpetual-support.md) | Product semantics, Phoenix choice/coupling, simulation/live boundaries, second-venue work and Studio tests |
 
-RFDs describe proposals, including partially implemented work. Their presence
-is not a feature or readiness claim. ADRs preserve decision history, including
-superseded choices. Keep operational descriptions current in the design and
-reference pages rather than rewriting old decisions.
+Start with methodology for **what a score means**, evaluation lifecycle for
+**how one artifact is assessed**, and benchmark automation for **how a run is
+operated and published**. Strategy lifecycle explains **what can happen to a
+strategy**, while mandate/authority defines **what it is allowed to do**.
+This separation keeps each fact owned by one document.
 
-## Benchmark references
+## Crate boundaries
 
-- [Methodology](reference/methodology.md): the experiment, comparability, uncertainty and limits.
+Dependency arrows below mean **depends on**, not runtime message flow.
+These are direct internal library dependencies from the checked-in manifests;
+feature and target conditions still apply.
 
-- [Scoring migration](reference/scoring-migration.md): migrating older callers.
-- [Grading](reference/grading.md): score definitions, anchors and limitations.
-- [Quality gates](reference/gates.md): task validation and release checks.
-- [Scenario format](reference/scenario-format.md): scenario fields and examples.
-- [Actors](reference/actors.md): simulated traders and their configuration.
-- [Transaction layer](reference/tx-layer.md): simulated delivery, contention and costs.
-- [Market calibration](reference/market-calibration.md): provenance, fitting and limits.
-- [Snapshot recipes](reference/snapshot-recipes.md): constructing reproducible chain state.
-
-## Runtime interfaces
-
-- [PumpSwap validation](reference/pumpswap-validation.md): implementation acceptance
-  checks for RFD 0011, not evidence of a finished adapter.
-
-- [Sidecar](reference/sidecar.md): runtime commands, events and operational integration.
-- [Wallet funding preflight](CONTRACTS.md#wallet-funding-preflight): read-only
-  funding inspection with caller-supplied requirements.
-- [Release and benchmark automation](reference/development.md#automation): commands and
-  setup, with the [flow](DESIGN.md#benchmark-release-and-publication) in Design.
-
-
-## Architecture decision records
-
-Decisions that shape the repository, with their context and trade-offs. Add
-one when a choice is hard to reverse, or when someone will reasonably ask
-"why is it like this?". Number them in order and never reuse a number. To
-change a decision, supersede its record rather than editing it.
-
-| # | Decision | Status |
+| Crate | Direct internal dependencies | Boundary to preserve |
 | --- | --- | --- |
-| [0001](adr/0001-public-and-held-out-scenarios.md) | Public scenarios for development, a private held-out set for rankings | Superseded by 0032 |
-| [0002](adr/0002-bench-machine-over-ssh.md) | GitHub reaches the bench machine over SSH, through one command | Accepted |
-| [0003](adr/0003-free-strategies-bounded-by-the-mandate.md) | A strategy is free in form, and bounded only by its mandate | Accepted |
-| [0004](adr/0004-atomic-arbitrage-in-the-sheet.md) | Atomic arbitrage: one transaction per sheet group, steps that end at a trigger, an oracle bots can push | Accepted |
-| [0005](adr/0005-shared-fee-admission.md) | Enforce shared live fee budgets below every hosted transport | Superseded by 0006 |
-| [0006](adr/0006-append-risk-events.md) | Append durable risk events instead of rewriting the ledger | Superseded by 0010 |
-| [0007](adr/0007-cache-risk-evidence.md) | Refresh fee and balance evidence outside hosted submission | Accepted |
-| [0008](adr/0008-bounded-identical-transaction-delivery.md) | Recover delivery with bounded identical signed transactions | Accepted |
-| [0009](adr/0009-separate-agent-proposals-from-execution.md) | Separate agent proposals from execution authority | Accepted |
-| [0010](adr/0010-checkpoint-fee-ledgers-without-resetting-budget.md) | Checkpoint fee ledgers without resetting budgets | Accepted |
-| [0011](adr/0011-reserve-a-host-only-exit-capability.md) | Reserve a host-only exit capability | Accepted |
-| [0012](adr/0012-preserve-economic-evidence-without-inventing-costs.md) | Preserve economic evidence without inventing costs | Accepted |
-| [0013](adr/0013-prepare-inventory-inside-deployment.md) | Prepare inventory inside deployment | Accepted |
-| [0014](adr/0014-keep-human-decisions-outside-execution-authority.md) | Keep human decisions outside execution authority | Accepted |
-| [0015](adr/0015-bound-live-pool-execution-to-atomic-round-trips.md) | Bound live pool execution to atomic round trips | Accepted |
-| [0016](adr/0016-separate-positions-from-interaction-endpoints.md) | Separate positions from interaction endpoints | Accepted |
-| [0017](adr/0017-use-one-benchmark-scorer.md) | We support one benchmark scorer | Accepted |
-| [0018](adr/0018-quote-host-exits-on-the-control-path.md) | Quote host exits on the control path | Accepted |
-| [0019](adr/0019-align-product-and-harbor-release-identities.md) | Align product and Harbor release identities | Superseded by 0033 |
-| [0020](adr/0020-cache-pinned-hermes-source-per-worker.md) | Cache pinned Hermes source per benchmark worker | Accepted |
-| [0021](adr/0021-reuse-component-baselines-with-their-evidence.md) | Reuse component baselines with their evidence | Accepted |
-| [0022](adr/0022-drive-grading-sessions-on-bounded-cpu-workers.md) | Drive grading sessions on bounded CPU workers | Accepted |
-| [0023](adr/0023-drain-benchmarks-at-trial-boundaries.md) | Drain benchmarks at trial boundaries | Accepted |
-| [0024](adr/0024-renew-time-windows-without-resetting-authority.md) | Renew time windows without resetting execution budgets | Accepted |
-| [0025](adr/0025-persist-inventory-intents-before-transport.md) | Persist inventory intents before transport | Superseded by 0028 |
-| [0026](adr/0026-checkpoint-isolated-component-sessions.md) | Checkpoint isolated component sessions | Accepted |
-| [0027](adr/0027-keep-operator-context-advisory.md) | Keep operator context advisory and scoped | Accepted |
-| [0028](adr/0028-admit-inventory-and-fees-atomically.md) | Admit inventory and fees atomically | Accepted |
-| [0029](adr/0029-gate-production-benchmarks-on-worker-canaries.md) | Gate production benchmarks on worker canaries | Accepted |
-| [0030](adr/0030-verify-publication-through-readback.md) | Require public readback before accepting a benchmark publication | Accepted |
-| [0031](adr/0031-share-declared-balance-observations.md) | Share declared balance observations | Accepted |
-| [0032](adr/0032-draw-hidden-scenarios-from-private-seeds.md) | Draw hidden scenarios from evaluator-owned seeds | Accepted |
-| [0033](adr/0033-separate-release-tags-from-registry-revisions.md) | Separate release tags from registry revisions | Accepted |
-| [0034](adr/0034-separate-prediction-contracts-from-venues.md) | Separate prediction contracts from trading venues | Accepted |
-| [0035](adr/0035-admit-offline-prediction-trades-from-simulation.md) | Admit offline prediction trades from simulated balances | Accepted |
-| [0036](adr/0036-route-studio-prediction-plans-to-measured-replays.md) | Route Studio prediction plans to measured replays | Accepted |
+| `mtx-core` | None | Shared economic vocabulary and pure policy; no chain clients or UI |
+| `mtx-acp` | None | Coding-agent process protocol; no trading authority |
+| `mtx-kit` | `core` | Strategy SDK and venue/chain adapters; no grader or application dependency |
+| `mtx-runtime` | `core`, `kit` | Component hosting and execution authority; no benchmark or UI dependency |
+| `mtx-grader` | `core`, `kit`, `runtime` | Simulation, evaluation and evidence; no CLI dependency |
+| `mtx-cli` | `core`, `grader`, optional `kit`, `acp` | User-facing composition, commands and Studio |
+| `mtx-geyser` | `core`, `runtime` | Validator integration; no grader or CLI dependency |
 
-ADR 0031 repairs the duplicate 0016 identifier; the positions decision keeps 0016.
-Historical records remain available with explicit supersession. They are not
-current operational instructions.
+A new abstraction belongs at the lowest layer that can express it without
+knowing its consumers. Keep applications and adapters independent where they
+have no shared responsibility. Do not pull a large SDK into `core` to avoid
+writing a conversion at an adapter boundary. See
+[ADR 0001](adr/0001-codebase-design.md) for the review rules.
 
-## Requests for discussion
+Other ownership boundaries:
 
-Ideas before they are decisions: rough, possibly wrong, but precise about
-the question they ask. An RFD starts as `idea`, moves to `discussion` while
-someone works on it, and ends `adopted` (with the ADR that records the
-decision), `parked` or `abandoned`, with the reason. Number them in order
-and never reuse a number. Decisions are listed in [Architecture decision records](#architecture-decision-records).
+- [`bench/tasks`](../bench/tasks) owns task definitions, references and checks.
+  [`bench/harness`](../bench/harness) owns trial integration and artifact capture.
+- [`ops`](../ops) owns worker, release and publication operations.
+- [`specs`](../specs) owns exact public contracts, venue profiles and user guides.
+  [`specs/reference`](../specs/reference) owns operational procedures and formats.
+- [`snapshots`](../snapshots) and [`calibration`](../calibration) own reproducible
+  market inputs and their provenance.
+- Operator-private strategies, signals, wallets, allocations and deployment
+  records belong outside this repository. Public reference bots, benchmark
+  results and synthetic protocol fixtures are intentional public inputs.
 
-| # | Title | State |
-| --- | --- | --- |
-| [0001](rfd/0001-instrument-traits.md) | Traits split by trading mechanism, state typed by instrument | Discussion |
-| [0002](rfd/0002-wasm-strategies.md) | Strategies compiled to wasm, called by the grader | Discussion |
-| [0003](rfd/0003-studio.md) | `mtx studio`, a workbench for a strategy and its scenario | Discussion |
-| [0004](rfd/0004-strategies-on-mainnet.md) | Strategies on mainnet, run by a geyser plugin | Discussion |
-| [0005](rfd/0005-atomic-arbitrage-tasks.md) | Atomic arbitrage tasks: liquidations with flash loans, backruns, LST cycles | Discussion |
-| [0006](rfd/0006-the-strategy-lifecycle.md) | The strategy lifecycle: holds, not a state someone sets | Discussion |
-| [0007](rfd/0007-tasks-measured-against-mainnet.md) | 0.15, tasks measured against mainnet | Discussion |
-| [0008](rfd/0008-live-pool-execution.md) | Live pool execution with measured funding and enforced limits | Discussion |
-| [0009](rfd/0009-shared-execution-risk.md) | Shared execution risk with operator policy | Discussion |
-| [0010](rfd/0010-leader-aware-transaction-delivery.md) | Leader-aware transaction delivery | Discussion |
-| [0011](rfd/0011-bounded-pumpswap-execution.md) | Bounded PumpSwap execution before graduation trading | Discussion |
-| [0012](rfd/0012-trading-harness-and-model-adaptation.md) | A strategy-design environment evaluated through mtx | Discussion |
-| [0013](rfd/0013-task-evidence-lifecycle.md) | Derive task maturity from revision-bound evidence | Discussion |
+## Trace the main flows
 
-RFD 0013 repairs the duplicate 0012 identifier; model adaptation keeps 0012.
-[Bot Shot](botshot/README.md) collects competition proposals, not implemented
-multi-agent competition infrastructure.
+**Benchmark:** task and pinned harness → agent-produced artifact → isolated
+verification on private matching draws → sessions and anchor evidence → score
+and usage accounting → publication with public readback. Agent completion,
+grading success and publication acceptance are separate states.
+
+**Studio:** local workspace → manual or agent-authored edit → validation →
+scenario execution → measured replay. Perps execute strategy components;
+prediction plans currently execute the offline Forecast fixture. Neither path
+publishes a benchmark score or authorizes live funds.
+
+**Live:** explicit operator configuration → setup and evidence → host admission
+and durable reservation → guarded transport → finalized receipt → accounting
+and recovery. The strategy proposes actions; the host owns authority. An unknown
+outcome remains unresolved until evidence establishes what happened.
+
+## Verify a change
+
+Read [development prerequisites](../specs/reference/development.md#prerequisites)
+and [`Justfile`](../Justfile) before running checks. Use the smallest relevant
+check while editing, then the required CI checks for the changed boundary.
+
+| Change | Verification |
+| --- | --- |
+| Documentation | `python3 ops/docs/check.py` and `python3 ops/docs/test_check.py` |
+| Rust logic | Focused crate tests, then `just fmt`, `just lint`, `just test` as required |
+| Chain-only SDK | `just kit-chain-check` |
+| Live policy / accounting | `just risk-check`; `just risk-validator-check` requires validator setup |
+| Task / scoring / scenario | [Task checklist](../specs/reference/development.md#the-new-task-checklist), [quality gates](../specs/reference/gates.md), anchor/probe tests |
+| Benchmark orchestration | Adapter tests plus revision-bound worker canaries; unit tests do not establish worker readiness |
+| Publication | `just check-release`, publication tests and public readback |
+| Perpetuals | [Phoenix program checks and Studio walkthrough](adr/0012-perpetual-support.md#implementation-and-automated-verification) |
+| Forecast | [Protocol checks](../ops/research/jupiter-forecast/README.md) plus [Studio walkthrough](../specs/venues/jupiter-forecast.md#test-the-studio-flow) |
+
+Canonical scenario fingerprint generation requires Linux. A macOS scaffold
+failure at that guard is not evidence of a successful canonical regeneration.
+Full tests may require snapshots, toolchains or local validators; report what
+actually ran and what remains unverified.
+
+Before a review, check: did this change a public shape, policy, evidence identity,
+feature boundary or failure mode? Update the relevant specification and decision.
+Test the refusal/recovery path as well as success. Never report a check as passed
+because an unrelated or earlier revision passed it.
+
+## Open design work
+
+These are proposals, not promised capabilities. Each names what evidence would
+resolve its questions.
+
+| RFD | Question |
+| --- | --- |
+| [0001: Venue parity](rfd/0001-venue-execution-parity.md) | What evidence admits another funded venue? |
+| [0002: Leader-aware delivery](rfd/0002-leader-aware-delivery.md) | Which routing changes measurably improve finalized landing? |
+| [0003: Research harness](rfd/0003-strategy-research-harness.md) | Which tools and loop changes improve held-out strategy quality? |
+| [0004: Task evidence](rfd/0004-task-evidence-lifecycle.md) | How does readiness survive, or become stale after, a revision? |
+| [0005: Competition formats](rfd/0005-competition-formats.md) | Which event should we build and what fairness rules does it require? |
+
+## Maintain themes, not a stream of mini-ADRs
+
+`docs/` contains this hub, living architecture themes in `adr/`, and unresolved
+proposals in `rfd/`. **Update the existing theme in the same change as the code.**
+ADRs are improvable current-state documents, not an append-only decision journal.
+Git preserves old wording and rationale. A small new feature, bug fix, cache or
+resource adjustment does not justify another ADR.
+
+Before creating a document:
+
+1. Find the theme that owns the behavior. Update its flow, rationale, dependency
+   boundary, limitations and verification steps. Remove obsolete claims instead
+   of appending a contradictory dated paragraph.
+2. For a substantial reversal, explain the former choice and the reason for the
+   change briefly in that theme. Keep the current behavior clear. Use the commit
+   history for detailed chronology.
+3. Create a new ADR only for a distinct durable theme that cannot fit coherently
+   in an existing one. Add it to the table above. Identifiers stay stable; numbers
+   retired through consolidation are not reused.
+4. Use an RFD for genuinely unresolved alternatives and measurable questions.
+   When settled, fold the accepted design into its owning ADR and mark the RFD
+   adopted with that link. Do not automatically create an ADR for every RFD.
+
+Each theme explains scope, current design, why it was chosen, end-to-end flow,
+implementation entry points, trade-offs, gaps and verification. A venue-support
+ADR also defines the product, explains the venue choice, identifies coupling,
+shows what a second venue needs, and covers Studio plus automated/manual tests.
+Use enough detail to make the theme useful; no arbitrary one-page limit.
+
+Exact commands, schemas and large procedural checklists stay in the relevant
+`specs/` reference. Dated measurements stay beside research in `ops/research/`.
+Link those sources without duplicating their full contents. This README is the
+navigation glue, not another architecture manual. Keep `Updated` dates honest.
+The local `design-docs` skill follows these same living-theme rules.
+
+The 2026-12-05 reboot's earlier records are preserved in the
+[pre-reboot revision](https://github.com/lgalabru/machine-trading/tree/20e39f1b/docs).
+Bare record numbers in historical task artifacts and dated source comments refer
+to that old series. In the new series, 0005 was folded into strategy lifecycle
+and 0009 into benchmark automation. Consolidation changes the documentation map,
+not measured benchmark evidence or runtime capabilities.
+Dated [research evidence](../ops/research/NOTES.md) supplies provenance, not a
+second architecture manual.

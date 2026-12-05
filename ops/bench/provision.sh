@@ -9,7 +9,7 @@
 # It doesn't copy the API keys: it creates ~/.machine-trading.env with their
 # names, and the operator fills them (from the other machine, with scp, or
 # from 1Password). Nor does it install GitHub's dispatcher keys: see
-# docs/reference/development.md, "Automation". Check the result with
+# specs/reference/development.md, "Automation". Check the result with
 # `bash provision.sh --check`.
 set -euo pipefail
 
@@ -77,7 +77,7 @@ uv tool install --quiet "huggingface-hub==$HF_VERSION"
 [ -d "$HOME/machine-trading/.git" ] || git clone -q "$REPO" "$HOME/machine-trading"
 mkdir -p "$HOME/bin" "$HOME/logs" "$HOME/discarded"
 # A copy, not the checkout's file: a commit on main can't widen what a
-# GitHub key may run (docs/reference/development.md).
+# GitHub key may run (specs/reference/development.md).
 install -m 755 "$HOME/machine-trading/ops/bench/bench-dispatch" "$HOME/bin/bench-dispatch"
 
 if [ ! -e "$HOME/.machine-trading.env" ]; then
