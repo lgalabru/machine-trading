@@ -215,9 +215,16 @@ pub async fn start_pools(spec: PoolBotSpec<'_>) -> Result<WasmBot, String> {
             tradable: true,
         })
         .collect();
+    let reads: Box<dyn crate::host::Reads> = match &spec.guard {
+        Some(guard) => Box::new(super::roundtrip::CostReads {
+            inner: spec.reads,
+            guard: guard.clone(),
+        }),
+        None => spec.reads,
+    };
     WasmBot::<NoRawSends>::start(
         spec.component,
-        spec.reads,
+        reads,
         spec.clock,
         Terms {
             end_slot: spec.end_slot,

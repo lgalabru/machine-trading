@@ -154,8 +154,12 @@ impl GuardedChain {
         Ok(chain)
     }
 
-    async fn admit(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
-        let result = self.admit_inner(transaction).await;
+    async fn admit(
+        &self,
+        transaction: &VersionedTransaction,
+        fee_lamports_max: Option<u64>,
+    ) -> Result<Signature, ChainError> {
+        let result = self.admit_inner(transaction, fee_lamports_max).await;
         // One short accounting lock; no I/O, logging or durable write for telemetry.
         let mut authority = self.authority.lock().expect("risk authority poisoned");
         let monitoring = &mut authority.monitoring;
@@ -193,6 +197,7 @@ impl GuardedChain {
     async fn admit_inner(
         &self,
         transaction: &VersionedTransaction,
+        fee_lamports_max: Option<u64>,
     ) -> Result<Signature, ChainError> {
         let (signature, digest) = validate_transaction(transaction, self.wallet)?;
         let identity = super::TransactionIdentity {
@@ -211,6 +216,7 @@ impl GuardedChain {
                 .budget()
                 .committed;
             let (fee, balance) = snapshot.admission(transaction, paid)?;
+            check_quote_fee(fee, fee_lamports_max)?;
             self.reserve(
                 &mut authority,
                 transaction,
@@ -229,6 +235,7 @@ impl GuardedChain {
             bounded(self.reader.transaction_fee(transaction)),
             self.admission_balance(),
         )?;
+        check_quote_fee(fee, fee_lamports_max)?;
         if observed.elapsed() >= std::time::Duration::from_secs(1) {
             return Err(refused("native balance expired during admission"));
         }
@@ -429,7 +436,10 @@ impl ChainClient for GuardedChain {
         }
         let started = std::time::Instant::now();
         let expected = self
-            .admit(transaction)
+            .admit(
+                transaction,
+                context.and_then(|value| value.fee_lamports_max),
+            )
             .await
             .map_err(|error| ChainError::NotSubmitted(error.to_string()))?;
         tracing::info!(signature = %expected,
@@ -463,7 +473,7 @@ impl ChainClient for GuardedChain {
         transaction: &VersionedTransaction,
     ) -> Result<Signature, ChainError> {
         let expected = self
-            .admit(transaction)
+            .admit(transaction, None)
             .await
             .map_err(|error| ChainError::NotSubmitted(error.to_string()))?;
         let result = tokio::time::timeout(
@@ -574,5 +584,22 @@ impl ChainClient for GuardedChain {
         slot: u64,
     ) -> Result<Vec<(Signature, u64)>, ChainError> {
         self.reader.signatures_for_address(address, slot).await
+    }
+}
+fn check_quote_fee(fee: u64, maximum: Option<u64>) -> Result<(), ChainError> {
+    if maximum.is_some_and(|maximum| fee > maximum) {
+        return Err(refused("signed transaction fee exceeds economic quote"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod quote_fee_tests {
+    use super::*;
+    #[test]
+    fn fee_bound_is_inclusive() {
+        assert!(check_quote_fee(5000, Some(5000)).is_ok());
+        assert!(check_quote_fee(5001, Some(5000)).is_err());
+        assert!(check_quote_fee(5001, None).is_ok());
     }
 }

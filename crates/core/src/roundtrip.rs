@@ -32,6 +32,17 @@ pub struct Bounds {
     pub return_atoms_min: u64,
 }
 
+/// Host-derived fee bound for a specific transaction compute ceiling.
+/// This quote is advisory; admission independently enforces the final signed fee.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Cost {
+    pub compute_unit_limit: u32,
+    pub compute_unit_price: u64,
+    pub fee_lamports_max: u64,
+    pub settlement_units_max: u64,
+}
+
 impl Policy {
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.lookup_tables.len() > 4 {

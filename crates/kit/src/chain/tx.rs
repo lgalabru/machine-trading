@@ -67,6 +67,8 @@ impl InstructionGroup {
 /// Monotonic host evidence. It is never supplied by guest order fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubmissionContext {
+    /// A host economic bound, checked against the final signed transaction fee.
+    pub fee_lamports_max: Option<u64>,
     pub quote_started: std::time::Instant,
     pub timing: mtx_core::delivery::PipelineTiming,
     pub broadcast_until: std::time::Instant,

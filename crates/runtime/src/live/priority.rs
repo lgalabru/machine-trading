@@ -143,6 +143,28 @@ impl Prices {
         });
         Ok(prices)
     }
+    pub fn cost(&self, compute_unit_limit: u32) -> Result<mtx_core::roundtrip::Cost, String> {
+        let compute_unit_price = self.price(compute_unit_limit)?;
+        let priority =
+            (u128::from(compute_unit_price) * u128::from(compute_unit_limit)).div_ceil(1_000_000);
+        let fee_lamports_max = self
+            .config
+            .base_fee_lamports_max
+            .checked_add(u64::try_from(priority).map_err(|_| "priority fee overflow")?)
+            .ok_or("fee bound overflow")?;
+        let settlement = (u128::from(fee_lamports_max)
+            * u128::from(self.config.native_price_settlement_units_max))
+        .div_ceil(1_000_000_000);
+        let settlement_units_max =
+            u64::try_from(settlement).map_err(|_| "settlement cost overflow")?;
+        assert!(priority <= u128::from(self.config.priority_fee_lamports_max));
+        Ok(mtx_core::roundtrip::Cost {
+            compute_unit_limit,
+            compute_unit_price,
+            fee_lamports_max,
+            settlement_units_max,
+        })
+    }
     pub fn price(&self, compute_unit_limit: u32) -> Result<u64, String> {
         let latest = *self.latest.lock().expect("priority cache poisoned");
         let (observed, price) = latest.ok_or("priority fee evidence unavailable")?;
@@ -158,7 +180,7 @@ impl Prices {
 }
 
 fn capped_price(market: u64, units: u32, cap_lamports: u64) -> Result<u64, String> {
-    if units == 0 {
+    if units == 0 || units > 1_400_000 {
         return Err("priority price requires positive compute limit".into());
     }
     let ceiling = u128::from(cap_lamports) * 1_000_000 / u128::from(units);
@@ -179,6 +201,24 @@ mod tests {
             base_fee_lamports_max: 5_000,
         }
     }
+    #[test]
+    fn transaction_cost_uses_cached_bid_and_rounds_both_conversions_up() {
+        let prices = Prices {
+            config: config(),
+            latest: Mutex::new(Some((Instant::now(), 1))),
+        };
+        let cost = prices.cost(200_000).unwrap();
+        assert_eq!(cost.fee_lamports_max, 5_001);
+        assert_eq!(cost.settlement_units_max, 2_501);
+        assert_eq!(cost.compute_unit_price, 1);
+        *prices.latest.lock().unwrap() = Some((Instant::now(), u64::MAX));
+        let cost = prices.cost(1_400_000).unwrap();
+        assert!(cost.fee_lamports_max <= 10_000);
+        assert!(prices.cost(1_400_001).is_err());
+        *prices.latest.lock().unwrap() = None;
+        assert!(prices.cost(200_000).is_err());
+    }
+
     #[test]
     fn configuration_accepts_operator_base58_accounts() {
         let value = serde_json::json!({
