@@ -2,10 +2,10 @@ name: Forecast integration
 
 on:
   pull_request:
-    paths: ['Cargo.toml', 'Cargo.lock', 'ops/research/jupiter-forecast/**', '.github/workflows/forecast.yml']
+    paths: ['Cargo.toml', 'Cargo.lock', 'ops/research/jupiter-forecast/**', 'crates/core/src/prediction/**', 'crates/cli/src/prediction*', 'crates/cli/src/studio/prediction.js', '.github/workflows/forecast.yml']
   push:
     branches: [main]
-    paths: ['Cargo.toml', 'Cargo.lock', 'ops/research/jupiter-forecast/**', '.github/workflows/forecast.yml']
+    paths: ['Cargo.toml', 'Cargo.lock', 'ops/research/jupiter-forecast/**', 'crates/core/src/prediction/**', 'crates/cli/src/prediction*', 'crates/cli/src/studio/prediction.js', '.github/workflows/forecast.yml']
   workflow_dispatch:
 
 permissions:
@@ -51,8 +51,18 @@ jobs:
           --surfpool-source .forecast-surfpool
           --target-dir target/forecast
           --output forecast-results.json
+      - name: Record measured prediction frames twice
+        run: >-
+          uv run ops/research/jupiter-forecast/record.py
+          --surfpool-source .forecast-surfpool
+          --surfpool target/forecast/debug/surfpool
+          --output forecast.prediction.json
+      - name: Check the published debug fixture against measured frames
+        run: cmp forecast.prediction.json crates/core/src/prediction/fixtures/forecast.json
       - uses: actions/upload-artifact@v4
         with:
           name: forecast-results
-          path: forecast-results.json
+          path: |
+            forecast-results.json
+            forecast.prediction.json
           if-no-files-found: error

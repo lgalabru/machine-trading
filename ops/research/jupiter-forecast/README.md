@@ -87,3 +87,17 @@ and grader, then run an agent trial through publication.
 A synthetic pool in an unrelated venue cannot stand in for evidence of the
 production route. The latest bounded observations are in
 [RESEARCH.md](../../../docs/RESEARCH.md#jupiter-forecast-feasibility-2026-12-04).
+
+### Studio and scenario inspection
+
+After building the exact pinned binary with `replay.py`, export measured
+frames with `record.py --surfpool-source PATH --surfpool BINARY --output
+forecast.prediction.json`. The recorder executes the canonical venue
+lifecycle twice, requires identical observations, and never sends to a
+non-loopback RPC. Use that file in Studio's Execution/Prediction tab or
+`mtx scenario play forecast.prediction.json --prediction-replay`.
+
+This is recorded inspection, not live authorization. The public sample in
+`crates/core/src/prediction/fixtures/forecast.json` is generated from the
+synthetic fixture. See the [venue profile](../../../specs/venues/jupiter-forecast.md)
+and [Socratic guide](../../../specs/guides/positions/prediction.md).

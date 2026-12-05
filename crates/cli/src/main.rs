@@ -52,6 +52,8 @@ mod notice;
 #[cfg(feature = "host")]
 mod play;
 #[cfg(feature = "host")]
+mod prediction;
+#[cfg(feature = "host")]
 mod publish;
 #[cfg(feature = "host")]
 mod rescore;
@@ -894,6 +896,9 @@ enum ScenarioCommand {
     Play {
         /// A request for the agent, or a scenario file to replay.
         request: String,
+        /// Inspect recorded prediction evidence without starting a surfnet.
+        #[arg(long, conflicts_with_all = ["out", "autoplay", "force"])]
+        prediction_replay: bool,
         #[command(flatten)]
         authoring: Authoring,
         /// Also save the authored scenario here.
@@ -1686,6 +1691,7 @@ async fn run() -> Result<()> {
         #[cfg(feature = "host")]
         Command::Scenario(ScenarioCommand::Play {
             request,
+            prediction_replay,
             authoring,
             out,
             force,
@@ -1699,35 +1705,40 @@ async fn run() -> Result<()> {
             {
                 anyhow::bail!("{} exists; pass --force to replace it", out.display());
             }
-            let world = authoring.world().await?;
-            let file = PathBuf::from(&request);
-            let scenario = if request.ends_with(".json") && file.is_file() {
-                let scenario = author::load_checked(&file, &world.markets)?;
-                ui::done(format!(
-                    "Loaded {} {}",
-                    ui::bold(&scenario.name),
-                    ui::dim(format!("{} overrides", scenario.overrides.len()))
-                ));
-                scenario
+            if prediction_replay {
+                let summary = prediction::play(Path::new(&request), port, !no_open).await?;
+                serde_json::to_string_pretty(&summary)?
             } else {
-                authoring.author(&request, &world).await?
-            };
-            if let Some(out) = &out {
-                author::save(&scenario, out, force)?;
-                ui::done(format!("Saved {}", ui::accent(out.display().to_string())));
+                let world = authoring.world().await?;
+                let file = PathBuf::from(&request);
+                let scenario = if request.ends_with(".json") && file.is_file() {
+                    let scenario = author::load_checked(&file, &world.markets)?;
+                    ui::done(format!(
+                        "Loaded {} {}",
+                        ui::bold(&scenario.name),
+                        ui::dim(format!("{} overrides", scenario.overrides.len()))
+                    ));
+                    scenario
+                } else {
+                    authoring.author(&request, &world).await?
+                };
+                if let Some(out) = &out {
+                    author::save(&scenario, out, force)?;
+                    ui::done(format!("Saved {}", ui::accent(out.display().to_string())));
+                }
+                let summary = play::play(
+                    world,
+                    scenario,
+                    authoring.snapshot.clone(),
+                    play::PlayOptions {
+                        port,
+                        open: !no_open,
+                        autoplay,
+                    },
+                )
+                .await?;
+                serde_json::to_string_pretty(&summary)?
             }
-            let summary = play::play(
-                world,
-                scenario,
-                authoring.snapshot.clone(),
-                play::PlayOptions {
-                    port,
-                    open: !no_open,
-                    autoplay,
-                },
-            )
-            .await?;
-            serde_json::to_string_pretty(&summary)?
         }
         Command::Grade {
             sessions,

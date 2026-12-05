@@ -1,0 +1,153 @@
+{
+  "schema": "mtx-prediction-replay-1",
+  "synthetic_quotes": true,
+  "contract": {
+    "id": "54k3FJyHy6nUHvNRHh33MmQnGtr2jwbqXrAeF66otXFp",
+    "question": "Will the closing observation exceed the opening observation?",
+    "issuer": "2sVcg2dBSUzXkmdZ8M5cp1LbnzDrWJmr6hktkHwB8nY3",
+    "collateral_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "yes_mint": "2dEbRbnobhptRe17X98vmaksED74ccmhsBLbQf5G1hnu",
+    "no_mint": "GbEkiPeqYQ9kg2i42REJPrSjrAMHYw9ELYRdPtquSWsd",
+    "decimals": 6,
+    "opens_at": 1796432402,
+    "closes_at": 1796432710
+  },
+  "listing": {
+    "venue": "forecast-pmm",
+    "market": "HkoFsRjQwVPD6GGRRQDuCUXMN4P9QYDfHxhRffxb4fN3",
+    "yes": "forecast-pmm:spot:2dEbRbnobhptRe17X98vmaksED74ccmhsBLbQf5G1hnu",
+    "no": "forecast-pmm:spot:GbEkiPeqYQ9kg2i42REJPrSjrAMHYw9ELYRdPtquSWsd"
+  },
+  "mandate": {
+    "version": "v0.1.0",
+    "universe": [
+      {
+        "instrument": "forecast-pmm:spot:2dEbRbnobhptRe17X98vmaksED74ccmhsBLbQf5G1hnu",
+        "max_position": 10,
+        "sides": [
+          "buy",
+          "sell"
+        ]
+      },
+      {
+        "instrument": "forecast-pmm:spot:GbEkiPeqYQ9kg2i42REJPrSjrAMHYw9ELYRdPtquSWsd",
+        "max_position": 10,
+        "sides": [
+          "buy",
+          "sell"
+        ]
+      }
+    ],
+    "limits": {}
+  },
+  "frames": [
+    {
+      "slot": 477583967,
+      "action": "observe",
+      "phase": {
+        "state": "open"
+      },
+      "yes_price_ppm": 500000,
+      "quote_slot": 477583967,
+      "cash_atoms": 100000000,
+      "yes_atoms": 0,
+      "no_atoms": 0,
+      "collateral_atoms": 0,
+      "treasury_atoms": 1000000000,
+      "venue_cash_atoms": 0
+    },
+    {
+      "slot": 477583967,
+      "action": "buy_yes",
+      "phase": {
+        "state": "open"
+      },
+      "yes_price_ppm": 500000,
+      "quote_slot": 477583967,
+      "cash_atoms": 95000000,
+      "yes_atoms": 10000000,
+      "no_atoms": 0,
+      "collateral_atoms": 10000000,
+      "treasury_atoms": 995000000,
+      "venue_cash_atoms": 0
+    },
+    {
+      "slot": 477583967,
+      "action": "sell_yes",
+      "phase": {
+        "state": "open"
+      },
+      "yes_price_ppm": 500000,
+      "quote_slot": 477583967,
+      "cash_atoms": 97500000,
+      "yes_atoms": 5000000,
+      "no_atoms": 0,
+      "collateral_atoms": 5000000,
+      "treasury_atoms": 997500000,
+      "venue_cash_atoms": 0
+    },
+    {
+      "slot": 477583967,
+      "action": "buy_no",
+      "phase": {
+        "state": "open"
+      },
+      "yes_price_ppm": 500000,
+      "quote_slot": 477583967,
+      "cash_atoms": 92500000,
+      "yes_atoms": 5000000,
+      "no_atoms": 10000000,
+      "collateral_atoms": 10000000,
+      "treasury_atoms": 997500000,
+      "venue_cash_atoms": 0
+    },
+    {
+      "slot": 477585411,
+      "action": "resolve",
+      "phase": {
+        "state": "resolved",
+        "winner": "no"
+      },
+      "yes_price_ppm": null,
+      "quote_slot": null,
+      "cash_atoms": 92500000,
+      "yes_atoms": 5000000,
+      "no_atoms": 10000000,
+      "collateral_atoms": 10000000,
+      "treasury_atoms": 997500000,
+      "venue_cash_atoms": 0
+    },
+    {
+      "slot": 477585411,
+      "action": "redeem",
+      "phase": {
+        "state": "resolved",
+        "winner": "no"
+      },
+      "yes_price_ppm": null,
+      "quote_slot": null,
+      "cash_atoms": 102500000,
+      "yes_atoms": 5000000,
+      "no_atoms": 0,
+      "collateral_atoms": 0,
+      "treasury_atoms": 997500000,
+      "venue_cash_atoms": 0
+    },
+    {
+      "slot": 477585411,
+      "action": "settle",
+      "phase": {
+        "state": "resolved",
+        "winner": "no"
+      },
+      "yes_price_ppm": null,
+      "quote_slot": null,
+      "cash_atoms": 102500000,
+      "yes_atoms": 5000000,
+      "no_atoms": 0,
+      "collateral_atoms": 0,
+      "treasury_atoms": 997500000,
+      "venue_cash_atoms": 0
+    }
+  ]
+}

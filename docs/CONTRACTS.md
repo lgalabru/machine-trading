@@ -810,3 +810,26 @@ Consumers continue from `next_revision` and disclose incomplete older history.
 Asset deltas use signed decimal strings in integer token units. Native deltas
 include network fees. They are not a valuation or realized profit calculation.
 At most eight asset flows are returned; `flows_complete` declares truncation.
+
+## Prediction replay evidence
+
+`mtx_core::prediction::Replay` is the venue-independent, read-only debugging
+contract. Schema `mtx-prediction-replay-1` describes one binary contract,
+its issuer, a listing venue, explicit YES/NO spot references, a mandate and
+at most 4096 account observations. It is not a live execution capability.
+Outcome references use the mint as their symbol. A router never replaces
+the issuer or listing identity. All balances use the contract's common
+collateral/outcome decimal scale. Adapters with different token scales must
+normalize exactly or refuse export.
+
+Frames carry slots, actions, phase, optional quote probability in millionths,
+quote slot and integer balances. Readers reject unknown fields, invalid
+transitions, nonconserved collateral and values outside exact JSON bounds.
+The initial frame is an observation. Subsequent frames record one action each.
+The schema covers binary winner-takes-collateral settlement, not void refunds.
+
+The mandate audit covers recorded position ranges and fill sides. Policies
+requiring worst-level prices, valuation, transaction costs, deployment or
+reduce-only evidence are refused. A compliant result is scoped to the
+supplied observations; it neither authenticates the artifact nor grants
+permission to send transactions. CLI and Studio readers cap files at 4 MiB.

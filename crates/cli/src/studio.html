@@ -465,7 +465,7 @@
     <section class="pane" id="p-exec" data-pane="exec">
       <div class="head">
         <span class="title">Execution</span>
-        <div class="view-tabs" id="views"><button data-view="session" class="on">Session</button><button data-view="build">Build<span class="cnt" id="build-cnt"></span></button><button data-view="txs" title="The strategy's transactions, each opening in Solana's explorer on the session's own RPC">Transactions<span class="cnt" id="txs-cnt"></span></button></div>
+        <div class="view-tabs" id="views"><button data-view="session" class="on">Session</button><button data-view="prediction">Prediction</button><button data-view="build">Build<span class="cnt" id="build-cnt"></span></button><button data-view="txs" title="The strategy's transactions, each opening in Solana's explorer on the session's own RPC">Transactions<span class="cnt" id="txs-cnt"></span></button></div>
         <span class="grow"></span>
         <span class="state" id="state"><i></i><span>idle</span></span>
         <button class="ib max-b" title="Maximize"></button>
@@ -481,6 +481,16 @@
           <span class="muted" id="bp-steps" style="font: 11px var(--mono); white-space: nowrap"></span>
           <span style="flex:1"></span>
           <button class="btn" id="build" title="Build the strategy (⌘B)"></button>
+        </div>
+        <div class="scroll" id="prediction-view" hidden>
+          <form id="prediction-form" style="padding:16px">
+            <label for="prediction-path">Prediction replay in this workspace</label>
+            <input id="prediction-path" placeholder="forecast.prediction.json" required maxlength="256">
+            <button class="btn" type="submit">Inspect replay</button>
+            <p class="muted">Read-only evidence. The editor's Play controls run the strategy session, not this replay.</p>
+            <p id="prediction-error" role="alert"></p>
+          </form>
+          <div id="prediction-widget"></div>
         </div>
         <div class="scroll" id="session-view"><div id="steps"></div></div>
         <div class="scroll" id="build-view" hidden><div id="buildlog"></div></div>
@@ -1196,8 +1206,22 @@ function renderControls() {
   renderBadges();
 }
 function setSession(state) { S.session = state; renderControls(); renderCtx(); }
+$("prediction-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("prediction-error").textContent = "";
+  $("prediction-widget").replaceChildren();
+  try {
+    const evidence = await link.send("prediction/read", { path: $("prediction-path").value });
+    const { mountPrediction } = await import("./studio/prediction.js");
+    mountPrediction($("prediction-widget"), evidence);
+  } catch (error) {
+    $("prediction-error").textContent = `Could not inspect replay: ${error.message}`;
+  }
+});
 function setView(v) {
   S.view = v;
+  $("prediction-view").hidden = v !== "prediction";
+  document.querySelector("#p-exec .sub").hidden = v === "prediction";
   for (const b of $("views").children) b.classList.toggle("on", b.dataset.view === v);
   $("session-view").hidden = v !== "session"; $("build-view").hidden = v !== "build"; $("txs-view").hidden = v !== "txs";
   if (v === "txs") renderTxs();

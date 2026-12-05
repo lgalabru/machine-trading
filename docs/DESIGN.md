@@ -933,3 +933,24 @@ unknown outcomes if the process stops between those writes.
 Older fee-only records retain an unknown execution result. Historical timestamps
 are not reconstructed. The new snapshot and event formats require an upgraded
 runtime for recovery; rollback to a runtime that cannot decode them is unsupported.
+
+## Prediction market inspection
+
+`mtx_core::prediction` separates a binary contract and issuer from its venue
+listing. The shared replay format carries explicit outcome mints, quote
+age, resolution and token accounting. The Forecast exporter in
+`ops/research/jupiter-forecast/record.py` measures the pinned upstream
+protocol replay twice and requires identical frames. It does not duplicate
+the issuer or venue instruction builders.
+
+Studio's Execution/Prediction view and `mtx scenario play FILE
+--prediction-replay` share `studio/prediction.js`. Both read through the
+bounded CLI validator and shared mandate auditor. Recorded mode does not
+start a surfnet, authorize transactions or turn a debug file into a live
+strategy. Default scenario play remains the existing Phoenix workflow.
+Unsupported audit evidence is visible as incomplete. Live prediction
+execution and a prediction benchmark family remain separate work.
+
+See [contracts](CONTRACTS.md#prediction-replay-evidence), the
+[venue profile](../specs/venues/jupiter-forecast.md), and
+[ADR 0034](adr/0034-separate-prediction-contracts-from-venues.md).

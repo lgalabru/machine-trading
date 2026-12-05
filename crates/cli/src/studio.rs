@@ -534,6 +534,17 @@ async fn handle(studio: &Arc<Studio>, command: &str, args: &Value) -> Result<Val
         "composer/history" => Ok(json!({
             "messages": studio.agent.lock().unwrap_or_else(|e| e.into_inner()).history.clone(),
         })),
+        "prediction/read" => {
+            let name = str_arg("path")?;
+            if name.len() > mtx_core::prediction::TEXT_BYTES_MAX {
+                bail!("prediction path is too long");
+            }
+            let path = studio.path(&name)?.canonicalize()?;
+            if !path.starts_with(&studio.dir) {
+                bail!("prediction replay must be inside the workspace");
+            }
+            crate::prediction::read(&path)
+        }
         "file/read" => {
             let path = studio.path(&str_arg("path")?)?;
             let text =

@@ -1067,3 +1067,20 @@ Open capability boundaries remain explicit: distributed benchmark work claims,
 automatic reconciliation of every interrupted trial, Prime hosted runtime parity,
 complete portfolio valuation and proposed PumpSwap/LP/staking execution. Proposal
 documents and historical experiment numbers are not implementation guarantees.
+
+## Forecast inspection integration (2026-12-04)
+
+`ops/research/jupiter-forecast/record.py` runs the pinned upstream venue
+lifecycle twice through `RecordingHarness`. It records seven balance
+frames from accepted transactions and requires exact agreement. The
+committed synthetic fixture ends with trader cash 102,500,000 atoms,
+5,000,000 losing YES atoms, treasury 997,500,000 atoms and zero issuer
+collateral or venue cash.
+
+Studio and `scenario play --prediction-replay` consume the same normalized
+binary replay. A synthetic second-venue test changes listing references
+without changing the issuer, outcome contract or audit implementation.
+This demonstrates the inspection boundary, not live adapter portability.
+We retain existing mandate position/side checks and refuse evidence-heavy
+policies. [ADR 0034](adr/0034-separate-prediction-contracts-from-venues.md)
+records that decision.
