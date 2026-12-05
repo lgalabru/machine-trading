@@ -163,6 +163,66 @@ The cadence test makes 120,000 cached lookups over two simulated minutes and
 expects five schedule requests and three contact requests, including startup.
 These tests establish bounded observation behavior, not better landing rates.
 
+## Opportunity-aware delivery
+
+A quote deadline and a receipt deadline serve different purposes. The host
+carries monotonic quote context through simulation, signing, durable risk
+admission and transport. An expired quote refuses a new send. Expiry stops
+rebroadcasts but does not prove nonlanding, release a reservation or permit a
+replacement signature. The original signed message remains under receipt
+monitoring until the existing terminal-evidence rules establish its outcome.
+Transports that cannot honor quote context reject it explicitly.
+
+The shared TPU client already warms current and upcoming leader connections.
+`control.tpu.delivery.immediate_rpc` optionally races the same signed packet
+through TPU and RPC. `submission_rpc_url` selects an independent submission
+endpoint without changing the receipt reader. Configured independent HTTP/TLS
+pools receive bounded connectivity probes every 30 seconds in the background.
+A successful probe does not prove route eligibility. An optional `jito_submission_url`
+adds Jito's single-transaction proxy to that initial race. Every route consumes
+one attempt, with unique attempt numbers and unchanged signed bytes. Responses
+are bounded, redirects refused and returned signatures checked. This is not a
+bundle auction implementation: no tip is inserted, and a Jito rejection remains
+a rejection. Enabling a paid bundle experiment requires separately authorized
+tip construction and accounting; the ordinary proxy makes no auction promise.
+
+`delivery.broadcast_ms_max` bounds active retries independently of
+`delivery.deadline_ms`. A host quote deadline can shorten broadcasting further.
+Requests are bounded by both the transport timeout and remaining quote life.
+A stalled endpoint cannot prevent another initial route from starting. Racing
+routes reduces serial waiting, but an accepted packet does not identify which
+route caused inclusion. First processed and confirmed observations are recorded
+separately with elapsed time and inclusion slot.
+
+Optional `control.tpu.priority` declares writable accounts, a fee percentile,
+a priority-fee ceiling, a base-fee allowance and a conservative settlement-token
+price ceiling for the native token. One background task samples bounded recent
+priority fees once per second. Missing or stale evidence refuses pricing; it
+never becomes a zero bid. The host caps the bid using integer arithmetic and
+checks its worst-case conversion against the round-trip cost allowance. The
+quote's native price must fit the conversion ceiling. Durable risk admission
+still independently reserves the actual network fee under existing budgets.
+No client label automatically changes bidding or transport.
+
+For host-authorized round trips, simulation consumption selects a compute cap
+with 20 percent headroom plus 1,000 units, never above the original cap. If the
+cap changes, the exact final message is simulated again before signing.
+The extra local simulation costs latency; source and final-message correctness
+take precedence until measured evidence supports a reusable execution profile.
+
+The kit's `rpc_account_snapshot` exposes one bounded `getMultipleAccounts`
+bank observation, preserving its slot and account owners. Callers discover
+dynamic dependencies first, then quote only from the final complete observation.
+RPC does not provide account write versions; consumers must not invent them.
+Exact price curves, sizing objectives, route selection and deployment evidence
+remain operator-private.
+
+Verification covers immediate concurrent starts, unique attempt capacity,
+quote expiry during validity checks, continued confirmation after expiry,
+HTTP byte preservation, redirect and oversized-response rejection, fee rounding,
+conversion bounds, stale observations and compute-margin limits. These are
+correctness tests, not evidence of profitable mainnet execution.
+
 ## Ownership and limitations
 
 The [risk design](0004-mandate-and-authority.md) owns admission semantics.

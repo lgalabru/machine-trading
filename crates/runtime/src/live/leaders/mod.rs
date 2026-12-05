@@ -11,7 +11,7 @@ use std::{
 use mtx_core::leader::{ClientObservation, LeaderContext, LeaderWindow};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
-mod rpc;
+pub(crate) mod rpc;
 #[cfg(test)]
 mod tests;
 

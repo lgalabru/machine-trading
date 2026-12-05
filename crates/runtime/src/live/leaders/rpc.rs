@@ -15,7 +15,14 @@ const LABEL_BYTES_MAX: usize = 128;
 /// Allows small HTTP chunks without permitting unlimited empty-frame work.
 const RESPONSE_CHUNKS_MAX: usize = 65_536;
 
-pub(super) struct Reader {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FeeSample {
+    pub slot: u64,
+    pub prioritization_fee: u64,
+}
+
+pub(crate) struct Reader {
     http: reqwest::Client,
     url: reqwest::Url,
 }
@@ -58,6 +65,18 @@ impl Reader {
             .await?
             .0;
         contacts_map(contacts, observed_ms)
+    }
+
+    pub async fn priority_fees(&self, accounts: &[Pubkey]) -> Result<Vec<FeeSample>, String> {
+        if accounts.is_empty() || accounts.len() > 128 {
+            return Err("fee observation requires 1..128 accounts".into());
+        }
+        self.call::<BoundedVec<FeeSample, 150>>(
+            "getRecentPrioritizationFees",
+            json!([accounts.iter().map(ToString::to_string).collect::<Vec<_>>()]),
+        )
+        .await
+        .map(|samples| samples.0)
     }
 
     async fn call<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T, String> {

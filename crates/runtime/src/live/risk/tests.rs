@@ -1689,6 +1689,7 @@ async fn inventory_send_reserves_both_ledgers_before_transport_without_rpc_reads
         data: vec![1],
     };
     let plan = TransactionPlan {
+        submission_context: None,
         labels: vec![],
         instructions: vec![instruction; 2],
         compute_unit_limit: 100_000,

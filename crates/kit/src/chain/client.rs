@@ -226,6 +226,21 @@ pub trait ChainClient: Send + Sync {
     /// waiting there would wait out the turn. The default waits
     /// ([`send_and_confirm`](Self::send_and_confirm)); clients that can hand a
     /// transaction over without waiting override it.
+    /// Host timing and expiry travel with a signed message, never in its bytes.
+    /// Adapters that rebroadcast must override this method to honor the deadline.
+    async fn send_with_context(
+        &self,
+        transaction: &VersionedTransaction,
+        context: Option<super::tx::SubmissionContext>,
+    ) -> Result<Signature, ChainError> {
+        if context.is_some() {
+            return Err(ChainError::NotSubmitted(
+                "transport does not support quote expiry".into(),
+            ));
+        }
+        self.send(transaction).await
+    }
+
     async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
         self.send_and_confirm(transaction).await
     }

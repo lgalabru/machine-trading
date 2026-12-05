@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 pub enum Transport {
     Tpu,
     Rpc,
+    IndependentRpc,
+    Jito,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -27,15 +29,31 @@ pub struct Observations {
     pub invalid_blockhash: bool,
 }
 
+/// Host-measured monotonic durations. Absent phases were not instrumented.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PipelineTiming {
+    pub quote_age_us: u64,
+    pub simulation_us: Option<u64>,
+    pub signing_us: Option<u64>,
+    pub admission_us: Option<u64>,
+}
+
 /// At most one prepared record and two records per bounded delivery attempt.
 /// Signed bytes are operator evidence: consumers must protect these like logs.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum Trace {
+    FirstObserved {
+        slot: u64,
+        confirmed: bool,
+        after_us: u64,
+    },
     ObservationSummary {
         counts: Observations,
     },
     Prepared {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timing: Option<PipelineTiming>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         leader_context: Option<crate::leader::LeaderContext>,
         /// Latest locally observed leader-tracker slot, not an inclusion slot.

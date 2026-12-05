@@ -64,11 +64,45 @@ impl InstructionGroup {
     }
 }
 
+/// Monotonic host evidence. It is never supplied by guest order fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubmissionContext {
+    pub quote_started: std::time::Instant,
+    pub timing: mtx_core::delivery::PipelineTiming,
+    pub broadcast_until: std::time::Instant,
+}
+
+impl SubmissionContext {
+    pub fn is_expired(self) -> bool {
+        std::time::Instant::now() >= self.broadcast_until
+    }
+}
+
+/// Keep a 20% compute margin plus 1,000 units for budget-instruction variation.
+/// Never increase the caller's original cap or accept a simulation over it.
+pub fn bounded_compute_limit(consumed: u64, original_limit: u32) -> Result<u32, &'static str> {
+    if consumed == 0 || consumed > u64::from(original_limit) {
+        return Err("invalid simulated compute consumption");
+    }
+    let margin = consumed
+        .checked_mul(6)
+        .and_then(|v| v.checked_add(4))
+        .map(|v| v / 5)
+        .and_then(|v| v.checked_add(1_000))
+        .ok_or("compute margin overflow")?;
+    let limit = u32::try_from(margin.min(u64::from(original_limit)))
+        .map_err(|_| "compute limit overflow")?;
+    assert!(u64::from(limit) >= consumed);
+    assert!(limit <= original_limit);
+    Ok(limit)
+}
+
 /// One transaction of a plan, before blockhash and signatures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionPlan {
     /// Labels of the groups packed into this transaction.
     pub labels: Vec<String>,
+    pub submission_context: Option<SubmissionContext>,
     /// Instructions, excluding the compute-budget prefix.
     pub instructions: Vec<Instruction>,
     /// Compute-unit limit requested.
@@ -86,6 +120,7 @@ impl TransactionPlan {
     pub fn from_group(group: &InstructionGroup, compute_unit_limit: u32) -> Self {
         Self {
             labels: vec![group.label.clone()],
+            submission_context: None,
             instructions: group.instructions.clone(),
             compute_unit_limit,
             compute_unit_price: None,
@@ -587,7 +622,17 @@ pub async fn fire_and_forget_step(
         }
         .into());
     }
-    let signature = client.send(&tx).await?;
+    if step
+        .submission_context
+        .is_some_and(SubmissionContext::is_expired)
+    {
+        return Err(ChainError::NotSubmitted(
+            "quote expired before submission".into(),
+        ));
+    }
+    let signature = client
+        .send_with_context(&tx, step.submission_context)
+        .await?;
     tracing::info!(%signature, label, "transaction sent");
     Ok(signature)
 }
@@ -705,6 +750,15 @@ mod tests {
             .versioned(&payer.pubkey(), Hash::default())
             .unwrap();
         assert_eq!(tx.message.static_account_keys()[0], payer.pubkey());
+    }
+
+    #[test]
+    fn compute_margin_preserves_cap_and_rejects_invalid_measurements() {
+        assert_eq!(bounded_compute_limit(100_000, 400_000), Ok(121_000));
+        assert_eq!(bounded_compute_limit(399_999, 400_000), Ok(400_000));
+        assert!(bounded_compute_limit(0, 400_000).is_err());
+        assert!(bounded_compute_limit(400_001, 400_000).is_err());
+        assert!(bounded_compute_limit(u64::MAX, 400_000).is_err());
     }
 
     #[test]

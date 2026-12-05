@@ -34,6 +34,7 @@ pub struct Guard {
     wallet: Pubkey,
     risk: Arc<Mutex<super::risk::Authority>>,
     quotes: Mutex<VecDeque<Quote>>,
+    priority: Option<Arc<super::priority::Prices>>,
 }
 
 impl Guard {
@@ -43,12 +44,26 @@ impl Guard {
         wallet: Pubkey,
         risk: Arc<Mutex<super::risk::Authority>>,
     ) -> Result<Arc<Self>, String> {
+        Self::with_priority(policy, pools, wallet, risk, None)
+    }
+
+    pub fn with_priority(
+        policy: Policy,
+        pools: &[Pool],
+        wallet: Pubkey,
+        risk: Arc<Mutex<super::risk::Authority>>,
+        priority: Option<Arc<super::priority::Prices>>,
+    ) -> Result<Arc<Self>, String> {
         policy.validate()?;
+        if let Some(priority) = &priority {
+            priority.config.check_cost(policy.cost_atoms_max)?;
+        }
         validate_pools(pools)?;
         risk.lock()
             .expect("risk poisoned")
             .serialize_wallet(wallet, policy.clone())?;
         Ok(Arc::new(Self {
+            priority,
             policy,
             pools: [pools[0].address, pools[1].address],
             wallet,
@@ -116,7 +131,22 @@ impl ExecutionGuard for Guard {
             .expect("risk poisoned")
             .pool_inventory(self.wallet, now_ms()?)?;
         let quotes = self.quotes.lock().expect("round trip quotes poisoned");
-        validate_plan(plan, &quotes, &self.policy, inventory[1])
+        let mut authorized = validate_plan(plan, &quotes, &self.policy, inventory[1])?;
+        if let Some(priority) = &self.priority {
+            let first = quotes
+                .iter()
+                .rev()
+                .find(|quote| quote.instructions == plan.instructions[..3])
+                .ok_or("missing admitted entry quote")?;
+            let input = u128::from(first.order.other_amount_threshold) * 1_000_000_000;
+            let price_ceiling = u128::from(first.order.amount)
+                * u128::from(priority.config.native_price_settlement_units_max);
+            if input > price_ceiling {
+                return Err("native quote exceeds fee conversion ceiling".into());
+            }
+            authorized.compute_unit_price = Some(priority.price(authorized.compute_unit_limit)?);
+        }
+        Ok(authorized)
     }
 }
 
@@ -151,6 +181,12 @@ fn validate_plan(
     .map_err(|_| "round trip quote age overflow")?;
     policy.check(bounds, available_atoms, 0, age_ms)?;
     let mut authorized = plan.clone();
+    let quote_started = first.started.min(second.started);
+    authorized.submission_context = Some(mtx_kit::chain::tx::SubmissionContext {
+        quote_started,
+        timing: Default::default(),
+        broadcast_until: quote_started + std::time::Duration::from_millis(policy.quote_age_ms_max),
+    });
     // Setup owns account creation. Missing ATAs must fail instead of
     // spending unreserved rent during trading. Only the two swaps remain.
     authorized.instructions = vec![plan.instructions[2].clone(), plan.instructions[5].clone()];

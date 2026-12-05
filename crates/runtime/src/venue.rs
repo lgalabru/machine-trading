@@ -289,6 +289,7 @@ pub async fn send_plan(
     let unsigned = plan
         .versioned(&signer.pubkey(), blockhash)
         .map_err(|e| e.to_string())?;
+    let simulation_started = std::time::Instant::now();
     let simulation = chain
         .simulate(&unsigned, &[])
         .await
@@ -296,10 +297,48 @@ pub async fn send_plan(
     if let Some(error) = simulation.error {
         return Err(format!("{error}: {}", tail(&simulation.logs)));
     }
-    let tx =
-        VersionedTransaction::try_new(unsigned.message, &[signer]).map_err(|e| e.to_string())?;
+    let mut adjusted = plan.clone();
+    if plan.submission_context.is_some() {
+        let used = simulation
+            .units_consumed
+            .ok_or("simulation omitted compute consumption")?;
+        adjusted.compute_unit_limit =
+            mtx_kit::chain::tx::bounded_compute_limit(used, plan.compute_unit_limit)
+                .map_err(str::to_string)?;
+    }
+    let final_transaction = adjusted
+        .versioned(&signer.pubkey(), blockhash)
+        .map_err(|e| e.to_string())?;
+    if adjusted.compute_unit_limit != plan.compute_unit_limit {
+        // The exact message that will be signed must pass too. A changed compute
+        // budget is observable to programs and must not inherit a different simulation.
+        let checked = chain
+            .simulate(&final_transaction, &[])
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(error) = checked.error {
+            return Err(format!("{error}: {}", tail(&checked.logs)));
+        }
+    }
+    let final_message = final_transaction.message;
+    let simulation_us = u64::try_from(simulation_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let signing_started = std::time::Instant::now();
+    let tx = VersionedTransaction::try_new(final_message, &[signer]).map_err(|e| e.to_string())?;
+    let signing_us = u64::try_from(signing_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let context = plan.submission_context.map(|mut context| {
+        context.timing.simulation_us = Some(simulation_us);
+        context.timing.signing_us = Some(signing_us);
+        context
+    });
+    tracing::info!(signature = %tx.signatures[0],
+        signing_us = u64::try_from(signing_started.elapsed().as_micros()).unwrap_or(u64::MAX),
+        simulation_us,
+        compute_units = adjusted.compute_unit_limit, "transaction signing timing");
     assert_eq!(tx.signatures.len(), 1, "{}: one signer", plan.label());
-    chain.send(&tx).await.map_err(|e| e.to_string())
+    chain
+        .send_with_context(&tx, context)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Sign and send `plan` as `signer` ([`send_plan`]), and say what became
