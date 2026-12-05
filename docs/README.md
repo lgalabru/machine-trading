@@ -51,7 +51,7 @@ change a decision, supersede its record rather than editing it.
 
 | # | Decision | Status |
 | --- | --- | --- |
-| [0001](adr/0001-public-and-held-out-scenarios.md) | Public scenarios for development, a private held-out set for rankings | Accepted |
+| [0001](adr/0001-public-and-held-out-scenarios.md) | Public scenarios for development, a private held-out set for rankings | Superseded by 0032 |
 | [0002](adr/0002-bench-machine-over-ssh.md) | GitHub reaches the bench machine over SSH, through one command | Accepted |
 | [0003](adr/0003-free-strategies-bounded-by-the-mandate.md) | A strategy is free in form, and bounded only by its mandate | Accepted |
 | [0004](adr/0004-atomic-arbitrage-in-the-sheet.md) | Atomic arbitrage: one transaction per sheet group, steps that end at a trigger, an oracle bots can push | Accepted |
@@ -83,6 +83,8 @@ change a decision, supersede its record rather than editing it.
 | [0030](adr/0030-verify-publication-through-readback.md) | Require public readback before accepting a benchmark publication | Accepted |
 
 | [0031](adr/0031-share-declared-balance-observations.md) | Share declared balance observations | Accepted |
+
+| [0032](adr/0032-draw-hidden-scenarios-from-private-seeds.md) | Draw hidden scenarios from evaluator-owned seeds | Accepted |
 
 ## Requests for discussion
 
