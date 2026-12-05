@@ -69,3 +69,9 @@ class BackfillTests(unittest.TestCase):
     def test_configuration_refuses_future_and_boolean_starts(self):
         for value in [True,0,2**63]:
             with self.assertRaises(ValueError): transactions.config({**SETTINGS,"history_start_ms":value})
+
+    def test_corrupt_checkpoint_is_an_explicit_error(self):
+        with tempfile.TemporaryFile("w+b") as file:
+            file.write(b"[]\n")
+            with self.assertRaisesRegex(ValueError, "bootstrap record"):
+                backfill.restore(file, 60_000)

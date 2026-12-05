@@ -21,6 +21,8 @@ def restore(file, start_ms):
         if consumed > accounts.ARCHIVE_BYTES_MAX or len(line) > accounts.RESPONSE_BYTES_MAX + accounts.HEADER_BYTES_MAX or not line.endswith(b"\n"):
             raise ValueError("invalid bootstrap archive")
         row = json.loads(line)
+        if not isinstance(row, dict):
+            raise ValueError("invalid bootstrap record")
         if row.get("kind") != "history_page":
             continue
         if row.get("start_ms") != start_ms or not accounts.integer(row.get("page"), pages + 1, pages + 1):
