@@ -89,6 +89,7 @@ change a decision, supersede its record rather than editing it.
 | [0031](adr/0031-share-declared-balance-observations.md) | Share declared balance observations | Accepted |
 | [0032](adr/0032-draw-hidden-scenarios-from-private-seeds.md) | Draw hidden scenarios from evaluator-owned seeds | Accepted |
 | [0033](adr/0033-separate-release-tags-from-registry-revisions.md) | Separate release tags from registry revisions | Accepted |
+| [0034](adr/0034-separate-prediction-contracts-from-venues.md) | Separate prediction contracts from trading venues | Accepted |
 
 ADR 0031 repairs the duplicate 0016 identifier; the positions decision keeps 0016.
 Historical records remain available with explicit supersession. They are not
