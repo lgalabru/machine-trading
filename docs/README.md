@@ -90,6 +90,7 @@ change a decision, supersede its record rather than editing it.
 | [0032](adr/0032-draw-hidden-scenarios-from-private-seeds.md) | Draw hidden scenarios from evaluator-owned seeds | Accepted |
 | [0033](adr/0033-separate-release-tags-from-registry-revisions.md) | Separate release tags from registry revisions | Accepted |
 | [0034](adr/0034-separate-prediction-contracts-from-venues.md) | Separate prediction contracts from trading venues | Accepted |
+| [0035](adr/0035-admit-offline-prediction-trades-from-simulation.md) | Admit offline prediction trades from simulated balances | Accepted |
 
 ADR 0031 repairs the duplicate 0016 identifier; the positions decision keeps 0016.
 Historical records remain available with explicit supersession. They are not
