@@ -67,7 +67,7 @@ make this explicit with `verdict: incomplete` until all checks are resolved.
 
 The current tool does not persist review decisions or verify evidence freshness.
 Do not call that limitation a completed lifecycle engine. The proposal is
-[RFD 0012](../../../docs/rfd/0012-task-evidence-lifecycle.md).
+[RFD 0013](../../../docs/rfd/0013-task-evidence-lifecycle.md).
 
 ## PumpSwap as the forcing example
 

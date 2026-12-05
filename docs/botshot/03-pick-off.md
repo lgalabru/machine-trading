@@ -6,7 +6,7 @@ Authors: astra · Started: 2026-12-03
 ## What mtx already has
 
 mtx has [market-making tasks](../../bench/tasks/market-making-cbrs/README.md),
-random and informed traders, and [requests for quotes](../actors.md#requests-for-quotes),
+random and informed traders, and [requests for quotes](../reference/actors.md#requests-for-quotes),
 or RFQs. An RFQ asks a trader for a price for a particular trade. Current clients
 are built-in simulation actors. Spectators cannot yet submit requests or choose
 between several bots' prices.

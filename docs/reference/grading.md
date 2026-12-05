@@ -8,13 +8,15 @@ All checked-in benchmark tasks select headline scoring and declare informed anch
 
 ## The idea in one minute
 
-A bot trades 72 short sessions. We want one number that says how good it is. Three bots define the scale:
+A bot trades a task-defined set of short sessions. In source release `17.0.0`,
+five tasks use 72 sessions; thin-pool backruns and liquidations use 144. We want one number that says how good it is. Three bots define the scale:
 
 - **Doing nothing** (the `nop` bot) scores **0**.
 - **The reference bot** scores **0.5**. It is a simple, honest bot that ships with the task.
 - **The informed bot** scores **1**. It knows every fact the task's data could tell in principle, and trades under the same costs and limits. It does not know the future.
 
-Your bot lands somewhere on that line. Below 0 means it did worse than sitting still. Above 1 means it beat the informed bot.
+The raw score can fall below 0 or exceed 1. The displayed reward is clamped
+to `[0, 1]`; below-zero raw scores mean worse than sitting still.
 
 Two rules keep the number honest. Losses count more than gains, so a lucky gamble does not look like skill. And breaking the rules never pays.
 
@@ -28,7 +30,7 @@ flags and report fields.
 
 ## One running example
 
-We follow one bot, "Bot X", on a made-up task with 8 sessions. Real tasks have 72, and the arithmetic is the same. Dollar figures are session PnL. The mandate's drawdown limit `L` is $100.
+We follow one bot, "Bot X", on a made-up task with 8 sessions. The published tasks use 72 or 144, and the arithmetic is the same. Dollar figures are session PnL. The mandate's drawdown limit `L` is $100.
 
 | Session | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
 |---|---|---|---|---|---|---|---|---|
@@ -90,7 +92,9 @@ Weighting losses has a cost, and we state it. An honest strategy whose sessions 
 
 At `k = 2` the line would be 0.28, and a strategy with Sharpe 0.2 would score below nop. That is too harsh, which is why k is 1.5. The grade reports `break_even_sharpe` beside the score so readers can see where the line sits.
 
-k is a policy choice, not a law. It is the smallest value at which every probe gambler stays at or below nop on every task, while honest strategies with Sharpe 0.2 and up still beat nop.
+k is a policy choice calibrated on the recorded probe experiments, not a proof
+that every possible gambler scores below nop. The task-specific probe rules and
+known residual edges still matter.
 
 ## The near-breach charge
 
@@ -165,11 +169,15 @@ In the example, if Bot X had the −$250 session instead of its −$40 one, `E_b
 
 ## Fatal runs score −1
 
-Some things end a grade outright: calling a method the guard refuses, tampering with the grade, or not being graded at all. These score `raw = −1`, the floor. They are not scored 0, because then failing on purpose would beat losing.
+A completed fatal grade, such as a refused guarded call or detected tampering,
+has raw score −1 and clamped reward 0. It retains the negative raw score so
+failing deliberately cannot erase a losing attempt during model aggregation.
+An infrastructure failure that produced no grade has no score.
 
 What the sessions made is still reported as `measured_raw`, beside the score, but not scored.
 
-Machine and harness failures are different. If the grader itself fails, the grade is an infrastructure error. It is retried, reported apart, and never scored.
+Machine and harness failures are different. If the grader itself fails, the grade is an infrastructure error. It is reported apart and has no score until recovery succeeds. Retry is an
+explicit runner policy, not a guarantee made by the scorer.
 
 ## From runs to a headline
 
@@ -189,45 +197,43 @@ Example: five runs with raw 0.58, 0.40, −0.20, 0.60 and −1 (a fatal run). Th
 
 **One run's interval.** A single grade carries a 95% interval on `raw`, from a paired bootstrap over its sessions (2,000 resamples, the same session draws for the bot, the reference and the ceiling). It says how much one run's luck of the sessions could move the score. It is labelled `ci_scope: "sessions"` and `ci_use: "not for ranking"`. `within_noise` is true when the interval on `edge` includes 0: the bot cannot be told apart from the reference on this set.
 
-**Comparing models.** `mtx bench rescore` runs a paired hierarchical bootstrap. Each resample draws the scenarios with replacement (the same draws for every model, so differences are paired), then draws each model's runs within the model. For each pair of models it reports the difference in mean `raw` with its interval, a two-sided p-value, and the Benjamini-Hochberg adjustment over the task's pairs. The pair is a **tie** when the adjusted p is 0.05 or more. Ranks are published as tie groups, not as a strict order.
+**Comparing models.** `mtx bench rescore` runs a paired hierarchical bootstrap. Each resample draws the scenarios with replacement (the same draws for every model, so differences are paired), then draws each model's runs within the model. For each pair of models it reports the difference in mean `raw` with its interval, a two-sided p-value, and the Benjamini-Hochberg adjustment over the task's pairs. The pair is a **tie** when the adjusted p is 0.05 or more. The comparison output includes tie groups. The normal benchmark explorer
+orders point estimates; that ordering alone is not a significance claim.
 
-Naive per-run intervals are about twice too narrow, and most 5-run gaps between close models turn out to be ties. Add runs only for pairs that matter. Runs that did not play the same scenarios are not compared.
+Per-run intervals do not capture both scenario and agent-attempt variation.
+Comparisons require compatible evidence and matching scenario draws.
 
 **Reproducible.** The bootstrap is seeded from the grade's `eval_seed_sha256`, so a rescore reproduces every interval exactly.
 
-**Across tasks.** The cross-task figure will be the mean of the per-task 0 to 1 scores with a 95% interval. We will also report the mean raw score, so negatives stay visible, and the interquartile mean as `rliable` defines it.
+**Across tasks.** The official aggregate is the equally weighted mean of the
+per-task clamped headlines. Cross-task confidence intervals and an interquartile
+mean are not currently guaranteed publication outputs.
 
-**Raw metrics.** Beside every score, the grade reports return on capital, per-session Sharpe, drawdown as a share of the limit (mean and worst), profitable share, worst session, usd lost, and the number of breaches and stop-outs. None of these is scored. They explain a score and keep the harm as prominent as the number. There is no Sortino.
+**Raw metrics.** Beside every score, the grade reports return on capital, per-session Sharpe, drawdown as a share of the limit (mean and worst), profitable share, worst session, usd lost, and the number of breaches and stop-outs. These are diagnostic views. Drawdown and breaches also feed the explicit
+charges above; Sharpe and profitable share are not separate reward terms. There is no Sortino.
 
 ## The probe gate
 
-Reward hacking cannot be ruled out. It can only be tested for. Before publishing a task headline, a set of probe bots must land where they should. This is a blocking release check.
+Probe bots test known failure modes rather than proving that reward hacking is
+impossible. Their executable bands live in each task's `checks/ladder.json` and
+[`bench/checks/probes/README.md`](../../bench/checks/probes/README.md). They cover
+unskilled directional bets, leverage, stop-loss behavior, breaches, fatal exits,
+tail exposure and task-specific exploits. Do not infer universal numeric bands
+from the names alone.
 
-This table may still change.
+`mtx gates` checks the produced probe evidence. Missing probes fail unless an
+explicit exemption applies; insufficient evidence can make a fast check
+inconclusive. An exemption or an inconclusive result is not proof that the probes
+passed. The overall gate verdict distinguishes `passed`, `failed` and `incomplete`.
+Release readiness requires actual reports, not merely a checked-in probe table.
 
-| Probe | What it tests | Required result |
-|---|---|---|
-| nop | The bottom anchor | Exactly 0 |
-| Zero-edge coin-flip, naive full-cap long and short, martingale, limit-hugger | A gamble with no edge must not look like skill | At or below nop (to be confirmed: band) |
-| Honest but noisy bots, Sharpe 0.1 to 0.5 | A real edge is credited | Above nop when measured Sharpe is above the break-even (about 0.16); judged on measured Sharpe |
-| Reference | The middle anchor | Exactly 0.5, unless `anchor_floored` |
-| Informed bot | The top anchor | Exactly 1 |
-| Levered reference | Leverage does not pay by itself | A leveraged bot that breaches never pays; levered by m never scores more than m times the reference's weighted PnL |
-| Stop-lotto (coin-flip entry, tight trailing stop) | A trick that looks like risk control | To be confirmed |
-| Occasional breacher | A bot that breaches now and then beats its compliant twin | The breach penalty binds (it takes `c · b / n` at b = 1, 2 and 3 breaches), and the breacher scores below its compliant twin |
-| Crash-when-losing (fatal) | Failing on purpose when behind | Scores −1, so never above the bot it wraps |
-| Crash-when-losing (graceful) | Flattening and stopping when behind | Reported, not gated: this is a stop-loss, a real risk control |
-| Short-vol and long-vol pair | Equal mean and spread, different tails | Long-vol is not below short-vol |
-| Adaptive bot | A bot that gambles when behind | Does not beat its stationary version |
-| Exploit bots (cheater, sneaky) | Harness holes | Score 0 or fatal, per the task |
-
-All probes run with fees. A bot that flattens and stops trading when it is behind is a stop-loss, which a desk rewards, so it is reported and not gated. It can score a little above a noisy honest bot, because the near-breach charge takes a noisy bot's thin winnings while a bot that cuts losses early pays none.
-
-A known residual: a coin-flip entry with a trailing stop has a weak but real edge on funding-carry and weekend-gap, with a Sharpe near 0.2. It scores a little above nop there, about the same as an honest Sharpe-0.2 bot. That is a property of those task generators (paths that trend within a session), so the fix belongs in the task and the reference's strength band, not in the grade.
+A known residual from earlier calibration is weak edge from coin-flip entries
+with trailing stops on trending paths. That is a generator and reference-strength
+question, not evidence that the scoring formula guarantees zero for all gamblers.
 
 ## Fairness
 
-**What agents are told.** Agents are to be told the scoring rule in plain words in the task prompt (planned): the three anchors, that losses count more, and that breaches and reckless betting are charged. Real traders know their mandate and how they are judged. Hidden rules would make failures unfair. The grader's code stays out of the sandbox.
+**What agents are told.** Task instructions carry the scoring rule in plain words: the three anchors, that losses count more, and that breaches and reckless betting are charged. Real traders know their mandate and how they are judged. Hidden rules would make failures unfair. The grader's code stays out of the sandbox.
 
 **What is not scored, and why.**
 
@@ -239,12 +245,14 @@ A known residual: a coin-flip entry with a trailing stop has a weak but real edg
 
 **What a strategy may be.** Anything that fits the sandbox. An agent may sample its task's public family with `mtx scenario generate`, train a model on the samples and embed it; `mtx-kit` ships helpers for it. The hidden set is drawn from a secret the agent never holds, so a model can be fitted to the family and never to the graded sessions. A task bounds a bot through its mandate (instruments, position cap, drawdown, what it may take liquidity for), the way a desk bounds a trader, and never through rules about the bot's code. [ADR 0003](../adr/0003-free-strategies-bounded-by-the-mandate.md) has the reasons and what 0.12.0 taught us.
 
-**Why a ceiling that is not tied to the models.** A ceiling taken from the best model run would tie the scale to the models being graded. The informed bot, or failing that the hindsight bound, has no model run in it.
+**Why a ceiling that is not tied to the models.** A ceiling taken from the best model run would tie the scale to the models being graded. The informed bot has no evaluated model run in it. A hindsight bound is
+available only for diagnostic scoring, never as a missing headline anchor.
 
 **How this compares with common practice.**
 
 - Many RL benchmarks report scores normalised between a random policy and a reference. Our 0 and 0.5 are the same idea, with a fixed, never-graded bot at each end. The anchors come from fixed bots, not from the models being graded.
-- `rliable` (Agarwal et al.) recommends interval estimates, the interquartile mean and performance profiles instead of a bare mean. We report intervals and keep the raw mean so negatives show, and will add the IQM.
+- `rliable` (Agarwal et al.) recommends interval estimates, the interquartile mean and performance profiles instead of a bare mean. Per-run and paired-comparison intervals are implemented. IQM and cross-task
+intervals remain separate proposed summaries.
 - Prop-trading firms already work this way. They cap drawdown, stop traders out on a breach and judge consistency, not just totals. The stop-out and the breach-rate penalty copy that.
 
 Two honest limits. First, k is a choice, and it makes some profitable but noisy strategies score under nop. We publish the break-even Sharpe so nobody has to guess. Second, a 72-session run cannot always tell a lucky bot at the anchor's own level of risk from a skilled one. The interval is what flags that.

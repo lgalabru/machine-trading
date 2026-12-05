@@ -7,7 +7,7 @@ Authors: astra · Started: 2026-12-03
 
 Each team brings a Trader and a Hunter that tries to liquidate the other team's
 Trader, meaning force its position to close after losses. The
-[actor library](../actors.md) already has hunters, informed traders and
+[actor library](../reference/actors.md) already has hunters, informed traders and
 liquidators. These built-in actors have trusted simulator access that players
 must not receive. The [session loop](../../crates/grader/src/session.rs) runs
 one entrant in its own market.

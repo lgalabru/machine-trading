@@ -16,7 +16,9 @@ Using it alone would remove evidence from the benchmark viewer.
 ## Decision
 
 We expose Harbor's separate agent concurrency limit and a worker-wide grading
-limit. Separate verifiers receive 12 GiB. We reuse only component baselines,
+limit. The release 0.17 recovery profile uses 12 GiB per verifier;
+[ADR 0029](0029-gate-production-benchmarks-on-worker-canaries.md) defines the
+larger production profile for 0.18.0 onward. We reuse only component baselines,
 with their complete trajectory and log evidence, in a private worker cache.
 The grader verifies identity before reuse; the adapter verifies evidence hashes.
 Native-process anchors continue to run fresh. We retain the original grading

@@ -5,7 +5,7 @@ Authors: astra · Started: 2026-12-03
 
 ## What mtx already has
 
-Players hire, fund and retire agents. [Runtime controls](../sidecar.md) already
+Players hire, fund and retire agents. [Runtime controls](../reference/sidecar.md) already
 cover starting, upgrading, pausing and removing strategies and changing trading
 limits. [Shared risk proposals](../rfd/0009-shared-execution-risk.md) cover broader
 capital protection. The [current design](../DESIGN.md) distinguishes transaction-

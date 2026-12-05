@@ -36,7 +36,7 @@ its evidence reviews.
 These are authoring checks, not verified task maturity. Manual decisions are
 not persisted, and file presence cannot mark them done. Deployment review does
 not authorize spending. The future evidence contract is proposed in
-[RFD 0012](rfd/0012-task-evidence-lifecycle.md).
+[RFD 0013](rfd/0013-task-evidence-lifecycle.md).
 
 ## PumpSwap proposal boundary
 
@@ -120,16 +120,18 @@ The CLI exposes `mtx live risk-status`, `risk-hold` and `risk-resume` through
 its existing socket selection. These are additive commands. Existing clients
 receive a new reply only when requesting risk status.
 
-A fee hold blocks every transaction, including cancellation and flattening.
-It is distinct from the existing kill command, which attempts cancellation.
+An operator fee hold blocks ordinary admission. Explicitly reserved host exits
+may pass that hold, but never bypass faults, balances or total budgets. The kill
+command holds admission before attempting supported exits.
 Neither control can recall an already submitted transaction.
 
 ## Scope and trust boundary
 
-This is network-fee accounting, including priority fees. It does not account
-for tips, rent, token inventory, price impact, external flows or portfolio
-mark-to-market losses. A fee quote is not a position valuation. Hosted pool
-trading remains refused until RFD 0008 is complete.
+Fee admission accounts for network and priority fees. Finalized economic
+receipts retain wallet flows, and inventory profiles account for tracked lots.
+Unclassified movement is not automatically identified as rent, tips or profit.
+These records do not establish complete portfolio valuation. Live pool hosting
+requires one explicit round-trip or inventory profile and funded setup.
 
 All strategies sharing a payer must use one authority and state file. The
 process lock prevents concurrent writers to that ledger; it does not coordinate
@@ -512,8 +514,8 @@ its original output threshold. No plan contains a signer or sends a transaction.
 
 `PoolSeat::swap_instructions` and `swap_to_price` now return `SeatResult`.
 Callers propagate unsupported mode and threshold errors instead of panicking.
-DAMM v2 currently supports full exact input only. Exact output, price-limited
-partial fills, DBC and DLMM return unsupported, never another program's swap.
+DAMM v2 supports full exact-input and bounded exact-output swaps. Price-limited
+partial fills, DBC and DLMM remain unsupported, never another program's swap.
 
 ## Existing-inventory exit decisions
 
@@ -526,9 +528,9 @@ receipts; failed receipts consume their declared quote-denominated costs. An
 unknown receipt never releases a reservation. The host must persist policy and
 state before submission and bind receipts to the reserved transaction and quantity.
 
-This pure kernel grants no signing authority. It is not yet a live pool profile.
-The existing live round-trip guard remains unchanged; DAMM v2 adapter support
-alone does not enable existing-inventory strategies in the live control API.
+This pure exit kernel grants no signing authority and is not automatically
+installed by an inventory profile. Live inventory and explicit adoption use the
+separate registration and admission contracts below.
 
 ## Managed benchmark lifecycle
 
@@ -556,10 +558,11 @@ anything. The original Harbor configuration and lock checks remain enabled.
 
 ## Inventory-cycle transition kernel
 
-`mtx_core::inventory_cycle` describes one exact-input inventory cycle. `Policy`
+`mtx_core::inventory_cycle` describes one bounded inventory cycle. `Policy`
 binds the wallet, inventory mint, settlement mint and caller-supplied buy limits.
 All quantities use each token's smallest integer units. Policy is immutable
-across recovery. It starts flat and cannot adopt an existing wallet position.
+across recovery. It starts flat unless initialized through the explicit
+[adoption contract](#explicit-inventory-adoption).
 
 `State::reserved` returns a successor with one pending `Intent`, bound to the
 exact signed transaction digest, sequence and last valid block height. A fresh
@@ -585,12 +588,11 @@ process lock, atomic replacement and file/directory synchronization. An I/O faul
 latches the instance closed until recovery. A missing snapshot for an existing lock
 cannot create a fresh ledger. Reserving returns only after persistence succeeds.
 
-This API is not connected to `PoolsSpec` or live strategy control. It grants no
-signing authority. Integration must still verify exact route instructions, complete
-wallet-owned deltas, intermediate-token residuals, quote freshness, wallet
-exclusivity, fees and exit reserves through the shared risk authority. Its pending
-intent must be durable before fee admission and transmission. Recovery must
-reconcile that intent even if a crash preceded fee admission or transmission.
+The standalone store grants no signing authority. Live `PoolsSpec.inventory`
+uses the shared authority instead: inventory intent and fees are admitted in
+one durable event. Host route verification, wallet-owned deltas, intermediate
+residuals, freshness and wallet exclusivity remain mandatory. See
+[inventory-cycle admission](#inventory-cycle-admission).
 
 `InventoryCycle::settle_accounting` adapts the shared finalized wallet receipt.
 It nets movements across all wallet-owned accounts per mint, validates the exact

@@ -260,10 +260,13 @@ the code, a person reads the error. A code a newer runtime adds reads as
 
 ## What a sidecar can't do
 
-It has no hand on a strategy's key, its orders or the enforcer. A
-strategy's mandate is audited inside the runtime, and a breach pauses it
-whatever the sidecar wants. The worst a sidecar can do is add, run, pause
-or remove strategies within what each mandate allows.
+A sidecar does not receive the strategy's signing key or bypass transaction
+admission. However, access to the control socket is trusted operator access: it
+can configure deployments and invoke supported risk and lifecycle commands.
+It is not a sandbox for an untrusted model. An untrusted decision worker needs
+a separate authenticated broker and the bounded proposal gate. Mandate, fee and
+inventory enforcement remain inside the runtime. See the
+[supervision boundary](../DESIGN.md#agent-supervision).
 
 ## Shared fee admission
 

@@ -99,6 +99,10 @@ jobs:
           node --check "$RUNNER_TEMP/viewer.js"
       - name: Benchmark viewer preserves historical scores
         run: node bench/test_review.mjs
+      - name: Documentation links and decision inventory
+        run: |
+          python3 ops/docs/check.py
+          python3 -m unittest discover -s ops/docs
       - name: Publication plans and failure paths
         run: python3 -m unittest discover -s ops/publication/tests
       - name: Bounded read-only account observer
@@ -199,6 +203,7 @@ jobs:
         run: |
           python3 -I bench/test_report.py
           python3 -I bench/harness/test_native_guard.py
+          python3 -I bench/harness/test_x402_solana.py
           python3 -I bench/harness/test_usage_log.py
           python3 -I bench/harness/test_hermes_sessions.py
           python3 -I bench/harness/test_hermes_install.py

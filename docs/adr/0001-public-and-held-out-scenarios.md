@@ -1,7 +1,6 @@
 # 0001. Public scenarios for development, a private held-out set for rankings
 
-- **Status:** Accepted (2026-10-28). The held-out set is deferred until the
-  first leaderboard.
+Status: superseded by [0032](0032-draw-hidden-scenarios-from-private-seeds.md)
 - **Scope:** every task in `bench/tasks`.
 
 ## Context

@@ -85,8 +85,8 @@
 //!
 //! The gap to 1 is split into what it came from (see [`Gap`]). Doing
 //! nothing is taken as PnL 0, which holds for a flat start with no carry; a
-//! session that starts holding something needs a measured nop run, which scoring
-//! doesn't do yet, and refuses.
+//! session that starts holding something needs a measured nop run, supplied by the grader
+//! under `--scoring-sessions`. Missing required baseline evidence is refused.
 
 use std::collections::BTreeMap;
 

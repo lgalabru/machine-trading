@@ -3,6 +3,9 @@
 State: discussion
 Authors: fable, for Ludo Galabru  ·  Started: 2026-11-20
 
+Current implementation: [live reference](../reference/live.md). This RFD
+retains its original proposal and open questions; it is not a readiness report.
+
 ## Problem
 
 A strategy that grades well has nowhere to go. It is a wasm component

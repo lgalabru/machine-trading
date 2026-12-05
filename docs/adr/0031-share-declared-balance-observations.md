@@ -1,4 +1,4 @@
-# ADR 0016: Share declared balance observations
+# ADR 0031: Share declared balance observations
 
 Status: accepted (2026-12-02)
 

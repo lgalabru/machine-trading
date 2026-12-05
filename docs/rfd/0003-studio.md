@@ -3,6 +3,9 @@
 State: discussion
 Authors: Ludo, opus, fable  ·  Started: 2026-11-12
 
+Current implementation: [studio reference](../reference/studio.md). This RFD
+retains its original proposal and open questions; it is not a readiness report.
+
 ## Problem
 
 Writing a strategy today takes four tools that don't know about each

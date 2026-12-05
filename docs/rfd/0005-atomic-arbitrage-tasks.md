@@ -199,7 +199,7 @@ for these tasks.
 
 **Instruments and mandates.** These are drafted in the specs:
 [`instruments/amm.md`](../../specs/markets/amm.md#arbitrage) and
-[mandate v0.3.0, proposed](../../specs/mandate.md#proposed-v030-atomic-routes).
+[mandate v0.3.0, proposed](../../specs/mandate.md#v030-2026-11-21).
 
 - An arbitrage route touches long-tail tokens that a per-instrument
   universe can't list in advance.

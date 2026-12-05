@@ -1,4 +1,4 @@
-# RFD 0012: Derive task maturity from revision-bound evidence
+# RFD 0013: Derive task maturity from revision-bound evidence
 
 State: discussion
 Authors: Ludovic Galabru · Started: 2026-12-01

@@ -939,3 +939,37 @@ B13, B14 and B19 remain open: distributed claims, reusable trial reconciliation
 and stage-specific ETA. Prime result imports do not prove hosted runtime parity.
 
 See [ADR 0030](adr/0030-verify-publication-through-readback.md).
+
+
+## Documentation and implementation audit (2026-12-04)
+
+The current references were checked against the CLI definitions, Studio server,
+Harbor harness, grader/scorer, release checks, publication workflow, live strategy
+profile selection and risk/control contracts. This is a documentation and
+interface audit, not a new benchmark run or live deployment validation.
+
+| Drift found | Implementation evidence and correction |
+| --- | --- |
+| Private second dataset described as current | `Justfile`, verifier scripts and `grade.rs` use evaluator-owned hidden seeds; ADR 0032 supersedes 0001 |
+| Product version required to equal Harbor revision | `check_release.py` now validates explicit tag plus task hashes; ADR 0033 supersedes 0019 |
+| Leaderboard path derived from major version | `bench/release.toml` now names the file explicitly; synthetic 0.18.0 release test covers it |
+| Duplicate ADR 0016 and RFD 0012 | Balance observations moved to ADR 0031; task evidence moved to RFD 0013; links and indexes updated |
+| Pools called shadow-only and inventory unwired | `strategies.rs` selects round-trip or inventory guards; contracts now describe both |
+| Exact-output and position adoption called unsupported | DAMM v2 `exact_out.rs`, inventory admission and `State::adopted` are implemented |
+| All holds said to block exits | CLI `RiskHold` and host-exit admission preserve explicitly reserved exits |
+| Every task said to use 72 sessions | Thin-pool backrun and liquidation verifier scripts use 144 |
+| Reference described as the 1.0 line | Current headline anchor is 0.5; gate UI wording corrected without changing its legacy check ID |
+| Cross-task intervals and published tie ranks implied | Paired comparison lives in `rescore.rs`; ordinary leaderboard ordering is a point estimate |
+| Sidecar control treated as an untrusted boundary | Control socket access is operator authority; untrusted proposals require a broker |
+| Prime imports described as a results-branch job | Acceptance imports after merge to main; hosted execution parity remains unproven |
+
+The documentation CI check validates local links, Markdown anchors, unique
+ADR/RFD identifiers and complete index coverage. It cannot prove prose semantics;
+changes to contracts and runtime behavior still require review against source.
+The release tests cover differing registry counters, missing tags, wrong task
+hashes, unsafe leaderboard paths and minor-version release naming.
+
+Open capability boundaries remain explicit: distributed benchmark work claims,
+automatic reconciliation of every interrupted trial, Prime hosted runtime parity,
+complete portfolio valuation and proposed PumpSwap/LP/staking execution. Proposal
+documents and historical experiment numbers are not implementation guarantees.

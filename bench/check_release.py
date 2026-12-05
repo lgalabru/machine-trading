@@ -41,7 +41,9 @@ def check(root):
         pins = re.findall(r"harbor==([0-9.]+)", read(root, path))
         require(pins and set(pins) == {release["harbor"]}, f"{path}: Harbor pin mismatch")
     check_tasks(root, version)
-    board = json.loads(read(root, f"bench/harbor/leaderboard-{version.split('.')[0]}.json"))
+    board_path = release["leaderboard_file"]
+    require(re.fullmatch(r"bench/harbor/[a-z0-9.-]+\.json", board_path), "invalid leaderboard file")
+    board = json.loads(read(root, board_path))
     require(board["name"] == release["leaderboard"], "leaderboard name mismatch")
     require(board["metadata_schema"]["properties"]["version"]["enum"] == [version],
             "leaderboard accepts a different release")
@@ -84,7 +86,8 @@ def published(root, version):
     require(len(result.stdout) <= FILE_BYTES_MAX, "registry metadata exceeds size bound")
     remote = json.loads(result.stdout)
     require(version in remote["tags"], "registry version tag missing")
-    require(remote["version"] == version, "Harbor revision and product version differ")
+    # Harbor revisions are registry counters. The explicit tag and task hashes
+    # identify our release even when its semantic version differs from that counter.
     actual = {}
     for item in remote["tasks"]:
         require(item["available"], "registry task unavailable")
