@@ -425,6 +425,7 @@
     <section class="pane" id="p-composer" data-pane="composer">
       <div class="head">
         <span class="title">Composer</span>
+        <select class="pick" id="market-kind" aria-label="Market type"><option value="auto">Auto market</option><option value="perp">Perpetuals</option><option value="prediction">Prediction markets</option></select>
         <span class="grow"></span>
         <select class="pick" id="agent" title="The coding agent"></select>
         <select class="pick" id="model" title="Its model"></select>
@@ -448,7 +449,7 @@
   <div class="col" id="col-r">
     <section class="pane" id="p-market" data-pane="market">
       <div class="head">
-        <span class="title">Market</span>
+        <span class="title" id="market-title">Market</span>
         <span class="ticker" id="ticker" hidden><img alt=""><b></b></span>
         <select class="pick" id="scenario" title="The scenario to play"></select>
         <button class="btn" id="open-scenario" title="Open the scenario's file in the editor">Edit</button>
@@ -456,16 +457,22 @@
         <button class="ib max-b" title="Maximize"></button>
       </div>
       <div class="body market-body">
-        <div id="market-stats"></div>
-        <div id="market-desc"></div>
-        <div class="plot"><div id="chart"></div></div>
+        <div id="perp-market" style="display:flex;flex-direction:column;flex:1;min-height:0">
+          <div id="market-stats"></div>
+          <div id="market-desc"></div>
+          <div class="plot"><div id="chart"></div></div>
+        </div>
+        <div id="prediction-market" class="scroll" hidden>
+          <div id="prediction-market-plan" style="padding:16px"></div>
+          <div id="prediction-widget"></div>
+        </div>
       </div>
     </section>
     <div class="split h" data-split="rt"></div>
     <section class="pane" id="p-exec" data-pane="exec">
       <div class="head">
         <span class="title">Execution</span>
-        <div class="view-tabs" id="views"><button data-view="session" class="on">Session</button><button data-view="build">Build<span class="cnt" id="build-cnt"></span></button><button data-view="txs" title="The strategy's transactions, each opening in Solana's explorer on the session's own RPC">Transactions<span class="cnt" id="txs-cnt"></span></button></div>
+        <div class="view-tabs" id="views"><button data-view="session" class="on">Session</button><button data-view="prediction">Prediction</button><button data-view="build">Build<span class="cnt" id="build-cnt"></span></button><button data-view="txs" title="The strategy's transactions, each opening in Solana's explorer on the session's own RPC">Transactions<span class="cnt" id="txs-cnt"></span></button></div>
         <span class="grow"></span>
         <span class="state" id="state"><i></i><span>idle</span></span>
         <button class="ib max-b" title="Maximize"></button>
@@ -481,6 +488,23 @@
           <span class="muted" id="bp-steps" style="font: 11px var(--mono); white-space: nowrap"></span>
           <span style="flex:1"></span>
           <button class="btn" id="build" title="Build the strategy (⌘B)"></button>
+        </div>
+        <div class="scroll" id="prediction-view" hidden>
+          <form id="prediction-run-form" style="padding:16px">
+            <label for="prediction-scenario-path">Authored prediction scenario</label>
+            <input id="prediction-scenario-path" value="predictions/example.json" required maxlength="256">
+            <button class="btn" id="prediction-preview" type="button">Preview</button>
+            <button class="btn go" id="prediction-run" type="submit">Run scenario</button>
+            <p id="prediction-run-status" role="status">Runs an isolated historical Forecast fixture with synthetic quotes. First run may build Surfpool.</p>
+            <div id="prediction-plan"></div>
+          </form>
+          <form id="prediction-form" style="padding:16px">
+            <label for="prediction-path">Prediction replay in this workspace</label>
+            <input id="prediction-path" placeholder="forecast.prediction.json" required maxlength="256">
+            <button class="btn" type="submit">Inspect replay</button>
+            <p class="muted">Inspect saved evidence below, or run the authored plan above. Replay scrubbing does not submit trades.</p>
+            <p id="prediction-error" role="alert"></p>
+          </form>
         </div>
         <div class="scroll" id="session-view"><div id="steps"></div></div>
         <div class="scroll" id="build-view" hidden><div id="buildlog"></div></div>
@@ -582,7 +606,7 @@ const S = {
   speed: store.get("speed2", -1),
   agents: [], pick: { agent: null, model: null }, busy: false,
   ctx: { file: true, scenario: true, step: true, build: true },
-  view: "session",
+  view: "session", predictionMode: false, predictionRunning: false,
 };
 
 // ---------------------------------------------------------------- layout
@@ -817,6 +841,16 @@ function renderNotice() {
 $("notice-theirs").addEventListener("click", () => { const b = buf(); replaceText(S.open, b.theirs.text, b.theirs.version); });
 $("notice-mine").addEventListener("click", () => { const b = buf(); const v = b.theirs.version; b.theirs = null; renderNotice(); save(S.open, v); });
 link.on("file/changed", async (m) => {
+  if (/^predictions\/[^/]+\.json$/.test(m.path)) {
+    $("prediction-scenario-path").value = m.path;
+    setView("prediction");
+    await previewPrediction();
+  }
+  if (/^prediction-runs\/[^/]+\.json$/.test(m.path) && !m.path.endsWith(".scenario.json")) {
+    $("prediction-path").value = m.path;
+    setView("prediction");
+    $("prediction-form").requestSubmit();
+  }
   if (!S.files.includes(m.path)) {
     await refreshLists();
     // A scenario the agent just wrote is the one it's talking about: show it.
@@ -837,6 +871,7 @@ link.on("file/changed", async (m) => {
 const scenarioPath = () => (S.scenario ? `scenarios/${S.scenario}.json` : null);
 async function loadScenario(name) {
   if (!name) return;
+  showPredictionMode(false);
   S.scenario = name;
   $("scenario").value = name;
   try { S.plan = await link.send("scenario/read", { name }); } catch (e) { S.plan = null; tell(e); }
@@ -896,6 +931,7 @@ function renderTicker(symbol) {
   img.src = `./studio/logos/${encodeURIComponent(symbol)}.svg`;
 }
 function renderMarket() {
+  if (S.predictionMode) return;
   const sc = S.plan?.scenario, n = S.plan?.steps ?? S.started?.steps ?? 0;
   const k = cur(), step = S.steps[k], a = step?.account, prev = S.steps[k - 1];
   const pnl = S.report && isNum(S.report.pnl_usd) && S.sel === null ? S.report.pnl_usd : a?.pnl_usd;
@@ -1193,11 +1229,86 @@ function renderControls() {
   $("build").innerHTML = ICON.build + "Build"; $("build").disabled = busy || playing;
   const label = { idle: "idle", building: "building", starting: "starting the market", running: "running", stopped: `stopped${S.steps.length ? " at " + S.steps.length : ""}`, terminated: "ended", failed: "failed" }[s];
   $("state").className = "state " + s; $("state").lastElementChild.textContent = label;
+  if (S.predictionMode) {
+    $("play").innerHTML = ICON.play + lbl("Run prediction");
+    $("play").disabled = S.predictionRunning || live() || busy;
+  }
+  $("step").hidden = S.predictionMode;
+  $("restart").hidden = S.predictionMode;
   renderBadges();
 }
 function setSession(state) { S.session = state; renderControls(); renderCtx(); }
+function showPredictionMode(active) {
+  S.predictionMode = active;
+  $("perp-market").hidden = active; $("prediction-market").hidden = !active;
+  $("market-title").textContent = active ? "Prediction market" : "Market";
+  for (const id of ["ticker", "scenario", "open-scenario", "legend"]) $(id).style.display = active ? "none" : "";
+  $("state").style.display = active ? "none" : "";
+  renderControls();
+  if (!active) requestAnimationFrame(renderMarket);
+}
+async function previewPrediction() {
+  showPredictionMode(true);
+  $("prediction-widget").replaceChildren(); $("prediction-market-plan").replaceChildren();
+  const container = $("prediction-plan"); container.replaceChildren();
+  try {
+    const plan = await link.send("prediction/scenario", { path: $("prediction-scenario-path").value });
+    const title = document.createElement("p"); title.textContent = `${plan.name}: ${plan.description}`; container.append(title);
+    const list = document.createElement("ol");
+    for (const step of plan.steps) {
+      const item = document.createElement("li");
+      item.textContent = `${step.action.replaceAll("_", " ")} · input ${step.amount_atoms / 1e6} · YES quote ${step.yes_price_ppm / 10000}% · minimum output ${step.minimum_output_atoms / 1e6}`;
+      list.append(item);
+    }
+    container.append(list);
+    const outcome = document.createElement("p"); outcome.textContent = `Then resolve ${plan.resolution.toUpperCase()}, redeem winning tokens and settle the venue.`; container.append(outcome);
+    $("prediction-market-plan").replaceChildren(...[...container.children].map(node => node.cloneNode(true)));
+    await openFile($("prediction-scenario-path").value);
+    renderCtx();
+    $("prediction-run-status").textContent = "Plan validated. Trade simulations must pass the mandate before submission.";
+    return true;
+  } catch (error) { $("prediction-run-status").textContent = `Invalid scenario: ${error.message}`; return false; }
+}
+$("prediction-preview").addEventListener("click", previewPrediction);
+$("market-kind").addEventListener("change", () => { if ($("market-kind").value === "prediction") { setView("prediction"); previewPrediction(); } else if ($("market-kind").value === "perp") { setView("session"); showPredictionMode(false); openFile("src/lib.rs"); } });
+$("prediction-run-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (S.predictionRunning) return;
+  if (!(await saveAll()) || !(await previewPrediction())) return;
+  const button = $("prediction-run"); button.disabled = true;
+  S.predictionRunning = true; showPredictionMode(true);
+  $("prediction-widget").replaceChildren();
+  $("prediction-run-status").textContent = "Running local Forecast scenario twice; preparing the pinned toolchain if needed…";
+  try {
+    const evidence = await link.send("prediction/run", { path: $("prediction-scenario-path").value });
+    const { mountPrediction } = await import("./studio/prediction.js");
+    $("prediction-market-plan").replaceChildren();
+    showPredictionMode(true);
+    mountPrediction($("prediction-widget"), evidence);
+    $("prediction-run-status").textContent = "Completed twice with matching measured results. Mandate checks passed before and after each trade.";
+  } catch (error) { $("prediction-run-status").textContent = error.message; }
+  finally { button.disabled = false; S.predictionRunning = false; renderControls(); }
+});
+$("prediction-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("prediction-error").textContent = "";
+  $("prediction-widget").replaceChildren();
+  try {
+    const evidence = await link.send("prediction/read", { path: $("prediction-path").value });
+    const { mountPrediction } = await import("./studio/prediction.js");
+    $("prediction-market-plan").replaceChildren();
+    showPredictionMode(true);
+    mountPrediction($("prediction-widget"), evidence);
+  } catch (error) {
+    $("prediction-error").textContent = `Could not inspect replay: ${error.message}`;
+  }
+});
 function setView(v) {
   S.view = v;
+  if (v === "prediction") showPredictionMode(true);
+  if (v === "session") showPredictionMode(false);
+  $("prediction-view").hidden = v !== "prediction";
+  document.querySelector("#p-exec .sub").hidden = v === "prediction";
   for (const b of $("views").children) b.classList.toggle("on", b.dataset.view === v);
   $("session-view").hidden = v !== "session"; $("build-view").hidden = v !== "build"; $("txs-view").hidden = v !== "txs";
   if (v === "txs") renderTxs();
@@ -1397,15 +1508,18 @@ async function launch(stopOnEntry) {
   catch (e) { setSession("failed"); if (built && !built.ok) setView("build"); else tell(e); }
 }
 async function play() {
+  if (S.predictionMode) { if (!S.predictionRunning) $("prediction-run-form").requestSubmit(); return; }
   if (S.session === "running") return link.send("pause").catch(tell);
   if (S.session === "stopped") return link.send("continue").catch(tell);
   if (S.session !== "building" && S.session !== "starting") return launch(false);
 }
 async function stepIn() {
+  if (S.predictionMode) return;
   if (S.session === "stopped") return link.send("next").then(() => setSession("running")).catch(tell);
   if (!["running", "building", "starting"].includes(S.session)) return launch(true);
 }
 async function restart() {
+  if (S.predictionMode) return play();
   if (S.session === "building" || S.session === "starting") return;
   if (!(await saveAll())) return;
   const had = S.session !== "idle";
@@ -1618,7 +1732,7 @@ async function selectAgent(agent, model) {
 $("agent").addEventListener("change", (e) => selectAgent(e.target.value, ""));
 $("model").addEventListener("change", (e) => selectAgent(S.pick.agent, e.target.value));
 
-const CTX = { file: () => S.open, scenario: () => S.scenario, step: () => (S.steps.length ? `step ${cur() + 1}` : null), build: () => { const n = [...S.diags.values()].flat().filter((d) => d.severity === "error").length; return n ? `${n} build error${n > 1 ? "s" : ""}` : null; } };
+const CTX = { file: () => S.open, scenario: () => S.predictionMode ? $("prediction-scenario-path").value : S.scenario, step: () => (!S.predictionMode && S.steps.length ? `step ${cur() + 1}` : null), build: () => { const n = [...S.diags.values()].flat().filter((d) => d.severity === "error").length; return n ? `${n} build error${n > 1 ? "s" : ""}` : null; } };
 function renderCtx() {
   $("ctx").innerHTML = Object.entries(CTX).map(([key, label]) => (label() ? `<button data-ctx="${key}" class="${S.ctx[key] ? "" : "off"}">${esc(label())}</button>` : "")).join("");
 }
@@ -1626,6 +1740,10 @@ $("ctx").addEventListener("click", (e) => { const b = e.target.closest("button")
 function context() {
   const c = {};
   if (S.ctx.file && S.open) c.file = { path: S.open, unsaved: dirty(S.open) };
+  if (S.predictionMode) {
+    if (S.ctx.scenario) c.scenario = { kind: "prediction", path: $("prediction-scenario-path").value, replay: $("prediction-path").value || undefined };
+    return c;
+  }
   if (S.ctx.scenario && S.scenario) c.scenario = { name: S.scenario, path: scenarioPath(), description: S.plan?.scenario?.description };
   const errors = [...S.diags.values()].flat().filter((d) => d.severity === "error");
   if (S.ctx.build && errors.length) c.build = { ok: false, errors: errors.slice(0, 10) };
@@ -1720,7 +1838,7 @@ async function sendPrompt() {
   const images = shots; shots = []; renderShots();
   box.value = ""; grow(); setBusy(true);
   sentShots = images.length ? images : null;
-  try { await link.send("composer/send", { text: text || "Look at this.", context: context(), ...(images.length ? { images: images.map(({ mimeType, data }) => ({ mimeType, data })) } : {}) }); }
+  try { await link.send("composer/send", { text: text || "Look at this.", context: { ...context(), marketKind: $("market-kind").value, predictionScenario: $("prediction-scenario-path").value }, ...(images.length ? { images: images.map(({ mimeType, data }) => ({ mimeType, data })) } : {}) }); }
   catch (e) { tell(e); }
   sentShots = null; setBusy(false);
 }

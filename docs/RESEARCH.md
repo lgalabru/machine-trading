@@ -4,6 +4,100 @@ What we learned from studying other systems and the chain itself. Each
 section covers one study. Its conclusions about this repository live in
 the RFD or ADR it links to.
 
+## Jupiter Forecast feasibility (2026-12-04)
+
+We investigated the native issuer and its trading path. The reproducible entry
+points and acceptance gate are in [the Forecast integration tools](../ops/research/jupiter-forecast/README.md).
+
+### Issuer execution
+
+[Surfpool #999](https://github.com/solana-foundation/surfpool/pull/999) adds
+raw-layout round-window and cached opening-price overrides on top of #953.
+Its canonical offline fixture uses real issuer and Chainlink verifier binaries,
+unchanged historical signed reports and synthetic identities. Four full issuer
+lifecycles pass: controls resolve NO, opening-price shocks resolve YES. Pair
+issuance, verified resolution, manual redemption and collateral conservation
+are covered. The same real closing report is verified in both variants.
+
+The issuer is `2sVcg2dBSUzXkmdZ8M5cp1LbnzDrWJmr6hktkHwB8nY3`.
+Its config is `8LczfBkVZJhGnTYH8nQke2YC3b83GFZ8qZtfuMRe6AN6`.
+Outcome mints are Token-2022 with six decimals, metadata pointer, permanent
+delegate, mint close authority and token metadata extensions. The supported
+market layout and offsets are documented in Surfpool, not duplicated here.
+
+A behavioral test disproved the initial inference that the stored expiry field
+alone blocks `CreatePair`. Resolution blocks pair issuance. The expiry-only
+control was removed. The replay tests early, losing-side and duplicate
+redemption, invalid signed reports and observation-window rejection.
+
+MTX builds the exact pinned Surfpool checkout before running this canonical
+suite. It does not keep another issuer fixture. The dependency pin is in
+`Cargo.toml` and `Cargo.lock`; its integration workflow follows that pin.
+
+### Trading evidence follow-up (2026-12-05 UTC)
+
+At `2026-12-05T02:29:30Z`, the bounded venue probe sampled two API-live rounds,
+`FnMqqH6HaiW3oEfa5tjKoaZetSTkk51xWPQXiqkHRvRp` and
+`4k5TYmti1TgPHMqYQ1c5EYCr6Nbu5UYhsdhvEGunRxDL`. All four outcomes had zero
+supply at slot `477608993`; all four 5-USDC buy quotes returned HTTP 400.
+Separate inspected quote responses said `Failed to get quotes`.
+
+At slot `477609036`, scanning the public BisonFi program returned 80 accounts,
+71 recognized v3 pools, and no pool containing those outcome mints.
+The PMM program is `BiSoNHVpsVZW2F7rx2eQ59yQwKxzU5NvBcmKshCSUypi`, which
+is distinct from the issuer. The shared provider name does not prove that
+Forecast swaps use its currently documented pool layout. These observations
+exclude only the sampled mints and program, not every venue or historical round.
+
+An earlier unsigned Prediction API order-build request returned
+`unsupported_region`. No transaction was signed, submitted or rerouted around
+that restriction. Read-only public-chain investigation remains available.
+
+The historical [Forecast buy](https://explorer.solana.com/tx/ijXtHvaX8jarpFTCc6zPwGfgZfDAomKb6UqurjvmnKQjudpchNEZRqePqfKE5PUdEN2TuowUhPMoXY85sVWma47)
+identifies the dedicated venue program:
+`2DNbzPochEcyCcWMbL4d9S3u9QqQEj5bbe6cSZFvKsbh`. Its buyer spent 100,000 USDC
+atoms and received 294,810 outcome atoms. The venue supplied the remaining
+194,810 collateral atoms, invoked issuer pair creation, transferred one
+outcome to the buyer and retained the other. Only the buyer signed this
+historical transaction. This does not prove the current program has the same
+requirements or that current API-live rounds have executable liquidity.
+
+A follow-up inventory found 66 venue market accounts linked to Forecast issuer
+markets. The recognized layout has 2,048 bytes, discriminator `PREDMKT\0`,
+and an issuer-market key at bytes 48 through 79. Its PDA seeds are
+`pred_market`, YES mint and NO mint. The read-only probe now scans this program
+separately from the spot PMM. Recent quote updates use transaction version 1;
+transaction reads must accept that version.
+
+Two fresh offline trading lifecycles now pass using the unchanged venue binary,
+real issuer and verifier, synthetic identities, and explicit 50-cent quotes
+with zero spread. The trader buys YES, sells half, buys NO, resolves the round,
+redeems NO and settles the venue. Final balances are 102.5 USDC for the trader
+and 997.5 USDC for the treasury. The initial 1,100 USDC are conserved after every
+trade. Minimum-output, stale-quote and empty-liquidity cases reject with errors
+11, 8 and 7 respectively. Both runs produce identical receipts and balances.
+The canonical replay in Surfpool now covers these alongside four issuer runs.
+
+The first trade fixture rejected with error 7 because copied spread and depth
+settings did not offer executable liquidity in the requested direction.
+Replacing them with explicit synthetic quotes fixed the test. Direct publisher
+quote-update experiments still hit a VM access violation; neither malformed
+instruction construction nor a runtime defect has been established as its
+cause. The accepted replay supplies quote state directly and does not claim to
+validate that publisher path or current live liquidity.
+
+Next we need reusable venue quote controls, a task specification, a reference
+strategy and a deterministic grader, followed by an agent trial through
+publication. No Forecast benchmark score or leaderboard entry is registered
+from this protocol replay alone.
+
+Sources:
+
+- [Forecast integration](https://developers.jup.ag/docs/prediction/forecast)
+- [Prediction order schema](https://developers.jup.ag/docs/api-reference/prediction/create-order)
+- [Surfpool Forecast implementation and replay](https://github.com/solana-foundation/surfpool/pull/999)
+- [Surfpool BisonFi templates](https://github.com/solana-foundation/surfpool/tree/main/crates/core/src/scenarios/protocols/bisonfi)
+
 ## Atomic SOL arbitrage on mainnet, from Jito's explorer (2026-11-21)
 
 We pulled two samples from the Jito arbitrage explorer, then fetched every
@@ -973,3 +1067,41 @@ Open capability boundaries remain explicit: distributed benchmark work claims,
 automatic reconciliation of every interrupted trial, Prime hosted runtime parity,
 complete portfolio valuation and proposed PumpSwap/LP/staking execution. Proposal
 documents and historical experiment numbers are not implementation guarantees.
+
+## Forecast inspection integration (2026-12-04)
+
+`ops/research/jupiter-forecast/record.py` runs the pinned upstream venue
+lifecycle twice through `RecordingHarness`. It records seven balance
+frames from accepted transactions and requires exact agreement. The
+committed synthetic fixture ends with trader cash 102,500,000 atoms,
+5,000,000 losing YES atoms, treasury 997,500,000 atoms and zero issuer
+collateral or venue cash.
+
+Studio and `scenario play --prediction-replay` consume the same normalized
+binary replay. A synthetic second-venue test changes listing references
+without changing the issuer, outcome contract or audit implementation.
+This demonstrates the inspection boundary, not live adapter portability.
+We retain existing mandate position/side checks and refuse evidence-heavy
+policies. [ADR 0034](adr/0034-separate-prediction-contracts-from-venues.md)
+records that decision.
+
+## Authored Forecast execution (2026-12-04)
+
+`execute.py` wraps the pinned upstream harness with pre-send admission.
+Surfpool omits simulation accounts that the transaction never loads. We
+only substitute prior state when the address is absent from the serialized
+transaction's account keys; missing evidence for a referenced account fails.
+The shared MTX auditor admits one exact encoded transaction, and confirmed
+balances must equal the simulated balances.
+
+YES settlement exposed the venue's payout argument: opcode 6 takes a u16
+YES payout in basis points. The binary compares it with the resolved issuer
+field at byte 592. NO uses zero; YES uses 10,000. Boolean-like values failed
+with custom error 32. The runner asserts the issuer value before constructing
+the settlement and verifies conserved collateral afterward.
+
+`verify_execution.py` checks both resolutions, all four trade actions,
+quote-only paths, position/side refusal and minimum-output rejection.
+Successful scenarios run twice on isolated local surfpools. The source cache
+is fetched at MTX's full pin, validated before use and published atomically.
+A binary override remains a developer-supplied trust boundary.

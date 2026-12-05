@@ -1,0 +1,80 @@
+name: Forecast integration
+
+on:
+  pull_request:
+    paths: ['Cargo.toml', 'Cargo.lock', 'ops/research/jupiter-forecast/**', 'crates/core/src/prediction/**', 'crates/cli/src/prediction*', 'crates/cli/src/main.rs', 'crates/cli/src/studio.*', 'crates/cli/src/studio/prediction*', '.github/workflows/forecast.yml']
+  push:
+    branches: [main]
+    paths: ['Cargo.toml', 'Cargo.lock', 'ops/research/jupiter-forecast/**', 'crates/core/src/prediction/**', 'crates/cli/src/prediction*', 'crates/cli/src/main.rs', 'crates/cli/src/studio.*', 'crates/cli/src/studio/prediction*', '.github/workflows/forecast.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forecast-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pinned-replay:
+    runs-on: ubuntu-latest
+    # Includes the native CLI on a cold cache, not just the protocol harness.
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - name: Read the one Surfpool revision used by MTX
+        id: pin
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'ops/research/jupiter-forecast')
+          from replay import pinned_revision
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('revision=' + pinned_revision(Path('Cargo.toml')) + '\n')
+          PY
+      - uses: actions/checkout@v4
+        with:
+          repository: solana-foundation/surfpool
+          ref: ${{ steps.pin.outputs.revision }}
+          path: .forecast-surfpool
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev clang libclang-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: forecast-authoring-no-debug-v1
+      - name: Test probe boundaries and revision guards
+        run: uv run --with solders==0.29.0 python -m unittest discover -s ops/research/jupiter-forecast -v
+      - name: Build and replay the pinned upstream issuer
+        run: >-
+          uv run ops/research/jupiter-forecast/replay.py
+          --surfpool-source .forecast-surfpool
+          --target-dir target
+          --output forecast-results.json
+      - name: Record measured prediction frames twice
+        run: >-
+          uv run ops/research/jupiter-forecast/record.py
+          --surfpool-source .forecast-surfpool
+          --surfpool target/debug/surfpool
+          --output forecast.prediction.json
+      - name: Check the published debug fixture against measured frames
+        run: cmp forecast.prediction.json crates/core/src/prediction/fixtures/forecast.json
+      - name: Build MTX's authored scenario runner
+        run: cargo build --locked -p mtx-cli --no-default-features --features host --target-dir target
+      - name: Verify authored scenarios and mandate refusal paths
+        run: >-
+          python3 ops/research/jupiter-forecast/verify_execution.py
+          --mtx target/debug/mtx
+          --surfpool-source .forecast-surfpool
+          --surfpool target/debug/surfpool
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forecast-results
+          path: |
+            forecast-results.json
+            forecast.prediction.json
+          if-no-files-found: error

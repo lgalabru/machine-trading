@@ -130,6 +130,19 @@ run's continuation. The receipt is retained beside the batch plan. A canary for
 unreleased `0.18.0` images has not been run merely because these helpers pass unit
 tests. The real receipt is a required release acceptance artifact.
 
+## Experimental Forecast integration
+
+MTX pins the Surfpool SDK, core and types to one exact revision. Forecast's
+issuer replay is maintained upstream; `ops/research/jupiter-forecast/replay.py`
+checks the source revision, builds it and invokes the canonical offline suite.
+The Forecast integration workflow repeats that proof when the pin changes.
+
+This is issuer validation, not a registered benchmark task. The trading gate
+still requires a reproduced venue swap, settlement, reference strategy and
+agent-to-publication trial. Read-only probes cannot declare benchmark readiness.
+See [Forecast research](RESEARCH.md#jupiter-forecast-feasibility-2026-12-04)
+for observations and the remaining acceptance gate.
+
 ## Benchmark scheduling and baseline reuse
 
 Harbor's total trial limit includes installation, model execution and verification.
@@ -920,3 +933,49 @@ unknown outcomes if the process stops between those writes.
 Older fee-only records retain an unknown execution result. Historical timestamps
 are not reconstructed. The new snapshot and event formats require an upgraded
 runtime for recovery; rollback to a runtime that cannot decode them is unsupported.
+
+## Prediction market inspection
+
+`mtx_core::prediction` separates a binary contract and issuer from its venue
+listing. The shared replay format carries explicit outcome mints, quote
+age, resolution and token accounting. The Forecast exporter in
+`ops/research/jupiter-forecast/record.py` measures the pinned upstream
+protocol replay twice and requires identical frames. It does not duplicate
+the issuer or venue instruction builders.
+
+Studio's Execution/Prediction view and `mtx scenario play FILE
+--prediction-replay` share `studio/prediction.js`. Both read through the
+bounded CLI validator and shared mandate auditor. Recorded mode does not
+start a surfnet, authorize transactions or turn a debug file into a live
+strategy. Default scenario play remains the existing Phoenix workflow.
+Unsupported audit evidence is visible as incomplete. Live prediction
+execution and a prediction benchmark family remain separate work. Authored
+offline execution is described below.
+
+See [contracts](CONTRACTS.md#prediction-replay-evidence), the
+[venue profile](../specs/venues/jupiter-forecast.md), and
+[ADR 0034](adr/0034-separate-prediction-contracts-from-venues.md).
+
+### Authored prediction execution
+
+Studio's composer distinguishes perps from prediction requests using its
+market-kind context and a dedicated prediction authoring contract. It writes
+validated plans in `predictions/`; new plans switch the market panel to a
+prediction preview. The Run prediction action executes the selected plan,
+and measured output in `prediction-runs/` drives the shared widget. Existing
+Phoenix scenario authoring and strategy execution remain separate.
+
+`prediction::scenario::Scenario` is venue-independent. CLI adapter dispatch
+owns Forecast's price, transfer, policy and fixture-identity limits. The
+executor wraps the pinned upstream harness, freezing the supplied plan and
+checking simulated balances with the same MTX binary's mandate auditor before
+sending each exact transaction once. It compares confirmed balances afterward
+and repeats on another fresh local Surfpool. Studio admits one runner per
+process; subprocesses, plans and diagnostics have explicit bounds.
+
+This is offline protocol execution with fixture identities. It does not add
+live Jupiter routing or a prediction WASM strategy interface. See
+[ADR 0035](adr/0035-admit-offline-prediction-trades-from-simulation.md).
+
+The Studio routing decision and its manual test walkthrough are linked from
+[ADR 0036](adr/0036-route-studio-prediction-plans-to-measured-replays.md).

@@ -23,7 +23,7 @@ const REPOSITORY = "https://github.com/lgalabru/machine-trading/blob/main";
 // files a folder lists first: the profiles the reference implementation
 // reads come before the proposed ones.
 const FOLDERS = [
-  { dir: "positions", title: "Positions", order: ["perp", "spot", "lending", "liquidity"] },
+  { dir: "positions", title: "Positions", order: ["perp", "spot", "prediction", "lending", "liquidity"] },
   { dir: "markets", title: "Markets and mechanisms", order: ["amm", "lending", "stake-pool"] },
   { dir: "venues", title: "Venues" },
   { dir: "examples", title: "Examples" },
@@ -35,7 +35,7 @@ const FOLDERS = [
 // bots trade a perp). Each guide ends with links to the one before it and
 // the one after.
 const GUIDE_FOLDERS = [
-  { dir: "guides/positions", title: "Positions", order: ["perp", "spot", "lending"] },
+  { dir: "guides/positions", title: "Positions", order: ["perp", "spot", "prediction", "lending"] },
   { dir: "guides/strategies", title: "Strategies", order: ["arbitrage", "selling-a-large-position"] },
   { dir: "guides/bots", title: "Bots", order: ["first-strategy", "writing-a-bot", "models"] },
   { dir: "guides", title: "Reference" },

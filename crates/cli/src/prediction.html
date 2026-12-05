@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MTX · Prediction replay</title>
+<style>
+:root {color-scheme:dark;font-family:system-ui,sans-serif;background:#111316;color:#e9ecef}
+body {margin:0;padding:24px;max-width:1100px;margin-inline:auto} h1{font-size:22px}
+a {color:#b0ee56} button,input{font:inherit} #error{color:#ffb5b5}
+</style>
+<h1>Prediction replay</h1><p>Recorded protocol evidence. Scrubbing does not submit transactions or advance a surfnet.</p>
+<div id="prediction"></div><p id="error" role="alert"></p>
+<script type="module">
+import { mountPrediction } from './studio/prediction.js';
+try {
+  const response = await fetch('./api/prediction');
+  if (!response.ok) throw new Error('Could not load replay evidence.');
+  mountPrediction(document.getElementById('prediction'), await response.json());
+} catch (error) { document.getElementById('error').textContent = error.message; }
+</script></html>

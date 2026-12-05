@@ -113,3 +113,6 @@ Next question or exercise:
 This process adapts Jane Street's
 [Socratic tutor skill](https://github.com/janestreet/agent_skills/tree/master/socratic-tutor)
 to the guides' existing labs, examples, and hidden answers.
+
+For outcome-token practice, use [prediction markets](positions/prediction.md):
+quotes, resolution, redemption, collateral accounting and mandate limits.

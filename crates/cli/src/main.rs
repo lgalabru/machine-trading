@@ -52,6 +52,8 @@ mod notice;
 #[cfg(feature = "host")]
 mod play;
 #[cfg(feature = "host")]
+mod prediction;
+#[cfg(feature = "host")]
 mod publish;
 #[cfg(feature = "host")]
 mod rescore;
@@ -115,6 +117,10 @@ enum Command {
     /// Market scenarios: the price paths sessions replay.
     #[command(subcommand)]
     Scenario(ScenarioCommand),
+    /// Validate, audit or execute local prediction-market scenarios.
+    #[cfg(feature = "host")]
+    #[command(subcommand)]
+    Prediction(PredictionCommand),
     /// Make a new task, guided: scaffold it, then see what's left to do.
     #[cfg(feature = "generate")]
     #[command(subcommand)]
@@ -843,6 +849,21 @@ enum BenchCommand {
     },
 }
 
+#[cfg(feature = "host")]
+#[derive(Subcommand)]
+enum PredictionCommand {
+    /// Validate an authored offline prediction scenario.
+    Check { file: PathBuf },
+    /// Fail unless recorded evidence satisfies its mandate.
+    Audit { file: PathBuf },
+    /// Execute a validated scenario on an isolated local Surfpool.
+    Run {
+        file: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+}
+
 #[derive(Subcommand)]
 enum ScenarioCommand {
     /// Check scenario files as a session would load them: each one's
@@ -894,6 +915,12 @@ enum ScenarioCommand {
     Play {
         /// A request for the agent, or a scenario file to replay.
         request: String,
+        /// Inspect recorded prediction evidence without starting a surfnet.
+        #[arg(long, conflicts_with_all = ["out", "autoplay", "force"])]
+        prediction_replay: bool,
+        /// Execute an authored prediction scenario, then display its measured replay.
+        #[arg(long, requires = "out", conflicts_with_all = ["prediction_replay", "autoplay", "force"])]
+        prediction_scenario: bool,
         #[command(flatten)]
         authoring: Authoring,
         /// Also save the authored scenario here.
@@ -1589,6 +1616,24 @@ async fn run() -> Result<()> {
         Command::Snapshot(SnapshotCommand::Verify { dir, crash_pct }) => {
             serde_json::to_string_pretty(&snapshot::verify(&dir, crash_pct).await?)?
         }
+        #[cfg(feature = "host")]
+        Command::Prediction(command) => {
+            let result = match command {
+                PredictionCommand::Check { file } => {
+                    let scenario = prediction::scenario(&file)?;
+                    serde_json::json!({"valid": true, "name": scenario.name})
+                }
+                PredictionCommand::Audit { file } => {
+                    let result = prediction::read(&file)?;
+                    if result["audit"]["outcome"] != "compliant" {
+                        anyhow::bail!("prediction mandate did not pass: {}", result["audit"]);
+                    }
+                    result["audit"].clone()
+                }
+                PredictionCommand::Run { file, out } => prediction::execute(&file, &out).await?,
+            };
+            serde_json::to_string_pretty(&result)?
+        }
         Command::Scenario(ScenarioCommand::Check { files }) => {
             let mut failed = 0;
             for file in &files {
@@ -1686,6 +1731,8 @@ async fn run() -> Result<()> {
         #[cfg(feature = "host")]
         Command::Scenario(ScenarioCommand::Play {
             request,
+            prediction_replay,
+            prediction_scenario,
             authoring,
             out,
             force,
@@ -1699,35 +1746,45 @@ async fn run() -> Result<()> {
             {
                 anyhow::bail!("{} exists; pass --force to replace it", out.display());
             }
-            let world = authoring.world().await?;
-            let file = PathBuf::from(&request);
-            let scenario = if request.ends_with(".json") && file.is_file() {
-                let scenario = author::load_checked(&file, &world.markets)?;
-                ui::done(format!(
-                    "Loaded {} {}",
-                    ui::bold(&scenario.name),
-                    ui::dim(format!("{} overrides", scenario.overrides.len()))
-                ));
-                scenario
+            if prediction_scenario {
+                let output =
+                    out.context("--prediction-scenario requires --out for measured evidence")?;
+                prediction::execute(Path::new(&request), &output).await?;
+                serde_json::to_string_pretty(&prediction::play(&output, port, !no_open).await?)?
+            } else if prediction_replay {
+                let summary = prediction::play(Path::new(&request), port, !no_open).await?;
+                serde_json::to_string_pretty(&summary)?
             } else {
-                authoring.author(&request, &world).await?
-            };
-            if let Some(out) = &out {
-                author::save(&scenario, out, force)?;
-                ui::done(format!("Saved {}", ui::accent(out.display().to_string())));
+                let world = authoring.world().await?;
+                let file = PathBuf::from(&request);
+                let scenario = if request.ends_with(".json") && file.is_file() {
+                    let scenario = author::load_checked(&file, &world.markets)?;
+                    ui::done(format!(
+                        "Loaded {} {}",
+                        ui::bold(&scenario.name),
+                        ui::dim(format!("{} overrides", scenario.overrides.len()))
+                    ));
+                    scenario
+                } else {
+                    authoring.author(&request, &world).await?
+                };
+                if let Some(out) = &out {
+                    author::save(&scenario, out, force)?;
+                    ui::done(format!("Saved {}", ui::accent(out.display().to_string())));
+                }
+                let summary = play::play(
+                    world,
+                    scenario,
+                    authoring.snapshot.clone(),
+                    play::PlayOptions {
+                        port,
+                        open: !no_open,
+                        autoplay,
+                    },
+                )
+                .await?;
+                serde_json::to_string_pretty(&summary)?
             }
-            let summary = play::play(
-                world,
-                scenario,
-                authoring.snapshot.clone(),
-                play::PlayOptions {
-                    port,
-                    open: !no_open,
-                    autoplay,
-                },
-            )
-            .await?;
-            serde_json::to_string_pretty(&summary)?
         }
         Command::Grade {
             sessions,

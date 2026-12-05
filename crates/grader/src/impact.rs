@@ -754,21 +754,21 @@ mod tests {
                 touch[1]
             );
             let mut scripts = ScenarioScripts::default();
-            scripts
-                .register(
-                    ScenarioScript {
-                        id: "impact".into(),
-                        name: "impact".into(),
-                        source,
-                        seed: None,
-                        instruction_limit: None,
-                        active_from: None,
-                        active_until: None,
-                        every: None,
-                    },
-                    0,
-                )
-                .expect("the script loads");
+            let loaded = ScenarioScripts::load(
+                ScenarioScript {
+                    id: "impact".into(),
+                    name: "impact".into(),
+                    source,
+                    seed: None,
+                    instruction_limit: None,
+                    active_from: None,
+                    active_until: None,
+                    every: None,
+                },
+                0,
+            )
+            .expect("the script loads");
+            scripts.install(vec![loaded]);
             let mut lab = Self {
                 scripts,
                 svm: SurfnetSvm::default().0,
@@ -1441,7 +1441,7 @@ mod tests {
         };
         let mut scripts = ScenarioScripts::default();
         let script: ScenarioScript = serde_json::from_value(IMPACT.script(&setup)).unwrap();
-        scripts.register(script, 0).unwrap();
+        scripts.install(vec![ScenarioScripts::load(script, 0).unwrap()]);
         let svm = SurfnetSvm::default().0;
         let mut moved = Vec::new();
         for slot in 1..=6 {
