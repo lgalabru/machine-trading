@@ -336,7 +336,9 @@ impl GuardedChain {
                     .map_err(|_| refused("invalid reserved wallet"))?;
                 let settlement =
                     mtx_kit::chain::accounting::settlement(&receipt, wallet).map_err(refused)?;
-                authority.settle(signature, settlement).map_err(refused)?;
+                authority
+                    .settle_with_error(signature, settlement, receipt.error.map(|e| e.to_string()))
+                    .map_err(refused)?;
             }
         }
         Ok(())
@@ -419,6 +421,14 @@ impl ChainClient for GuardedChain {
             .map_err(|error| ChainError::NotSubmitted(error.to_string()))?;
         let result = bounded(self.transport.send(transaction)).await;
         self.observe_transport(&result, expected);
+        self.authority
+            .lock()
+            .expect("risk authority poisoned")
+            .delivery_observed(
+                expected.to_string(),
+                matches!(&result, Ok(s) if *s == expected),
+            )
+            .map_err(refused)?;
         let signature = result?;
         if signature != expected {
             return Err(refused(
@@ -443,6 +453,14 @@ impl ChainClient for GuardedChain {
         .map_err(|_| refused("confirmation timeout; reservation retained"))
         .and_then(|result| result);
         self.observe_transport(&result, expected);
+        self.authority
+            .lock()
+            .expect("risk authority poisoned")
+            .delivery_observed(
+                expected.to_string(),
+                matches!(&result, Ok(s) if *s == expected),
+            )
+            .map_err(refused)?;
         let signature = result?;
         if signature != expected {
             return Err(refused(

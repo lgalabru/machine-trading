@@ -6,10 +6,19 @@ use solana_transaction::Signature;
 use super::{Authority, Event, State};
 
 impl Authority {
+    #[cfg(test)]
     pub(super) fn settle(
         &mut self,
         signature: Signature,
         receipt: Settlement,
+    ) -> Result<(), String> {
+        self.settle_with_error(signature, receipt, None)
+    }
+    pub(super) fn settle_with_error(
+        &mut self,
+        signature: Signature,
+        receipt: Settlement,
+        error: Option<String>,
     ) -> Result<(), String> {
         let key = signature.to_string();
         let record = self
@@ -44,6 +53,8 @@ impl Authority {
             return Err(error);
         }
         self.persist(Event::Settlement {
+            at_ms: super::super::roundtrip::now_ms()?,
+            error: error.map(|e| e.chars().take(256).collect()),
             signature: key,
             receipt,
         })

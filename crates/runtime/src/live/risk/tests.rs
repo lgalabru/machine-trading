@@ -401,6 +401,19 @@ async fn failed_finalized_transactions_still_charge_fees() {
     });
     guard.reconcile_pending().await.unwrap();
     guard.reconcile_pending().await.unwrap();
+    let page = guard.authority.lock().unwrap().executions(0, 64).unwrap();
+    assert_eq!(
+        page.records[0].phase,
+        mtx_core::execution::Phase::FinalizedFailed
+    );
+    assert!(
+        page.records[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("account")
+    );
+    assert_eq!(page.records[0].fee_lamports, Some(7));
     assert!(guard.send(&transaction(&key)).await.is_err());
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
 }
@@ -1346,6 +1359,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
     for _ in 0..RECORDS_MAX - 1 {
         state
             .apply(Event::Reserve {
+                at_ms: 0,
                 inventory: None,
                 roundtrip: None,
                 strategy: "first".into(),
@@ -1373,6 +1387,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
     );
     state
         .apply(Event::Reserve {
+            at_ms: 0,
             inventory: None,
             roundtrip: None,
             strategy: "second".into(),
@@ -1438,6 +1453,14 @@ fn economic_receipts_are_atomic_idempotent_and_survive_checkpoints() {
     let restored = Authority::open(config).unwrap();
     let mut guard = restored.lock().unwrap();
     guard.settle(id, receipt).unwrap();
+    let page = guard.executions(0, 64).unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].phase, mtx_core::execution::Phase::Finalized);
+    assert_eq!(page.records[0].flows[0].delta, -10);
+    assert_eq!(page.records[0].fee_lamports, Some(3));
+    let revision = page.next_revision;
+    guard.delivery_observed(id.to_string(), false).unwrap();
+    assert!(guard.executions(revision, 64).unwrap().records.is_empty());
     assert_eq!(guard.state.accounting.totals.receipts, 1);
     guard.state.validate(&guard.state.config).unwrap();
 }

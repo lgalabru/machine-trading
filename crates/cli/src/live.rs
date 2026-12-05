@@ -14,6 +14,13 @@ use mtx_core::{
 
 #[derive(Subcommand)]
 pub enum LiveCommand {
+    /// Read a bounded page of durable transaction outcomes.
+    Executions {
+        #[arg(long, default_value_t = 0)]
+        after_revision: u64,
+        #[arg(long, default_value_t = 64)]
+        limit: u32,
+    },
     /// Inspect shared fee budgets and unresolved reservations.
     RiskStatus,
     /// Migrate fee budgets while held, retaining costs. Update launch configuration before restart.
@@ -179,6 +186,10 @@ pub fn run(socket: &Path, command: LiveCommand, json: bool) -> Result<()> {
                 );
                 print!("{}", table(&strategies));
             }
+            Ok(())
+        }
+        Reply::Executions { page } => {
+            println!("{}", serde_json::to_string_pretty(&page)?);
             Ok(())
         }
         Reply::Risk { risk } => {
@@ -569,6 +580,13 @@ fn to_request(command: LiveCommand) -> Result<Command> {
         }),
         LiveCommand::Remove { name } => Command::Remove { name },
         LiveCommand::Upgrade { name, component } => Command::Upgrade { name, component },
+        LiveCommand::Executions {
+            after_revision,
+            limit,
+        } => Command::Executions {
+            after_revision,
+            limit,
+        },
         LiveCommand::RiskStatus => Command::RiskStatus,
         LiveCommand::RiskConfigure {
             config,

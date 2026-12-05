@@ -47,7 +47,9 @@ fn ask(socket: &Path, command: Command) -> Vec<StrategyStatus> {
     match control::request(socket, &command).expect("the runtime answers") {
         Reply::Ok { strategies, .. } => strategies,
         Reply::Error { error } => panic!("{command:?} refused: {error}"),
-        Reply::Markets { .. } | Reply::Risk { .. } => panic!("{command:?} answered with markets"),
+        Reply::Markets { .. } | Reply::Risk { .. } | Reply::Executions { .. } => {
+            panic!("{command:?} answered with markets")
+        }
     }
 }
 

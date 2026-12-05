@@ -905,3 +905,18 @@ graduation. [RFD 0011](rfd/0011-bounded-pumpswap-execution.md) defines the
 scope; the [validation guide](reference/pumpswap-validation.md) defines the evidence
 needed before enabling an adapter. The existing mandate schema is
 unchanged. Execution requirements complement its outcome limits.
+
+## Durable execution history
+
+The risk journal records submission observations and finalized execution
+snapshots alongside accounting mutations. A bounded snapshot book survives
+reservation retirement and checkpoints. Sidecars recover it through the local
+control protocol described in `CONTRACTS.md`, without chain requests in the
+strategy evaluation path. Finalized accounting and the corresponding execution
+outcome are applied from one journal event. Delivery observations add a durable
+write after transport returns, while the pre-send reservation still protects
+unknown outcomes if the process stops between those writes.
+
+Older fee-only records retain an unknown execution result. Historical timestamps
+are not reconstructed. The new snapshot and event formats require an upgraded
+runtime for recovery; rollback to a runtime that cannot decode them is unsupported.

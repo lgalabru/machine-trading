@@ -38,7 +38,10 @@ impl Authority {
             current, blockhash,
             "unchanged sequence preserves transaction identity"
         );
-        authority.persist(Event::Expired { proof })
+        authority.persist(Event::Expired {
+            proof,
+            at_ms: super::super::roundtrip::now_ms()?,
+        })
     }
 
     fn expiry_candidate(&self, signature: Signature, sequence: u64) -> Result<Hash, String> {
@@ -161,6 +164,7 @@ mod tests {
             authority
                 .persist(Event::Expired {
                     proof: evidence.clone(),
+                    at_ms: 123,
                 })
                 .unwrap();
             assert_eq!(authority.state.portfolio.pending_count(), 0);

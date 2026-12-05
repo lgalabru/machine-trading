@@ -165,6 +165,7 @@ impl Authority {
             Some(&admission),
         )?;
         let event = Event::Reserve {
+            at_ms: super::super::roundtrip::now_ms()?,
             roundtrip: None,
             inventory: Some(Box::new(admission)),
             strategy: strategy.into(),

@@ -1,0 +1,78 @@
+//! Durable submission and finalized outcome evidence, independent of event delivery.
+use serde::{Deserialize, Serialize};
+
+/// Fits comfortably within the control socket's 1 MiB response bound.
+pub const PAGE_MAX: u32 = 64;
+/// Preserve common swap flows without allowing large receipts to inflate telemetry.
+pub const FLOWS_MAX: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Durable reservation exists. A crash may have preceded the transport call.
+    Admitted,
+    /// Transport accepted the signed transaction, not a confirmation of landing.
+    Submitted,
+    /// Transport could not establish an outcome. Reservation remains charged.
+    Unconfirmed,
+    Finalized,
+    FinalizedFailed,
+    Expired,
+    /// Older fee-only records cannot establish execution success.
+    SettledUnclassified,
+}
+impl Phase {
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Finalized | Self::FinalizedFailed | Self::Expired | Self::SettledUnclassified
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Flow {
+    pub asset: crate::risk::accounting::Asset,
+    /// Integer native token units; native SOL includes the network fee.
+    #[serde(with = "decimal")]
+    pub delta: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub revision: u64,
+    pub signature: String,
+    pub strategy: String,
+    pub phase: Phase,
+    /// Missing for reservations written by older runtimes.
+    pub admitted_ms: Option<u64>,
+    pub updated_ms: Option<u64>,
+    pub slot: Option<u64>,
+    pub fee_lamports: Option<u64>,
+    pub error: Option<String>,
+    pub flows: Vec<Flow>,
+    /// False means consumers must not infer total profit from these flows.
+    pub flows_complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
+    pub records: Vec<Record>,
+    pub next_revision: u64,
+    pub latest_revision: u64,
+    /// A consumer fell behind bounded retention, or its cursor is from another ledger.
+    pub gap: bool,
+}
+
+// Decimal strings preserve integer balances in JavaScript clients.
+mod decimal {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(value: &i128, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i128, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
