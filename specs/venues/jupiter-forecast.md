@@ -108,6 +108,50 @@ zero-spread inputs. The venue settlement instruction takes a **u16 YES payout
 in basis points**, 10,000 for YES and zero for NO. It is not a boolean winner.
 The runner checks this value against the resolved issuer account.
 
+## Test the Studio flow
+
+Use an MTX build containing prediction authoring and the matching source
+checkout. Install `git`, `cargo`, `uv` and Surfpool's platform build
+dependencies. First execution builds the pinned Surfpool revision; allow
+for that build before judging execution time. No live wallet or Jupiter
+API key is needed. A coding agent is optional for this manual test.
+
+1. Create a new workspace outside the checkout, then open it. Run these
+   commands from the MTX checkout, with a matching `mtx` on `PATH`:
+
+   ```sh
+   mtx bot new ../forecast-studio-test --repo "$PWD"
+   mtx studio --bot-path ../forecast-studio-test --repo "$PWD"
+   ```
+
+2. Choose **Prediction markets**, then open **Execution → Prediction**.
+   Preview `predictions/example.json`. Confirm the editor shows the plan
+   and the market panel shows its two trades and NO resolution. Preview
+   validates intent; it has not executed either trade.
+
+3. Choose **Run scenario** or **Run prediction**. After completion, inspect
+   the measured frames: YES purchase, NO purchase, NO resolution and
+   redemption. Check holdings, collateral and mandate findings. Look in
+   `prediction-runs/` for the result and its frozen `.scenario.json` input.
+   The runner has required matching results from two fresh instances.
+
+4. Test refusal: change the first mandate entry's `max_position` from `10`
+   to `1`, preview and run again. The $2 YES purchase at 40% exceeds that
+   cap. Execution must fail before that trade is submitted. Inspect the
+   saved `.error.log`; restore the cap to `10`. Do not treat a previous
+   successful replay as evidence for this rejected run.
+
+5. Change `resolution` to `"yes"` and run again. Inspect YES redemption.
+   To test a quote-only path, change both actions to `"observe"` and both
+   amount fields in each step to `0`. A run should show quote changes
+   without purchases. Finally select **Perpetuals** and confirm the Phoenix
+   chart and strategy controls return.
+
+With a configured coding agent, repeat the prompt in the preceding section.
+Inspect the generated plan before trusting the result. The same validation,
+execution and display path applies. Asking for an unsupported market must
+not be mistaken for creating a new live contract.
+
 ## Authored plan limits and CLI
 
 The fixture starts with 100 USDC trader cash and 1,000 USDC treasury cash.

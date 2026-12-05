@@ -976,3 +976,6 @@ process; subprocesses, plans and diagnostics have explicit bounds.
 This is offline protocol execution with fixture identities. It does not add
 live Jupiter routing or a prediction WASM strategy interface. See
 [ADR 0035](adr/0035-admit-offline-prediction-trades-from-simulation.md).
+
+The Studio routing decision and its manual test walkthrough are linked from
+[ADR 0036](adr/0036-route-studio-prediction-plans-to-measured-replays.md).
