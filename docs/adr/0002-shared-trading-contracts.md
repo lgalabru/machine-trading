@@ -46,6 +46,38 @@ interface versions. Update the authoritative specification, producer, consumer,
 audit and refusal tests together. Reuse accounting and scoring where semantics
 match; do not force unrelated instruments into a misleading common field.
 
+## Background market preparation
+
+Market preparation belongs outside strategy evaluation. Adapters prove finalized
+coverage and normalize observations. `mtx-core::preparation` maintains a bounded
+window and emits descriptive profiles and reproducible stress scenarios.
+Operators choose entry requirements, research horizons, capital and trading
+policy in their own repositories. They decide separately whether an existing
+position can exit using fresh custody and executable quotes.
+
+An observer may start a new archive at an explicit historical timestamp.
+Discovery persists its pagination cursor and uses at most two signature pages
+per poll, within the existing request pacing and poll deadline. Finding the
+baseline does not prove receipt coverage. The normal finalized receipt scan
+must fetch, validate and checkpoint every intervening transaction. An unavailable
+receipt, pruned provider history or exhausted discovery budget cannot become a
+ready history window. Existing archives are not rewritten to manufacture an
+older start. Historical valuation also requires contemporaneous conversion
+observations; current exchange rates cannot value past trades.
+
+Profile updates scan at most 10,081 observations; the initial retained raw data
+is under 250 KiB before container and checkpoint overhead. Stress work is capped
+at 262,144 simulated intervals. No network call, simulation, checkpoint encoding
+or unbounded queue is added to the per-slot trading path. Hosts publish profiles
+atomically and enforce timestamp freshness on consumption.
+
+The [observation contract](../../specs/contracts/live-execution.md#market-preparation-observations)
+defines bounds and checkpoint semantics. Read
+[`preparation`](../../crates/core/src/preparation/mod.rs) and the
+[observer](../../ops/observer/README.md) for implementation and historical discovery.
+Validate with the preparation unit tests and `ops/observer/test_backfill.py`;
+a ready descriptive profile must never be treated as trading authority.
+
 ## Consequences
 
 Adding a venue requires proving its mapping and supported capabilities.
