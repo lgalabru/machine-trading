@@ -24,6 +24,27 @@ class DocumentationChecks(unittest.TestCase):
             self.assertIn('missing anchor', errors[0])
             self.assertIn('missing target', errors[1])
 
+    def test_layout_rejects_return_of_parallel_manuals(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'docs/adr').mkdir(parents=True)
+            (root / 'docs/rfd').mkdir()
+            (root / 'docs/README.md').write_text('# Map')
+            self.assertEqual(docs.layout(root), [])
+            (root / 'docs/DESIGN.md').write_text('# Duplicate manual')
+            self.assertEqual(len(docs.layout(root)), 1)
+            self.assertIn('unexpected entry DESIGN.md', docs.layout(root)[0])
+
+    def test_layout_rejects_wrong_types_and_symlinked_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'docs').mkdir()
+            (root / 'docs/README.md').mkdir()
+            (root / 'docs/adr').write_text('not a directory')
+            (root / 'records').mkdir()
+            (root / 'docs/rfd').symlink_to(root / 'records', target_is_directory=True)
+            self.assertEqual(len(docs.layout(root)), 3)
+
     def test_duplicate_and_unindexed_records(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
