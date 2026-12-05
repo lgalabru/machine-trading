@@ -101,6 +101,8 @@ pub enum Scheduler {
     AgaveCentral,
     FiredancerPack,
     HarmonicSalsa(SalsaStrategy),
+    JitoCentral,
+    JitoBundle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +113,8 @@ pub enum Ordering {
     RewardCostRatio,
     /// The remote block engine supplies task order; local fee scoring is insufficient.
     ExternalBlockEngine,
+    /// Local bundle deque order, after external auction selection.
+    ReceivedBundleOrder,
 }
 
 /// Configured Salsa block-builder strategy, not inferred from gossip or version.
@@ -219,13 +223,53 @@ impl ClientBehavior for AgaveCentralBehavior {
         if self.ordering(evidence) == Ordering::Unknown {
             return None;
         }
-        // Preserve upstream saturation exactly, including overflow boundaries.
-        Some(
-            validator_reward_lamports
-                .saturating_mul(1_000_000)
-                .saturating_div(transaction_cost.saturating_add(1)),
-        )
+        Some(reward_per_cost_score(
+            validator_reward_lamports,
+            transaction_cost,
+        ))
     }
+}
+
+/// Reviewed Jito source. The client label does not identify the active path.
+pub const JITO_REVISION: &str = "411c96d44b1914b1aac7d5ab853ff34591ad8fb3";
+
+#[derive(Debug, Default)]
+pub struct JitoBehavior;
+impl ClientBehavior for JitoBehavior {
+    fn ordering(&self, evidence: &BehaviorEvidence<'_>) -> Ordering {
+        if evidence.client != Client::JitoLabs || evidence.source_revision != Some(JITO_REVISION) {
+            return Ordering::Unknown;
+        }
+        match evidence.scheduler {
+            Scheduler::JitoCentral => Ordering::RewardPerCostThenArrival,
+            Scheduler::JitoBundle => Ordering::ReceivedBundleOrder,
+            // A reported Jito identity does not prove which scheduler is active.
+            _ => Ordering::Unknown,
+        }
+    }
+
+    fn priority_score(
+        &self,
+        evidence: &BehaviorEvidence<'_>,
+        validator_reward_lamports: u64,
+        transaction_cost: u64,
+    ) -> Option<u64> {
+        if self.ordering(evidence) != Ordering::RewardPerCostThenArrival {
+            return None;
+        }
+        Some(reward_per_cost_score(
+            validator_reward_lamports,
+            transaction_cost,
+        ))
+    }
+}
+
+// Both pinned implementations use this exact saturating integer expression.
+// Bank reward excludes burned fees; cost includes more than consumed compute.
+fn reward_per_cost_score(validator_reward_lamports: u64, transaction_cost: u64) -> u64 {
+    validator_reward_lamports
+        .saturating_mul(1_000_000)
+        .saturating_div(transaction_cost.saturating_add(1))
 }
 
 /// Exact normal-pack comparator from `src/disco/pack/fd_pack.c::COMPARE_WORSE`.
@@ -311,6 +355,60 @@ impl ClientBehavior for SalsaBehavior {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jito_keeps_bundle_auctions_separate_from_normal_priority() {
+        let model = JitoBehavior;
+        let mut evidence = BehaviorEvidence {
+            client: Client::JitoLabs,
+            version: None,
+            feature_set: None,
+            source_revision: Some(JITO_REVISION),
+            scheduler: Scheduler::JitoCentral,
+        };
+        assert_eq!(
+            model.ordering(&evidence),
+            Ordering::RewardPerCostThenArrival
+        );
+        for (reward, cost, expected) in [
+            (5_000, 199_999, 25_000),
+            (0, 0, 0),
+            (1, 0, 1_000_000),
+            (u64::MAX, 0, u64::MAX),
+            (u64::MAX, u64::MAX, 1),
+            (1, u64::MAX, 0),
+        ] {
+            assert_eq!(
+                model.priority_score(&evidence, reward, cost),
+                Some(expected)
+            );
+        }
+        evidence.scheduler = Scheduler::JitoBundle;
+        assert_eq!(model.ordering(&evidence), Ordering::ReceivedBundleOrder);
+        assert_eq!(model.priority_score(&evidence, 100_000, 200_000), None);
+        let input = PriorityInputs {
+            validator_reward_lamports: 1,
+            transaction_cost: 1,
+        };
+        assert_eq!(model.compare_priority(&evidence, input, input), None);
+        for scheduler in [
+            Scheduler::Unknown,
+            Scheduler::AgaveCentral,
+            Scheduler::FiredancerPack,
+        ] {
+            evidence.scheduler = scheduler;
+            assert_eq!(model.ordering(&evidence), Ordering::Unknown);
+            assert_eq!(model.priority_score(&evidence, 5_000, 200_000), None);
+        }
+        evidence.scheduler = Scheduler::JitoCentral;
+        evidence.source_revision = None;
+        assert_eq!(model.ordering(&evidence), Ordering::Unknown);
+        evidence.source_revision = Some(AGAVE_REVISION);
+        assert_eq!(model.ordering(&evidence), Ordering::Unknown);
+        evidence.source_revision = Some(JITO_REVISION);
+        evidence.client = Client::Agave;
+        assert_eq!(model.ordering(&evidence), Ordering::Unknown);
+    }
 
     #[test]
     fn salsa_requires_exact_source_and_explicit_configuration() {

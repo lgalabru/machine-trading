@@ -1168,6 +1168,24 @@ work can execute concurrently; task order is not a final ledger-order promise.
 The Salsa adapter exposes these source-defined stage thresholds and the
 external-builder ordering category, without a fabricated scalar fee score.
 
+Jito is inspected at `411c96d44b1914b1aac7d5ab853ff34591ad8fb3` in
+`~/Coding/jito-solana`, fetched from `https://github.com/jito-foundation/jito-solana`.
+`version/src/client_ids.rs::this_client` reports `JitoLabs`.
+`core/src/transaction_priority.rs` uses the same saturating reward-times-million
+over cost-plus-one expression as the pinned Agave implementation.
+`transaction_priority_id.rs` breaks equal scores by earlier arrival, then
+lower internal ID. The adapter shares only the verified arithmetic helper;
+it requires Jito's own exact revision and explicit central-scheduler evidence.
+
+Jito bundles take a separate path. `core/src/proxy/block_engine_stage.rs`
+forwards received bundles to the bundle stage. `bundle_storage.rs::pop_bundle`
+pops a local deque and reinserts cost-buffered bundles at slot boundaries,
+oldest first. This describes local queue handling after external selection,
+not the block engine's auction, tip ranking or final transaction order.
+`Scheduler::JitoBundle` therefore exposes `ReceivedBundleOrder` and no scalar
+priority score. Neither a tip amount nor the Jito gossip label proves auction
+priority. Locks, validation and slot capacity remain separate constraints.
+
 All adapters require explicit matching source revision and scheduler
 evidence. RPC discovery supplies neither, so generic behavior stays unknown.
 The runtime records upgrades and preserves unknown reported versions so later

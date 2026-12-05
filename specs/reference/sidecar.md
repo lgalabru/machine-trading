@@ -348,3 +348,9 @@ or `Mrev`. It exposes block-wait and vote-stage thresholds through
 `ClientBehavior::slot_stages`. Its ordering is `ExternalBlockEngine`, with no
 local priority score. The remote builder's auction implementation is not in
 the Salsa checkout. Gossip alone never activates this model.
+
+`JitoBehavior` requires the reviewed Jito revision and explicit `JitoCentral`
+or `JitoBundle` scheduler evidence. The central path models bank reward/cost
+priority. The bundle path reports local received-deque order and no priority
+score; it does not model the external auction or predict final block order.
+Discovery recognizes `JitoLabs` but never infers either path from that label.
