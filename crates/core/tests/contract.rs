@@ -125,6 +125,18 @@ fn lines() -> Vec<(Event, &'static str)> {
             r#"{"at_us":1,"event":"trade","symbol":"SOL","slot":471945958,"taker":"sell","price":66.53,"size":2.0}"#,
         ),
         (
+            Event::Delivery {
+                strategy: "synthetic".into(),
+                signature: "synthetic-signature".into(),
+                trace: mtx_core::delivery::Trace::AttemptStarted {
+                    attempt: 1,
+                    transport: mtx_core::delivery::Transport::Tpu,
+                    feed_slot: Some(42),
+                },
+            },
+            r#"{"at_us":1,"event":"delivery","strategy":"synthetic","signature":"synthetic-signature","trace":{"stage":"attempt_started","attempt":1,"transport":"tpu","feed_slot":42}}"#,
+        ),
+        (
             Event::Fate {
                 strategy: "mm-sol".into(),
                 signature: "5x9yak".into(),

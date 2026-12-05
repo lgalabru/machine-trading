@@ -36,6 +36,7 @@
 
 pub mod asset;
 pub mod control;
+pub mod delivery;
 mod error;
 pub mod events;
 pub mod execution;

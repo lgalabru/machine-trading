@@ -180,9 +180,14 @@ pub enum Event {
         price: f64,
         size: f64,
     },
-    /// What became of a transaction a live strategy sent without waiting
-    /// (over the TPU): it landed at the `confirmed` commitment, or failed
-    /// on chain, or wasn't seen landing in time (`landed` false, no slot).
+    /// Bounded transport evidence. Acceptance is not proof of execution.
+    Delivery {
+        strategy: String,
+        signature: String,
+        trace: crate::delivery::Trace,
+    },
+    /// Confirmed success, confirmed failure, or an unresolved observation
+    /// deadline. `landed` false without a slot is not proof of failure.
     Fate {
         strategy: String,
         signature: String,

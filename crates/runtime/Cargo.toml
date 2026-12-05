@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+base64 = { version = "0.22", optional = true }
 libc.workspace = true
 async-trait = "0.1"
 mtx-core.workspace = true
@@ -89,4 +90,4 @@ required-features = ["live"]
 # The runtime that runs strategies against a live chain
 # (docs/adr/0003-strategy-lifecycle.md): the feed, the account cache and
 # the readers over it. Off in the grader.
-live = ["dep:tokio-tungstenite", "dep:futures-util", "dep:rustls", "dep:webpki-roots", "dep:chrono", "dep:core_affinity", "dep:solana-tpu-client-next", "dep:tokio-util", "dep:tokio-stream", "dep:bytes", "dep:wincode", "dep:solana-rpc-client", "dep:solana-account", "dep:solana-commitment-config", "dep:tracing-subscriber", "dep:tracing-opentelemetry", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-semantic-conventions", "dep:opentelemetry-appender-tracing"]
+live = ["dep:base64", "dep:tokio-tungstenite", "dep:futures-util", "dep:rustls", "dep:webpki-roots", "dep:chrono", "dep:core_affinity", "dep:solana-tpu-client-next", "dep:tokio-util", "dep:tokio-stream", "dep:bytes", "dep:wincode", "dep:solana-rpc-client", "dep:solana-account", "dep:solana-commitment-config", "dep:tracing-subscriber", "dep:tracing-opentelemetry", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-semantic-conventions", "dep:opentelemetry-appender-tracing"]

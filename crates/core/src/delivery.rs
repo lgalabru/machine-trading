@@ -1,0 +1,61 @@
+//! Transport observations, never proof that a transaction executed.
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Transport {
+    Tpu,
+    Rpc,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptResult {
+    Accepted,
+    Rejected,
+    TimedOut,
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Observations {
+    pub missing: u32,
+    pub processed: u32,
+    pub confirmed: u32,
+    pub status_errors: u32,
+    pub status_timeouts: u32,
+    pub validity_errors: u32,
+    pub invalid_blockhash: bool,
+}
+
+/// At most one prepared record and two records per bounded delivery attempt.
+/// Signed bytes are operator evidence: consumers must protect these like logs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum Trace {
+    ObservationSummary {
+        counts: Observations,
+    },
+    Prepared {
+        /// Latest locally observed leader-tracker slot, not an inclusion slot.
+        feed_slot: Option<u64>,
+        packet_base64: String,
+        recent_blockhash: String,
+        compute_unit_limit: Option<u32>,
+        compute_unit_price_micro_lamports: Option<u64>,
+        leader_fanout: u8,
+        configured_identity: bool,
+    },
+    AttemptStarted {
+        attempt: u16,
+        transport: Transport,
+        feed_slot: Option<u64>,
+    },
+    AttemptFinished {
+        attempt: u16,
+        transport: Transport,
+        result: AttemptResult,
+        /// Bounded transport-owned diagnostic; never an RPC URL or credential.
+        diagnostic: Option<String>,
+        elapsed_us: u64,
+    },
+}

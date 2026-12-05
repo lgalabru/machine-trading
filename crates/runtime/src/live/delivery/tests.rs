@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use super::*;
 
 struct Fake {
+    traces: Mutex<Vec<Trace>>,
     observations: Mutex<std::collections::VecDeque<Result<Observation, String>>>,
     submissions: Mutex<Vec<bool>>,
     valid: Option<bool>,
@@ -16,6 +17,7 @@ struct Fake {
 impl Fake {
     fn new(observations: Vec<Result<Observation, String>>) -> Self {
         Self {
+            traces: Mutex::new(Vec::new()),
             observations: Mutex::new(observations.into()),
             submissions: Mutex::new(Vec::new()),
             valid: Some(true),
@@ -30,6 +32,12 @@ impl Fake {
 
 #[async_trait]
 impl Delivery for Fake {
+    fn trace(&self, trace: Trace) {
+        self.traces.lock().unwrap().push(trace);
+    }
+    fn feed_slot(&self) -> Option<u64> {
+        Some(7)
+    }
     async fn observe(&self) -> Result<Observation, String> {
         if self.hangs {
             std::future::pending().await
@@ -73,6 +81,40 @@ fn config() -> DeliveryConfig {
 }
 
 #[tokio::test(start_paused = true)]
+async fn attempt_trace_distinguishes_acceptance_rejection_timeout_and_cancellation() {
+    let mut peer = Fake::new(vec![]);
+    attempt(&peer, 1, false).await.unwrap();
+    peer.rejects = true;
+    assert!(attempt(&peer, 2, true).await.is_err());
+    peer.submission_delay_ms = 2_000;
+    assert!(attempt(&peer, 3, false).await.is_err());
+    let result = tokio::time::timeout(Duration::from_millis(1), attempt(&peer, 4, true)).await;
+    assert!(result.is_err());
+    let traces = peer.traces.lock().unwrap();
+    assert_eq!(traces.len(), 7, "cancelled attempt has no invented result");
+    for (index, expected) in [
+        AttemptResult::Accepted,
+        AttemptResult::Rejected,
+        AttemptResult::TimedOut,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            matches!(&traces[index * 2 + 1], Trace::AttemptFinished { result, .. } if *result == expected)
+        );
+    }
+    assert!(matches!(
+        traces.last(),
+        Some(Trace::AttemptStarted {
+            attempt: 4,
+            feed_slot: Some(7),
+            transport: Transport::Rpc
+        })
+    ));
+}
+
+#[tokio::test(start_paused = true)]
 async fn accepted_then_lost_packet_recovers_after_leader_transition() {
     let mut one_shot = Fake::new(vec![]);
     one_shot.delivered_after_retry = true;
@@ -105,6 +147,9 @@ async fn transient_status_errors_do_not_end_confirmation() {
     ]);
     assert_eq!(watch(&peer, config()).await, Fate::Landed { slot: 9 });
     assert_eq!(peer.submissions.lock().unwrap().len(), 1);
+    assert!(
+        matches!(peer.traces.lock().unwrap().last(), Some(Trace::ObservationSummary { counts }) if counts.status_errors == 1 && counts.confirmed == 1 && counts.missing == 0)
+    );
 }
 
 #[tokio::test(start_paused = true)]

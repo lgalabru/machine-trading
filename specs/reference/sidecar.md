@@ -40,6 +40,29 @@ In the plugin's configuration, beside `control.socket`:
 
 Without `events`, there is no event socket.
 
+### Transaction delivery trace
+
+`delivery` events correlate by strategy and transaction signature. `trace.stage`
+is `prepared`, `attempt_started`, `attempt_finished`, or `observation_summary`.
+Preparation includes the exact signed packet as base64, recent blockhash,
+explicit compute budget settings, leader fanout and whether an identity was
+configured. A configured identity does not prove that it has stake.
+
+Each attempt records its route, local feed slot, result and elapsed time.
+Acceptance means the TPU queue or RPC accepted the packet, not that a leader
+executed it. Cancellation can leave a started attempt without a finished event.
+The summary distinguishes missing receipts from RPC errors and timeouts.
+An invalid blockhash does not establish that the transaction never executed.
+Existing `fate` and durable execution records remain the outcome authorities.
+
+The trace adds no RPC calls. A packet is bounded to 1,232 bytes and delivery to
+sixteen attempts. Initial queue refusal can add one RPC fallback within attempt
+one. Poll counters are summarized, not emitted on every poll. Signed packets and
+trace data belong in protected operator logs. The runtime also writes the trace
+to structured telemetry when no sidecar is connected. Socket delivery remains
+bounded and lossy; consumers must display collection gaps rather than claim a
+complete audit from an incomplete stream.
+
 Beside them, what the runtime's speed depends on:
 
 - `workers` (4): the threads strategies step on, at once across
