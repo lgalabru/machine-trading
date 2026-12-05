@@ -1,8 +1,8 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/lgalabru/machine-trading/main/docs/assets/banner-github-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/lgalabru/machine-trading/main/docs/assets/banner-github-light.png">
-    <img alt="Machine Trading" width="100%" src="https://raw.githubusercontent.com/lgalabru/machine-trading/main/docs/assets/banner-github-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/lgalabru/machine-trading/main/assets/banner-github-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/lgalabru/machine-trading/main/assets/banner-github-light.png">
+    <img alt="Machine Trading" width="100%" src="https://raw.githubusercontent.com/lgalabru/machine-trading/main/assets/banner-github-light.png">
   </picture>
 </div>
 
@@ -47,12 +47,12 @@ Current leaderboard task scores average raw scores across attempts, then clamp
 once to the 0–1 scale. The overall leaderboard gives each task equal weight.
 Scores are benchmark measurements, not investment returns.
 
-Read [how bots are graded](https://github.com/lgalabru/machine-trading/blob/main/docs/reference/grading.md)
+Read [how bots are graded](https://github.com/lgalabru/machine-trading/blob/main/specs/reference/grading.md)
 for the exact scoring rules, risk limits and historical differences.
 
 ## Run and inspect
 
-Follow the [benchmark development guide](https://github.com/lgalabru/machine-trading/blob/main/docs/reference/development.md)
+Follow the [benchmark development guide](https://github.com/lgalabru/machine-trading/blob/main/specs/reference/development.md)
 for installation, evaluation and publication. Published task versions pin their
 images and inputs so results can be traced to the configuration that produced them.
 The hidden evaluation seed belongs only to the evaluator, never to the agent.

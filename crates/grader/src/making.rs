@@ -575,7 +575,7 @@ pub struct MakingFamily {
     /// desk takes only to reduce its inventory: in 0.12.0 the best bots
     /// lost money on their quotes and made all of it buying the cap ahead
     /// of each jump, which is the flash-crash task's skill, not this one's
-    /// (`docs/adr/0003-free-strategies-bounded-by-the-mandate.md`).
+    /// (`docs/adr/0006-benchmark-methodology.md`).
     pub taking: Option<mtx_core::mandate::Taking>,
 }
 

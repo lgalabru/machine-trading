@@ -8,7 +8,7 @@
 //! The desk names nothing of where it runs. A grade hands it seats on a
 //! surfnet and, under the transaction layer, the pool its sends wait in
 //! ([`Sends`]); the mainnet runtime hands it seats on the chain
-//! (`docs/rfd/0004-strategies-on-mainnet.md`).
+//! (`docs/adr/0005-durable-execution.md`).
 
 use std::{io::Write, path::Path};
 

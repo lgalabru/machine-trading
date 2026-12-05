@@ -1,6 +1,6 @@
 //! What an `amm` scenario says of its actors (`venues.amm`): the whale and
 //! its chunks, the calm flow, and the two kinds of searcher. Every range's
-//! default is the research's (`docs/RESEARCH.md`, "SOL/USDC backruns on
+//! default is the research's (`ops/research/NOTES.md`, "SOL/USDC backruns on
 //! concentrated pools", and `ops/research/atomic-arb/clmm-backrun/NOTES.md`).
 
 use mtx_core::mandate::MarketRef;

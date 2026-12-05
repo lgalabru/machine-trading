@@ -182,7 +182,7 @@ across all jobs sharing a worker. This profile needs up to 96 logical CPUs for
 verification plus headroom for agents. Reduce the grading limit on smaller hosts.
 The cache is private under `~/.cache/mtx/verifier`. It retains full baseline
 trajectories and refuses identity or evidence mismatches. Native-process anchors
-still run fresh. See [the design](../../docs/DESIGN.md#benchmark-scheduling-and-baseline-reuse).
+still run fresh. See [the design](../../docs/adr/0007-bounded-reproducible-grading.md).
 
 An already running batch can receive only the RAM adjustment, without restarting:
 

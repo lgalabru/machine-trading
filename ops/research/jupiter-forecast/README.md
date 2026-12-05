@@ -86,7 +86,7 @@ and grader, then run an agent trial through publication.
 
 A synthetic pool in an unrelated venue cannot stand in for evidence of the
 production route. The latest bounded observations are in
-[RESEARCH.md](../../../docs/RESEARCH.md#jupiter-forecast-feasibility-2026-12-04).
+[RESEARCH.md](../NOTES.md#jupiter-forecast-feasibility-2026-12-04).
 
 ### Studio and scenario inspection
 

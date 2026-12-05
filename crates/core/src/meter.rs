@@ -16,7 +16,7 @@
 //!   borrowing position, where the venue lends.
 //!
 //! A grader holds one meter per venue in a mandate's universe and audits
-//! what they report; see `docs/rfd/0001-instrument-traits.md`.
+//! what they report; see `docs/adr/0002-shared-trading-contracts.md`.
 //!
 //! Holdings, value and the universe count come from one call because they
 //! must agree: a bot trading between separate reads would show a position in

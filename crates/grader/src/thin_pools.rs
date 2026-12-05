@@ -4,7 +4,7 @@
 //! time opens a cycle through the graph and searchers race to close it
 //! (RFD 0005, task 3; ADR 0004).
 //!
-//! Every range comes from the research (`docs/RESEARCH.md`, "LST cycles and
+//! Every range comes from the research (`ops/research/NOTES.md`, "LST cycles and
 //! epoch steps", and `ops/research/atomic-arb/lst-cycles/NOTES.md`). A
 //! session draws:
 //!

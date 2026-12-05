@@ -3,7 +3,7 @@
 //! chunk at a time and searchers race to close the gap each chunk opens
 //! (RFD 0005, task 2; ADR 0004).
 //!
-//! Every range comes from the research (`docs/RESEARCH.md`, "SOL/USDC
+//! Every range comes from the research (`ops/research/NOTES.md`, "SOL/USDC
 //! backruns on concentrated pools", and
 //! `ops/research/atomic-arb/clmm-backrun/NOTES.md`). A session draws:
 //!

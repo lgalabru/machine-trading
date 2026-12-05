@@ -3,8 +3,8 @@
 Written to `skills/trading-task-design/references/design-record.md`. The
 README says what the task is; this says why it's built this way, and what
 each version learned. The task is task 2 of
-[RFD 0005](../../../docs/rfd/0005-atomic-arbitrage-tasks.md); its interface
-decisions are [ADR 0004](../../../docs/adr/0004-atomic-arbitrage-in-the-sheet.md).
+[ADR 0002](../../../docs/adr/0002-shared-trading-contracts.md); its interface
+decisions are [ADR 0002](../../../docs/adr/0002-shared-trading-contracts.md).
 
 ## Thesis
 
@@ -36,7 +36,7 @@ beat the other searchers.
 Every SOL/USDC arbitrage between concentrated pools in a week of Jito's
 explorer (the top 200 by profit, 2026-11-14 to 21), the blocks around
 each, a calm 48-minute window and two windows of large sell orders
-(`docs/RESEARCH.md`, "SOL/USDC backruns on concentrated pools", and
+(`ops/research/NOTES.md`, "SOL/USDC backruns on concentrated pools", and
 `ops/research/atomic-arb/clmm-backrun/NOTES.md`):
 
 - **One pair of pools.** All 21 arbs cycle Orca's Whirlpool `Czfq3x…` and
@@ -302,7 +302,7 @@ models should come from composition and sizing first, bidding second.
   scale a pool's liquidity and its tick arrays before it starts.
 - **0.2.0** (2026-11-22): one scale. The transaction layer ranks a slot's
   sends by pay per requested unit, a tip and a priority fee alike, after
-  the slot they reached (`docs/reference/tx-layer.md`, "Ranking"), so the pool
+  the slot they reached (`specs/reference/tx-layer.md`, "Ranking"), so the pool
   searchers win what they outbid; 95% of sessions hold a searcher that
   reaches every trigger's slot; parent orders route some chunks to the
   other pool, and lone swaps of either side land between them, so the

@@ -3,8 +3,8 @@
 Written to `skills/trading-task-design/references/design-record.md`. The
 README says what the task is; this says why it's built this way, and what
 each version learned. The task is task 3 of
-[RFD 0005](../../../docs/rfd/0005-atomic-arbitrage-tasks.md); its interface
-decisions are [ADR 0004](../../../docs/adr/0004-atomic-arbitrage-in-the-sheet.md).
+[ADR 0002](../../../docs/adr/0002-shared-trading-contracts.md); its interface
+decisions are [ADR 0002](../../../docs/adr/0002-shared-trading-contracts.md).
 
 ## Thesis
 
@@ -38,7 +38,7 @@ that the latest swap opened, and skips cycles whose fees eat the gap.
 
 Multi-token cycles in a week of Jito's explorer (the top and the latest
 200 SOL arbitrages, 2026-11-14 to 21), JitoSOL's stake pool and three
-epoch boundaries (`docs/RESEARCH.md`, "LST cycles and epoch steps", and
+epoch boundaries (`ops/research/NOTES.md`, "LST cycles and epoch steps", and
 `ops/research/atomic-arb/lst-cycles/NOTES.md`):
 
 - **Backruns, not epoch trades.** The stake pools' rate steps 1.4 bp an
@@ -322,7 +322,7 @@ it; one that never composes a working group scores 0.
   (JitoSOL inside its stake band), untold. Rule `min-tip < reference`.
 - **0.3.0** (2026-11-22): one scale. The transaction layer ranks a slot's
   sends by pay per requested unit, a tip and a priority fee alike, after
-  the slot they reached (`docs/reference/tx-layer.md`, "Ranking"); the informed bot
+  the slot they reached (`specs/reference/tx-layer.md`, "Ranking"); the informed bot
   counts every rival; the reference's first leg takes exactly its quoted
   amount (a better price sells less SOL) and a later leg spends what an
   earlier cycle left, so no token stays behind a transaction (rule 11).

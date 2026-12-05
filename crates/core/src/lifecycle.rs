@@ -1,4 +1,4 @@
-//! A strategy's life in a runtime (`docs/rfd/0006-the-strategy-lifecycle.md`):
+//! A strategy's life in a runtime (`docs/adr/0004-mandate-and-authority.md`):
 //! whether it steps, and if not, who holds it and what would let it go.
 //!
 //! A strategy steps unless someone holds it or it can't. Several may hold

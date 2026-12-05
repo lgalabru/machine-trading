@@ -45,7 +45,7 @@ become mandate fields merely because a new venue needs them.
 4. Scaffold only from a compatible base. The current `shocks` and `making`
    bases are Phoenix tasks. Do not publish their generator under a PumpSwap name.
 5. Implement and calibrate family, anchors, mandate and failure cases together.
-   Follow scoring checklist in `docs/reference/development.md` and run the release gates.
+   Follow scoring checklist in `specs/reference/development.md` and run the release gates.
 6. Record exact revisions and evidence. Open a PR describing capabilities and
    remaining gaps. Complete publication and deployment reviews independently.
 
@@ -67,7 +67,7 @@ make this explicit with `verdict: incomplete` until all checks are resolved.
 
 The current tool does not persist review decisions or verify evidence freshness.
 Do not call that limitation a completed lifecycle engine. The proposal is
-[RFD 0013](../../../docs/rfd/0013-task-evidence-lifecycle.md).
+[RFD 0004](../../../docs/rfd/0004-task-evidence-lifecycle.md).
 
 ## PumpSwap as the forcing example
 
@@ -89,6 +89,6 @@ calling both a missing measurement and a measured excess a breach.
 
 A submitted transaction is not execution evidence. An incomplete gate report
 is not a passed review. Add failure-path tests for these distinctions when a
-new task requires new infrastructure, and update `docs/CONTRACTS.md` before
-changing the public shape. Follow `docs/reference/scoring-migration.md` for the one
+new task requires new infrastructure, and update the relevant contract in `specs/contracts/` before
+changing the public shape. Follow `specs/reference/scoring-migration.md` for the one
 supported scorer; do not add another scoring implementation for a new task.

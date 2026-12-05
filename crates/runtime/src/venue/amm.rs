@@ -1,7 +1,7 @@
 //! Concentrated-liquidity pools as [`Venue`]s (`specs/markets/amm.md`):
 //! Orca Whirlpool (venue `orca`) and Raydium CLMM (venue `raydium`), the
 //! two programs that carried about three quarters of atomic arbitrage's
-//! profit (`docs/rfd/0005-atomic-arbitrage-tasks.md`). Each pool is an
+//! profit (`docs/adr/0002-shared-trading-contracts.md`). Each pool is an
 //! `amm` instrument named by its account address, since a pair has many
 //! pools: `orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE`.
 //!

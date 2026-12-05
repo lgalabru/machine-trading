@@ -1,6 +1,6 @@
 // A stand-in for `mtx studio`'s server, for working on the page without a
 // surfnet or an agent: `studio.html?mock`. It speaks the protocol of
-// docs/rfd/0003-studio.md over the same message shapes as /ws, plays made-up
+// docs/adr/0010-studio-research-loop.md over the same message shapes as /ws, plays made-up
 // flash crashes against a dip buyer simulated here, and has an "agent" that
 // edits the strategy's DIP_PCT. Nothing in it is the grader's arithmetic.
 

@@ -1,8 +1,8 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-github-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-github-light.png">
-    <img alt="Machine Trading" width="100%" src="docs/assets/banner-github-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-github-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/banner-github-light.png">
+    <img alt="Machine Trading" width="100%" src="assets/banner-github-light.png">
   </picture>
 </div>
 
@@ -30,7 +30,7 @@ cd machine-trading
 just install mtx
 ```
 
-See the [development setup](docs/reference/development.md#prerequisites) for the toolchain
+See the [development setup](specs/reference/development.md#prerequisites) for the toolchain
 and simulation dependencies.
 
 Create a strategy and open its workspace:
@@ -45,7 +45,7 @@ Rust strategy, ask a coding agent to help change it, and replay market scenarios
 step by step. Inspect the chart and the strategy's behavior together to understand
 what happened and refine your next experiment.
 
-![Studio with the tutorial strategy and a development market scenario](docs/assets/studio-readme.png)
+![Studio with the tutorial strategy and a development market scenario](assets/studio-readme.png)
 
 Start with the [first strategy guide](https://lgalabru.github.io/machine-trading/guides/bots/first-strategy.html)
 or explore the [bot SDK](crates/kit). Strategies compile to WebAssembly; the
@@ -77,11 +77,11 @@ flowchart LR
 The separation between development and hidden evaluation tests whether a strategy
 generalizes beyond the examples the agent can inspect. Published results let you
 compare models and inspect individual runs. For scoring definitions and their
-limitations, see [how bots are graded](docs/reference/grading.md).
+limitations, see [how bots are graded](specs/reference/grading.md).
 
 [Explore the benchmark results](https://lgalabru.github.io/machine-trading/bench/).
 
-[![Benchmark explorer with the highest aggregate score selected for backrun-sol-usdc](docs/assets/bench-readme.png)](https://lgalabru.github.io/machine-trading/bench/#/task/solana-foundation%2Fbackrun-sol-usdc)
+[![Benchmark explorer with the highest aggregate score selected for backrun-sol-usdc](assets/bench-readme.png)](https://lgalabru.github.io/machine-trading/bench/#/task/solana-foundation%2Fbackrun-sol-usdc)
 
 ### Run, inspect and train
 
@@ -95,7 +95,7 @@ limitations, see [how bots are graded](docs/reference/grading.md).
   our benchmark packaged as a Verifiers taskset, reusing the published Harbor
   tasks and graders for model evaluation and training experiments.
 
-See the [benchmark development guide](docs/reference/development.md) for running and
+See the [benchmark development guide](specs/reference/development.md) for running and
 publishing evaluations.
 
 <details>
@@ -134,7 +134,8 @@ An issue gives us a chance to discuss the problem and coordinate ongoing work.
 [Report a bug or suggest a feature](https://github.com/lgalabru/machine-trading/issues).
 For bug reports, include the command, version, expected behavior and a minimal
 reproduction. If you would like to contribute code, start with the
-[development guide](docs/reference/development.md).
+[architecture and agent navigation map](docs/README.md), then follow the
+[development guide](specs/reference/development.md).
 
 mtx is public infrastructure. Contributions should use public or synthetic
 fixtures and reusable interfaces. Keep private strategies, wallet identities

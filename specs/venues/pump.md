@@ -5,7 +5,7 @@ Status: proposed, no execution adapter
 This profile proposes how PumpSwap fits the existing
 [AMM market profile](../markets/amm.md). It does not add support to the
 runtime. The bonding curve and graduation are outside this first profile.
-The implementation plan is [RFD 0011](../../docs/rfd/0011-bounded-pumpswap-execution.md).
+The implementation plan is [RFD 0001](../../docs/rfd/0001-venue-execution-parity.md).
 
 <a id="instruments-and-identity"></a>
 
@@ -73,7 +73,7 @@ The mandate parser accepts the reference shape and existing v0.3.0 limits.
 It does not establish that a pool exists or that a host supports its venue.
 There is no PumpSwap kit adapter, runtime seat, grader integration or
 verified round-trip fixture in this change. Live pool hosting remains
-subject to the existing [launch gates](../../docs/rfd/0008-live-pool-execution.md).
+subject to the existing [launch gates](../../docs/adr/0005-durable-execution.md).
 
 The [bounded-position example](../examples/pumpswap-bounded-position.json)
 uses a synthetic pool address. Its tests cover mandate auditing only.

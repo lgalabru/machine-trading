@@ -16,7 +16,7 @@ name: Release
 # The `release` environment holds the only secrets: GHCR_TOKEN (a classic
 # token with write:packages, to push to the solana-foundation package) and
 # HARBOR_API_KEY. It only deploys tags v*, and asks a reviewer first. See
-# docs/reference/development.md, "Automation".
+# specs/reference/development.md, "Automation".
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]

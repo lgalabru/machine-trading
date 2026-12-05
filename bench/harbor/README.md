@@ -49,4 +49,4 @@ solana-foundation/machine-trading/machine-trading-17 --json` and compare
 every row to the local summary before declaring publication complete.
 Remove "Results pending." from the description when full results exist.
 
-After uploading, run the [publication acceptance workflow](../../docs/reference/development.md#accept-a-benchmark-publication). A successful Harbor upload alone does not verify the other registries or live explorer.
+After uploading, run the [publication acceptance workflow](../../specs/reference/development.md#accept-a-benchmark-publication). A successful Harbor upload alone does not verify the other registries or live explorer.

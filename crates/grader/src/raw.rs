@@ -1,6 +1,6 @@
 //! Raw sends: transactions a strategy component builds itself, for what its
 //! sheet can't say, and the grader signs (`send` in `mtx:strategy@0.2.0`,
-//! `docs/rfd/0002-wasm-strategies.md`).
+//! `docs/adr/0003-isolated-strategy-components.md`).
 //!
 //! A scenario opts in with [`crate::scenario::RawSends`], the programs its
 //! raw sends may run. Without it, every send is refused. With it, a send

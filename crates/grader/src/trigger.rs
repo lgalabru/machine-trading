@@ -1,7 +1,7 @@
 //! Trigger steps (ADR 0004): a step that ends right behind a transaction
 //! the scenario lands, a whale's swap, with its slot still open, so the
 //! bot and the searchers react in the slot of the move, as mainnet's
-//! backruns do (18 of 21 landed in the trigger's slot, `docs/RESEARCH.md`).
+//! backruns do (18 of 21 landed in the trigger's slot, `ops/research/NOTES.md`).
 //!
 //! A step ends when the chain reaches its last slot; what the session lands
 //! then, and what the step's turns send with no latency, lands in that same

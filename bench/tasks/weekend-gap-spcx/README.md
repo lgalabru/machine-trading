@@ -12,7 +12,7 @@ reopen, on a weekend measured from mainnet.
 | Reference | Fades the part of the weekend's move the reopen is expected to take back, leaned by the late positioners' summed position (read from the market's transactions; it can't tell the informed from the decoys), sized by the gap it expects, entered after the makers' last re-price and held to the end. |
 
 How every task is scored, and how risk is enforced, is in the
-[dataset README](../README.md#how-a-bot-is-judged).
+[dataset README](../../../specs/reference/grading.md).
 
 ## The skill
 

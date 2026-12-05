@@ -17,7 +17,7 @@
 //!   healthy, then the liquidation, paid from its own inventory, with a bid
 //!   that is a share of the bonus it expects ([`Bid`]).
 //!
-//! Every number is the research's (`docs/RESEARCH.md`, "Kamino Lend
+//! Every number is the research's (`ops/research/NOTES.md`, "Kamino Lend
 //! liquidations", and `ops/research/atomic-arb/kamino-liquidations/NOTES.md`
 //! §3 and §6), and every draw comes from the scenario's lending seed
 //! through [`crate::txlayer::draw`], keyed by the liquidator, the borrower

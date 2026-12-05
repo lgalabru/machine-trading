@@ -48,7 +48,7 @@ tracing.workspace = true
 uuid.workspace = true
 wincode = "0.6"
 # The host of strategies built as wasm components
-# (docs/rfd/0002-wasm-strategies.md).
+# (docs/adr/0003-isolated-strategy-components.md).
 mtx-runtime.workspace = true
 
 [dev-dependencies]

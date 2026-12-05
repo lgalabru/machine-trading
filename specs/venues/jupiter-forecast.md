@@ -75,7 +75,7 @@ and scenario inspection need no venue-specific changes. A live execution
 adapter needs a separate admission, transport and accounting implementation.
 
 The detailed evidence and remaining protocol questions live in
-[research notes](../../docs/RESEARCH.md).
+[research notes](../../ops/research/NOTES.md).
 
 ## Describe and run a scenario in Studio
 

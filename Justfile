@@ -108,7 +108,7 @@ bots:
       just --justfile "$bot/Justfile" build
     done
 
-# The geyser plugin against a grade (docs/rfd/0004-strategies-on-mainnet.md):
+# The geyser plugin against a grade (docs/adr/0005-durable-execution.md):
 # loaded into a flash-crash and a market-making session's surfnet, it reads
 # the market from the accounts it is fed as the grader reads it, and trades
 # both references as the grader does; on a surfnet in real time, it runs a
@@ -318,7 +318,7 @@ actors-markets:
 # One actor on two venues: the grader's takers send a funding-carry practice
 # session's tape on the SPCX perp, and the spot smoke's tape on Phoenix v1's
 # SOL-USDC book, every order from its account's own seat. Then every actor
-# of the library on the SPCX perp (docs/reference/actors.md).
+# of the library on the SPCX perp (specs/reference/actors.md).
 actors-smoke:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1278,7 +1278,7 @@ ladder task="flash-crash-nvda" sets="4" jobs="4" parallel="1" count="" out="targ
       --snapshot snapshots/{{snapshot}} --sets {{sets}} --jobs {{jobs}} --parallel {{parallel}} \
       --out "{{out}}" ${count_args[@]+"${count_args[@]}"}
 
-# The live runtime against a real Agave validator (docs/rfd/0004, step 5):
+# The live runtime against a real Agave validator (docs/adr/0005-durable-execution.md):
 # `solana-test-validator` loads the plugin and feeds it slots, and a
 # transfer sent over the TPU client lands with no RPC send. Needs
 # `solana-test-validator` on the path, of the plugin interface's version.

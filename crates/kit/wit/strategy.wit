@@ -1,4 +1,4 @@
-/// A trading strategy as a component the grader calls: `docs/rfd/0002-wasm-strategies.md`.
+/// A trading strategy as a component the grader calls: `docs/adr/0003-isolated-strategy-components.md`.
 ///
 /// The grader calls `start` once, `step` once per step of the session, and
 /// `end` after the last. The world is paused while a call runs: what the
@@ -14,7 +14,7 @@
 /// own fills; and, reserved, raw transactions the grader signs (`send`).
 ///
 /// 0.3.0 keeps 0.2.0's fields and meanings, and adds atomic groups
-/// (`docs/adr/0004-atomic-arbitrage-in-the-sheet.md`): lines that share
+/// (`docs/adr/0002-shared-trading-contracts.md`): lines that share
 /// `tx-options.atomic` land as one transaction or not at all; a `flash`
 /// action that borrows a lending reserve's asset for the group; and a
 /// `push-price` action that refreshes a reserve's oracle at the head of a

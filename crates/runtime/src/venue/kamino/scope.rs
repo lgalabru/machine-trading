@@ -1,7 +1,7 @@
 //! Scope, the oracle Kamino's reserves price with: the one instruction a
 //! strategy's `push-price` sends, `refresh_price_list`, which recomputes
 //! Scope's prices for a list of entries from their sources
-//! (`docs/adr/0004-atomic-arbitrage-in-the-sheet.md`, "An oracle bots can
+//! (`docs/adr/0002-shared-trading-contracts.md`, "An oracle bots can
 //! push").
 //!
 //! Laid out as Scope's own source has it (`programs/scope/src`,

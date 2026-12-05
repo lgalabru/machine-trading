@@ -1,5 +1,5 @@
 //! Raw transactions the grader signs (`send` in the strategy's world,
-//! `docs/rfd/0002-wasm-strategies.md`): instructions a strategy builds
+//! `docs/adr/0003-isolated-strategy-components.md`): instructions a strategy builds
 //! itself, for what the order sheet doesn't cover.
 //!
 //! The grader makes the transaction's fresh signers, resolves its derived

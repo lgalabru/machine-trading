@@ -12,14 +12,14 @@
 //! | `meteora` | `meteora::damm_v2` | validated `swap2` exact-input plans | wallet tokens | — |
 //!
 //! The two concentrated-liquidity adapters are building blocks for atomic
-//! arbitrage (`docs/rfd/0005-atomic-arbitrage-tasks.md`): each decodes its
+//! arbitrage (`docs/adr/0002-shared-trading-contracts.md`): each decodes its
 //! pool and tick arrays, quotes a swap exactly as its program executes it,
 //! and builds the swap instruction. Neither is an `ExecutionDriver` yet: a
 //! route is several swaps in one transaction, which the instrument model
 //! doesn't have (`specs/markets/amm.md`).
 //!
 //! An adapter maps its program onto the [`core`](crate::core) model, as
-//! `docs/rfd/0001-instrument-traits.md` lays out: its markets become
+//! `docs/adr/0002-shared-trading-contracts.md` lays out: its markets become
 //! [`Instrument`](crate::core::Instrument)s named by the mandate's reference
 //! (`venue:kind:symbol`), its books [`OrderBook`](crate::core::OrderBook)s,
 //! its order flow an [`ExecutionDriver`](crate::core::ExecutionDriver), what

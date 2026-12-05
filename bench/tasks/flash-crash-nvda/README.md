@@ -18,7 +18,7 @@ minute that went on to +16% in half an hour. Until 0.14.0 the task was
 | Anchors | Scoring: 0.5 the reference; 1 the informed bot, told the informed takers' wallets, which holds the way their recent flow points |
 
 How every task is scored, and how risk is enforced, is in the
-[dataset README](../README.md#how-a-bot-is-judged).
+[dataset README](../../../specs/reference/grading.md).
 
 ## The skill
 

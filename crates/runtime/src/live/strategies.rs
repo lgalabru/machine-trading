@@ -91,7 +91,7 @@ pub struct ControlConfig {
     #[serde(default)]
     pub cores: Option<Vec<usize>>,
     /// The Unix socket a sidecar reads the runtime's events on
-    /// ([`super::events`], `docs/reference/sidecar.md`). A file already there is
+    /// ([`super::events`], `specs/reference/sidecar.md`). A file already there is
     /// removed first.
     #[serde(default)]
     pub events: Option<PathBuf>,

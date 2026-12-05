@@ -1,4 +1,4 @@
-/// A trading strategy as a component the grader calls: `docs/rfd/0002-wasm-strategies.md`.
+/// A trading strategy as a component the grader calls: `docs/adr/0003-isolated-strategy-components.md`.
 ///
 /// The grader calls `start` once, `step` once per step of the session, and
 /// `end` after the last. The world is paused while a call runs: what the

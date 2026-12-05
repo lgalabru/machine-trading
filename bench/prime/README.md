@@ -1,8 +1,8 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/lgalabru/machine-trading/main/docs/assets/banner-github-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/lgalabru/machine-trading/main/docs/assets/banner-github-light.png">
-    <img alt="Machine Trading" width="100%" src="https://raw.githubusercontent.com/lgalabru/machine-trading/main/docs/assets/banner-github-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/lgalabru/machine-trading/main/assets/banner-github-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/lgalabru/machine-trading/main/assets/banner-github-light.png">
+    <img alt="Machine Trading" width="100%" src="https://raw.githubusercontent.com/lgalabru/machine-trading/main/assets/banner-github-light.png">
   </picture>
 </div>
 
@@ -28,8 +28,8 @@ immutable Harbor tasks, including their instructions, images and isolated
 graders. The default taskset includes all seven trading challenges.
 
 Use Prime for evaluation and training experiments. Start with the
-[benchmark development guide](https://github.com/lgalabru/machine-trading/blob/main/docs/reference/development.md)
-for setup and the [grading guide](https://github.com/lgalabru/machine-trading/blob/main/docs/reference/grading.md)
+[benchmark development guide](https://github.com/lgalabru/machine-trading/blob/main/specs/reference/development.md)
+for setup and the [grading guide](https://github.com/lgalabru/machine-trading/blob/main/specs/reference/grading.md)
 for score definitions. Browse completed model runs in the
 [benchmark explorer](https://lgalabru.github.io/machine-trading/bench/).
 

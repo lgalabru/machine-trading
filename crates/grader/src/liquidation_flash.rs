@@ -4,7 +4,7 @@
 //! Orca's and Raydium's SOL/USDC pools to sell seized SOL through
 //! (RFD 0005, task 1; ADR 0004).
 //!
-//! Every range comes from the research (`docs/RESEARCH.md`, "Kamino Lend
+//! Every range comes from the research (`ops/research/NOTES.md`, "Kamino Lend
 //! liquidations", and `ops/research/atomic-arb/kamino-liquidations/NOTES.md`
 //! §6), with borrowers five to ten times mainnet's median size so a
 //! liquidation pays more than the fee noise. A session draws:
