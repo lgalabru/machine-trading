@@ -165,27 +165,40 @@ pub(super) async fn attempt_route(
     result.map_err(|_| "delivery attempt timed out".to_string())?
 }
 
-/// Race independent paths with one immutable signed message. A route may fail
-/// without delaying the start of another. All attempted routes consume capacity.
-pub(super) async fn initial_race(
+/// Supplemental routes begin together after TPU queue admission. Their latency
+/// must not postpone receipt observation or later bounded retries.
+pub(super) async fn hedge_routes(
     delivery: &impl Delivery,
     rpc: Transport,
     jito: bool,
 ) -> Result<(), String> {
     assert!(matches!(rpc, Transport::Rpc | Transport::IndependentRpc));
     if jito {
-        let (tpu, rpc, jito) = tokio::join!(
-            attempt_route(delivery, 1, Transport::Tpu),
+        let (rpc, jito) = tokio::join!(
             attempt_route(delivery, 2, rpc),
             attempt_route(delivery, 3, Transport::Jito),
         );
-        tpu.or(rpc).or(jito)
+        rpc.or(jito)
     } else {
-        let (tpu, rpc) = tokio::join!(
-            attempt_route(delivery, 1, Transport::Tpu),
-            attempt_route(delivery, 2, rpc),
-        );
-        tpu.or(rpc)
+        attempt_route(delivery, 2, rpc).await
+    }
+}
+
+pub(super) async fn watch_hedged(
+    delivery: &impl Delivery,
+    config: DeliveryConfig,
+    rpc: Transport,
+    jito: bool,
+) -> Fate {
+    let hedges = hedge_routes(delivery, rpc, jito);
+    let observation = watch(delivery, config);
+    tokio::pin!(hedges, observation);
+    tokio::select! { biased;
+        result = &mut hedges => {
+            if let Err(error) = result { tracing::debug!(%error, "independent routes did not acknowledge"); }
+            observation.await
+        },
+        fate = &mut observation => fate,
     }
 }
 

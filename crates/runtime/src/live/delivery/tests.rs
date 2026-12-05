@@ -373,20 +373,28 @@ fn immediate_routes_require_attempt_capacity() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn immediate_race_starts_both_routes_without_a_retry_delay() {
-    let mut peer = Fake::new(vec![]);
+async fn slow_hedge_never_delays_receipt_observation() {
+    let mut peer = Fake::new(vec![Ok(Observation::Confirmed {
+        slot: 8,
+        error: None,
+    })]);
     peer.submission_delay_ms = 700;
     let started = Instant::now();
-    initial_race(&peer, Transport::Rpc, false).await.unwrap();
-    assert_eq!(started.elapsed(), Duration::from_millis(700));
-    assert_eq!(*peer.submissions.lock().unwrap(), vec![false, true]);
+    assert_eq!(
+        watch_hedged(&peer, config(), Transport::Rpc, false).await,
+        Fate::Landed { slot: 8 }
+    );
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(*peer.submissions.lock().unwrap(), vec![true]);
     let traces = peer.traces.lock().unwrap();
     assert!(matches!(
         traces[0],
-        Trace::AttemptStarted { attempt: 1, .. }
-    ));
-    assert!(matches!(
-        traces[1],
         Trace::AttemptStarted { attempt: 2, .. }
     ));
+    assert!(
+        !traces
+            .iter()
+            .any(|trace| matches!(trace, Trace::AttemptFinished { attempt: 2, .. })),
+        "a cancelled hedge must not fabricate an acknowledgment"
+    );
 }

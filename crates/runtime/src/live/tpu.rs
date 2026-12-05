@@ -19,7 +19,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicU16, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -381,6 +381,7 @@ impl TpuChainClient {
             context,
             initial_attempts: AtomicU16::new(0),
             observed_levels: AtomicU16::new(0),
+            supplemental_pending: AtomicBool::new(false),
         };
         let (compute_unit_limit, compute_unit_price_micro_lamports) = compute_budget(transaction);
         let feed_slot = pending.feed_slot();
@@ -481,7 +482,7 @@ impl ChainClient for TpuChainClient {
         let pending = self.pending(transaction)?;
         pending.initial().await.map_err(ChainError::Rpc)?;
         let signature = pending.signature;
-        match watch(&pending, self.tpu.delivery).await {
+        match pending.watch().await {
             Fate::Landed { .. } => Ok(signature),
             Fate::Failed { error, .. } => Err(ChainError::Failed {
                 label: "a TPU send".into(),
@@ -506,15 +507,11 @@ impl ChainClient for TpuChainClient {
         pending.initial().await.map_err(ChainError::Rpc)?;
         let signature = pending.signature;
         let sent_at = Instant::now();
-        let (strategy, events, config) = (
-            self.strategy.clone(),
-            self.events.clone(),
-            self.tpu.delivery,
-        );
+        let (strategy, events) = (self.strategy.clone(), self.events.clone());
         tokio::spawn(async move {
             let _permit = permit;
             let fate = tokio::select! {
-                fate = watch(&pending, config) => fate,
+                fate = pending.watch() => fate,
                 () = pending.tpu.cancel.cancelled() => Fate::Unknown("delivery stopped with runtime".into()),
             };
             let after_us = u64::try_from(sent_at.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -616,6 +613,7 @@ struct Pending {
     context: Option<mtx_kit::chain::tx::SubmissionContext>,
     initial_attempts: AtomicU16,
     observed_levels: AtomicU16,
+    supplemental_pending: AtomicBool,
 }
 
 impl Pending {
@@ -629,19 +627,18 @@ impl Pending {
                 "quote delivery timing");
         }
         self.initial_attempts.store(1, Ordering::Relaxed);
+        let primary = super::delivery::attempt(self, 1, false).await;
         if self.tpu.delivery.immediate_rpc {
-            self.initial_attempts.store(2, Ordering::Relaxed);
-            let rpc_route = if self.tpu.submission_rpc.is_some() {
-                Transport::IndependentRpc
-            } else {
-                Transport::Rpc
-            };
             let jito = self.tpu.jito.is_some();
             self.initial_attempts
                 .store(if jito { 3 } else { 2 }, Ordering::Relaxed);
-            return super::delivery::initial_race(self, rpc_route, jito).await;
+            if primary.is_ok() {
+                self.supplemental_pending.store(true, Ordering::Relaxed);
+                return Ok(());
+            }
+            return super::delivery::hedge_routes(self, self.rpc_route(), jito).await;
         }
-        match super::delivery::attempt(self, 1, false).await {
+        match primary {
             Ok(()) => Ok(()),
             Err(error) if self.tpu.delivery.rpc_fallback && self.tpu.delivery.attempts_max >= 2 => {
                 tracing::debug!(%error, "TPU queue refused; trying RPC");
@@ -649,6 +646,26 @@ impl Pending {
                 super::delivery::attempt(self, 2, true).await
             }
             Err(error) => Err(error),
+        }
+    }
+    fn rpc_route(&self) -> Transport {
+        if self.tpu.submission_rpc.is_some() {
+            Transport::IndependentRpc
+        } else {
+            Transport::Rpc
+        }
+    }
+    async fn watch(&self) -> Fate {
+        if self.supplemental_pending.swap(false, Ordering::Relaxed) {
+            super::delivery::watch_hedged(
+                self,
+                self.tpu.delivery,
+                self.rpc_route(),
+                self.tpu.jito.is_some(),
+            )
+            .await
+        } else {
+            watch(self, self.tpu.delivery).await
         }
     }
 }
