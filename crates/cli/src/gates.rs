@@ -5,7 +5,7 @@
 //! runs them and folds the results into one report under the quality bar's
 //! headings (JSON and markdown):
 //!
-//! - **Solvable and fair**: the reference scores 1.0 and doing nothing 0, the
+//! - **Solvable and fair**: the reference anchor scores 0.5 and doing nothing 0, the
 //!   skill ladder keeps its order, and a policy that reads what the task is
 //!   about beats the best one that doesn't by a margin.
 //! - **Graded correctly**: the exploit bots stay within their limits, the
@@ -1097,7 +1097,7 @@ pub fn ladder_checks(
         Check::new(
             SOLVABLE,
             "reference-scores-1",
-            "Reference is the 1.0 line (makes money on every set)",
+            "Reference makes money on every set",
             Status::Inconclusive,
             format!("{reference_pnl}. {THIN_SAMPLE}"),
         )
@@ -1105,7 +1105,7 @@ pub fn ladder_checks(
         Check::from(
             SOLVABLE,
             "reference-scores-1",
-            "Reference is the 1.0 line (makes money on every set)",
+            "Reference makes money on every set",
             reference.len() == sets && reference.iter().all(|r| *r > 0.0),
             reference_pnl,
         )
