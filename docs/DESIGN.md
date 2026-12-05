@@ -979,3 +979,28 @@ live Jupiter routing or a prediction WASM strategy interface. See
 
 The Studio routing decision and its manual test walkthrough are linked from
 [ADR 0036](adr/0036-route-studio-prediction-plans-to-measured-replays.md).
+
+## Background market preparation
+
+Market preparation belongs outside strategy evaluation. Adapters prove finalized
+coverage and normalize observations. `mtx-core::preparation` maintains a bounded
+window and emits descriptive profiles and reproducible stress scenarios.
+Operators choose entry requirements, research horizons, capital and trading
+policy in their own repositories. They decide separately whether an existing
+position can exit using fresh custody and executable quotes.
+
+An observer may start a new archive at an explicit historical timestamp.
+Discovery persists its pagination cursor and uses at most two signature pages
+per poll, within the existing request pacing and poll deadline. Finding the
+baseline does not prove receipt coverage. The normal finalized receipt scan
+must fetch, validate and checkpoint every intervening transaction. An unavailable
+receipt, pruned provider history or exhausted discovery budget cannot become a
+ready history window. Existing archives are not rewritten to manufacture an
+older start. Historical valuation also requires contemporaneous conversion
+observations; current exchange rates cannot value past trades.
+
+Profile updates scan at most 10,081 observations; the initial retained raw data
+is under 250 KiB before container and checkpoint overhead. Stress work is capped
+at 262,144 simulated intervals. No network call, simulation, checkpoint encoding
+or unbounded queue is added to the per-slot trading path. Hosts publish profiles
+atomically and enforce timestamp freshness on consumption.

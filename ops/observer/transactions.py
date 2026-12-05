@@ -12,6 +12,7 @@ from pathlib import Path
 import accounts
 import swaps
 import pagination
+import backfill
 
 # Solana permits 1,000 signatures per page. Two pages bound outage recovery
 # at 2,000 signatures while retaining the 4 MiB per-response and poll deadlines.
@@ -46,10 +47,12 @@ def write(file, record):
 
 
 def config(raw):
-    if set(raw) - {"rpc_interval_ms"} != {"rpc_url", "pool", "excluded_signers", "interval_seconds", "samples_max"}:
+    if set(raw) - {"rpc_interval_ms", "history_start_ms"} != {"rpc_url", "pool", "excluded_signers", "interval_seconds", "samples_max"}:
         raise ValueError("invalid transaction observer configuration")
     if not accounts.integer(raw.get("rpc_interval_ms", 1000), 200, 10_000):
         raise ValueError("invalid RPC pacing bound")
+    if "history_start_ms" in raw and not accounts.integer(raw["history_start_ms"], 1, time.time_ns() // 1_000_000):
+        raise ValueError("invalid historical start")
     excluded = raw["excluded_signers"]
     if not isinstance(excluded, list) or len(excluded) > EXCLUSIONS_MAX:
         raise ValueError("invalid operator exclusions")
@@ -150,6 +153,8 @@ def poll(settings, cursor, file, stop, reader=rpc, scan=None, coverage=None):
         if time.monotonic() >= deadline:
             raise TimeoutError("poll deadline exceeded")
         return reader(configured, method, params)
+    if cursor is None and "history_start_ms" in settings:
+        return backfill.baseline(settings, file, bounded_reader, write)
     if cursor is None:
         newest = signatures(settings, None, bounded_reader)
         if not newest:
@@ -217,6 +222,8 @@ def collect(settings, output, stop, reader=rpc):
     metadata = {"kind": "transaction_manifest", "version": 1, "commitment": "finalized",
                 "pool": settings["pool"], "excluded_signers": settings["excluded_signers"],
                 "program": swaps.PROGRAM, "interval_seconds": settings["interval_seconds"]}
+    if "history_start_ms" in settings:
+        metadata["history_start_ms"] = settings["history_start_ms"]
     counts = {"polls": 0, "unavailable": 0}
     failures = 0
     with accounts.archive(output, settings, metadata) as file:
