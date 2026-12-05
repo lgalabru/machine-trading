@@ -786,3 +786,20 @@ Also: enforcers, grader
 
 Whatever checks an agent against its mandate without trusting it. In the
 benchmark, the grader.
+
+## Prediction markets
+
+### Outcome token
+
+A token whose redemption depends on a contract's resolved outcome. In the
+binary model, YES and NO are distinct assets, not opposite signs of one balance.
+
+### Resolution
+
+The issuer's recorded decision about a contract's outcome, based on the
+contract's rules and accepted observations. A market quote does not resolve it.
+
+### Redemption
+
+Exchanging eligible outcome tokens for the collateral owed after resolution.
+The tokens' balance and their redeemable value can differ.
