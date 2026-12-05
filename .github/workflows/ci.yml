@@ -99,6 +99,10 @@ jobs:
           node --check "$RUNNER_TEMP/viewer.js"
       - name: Benchmark viewer preserves historical scores
         run: node bench/test_review.mjs
+      - name: Documentation links and decision inventory
+        run: |
+          python3 ops/docs/check.py
+          python3 -m unittest discover -s ops/docs
       - name: Publication plans and failure paths
         run: python3 -m unittest discover -s ops/publication/tests
       - name: Bounded read-only account observer
