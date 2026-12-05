@@ -576,6 +576,7 @@ mod tests {
             })
             .collect();
         let trace = crate::delivery::Trace::Prepared {
+            timing: None,
             leader_context: Some(LeaderContext {
                 schedule_observed_ms: u64::MAX,
                 feed_slot: u64::MAX,

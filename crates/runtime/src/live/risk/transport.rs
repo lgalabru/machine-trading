@@ -415,11 +415,32 @@ impl ChainClient for GuardedChain {
         self.reader.finalized_blockhash_valid(blockhash).await
     }
     async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
+        self.send_with_context(transaction, None).await
+    }
+    async fn send_with_context(
+        &self,
+        transaction: &VersionedTransaction,
+        context: Option<mtx_kit::chain::tx::SubmissionContext>,
+    ) -> Result<Signature, ChainError> {
+        if context.is_some_and(|value| value.is_expired()) {
+            return Err(ChainError::NotSubmitted(
+                "quote expired before risk admission".into(),
+            ));
+        }
+        let started = std::time::Instant::now();
         let expected = self
             .admit(transaction)
             .await
             .map_err(|error| ChainError::NotSubmitted(error.to_string()))?;
-        let result = bounded(self.transport.send(transaction)).await;
+        tracing::info!(signature = %expected,
+            admission_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+            "risk admission timing");
+        let context = context.map(|mut context| {
+            context.timing.admission_us =
+                Some(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
+            context
+        });
+        let result = bounded(self.transport.send_with_context(transaction, context)).await;
         self.observe_transport(&result, expected);
         self.authority
             .lock()

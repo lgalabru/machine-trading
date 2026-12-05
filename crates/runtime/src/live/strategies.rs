@@ -841,11 +841,12 @@ impl Ctx {
             let risk = self.risk_authority().map_err(|e| e.error)?;
             let guard: Arc<dyn crate::venue::amm::ExecutionGuard> =
                 match (&pools_spec.roundtrip, &pools_spec.inventory) {
-                    (Some(policy), None) => super::roundtrip::Guard::new(
+                    (Some(policy), None) => super::roundtrip::Guard::with_priority(
                         *policy.clone(),
                         pools,
                         strategy.authority,
                         risk,
+                        self.tpu.as_ref().and_then(|tpu| tpu.priority.clone()),
                     )?,
                     (None, Some(profile)) => super::inventory_route::Guard::new(
                         profile.cycle.clone(),

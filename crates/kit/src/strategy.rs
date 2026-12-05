@@ -429,6 +429,73 @@ pub fn rpc_accounts(addresses: &[&str]) -> Result<Vec<Option<Vec<u8>>>, String> 
         .collect()
 }
 
+/// One RPC bank observation. Account write versions are not supplied by RPC.
+#[derive(Debug)]
+pub struct RpcAccountSnapshot {
+    pub slot: u64,
+    pub accounts: Vec<Option<RpcSnapshotAccount>>,
+}
+
+#[derive(Debug)]
+pub struct RpcSnapshotAccount {
+    pub owner: String,
+    pub data: Vec<u8>,
+}
+
+/// Read at most 100 accounts from one bank, preserving its context slot.
+pub fn rpc_account_snapshot(addresses: &[&str]) -> Result<RpcAccountSnapshot, String> {
+    if addresses.is_empty() || addresses.len() > 100 {
+        return Err("snapshot requires 1..100 accounts".into());
+    }
+    let answer = rpc(
+        "getMultipleAccounts",
+        &serde_json::json!([
+            addresses, {"encoding":"base64", "commitment":"processed"}
+        ])
+        .to_string(),
+    )?;
+    decode_account_snapshot(&answer, addresses.len())
+}
+
+fn decode_account_snapshot(answer: &str, expected: usize) -> Result<RpcAccountSnapshot, String> {
+    // 100 ordinary pool/tick accounts fit comfortably; reject large arbitrary accounts.
+    if answer.len() > 8 * 1024 * 1024 {
+        return Err("account snapshot response exceeds 8 MiB".into());
+    }
+    let answer: serde_json::Value =
+        serde_json::from_str(answer).map_err(|_| "invalid snapshot JSON")?;
+    let slot = answer["context"]["slot"]
+        .as_u64()
+        .filter(|slot| *slot > 0)
+        .ok_or("snapshot lacks bank slot")?;
+    let values = answer["value"]
+        .as_array()
+        .ok_or("snapshot lacks accounts")?;
+    if values.len() != expected || expected > 100 {
+        return Err("snapshot account count mismatch".into());
+    }
+    let mut accounts = Vec::with_capacity(expected);
+    for value in values {
+        let account = match account_data(value)? {
+            None => None,
+            Some(data) => {
+                if data.len() > 256 * 1024 {
+                    return Err("snapshot account exceeds 256 KiB".into());
+                }
+                let owner = value["owner"]
+                    .as_str()
+                    .filter(|owner| owner.len() <= 44)
+                    .ok_or("snapshot account lacks owner")?
+                    .to_string();
+                Some(RpcSnapshotAccount { owner, data })
+            }
+        };
+        accounts.push(account);
+    }
+    assert_eq!(accounts.len(), expected);
+    Ok(RpcAccountSnapshot { slot, accounts })
+}
+
 /// An account's data from an RPC answer's `value`, base64.
 fn account_data(value: &serde_json::Value) -> Result<Option<Vec<u8>>, String> {
     if value.is_null() {
@@ -3423,5 +3490,23 @@ mod tests {
                 .last()
                 .is_some_and(|n| n.starts_with("atomic group 2 refused whole"))
         );
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    #[test]
+    fn bank_evidence_and_exact_account_count_are_required() {
+        assert!(decode_account_snapshot(r#"{"context":{"slot":7},"value":[null]}"#, 1).is_ok());
+        for raw in [
+            r#"{"value":[null]}"#,
+            r#"{"context":{"slot":0},"value":[null]}"#,
+            r#"{"context":{"slot":7},"value":[]}"#,
+            r#"{"context":{"slot":7},"value":[{"data":["AA==","base64"]}]}"#,
+        ] {
+            assert!(decode_account_snapshot(raw, 1).is_err());
+        }
+        assert!(decode_account_snapshot(&" ".repeat(8 * 1024 * 1024 + 1), 1).is_err());
     }
 }

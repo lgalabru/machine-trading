@@ -12,6 +12,7 @@ struct Fake {
     rejects: bool,
     validity_delay_ms: u64,
     submission_delay_ms: u64,
+    created: Instant,
 }
 
 impl Fake {
@@ -26,12 +27,16 @@ impl Fake {
             rejects: false,
             validity_delay_ms: 0,
             submission_delay_ms: 0,
+            created: Instant::now(),
         }
     }
 }
 
 #[async_trait]
 impl Delivery for Fake {
+    fn broadcast_age(&self) -> Duration {
+        self.created.elapsed()
+    }
     fn trace(&self, trace: Trace) {
         self.traces.lock().unwrap().push(trace);
     }
@@ -77,6 +82,7 @@ fn config() -> DeliveryConfig {
         retry_ms: 100,
         attempts_max: 4,
         rpc_fallback: true,
+        ..DeliveryConfig::default()
     }
 }
 
@@ -304,4 +310,91 @@ async fn hung_submission_consumes_an_attempt_and_respects_deadline() {
     assert!(matches!(watch(&peer, config()).await, Fate::Unknown(_)));
     assert_eq!(started.elapsed(), Duration::from_millis(2_000));
     assert_eq!(*peer.submissions.lock().unwrap(), [true, false]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_quote_stops_retries_but_keeps_observing() {
+    let peer = Fake::new(vec![
+        Ok(Observation::Missing),
+        Ok(Observation::Missing),
+        Ok(Observation::Confirmed {
+            slot: 9,
+            error: None,
+        }),
+    ]);
+    let policy = DeliveryConfig {
+        broadcast_ms_max: 100,
+        ..config()
+    };
+    assert_eq!(watch(&peer, policy).await, Fate::Landed { slot: 9 });
+    assert!(peer.submissions.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn quote_expiring_during_validity_read_is_not_rebroadcast() {
+    let mut peer = Fake::new(vec![]);
+    peer.validity_delay_ms = 100;
+    let policy = DeliveryConfig {
+        broadcast_ms_max: 150,
+        ..config()
+    };
+    assert!(matches!(watch(&peer, policy).await, Fate::Unknown(_)));
+    assert!(peer.submissions.lock().unwrap().is_empty());
+}
+
+#[test]
+fn immediate_routes_require_attempt_capacity() {
+    assert!(
+        DeliveryConfig {
+            immediate_rpc: true,
+            attempts_max: 1,
+            ..config()
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        DeliveryConfig {
+            immediate_rpc: true,
+            rpc_fallback: false,
+            ..config()
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        DeliveryConfig {
+            broadcast_ms_max: 0,
+            ..config()
+        }
+        .validate()
+        .is_err()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_hedge_never_delays_receipt_observation() {
+    let mut peer = Fake::new(vec![Ok(Observation::Confirmed {
+        slot: 8,
+        error: None,
+    })]);
+    peer.submission_delay_ms = 700;
+    let started = Instant::now();
+    assert_eq!(
+        watch_hedged(&peer, config(), Transport::Rpc, false).await,
+        Fate::Landed { slot: 8 }
+    );
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(*peer.submissions.lock().unwrap(), vec![true]);
+    let traces = peer.traces.lock().unwrap();
+    assert!(matches!(
+        traces[0],
+        Trace::AttemptStarted { attempt: 2, .. }
+    ));
+    assert!(
+        !traces
+            .iter()
+            .any(|trace| matches!(trace, Trace::AttemptFinished { attempt: 2, .. })),
+        "a cancelled hedge must not fabricate an acknowledgment"
+    );
 }

@@ -587,6 +587,7 @@ mod cycle_tests {
             data: vec![1],
         };
         let plan = TransactionPlan {
+            submission_context: None,
             labels: vec![],
             instructions: vec![instruction; 2],
             compute_unit_limit: 100_000,
@@ -621,6 +622,7 @@ mod cycle_tests {
                 .is_err()
         );
         let changed = TransactionPlan {
+            submission_context: None,
             compute_unit_price: Some(99),
             ..plan
         };

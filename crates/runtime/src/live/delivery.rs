@@ -16,6 +16,10 @@ pub struct DeliveryConfig {
     pub attempts_max: u16,
     /// Use the configured RPC for attempt two, even after TPU queue acceptance.
     pub rpc_fallback: bool,
+    /// Race TPU and RPC at admission instead of waiting for the first retry.
+    pub immediate_rpc: bool,
+    /// Stop broadcasting after this age; continue observing until deadline_ms.
+    pub broadcast_ms_max: u32,
 }
 
 impl Default for DeliveryConfig {
@@ -25,6 +29,8 @@ impl Default for DeliveryConfig {
             retry_ms: 400,
             attempts_max: 8,
             rpc_fallback: true,
+            immediate_rpc: false,
+            broadcast_ms_max: 75_000,
         }
     }
 }
@@ -40,6 +46,12 @@ impl DeliveryConfig {
         }
         if !(1..=16).contains(&self.attempts_max) {
             return Err("delivery.attempts_max must be 1..=16".into());
+        }
+        if !(1..=75_000).contains(&self.broadcast_ms_max) {
+            return Err("delivery.broadcast_ms_max must be 1..=75000".into());
+        }
+        if self.immediate_rpc && (!self.rpc_fallback || self.attempts_max < 2) {
+            return Err("immediate RPC requires fallback and at least two attempts".into());
         }
         Ok(())
     }
@@ -74,12 +86,28 @@ pub(super) enum Fate {
 pub(super) trait Delivery: Sync {
     fn trace(&self, trace: Trace);
     fn feed_slot(&self) -> Option<u64>;
+    fn initial_attempts(&self) -> u16 {
+        1
+    }
+    fn broadcast_remaining(&self) -> Duration {
+        REQUEST_WITHIN
+    }
+    fn broadcast_age(&self) -> Duration {
+        Duration::ZERO
+    }
     fn leader_context(&self, _slot: u64) -> Option<mtx_core::leader::LeaderContext> {
         None
     }
     async fn observe(&self) -> Result<Observation, String>;
     async fn is_valid(&self) -> Result<bool, String>;
     async fn submit(&self, via_rpc: bool) -> Result<(), String>;
+    async fn submit_route(&self, transport: Transport) -> Result<(), String> {
+        match transport {
+            Transport::Tpu => self.submit(false).await,
+            Transport::Rpc => self.submit(true).await,
+            Transport::IndependentRpc | Transport::Jito => Err("route not configured".into()),
+        }
+    }
 }
 
 /// Record the attempt before awaiting I/O. Cancellation leaves an explicit
@@ -95,6 +123,15 @@ pub(super) async fn attempt(
     } else {
         Transport::Tpu
     };
+    attempt_route(delivery, number, transport).await
+}
+
+pub(super) async fn attempt_route(
+    delivery: &impl Delivery,
+    number: u16,
+    transport: Transport,
+) -> Result<(), String> {
+    assert!((1..=16).contains(&number));
     let feed_slot = delivery.feed_slot();
     delivery.trace(Trace::AttemptStarted {
         leader_context: feed_slot.and_then(|slot| delivery.leader_context(slot)),
@@ -103,7 +140,12 @@ pub(super) async fn attempt(
         feed_slot,
     });
     let started = Instant::now();
-    let result = tokio::time::timeout(REQUEST_WITHIN, delivery.submit(via_rpc)).await;
+    let within = REQUEST_WITHIN.min(delivery.broadcast_remaining());
+    let result = if within.is_zero() {
+        Ok(Err("quote expired before transport request".into()))
+    } else {
+        tokio::time::timeout(within, delivery.submit_route(transport)).await
+    };
     let observed = match &result {
         Ok(Ok(())) => AttemptResult::Accepted,
         Ok(Err(_)) => AttemptResult::Rejected,
@@ -115,12 +157,49 @@ pub(super) async fn attempt(
         result: observed,
         diagnostic: match &result {
             Ok(Err(error)) => Some(error.chars().take(256).collect()),
-            Err(_) => Some("request exceeded one-second deadline".into()),
+            Err(_) => Some("request exceeded delivery or quote deadline".into()),
             Ok(Ok(())) => None,
         },
         elapsed_us: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
     });
     result.map_err(|_| "delivery attempt timed out".to_string())?
+}
+
+/// Supplemental routes begin together after TPU queue admission. Their latency
+/// must not postpone receipt observation or later bounded retries.
+pub(super) async fn hedge_routes(
+    delivery: &impl Delivery,
+    rpc: Transport,
+    jito: bool,
+) -> Result<(), String> {
+    assert!(matches!(rpc, Transport::Rpc | Transport::IndependentRpc));
+    if jito {
+        let (rpc, jito) = tokio::join!(
+            attempt_route(delivery, 2, rpc),
+            attempt_route(delivery, 3, Transport::Jito),
+        );
+        rpc.or(jito)
+    } else {
+        attempt_route(delivery, 2, rpc).await
+    }
+}
+
+pub(super) async fn watch_hedged(
+    delivery: &impl Delivery,
+    config: DeliveryConfig,
+    rpc: Transport,
+    jito: bool,
+) -> Fate {
+    let hedges = hedge_routes(delivery, rpc, jito);
+    let observation = watch(delivery, config);
+    tokio::pin!(hedges, observation);
+    tokio::select! { biased;
+        result = &mut hedges => {
+            if let Err(error) = result { tracing::debug!(%error, "independent routes did not acknowledge"); }
+            observation.await
+        },
+        fate = &mut observation => fate,
+    }
 }
 
 /// Observe even after retries stop: an invalid hash does not rule out prior execution.
@@ -152,7 +231,8 @@ async fn recover(
 ) -> Fate {
     // Initial submission already happened. Every later submission, including errors,
     // consumes a slot; an RPC timeout may still have transmitted the packet.
-    let mut attempts = 1_u16;
+    let mut attempts = delivery.initial_attempts();
+    assert!((1..=config.attempts_max).contains(&attempts));
     let mut may_retry = true;
     // The outer deadline is authoritative. This count also bounds a ready fake clock.
     let polls_max = config.deadline_ms / config.retry_ms + 1;
@@ -180,11 +260,20 @@ async fn recover(
         if Instant::now() >= deadline {
             break;
         }
+        if delivery.broadcast_age() >= Duration::from_millis(u64::from(config.broadcast_ms_max)) {
+            may_retry = false;
+        }
         if may_retry && attempts < config.attempts_max {
             match tokio::time::timeout(REQUEST_WITHIN, delivery.is_valid()).await {
                 Ok(Ok(true)) => {
                     if Instant::now() >= deadline {
                         break;
+                    }
+                    if delivery.broadcast_age()
+                        >= Duration::from_millis(u64::from(config.broadcast_ms_max))
+                    {
+                        may_retry = false;
+                        continue;
                     }
                     attempts += 1;
                     assert!(attempts <= config.attempts_max);
