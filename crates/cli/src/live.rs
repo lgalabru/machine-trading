@@ -310,6 +310,13 @@ fn watch(socket: &Path, json: bool) -> Result<()> {
                     format!("{strategy}: stopped ({cause}): {why}")
                 }
             },
+            Event::Delivery {
+                strategy,
+                signature,
+                trace,
+            } => {
+                format!("{strategy}: {signature}: {trace:?}")
+            }
             Event::Fate {
                 strategy,
                 signature,

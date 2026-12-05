@@ -2666,6 +2666,7 @@ mod tests {
                 "codex-acp",
                 "grade",
                 "live",
+                "prediction",
                 "rescore",
                 "scenario",
                 "snapshot",

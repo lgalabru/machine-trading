@@ -17,12 +17,16 @@
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
 use async_trait::async_trait;
-use mtx_core::feed::SlotStatus;
+use base64::Engine;
+use mtx_core::{delivery::Trace, feed::SlotStatus};
 use mtx_kit::chain::{
     ChainClient, ChainError, RpcChainClient, SimulationOutcome, TransactionSummary,
 };
@@ -37,9 +41,10 @@ use solana_tpu_client_next::{
 };
 use solana_transaction::{Hash, Signature, versioned::VersionedTransaction};
 use tokio::sync::mpsc;
+use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 
-use super::delivery::{Delivery, DeliveryConfig, Fate, Observation, REQUEST_WITHIN, watch};
+use super::delivery::{Delivery, DeliveryConfig, Fate, Observation, watch};
 
 /// How the runtime sends: the `tpu` member of its `control` configuration.
 #[derive(Debug, Clone, Deserialize)]
@@ -130,6 +135,9 @@ pub fn slot_events() -> (SlotEvents, mpsc::Receiver<SlotEvent>) {
 
 /// A running TPU client: what sends, and what keeps its connections.
 pub struct Tpu {
+    slot: Arc<AtomicU64>,
+    fanout: u8,
+    configured_identity: bool,
     sender: TransactionSender,
     delivery: DeliveryConfig,
     /// A permit for each send watched for its fate
@@ -165,9 +173,17 @@ impl Tpu {
         let rpc = Arc::new(solana_rpc_client::nonblocking::rpc_client::RpcClient::new(
             rpc_url.to_string(),
         ));
+        let slot = Arc::new(AtomicU64::new(0));
+        let observed_slot = slot.clone();
         let leaders = NodeAddressService::run(
             rpc,
-            tokio_stream::wrappers::ReceiverStream::new(slots),
+            tokio_stream::wrappers::ReceiverStream::new(slots).map(move |event| {
+                let value = match event {
+                    SlotEvent::Start(slot) | SlotEvent::End(slot) => slot,
+                };
+                observed_slot.fetch_max(value, Ordering::Relaxed);
+                event
+            }),
             LeaderTpuCacheServiceConfig {
                 // Enough to connect ahead to the leaders after the ones sent
                 // to.
@@ -199,6 +215,9 @@ impl Tpu {
             "TPU delivery ready"
         );
         Ok(Self {
+            slot,
+            fanout: u8::try_from(config.fanout).expect("validated fanout"),
+            configured_identity: config.identity.is_some(),
             sender,
             delivery: config.delivery,
             confirms: Arc::new(tokio::sync::Semaphore::new(CONFIRMS_IN_FLIGHT_MAX)),
@@ -259,13 +278,26 @@ impl TpuChainClient {
             .first()
             .ok_or_else(|| ChainError::Rpc("unsigned transaction".into()))?;
         let wire = prepare(transaction).map_err(ChainError::Rpc)?;
-        Ok(Pending {
+        let pending = Pending {
+            strategy: self.strategy.clone(),
+            events: self.events.clone(),
             rpc: self.rpc.clone(),
             tpu: self.tpu.clone(),
             transaction: transaction.clone(),
             wire,
             signature,
-        })
+        };
+        let (compute_unit_limit, compute_unit_price_micro_lamports) = compute_budget(transaction);
+        pending.trace(Trace::Prepared {
+            feed_slot: pending.feed_slot(),
+            packet_base64: base64::engine::general_purpose::STANDARD.encode(&pending.wire),
+            recent_blockhash: transaction.message.recent_blockhash().to_string(),
+            compute_unit_limit,
+            compute_unit_price_micro_lamports,
+            leader_fanout: self.tpu.fanout,
+            configured_identity: self.tpu.configured_identity,
+        });
+        Ok(pending)
     }
 
     fn permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ChainError> {
@@ -423,7 +455,48 @@ fn prepare(transaction: &VersionedTransaction) -> Result<bytes::Bytes, String> {
     Ok(bytes::Bytes::copy_from_slice(&buffer[..used]))
 }
 
+/// Decode only explicit v0/legacy compute settings. Missing is not zero: the
+/// chain's defaults depend on the message and can change independently of us.
+fn compute_budget(transaction: &VersionedTransaction) -> (Option<u32>, Option<u64>) {
+    let mut limit = None;
+    let mut price = None;
+    let keys = transaction.message.static_account_keys();
+    for instruction in transaction.message.instructions() {
+        let Some(program) = keys.get(usize::from(instruction.program_id_index)) else {
+            continue;
+        };
+        if program.to_string() != "ComputeBudget111111111111111111111111111111" {
+            continue;
+        }
+        match instruction.data.as_slice() {
+            [2, a, b, c, d] => limit = Some(u32::from_le_bytes([*a, *b, *c, *d])),
+            [3, a, b, c, d, e, f, g, h] => {
+                price = Some(u64::from_le_bytes([*a, *b, *c, *d, *e, *f, *g, *h]))
+            }
+            // Heap/data-size controls and malformed settings are preserved in
+            // the packet. The chain, not this diagnostic decoder, validates them.
+            _ => {}
+        }
+    }
+    (limit, price)
+}
+
+fn rpc_send_diagnostic(error: solana_rpc_client_api::client_error::Error) -> String {
+    use solana_rpc_client_api::{client_error::ErrorKind, request::RpcError};
+    // Error Display may contain the credential-bearing endpoint. Preserve the
+    // RPC code without copying provider messages, HTTP URLs or response bodies.
+    match error.kind() {
+        ErrorKind::RpcError(RpcError::RpcResponseError { code, .. }) => {
+            format!("RPC send rejected with code {code}")
+        }
+        ErrorKind::Reqwest(_) => "RPC HTTP transport failed".into(),
+        _ => "RPC send failed before a valid signature acknowledgment".into(),
+    }
+}
+
 struct Pending {
+    strategy: String,
+    events: super::events::Events,
     rpc: Arc<RpcChainClient>,
     tpu: Arc<Tpu>,
     transaction: VersionedTransaction,
@@ -433,13 +506,11 @@ struct Pending {
 
 impl Pending {
     async fn initial(&self) -> Result<(), String> {
-        match self.tpu.enqueue(self.wire.clone()) {
+        match super::delivery::attempt(self, 1, false).await {
             Ok(()) => Ok(()),
             Err(error) if self.tpu.delivery.rpc_fallback => {
                 tracing::debug!(%error, "TPU queue refused; trying RPC");
-                tokio::time::timeout(REQUEST_WITHIN, self.submit(true))
-                    .await
-                    .map_err(|_| "initial RPC delivery timed out".to_string())?
+                super::delivery::attempt(self, 1, true).await
             }
             Err(error) => Err(error),
         }
@@ -448,6 +519,24 @@ impl Pending {
 
 #[async_trait]
 impl Delivery for Pending {
+    fn trace(&self, trace: Trace) {
+        // The structured log remains available even with no sidecar subscriber.
+        tracing::info!(strategy = %self.strategy, signature = %self.signature,
+            delivery = %serde_json::to_string(&trace).expect("trace serialization"),
+            "transaction delivery evidence");
+        self.events.emit(mtx_core::events::Event::Delivery {
+            strategy: self.strategy.clone(),
+            signature: self.signature.to_string(),
+            trace,
+        });
+    }
+
+    fn feed_slot(&self) -> Option<u64> {
+        match self.tpu.slot.load(Ordering::Relaxed) {
+            0 => None,
+            slot => Some(slot),
+        }
+    }
     async fn observe(&self) -> Result<Observation, String> {
         let response = self
             .rpc
@@ -493,7 +582,7 @@ impl Delivery for Pending {
                 .rpc()
                 .send_transaction_with_config(&self.transaction, config)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(rpc_send_diagnostic)?;
             if signature != self.signature {
                 return Err("RPC returned a different signature".into());
             }
@@ -544,6 +633,54 @@ mod tests {
         let mut unsigned = transaction(0);
         unsigned.signatures.clear();
         assert!(prepare(&unsigned).is_err());
+    }
+
+    #[test]
+    fn rpc_diagnostics_never_copy_provider_messages_or_credentials() {
+        use solana_rpc_client_api::{
+            client_error::ErrorKind,
+            request::{RpcError, RpcResponseErrorData},
+        };
+        let error = ErrorKind::RpcError(RpcError::RpcResponseError {
+            code: -32002,
+            message: "https://rpc.invalid/?api-key=secret-provider-token".into(),
+            data: RpcResponseErrorData::Empty,
+        })
+        .into();
+        assert_eq!(
+            rpc_send_diagnostic(error),
+            "RPC send rejected with code -32002"
+        );
+    }
+
+    #[test]
+    fn compute_trace_distinguishes_defaults_from_explicit_zero_price() {
+        use solana_signer::Signer;
+        let payer = solana_keypair::Keypair::new();
+        let program_id: Pubkey = "ComputeBudget111111111111111111111111111111"
+            .parse()
+            .unwrap();
+        let instructions = [
+            solana_transaction::Instruction {
+                program_id,
+                accounts: vec![],
+                data: [vec![2], 120_000_u32.to_le_bytes().to_vec()].concat(),
+            },
+            solana_transaction::Instruction {
+                program_id,
+                accounts: vec![],
+                data: vec![3, 0, 0, 0, 0, 0, 0, 0, 0],
+            },
+        ];
+        let signed =
+            VersionedTransaction::from(solana_transaction::Transaction::new_signed_with_payer(
+                &instructions,
+                Some(&payer.pubkey()),
+                &[&payer],
+                Hash::new_unique(),
+            ));
+        assert_eq!(compute_budget(&signed), (Some(120_000), Some(0)));
+        assert_eq!(compute_budget(&transaction(10)), (None, None));
     }
 
     #[test]

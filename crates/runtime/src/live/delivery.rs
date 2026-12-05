@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use mtx_core::delivery::{AttemptResult, Observations, Trace, Transport};
 use serde::Deserialize;
 use tokio::time::Instant;
 
@@ -71,9 +72,50 @@ pub(super) enum Fate {
 
 #[async_trait]
 pub(super) trait Delivery: Sync {
+    fn trace(&self, trace: Trace);
+    fn feed_slot(&self) -> Option<u64>;
     async fn observe(&self) -> Result<Observation, String>;
     async fn is_valid(&self) -> Result<bool, String>;
     async fn submit(&self, via_rpc: bool) -> Result<(), String>;
+}
+
+/// Record the attempt before awaiting I/O. Cancellation leaves an explicit
+/// started attempt, never a fabricated rejection or successful transmission.
+pub(super) async fn attempt(
+    delivery: &impl Delivery,
+    number: u16,
+    via_rpc: bool,
+) -> Result<(), String> {
+    assert!((1..=16).contains(&number));
+    let transport = if via_rpc {
+        Transport::Rpc
+    } else {
+        Transport::Tpu
+    };
+    delivery.trace(Trace::AttemptStarted {
+        attempt: number,
+        transport,
+        feed_slot: delivery.feed_slot(),
+    });
+    let started = Instant::now();
+    let result = tokio::time::timeout(REQUEST_WITHIN, delivery.submit(via_rpc)).await;
+    let observed = match &result {
+        Ok(Ok(())) => AttemptResult::Accepted,
+        Ok(Err(_)) => AttemptResult::Rejected,
+        Err(_) => AttemptResult::TimedOut,
+    };
+    delivery.trace(Trace::AttemptFinished {
+        attempt: number,
+        transport,
+        result: observed,
+        diagnostic: match &result {
+            Ok(Err(error)) => Some(error.chars().take(256).collect()),
+            Err(_) => Some("request exceeded one-second deadline".into()),
+            Ok(Ok(())) => None,
+        },
+        elapsed_us: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+    });
+    result.map_err(|_| "delivery attempt timed out".to_string())?
 }
 
 /// Observe even after retries stop: an invalid hash does not rule out prior execution.
@@ -83,13 +125,26 @@ pub(super) async fn watch(delivery: &impl Delivery, config: DeliveryConfig) -> F
         "validated before transport starts"
     );
     let deadline = Instant::now() + Duration::from_millis(u64::from(config.deadline_ms));
-    match tokio::time::timeout_at(deadline, recover(delivery, config, deadline)).await {
-        Ok(fate) => fate,
-        Err(_) => Fate::Unknown("delivery deadline reached; execution remains unresolved".into()),
-    }
+    let mut counts = Observations::default();
+    let fate =
+        match tokio::time::timeout_at(deadline, recover(delivery, config, deadline, &mut counts))
+            .await
+        {
+            Ok(fate) => fate,
+            Err(_) => {
+                Fate::Unknown("delivery deadline reached; execution remains unresolved".into())
+            }
+        };
+    delivery.trace(Trace::ObservationSummary { counts });
+    fate
 }
 
-async fn recover(delivery: &impl Delivery, config: DeliveryConfig, deadline: Instant) -> Fate {
+async fn recover(
+    delivery: &impl Delivery,
+    config: DeliveryConfig,
+    deadline: Instant,
+    counts: &mut Observations,
+) -> Fate {
     // Initial submission already happened. Every later submission, including errors,
     // consumes a slot; an RPC timeout may still have transmitted the packet.
     let mut attempts = 1_u16;
@@ -102,15 +157,19 @@ async fn recover(delivery: &impl Delivery, config: DeliveryConfig, deadline: Ins
         }
         match tokio::time::timeout(REQUEST_WITHIN, delivery.observe()).await {
             Ok(Ok(Observation::Confirmed { slot, error })) => {
+                counts.confirmed += 1;
                 return match error {
                     Some(error) => Fate::Failed { slot, error },
                     None => Fate::Landed { slot },
                 };
             }
-            Ok(Ok(Observation::Processed)) => may_retry = false,
-            Ok(Ok(Observation::Missing)) | Ok(Err(_)) | Err(_) => {
-                // Missing or unavailable status is not proof of failure.
+            Ok(Ok(Observation::Processed)) => {
+                counts.processed += 1;
+                may_retry = false;
             }
+            Ok(Ok(Observation::Missing)) => counts.missing += 1,
+            Ok(Err(_)) => counts.status_errors += 1,
+            Err(_) => counts.status_timeouts += 1,
         }
         tokio::time::sleep(Duration::from_millis(u64::from(config.retry_ms))).await;
         if Instant::now() >= deadline {
@@ -125,16 +184,19 @@ async fn recover(delivery: &impl Delivery, config: DeliveryConfig, deadline: Ins
                     attempts += 1;
                     assert!(attempts <= config.attempts_max);
                     let via_rpc = config.rpc_fallback && attempts == 2;
-                    match tokio::time::timeout(REQUEST_WITHIN, delivery.submit(via_rpc)).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => {
+                    match attempt(delivery, attempts, via_rpc).await {
+                        Ok(()) => {}
+                        Err(error) => {
                             tracing::debug!(%error, attempts, "delivery attempt failed")
                         }
-                        Err(_) => tracing::debug!(attempts, "delivery attempt timed out"),
                     }
                 }
-                Ok(Ok(false)) => may_retry = false,
+                Ok(Ok(false)) => {
+                    counts.invalid_blockhash = true;
+                    may_retry = false;
+                }
                 Ok(Err(_)) | Err(_) => {
+                    counts.validity_errors += 1;
                     // Unknown validity suppresses this retry; continue observing.
                 }
             }
