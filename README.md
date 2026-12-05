@@ -19,8 +19,6 @@ and inspect how it behaves.
 > you are responsible for your deployment, trading decisions, and any resulting
 > losses.
 
-Design partner: [BlockRun](https://blockrun.ai).
-
 ## Strategy Research
 
 Install `mtx` from this checkout with [Rust](https://rustup.rs/) and
