@@ -30,11 +30,11 @@ In the plugin's configuration, beside `control.socket`:
 
 ```json
 "control": {
-  "socket": "/home/sol/mtx/control.sock",
-  "events": "/home/sol/mtx/events.sock",
-  "state": "/home/sol/mtx/strategies.json",
+  "socket": "/var/lib/mtx/control.sock",
+  "events": "/var/lib/mtx/events.sock",
+  "state": "/var/lib/mtx/strategies.json",
   "rpc_url": "http://127.0.0.1:8899",
-  "logs": "/home/sol/mtx/logs"
+  "logs": "/var/lib/mtx/logs"
 }
 ```
 
@@ -77,7 +77,7 @@ Beside them, what the runtime's speed depends on:
   No account, nothing sent but the subscription.
 - `watch` (none): markets watched without trading them, for a sidecar
   that surveys every market (`live::watching`):
-  `{"exchange": "/home/sol/mtx/exchange.json", "symbols": [], "every_slots": 25}`.
+  `{"exchange": "/var/lib/mtx/exchange.json", "symbols": [], "every_slots": 25}`.
   No symbols watches every market that trades now. Each market's accounts
   join the cache; a few are read each slot after the steps, so each is
   read once in `every_slots` (at least 5) and told as a `quote`, with its
@@ -105,7 +105,7 @@ Beside them, what the runtime's speed depends on:
   step's deadline, answered or not.
 - `lending` (none): lending obligations watched without touching them,
   for a sidecar that looks for liquidations (`live::lending`):
-  `{"market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF", "obligations": "/home/sol/mtx/obligations.json", "obligations_max": 2048, "every_slots": 1500}`.
+  `{"market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF", "obligations": "/var/lib/mtx/obligations.json", "obligations_max": 2048, "every_slots": 1500}`.
   The file names the obligations; `ops/agave/scan-obligations.py` writes
   it from one scan of the node (minutes on a node with no account index),
   the least healthy first. Each joins the cache with the reserves it
@@ -194,7 +194,7 @@ Measured on mainnet (mtx-alpha, Phoenix SOL, two shadow strategies), as
 | a command round trip, one connection each | 145 µs | 201 µs |
 | a component's load, from the code cache | 1–2 ms | |
 
-`mtx live --socket … watch --events /home/sol/mtx/events.sock` prints the
+`mtx live --socket … watch --events /var/lib/mtx/events.sock` prints the
 stream for a person (`--json` for the lines as sent), and `mtx live
 --socket … latency --events … --seconds 60` measures it, stage by stage,
 with command round trips.
@@ -307,50 +307,5 @@ Neither suite certifies pool strategies for live trading.
 
 ### Background leader discovery
 
-With the shared TPU transport, `control.tpu.leader_discovery` configures
-`schedule_refresh_ms` (default 30000), `clients_refresh_ms` (60000), and
-`stale_after_ms` (180000). Each refresh interval must be 1000..300000 ms;
-staleness must cover both intervals and be at most 900000 ms.
-
-One background task captures 512 slots through `getSlotLeaders` and up to
-16384 contacts through `getClusterNodes`. Requests have a five-second deadline
-and an 8 MiB response limit. Slot notifications only update the existing
-atomic feed slot. Discovery is independent of the blockhash cache and never
-runs an RPC from a transaction preparation or retry.
-
-`prepared` and `attempt_started` may carry `leader_context`: schedule capture
-time, the sampled feed slot, and bounded contiguous leader windows. Each
-window has an identity and optionally a `ClientObservation` containing the
-registered client enum, original `clientId`, exact version string, feature-set
-ID and capture time. These are RPC-reported observations, not verified binaries
-or active scheduler configurations. Missing fields, future clients and stale
-metadata remain unknown. A stale or uncovered schedule produces no context.
-The schedule describes observed leaders, not actual QUIC peer acknowledgments.
-
-Structured telemetry retains complete bounded schedule observations, changed
-client/version records and the membership of each successful client refresh.
-Operators must retain these logs to reconstruct historical attribution; this
-is not a new lossless WAL. Preparation and retry traces remain subject to the
-existing collection-gap rules. Discovery adds background RPC traffic, normally
-three calls per minute, independently of strategy and transaction counts.
-
-`mtx_core::leader::ClientBehavior` is the policy extension point. Its default
-`GenericClientBehavior` returns unknown ordering and no priority estimate.
-Source-pinned Agave central-queue, Firedancer normal-pack and Salsa models require an
-explicit source revision and scheduler, which discovery never infers from a
-version string. They model queue comparisons, not final block order, bundle
-auctions, admission, lock conflicts or transaction inclusion. Source evidence
-is recorded in [the validator study](../../ops/research/NOTES.md#validator-identity-and-queue-ordering-2026-12-05).
-
-`SalsaBehavior` recognizes only the reviewed HarmonicAgave source revision
-and an explicit `Scheduler::HarmonicSalsa` configuration with `Fifo`, `Fba`
-or `Mrev`. It exposes block-wait and vote-stage thresholds through
-`ClientBehavior::slot_stages`. Its ordering is `ExternalBlockEngine`, with no
-local priority score. The remote builder's auction implementation is not in
-the Salsa checkout. Gossip alone never activates this model.
-
-`JitoBehavior` requires the reviewed Jito revision and explicit `JitoCentral`
-or `JitoBundle` scheduler evidence. The central path models bank reward/cost
-priority. The bundle path reports local received-deque order and no priority
-score; it does not model the external auction or predict final block order.
-Discovery recognizes `JitoLabs` but never infers either path from that label.
+See [ADR 0003: leader observations and client behavior](../../docs/adr/0003-strategy-lifecycle.md#leader-observations-and-client-behavior)
+for discovery configuration, evidence semantics, client adapters and verification.

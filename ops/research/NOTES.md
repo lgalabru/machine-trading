@@ -1150,8 +1150,7 @@ still constrain selection. Our adapter preserves only this comparator's input
 domain and refuses zero or oversized costs. It does not invent a scalar score
 or a final-block ordering guarantee.
 
-Salsa is inspected at `07ca7751e83fb3c5c01aebafae5539cfb723ccf3` in
-`~/Coding/salsa`, cloned from `https://github.com/harmonic/salsa`.
+Salsa is inspected at [`07ca7751e83fb3c5c01aebafae5539cfb723ccf3`](https://github.com/harmonic/salsa/tree/07ca7751e83fb3c5c01aebafae5539cfb723ccf3).
 `version/src/client_ids.rs::this_client` reports `HarmonicAgave`, not a
 separate Salsa gossip identity. `harmonic-scheduler/src/config.rs` selects
 `fifo`, `fba` or `mrev`, with `fba` as the CLI default. `block_engine.rs`
@@ -1168,8 +1167,7 @@ work can execute concurrently; task order is not a final ledger-order promise.
 The Salsa adapter exposes these source-defined stage thresholds and the
 external-builder ordering category, without a fabricated scalar fee score.
 
-Jito is inspected at `411c96d44b1914b1aac7d5ab853ff34591ad8fb3` in
-`~/Coding/jito-solana`, fetched from `https://github.com/jito-foundation/jito-solana`.
+Jito is inspected at [`411c96d44b1914b1aac7d5ab853ff34591ad8fb3`](https://github.com/jito-foundation/jito-solana/tree/411c96d44b1914b1aac7d5ab853ff34591ad8fb3).
 `version/src/client_ids.rs::this_client` reports `JitoLabs`.
 `core/src/transaction_priority.rs` uses the same saturating reward-times-million
 over cost-plus-one expression as the pinned Agave implementation.
@@ -1192,9 +1190,5 @@ The runtime records upgrades and preserves unknown reported versions so later
 analysis can associate observations with a reviewed model. Source thresholds
 are not live observations of a remote leader's active stage.
 
-Default discovery costs three background requests per minute. Bodies are
-bounded to 8 MiB, contacts to 16384 and schedules to 512 slots. Send-time work
-is an Arc snapshot read and at most eight copied leader windows; it performs
-no RPC, decoding or registry maintenance. Retired snapshots have a bounded
-background reclamation queue, preventing map cleanup on a send's last read.
-These bounds are not a claim of improved landing rates.
+The current discovery architecture, limits and verification belong to
+[ADR 0003](../../docs/adr/0003-strategy-lifecycle.md#leader-observations-and-client-behavior).

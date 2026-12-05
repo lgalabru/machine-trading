@@ -83,10 +83,85 @@ fees, or widen authority. Unknown clients retain their original reported name.
 Harmonic variants remain separate identities rather than inheriting Agave or
 Firedancer ordering by ancestry.
 
-The [sidecar contract](../../specs/reference/sidecar.md#background-leader-discovery)
-owns limits and wire fields. The [source study](../../ops/research/NOTES.md#validator-identity-and-queue-ordering-2026-12-05)
-pins the implementation evidence. Discovery tests cover stale observations,
-client upgrades, malformed responses, bounded retirement and cancellation.
+### Capture flow and resource bounds
+
+With the shared TPU transport, `control.tpu.leader_discovery` configures
+`schedule_refresh_ms` (default 30000), `clients_refresh_ms` (60000), and
+`stale_after_ms` (180000). Each refresh interval must be 1000..300000 ms;
+staleness must cover both intervals and be at most 900000 ms.
+
+One background task captures 512 slots through `getSlotLeaders` and up to
+16384 contacts through `getClusterNodes`. Requests have a five-second deadline
+and an 8 MiB response limit. Slot notifications only update the existing
+atomic feed slot. Discovery is independent of the blockhash cache and never
+runs an RPC from a transaction preparation or retry.
+
+`prepared` and `attempt_started` may carry `leader_context`: schedule capture
+time, the sampled feed slot, and bounded contiguous leader windows. Each
+window has an identity and optionally a `ClientObservation` containing the
+registered client enum, original `clientId`, exact version string, feature-set
+ID and capture time. These are RPC-reported observations, not verified binaries
+or active scheduler configurations. Missing fields, future clients and stale
+metadata remain unknown. A stale or uncovered schedule produces no context.
+The schedule describes observed leaders, not actual QUIC peer acknowledgments.
+
+Structured telemetry retains complete bounded schedule observations, changed
+client/version records and the membership of each successful client refresh.
+Operators must retain these logs to reconstruct historical attribution; this
+is not a new lossless WAL. Preparation and retry traces remain subject to the
+existing collection-gap rules. Discovery adds background RPC traffic, normally
+three calls per minute, independently of strategy and transaction counts.
+
+`mtx_core::leader::ClientBehavior` is the policy extension point. Its default
+`GenericClientBehavior` returns unknown ordering and no priority estimate.
+Source-pinned Agave central-queue, Firedancer normal-pack and Salsa models require an
+explicit source revision and scheduler, which discovery never infers from a
+version string. They model queue comparisons, not final block order, bundle
+auctions, admission, lock conflicts or transaction inclusion. Source evidence
+is recorded in [the validator study](../../ops/research/NOTES.md#validator-identity-and-queue-ordering-2026-12-05).
+
+`SalsaBehavior` recognizes only the reviewed HarmonicAgave source revision
+and an explicit `Scheduler::HarmonicSalsa` configuration with `Fifo`, `Fba`
+or `Mrev`. It exposes block-wait and vote-stage thresholds through
+`ClientBehavior::slot_stages`. Its ordering is `ExternalBlockEngine`, with no
+local priority score. The remote builder's auction implementation is not in
+the Salsa checkout. Gossip alone never activates this model.
+
+`JitoBehavior` requires the reviewed Jito revision and explicit `JitoCentral`
+or `JitoBundle` scheduler evidence. The central path models bank reward/cost
+priority. The bundle path reports local received-deque order and no priority
+score; it does not model the external auction or predict final block order.
+Discovery recognizes `JitoLabs` but never infers either path from that label.
+
+### Why this stays separate from blockhash refresh
+
+Blockhash validity and validator metadata have different deadlines and failure
+modes. Sharing the transport's lifetime and feed-slot observation avoids a
+second per-strategy service, while an independent task prevents a slow contact
+refresh from delaying blockhash maintenance. The default three requests per
+minute do not increase with the number of strategies or submissions.
+
+The client models describe reviewed source behavior, not live configuration
+attestation. Keeping `Unknown` as the default avoids applying a parent's
+scheduler to a fork or confusing an external auction with a local queue.
+Private operators supply any additional evidence and bidding policy. This
+infrastructure does not change fees, select routes or authorize trades.
+
+### Implementation and verification
+
+[`leader.rs`](../../crates/core/src/leader.rs) owns client identities, scheduler
+enums and behavior adapters. The
+[`discovery service`](../../crates/runtime/src/live/leaders/mod.rs) owns snapshot
+publication and freshness, with bounded RPC decoding in
+[`rpc.rs`](../../crates/runtime/src/live/leaders/rpc.rs).
+
+Run `cargo test -p mtx-core leader::tests` for source-model selection,
+unknown evidence, bundle separation and integer arithmetic boundaries.
+Run `cargo test -p mtx-runtime --features live --lib live::leaders` for fake-clock
+cadence, cancellation, stale evidence, malformed responses and bounded retirement.
+The cadence test makes 120,000 cached lookups over two simulated minutes and
+expects five schedule requests and three contact requests, including startup.
+These tests establish bounded observation behavior, not better landing rates.
 
 ## Ownership and limitations
 
