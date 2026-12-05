@@ -12489,7 +12489,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "surfpool-core"
 version = "1.7.0"
-source = "git+https://github.com/solana-foundation/surfpool?rev=af11511f92ceabdb828aaf58c5af03c756f6d41f#af11511f92ceabdb828aaf58c5af03c756f6d41f"
+source = "git+https://github.com/solana-foundation/surfpool?rev=001a0d797ec06005931b3dbd1d30c09601c70003#001a0d797ec06005931b3dbd1d30c09601c70003"
 dependencies = [
  "agave-feature-set",
  "agave-geyser-plugin-interface 4.3.2",
@@ -12591,7 +12591,7 @@ dependencies = [
 [[package]]
 name = "surfpool-db"
 version = "1.7.0"
-source = "git+https://github.com/solana-foundation/surfpool?rev=af11511f92ceabdb828aaf58c5af03c756f6d41f#af11511f92ceabdb828aaf58c5af03c756f6d41f"
+source = "git+https://github.com/solana-foundation/surfpool?rev=001a0d797ec06005931b3dbd1d30c09601c70003#001a0d797ec06005931b3dbd1d30c09601c70003"
 dependencies = [
  "diesel",
  "diesel-dynamic-schema",
@@ -12603,7 +12603,7 @@ dependencies = [
 [[package]]
 name = "surfpool-sdk"
 version = "1.7.0"
-source = "git+https://github.com/solana-foundation/surfpool?rev=af11511f92ceabdb828aaf58c5af03c756f6d41f#af11511f92ceabdb828aaf58c5af03c756f6d41f"
+source = "git+https://github.com/solana-foundation/surfpool?rev=001a0d797ec06005931b3dbd1d30c09601c70003#001a0d797ec06005931b3dbd1d30c09601c70003"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -12633,7 +12633,7 @@ dependencies = [
 [[package]]
 name = "surfpool-types"
 version = "1.7.0"
-source = "git+https://github.com/solana-foundation/surfpool?rev=af11511f92ceabdb828aaf58c5af03c756f6d41f#af11511f92ceabdb828aaf58c5af03c756f6d41f"
+source = "git+https://github.com/solana-foundation/surfpool?rev=001a0d797ec06005931b3dbd1d30c09601c70003#001a0d797ec06005931b3dbd1d30c09601c70003"
 dependencies = [
  "agave-feature-set",
  "anchor-lang-idl",
