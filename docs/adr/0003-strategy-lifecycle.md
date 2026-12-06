@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-05
+Updated: 2026-12-06
 
 ## Scope and decision
 
@@ -239,6 +239,57 @@ HTTP byte preservation, redirect and oversized-response rejection, fee rounding,
 conversion bounds, stale observations and compute-margin limits. These are
 correctness tests, not evidence of profitable mainnet execution.
 
+## Operator extensions: feed sources, routes and senders
+
+How early chain data arrives and how signed transactions reach a leader decide
+whether a same-slot strategy is on time, and operators improve both with
+infrastructure they may not publish. The runtime therefore takes three kinds of
+extension, linked into an operator's own build of the plugin: mtx's behavior is
+the default of each, and an operator may add to it or replace it.
+
+- **`FeedSource`** (`live::sources`) hands chain events to the same bounded feed
+  as the geyser callbacks, through a `SourceFeed` that sends as the source's
+  index and only what its `Provides` declares (slots and blocks, transactions
+  for the tape). Account writes stay geyser-only: another source's writes carry
+  no validator write version to order them against replay, and a source that
+  declares them is refused at start. Slot clocks keep the first notice of each
+  stage and the source that won it, and count first-shred wins per source, so
+  a faster source moves `SlotArrival` and the shred tip and nothing else. A
+  source shares the feed's bound and drop counter: its drops pause trading like
+  any other. At most four.
+- **`TransactionRoute`** (`live::routes`) is one path to a leader. The TPU, the
+  node's RPC, an independent RPC and Jito are mtx's; an operator registers up to
+  eight more, traced as `Transport::Operator(index)` with their labels kept out
+  of the event protocol. A route receives `SignedWire`, the signed transaction
+  and its bytes, and a `RouteContext`; it never sees a key.
+- **`TransactionSender`** (`live::sender`) is the whole policy: the first
+  broadcast, a followup it leaves beside the receipt watch, and each retry on
+  mtx's cadence. mtx's `RoutePolicy` takes a primary, a fallback on refusal,
+  hedges raced after admission and a route per retry, from `control.tpu.routes`
+  or, without it, from the `delivery` flags exactly as before. `control.tpu.sender`
+  replaces it with an operator's.
+
+What protects funds stays outside every extension. Risk admission and the
+mandate run before any sender is called. Signing stays in mtx: senders and
+routes handle `Outgoing` and `SignedWire`, never a keypair, and can't change
+the bytes. Every call into a sender is bounded (`SENDER_CALL_WITHIN`), every
+route call by the request timeout and the broadcast window, and attempt numbers
+by `delivery.attempts_max`. The receipt watch reads the chain on its own and
+decides the fate, and risk reconciliation reads receipts independently of
+whichever sender or route was used.
+
+Extensions are linked at build time, because Rust trait objects have no stable
+ABI across separately built libraries. `mtx-geyser` exposes `export_plugin!`,
+which exports `_create_plugin` around a factory
+`fn(&mut Extensions, &serde_json::Value) -> Result<(), String>`. An operator's
+`cdylib` crate depends on `mtx-geyser` with default features off (so mtx's own
+export is left out) and keeps its code, endpoints and credentials in its own
+repository. The plugin file's top-level `extensions` object is handed to the
+factory unread; secrets belong in files or the environment it names. mtx's own
+build exports the same macro with an empty factory, so nothing changes for a
+plain deployment. `crates/geyser/examples/operator.rs` is a synthetic operator
+build with a route, a sender and a source.
+
 ## Ownership and limitations
 
 The [risk design](0004-mandate-and-authority.md) owns admission semantics.
@@ -253,6 +304,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | --- | --- |
 | SDK and component host | [`kit`](../../crates/kit/src/lib.rs), [`host`](../../crates/runtime/src/host.rs) |
 | Live control and strategy hosting | [`control`](../../crates/core/src/control.rs), [`strategies`](../../crates/runtime/src/live/strategies.rs) |
+| Operator extensions | [`extensions`](../../crates/runtime/src/live/extensions.rs), [`sources`](../../crates/runtime/src/live/sources.rs), [`routes`](../../crates/runtime/src/live/routes.rs), [`sender`](../../crates/runtime/src/live/sender.rs), [`export_plugin!`](../../crates/geyser/src/lib.rs), [example](../../crates/geyser/examples/operator.rs) |
 | Durable risk and receipt storage | [`risk`](../../crates/runtime/src/live/risk/mod.rs), [`store`](../../crates/runtime/src/live/risk/store.rs) |
 | Inventory transitions | [`inventory_cycle`](../../crates/core/src/inventory_cycle/mod.rs) |
 | Exact setup/recovery interfaces | [Execution contracts](../../specs/contracts/live-execution.md) |
@@ -265,6 +317,12 @@ receipts; and restart with interrupted or corrupted state. Run `just risk-check`
 for shared policy and runtime checks. `just risk-validator-check` requires the
 local validator setup. `just geyser-parity` compares the plugin and grader on
 local snapshots; it does not establish a private operator's deployment readiness.
+Extension tests cover the flags' plan reproducing the old roles, plan bounds and
+unknown routes, hedges claiming attempts, fallback and refusal, an operator
+sender replacing the default only when chosen, undeclared and account-bearing
+sources, first-shred attribution, a runtime stopping with a source still
+running, and the example plugin's export and load
+(`cargo test -p mtx-geyser --features operator-example --example operator`).
 
 ## Trade-offs and evolution
 

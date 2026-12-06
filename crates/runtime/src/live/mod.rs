@@ -138,6 +138,18 @@ impl Config {
         serde_json::from_value(mtx).map_err(|e| format!("{}: mtx: {e}", path.display()))
     }
 
+    /// The plugin file's `extensions` object, unread, for an operator's
+    /// build (`docs/rfd/0006`): `null` without one.
+    pub fn plugin_extensions(path: &Path) -> Result<serde_json::Value, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut file: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(file
+            .get_mut("extensions")
+            .map(serde_json::Value::take)
+            .unwrap_or_default())
+    }
+
     fn readers(&self) -> Result<Vec<PerpReader>, String> {
         if self.markets.len() > MARKETS_MAX {
             return Err(format!(
