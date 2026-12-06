@@ -109,6 +109,7 @@ impl TakingGuard {
             Action::Book(mtx_kit::BookAction::PostOnly { .. })
             | Action::Book(mtx_kit::BookAction::CancelAll)
             | Action::Book(mtx_kit::BookAction::Cancel { .. })
+            | Action::Cycle { .. }
             | Action::Rfq(mtx_kit::RfqAction::Respond { .. })
             | Action::Pool(mtx_kit::PoolAction::Swap { .. })
             | Action::Pool(mtx_kit::PoolAction::AddLiquidity { .. })
