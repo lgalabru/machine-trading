@@ -3,6 +3,7 @@
 //! This supplements mandate enforcement. It does not value positions or
 //! authorize pool trading. One state file is owned by one runtime process.
 mod accounting;
+mod atomic;
 mod cycles;
 mod evidence;
 mod execution;
@@ -16,6 +17,7 @@ mod migration;
 mod roundtrip;
 mod staged;
 mod store;
+pub use atomic::AtomicPlan;
 pub use staged::InventoryPlan;
 #[cfg(test)]
 mod tests;
@@ -74,6 +76,8 @@ fn validate_config(config: &Config) -> Result<(), String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    atomic: Option<mtx_core::roundtrip::receipt::Contract>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expiry_proof: Option<mtx_kit::chain::expiry::Proof>,
     #[serde(default)]
@@ -142,6 +146,8 @@ enum Event {
         duration_ms: u64,
     },
     Reserve {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        atomic: Option<mtx_core::roundtrip::receipt::Contract>,
         #[serde(default)]
         at_ms: u64,
         #[serde(default)]
@@ -188,6 +194,7 @@ enum Event {
 
 /// One shared authority, including all strategies and all transports.
 pub struct Authority {
+    staged_atomic: BTreeMap<Pubkey, (String, AtomicPlan)>,
     staged_inventory: BTreeMap<Pubkey, (String, InventoryPlan)>,
     pub balances: Option<mtx_kit::chain::inventory::service::Service>,
     serial_wallets: BTreeMap<Pubkey, mtx_core::roundtrip::Policy>,
@@ -228,6 +235,7 @@ impl Authority {
             store.checkpoint(&serde_json::to_vec(&state).map_err(|e| e.to_string())?)?;
         }
         Ok(Arc::new(Mutex::new(Self {
+            staged_atomic: BTreeMap::new(),
             staged_inventory: BTreeMap::new(),
             state,
             store,
@@ -275,6 +283,7 @@ impl Authority {
         )?;
         let roundtrip = self.next_roundtrip(wallet, super::roundtrip::now_ms()?)?;
         self.persist(Event::Reserve {
+            atomic: None,
             at_ms: super::roundtrip::now_ms()?,
             inventory: None,
             roundtrip,
@@ -293,7 +302,7 @@ impl Authority {
     fn reconcile(&mut self, signature: Signature, fee: u64) -> Result<(), String> {
         let key = signature.to_string();
         let record = self.state.records.get(&key).ok_or("unreserved receipt")?;
-        if self.state.cycles.contains_key(&record.wallet) {
+        if self.state.cycles.contains_key(&record.wallet) || record.atomic.is_some() {
             return Err("inventory requires a complete accounting settlement".into());
         }
         if let Some(paid) = record.fee_paid_lamports {
@@ -480,6 +489,7 @@ impl State {
                 registered_ms,
             } => self.register_cycle(strategy, policy, opening, registered_ms),
             Event::Reserve {
+                atomic,
                 at_ms,
                 inventory,
                 roundtrip,
@@ -492,6 +502,15 @@ impl State {
                 fee,
                 balance_lamports,
             } => {
+                if let Some(contract) = &atomic {
+                    if inventory.is_some() || !matches!(purpose, exits::Purpose::Orders) {
+                        return Err("atomic settlement conflicts with admission profile".into());
+                    }
+                    let run = roundtrip
+                        .as_ref()
+                        .ok_or("atomic settlement requires durable run limits")?;
+                    run.check_contract(&wallet, contract)?;
+                }
                 let cycle = self.reserved_cycle(
                     &wallet,
                     &strategy,
@@ -527,6 +546,10 @@ impl State {
                     },
                     fee,
                 )?;
+                self.records
+                    .get_mut(&signature.to_string())
+                    .expect("reserved signature")
+                    .atomic = atomic;
                 self.ensure_execution(&signature.to_string(), at_ms);
                 if let Some(cycle) = cycle {
                     self.cycles.insert(wallet.to_string(), cycle);
@@ -534,11 +557,9 @@ impl State {
                 Ok(())
             }
             Event::Receipt { signature, fee } => {
-                if self
-                    .records
-                    .get(&signature)
-                    .is_some_and(|record| self.cycles.contains_key(&record.wallet))
-                {
+                if self.records.get(&signature).is_some_and(|record| {
+                    self.cycles.contains_key(&record.wallet) || record.atomic.is_some()
+                }) {
                     return Err("inventory cannot settle from fee-only evidence".into());
                 }
                 if !self.records.contains_key(&signature) {
@@ -652,6 +673,7 @@ impl State {
         self.records.insert(
             signature.to_string(),
             Record {
+                atomic: None,
                 expiry_proof: None,
                 settlement_digest: None,
                 digest: identity.digest,
@@ -770,6 +792,19 @@ impl State {
         }
         for (signature, record) in &self.records {
             self.validate_expiry(signature, record)?;
+            if let Some(contract) = &record.atomic {
+                let run = self
+                    .roundtrip_runs
+                    .get(&record.wallet)
+                    .ok_or("atomic receipt missing run limits")?;
+                run.check_contract(&record.wallet, contract)?;
+                if record.fee_paid_lamports.is_some()
+                    && record.settlement_digest.is_none()
+                    && record.expiry_proof.is_none()
+                {
+                    return Err("atomic route lacks complete settlement or expiry evidence".into());
+                }
+            }
             if matches!(record.purpose, exits::Purpose::HostExit) && config.exit_reserve.is_none() {
                 return Err("exit record without an authorized reserve".into());
             }
