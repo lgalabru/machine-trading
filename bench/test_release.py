@@ -46,7 +46,7 @@ class ReleaseTests(unittest.TestCase):
         paths = ["bench/release.toml", "crates/cli/Cargo.toml", "Justfile", "rust-toolchain",
                  "bench/ci/Dockerfile", "bench/image/Dockerfile", ".github/workflows/ci.yml",
                  ".github/workflows/release.yml", "bench/tasks/dataset.toml",
-                 "bench/harbor/leaderboard-17.json"]
+                 "bench/harbor/leaderboard-0.18.json"]
         for pattern in ["*/task.toml", "*/environment/Dockerfile", "*/tests/Dockerfile"]:
             paths.extend(str(path.relative_to(ROOT)) for path in (ROOT / "bench/tasks").glob(pattern))
         with tempfile.TemporaryDirectory() as folder:
@@ -55,22 +55,22 @@ class ReleaseTests(unittest.TestCase):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / path, target)
-            self.assertEqual(release.check(root), "17.0.0")
+            self.assertEqual(release.check(root), "0.18.0")
             # A semantic minor release must not select leaderboard-0.json.
             for name in paths:
                 path = root / name
-                path.write_text(path.read_text().replace('17.0.0', '0.18.0'))
-            self.assertEqual(release.check(root), '0.18.0')
+                path.write_text(path.read_text().replace('0.18.0', '0.19.0'))
+            self.assertEqual(release.check(root), '0.19.0')
             for name in paths:
                 shutil.copyfile(ROOT / name, root / name)
             mismatches = [
-                ("bench/release.toml", "bench/harbor/leaderboard-17.json", "../outside.json"),
-                ("crates/cli/Cargo.toml", "17.0.0", "0.1.0"),
-                ("bench/tasks/dataset.toml", "17.0.0", "0.14.0"),
-                ("bench/tasks/backrun-sol-usdc/task.toml", ":17.0.0-", ":0.14.0-"),
+                ("bench/release.toml", "bench/harbor/leaderboard-0.18.json", "../outside.json"),
+                ("crates/cli/Cargo.toml", "0.18.0", "0.1.0"),
+                ("bench/tasks/dataset.toml", "0.18.0", "0.14.0"),
+                ("bench/tasks/backrun-sol-usdc/task.toml", ":0.18.0-", ":0.14.0-"),
                 ("bench/image/Dockerfile", "rust:1.97.1", "rust:1.96.0"),
                 (".github/workflows/ci.yml", "harbor==0.25.0", "harbor==0.24.0"),
-                ("bench/harbor/leaderboard-17.json", "17.0.0", "0.15.0"),
+                ("bench/harbor/leaderboard-0.18.json", "0.18.0", "0.15.0"),
             ]
             for name, before, after in mismatches:
                 with self.subTest(name=name):

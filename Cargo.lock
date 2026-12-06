@@ -5655,7 +5655,7 @@ dependencies = [
 
 [[package]]
 name = "mtx-cli"
-version = "17.0.0"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "axum",
