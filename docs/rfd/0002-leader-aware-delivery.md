@@ -15,6 +15,24 @@ blockhash lifetime. Keep shared admission below every transport. Record route,
 slot, fee evidence, final outcome and latency. Keep protocol-specific leader
 knowledge outside the generic accounting state machine.
 
+### Route by the leader's client
+
+The leader context already carries each leader's gossip client id. Validator
+clients take in transactions in very different ways, so one route for all
+leaders is wrong for most of them. Findings from reading each client (below)
+suggest a sender policy keyed on the client id:
+
+| Client id (gossip) | Way in | Ordering | Route to use |
+| --- | --- | --- | --- |
+| Agave (3) | own QUIC TPU, stake-weighted QoS | reward ÷ estimated cost, greedy | direct QUIC, staked identity, tight CU |
+| Firedancer (5) / Frankendancer | own QUIC or UDP TPU, no stake weighting | reward ÷ cost treap | direct QUIC, sent early, tight CU and data size |
+| Jito (1) | gossip TPU is a relayer; own TPU dropped | bundles first-in-first-out, atomic | bundle with in-transaction tip via block engine |
+| Agave BAM (6), FireBAM (12) | gossip TPU is a BAM node; own TPU and block-engine bundles dropped | whatever the BAM node sends | BAM-aware submission, reverting batch |
+| Harmonic (9, 10, 11) | gossip TPU is Harmonic's relayer | Harmonic's builder streams the block | via the advertised relayer or builder; Jito-layout tips |
+
+The routes `live::tpu` uses today (QUIC to the leaders' gossip addresses, a
+plain transaction to Jito, an RPC hedge) fit only the first two rows.
+
 ## Open questions
 
 - Does a new route improve finalized landing under realistic contention?
@@ -22,6 +40,13 @@ knowledge outside the generic accounting state machine.
 - How stale can leader and fee observations be? Inject stale/missing evidence
   and define refusal behavior before enabling the route.
 - Which client behavior is pinned? Link exact upstream revisions in the study.
+
+- Does routing by client id raise landing per leader class? Compare the
+  per-class landing rate and slot delay before and after, using delivery
+  traces with the leader's client recorded.
+- How do BAM nodes and Harmonic's builder order plain transactions against
+  bundles? Their code is not public; this needs their documentation or
+  measured inclusion position.
 
 ## Risks
 
@@ -34,3 +59,37 @@ without improving landing; rebuilding signed payloads can duplicate exposure.
 transaction retry and conservative unresolved accounting. The dated client
 studies remain in [research evidence](../../ops/research/NOTES.md). This proposal
 does not authorize a new funded route.
+
+2026-12-06: Read the transaction ingress of Agave (67e3306a94), Firedancer
+(439e17fb7), Jito-Solana (411c96d44b) and Harmonic's Agave fork, salsa
+(07ca7751e8). Facts that bear on a sender:
+
+- **No forwarding.** A stock Agave validator forwards only with
+  `--staked-nodes-overrides` and only packets from staked senders. Firedancer
+  has no forwarding code. A transaction that misses its leader is lost.
+- **Agave.** Unstaked senders share a smaller connection pool, per IP. Over
+  the per-peer rate, the server stalls the stream, and tpu-client-next drops
+  silently when its worker channel is full. Priority is reward ÷ estimated
+  cost, where cost includes the requested CU limit and loaded-account data.
+  Leaders buffer from about a slot before their window. Scheduling budget
+  ramps over 350 ms of the slot.
+- **Firedancer.** No stake weighting. Pack ranks by rewards ÷ cost; an unset
+  loaded-accounts-data-size limit adds 16,384 to cost. Transactions are held
+  until their blockhash expires; one with a blockhash the leader hasn't
+  replayed yet is parked. Production stops about 56 ms before slot end.
+- **Jito.** While a relayer or BAM node is advertised, packets to the
+  validator's own TPU are dropped. Bundles (at most 5 transactions) are atomic
+  and charge nothing when they revert, and they take contended accounts ahead
+  of banking. Tips go to 8 tip accounts; a transaction must not reference the
+  tip payment program.
+- **BAM.** Only batches from the BAM node execute; direct TPU traffic and
+  block-engine bundles are not scheduled while it is connected.
+- **Harmonic.** The scheduler executes blocks streamed from Harmonic's block
+  engine in the builder's order; direct TPU packets only land in a fallback
+  block built if none arrives by 75% of the slot. Tips use Jito's layout.
+
+Senders gain from: fresh gossip TPU addresses (never cached IPs), warm
+connections to the next leaders, a fanout of 1–2 aimed at the current
+leader, a tight CU limit and a loaded-accounts-data-size limit, and no
+identical resends (all clients dedup by signature).
+
