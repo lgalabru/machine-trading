@@ -26,7 +26,7 @@ first change if replay falls behind.
 | Agave | v4.4.1, the latest stable on 2026-11-20 |
 | Its Rust | 1.98.1 (`rust-toolchain.toml` at the tag) |
 | Its plugin interface | `agave-geyser-plugin-interface` 5.0.0 |
-| The plugin's build | `-p mtx-geyser --no-default-features --features agave-4-4`, with rustc 1.98.1 |
+| The plugin's build | `-p mtx-geyser --no-default-features --features agave-4-4,plugin`, with rustc 1.98.1 |
 
 The plugin's default feature, `agave-4-3`, is surfpool's interface (4.3.2),
 for the bench's tests. A trait object crosses between validator and
