@@ -447,7 +447,8 @@ async fn pyth_accounts_are_layered_onto_the_perps_snapshot_without_touching_it()
         let update = PriceUpdate::decode(&data).unwrap();
         assert!(update.price().unwrap() > Decimal::ZERO, "{}", source.name);
     }
-    // Nothing but the nine accounts was added.
+    remove_restored_features(&mut a);
+    // Only the nine feeds and the verified runtime features were added.
     let extra: Vec<_> = a.keys().filter(|k| !before.contains_key(*k)).collect();
     assert!(extra.is_empty(), "unexpected accounts {extra:?}");
 
@@ -536,4 +537,38 @@ async fn a_layered_pyth_feed_is_driven_stale_and_wide_on_an_nvda_session_world()
         "the path's drop lands"
     );
     std::fs::remove_dir_all(&tmp).ok();
+}
+
+fn remove_restored_features(accounts: &mut serde_json::Map<String, serde_json::Value>) {
+    use base64::Engine;
+    // Surfpool now restores three feature accounts absent from this older
+    // snapshot. Pin their identities and activation data rather than allowing
+    // arbitrary additions or filtering all Feature-owned accounts.
+    for (address, activation_slot) in [
+        (
+            "7VgiehxNxu53KdxgLspGQY8myE6f7UokaWa4jsGcaSz",
+            0x1c389c00_u64,
+        ),
+        (
+            "CR3dVN2Yoo95Y96kLSTaziWDAQT2MNEpiWh5cqVq2pNE",
+            0x1c3f3380_u64,
+        ),
+        (
+            "A1pengvuM6JEcyNuTnMqepBKhwHE3N6PmUrdATGawhJS",
+            0x1b65ac00_u64,
+        ),
+    ] {
+        let account = accounts.remove(address).expect("restored feature account");
+        assert_eq!(
+            account["owner"],
+            "Feature111111111111111111111111111111111111"
+        );
+        assert_eq!(account["executable"], false);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(account["data"].as_str().unwrap())
+            .unwrap();
+        let mut expected = vec![1];
+        expected.extend_from_slice(&activation_slot.to_le_bytes());
+        assert_eq!(bytes, expected, "{address} activation changed");
+    }
 }
