@@ -32,6 +32,16 @@ account/fill measurements and known limits, including valuation treatment of
 unsettled funding. Do not assume a generic economic definition is fully measured
 by every adapter.
 
+## Snapshot instruction compatibility
+
+Snapshot programs keep their original identity. Surfpool tries the current funding
+instruction first. When no clamp or divisor is requested, it may try the older
+encoding in a fresh local sandbox. At most two attempts run, and only successful
+writes are applied. Explicit new fields disable fallback, including zero values.
+The `informed_boundary` regression exercises the older benchmark program; Surfpool
+also tests the current program. We do not upgrade snapshot binaries or refresh
+benchmark expectations to work around an instruction-format mismatch.
+
 ## End-to-end flow
 
 1. A task or Studio workspace selects a snapshot, symbol, mandate and scenario.
