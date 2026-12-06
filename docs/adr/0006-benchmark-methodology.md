@@ -35,6 +35,16 @@ identity and attempt counts define comparability. Real protocol programs run
 against controlled market paths, synthetic actors and modeled delivery.
 Calibration constrains those models; it does not eliminate model risk.
 
+## Scenario timing
+
+MTX override offsets count from registration. Surfpool anchors a scenario at
+the next producible slot, so the adapter subtracts one from positive offsets.
+Offset zero also targets that next slot. Impact scripts explicitly start at
+relative slot zero and translate their elapsed time to the same schedule.
+The offline `scenario_timing` regression checks the actual account balances
+after each produced slot. We do not refresh benchmark digests to conceal a
+scheduling change.
+
 ## Scoring and uncertainty
 
 No-op, reference and informed strategies define the scale at 0, 0.5 and 1 before

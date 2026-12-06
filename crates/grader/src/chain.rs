@@ -22,7 +22,8 @@ pub fn call(rpc: &RpcClient, method: &'static str, params: Value) -> Result<Valu
     Ok(rpc.send(RpcRequest::Custom { method }, params)?)
 }
 
-/// One account override in a Surfpool scenario, applied `slot` slots after registration.
+/// One account override, applied `slot` slots after registration.
+/// Zero means the next producible slot, like one; a produced bank cannot change.
 pub struct Override {
     pub template_id: &'static str,
     pub account: Pubkey,
@@ -37,8 +38,8 @@ pub fn register_scenario(rpc: &RpcClient, name: &str, overrides: Vec<Override>) 
 
 /// A scenario with scripts: Lua the surfnet calls every slot, which reads
 /// the chain and queues overrides (Surfpool's scenario scripts). Their
-/// intervals count from the slot the scenario is registered at, as the
-/// overrides' slots do.
+/// intervals count from the next producible slot, Surfpool's scenario base.
+/// Override offsets retain MTX's registration-slot origin.
 pub fn register_scripted_scenario(
     rpc: &RpcClient,
     name: &str,
@@ -53,7 +54,9 @@ pub fn register_scripted_scenario(
                 "templateId": o.template_id,
                 "account": { "pubkey": o.account.to_string() },
                 "values": o.values,
-                "scenarioRelativeSlot": o.slot,
+                // Surfpool anchors at the next slot. Preserve the grader's
+                // registration-relative schedule; zero also means next slot.
+                "scenarioRelativeSlot": o.slot.saturating_sub(1),
                 "enabled": true,
                 "fetchBeforeUse": false,
                 "label": o.label,
