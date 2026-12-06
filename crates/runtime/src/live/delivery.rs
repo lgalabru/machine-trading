@@ -101,6 +101,15 @@ pub(super) trait Delivery: Sync {
     async fn observe(&self) -> Result<Observation, String>;
     async fn is_valid(&self) -> Result<bool, String>;
     async fn submit(&self, via_rpc: bool) -> Result<(), String>;
+    /// Retry `attempt` (from 2): mtx's own choice of route unless the send's
+    /// policy says otherwise.
+    async fn rebroadcast(&self, attempt: u16, config: DeliveryConfig) -> Result<(), String>
+    where
+        Self: Sized,
+    {
+        let via_rpc = config.rpc_fallback && attempt == 2;
+        self::attempt(self, attempt, via_rpc).await
+    }
     async fn submit_route(&self, transport: Transport, _attempt: u16) -> Result<(), String> {
         match transport {
             Transport::Tpu => self.submit(false).await,
@@ -169,6 +178,7 @@ pub(super) async fn attempt_route(
 
 /// Supplemental routes begin together after TPU queue admission. Their latency
 /// must not postpone receipt observation or later bounded retries.
+#[cfg(test)]
 pub(super) async fn hedge_routes(
     delivery: &impl Delivery,
     rpc: Transport,
@@ -186,20 +196,32 @@ pub(super) async fn hedge_routes(
     }
 }
 
+#[cfg(test)]
 pub(super) async fn watch_hedged(
     delivery: &impl Delivery,
     config: DeliveryConfig,
     rpc: Transport,
     jito: bool,
 ) -> Fate {
-    let hedges = hedge_routes(delivery, rpc, jito);
+    let hedges = async {
+        if let Err(error) = hedge_routes(delivery, rpc, jito).await {
+            tracing::debug!(%error, "independent routes did not acknowledge");
+        }
+    };
+    watch_beside(delivery, config, hedges).await
+}
+
+/// Watch for the receipt while `beside` (a sender's followup) runs: it never
+/// delays the watch, and is dropped once the fate is known.
+pub(super) async fn watch_beside(
+    delivery: &impl Delivery,
+    config: DeliveryConfig,
+    beside: impl std::future::Future<Output = ()>,
+) -> Fate {
     let observation = watch(delivery, config);
-    tokio::pin!(hedges, observation);
+    tokio::pin!(beside, observation);
     tokio::select! { biased;
-        result = &mut hedges => {
-            if let Err(error) = result { tracing::debug!(%error, "independent routes did not acknowledge"); }
-            observation.await
-        },
+        () = &mut beside => observation.await,
         fate = &mut observation => fate,
     }
 }
@@ -279,8 +301,7 @@ async fn recover(
                     }
                     attempts += 1;
                     assert!(attempts <= config.attempts_max);
-                    let via_rpc = config.rpc_fallback && attempts == 2;
-                    match attempt(delivery, attempts, via_rpc).await {
+                    match delivery.rebroadcast(attempts, config).await {
                         Ok(()) => {}
                         Err(error) => {
                             tracing::debug!(%error, attempts, "delivery attempt failed")

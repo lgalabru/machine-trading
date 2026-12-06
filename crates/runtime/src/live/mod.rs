@@ -33,6 +33,7 @@ pub mod retry;
 pub mod risk;
 pub mod roundtrip;
 pub mod routes;
+pub mod sender;
 pub mod session;
 pub mod setup;
 pub mod shadow;
