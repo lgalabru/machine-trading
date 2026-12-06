@@ -16,12 +16,24 @@ crate-type = ["cdylib", "rlib"]
 # surfpool, as the workspace pins it, is on 4.3.2 (the default, for the
 # bench's tests); Agave v4.4 validators on 5.0.0, built with rustc 1.98.1
 # (ops/agave).
-default = ["agave-4-3"]
+default = ["agave-4-3", "plugin"]
 agave-4-3 = ["dep:agave-geyser-plugin-interface"]
 agave-4-4 = ["dep:agave-geyser-plugin-interface-5"]
+# Export mtx's own plugin, with no operator extensions. An operator's crate
+# turns default features off and exports its own with `export_plugin!`
+# (docs/rfd/0006): one `_create_plugin` a library.
+plugin = []
+# Builds the synthetic operator example in place of mtx's own plugin.
+operator-example = []
+
+[[example]]
+name = "operator"
+crate-type = ["cdylib"]
+required-features = ["operator-example"]
 
 [dependencies]
 agave-geyser-plugin-interface = { version = "=4.3.2", default-features = false, optional = true }
 agave-geyser-plugin-interface-5 = { package = "agave-geyser-plugin-interface", version = "=5.0.0", default-features = false, optional = true }
 mtx-core.workspace = true
+serde_json.workspace = true
 mtx-runtime = { workspace = true, features = ["live"] }

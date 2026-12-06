@@ -1,6 +1,11 @@
 //! Transport observations, never proof that a transaction executed.
 use serde::{Deserialize, Serialize};
 
+/// The most routes an operator may add to a runtime (`docs/rfd/0006`): a
+/// handful of relays and senders; past that, a send only costs bandwidth.
+pub const OPERATOR_ROUTES_MAX: usize = 8;
+
+/// The route a delivery attempt took.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Transport {
@@ -8,6 +13,11 @@ pub enum Transport {
     Rpc,
     IndependentRpc,
     Jito,
+    /// An operator's route, by its index among the operator routes (below
+    /// [`OPERATOR_ROUTES_MAX`]). Its label stays in the operator's logs. A
+    /// reader older than this variant fails on the line, and only runtimes
+    /// with operator routes write it.
+    Operator(u8),
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

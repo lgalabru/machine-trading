@@ -241,6 +241,8 @@ pub struct Inputs {
     /// configuration sends over the TPU.
     pub slot_events:
         Option<mpsc::Receiver<solana_tpu_client_next::node_address_service::SlotEvent>>,
+    /// The operator's routes and senders, for the TPU client.
+    pub delivery: super::tpu::DeliveryExtensions,
 }
 
 /// Start the strategies' thread: restore the desired state, then step the
@@ -253,6 +255,7 @@ pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<std::thread::JoinH
         shared,
         slots,
         slot_events,
+        delivery,
     } = inputs;
     std::fs::create_dir_all(&config.logs).map_err(|e| format!("{}: {e}", config.logs.display()))?;
     let (commands, received) = mpsc::channel(COMMANDS_WAITING_MAX);
@@ -286,7 +289,7 @@ pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<std::thread::JoinH
             runtime.block_on(async move {
                 let tpu = match (&config.tpu, slot_events) {
                     (Some(tpu), Some(events)) => {
-                        match super::tpu::Tpu::start(tpu, &config.rpc_url, events).await {
+                        match super::tpu::Tpu::start_with(tpu, &config.rpc_url, events, delivery).await {
                             Ok(tpu) => Some(Arc::new(tpu)),
                             Err(error) => {
                                 // Shadow work continues; live sends refuse missing transport.
@@ -4579,6 +4582,7 @@ mod tests {
         let clock = SlotClock {
             slot: 9,
             first_shred: None,
+            first_shred_source: None,
             completed: None,
             notified: Some(notified),
             applied: Some(applied),
@@ -4612,6 +4616,7 @@ mod tests {
         let clock = SlotClock {
             slot: 100,
             first_shred: Some(at(0)),
+            first_shred_source: Some(0),
             completed: Some(at(380)),
             notified: Some(at(450)),
             applied: Some(at(451)),
@@ -4641,6 +4646,7 @@ mod tests {
         let clock = SlotClock {
             slot: 100,
             first_shred: None,
+            first_shred_source: None,
             completed: None,
             notified: Some(now),
             applied: Some(now),
