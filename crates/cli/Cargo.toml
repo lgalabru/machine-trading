@@ -1,7 +1,7 @@
 [package]
 name = "mtx-cli"
 edition.workspace = true
-version = "17.0.0"
+version = "0.18.0"
 license.workspace = true
 publish = false
 
