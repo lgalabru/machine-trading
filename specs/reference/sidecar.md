@@ -117,6 +117,18 @@ Beside them, what the runtime's speed depends on:
   waiting for its order to land (its `fate` comes on the event stream),
   and without the node's simulation first unless this is on: a round trip
   on every order, against the fee of a transaction that fails on chain.
+- `tpu.routes` (none): the default delivery policy's roles, by route
+  name (`tpu`, `rpc`, `independent_rpc`, `jito`, or `operator:<label>`
+  for a route an operator's build registered):
+  `{"primary": "operator:relay", "fallback": "rpc", "hedges": ["tpu", "jito"], "retries": ["tpu"]}`.
+  The fallback is tried once if the primary refuses; hedges race once the
+  primary accepts (or at once if it refuses); each retry from attempt 2
+  takes the next `retries` route, the last repeating. Without it, the
+  `delivery` flags choose the roles as before. At most 4 hedges, and the
+  first broadcast's routes fit in `delivery.attempts_max`.
+- `tpu.sender` (none): the label of an operator's delivery policy, in
+  place of mtx's; the runtime refuses to start if no registered sender
+  has it (`docs/adr/0003-strategy-lifecycle.md`, operator extensions).
 - The blockhash every transaction is signed on is the one the plugin last
   saw produced, and a strategy's component is compiled once and kept in
   wasmtime's code cache, so a restart or a new mandate doesn't compile it
@@ -143,6 +155,7 @@ on the same host, a sidecar reads its own delay off it) and an `event`.
 | `stopped` | a strategy can't step again: it trapped, or ran out of fuel or time | strategy, why |
 | `state` | a strategy's state changed, whoever changed it (a command, the kill switch, the enforcer, a trap) | strategy, its state as `status` tells it (below), `since_ms` |
 | `fate` | what became of a transaction a live strategy sent without waiting (over the TPU) | strategy, signature, landed, slot, the chain's error, microseconds from the send |
+| `delivery` | one stage of a live send's delivery: prepared, an attempt started or finished, first observed, the observation summary | strategy, signature, and the stage's `trace`; an attempt's `transport` is `tpu`, `rpc`, `independent_rpc`, `jito`, or `{"operator": n}` for the operator's route at index `n` (`docs/rfd/0006`) |
 | `paper_fill` | a shadow strategy's order filled on paper | model (`through`, `touch`), side, price, size, maker or taker, edge at the mid, paper position |
 | `markout` | a paper fill, 3, 25 and 150 slots on | model, fill slot, horizon, bps (positive: the market went its way) |
 | `trade` | a trade on a market a strategy runs on, as the validator ran it | symbol, slot, taker's side, price, size |

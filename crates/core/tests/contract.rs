@@ -148,6 +148,20 @@ fn lines() -> Vec<(Event, &'static str)> {
             r#"{"at_us":1,"event":"delivery","strategy":"synthetic","signature":"synthetic-signature","trace":{"stage":"attempt_started","attempt":1,"transport":"tpu","feed_slot":42}}"#,
         ),
         (
+            Event::Delivery {
+                strategy: "synthetic".into(),
+                signature: "synthetic-signature".into(),
+                trace: mtx_core::delivery::Trace::AttemptFinished {
+                    attempt: 2,
+                    transport: mtx_core::delivery::Transport::Operator(1),
+                    result: mtx_core::delivery::AttemptResult::Accepted,
+                    diagnostic: None,
+                    elapsed_us: 30,
+                },
+            },
+            r#"{"at_us":1,"event":"delivery","strategy":"synthetic","signature":"synthetic-signature","trace":{"stage":"attempt_finished","attempt":2,"transport":{"operator":1},"result":"accepted","diagnostic":null,"elapsed_us":30}}"#,
+        ),
+        (
             Event::Fate {
                 strategy: "mm-sol".into(),
                 signature: "5x9yak".into(),
