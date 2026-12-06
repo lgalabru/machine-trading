@@ -79,7 +79,7 @@ proof of production behavior. Neither protocol is admitted to the runtime's
 funded route allowlist by this observation feature.
 
 Layout and failure evidence comes from Surfpool revision
-[`b0f14772`](https://github.com/solana-foundation/surfpool/tree/b0f14772d62c1eb1dfc22eb70e68291ff3c9612b/crates/core/src/tests),
+[`c600cf79`](https://github.com/solana-foundation/surfpool/tree/c600cf79bdcc614bac1c65b322d81d8fd28784ff/crates/core/src/tests),
 the `bisonfi` and `humidifi` suites. Keep-alive and vault overrides are scenario
 tools, not acceptable ways to manufacture production quote freshness.
 
