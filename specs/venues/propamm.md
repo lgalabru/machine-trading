@@ -28,8 +28,8 @@ unverified for these spot adapters.
 | Other execution dependency | Shared tick account; same-slot depth consumption | Routed instruction slot window can add a fallback spread |
 
 These are version-specific findings from Surfpool's
-[BisonFi guide](https://github.com/solana-foundation/surfpool/blob/c600cf79bdcc614bac1c65b322d81d8fd28784ff/crates/core/src/scenarios/protocols/bisonfi/README.md)
-and [HumidiFi guide](https://github.com/solana-foundation/surfpool/blob/c600cf79bdcc614bac1c65b322d81d8fd28784ff/crates/core/src/scenarios/protocols/humidifi/v9/README.md).
+[BisonFi guide](https://github.com/solana-foundation/surfpool/blob/4e93f14406e4b75c1dfd07581722717a53d04d13/crates/core/src/scenarios/protocols/bisonfi/README.md)
+and [HumidiFi guide](https://github.com/solana-foundation/surfpool/blob/4e93f14406e4b75c1dfd07581722717a53d04d13/crates/core/src/scenarios/protocols/humidifi/v9/README.md).
 Revalidate account layouts and binary hashes when changing fixtures. Template
 support is not a reconstruction of a maker's private pricing policy.
 

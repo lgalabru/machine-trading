@@ -3,7 +3,7 @@
 //! These protocols do not expose a constant-product curve. A fresh, funded
 //! observation is not an executable quote. No instruction builder or submission
 //! capability is provided here. Layout evidence is pinned to Surfpool revision
-//! c600cf79bdcc614bac1c65b322d81d8fd28784ff, tests/{bisonfi,humidifi}.
+//! 4e93f14406e4b75c1dfd07581722717a53d04d13, tests/{bisonfi,humidifi}.
 mod market;
 #[cfg(feature = "propamm")]
 pub mod read;
