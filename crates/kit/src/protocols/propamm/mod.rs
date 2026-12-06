@@ -1,12 +1,14 @@
-//! Read-only BisonFi v3 and HumidiFi v9 and legacy v8 market intake.
+//! BisonFi v3 and HumidiFi v9 and legacy v8 market intake.
 //!
 //! These protocols do not expose a constant-product curve. A fresh, funded
-//! observation is not an executable quote. No instruction builder or submission
-//! capability is provided here. Layout evidence is pinned to Surfpool revision
+//! observation is not an executable quote. The router module assembles validated
+//! instruction templates, but provides no submission authority or price model.
+//! Market layout evidence is pinned to Surfpool revision
 //! 4e93f14406e4b75c1dfd07581722717a53d04d13, tests/{bisonfi,humidifi}.
 mod market;
 #[cfg(feature = "propamm")]
 pub mod read;
+pub mod router;
 mod snapshot;
 
 pub use market::{Market, Publication, Venue};

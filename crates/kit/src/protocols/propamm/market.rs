@@ -75,7 +75,7 @@ fn bisonfi(data: &[u8]) -> Result<Market, Error> {
         mints: [key(data, 184), key(data, 216)],
         vaults: [key(data, 120), key(data, 152)],
         publication_slot: word(data, 72),
-        // Surfpool's deployed-program stale-quote test: age > 2 returns no fill.
+        // Conservative observation limit, not a claim about the maker's stale-fill threshold.
         age_slots_max: 2,
         publication: Publication::BisonFi {
             timestamp_ns: word(data, 88),
