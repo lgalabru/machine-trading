@@ -35,12 +35,12 @@ solana-rpc-client = "4.3"
 solana-rpc-client-api = "4.3"
 solana-signer = "3"
 solana-transaction = { version = "4.3", features = ["wincode"] }
-# Surfpool #999, stacked on #953 and #934: sandbox controls, secret RPC paths,
+# Surfpool #1002, stacked on #953 and #934: sandbox controls, secret RPC paths,
 # scenario scripts and Forecast issuer overrides. Pin the revision validated
 # by its offline replay CI; all Surfpool crates must use the same source.
-surfpool-sdk = { git = "https://github.com/solana-foundation/surfpool", rev = "001a0d797ec06005931b3dbd1d30c09601c70003" }
-surfpool-core = { git = "https://github.com/solana-foundation/surfpool", rev = "001a0d797ec06005931b3dbd1d30c09601c70003" }
-surfpool-types = { git = "https://github.com/solana-foundation/surfpool", rev = "001a0d797ec06005931b3dbd1d30c09601c70003" }
+surfpool-sdk = { git = "https://github.com/solana-foundation/surfpool", rev = "4e93f14406e4b75c1dfd07581722717a53d04d13" }
+surfpool-core = { git = "https://github.com/solana-foundation/surfpool", rev = "4e93f14406e4b75c1dfd07581722717a53d04d13" }
+surfpool-types = { git = "https://github.com/solana-foundation/surfpool", rev = "4e93f14406e4b75c1dfd07581722717a53d04d13" }
 reqwest = { version = "0.12", default-features = false }
 thiserror = "2"
 libc = "0.2"

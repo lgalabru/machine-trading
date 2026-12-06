@@ -34,6 +34,12 @@ expressed by current fields. Update schema, reader, validation, measurement,
 enforcement, examples and compatibility tests together. Quote-age checks do not
 become mandate fields merely because a new venue needs them.
 
+The public [authoring checklist](../../../specs/guides/bots/adding-a-task.md)
+explains the CLI/MCP workflow. For atomic spot cycles, `arbitrage` starts from
+`backrun-sol-usdc`; it preserves component anchors but does not implement a
+new venue. The [prop-AMM profile](../../../specs/venues/propamm.md) lists
+the evidence required before a BisonFi/HumidiFi family can be calibrated.
+
 ## Order of work
 
 1. Inventory support and write the thesis and design record. When an idea is

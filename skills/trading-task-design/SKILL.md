@@ -74,7 +74,7 @@ them from the repository's `.mcp.json` (run `just install mtx` once):
 
 | Tool (MCP) | CLI | What it does |
 | --- | --- | --- |
-| `task_new` | `mtx task new --name … --base shocks\|making …` | Interviews the author with forms (what the task is, the skill it measures, the mandate), then scaffolds `bench/tasks/<name>` from the closest task, its `reference/` crate, and the lists that name the task (`mtx task sync`) |
+| `task_new` | `mtx task new --name … --base shocks\|making\|arbitrage …` | Interviews the author with forms (what the task is, the skill it measures, the mandate), then scaffolds `bench/tasks/<name>` from the closest task, its `reference/` crate, and the lists that name the task (`mtx task sync`) |
 | `task_status` | `mtx task status <name>` | Each step to publication as done, todo or manual, read from the files, with the next action |
 | `task_guide` | `mtx task guide <step>` | The procedure for one step, and where this skill goes deeper |
 | `task_list` | `mtx task list` | The tasks and their families |

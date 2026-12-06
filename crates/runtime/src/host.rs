@@ -12,8 +12,8 @@
 //! again, so it plays no more of the session. Its memory is capped. A
 //! component that doesn't load plays the session without trading.
 //!
-//! A component is built on `mtx:strategy@0.3.0` (`wit/strategy.wit`), or on
-//! 0.2.0 or 0.1.0 (`wit/0.2.0/strategy.wit`, `wit/0.1.0/strategy.wit`). All
+//! A component is built on `mtx:strategy@0.4.0` (`wit/strategy.wit`), or on
+//! 0.3.0 (`wit/0.3.0/strategy.wit`), 0.2.0 or 0.1.0 (`wit/0.2.0/strategy.wit`, `wit/0.1.0/strategy.wit`). All
 //! play the same way: the grader reads the market into `mtx_kit::Market`,
 //! hands each version its own view of it, and plans every version's sheet
 //! with `mtx_kit::plan_sheet`. A 0.2.0 sheet is a 0.3.0 sheet without atomic
@@ -38,11 +38,21 @@ use wasmtime_wasi::{
 
 use crate::Error;
 
-/// `mtx:strategy@0.3.0`, the kit's.
-pub mod v3 {
+/// `mtx:strategy@0.4.0`, the kit's.
+pub mod v4 {
     wasmtime::component::bindgen!({
         world: "strategy",
         path: "../kit/wit/strategy.wit",
+        imports: { default: async },
+        exports: { default: async },
+    });
+}
+
+/// `mtx:strategy@0.3.0`, before routed cycle intents.
+pub mod v3 {
+    wasmtime::component::bindgen!({
+        world: "strategy",
+        path: "../kit/wit/0.3.0/strategy.wit",
         imports: { default: async },
         exports: { default: async },
     });
@@ -423,6 +433,29 @@ impl<R: RawSend> Host<R> {
     }
 }
 
+impl<R: RawSend> v4::mtx::strategy::types::Host for Host<R> {}
+
+impl<R: RawSend> v4::StrategyImports for Host<R> {
+    async fn log(&mut self, line: String) {
+        Host::log(self, line)
+    }
+
+    async fn rpc(&mut self, method: String, params: String) -> std::result::Result<String, String> {
+        Host::rpc(self, method, params).await
+    }
+
+    async fn send(
+        &mut self,
+        tx: v4::mtx::strategy::types::RawTransaction,
+    ) -> std::result::Result<v4::mtx::strategy::types::RawReceipt, String> {
+        let receipt = Host::send(self, wit4::raw_transaction(tx)).await?;
+        Ok(v4::mtx::strategy::types::RawReceipt {
+            id: receipt.id,
+            fresh_signers: receipt.fresh_signers,
+        })
+    }
+}
+
 impl<R: RawSend> v3::mtx::strategy::types::Host for Host<R> {}
 
 impl<R: RawSend> v3::StrategyImports for Host<R> {
@@ -518,6 +551,7 @@ pub enum Outcome<T> {
 
 /// The world a component was built on, and its instance.
 enum Bindings {
+    V4(v4::Strategy),
     V3(v3::Strategy),
     V2(v2::Strategy),
     V1(v1::Strategy),
@@ -525,6 +559,7 @@ enum Bindings {
 
 /// A component checked against a world, not yet instantiated.
 enum Pre<R: RawSend> {
+    V4(v4::StrategyPre<Host<R>>),
     V3(v3::StrategyPre<Host<R>>),
     V2(v2::StrategyPre<Host<R>>),
     V1(v1::StrategyPre<Host<R>>),
@@ -591,6 +626,8 @@ impl<R: RawSend> WasmStrategy<R> {
             add(&mut linker)?;
             Ok::<_, wasmtime::Error>(linker)
         };
+        let v4_linker = linker(|l| v4::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))
+            .map_err(wasm_error)?;
         let v3_linker = linker(|l| v3::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))
             .map_err(wasm_error)?;
         let v2_linker = linker(|l| v2::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))
@@ -600,22 +637,28 @@ impl<R: RawSend> WasmStrategy<R> {
         // Which world it was built on: the newest whose imports and exports
         // type-check, before any of its code runs. A component that fits
         // none is refused with the newest world's reason.
-        let pre = match v3_linker
+        let pre = match v4_linker
             .instantiate_pre(&component)
-            .and_then(v3::StrategyPre::new)
+            .and_then(v4::StrategyPre::new)
         {
-            Ok(v3) => Pre::V3(v3),
-            Err(v3_error) => match v2_linker
+            Ok(v4) => Pre::V4(v4),
+            Err(v4_error) => match v3_linker
                 .instantiate_pre(&component)
-                .and_then(v2::StrategyPre::new)
+                .and_then(v3::StrategyPre::new)
             {
-                Ok(v2) => Pre::V2(v2),
-                Err(_) => Pre::V1(
-                    v1_linker
-                        .instantiate_pre(&component)
-                        .and_then(v1::StrategyPre::new)
-                        .map_err(|_| wasm_error(v3_error))?,
-                ),
+                Ok(v3) => Pre::V3(v3),
+                Err(_) => match v2_linker
+                    .instantiate_pre(&component)
+                    .and_then(v2::StrategyPre::new)
+                {
+                    Ok(v2) => Pre::V2(v2),
+                    Err(_) => Pre::V1(
+                        v1_linker
+                            .instantiate_pre(&component)
+                            .and_then(v1::StrategyPre::new)
+                            .map_err(|_| wasm_error(v4_error))?,
+                    ),
+                },
             },
         };
         let printed = Printed::default();
@@ -656,6 +699,9 @@ impl<R: RawSend> WasmStrategy<R> {
         let mut this_fuel = session_fuel.min(FUEL_PER_CALL);
         store.set_fuel(this_fuel).map_err(wasm_error)?;
         let strategy = match pre {
+            Pre::V4(v4) => {
+                Bindings::V4(v4.instantiate_async(&mut store).await.map_err(wasm_error)?)
+            }
             Pre::V3(v3) => {
                 Bindings::V3(v3.instantiate_async(&mut store).await.map_err(wasm_error)?)
             }
@@ -681,9 +727,10 @@ impl<R: RawSend> WasmStrategy<R> {
         })
     }
 
-    /// The world the component was built on: `0.3.0`, `0.2.0` or `0.1.0`.
+    /// The world the component was built on, from `0.1.0` through `0.4.0`.
     pub fn interface(&self) -> &'static str {
         match self.strategy {
+            Bindings::V4(_) => "0.4.0",
             Bindings::V3(_) => "0.3.0",
             Bindings::V2(_) => "0.2.0",
             Bindings::V1(_) => "0.1.0",
@@ -775,6 +822,10 @@ impl<R: RawSend> WasmStrategy<R> {
         };
         let timer = self.arm();
         let result = match &self.strategy {
+            Bindings::V4(s) => {
+                s.call_start(&mut self.store, &wit4::session(session, mandate))
+                    .await
+            }
             Bindings::V3(s) => {
                 s.call_start(&mut self.store, &wit3::session(session, mandate))
                     .await
@@ -804,6 +855,10 @@ impl<R: RawSend> WasmStrategy<R> {
         }
         let timer = self.arm();
         let result = match &self.strategy {
+            Bindings::V4(s) => s
+                .call_step(&mut self.store, &wit4::market(market))
+                .await
+                .map(|r| r.map(|intents| intents.into_iter().map(wit4::line).collect())),
             Bindings::V3(s) => s
                 .call_step(&mut self.store, &wit3::market(market))
                 .await
@@ -839,6 +894,10 @@ impl<R: RawSend> WasmStrategy<R> {
         }
         let timer = self.arm();
         let result = match &self.strategy {
+            Bindings::V4(s) => {
+                let last = last.map(wit4::market);
+                s.call_end(&mut self.store, last.as_ref()).await
+            }
             Bindings::V3(s) => {
                 let last = last.map(wit3::market);
                 s.call_end(&mut self.store, last.as_ref()).await
@@ -1408,12 +1467,41 @@ macro_rules! since_0_2_0 {
     };
 }
 
-/// `mtx:strategy@0.3.0`'s side of the kit's types.
+/// `mtx:strategy@0.4.0`'s side of the kit's types.
+mod wit4 {
+    use super::v4::mtx::strategy::types as w;
+
+    since_0_2_0! {
+        orders: {
+            Action::Cycle { quote_id } => w::Order::Cycle(quote_id.clone()),
+            &Action::Lending(mtx_kit::LendingAction::Flash { amount }) => w::Order::Flash(amount),
+            Action::Lending(mtx_kit::LendingAction::PushPrice) => w::Order::PushPrice,
+        },
+        actions: {
+            w::Action::Cycle(quote_id) => Intent::Cycle { quote_id },
+            w::Action::Flash(amount) => Intent::Flash { amount },
+            w::Action::PushPrice => Intent::PushPrice,
+        },
+        atomic: |tx: &w::TxOptions| tx.atomic,
+        trigger: |m: &Market| m.trigger.as_ref().map(|t| w::Trigger {
+            signature: t.signature.clone(),
+            slot: t.slot,
+            venue: t.market.clone(),
+            side: match t.side {
+                mtx_core::Side::Buy => w::Side::Bid,
+                mtx_core::Side::Sell => w::Side::Ask,
+            },
+            base: t.base,
+        }),
+    }
+}
+
 mod wit3 {
     use super::v3::mtx::strategy::types as w;
 
     since_0_2_0! {
         orders: {
+            Action::Cycle { .. } => return None,
             &Action::Lending(mtx_kit::LendingAction::Flash { amount }) => w::Order::Flash(amount),
             Action::Lending(mtx_kit::LendingAction::PushPrice) => w::Order::PushPrice,
         },
@@ -1443,6 +1531,7 @@ mod wit2 {
 
     since_0_2_0! {
         orders: {
+            Action::Cycle { .. } => return None,
             Action::Lending(mtx_kit::LendingAction::Flash { .. }) | Action::Lending(mtx_kit::LendingAction::PushPrice) => return None,
         },
         actions: {},
@@ -1555,6 +1644,21 @@ fn code_cache() -> Option<wasmtime::Cache> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn version_four_translates_cycle_digest_without_execution_options() {
+        let quote_id = "ab".repeat(32);
+        let (intent, options) = wit4::line(v4::mtx::strategy::types::Intent {
+            action: v4::mtx::strategy::types::Action::Cycle(quote_id.clone()),
+            venue: Some("jupiter:amm:cycle".into()),
+            client_id: Some(7),
+            reduce_only: false,
+            tx: None,
+        });
+        assert!(matches!(intent, Intent::Cycle { quote_id: actual } if actual == quote_id));
+        assert_eq!(options.client_id, Some(7));
+        assert!(options.tx.is_none());
+    }
+
     use mtx_core::turns::{BookLevels, Level, Role, Trade};
     use mtx_kit::{
         Action, AmountUnit, Market, Orders, Position, PriceRange, Route, SendSource, SendState,
@@ -1640,6 +1744,36 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn version_three_component_remains_compatible() {
+        use std::io::Read;
+
+        // The frozen starter is under 1 MiB; reject a corrupt fixture before
+        // allocating unbounded decompressed bytes.
+        const COMPONENT_BYTES_MAX: u64 = 1024 * 1024;
+        let compressed = include_bytes!("../tests/fixtures/starter-v3.wasm.gz");
+        let decoder = flate2::read::GzDecoder::new(compressed.as_slice());
+        let mut bytes = Vec::new();
+        decoder
+            .take(COMPONENT_BYTES_MAX + 1)
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert!(bytes.len() <= COMPONENT_BYTES_MAX as usize);
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&bytes).unwrap();
+        let log = Shared::default();
+        let mut strategy = load(file.path(), &log).await;
+        assert_eq!(strategy.interface(), "0.3.0");
+        let session = session(mtx_core::Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0));
+        assert!(matches!(strategy.start(&session).await, Outcome::Done(())));
+        let Outcome::Done(lines) = strategy.step(&market(0, 100.0, 0.0)).await else {
+            panic!("version three starter trapped")
+        };
+        assert!(lines.is_empty());
+        assert!(strategy.raw_sends().is_empty());
+        assert!(matches!(strategy.end(None).await, Outcome::Done(())));
     }
 
     fn limited_store() -> (Engine, Store<Limits>) {
@@ -1741,7 +1875,7 @@ mod tests {
             let interface = if var == "MTX_TEST_WASM_V1" {
                 "0.1.0"
             } else {
-                "0.3.0"
+                "0.4.0"
             };
             assert_eq!(strategy.interface(), interface, "{var}");
             let mandate = mtx_core::Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0);
@@ -1926,6 +2060,25 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a built component"]
+    async fn the_cycle_probe_round_trips() {
+        let path = PathBuf::from(std::env::var("MTX_TEST_PROBE_WASM").unwrap());
+        let log = Shared::default();
+        let mut strategy = load(&path, &log).await;
+        assert_eq!(strategy.interface(), "0.4.0");
+        let session = session(mtx_core::Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0));
+        assert!(matches!(strategy.start(&session).await, Outcome::Done(())));
+        let Outcome::Done(lines) = strategy.step(&market(5, 100.0, 0.0)).await else {
+            panic!("cycle probe trapped")
+        };
+        assert_eq!(lines.len(), 1);
+        assert!(matches!(&lines[0].0, Intent::Cycle { quote_id } if *quote_id == "ab".repeat(32)));
+        assert_eq!(lines[0].1.venue.as_deref(), Some("jupiter:amm:USDC"));
+        assert!(lines[0].1.tx.is_none());
+        assert!(strategy.raw_sends().is_empty());
+    }
+
     /// The probe (`bots/wit-probe`, `just build`) as `MTX_TEST_PROBE_WASM`:
     /// the session and the market it logs are what the grader handed it,
     /// and the sheet it returns is the one it wrote, every option included.
@@ -1935,7 +2088,7 @@ mod tests {
         let path = PathBuf::from(std::env::var("MTX_TEST_PROBE_WASM").unwrap());
         let log = Shared::default();
         let mut strategy = load(&path, &log).await;
-        assert_eq!(strategy.interface(), "0.3.0");
+        assert_eq!(strategy.interface(), "0.4.0");
         let mut mandate = mtx_core::Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0);
         mandate
             .universe

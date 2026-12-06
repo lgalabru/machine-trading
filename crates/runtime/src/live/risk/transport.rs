@@ -272,6 +272,21 @@ impl GuardedChain {
         fee: u64,
         balance: u64,
     ) -> Result<(), ChainError> {
+        if super::atomic::is_routed(transaction).map_err(refused)? {
+            return authority
+                .reserve_atomic(
+                    self.wallet,
+                    &self.strategy,
+                    transaction,
+                    super::atomic::Reservation {
+                        signature,
+                        identity,
+                        fee_lamports: fee,
+                        balance_lamports: balance,
+                    },
+                )
+                .map_err(refused);
+        }
         if authority
             .state
             .cycles

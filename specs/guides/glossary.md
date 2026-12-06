@@ -803,3 +803,27 @@ contract's rules and accepted observations. A market quote does not resolve it.
 
 Exchanging eligible outcome tokens for the collateral owed after resolution.
 The tokens' balance and their redeemable value can differ.
+
+## Maker execution
+
+### Proprietary market maker
+
+Also: prop-AMM, PMM
+
+A venue whose maker-controlled pricing state determines the exchange offered
+to a trader. A displayed price does not promise a fill of every size, and a
+swap through it creates spot inventory rather than a liquidity-provider claim.
+See [prop-AMM arbitrage](strategies/propamm-arbitrage.md).
+
+### Quote freshness
+
+How recently the state behind a quote was published. A venue may reject an
+old quote or return no fill; a recent quote can still change before execution.
+Freshness is evidence about state, not a reservation of liquidity.
+
+### Atomic transaction
+
+A transaction whose state changes commit together or roll back if an
+instruction fails. Success alone does not prove every instruction traded:
+a no-op can succeed. A whole-cycle settlement check must enforce the required
+balances, and a failed transaction can still incur fees.

@@ -1,7 +1,7 @@
 //! A [`Strategy`](crate::Strategy) as a WebAssembly component the grader
 //! calls (feature `component`; `docs/adr/0003-strategy-lifecycle.md`). The world
-//! is `wit/strategy.wit`, `mtx:strategy@0.3.0`; the grader still loads a
-//! component built on 0.2.0 (`wit/0.2.0/strategy.wit`) or 0.1.0
+//! is `wit/strategy.wit`, `mtx:strategy@0.4.0`; the grader still loads a
+//! component built on 0.3.0 (`wit/0.3.0/strategy.wit`), 0.2.0 (`wit/0.2.0/strategy.wit`) or 0.1.0
 //! (`wit/0.1.0/strategy.wit`).
 //!
 //! Build the strategy's crate as a `cdylib` for `wasm32-wasip2`, with
@@ -297,6 +297,7 @@ fn send_status(s: wit::SendStatus) -> SendStatus {
                 ask: r.ask,
                 size: r.size,
             }),
+            wit::Order::Cycle(quote_id) => Action::Cycle { quote_id },
             wit::Order::Swap(o) => Action::Pool(crate::PoolAction::Swap {
                 side: kit_side(o.side),
                 amount: o.amount,
@@ -454,6 +455,7 @@ pub fn intent((intent, options): (Intent, LineOptions)) -> wit::Intent {
             size,
             expiry_slot: options.expires_slot,
         }),
+        Intent::Cycle { quote_id } => wit::Action::Cycle(quote_id),
         Intent::Swap {
             side: s,
             amount,

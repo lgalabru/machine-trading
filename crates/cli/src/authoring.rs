@@ -36,6 +36,8 @@ pub enum Base {
     /// Quoting: the grader runs counterparties (takers, competing makers)
     /// that trade with the bot. Starts from market-making-cbrs.
     Making,
+    /// Atomic spot cycles, starting from the SOL/USDC backrun task.
+    Arbitrage,
 }
 
 impl Base {
@@ -43,6 +45,7 @@ impl Base {
         match self {
             Base::Shocks => "flash-crash-nvda",
             Base::Making => "market-making-cbrs",
+            Base::Arbitrage => "backrun-sol-usdc",
         }
     }
     /// The scenario generator the base's task draws, which the scaffold
@@ -51,6 +54,7 @@ impl Base {
         match self {
             Base::Shocks => "flash-crash-nvda",
             Base::Making => "market-making",
+            Base::Arbitrage => "backrun-sol-usdc",
         }
     }
     /// The name the image builds the base's anchors under (its task.toml's
@@ -59,6 +63,7 @@ impl Base {
         match self {
             Base::Shocks => "flash-crash-nvda",
             Base::Making => "market-making",
+            Base::Arbitrage => "backrun-sol-usdc",
         }
     }
 }
@@ -80,7 +85,7 @@ pub struct TaskSpec {
     )]
     pub summary: String,
     #[schemars(
-        description = "The closest existing task to start from: `shocks` (the market moves along a scripted path and the bot trades it; from flash-crash-nvda) or `making` (the grader runs counterparties the bot trades with; from market-making-cbrs)."
+        description = "The closest existing task to start from: `shocks` (the market moves along a scripted path and the bot trades it; from flash-crash-nvda), `making` (counterparties; from market-making-cbrs), or `arbitrage` (atomic spot cycles; from backrun-sol-usdc)."
     )]
     pub base: Option<Base>,
     #[schemars(
@@ -121,7 +126,7 @@ pub const QUESTIONS: &[(&str, &str)] = &[
     ),
     (
         "base",
-        "Start from `shocks` (scripted market moves) or `making` (counterparties the bot trades with)",
+        "Start from `shocks` (scripted market moves), `making` (counterparties the bot trades with), or `arbitrage` (atomic spot cycles)",
     ),
     ("thesis", "Complete: a good bot profits here because it ___"),
     ("wins", "What wins: the expert's method"),
@@ -440,9 +445,10 @@ pub fn scaffold(root: &Path, spec: &TaskSpec) -> Result<Value> {
 /// the author's exists.
 fn metadata(spec: &TaskSpec, family: &str, base: Base) -> String {
     format!(
-        "generator = {}\nanchor = {}\nemoji = \"🆕\"\nmarket = {}\nsummary = {}\nskill = {}\nleak_needles = []\nheadline = \"headline\"\n",
+        "generator = {}\nanchor = {}\ncomponent_anchors = {}\nemoji = \"🆕\"\nmarket = {}\nsummary = {}\nskill = {}\nleak_needles = []\nheadline = \"headline\"\n",
         toml_string(base.generator()),
         toml_string(family),
+        matches!(base, Base::Arbitrage),
         toml_string(&format!(
             "{TODO}: venue and instrument ({} base)",
             base.task()
@@ -1823,6 +1829,40 @@ mod tests {
     }
 
     #[test]
+    fn atomic_scaffolding_preserves_component_execution_and_stays_unready() {
+        let root = scratch_repo();
+        let base = Base::Arbitrage;
+        copy_dir(
+            &repo_root().join("bench/tasks").join(base.task()),
+            &root.join("bench/tasks").join(base.task()),
+            &["bin", "target", "practice", "checks"],
+        )
+        .unwrap();
+        let mut spec = spec();
+        spec.name = "propamm-arbitrage-sol-usdc".into();
+        spec.base = Some(base);
+        let result = scaffold(&root, &spec);
+        if cfg!(target_os = "linux") {
+            result.unwrap();
+        } else {
+            // Canonical fingerprints are Linux-only; the scaffold files precede sync.
+            assert!(result.unwrap_err().to_string().contains("on Linux"));
+        }
+        let task = root.join("bench/tasks").join(&spec.name);
+        let metadata = read(&task.join("task.toml"));
+        assert!(metadata.contains("component_anchors = true"));
+        assert!(metadata.contains("generator = \"backrun-sol-usdc\""));
+        let verifier = read(&task.join("tests/test.sh"));
+        assert!(verifier.contains("--reference /opt/mtx/anchors/propamm-arbitrage-sol "));
+        assert!(verifier.contains("--informed /opt/mtx/anchors/propamm-arbitrage-sol-informed "));
+        assert!(read(&task.join("checks/bots/informed/src/lib.rs")).contains(INFORMED_TODO));
+        assert!(!task.join("environment/practice/0.json").exists());
+        let check = crate::gates::solution_exports_component(&root, &spec.name);
+        assert_eq!(check.status, crate::gates::Status::Pass, "{}", check.detail);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_spec_says_everything_wrong_at_once() {
         let root = repo_root();
         let empty = TaskSpec::default();
@@ -1938,12 +1978,13 @@ mod tests {
 
     /// What the oracle does: the scaffolded solution's sources replace the
     /// starter's, whose Cargo.toml enables no feature. The component export
-    /// has to survive that, for both bases.
+    /// has to survive that, for every base.
     #[test]
     fn a_scaffolded_solution_exports_its_component_in_the_starter() {
         for (base, name) in [
             (Base::Shocks, "funding-squeeze-spcx"),
             (Base::Making, "quote-skew-spcx"),
+            (Base::Arbitrage, "propamm-arbitrage-sol-usdc"),
         ] {
             let root = scratch_repo();
             let from = repo_root().join("bench/tasks").join(base.task());
@@ -1977,15 +2018,8 @@ mod tests {
                 reference, solution,
                 "the solution is the reference's source"
             );
-            // The reference's own manifest declares no feature the export
-            // waits on: what the solution is built with is the starter's.
-            let manifest = read(
-                &root
-                    .join("bench/tasks")
-                    .join(name)
-                    .join("reference/Cargo.toml"),
-            );
-            assert!(!manifest.contains("[features]"), "{manifest}");
+            // An optional library feature may suppress exports for reuse. The
+            // component gate above verifies the starter's default build exports.
             std::fs::remove_dir_all(&root).unwrap();
         }
     }

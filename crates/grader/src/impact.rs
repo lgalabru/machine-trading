@@ -573,8 +573,9 @@ function on_slot(ctx)
   end
 
   -- The first slot of a pair: the path's moves for the pair, both slots'.
+  -- elapsed zero is the first produced slot, one after MTX's schedule origin.
   local moved = centre == nil
-  while cursor <= #PLAN and PLAN[cursor][1] <= ctx.elapsed + 1 do
+  while cursor <= #PLAN and PLAN[cursor][1] <= ctx.elapsed + 2 do
     local step = PLAN[cursor]
     book = step[2] == 1 and step[3] or book
     index = step[3]
@@ -677,6 +678,7 @@ end
             "id": "mtx-impact",
             "name": "impact",
             "source": self.source(setup),
+            "activeFrom": 0,
         })
     }
 }
@@ -754,20 +756,10 @@ mod tests {
                 touch[1]
             );
             let mut scripts = ScenarioScripts::default();
-            let loaded = ScenarioScripts::load(
-                ScenarioScript {
-                    id: "impact".into(),
-                    name: "impact".into(),
-                    source,
-                    seed: None,
-                    instruction_limit: None,
-                    active_from: None,
-                    active_until: None,
-                    every: None,
-                },
-                0,
-            )
-            .expect("the script loads");
+            let mut script: ScenarioScript = serde_json::from_value(impact.script(&setup)).unwrap();
+            script.source = source;
+            // Use the wire configuration and the next producible base slot.
+            let loaded = ScenarioScripts::load(script, 1).expect("the script loads");
             scripts.install(vec![loaded]);
             let mut lab = Self {
                 scripts,

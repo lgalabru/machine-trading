@@ -37,16 +37,22 @@ impl Authority {
         if record.fee_paid_lamports.is_some() {
             return Err("legacy fee settlement cannot establish economic provenance".into());
         }
-        let validation = self.state.settled_cycle(&key, &receipt).and_then(|_| {
-            self.state
-                .check_receipt(&key, receipt.network_fee_lamports)
-                .and_then(|()| {
-                    self.state
-                        .accounting
-                        .settled(&record.wallet, &record.strategy, &receipt)
-                        .map(|_| ())
-                        .map_err(str::to_string)
-                })
+        let atomic_validation = record
+            .atomic
+            .as_ref()
+            .map_or(Ok(()), |contract| contract.check(&record.wallet, &receipt));
+        let validation = atomic_validation.map_err(str::to_string).and_then(|()| {
+            self.state.settled_cycle(&key, &receipt).and_then(|_| {
+                self.state
+                    .check_receipt(&key, receipt.network_fee_lamports)
+                    .and_then(|()| {
+                        self.state
+                            .accounting
+                            .settled(&record.wallet, &record.strategy, &receipt)
+                            .map(|_| ())
+                            .map_err(str::to_string)
+                    })
+            })
         });
         if let Err(error) = validation {
             self.persist(Event::Fault)?;
@@ -70,6 +76,9 @@ impl State {
         let record = self.records.get(signature).ok_or("unreserved settlement")?;
         if record.fee_paid_lamports.is_some() || record.settlement_digest.is_some() {
             return Err("duplicate settlement in journal".into());
+        }
+        if let Some(contract) = &record.atomic {
+            contract.check(&record.wallet, receipt)?;
         }
         let cycle = self.settled_cycle(signature, receipt)?;
         let wallet = record.wallet.clone();

@@ -35,6 +35,9 @@ use crate::chain::error::ChainError;
 /// Result of simulating one transaction.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SimulationOutcome {
+    /// Bank that evaluated this transaction. Absent evidence cannot authorize
+    /// a balance-delta proof against a separately read account snapshot.
+    pub context_slot: Option<u64>,
     /// Compute units the transaction consumed.
     pub units_consumed: Option<u64>,
     /// Program logs.
@@ -733,21 +736,37 @@ impl ChainClient for RpcChainClient {
             }),
             ..RpcSimulateTransactionConfig::default()
         };
-        let result = self
+        let response = self
             .rpc
             .simulate_transaction_with_config(transaction, config)
             .await
-            .map_err(|e| self.rpc_err(e))?
-            .value;
+            .map_err(|e| self.rpc_err(e))?;
+        let context_slot = response.context.slot;
+        let result = response.value;
         let accounts = match result.accounts {
-            Some(list) => watch
-                .iter()
-                .zip(list)
-                .map(|(key, ui)| (*key, ui.as_ref().and_then(ui_to_account)))
-                .collect(),
+            Some(list) => {
+                if list.len() != watch.len() {
+                    return Err(ChainError::Rpc("simulation account count mismatch".into()));
+                }
+                watch
+                    .iter()
+                    .zip(list)
+                    .map(|(key, ui)| {
+                        let account = ui
+                            .map(|ui| {
+                                ui_to_account(&ui).ok_or_else(|| {
+                                    ChainError::Rpc("simulation account decoding failed".into())
+                                })
+                            })
+                            .transpose()?;
+                        Ok((*key, account))
+                    })
+                    .collect::<Result<Vec<_>, ChainError>>()?
+            }
             None => Vec::new(),
         };
         Ok(SimulationOutcome {
+            context_slot: Some(context_slot),
             units_consumed: result.units_consumed,
             logs: result.logs.unwrap_or_default(),
             error: result.err.map(Into::into),
@@ -1359,6 +1378,84 @@ mod send_recovery_tests {
             if succeeds {
                 assert_eq!(result.unwrap(), signature);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod simulation_rpc_tests {
+    use solana_rpc_client::{
+        rpc_client::RpcClientConfig,
+        rpc_sender::{RpcSender, RpcTransportStats},
+    };
+    use solana_rpc_client_api::request::RpcRequest;
+    use solana_transaction::{Message, Transaction};
+
+    use super::*;
+
+    struct SimulationRpc(serde_json::Value);
+
+    #[async_trait]
+    impl RpcSender for SimulationRpc {
+        async fn send(
+            &self,
+            method: RpcRequest,
+            params: serde_json::Value,
+        ) -> solana_rpc_client_api::client_error::Result<serde_json::Value> {
+            assert_eq!(method, RpcRequest::SimulateTransaction);
+            assert_eq!(params[1]["commitment"], "confirmed");
+            assert_eq!(params[1]["sigVerify"], false);
+            assert_eq!(
+                params[1]["accounts"]["addresses"].as_array().unwrap().len(),
+                1
+            );
+            Ok(self.0.clone())
+        }
+        fn get_transport_stats(&self) -> RpcTransportStats {
+            RpcTransportStats::default()
+        }
+        fn url(&self) -> String {
+            "http://simulation.test".into()
+        }
+    }
+
+    async fn simulate(accounts: serde_json::Value) -> Result<SimulationOutcome, ChainError> {
+        let response = serde_json::json!({
+            "context": {"slot": 123},
+            "value": {"err": null, "logs": [], "unitsConsumed": 500, "accounts": accounts}
+        });
+        let client = RpcChainClient {
+            receipts: None,
+            rpc: RpcClient::new_sender(SimulationRpc(response), RpcClientConfig::default()),
+            url: "http://simulation.test".into(),
+        };
+        let payer = Pubkey::new_unique();
+        let transaction =
+            VersionedTransaction::from(Transaction::new_unsigned(Message::new(&[], Some(&payer))));
+        client.simulate(&transaction, &[payer]).await
+    }
+
+    #[tokio::test]
+    async fn simulation_preserves_bank_context_and_absent_accounts() {
+        let outcome = simulate(serde_json::json!([null])).await.unwrap();
+        assert_eq!(outcome.context_slot, Some(123));
+        assert_eq!(outcome.units_consumed, Some(500));
+        assert_eq!(outcome.accounts.len(), 1);
+        assert!(outcome.accounts[0].1.is_none());
+        assert_eq!(SimulationOutcome::default().context_slot, None);
+    }
+
+    #[tokio::test]
+    async fn simulation_rejects_truncated_extra_or_undecodable_accounts() {
+        for accounts in [
+            serde_json::json!([]),
+            serde_json::json!([null, null]),
+            serde_json::json!([{
+                "lamports": 1, "owner": Pubkey::default().to_string(),
+                "data": ["not-base64!", "base64"], "executable": false, "rentEpoch": 0
+            }]),
+        ] {
+            assert!(simulate(accounts).await.is_err());
         }
     }
 }

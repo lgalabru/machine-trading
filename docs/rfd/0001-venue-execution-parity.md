@@ -25,6 +25,15 @@ capability only for the cases whose evidence passes.
   account and adapter identities, then test deliberate mismatches.
 - What additional observations would admit live prediction trades? Define and
   validate an adapter contract before adding routing to the offline fixture.
+- Can proprietary market-maker swaps preserve an atomic route's final inventory?
+  Replay BisonFi's stale successful no-op after an earlier leg and prove an
+  independent on-chain final balance condition reverts the entire transaction.
+- Can HumidiFi be quoted without replacing its caller? Replay the actual router
+  and deployed program with signature verification, unmodified Clock and
+  Instructions sysvar. Bind evidence to program bytes and schema; v8 evidence
+  cannot admit v9. Test both directions, multiple sizes, stale and future slots,
+  depleted vaults, caller mismatches and program upgrades against unchanged-price
+  controls that lose fees rather than manufacture profit.
 
 ## Risks
 
@@ -36,3 +45,10 @@ Private operator identities and capital allocations must not enter fixtures.
 2026-12-05: The [live scope](../../specs/reference/live.md) separates implemented profiles
 from proposals. [Forecast](../adr/0011-prediction-market-support.md) proves a local
 historical binary round only. Preserve this distinction in UI and docs.
+
+2026-12-05: The [prop-AMM intake](../adr/0002-shared-trading-contracts.md#proprietary-market-maker-intake)
+validates coherent BisonFi v3 and HumidiFi v9/v8 observations. Screening is only a
+prerequisite for exact simulation. Surfpool's BisonFi failure tests demonstrate
+successful zero-output swaps; HumidiFi's router shim and scenario keep-alive
+do not establish mainnet execution parity. A bounded background SVM worker and
+version-bound executable quote evidence remain unimplemented.
