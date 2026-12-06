@@ -127,6 +127,7 @@ resolve its questions.
 | [0003: Research harness](rfd/0003-strategy-research-harness.md) | Which tools and loop changes improve held-out strategy quality? |
 | [0004: Task evidence](rfd/0004-task-evidence-lifecycle.md) | How does readiness survive, or become stale after, a revision? |
 | [0005: Competition formats](rfd/0005-competition-formats.md) | Which event should we build and what fairness rules does it require? |
+| [0006: Operator intake and routes](rfd/0006-operator-intake-and-routes.md) | How can operators bring private data feeds and transaction routes without forking mtx? |
 
 ## Maintain themes, not a stream of mini-ADRs
 
