@@ -91,7 +91,7 @@ fn humidifi(data: &[u8]) -> Result<Market, Error> {
         return Err(Error::Market);
     }
     let version = word(data, 1720);
-    if version != 8 {
+    if !matches!(version, 8 | 9) {
         return Err(Error::UnsupportedVersion {
             venue: Venue::HumidiFi,
             version,

@@ -47,7 +47,7 @@ from proposals. [Forecast](../adr/0011-prediction-market-support.md) proves a lo
 historical binary round only. Preserve this distinction in UI and docs.
 
 2026-12-05: The [prop-AMM intake](../adr/0002-shared-trading-contracts.md#proprietary-market-maker-intake)
-validates coherent BisonFi v3 and HumidiFi v8 observations. Screening is only a
+validates coherent BisonFi v3 and HumidiFi v9/v8 observations. Screening is only a
 prerequisite for exact simulation. Surfpool's BisonFi failure tests demonstrate
 successful zero-output swaps; HumidiFi's router shim and scenario keep-alive
 do not establish mainnet execution parity. A bounded background SVM worker and

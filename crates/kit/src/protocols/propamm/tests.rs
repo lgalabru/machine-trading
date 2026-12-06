@@ -138,6 +138,25 @@ fn propamm_decodes_both_supported_layouts_without_inferring_quotes() {
 }
 
 #[test]
+fn propamm_schema_nine_uses_verified_observation_fields() {
+    let mut fixture = Fixture::new(Venue::HumidiFi);
+    put(&mut fixture.market, 1720, 9);
+    let snapshot = fixture.snapshot().unwrap();
+    assert_eq!(snapshot.market().version, 9);
+    assert_eq!(snapshot.market().mints, [key(2), key(3)]);
+    assert_eq!(snapshot.market().vaults, [key(4), key(5)]);
+    assert_eq!(snapshot.screen(BANK, 2), Screening::NeedsExactSimulation);
+    put(&mut fixture.market, 1720, 10);
+    assert_eq!(
+        fixture.snapshot(),
+        Err(Error::UnsupportedVersion {
+            venue: Venue::HumidiFi,
+            version: 10
+        })
+    );
+}
+
+#[test]
 fn propamm_rejects_every_truncation_owner_tag_and_future_schema() {
     for venue in [Venue::BisonFi, Venue::HumidiFi] {
         let mut f = Fixture::new(venue);
@@ -152,7 +171,7 @@ fn propamm_rejects_every_truncation_owner_tag_and_future_schema() {
         assert_eq!(Market::decode(&f.program, &f.market), Err(Error::Market));
         f.market.pop();
         let version_offset = if venue == Venue::BisonFi { 8 } else { 1720 };
-        for version in [0, 9, u64::MAX] {
+        for version in [0, 10, u64::MAX] {
             put(&mut f.market, version_offset, version);
             assert_eq!(
                 Market::decode(&f.program, &f.market),

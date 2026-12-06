@@ -1,9 +1,9 @@
-//! Read-only BisonFi v3 and HumidiFi v8 market intake.
+//! Read-only BisonFi v3 and HumidiFi v9 and legacy v8 market intake.
 //!
 //! These protocols do not expose a constant-product curve. A fresh, funded
 //! observation is not an executable quote. No instruction builder or submission
 //! capability is provided here. Layout evidence is pinned to Surfpool revision
-//! fc08f77988a971b20134956451cc5cccdd3c3eb1, tests/{bisonfi,humidifi}.
+//! b0f14772d62c1eb1dfc22eb70e68291ff3c9612b, tests/{bisonfi,humidifi}.
 mod market;
 #[cfg(feature = "propamm")]
 pub mod read;

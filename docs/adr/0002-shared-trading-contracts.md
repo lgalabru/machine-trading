@@ -30,7 +30,7 @@ Unsupported actions or evidence requirements fail explicitly.
 | Binary outcome claims | [Forecast plans/replays](0011-prediction-market-support.md), outside the strategy-component execution path |
 | Spot order books | Phoenix v1 and OpenBook adapters; shared spot inventory does not make their order semantics identical |
 | AMM swaps | Venue-specific instruction/quote adapters; an inventory change is not an LP position |
-| Proprietary market makers | BisonFi v3 and HumidiFi v8 read-only account observations; no executable quote or live swap admission |
+| Proprietary market makers | BisonFi v3 and HumidiFi v9/v8 read-only account observations; no executable quote or live swap admission |
 | Lending | Reserve, supplied-asset and debt observations; supported actions and enforcement vary by profile |
 | LP or staking claims | Proposed profiles do not establish executable strategy support |
 
@@ -51,8 +51,9 @@ match; do not force unrelated instruments into a misleading common field.
 
 `mtx-kit::protocols::propamm` decodes supported market layouts and validates
 their declared mints, vaults, vault authority and Clock from one bank. Unknown
-schemas fail explicitly, including HumidiFi v9. The adapter does not apply v8
-pricing assumptions to v9. Classic SPL tokens are supported; Token-2022 needs
+schemas fail explicitly. HumidiFi v9 observation offsets are covered by
+Surfpool's schema-specific deployed-program tests, with v8 retained for legacy
+fixtures. This adapter exposes neither version's pricing model. Classic SPL tokens are supported; Token-2022 needs
 separate extension and transfer semantics before admission.
 
 Discovery happens once. Subsequent refreshes deduplicate up to sixteen markets
@@ -78,15 +79,17 @@ proof of production behavior. Neither protocol is admitted to the runtime's
 funded route allowlist by this observation feature.
 
 Layout and failure evidence comes from Surfpool revision
-[`fc08f779`](https://github.com/solana-foundation/surfpool/tree/fc08f77988a971b20134956451cc5cccdd3c3eb1/crates/core/src/tests),
+[`b0f14772`](https://github.com/solana-foundation/surfpool/tree/b0f14772d62c1eb1dfc22eb70e68291ff3c9612b/crates/core/src/tests),
 the `bisonfi` and `humidifi` suites. Keep-alive and vault overrides are scenario
 tools, not acceptable ways to manufacture production quote freshness.
 
 Run `cargo test -p mtx-kit --no-default-features --features propamm --lib propamm`.
 The deterministic tests cover truncated and unknown layouts, ownership,
 incoherent banks, account replacement, stale/future boundaries, stopped makers,
-empty vaults, missing ticks and one-batch refresh behavior. They do not execute
-the deployed programs. Inspect explicit caller-supplied markets with
+empty vaults, missing ticks and one-batch refresh behavior. These kit tests do not execute
+the deployed programs. The pinned Surfpool HumidiFi suite separately runs its
+schema-9 and legacy schema-8 deployed-program cases offline from hashed public
+accounts, with the router-shim limitations described above. Inspect explicit caller-supplied markets with
 `MTX_RPC_URL=... cargo run -p mtx-kit --no-default-features --features propamm
 --example propamm_observe -- MARKET`. This diagnostic does not sign or send.
 

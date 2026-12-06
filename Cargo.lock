@@ -6875,7 +6875,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.12.1",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -12489,7 +12489,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "surfpool-core"
 version = "1.9.0"
-source = "git+https://github.com/solana-foundation/surfpool?rev=f210b4790342d11c1b9325865c9c745b034248d8#f210b4790342d11c1b9325865c9c745b034248d8"
+source = "git+https://github.com/solana-foundation/surfpool?rev=b0f14772d62c1eb1dfc22eb70e68291ff3c9612b#b0f14772d62c1eb1dfc22eb70e68291ff3c9612b"
 dependencies = [
  "agave-feature-set",
  "agave-geyser-plugin-interface 4.3.2",
@@ -12564,6 +12564,7 @@ dependencies = [
  "solana-signature",
  "solana-signer",
  "solana-slot-hashes 3.2.0",
+ "solana-svm-transaction",
  "solana-system-interface 3.3.0",
  "solana-sysvar 4.2.0",
  "solana-sysvar-id 3.1.0",
@@ -12593,7 +12594,7 @@ dependencies = [
 [[package]]
 name = "surfpool-db"
 version = "1.9.0"
-source = "git+https://github.com/solana-foundation/surfpool?rev=f210b4790342d11c1b9325865c9c745b034248d8#f210b4790342d11c1b9325865c9c745b034248d8"
+source = "git+https://github.com/solana-foundation/surfpool?rev=b0f14772d62c1eb1dfc22eb70e68291ff3c9612b#b0f14772d62c1eb1dfc22eb70e68291ff3c9612b"
 dependencies = [
  "diesel",
  "diesel-dynamic-schema",
@@ -12605,7 +12606,7 @@ dependencies = [
 [[package]]
 name = "surfpool-sdk"
 version = "1.9.0"
-source = "git+https://github.com/solana-foundation/surfpool?rev=f210b4790342d11c1b9325865c9c745b034248d8#f210b4790342d11c1b9325865c9c745b034248d8"
+source = "git+https://github.com/solana-foundation/surfpool?rev=b0f14772d62c1eb1dfc22eb70e68291ff3c9612b#b0f14772d62c1eb1dfc22eb70e68291ff3c9612b"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -12635,7 +12636,7 @@ dependencies = [
 [[package]]
 name = "surfpool-types"
 version = "1.9.0"
-source = "git+https://github.com/solana-foundation/surfpool?rev=f210b4790342d11c1b9325865c9c745b034248d8#f210b4790342d11c1b9325865c9c745b034248d8"
+source = "git+https://github.com/solana-foundation/surfpool?rev=b0f14772d62c1eb1dfc22eb70e68291ff3c9612b#b0f14772d62c1eb1dfc22eb70e68291ff3c9612b"
 dependencies = [
  "agave-feature-set",
  "anchor-lang-idl",
