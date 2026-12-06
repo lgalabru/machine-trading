@@ -3808,6 +3808,7 @@ mod tests {
         use mtx_core::{roundtrip::Policy, setup};
         assert!(pool_count <= super::super::roundtrip::POOLS_MAX + 1);
         let mut spec = on_pools(spec("roundtrip"), false);
+        spec.mandate.version = mtx_core::mandate::Version::V0_4_0;
         let pools = spec.pools.as_mut().unwrap();
         pools.venues = (0..pool_count)
             .map(|index| {
@@ -3853,11 +3854,8 @@ mod tests {
         for count in 0..=limit + 1 {
             let spec = roundtrip_spec(count);
             let expected = (2..=limit).contains(&count);
-            assert_eq!(
-                manager.check_add(&spec, false).is_ok(),
-                expected,
-                "add {count}"
-            );
+            let added = manager.check_add(&spec, false);
+            assert_eq!(added.is_ok(), expected, "add {count}: {added:?}");
             let stored = Stored {
                 spec,
                 component_sha256: "ab".into(),
