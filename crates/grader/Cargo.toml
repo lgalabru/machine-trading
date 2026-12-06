@@ -52,8 +52,12 @@ wincode = "0.6"
 mtx-runtime.workspace = true
 
 [dev-dependencies]
+# Replay actual routing and venue binaries, with signature verification enabled.
+litesvm = "0.18.3"
+solana-instruction = "3.5"
+solana-compute-budget-interface.workspace = true
 # A chain held in memory, for reading wallets without a surfnet.
-mtx-kit = { workspace = true, features = ["test-util"] }
+mtx-kit = { workspace = true, features = ["test-util", "propamm-venue"] }
 solana-account = "4"
 # The scenario script engine, to run the impact script without a surfnet.
 surfpool-core.workspace = true
