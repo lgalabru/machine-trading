@@ -95,6 +95,7 @@ pub struct RouteSet {
     rpc: Option<Arc<dyn TransactionRoute>>,
     independent_rpc: Option<Arc<dyn TransactionRoute>>,
     jito: Option<Arc<dyn TransactionRoute>>,
+    harmonic_bundle: Option<Arc<dyn TransactionRoute>>,
     operator: Vec<Arc<dyn TransactionRoute>>,
 }
 
@@ -109,6 +110,7 @@ impl RouteSet {
             Transport::Rpc => &mut self.rpc,
             Transport::IndependentRpc => &mut self.independent_rpc,
             Transport::Jito => &mut self.jito,
+            Transport::HarmonicBundle => &mut self.harmonic_bundle,
             Transport::Operator(_) => unreachable!("operator routes go through with_operator"),
         };
         assert!(slot.is_none(), "each built-in route is set once");
@@ -136,6 +138,7 @@ impl RouteSet {
             Transport::Rpc => self.rpc.as_ref(),
             Transport::IndependentRpc => self.independent_rpc.as_ref(),
             Transport::Jito => self.jito.as_ref(),
+            Transport::HarmonicBundle => self.harmonic_bundle.as_ref(),
             Transport::Operator(index) => self.operator.get(usize::from(index)),
         }
     }
@@ -218,6 +221,24 @@ impl TransactionRoute for EndpointRoute {
 
     async fn submit(&self, wire: &SignedWire, _context: &RouteContext) -> Result<(), String> {
         self.endpoint.send(wire.bytes(), wire.signature()).await
+    }
+}
+
+/// A one-transaction bundle endpoint (Harmonic's block engine): the builder
+/// drops the bundle if its transaction reverts.
+pub(super) struct BundleRoute {
+    pub(super) label: &'static str,
+    pub(super) endpoint: super::submission::Endpoint,
+}
+
+#[async_trait]
+impl TransactionRoute for BundleRoute {
+    fn label(&self) -> &str {
+        self.label
+    }
+
+    async fn submit(&self, wire: &SignedWire, _context: &RouteContext) -> Result<(), String> {
+        self.endpoint.send_bundle(wire.bytes()).await
     }
 }
 

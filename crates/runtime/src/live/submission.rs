@@ -55,17 +55,35 @@ impl Endpoint {
     }
 
     pub async fn send(&self, wire: &[u8], expected: Signature) -> Result<(), String> {
-        assert!(!wire.is_empty() && wire.len() <= 1232);
+        assert!(!wire.is_empty() && wire.len() <= WIRE_BYTES_MAX);
         let body = serde_json::json!({
             "jsonrpc":"2.0", "id":1, "method":"sendTransaction",
             "params":[base64::engine::general_purpose::STANDARD.encode(wire), {
                 "encoding":"base64", "skipPreflight":true, "maxRetries":0
             }]
         });
+        acknowledgment(&self.call(&body).await?, expected)
+    }
+
+    /// One transaction as a bundle (`sendBundle`, the Jito-compatible form a
+    /// Harmonic block engine takes): the builder drops it if it reverts. The
+    /// acknowledgment is the bundle's id, not the transaction's signature.
+    pub async fn send_bundle(&self, wire: &[u8]) -> Result<(), String> {
+        assert!(!wire.is_empty() && wire.len() <= WIRE_BYTES_MAX);
+        let body = serde_json::json!({
+            "jsonrpc":"2.0", "id":1, "method":"sendBundle",
+            "params":[[base64::engine::general_purpose::STANDARD.encode(wire)], {"encoding":"base64"}]
+        });
+        bundle_acknowledgment(&self.call(&body).await?)
+    }
+
+    /// POST `body` and read a bounded reply: an acknowledgment is tiny, so
+    /// provider pages and large errors are refused.
+    async fn call(&self, body: &serde_json::Value) -> Result<Vec<u8>, String> {
         let mut response = self
             .client
             .post(self.url.clone())
-            .json(&body)
+            .json(body)
             .send()
             .await
             .map_err(|_| "submission HTTP request failed")?;
@@ -75,9 +93,6 @@ impl Endpoint {
                 response.status().as_u16()
             ));
         }
-        // A signature acknowledgment is tiny. Refuse provider pages and large errors.
-        const BODY_BYTES_MAX: usize = 4096;
-        const CHUNKS_MAX: usize = 4096;
         if response
             .content_length()
             .is_some_and(|size| size > BODY_BYTES_MAX as u64)
@@ -91,7 +106,7 @@ impl Endpoint {
                 .await
                 .map_err(|_| "submission response failed")?;
             let Some(chunk) = chunk else {
-                return acknowledgment(&bytes, expected);
+                return Ok(bytes);
             };
             if chunk.len() > BODY_BYTES_MAX.saturating_sub(bytes.len()) {
                 return Err("submission response exceeds limit".into());
@@ -102,9 +117,19 @@ impl Endpoint {
     }
 }
 
-/// Two configured independent routes at most; no strategy-owned maintenance.
+/// A transaction's wire size limit (Solana's packet data size).
+const WIRE_BYTES_MAX: usize = 1232;
+/// A signature or bundle-id acknowledgment is tiny; anything larger is a
+/// provider page or an error body, never read.
+const BODY_BYTES_MAX: usize = 4096;
+const CHUNKS_MAX: usize = 4096;
+/// A bundle id is a hash or a UUID: well under this.
+const BUNDLE_ID_BYTES_MAX: usize = 128;
+
+/// Three configured endpoints at most (an independent RPC, Jito, a Harmonic
+/// bundle engine); no strategy-owned maintenance.
 pub(super) fn keep_warm(endpoints: Vec<Endpoint>, cancel: tokio_util::sync::CancellationToken) {
-    assert!(endpoints.len() <= 2);
+    assert!(endpoints.len() <= 3);
     if endpoints.is_empty() {
         return;
     }
@@ -150,10 +175,32 @@ fn acknowledgment(bytes: &[u8], expected: Signature) -> Result<(), String> {
     Ok(())
 }
 
+fn bundle_acknowledgment(bytes: &[u8]) -> Result<(), String> {
+    let reply: Reply =
+        serde_json::from_slice(bytes).map_err(|_| "invalid bundle acknowledgment")?;
+    if reply.jsonrpc != "2.0" || reply.id != 1 || reply.error.is_some() {
+        return Err("bundle endpoint rejected or mismatched acknowledgment".into());
+    }
+    match reply.result.as_deref() {
+        Some(id) if !id.is_empty() && id.len() <= BUNDLE_ID_BYTES_MAX && id.is_ascii() => Ok(()),
+        _ => Err("bundle endpoint returned no bundle id".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     async fn peer(
+        reply: String,
+        expected_wire: Vec<u8>,
+    ) -> (Endpoint, tokio::task::JoinHandle<()>) {
+        peer_for("sendTransaction", reply, expected_wire).await
+    }
+
+    /// A one-request HTTP peer that checks the JSON-RPC `method` and the
+    /// transaction bytes it carries, then answers `reply` verbatim.
+    async fn peer_for(
+        method: &'static str,
         reply: String,
         expected_wire: Vec<u8>,
     ) -> (Endpoint, tokio::task::JoinHandle<()>) {
@@ -182,10 +229,24 @@ mod tests {
             let mut bytes = vec![0; size];
             socket.read_exact(&mut bytes).await.unwrap();
             let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(request["method"], "sendTransaction");
-            assert_eq!(request["params"][1]["maxRetries"], 0);
+            assert_eq!(request["method"], method);
+            let encoded = match method {
+                "sendBundle" => {
+                    assert_eq!(
+                        request["params"][0].as_array().unwrap().len(),
+                        1,
+                        "one transaction"
+                    );
+                    assert_eq!(request["params"][1]["encoding"], "base64");
+                    request["params"][0][0].as_str().unwrap()
+                }
+                _ => {
+                    assert_eq!(request["params"][1]["maxRetries"], 0);
+                    request["params"][0].as_str().unwrap()
+                }
+            };
             let wire = base64::engine::general_purpose::STANDARD
-                .decode(request["params"][0].as_str().unwrap())
+                .decode(encoded)
                 .unwrap();
             assert_eq!(wire, expected_wire);
             socket.write_all(reply.as_bytes()).await.unwrap();
@@ -224,5 +285,33 @@ mod tests {
         }
         assert!(Endpoint::new("file:///secret").is_err());
         assert!(Endpoint::new("https://example.invalid/#secret").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_bundle_carries_one_transaction_and_needs_a_bundle_id() {
+        let ok = |result: serde_json::Value| {
+            let body = serde_json::json!({"jsonrpc":"2.0","id":1,"result":result}).to_string();
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+        };
+        for (response, accepted) in [
+            (
+                ok(serde_json::json!("b3f1c2d4e5f60718293a4b5c6d7e8f90")),
+                true,
+            ),
+            (ok(serde_json::json!("")), false),
+            (ok(serde_json::json!("x".repeat(129))), false),
+            (ok(serde_json::Value::Null), false),
+        ] {
+            let (endpoint, task) = peer_for("sendBundle", response, vec![4, 5, 6]).await;
+            assert_eq!(endpoint.send_bundle(&[4, 5, 6]).await.is_ok(), accepted);
+            task.await.unwrap();
+        }
+        let refused = serde_json::json!({"jsonrpc":"2.0","id":1,"error":{"message":"secret"}});
+        let error = bundle_acknowledgment(&serde_json::to_vec(&refused).unwrap()).unwrap_err();
+        assert!(!error.contains("secret"), "provider text is never echoed");
     }
 }

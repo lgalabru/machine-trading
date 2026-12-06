@@ -13,6 +13,11 @@ pub enum Transport {
     Rpc,
     IndependentRpc,
     Jito,
+    /// A one-transaction bundle to Harmonic's block engine: a builder that
+    /// drops a bundle whose transaction reverts, so a stale send costs nothing.
+    /// A reader older than this variant fails on the line, and only runtimes
+    /// with a Harmonic bundle endpoint write it.
+    HarmonicBundle,
     /// An operator's route, by its index among the operator routes (below
     /// [`OPERATOR_ROUTES_MAX`]). Its label stays in the operator's logs. A
     /// reader older than this variant fails on the line, and only runtimes

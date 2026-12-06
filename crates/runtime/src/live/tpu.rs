@@ -50,7 +50,8 @@ use tokio_util::sync::CancellationToken;
 use super::{
     delivery::{Delivery, DeliveryConfig, Fate, Observation, watch},
     routes::{
-        EndpointRoute, NodeRpcRoute, RouteContext, RouteSet, SignedWire, TpuRoute, TransactionRoute,
+        BundleRoute, EndpointRoute, NodeRpcRoute, RouteContext, RouteSet, SignedWire, TpuRoute,
+        TransactionRoute,
     },
     sender::{self, Followup, Outgoing, OutgoingCore, RoutePlan, RoutePolicy, SENDER_CALL_WITHIN},
 };
@@ -87,6 +88,11 @@ pub struct TpuConfig {
     /// Opt-in Jito sendTransaction endpoint; never inserts a tip or rebuilds bytes.
     #[serde(default)]
     pub jito_submission_url: Option<String>,
+    /// Opt-in Harmonic block-engine bundle endpoint (`/api/v1/bundles`): the
+    /// `harmonic_bundle` route, a one-transaction bundle its builder drops if
+    /// it reverts. The bid is the transaction's priority fee; no tip is added.
+    #[serde(default)]
+    pub harmonic_bundle_url: Option<String>,
     #[serde(default)]
     pub priority: Option<super::priority::Config>,
     /// The default policy's route roles; without it, the RPC flags of
@@ -108,6 +114,7 @@ impl std::fmt::Debug for TpuConfig {
             .field("configured_identity", &self.identity.is_some())
             .field("independent_rpc", &self.submission_rpc_url.is_some())
             .field("jito", &self.jito_submission_url.is_some())
+            .field("harmonic_bundle", &self.harmonic_bundle_url.is_some())
             .field("priority", &self.priority.is_some())
             .field("routes", &self.routes)
             .field("sender", &self.sender)
@@ -250,6 +257,11 @@ impl Tpu {
             .as_deref()
             .map(super::submission::Endpoint::new)
             .transpose()?;
+        let harmonic_bundle = config
+            .harmonic_bundle_url
+            .as_deref()
+            .map(super::submission::Endpoint::new)
+            .transpose()?;
         let identity = match &config.identity {
             Some(path) => Some(super::read_keypair(path)?),
             None => None,
@@ -314,14 +326,22 @@ impl Tpu {
             })
             .transpose()?;
         super::submission::keep_warm(
-            submission_rpc.iter().chain(jito.iter()).cloned().collect(),
+            submission_rpc
+                .iter()
+                .chain(jito.iter())
+                .chain(harmonic_bundle.iter())
+                .cloned()
+                .collect(),
             cancel.child_token(),
         );
         let routes = routes(
             sender.clone(),
             node_rpc,
-            submission_rpc,
-            jito,
+            Endpoints {
+                independent_rpc: submission_rpc,
+                jito,
+                harmonic_bundle,
+            },
             extensions.routes,
         )?;
         let sender_policy = sender_policy(config, &routes, extensions.senders)?;
@@ -397,14 +417,25 @@ fn sender_policy(
     Ok(Arc::new(RoutePolicy::new(plan)))
 }
 
+/// The HTTP endpoints mtx's own routes may use, each opt-in.
+struct Endpoints {
+    independent_rpc: Option<super::submission::Endpoint>,
+    jito: Option<super::submission::Endpoint>,
+    harmonic_bundle: Option<super::submission::Endpoint>,
+}
+
 /// mtx's routes, as configured, then the operator's.
 fn routes(
     tpu: TransactionSender,
     node_rpc: Arc<solana_rpc_client::nonblocking::rpc_client::RpcClient>,
-    independent_rpc: Option<super::submission::Endpoint>,
-    jito: Option<super::submission::Endpoint>,
+    endpoints: Endpoints,
     operator: Vec<Arc<dyn TransactionRoute>>,
 ) -> Result<RouteSet, String> {
+    let Endpoints {
+        independent_rpc,
+        jito,
+        harmonic_bundle,
+    } = endpoints;
     let mut routes = RouteSet::default()
         .with_builtin(Transport::Tpu, Arc::new(TpuRoute(tpu)))
         .with_builtin(Transport::Rpc, Arc::new(NodeRpcRoute(node_rpc)));
@@ -421,6 +452,13 @@ fn routes(
             endpoint,
         };
         routes = routes.with_builtin(Transport::Jito, Arc::new(route));
+    }
+    if let Some(endpoint) = harmonic_bundle {
+        let route = BundleRoute {
+            label: "harmonic_bundle",
+            endpoint,
+        };
+        routes = routes.with_builtin(Transport::HarmonicBundle, Arc::new(route));
     }
     for route in operator {
         routes = routes.with_operator(route)?;
@@ -1107,6 +1145,7 @@ mod tests {
             leader_discovery: Default::default(),
             submission_rpc_url: None,
             jito_submission_url: None,
+            harmonic_bundle_url: None,
             priority: None,
             routes: None,
             sender: None,

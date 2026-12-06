@@ -30,6 +30,9 @@ impl TransactionRoute for Answer {
 struct Core {
     wire: SignedWire,
     routes: RouteSet,
+    /// The client of the leader producing the newest slot, if the schedule
+    /// places one: changeable between attempts, as the cluster moves on.
+    leader: Mutex<Option<mtx_core::leader::Client>>,
     attempts_max: u16,
     claimed: AtomicU16,
     sent: Mutex<Vec<(Transport, u16)>>,
@@ -46,6 +49,7 @@ impl Core {
         Arc::new(Self {
             wire: SignedWire::new(transaction, bytes::Bytes::from_static(&[1, 2, 3])).unwrap(),
             routes,
+            leader: Mutex::new(None),
             attempts_max,
             claimed: AtomicU16::new(0),
             sent: Mutex::new(Vec::new()),
@@ -62,9 +66,26 @@ impl OutgoingCore for Core {
         &self.routes
     }
     fn context(&self, attempt: u16) -> RouteContext {
+        use mtx_core::leader::{ClientObservation, LeaderContext, LeaderWindow};
+        let leaders = self.leader.lock().unwrap().map(|client| LeaderContext {
+            schedule_observed_ms: 0,
+            feed_slot: 100,
+            leaders: vec![LeaderWindow {
+                first_slot: 100,
+                last_slot: 103,
+                identity: "leader".into(),
+                client: Some(ClientObservation {
+                    client,
+                    reported_client: None,
+                    version: None,
+                    feature_set: None,
+                    observed_ms: 0,
+                }),
+            }],
+        });
         RouteContext {
-            feed_slot: None,
-            leaders: None,
+            feed_slot: Some(100),
+            leaders,
             attempt,
             within: std::time::Duration::from_millis(10),
         }
@@ -89,6 +110,10 @@ fn routes(tpu_accepts: bool) -> RouteSet {
         .with_builtin(Transport::Tpu, Arc::new(Answer("tpu", tpu_accepts)))
         .with_builtin(Transport::Rpc, Arc::new(Answer("rpc", true)))
         .with_builtin(Transport::Jito, Arc::new(Answer("jito", true)))
+        .with_builtin(
+            Transport::HarmonicBundle,
+            Arc::new(Answer("harmonic_bundle", true)),
+        )
         .with_operator(Arc::new(Answer("relay", true)))
         .unwrap()
 }
@@ -106,18 +131,28 @@ fn delivery(immediate_rpc: bool, rpc_fallback: bool) -> DeliveryConfig {
 fn the_flags_choose_the_plan_they_always_did() {
     let routes = routes(true);
     let fallback = RoutePlan::from_flags(&delivery(false, true), &routes);
-    assert_eq!(fallback.primary, Transport::Tpu);
-    assert_eq!(fallback.fallback, Some(Transport::Rpc));
-    assert!(fallback.hedges.is_empty());
+    assert_eq!(fallback.default.primary, Transport::Tpu);
+    assert_eq!(fallback.default.fallback, Some(Transport::Rpc));
+    assert!(fallback.default.hedges.is_empty());
     assert_eq!(
-        (fallback.retry(2), fallback.retry(3), fallback.retry(9)),
+        (
+            fallback.default.retry(2),
+            fallback.default.retry(3),
+            fallback.default.retry(9)
+        ),
         (Transport::Rpc, Transport::Tpu, Transport::Tpu)
     );
     let immediate = RoutePlan::from_flags(&delivery(true, true), &routes);
-    assert_eq!(immediate.fallback, None);
-    assert_eq!(immediate.hedges, vec![Transport::Rpc, Transport::Jito]);
+    assert_eq!(immediate.default.fallback, None);
+    assert_eq!(
+        immediate.default.hedges,
+        vec![Transport::Rpc, Transport::Jito]
+    );
     let plain = RoutePlan::from_flags(&delivery(false, false), &routes);
-    assert_eq!((plain.fallback, plain.retry(2)), (None, Transport::Tpu));
+    assert_eq!(
+        (plain.default.fallback, plain.default.retry(2)),
+        (None, Transport::Tpu)
+    );
 }
 
 #[test]
@@ -126,8 +161,8 @@ fn a_plan_names_only_configured_routes_within_its_bounds() {
     let parse = |json: &str| serde_json::from_str::<RoutePlanConfig>(json);
     let plan = parse(r#"{"primary":"operator:relay","hedges":["tpu"],"retries":["rpc"]}"#).unwrap();
     let plan = RoutePlan::resolve(&plan, &delivery(false, true), &routes).unwrap();
-    assert_eq!(plan.primary, Transport::Operator(0));
-    assert_eq!(plan.retry(5), Transport::Rpc);
+    assert_eq!(plan.default.primary, Transport::Operator(0));
+    assert_eq!(plan.default.retry(5), Transport::Rpc);
     for refused in [
         r#"{"primary":"independent_rpc"}"#,
         r#"{"primary":"operator:nobody"}"#,
@@ -221,5 +256,84 @@ async fn retries_take_the_plan_s_route_for_their_attempt() {
     assert!(
         outgoing.via(Transport::Tpu, 5).await.is_err(),
         "past attempts_max"
+    );
+}
+
+/// A plan: the TPU with an RPC retry for every leader, but Harmonic's bundle
+/// engine alone for Harmonic leaders.
+fn by_ingress_plan(routes: &RouteSet) -> RoutePlan {
+    let config: RoutePlanConfig = serde_json::from_str(
+        r#"{"primary":"tpu","retries":["rpc"],"by_ingress":{"harmonic":{"primary":"harmonic_bundle"}}}"#,
+    )
+    .unwrap();
+    RoutePlan::resolve(&config, &delivery(false, true), routes).unwrap()
+}
+
+#[tokio::test]
+async fn a_harmonic_leader_gets_a_bundle_and_no_tpu_copy() {
+    use mtx_core::leader::Client;
+    let core = Core::new(routes(true), 4);
+    *core.leader.lock().unwrap() = Some(Client::HarmonicFiredancer);
+    let policy = RoutePolicy::new(by_ingress_plan(&core.routes));
+    assert!(
+        policy
+            .broadcast(&Outgoing(core.clone()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        *core.sent.lock().unwrap(),
+        vec![(Transport::HarmonicBundle, 1)]
+    );
+    // A native leader, an unknown client and an unplaced slot all keep the default roles.
+    for leader in [Some(Client::Agave), Some(Client::Unknown), None] {
+        let core = Core::new(routes(true), 4);
+        *core.leader.lock().unwrap() = leader;
+        policy.broadcast(&Outgoing(core.clone())).await.unwrap();
+        assert_eq!(
+            *core.sent.lock().unwrap(),
+            vec![(Transport::Tpu, 1)],
+            "{leader:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_retry_follows_the_leader_producing_the_slot_then() {
+    use mtx_core::leader::Client;
+    let core = Core::new(routes(true), 4);
+    let policy = RoutePolicy::new(by_ingress_plan(&core.routes));
+    let outgoing = Outgoing(core.clone());
+    *core.leader.lock().unwrap() = Some(Client::Agave);
+    policy.rebroadcast(&outgoing, 2).await.unwrap();
+    *core.leader.lock().unwrap() = Some(Client::HarmonicAgave);
+    policy.rebroadcast(&outgoing, 3).await.unwrap();
+    assert_eq!(
+        *core.sent.lock().unwrap(),
+        vec![(Transport::Rpc, 2), (Transport::HarmonicBundle, 3)]
+    );
+}
+
+#[test]
+fn by_ingress_roles_name_known_kinds_and_configured_routes() {
+    let routes = routes(true);
+    let parse = |json: &str| serde_json::from_str::<RoutePlanConfig>(json);
+    assert!(
+        parse(r#"{"primary":"tpu","by_ingress":{"paladin":{"primary":"tpu"}}}"#).is_err(),
+        "an unknown ingress kind"
+    );
+    assert!(
+        parse(r#"{"primary":"tpu","by_ingress":{"bam":{"primary":"tpu","by_ingress":{}}}}"#)
+            .is_err(),
+        "no nesting"
+    );
+    let missing =
+        parse(r#"{"primary":"tpu","by_ingress":{"harmonic":{"primary":"independent_rpc"}}}"#)
+            .unwrap();
+    let error = RoutePlan::resolve(&missing, &delivery(false, true), &routes).unwrap_err();
+    assert!(
+        error.contains("Harmonic"),
+        "the failing kind is named: {error}"
     );
 }

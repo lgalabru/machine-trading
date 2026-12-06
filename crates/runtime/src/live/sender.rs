@@ -8,11 +8,11 @@
 //! a deadline on every call it makes into the sender, and the receipt watch,
 //! which reads the chain on its own and decides the transaction's fate.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use futures_util::future::BoxFuture;
-use mtx_core::delivery::Transport;
+use mtx_core::{delivery::Transport, leader::Ingress};
 use serde::Deserialize;
 
 use super::{
@@ -98,7 +98,7 @@ impl Outgoing {
 }
 
 /// A route, as a configuration names it: `tpu`, `rpc`, `independent_rpc`,
-/// `jito`, or `operator:<label>`.
+/// `jito`, `harmonic_bundle`, or `operator:<label>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteName {
     Builtin(Transport),
@@ -119,6 +119,7 @@ impl RouteName {
             "rpc" => Transport::Rpc,
             "independent_rpc" => Transport::IndependentRpc,
             "jito" => Transport::Jito,
+            "harmonic_bundle" => Transport::HarmonicBundle,
             _ => {
                 return match text.strip_prefix("operator:") {
                     Some(label) if !label.is_empty() => Ok(Self::Operator(label.into())),
@@ -143,7 +144,10 @@ impl RouteName {
     }
 }
 
-/// `control.tpu.routes`: the default policy's roles, by route name.
+/// `control.tpu.routes`: the default policy's roles, by route name, and
+/// optionally other roles for leaders of one ingress kind (`by_ingress`):
+/// a Harmonic leader takes bundles from its builder, a Jito or BAM one sits
+/// behind a relayer, and the roles that reach each differ.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoutePlanConfig {
@@ -158,20 +162,82 @@ pub struct RoutePlanConfig {
     /// primary.
     #[serde(default)]
     pub retries: Vec<RouteName>,
+    /// Roles for leaders of an ingress kind, chosen by the leader producing
+    /// the newest slot when each attempt starts. A leader of another kind,
+    /// or one the schedule doesn't place, gets the roles above.
+    #[serde(default)]
+    pub by_ingress: BTreeMap<Ingress, RouteRolesConfig>,
 }
 
-/// The default policy's roles, resolved against the configured routes.
+/// One ingress kind's roles, as `by_ingress` names them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteRolesConfig {
+    pub primary: RouteName,
+    #[serde(default)]
+    pub fallback: Option<RouteName>,
+    #[serde(default)]
+    pub hedges: Vec<RouteName>,
+    #[serde(default)]
+    pub retries: Vec<RouteName>,
+}
+
+/// One set of roles, resolved against the configured routes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoutePlan {
+struct Roles {
     primary: Transport,
     fallback: Option<Transport>,
     hedges: Vec<Transport>,
     retries: Vec<Transport>,
 }
 
+impl Roles {
+    fn resolve(
+        names: (&RouteName, Option<&RouteName>, &[RouteName], &[RouteName]),
+        delivery: &DeliveryConfig,
+        routes: &RouteSet,
+    ) -> Result<Self, String> {
+        let (primary, fallback, hedges, retries) = names;
+        if hedges.len() > HEDGES_MAX {
+            return Err(format!("at most {HEDGES_MAX} hedges"));
+        }
+        let many = |names: &[RouteName]| -> Result<Vec<Transport>, String> {
+            names.iter().map(|name| name.resolve(routes)).collect()
+        };
+        let roles = Self {
+            primary: primary.resolve(routes)?,
+            fallback: fallback.map(|name| name.resolve(routes)).transpose()?,
+            hedges: many(hedges)?,
+            retries: many(retries)?,
+        };
+        let first = 1 + roles
+            .hedges
+            .len()
+            .max(usize::from(roles.fallback.is_some()));
+        if first > usize::from(delivery.attempts_max) {
+            return Err("the first broadcast's routes exceed delivery.attempts_max".into());
+        }
+        Ok(roles)
+    }
+
+    /// The route of retry `attempt` (from 2).
+    fn retry(&self, attempt: u16) -> Transport {
+        assert!(attempt >= 2, "attempt 1 is the broadcast");
+        let index = usize::from(attempt - 2).min(self.retries.len().saturating_sub(1));
+        self.retries.get(index).copied().unwrap_or(self.primary)
+    }
+}
+
+/// The default policy's roles, resolved against the configured routes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutePlan {
+    default: Roles,
+    by_ingress: BTreeMap<Ingress, Roles>,
+}
+
 impl RoutePlan {
     /// The plan a configuration without `routes` always had: the TPU first,
-    /// then the RPC flags of [`DeliveryConfig`].
+    /// then the RPC flags of [`DeliveryConfig`], for every leader.
     pub fn from_flags(delivery: &DeliveryConfig, routes: &RouteSet) -> Self {
         let rpc_hedge = match routes.has(Transport::IndependentRpc) {
             true => Transport::IndependentRpc,
@@ -194,11 +260,15 @@ impl RoutePlan {
             true => vec![Transport::Rpc, Transport::Tpu],
             false => vec![Transport::Tpu],
         };
-        Self {
+        let default = Roles {
             primary: Transport::Tpu,
             fallback,
             hedges,
             retries,
+        };
+        Self {
+            default,
+            by_ingress: BTreeMap::new(),
         }
     }
 
@@ -207,35 +277,49 @@ impl RoutePlan {
         delivery: &DeliveryConfig,
         routes: &RouteSet,
     ) -> Result<Self, String> {
-        if config.hedges.len() > HEDGES_MAX {
-            return Err(format!("at most {HEDGES_MAX} hedges"));
+        let default = Roles::resolve(
+            (
+                &config.primary,
+                config.fallback.as_ref(),
+                &config.hedges,
+                &config.retries,
+            ),
+            delivery,
+            routes,
+        )?;
+        let mut by_ingress = BTreeMap::new();
+        for (ingress, roles) in &config.by_ingress {
+            let names = (
+                &roles.primary,
+                roles.fallback.as_ref(),
+                &roles.hedges[..],
+                &roles.retries[..],
+            );
+            let resolved = Roles::resolve(names, delivery, routes)
+                .map_err(|error| format!("by_ingress.{ingress:?}: {error}"))?;
+            by_ingress.insert(*ingress, resolved);
         }
-        let many = |names: &[RouteName]| -> Result<Vec<Transport>, String> {
-            names.iter().map(|name| name.resolve(routes)).collect()
-        };
-        let plan = Self {
-            primary: config.primary.resolve(routes)?,
-            fallback: config
-                .fallback
-                .as_ref()
-                .map(|name| name.resolve(routes))
-                .transpose()?,
-            hedges: many(&config.hedges)?,
-            retries: many(&config.retries)?,
-        };
-        let first = 1 + plan.hedges.len().max(usize::from(plan.fallback.is_some()));
-        if first > usize::from(delivery.attempts_max) {
-            return Err("the first broadcast's routes exceed delivery.attempts_max".into());
-        }
-        Ok(plan)
+        Ok(Self {
+            default,
+            by_ingress,
+        })
     }
 
-    /// The route of retry `attempt` (from 2).
-    fn retry(&self, attempt: u16) -> Transport {
-        assert!(attempt >= 2, "attempt 1 is the broadcast");
-        let index = usize::from(attempt - 2).min(self.retries.len().saturating_sub(1));
-        self.retries.get(index).copied().unwrap_or(self.primary)
+    /// The roles for a leader of `ingress`; none known, the default ones.
+    fn roles(&self, ingress: Option<Ingress>) -> &Roles {
+        ingress
+            .and_then(|ingress| self.by_ingress.get(&ingress))
+            .unwrap_or(&self.default)
     }
+}
+
+/// The ingress of the leader producing the newest slot as `context` saw it:
+/// none when the schedule doesn't place that slot or the leader's client is
+/// unreported.
+fn current_ingress(context: &RouteContext) -> Option<Ingress> {
+    let slot = context.feed_slot?;
+    let leader = context.leaders.as_ref()?.leader_at(slot)?;
+    Some(leader.client.as_ref()?.client.ingress())
 }
 
 /// mtx's delivery policy: a primary route, then either a fallback on refusal
@@ -249,8 +333,8 @@ impl RoutePolicy {
         Self { plan }
     }
 
-    fn hedges(&self, outgoing: &Outgoing) -> BoxFuture<'static, Result<(), String>> {
-        let (outgoing, hedges) = (outgoing.clone(), self.plan.hedges.clone());
+    fn hedges(outgoing: &Outgoing, roles: &Roles) -> BoxFuture<'static, Result<(), String>> {
+        let (outgoing, hedges) = (outgoing.clone(), roles.hedges.clone());
         Box::pin(async move {
             let attempts = hedges.iter().zip(2_u16..).map(|(transport, attempt)| {
                 let outgoing = outgoing.clone();
@@ -274,11 +358,12 @@ impl TransactionSender for RoutePolicy {
     }
 
     async fn broadcast(&self, outgoing: &Outgoing) -> Result<Followup, String> {
-        let primary = outgoing.via(self.plan.primary, 1).await;
-        if !self.plan.hedges.is_empty() {
-            let last = u16::try_from(1 + self.plan.hedges.len()).expect("bounded by HEDGES_MAX");
+        let roles = self.plan.roles(current_ingress(&outgoing.context(1)));
+        let primary = outgoing.via(roles.primary, 1).await;
+        if !roles.hedges.is_empty() {
+            let last = u16::try_from(1 + roles.hedges.len()).expect("bounded by HEDGES_MAX");
             outgoing.claim_attempts(last)?;
-            let hedges = self.hedges(outgoing);
+            let hedges = Self::hedges(outgoing, roles);
             if primary.is_ok() {
                 return Ok(Some(Box::pin(async move {
                     if let Err(error) = hedges.await {
@@ -288,7 +373,7 @@ impl TransactionSender for RoutePolicy {
             }
             return hedges.await.map(|()| None);
         }
-        match (primary, self.plan.fallback) {
+        match (primary, roles.fallback) {
             (Ok(()), _) => Ok(None),
             (Err(error), Some(fallback)) => {
                 tracing::debug!(%error, "primary route refused; trying the fallback");
@@ -299,8 +384,11 @@ impl TransactionSender for RoutePolicy {
         }
     }
 
+    /// A retry follows the leader producing the newest slot now, which may
+    /// not be the broadcast's.
     async fn rebroadcast(&self, outgoing: &Outgoing, attempt: u16) -> Result<(), String> {
-        outgoing.via(self.plan.retry(attempt), attempt).await
+        let roles = self.plan.roles(current_ingress(&outgoing.context(attempt)));
+        outgoing.via(roles.retry(attempt), attempt).await
     }
 }
 

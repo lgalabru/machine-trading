@@ -114,9 +114,10 @@ pub(super) trait Delivery: Sync {
         match transport {
             Transport::Tpu => self.submit(false).await,
             Transport::Rpc => self.submit(true).await,
-            Transport::IndependentRpc | Transport::Jito | Transport::Operator(_) => {
-                Err("route not configured".into())
-            }
+            Transport::IndependentRpc
+            | Transport::Jito
+            | Transport::HarmonicBundle
+            | Transport::Operator(_) => Err("route not configured".into()),
         }
     }
 }

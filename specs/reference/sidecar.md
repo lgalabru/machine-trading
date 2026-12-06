@@ -117,15 +117,31 @@ Beside them, what the runtime's speed depends on:
   waiting for its order to land (its `fate` comes on the event stream),
   and without the node's simulation first unless this is on: a round trip
   on every order, against the fee of a transaction that fails on chain.
+- `tpu.harmonic_bundle_url` (none): a Harmonic block engine's bundle
+  endpoint (`https://<region>.be.harmonic.gg/api/v1/bundles`), the
+  `harmonic_bundle` route. Each send goes as a one-transaction
+  `sendBundle`; the builder drops it if it reverts, so a stale send costs
+  nothing. The bid is the transaction's priority fee: no tip is added.
+- `tpu.priority.compute_unit_price_floor_micro_lamports` (0): the least
+  the priority fee may be, per compute unit, still capped by
+  `priority_fee_lamports_max`. The sampled percentile alone underbids:
+  each `getRecentPrioritizationFees` sample is a slot's lowest landed fee
+  on the accounts, not what contested transactions pay.
 - `tpu.routes` (none): the default delivery policy's roles, by route
-  name (`tpu`, `rpc`, `independent_rpc`, `jito`, or `operator:<label>`
-  for a route an operator's build registered):
+  name (`tpu`, `rpc`, `independent_rpc`, `jito`, `harmonic_bundle`, or
+  `operator:<label>` for a route an operator's build registered):
   `{"primary": "operator:relay", "fallback": "rpc", "hedges": ["tpu", "jito"], "retries": ["tpu"]}`.
   The fallback is tried once if the primary refuses; hedges race once the
   primary accepts (or at once if it refuses); each retry from attempt 2
   takes the next `retries` route, the last repeating. Without it, the
   `delivery` flags choose the roles as before. At most 4 hedges, and the
   first broadcast's routes fit in `delivery.attempts_max`.
+  `by_ingress` gives other roles to leaders of one ingress kind (`native`,
+  `jito`, `bam`, `harmonic`, from the leader's gossip client), chosen by
+  the leader producing the newest slot as each attempt starts:
+  `{"primary": "tpu", "retries": ["rpc"], "by_ingress": {"harmonic": {"primary": "harmonic_bundle"}}}`.
+  A leader of another kind, an unknown client, or a slot the schedule
+  doesn't place gets the top-level roles.
 - `tpu.sender` (none): the label of an operator's delivery policy, in
   place of mtx's; the runtime refuses to start if no registered sender
   has it (`docs/adr/0003-strategy-lifecycle.md`, operator extensions).
