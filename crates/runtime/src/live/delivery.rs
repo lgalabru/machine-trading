@@ -101,11 +101,13 @@ pub(super) trait Delivery: Sync {
     async fn observe(&self) -> Result<Observation, String>;
     async fn is_valid(&self) -> Result<bool, String>;
     async fn submit(&self, via_rpc: bool) -> Result<(), String>;
-    async fn submit_route(&self, transport: Transport) -> Result<(), String> {
+    async fn submit_route(&self, transport: Transport, _attempt: u16) -> Result<(), String> {
         match transport {
             Transport::Tpu => self.submit(false).await,
             Transport::Rpc => self.submit(true).await,
-            Transport::IndependentRpc | Transport::Jito => Err("route not configured".into()),
+            Transport::IndependentRpc | Transport::Jito | Transport::Operator(_) => {
+                Err("route not configured".into())
+            }
         }
     }
 }
@@ -144,7 +146,7 @@ pub(super) async fn attempt_route(
     let result = if within.is_zero() {
         Ok(Err("quote expired before transport request".into()))
     } else {
-        tokio::time::timeout(within, delivery.submit_route(transport)).await
+        tokio::time::timeout(within, delivery.submit_route(transport, number)).await
     };
     let observed = match &result {
         Ok(Ok(())) => AttemptResult::Accepted,

@@ -143,6 +143,7 @@ on the same host, a sidecar reads its own delay off it) and an `event`.
 | `stopped` | a strategy can't step again: it trapped, or ran out of fuel or time | strategy, why |
 | `state` | a strategy's state changed, whoever changed it (a command, the kill switch, the enforcer, a trap) | strategy, its state as `status` tells it (below), `since_ms` |
 | `fate` | what became of a transaction a live strategy sent without waiting (over the TPU) | strategy, signature, landed, slot, the chain's error, microseconds from the send |
+| `delivery` | one stage of a live send's delivery: prepared, an attempt started or finished, first observed, the observation summary | strategy, signature, and the stage's `trace`; an attempt's `transport` is `tpu`, `rpc`, `independent_rpc`, `jito`, or `{"operator": n}` for the operator's route at index `n` (`docs/rfd/0006`) |
 | `paper_fill` | a shadow strategy's order filled on paper | model (`through`, `touch`), side, price, size, maker or taker, edge at the mid, paper position |
 | `markout` | a paper fill, 3, 25 and 150 slots on | model, fill slot, horizon, bps (positive: the market went its way) |
 | `trade` | a trade on a market a strategy runs on, as the validator ran it | symbol, slot, taker's side, price, size |

@@ -47,7 +47,12 @@ use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 
-use super::delivery::{Delivery, DeliveryConfig, Fate, Observation, watch};
+use super::{
+    delivery::{Delivery, DeliveryConfig, Fate, Observation, watch},
+    routes::{
+        EndpointRoute, NodeRpcRoute, RouteContext, RouteSet, SignedWire, TpuRoute, TransactionRoute,
+    },
+};
 
 /// How the runtime sends: the `tpu` member of its `control` configuration.
 #[derive(Clone, Deserialize)]
@@ -178,8 +183,8 @@ pub struct Tpu {
     configured_identity: bool,
     leaders: super::leaders::LeaderRegistry,
     sender: TransactionSender,
-    submission_rpc: Option<super::submission::Endpoint>,
-    jito: Option<super::submission::Endpoint>,
+    /// Every route a send can take, mtx's and the operator's.
+    routes: RouteSet,
     pub(crate) priority: Option<Arc<super::priority::Prices>>,
     delivery: DeliveryConfig,
     /// A permit for each send watched for its fate
@@ -206,6 +211,17 @@ impl Tpu {
         rpc_url: &str,
         slots: mpsc::Receiver<SlotEvent>,
     ) -> Result<Self, String> {
+        Self::start_with_routes(config, rpc_url, slots, Vec::new()).await
+    }
+
+    /// As [`Tpu::start`], with the operator's routes beside mtx's: each is
+    /// addressed as `Transport::Operator(index)`, in this order.
+    pub async fn start_with_routes(
+        config: &TpuConfig,
+        rpc_url: &str,
+        slots: mpsc::Receiver<SlotEvent>,
+        operator_routes: Vec<Arc<dyn TransactionRoute>>,
+    ) -> Result<Self, String> {
         config.validate()?;
         let submission_rpc = config
             .submission_rpc_url
@@ -225,6 +241,7 @@ impl Tpu {
         let rpc = Arc::new(solana_rpc_client::nonblocking::rpc_client::RpcClient::new(
             rpc_url.to_string(),
         ));
+        let node_rpc = rpc.clone();
         let slot = Arc::new(AtomicU64::new(0));
         let observed_slot = slot.clone();
         let leaders = NodeAddressService::run(
@@ -283,6 +300,13 @@ impl Tpu {
             submission_rpc.iter().chain(jito.iter()).cloned().collect(),
             cancel.child_token(),
         );
+        let routes = routes(
+            sender.clone(),
+            node_rpc,
+            submission_rpc,
+            jito,
+            operator_routes,
+        )?;
         Ok(Self {
             priority,
             leaders,
@@ -290,8 +314,7 @@ impl Tpu {
             fanout: u8::try_from(config.fanout).expect("validated fanout"),
             configured_identity: config.identity.is_some(),
             sender,
-            submission_rpc,
-            jito,
+            routes,
             delivery: config.delivery,
             confirms: Arc::new(tokio::sync::Semaphore::new(CONFIRMS_IN_FLIGHT_MAX)),
             _client: client,
@@ -317,11 +340,42 @@ impl Tpu {
     }
 
     fn enqueue(&self, wire: bytes::Bytes) -> Result<(), String> {
-        assert!(wire.len() <= 1232);
+        assert!(wire.len() <= PACKET_BYTES_MAX);
         self.sender
             .try_send_transaction(wire)
             .map_err(|e| format!("the TPU client: {e}"))
     }
+}
+
+/// mtx's routes, as configured, then the operator's.
+fn routes(
+    tpu: TransactionSender,
+    node_rpc: Arc<solana_rpc_client::nonblocking::rpc_client::RpcClient>,
+    independent_rpc: Option<super::submission::Endpoint>,
+    jito: Option<super::submission::Endpoint>,
+    operator: Vec<Arc<dyn TransactionRoute>>,
+) -> Result<RouteSet, String> {
+    let mut routes = RouteSet::default()
+        .with_builtin(Transport::Tpu, Arc::new(TpuRoute(tpu)))
+        .with_builtin(Transport::Rpc, Arc::new(NodeRpcRoute(node_rpc)));
+    if let Some(endpoint) = independent_rpc {
+        let route = EndpointRoute {
+            label: "independent_rpc",
+            endpoint,
+        };
+        routes = routes.with_builtin(Transport::IndependentRpc, Arc::new(route));
+    }
+    if let Some(endpoint) = jito {
+        let route = EndpointRoute {
+            label: "jito",
+            endpoint,
+        };
+        routes = routes.with_builtin(Transport::Jito, Arc::new(route));
+    }
+    for route in operator {
+        routes = routes.with_operator(route)?;
+    }
+    Ok(routes)
 }
 
 /// The chain a hosted strategy trades through when the runtime sends over
@@ -364,19 +418,14 @@ impl TpuChainClient {
                 "quote expired before transport".into(),
             ));
         }
-        let signature = *transaction
-            .signatures
-            .first()
-            .ok_or_else(|| ChainError::Rpc("unsigned transaction".into()))?;
-        let wire = prepare(transaction).map_err(ChainError::Rpc)?;
+        let bytes = prepare(transaction).map_err(ChainError::Rpc)?;
+        let wire = SignedWire::new(transaction.clone(), bytes).map_err(ChainError::Rpc)?;
         let pending = Pending {
             strategy: self.strategy.clone(),
             events: self.events.clone(),
             rpc: self.rpc.clone(),
             tpu: self.tpu.clone(),
-            transaction: transaction.clone(),
             wire,
-            signature,
             created: tokio::time::Instant::now(),
             context,
             initial_attempts: AtomicU16::new(0),
@@ -394,7 +443,7 @@ impl TpuChainClient {
             }),
             leader_context: feed_slot.and_then(|slot| pending.leader_context(slot)),
             feed_slot,
-            packet_base64: base64::engine::general_purpose::STANDARD.encode(&pending.wire),
+            packet_base64: base64::engine::general_purpose::STANDARD.encode(pending.wire.bytes()),
             recent_blockhash: transaction.message.recent_blockhash().to_string(),
             compute_unit_limit,
             compute_unit_price_micro_lamports,
@@ -481,7 +530,7 @@ impl ChainClient for TpuChainClient {
         let _permit = self.permit()?;
         let pending = self.pending(transaction)?;
         pending.initial().await.map_err(ChainError::Rpc)?;
-        let signature = pending.signature;
+        let signature = pending.wire.signature();
         match pending.watch().await {
             Fate::Landed { .. } => Ok(signature),
             Fate::Failed { error, .. } => Err(ChainError::Failed {
@@ -505,7 +554,7 @@ impl ChainClient for TpuChainClient {
         let permit = self.permit()?;
         let pending = self.pending_with_context(transaction, context)?;
         pending.initial().await.map_err(ChainError::Rpc)?;
-        let signature = pending.signature;
+        let signature = pending.wire.signature();
         let sent_at = Instant::now();
         let (strategy, events) = (self.strategy.clone(), self.events.clone());
         tokio::spawn(async move {
@@ -548,9 +597,11 @@ impl ChainClient for TpuChainClient {
     }
 }
 
-// Solana's maximum packet payload. Serialize once; retries clone the byte handle.
+/// Solana's maximum packet payload.
+pub(super) const PACKET_BYTES_MAX: usize = 1232;
+
+// Serialize once; retries clone the byte handle.
 fn prepare(transaction: &VersionedTransaction) -> Result<bytes::Bytes, String> {
-    const PACKET_BYTES_MAX: usize = 1232;
     let mut buffer = [0_u8; PACKET_BYTES_MAX];
     let mut remaining = buffer.as_mut_slice();
     // A fixed writer refuses oversize input before allocating or walking an
@@ -588,7 +639,7 @@ fn compute_budget(transaction: &VersionedTransaction) -> (Option<u32>, Option<u6
     (limit, price)
 }
 
-fn rpc_send_diagnostic(error: solana_rpc_client_api::client_error::Error) -> String {
+pub(super) fn rpc_send_diagnostic(error: solana_rpc_client_api::client_error::Error) -> String {
     use solana_rpc_client_api::{client_error::ErrorKind, request::RpcError};
     // Error Display may contain the credential-bearing endpoint. Preserve the
     // RPC code without copying provider messages, HTTP URLs or response bodies.
@@ -606,9 +657,7 @@ struct Pending {
     events: super::events::Events,
     rpc: Arc<RpcChainClient>,
     tpu: Arc<Tpu>,
-    transaction: VersionedTransaction,
-    wire: bytes::Bytes,
-    signature: Signature,
+    wire: SignedWire,
     created: tokio::time::Instant,
     context: Option<mtx_kit::chain::tx::SubmissionContext>,
     initial_attempts: AtomicU16,
@@ -622,14 +671,14 @@ impl Pending {
             return Err("quote expired before initial broadcast".into());
         }
         if let Some(context) = self.context {
-            tracing::info!(signature = %self.signature,
+            tracing::info!(signature = %self.wire.signature(),
                 quote_to_broadcast_us = u64::try_from(context.quote_started.elapsed().as_micros()).unwrap_or(u64::MAX),
                 "quote delivery timing");
         }
         self.initial_attempts.store(1, Ordering::Relaxed);
         let primary = super::delivery::attempt(self, 1, false).await;
         if self.tpu.delivery.immediate_rpc {
-            let jito = self.tpu.jito.is_some();
+            let jito = self.tpu.routes.has(Transport::Jito);
             self.initial_attempts
                 .store(if jito { 3 } else { 2 }, Ordering::Relaxed);
             if primary.is_ok() {
@@ -649,7 +698,7 @@ impl Pending {
         }
     }
     fn rpc_route(&self) -> Transport {
-        if self.tpu.submission_rpc.is_some() {
+        if self.tpu.routes.has(Transport::IndependentRpc) {
             Transport::IndependentRpc
         } else {
             Transport::Rpc
@@ -661,7 +710,7 @@ impl Pending {
                 self,
                 self.tpu.delivery,
                 self.rpc_route(),
-                self.tpu.jito.is_some(),
+                self.tpu.routes.has(Transport::Jito),
             )
             .await
         } else {
@@ -694,12 +743,12 @@ impl Delivery for Pending {
     }
     fn trace(&self, trace: Trace) {
         // The structured log remains available even with no sidecar subscriber.
-        tracing::info!(strategy = %self.strategy, signature = %self.signature,
+        tracing::info!(strategy = %self.strategy, signature = %self.wire.signature(),
             delivery = %serde_json::to_string(&trace).expect("trace serialization"),
             "transaction delivery evidence");
         self.events.emit(mtx_core::events::Event::Delivery {
             strategy: self.strategy.clone(),
-            signature: self.signature.to_string(),
+            signature: self.wire.signature().to_string(),
             trace,
         });
     }
@@ -717,7 +766,7 @@ impl Delivery for Pending {
         let response = self
             .rpc
             .rpc()
-            .get_signature_statuses(&[self.signature])
+            .get_signature_statuses(&[self.wire.signature()])
             .await
             .map_err(|e| e.to_string())?;
         let status = response.value.into_iter().next().flatten();
@@ -748,59 +797,40 @@ impl Delivery for Pending {
         self.rpc
             .rpc()
             .is_blockhash_valid(
-                self.transaction.message.recent_blockhash(),
+                self.wire.transaction().message.recent_blockhash(),
                 CommitmentConfig::confirmed(),
             )
             .await
             .map_err(|e| e.to_string())
     }
 
-    async fn submit_route(&self, transport: Transport) -> Result<(), String> {
-        match transport {
-            Transport::Tpu => self.submit(false).await,
-            Transport::Rpc => self.submit(true).await,
-            Transport::IndependentRpc => {
-                self.tpu
-                    .submission_rpc
-                    .as_ref()
-                    .ok_or("independent RPC not configured")?
-                    .send(&self.wire, self.signature)
-                    .await
-            }
-            Transport::Jito => {
-                self.tpu
-                    .jito
-                    .as_ref()
-                    .ok_or("Jito not configured")?
-                    .send(&self.wire, self.signature)
-                    .await
-            }
-        }
+    async fn submit_route(&self, transport: Transport, attempt: u16) -> Result<(), String> {
+        let route = self
+            .tpu
+            .routes
+            .get(transport)
+            .ok_or("route not configured")?;
+        tracing::info!(counter.mtx_delivery_attempts = 1_u64, route = route.label(),
+            bytes = self.wire.bytes().len(), signature = %self.wire.signature(),
+            "submitting identical signed transaction");
+        let feed_slot = self.feed_slot();
+        let context = RouteContext {
+            feed_slot,
+            leaders: feed_slot.and_then(|slot| self.leader_context(slot)),
+            attempt,
+            within: super::delivery::REQUEST_WITHIN.min(self.broadcast_remaining()),
+        };
+        route.submit(&self.wire, &context).await
     }
 
     async fn submit(&self, via_rpc: bool) -> Result<(), String> {
-        tracing::info!(counter.mtx_delivery_attempts = 1_u64, via_rpc,
-            bytes = self.wire.len(), signature = %self.signature, "submitting identical signed transaction");
-        if via_rpc {
-            let config = solana_rpc_client_api::config::RpcSendTransactionConfig {
-                skip_preflight: true,
-                preflight_commitment: Some(CommitmentConfig::confirmed().commitment),
-                max_retries: Some(0),
-                ..Default::default()
-            };
-            let signature = self
-                .rpc
-                .rpc()
-                .send_transaction_with_config(&self.transaction, config)
-                .await
-                .map_err(rpc_send_diagnostic)?;
-            if signature != self.signature {
-                return Err("RPC returned a different signature".into());
-            }
-            Ok(())
+        // Only the default `submit_route` calls this; ours dispatches itself.
+        let transport = if via_rpc {
+            Transport::Rpc
         } else {
-            self.tpu.enqueue(self.wire.clone())
-        }
+            Transport::Tpu
+        };
+        self.submit_route(transport, 1).await
     }
 }
 
