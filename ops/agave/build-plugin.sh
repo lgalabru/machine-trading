@@ -24,7 +24,7 @@ rustup toolchain install "$RUST_VERSION" --profile minimal
 src="$HOME/mtx/src"
 [ -f "$src/Cargo.toml" ] || { echo "no source in $src: copy a checkout there first" >&2; exit 1; }
 cargo "+$RUST_VERSION" build --release --manifest-path "$src/Cargo.toml" \
-  -p mtx-geyser --no-default-features --features agave-4-4
+  -p mtx-geyser --no-default-features --features agave-4-4,plugin
 # Each build under a name of its own, and the configuration pointed at it:
 # a reload (reload-plugin.sh) must load a file the process hasn't loaded,
 # since the old library can stay mapped after its unload (glibc keeps a
@@ -35,7 +35,12 @@ commit="$(cat "$src/.commit" 2>/dev/null || date +%Y%m%d%H%M%S)"
 plugins="$HOME/mtx/plugins"
 mkdir -p "$plugins"
 lib="$plugins/libmtx_geyser-$commit-$(date +%s).so"
-install -m 0755 "$src/target/release/libmtx_geyser.so" "$lib"
+built="$src/target/release/libmtx_geyser.so"
+# A build without the `plugin` feature exports no plugin, and a reload of it
+# would leave the validator with none: refuse it before it is installed.
+nm -D --defined-only "$built" | grep -q ' _create_plugin$' \
+  || { echo "$built exports no _create_plugin: build with the plugin feature" >&2; exit 1; }
+install -m 0755 "$built" "$lib"
 config="$HOME/mtx/geyser.json"
 python3 -I - "$config" "$lib" <<'PY'
 import json, os, sys
