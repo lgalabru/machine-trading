@@ -293,6 +293,7 @@ impl ChainClient for ShadowChain {
             }
             Err(error) => (
                 SimulationOutcome {
+                    context_slot: None,
                     units_consumed: None,
                     logs: Vec::new(),
                     error: None,

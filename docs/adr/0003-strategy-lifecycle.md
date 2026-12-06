@@ -24,6 +24,15 @@ configured environment; it is not the isolated agent used in official evaluation
 A successful build proves interface compatibility. Practice playback supplies
 research evidence. Neither authorizes live funds or proves a held-out score.
 
+## Component interface compatibility
+
+The current world is `mtx:strategy@0.4.0`. Its cycle intent names a bounded,
+immutable host quote digest; it cannot carry arbitrary instructions or override
+transaction options. Hosts retain the `0.3.0`, `0.2.0` and `0.1.0` worlds and
+select a matching interface before running component code. Older worlds never
+receive a cycle as a different order kind. Unsupported seats refuse the action.
+The public WIT probe exercises the cycle through the actual component boundary.
+
 ## Evaluation and promotion
 
 [Evaluation](0007-eval-lifecycle.md) freezes the submitted artifact and measures

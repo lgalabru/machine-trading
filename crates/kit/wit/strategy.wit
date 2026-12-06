@@ -24,7 +24,9 @@
 /// The records and variants are closed: what a session doesn't support yet
 /// comes back `not-sent`, or empty. The grader still loads a 0.2.0 or a
 /// 0.1.0 component, and hands each its own version's market.
-package mtx:strategy@0.3.0;
+/// 0.4.0 adds cycle intents identified by an immutable host quote digest.
+/// The host owns simulation, transaction construction, fees and risk admission.
+package mtx:strategy@0.4.0;
 
 interface types {
   /// The session, as `start` sees it.
@@ -457,6 +459,8 @@ interface types {
     cancel(u64),
     respond(rfq-response),
     swap(swap),
+    /// Execute one unexpired host-simulated cycle, identified by its digest.
+    cycle(string),
     add-liquidity(add-liquidity),
     remove-liquidity(remove-liquidity),
     /// Supply to a lending reserve, or stake into a stake pool.
@@ -556,6 +560,8 @@ interface types {
     cancel(u64),
     respond(rfq-response),
     swap(swap),
+    /// Execute one unexpired host-simulated cycle, identified by its digest.
+    cycle(string),
     add-liquidity(add-liquidity),
     remove-liquidity(remove-liquidity),
     deposit(amount),

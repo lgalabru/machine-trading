@@ -998,6 +998,11 @@ pub enum Intent {
         ask: Option<f64>,
         size: Option<f64>,
     },
+    /// Execute an immutable host-simulated cycle offer. The 64-character
+    /// lowercase hexadecimal digest binds its route, amounts and snapshot.
+    Cycle {
+        quote_id: String,
+    },
     /// Swap against a pool: buy ([`Side::Bid`]) or sell the base asset,
     /// `amount` of it or of the quote asset, at no worse than `limit`.
     Swap {
@@ -1450,6 +1455,14 @@ impl Orders {
         self.last(|o| o.participation = Some(share))
     }
 
+    /// Ask the host to execute a previously simulated immutable cycle offer.
+    /// An unknown or expired digest grants no submission authority.
+    pub fn cycle(&mut self, quote_id: impl Into<String>) -> &mut Self {
+        self.add(Intent::Cycle {
+            quote_id: quote_id.into(),
+        })
+    }
+
     /// The last line's transactions are sent with `options`, where the
     /// session applies them. A line already in an atomic group
     /// ([`Orders::atomic`]) stays in it unless `options` names another.
@@ -1470,6 +1483,7 @@ impl Orders {
 /// that isn't an order, as the sheet gave it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    Cycle { quote_id: String },
     Book(BookAction),
     Rfq(RfqAction),
     Pool(PoolAction),
@@ -1960,6 +1974,26 @@ fn plan_lines<'a>(
                         l.took(side, size);
                     }
                 }
+                Intent::Cycle { quote_id } => {
+                    if quote_id.len() != 64
+                        || !quote_id
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                    {
+                        notes.push("cycle quote identifier is malformed: not sent".into());
+                        break 'line;
+                    }
+                    if options.tx.is_some() || options.reduce_only {
+                        notes
+                            .push("cycle execution options are owned by the host: not sent".into());
+                        break 'line;
+                    }
+                    // No retained position: the host must enforce the complete
+                    // settlement cycle, rather than resizing individual hops.
+                    push(Action::Cycle {
+                        quote_id: quote_id.clone(),
+                    });
+                }
                 &Intent::Swap {
                     side,
                     amount,
@@ -2277,7 +2311,11 @@ pub fn resting_after(bids: f64, asks: f64, actions: &[Action]) -> (f64, f64) {
 /// target's position is checked where it's planned).
 fn not_a_number(intent: &Intent) -> Option<&'static str> {
     let (what, numbers): (&str, Vec<f64>) = match intent {
-        Intent::Target { .. } | Intent::CancelAll | Intent::Cancel { .. } | Intent::PushPrice => {
+        Intent::Cycle { .. }
+        | Intent::Target { .. }
+        | Intent::CancelAll
+        | Intent::Cancel { .. }
+        | Intent::PushPrice => {
             return None;
         }
         &Intent::Flash { amount } => ("a flash loan", vec![amount]),
@@ -2389,6 +2427,51 @@ mod tests {
             },
             ..Market::default()
         }
+    }
+
+    #[test]
+    fn cycle_intents_are_bounded_and_cannot_override_host_execution() {
+        let quote_id = "ab".repeat(32);
+        let mut orders = Orders::new();
+        orders.cycle(quote_id.clone());
+        let (planned, notes) = plan_sheet(&orders, &market(0.0));
+        assert!(notes.is_empty());
+        assert_eq!(planned.len(), 1);
+        assert_eq!(planned[0].action, Action::Cycle { quote_id });
+        for invalid in [
+            "".to_string(),
+            "f".repeat(63),
+            "f".repeat(65),
+            "G".repeat(64),
+            "é".repeat(32),
+        ] {
+            let mut orders = Orders::new();
+            orders.cycle(invalid);
+            let (planned, notes) = plan_sheet(&orders, &market(0.0));
+            assert!(planned.is_empty());
+            assert!(!notes.is_empty());
+        }
+        for reduce in [true, false] {
+            let mut orders = Orders::new();
+            orders.cycle("a".repeat(64));
+            if reduce {
+                orders.reduce_only();
+            } else {
+                orders.tx(TxOptions::default());
+            }
+            let (planned, notes) = plan_sheet(&orders, &market(0.0));
+            assert!(planned.is_empty());
+            assert!(!notes.is_empty());
+        }
+        let mut orders = Orders::new();
+        orders.cycle("a".repeat(64)).atomic(1);
+        orders.push_price().atomic(1);
+        let (planned, notes) = plan_sheet(&orders, &market(0.0));
+        assert!(
+            planned.is_empty(),
+            "a cycle cannot be extended by another instruction"
+        );
+        assert!(!notes.is_empty());
     }
 
     #[test]
