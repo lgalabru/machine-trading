@@ -20,7 +20,7 @@ pub const WRAPPED_SOL_MINT: Pubkey =
 /// Retain at most two two-leg quote attempts, never a growing queue.
 const QUOTES_MAX: usize = 4;
 /// Match the pool desk limit while keeping authorization linear and bounded.
-pub const POOLS_MAX: usize = 12;
+pub const POOLS_MAX: usize = super::pooldesk::POOLS_MAX;
 
 struct Quote {
     program: Program,

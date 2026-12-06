@@ -3489,8 +3489,8 @@ fn spec_limits(spec: &AddStrategy) -> Result<(f64, f64), String> {
             .as_ref()
             .ok_or("pools are shadow only without explicit round trip limits")?;
         policy.validate()?;
-        if pools.venues.len() != 2 || spec.mandate.setup.is_none() {
-            return Err("live round trip requires two pools and deployment setup".into());
+        if spec.mandate.setup.is_none() {
+            return Err("live round trip requires deployment setup".into());
         }
         let setup = spec.mandate.setup.as_ref().expect("setup checked above");
         setup.validate()?;
@@ -3802,6 +3802,84 @@ mod tests {
             .check_add(&on_pools(spec("a"), false), false)
             .unwrap_err();
         assert_eq!(refused.code, ErrorCode::Invalid);
+    }
+
+    fn roundtrip_spec(pool_count: usize) -> AddStrategy {
+        use mtx_core::{roundtrip::Policy, setup};
+        assert!(pool_count <= super::super::roundtrip::POOLS_MAX + 1);
+        let mut spec = on_pools(spec("roundtrip"), false);
+        let pools = spec.pools.as_mut().unwrap();
+        pools.venues = (0..pool_count)
+            .map(|index| {
+                let key = Pubkey::new_from_array([u8::try_from(index + 1).unwrap(); 32]);
+                format!("raydium:amm:{key}").parse().unwrap()
+            })
+            .collect();
+        pools.roundtrip = Some(Box::new(Policy {
+            lookup_tables: vec![],
+            submissions_max: 2,
+            duration_ms_max: 1000,
+            input_atoms_max: 100,
+            cost_atoms_max: 10,
+            profit_atoms_min: 1,
+            quote_age_ms_max: 100,
+        }));
+        let settlement = mtx_kit::protocols::USDC_MINT.to_string();
+        spec.mandate.setup = Some(setup::Policy {
+            funding_mint: settlement.clone(),
+            spend_atoms_max: 10,
+            cost_lamports_max: 10,
+            native_reserve_lamports: 5,
+            slippage_bps_max: 100,
+            venues: vec![],
+            targets: vec![
+                setup::Target {
+                    mint: settlement,
+                    atoms: 100,
+                },
+                setup::Target {
+                    mint: super::super::roundtrip::WRAPPED_SOL_MINT.to_string(),
+                    atoms: 0,
+                },
+            ],
+        });
+        spec
+    }
+
+    #[test]
+    fn roundtrip_add_and_restore_share_the_bounded_pool_universe() {
+        let manager = manager();
+        let limit = super::super::roundtrip::POOLS_MAX;
+        for count in 0..=limit + 1 {
+            let spec = roundtrip_spec(count);
+            let expected = (2..=limit).contains(&count);
+            assert_eq!(
+                manager.check_add(&spec, false).is_ok(),
+                expected,
+                "add {count}"
+            );
+            let stored = Stored {
+                spec,
+                component_sha256: "ab".into(),
+                holds: BTreeMap::from([(Hold::Mandate, "test hold".into())]),
+            };
+            let restored: Stored =
+                serde_json::from_str(&serde_json::to_string(&stored).unwrap()).unwrap();
+            assert_eq!(restored.holds, stored.holds);
+            assert_eq!(
+                manager.check_add(&restored.spec, true).is_ok(),
+                expected,
+                "restore {count}"
+            );
+        }
+        let mut spec = roundtrip_spec(4);
+        spec.pools.as_mut().unwrap().venues[1] = spec.pools.as_ref().unwrap().venues[0].clone();
+        assert!(manager.check_add(&spec, true).is_err());
+        spec = roundtrip_spec(4);
+        spec.mandate.setup.as_mut().unwrap().targets[0].atoms = 99;
+        assert!(manager.check_add(&spec, true).is_err());
+        spec.mandate.setup = None;
+        assert!(manager.check_add(&spec, true).is_err());
     }
 
     #[test]
