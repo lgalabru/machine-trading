@@ -117,6 +117,18 @@ Beside them, what the runtime's speed depends on:
   waiting for its order to land (its `fate` comes on the event stream),
   and without the node's simulation first unless this is on: a round trip
   on every order, against the fee of a transaction that fails on chain.
+- `tpu.routes` (none): the default delivery policy's roles, by route
+  name (`tpu`, `rpc`, `independent_rpc`, `jito`, or `operator:<label>`
+  for a route an operator's build registered):
+  `{"primary": "operator:relay", "fallback": "rpc", "hedges": ["tpu", "jito"], "retries": ["tpu"]}`.
+  The fallback is tried once if the primary refuses; hedges race once the
+  primary accepts (or at once if it refuses); each retry from attempt 2
+  takes the next `retries` route, the last repeating. Without it, the
+  `delivery` flags choose the roles as before. At most 4 hedges, and the
+  first broadcast's routes fit in `delivery.attempts_max`.
+- `tpu.sender` (none): the label of an operator's delivery policy, in
+  place of mtx's; the runtime refuses to start if no registered sender
+  has it (`docs/adr/0003-strategy-lifecycle.md`, operator extensions).
 - The blockhash every transaction is signed on is the one the plugin last
   saw produced, and a strategy's component is compiled once and kept in
   wasmtime's code cache, so a restart or a new mandate doesn't compile it

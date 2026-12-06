@@ -30,10 +30,11 @@ use std::{
 // The host's interface, as the build chose it (see Cargo.toml's features).
 #[cfg(all(feature = "agave-4-3", feature = "agave-4-4"))]
 compile_error!("one host interface a build: agave-4-3 or agave-4-4");
+/// The host's plugin interface this build speaks, for `export_plugin!`.
 #[cfg(not(feature = "agave-4-4"))]
-use agave_geyser_plugin_interface as host;
+pub use agave_geyser_plugin_interface as host;
 #[cfg(feature = "agave-4-4")]
-use agave_geyser_plugin_interface_5 as host;
+pub use agave_geyser_plugin_interface_5 as host;
 use host::geyser_plugin_interface::{
     GeyserPlugin, GeyserPluginError, ReplicaAccountInfoVersions, ReplicaBlockInfoVersions,
     ReplicaTransactionInfoVersions, Result as PluginResult, SlotStatus as HostSlotStatus,
@@ -41,6 +42,7 @@ use host::geyser_plugin_interface::{
 use mtx_core::feed::{AccountWrite, Address, FeedEvent, SlotStatus};
 use mtx_runtime::live::{
     Config, Runtime,
+    extensions::Extensions,
     feed::FeedSender,
     tape::{TAPE_INSTRUCTIONS_MAX, Tape, TapeTransaction},
 };
@@ -48,10 +50,47 @@ use mtx_runtime::live::{
 /// The name the host lists the plugin under.
 pub const NAME: &str = "mtx-geyser";
 
+/// What an operator's build registers: its sources, routes and senders,
+/// from the plugin file's `extensions` object, which mtx never reads.
+pub type Factory = fn(&mut Extensions, &serde_json::Value) -> Result<(), String>;
+
 /// The plugin: nothing until it is loaded, then the runtime and its feed.
 #[derive(Debug, Default)]
 pub struct MtxGeyser {
     running: Option<Running>,
+    /// An operator's build's registrations; none in mtx's own.
+    factory: Option<Factory>,
+}
+
+impl MtxGeyser {
+    /// The plugin of an operator's build (`export_plugin!`).
+    pub fn with_extensions(factory: Factory) -> Self {
+        Self {
+            running: None,
+            factory: Some(factory),
+        }
+    }
+
+    /// The operator's registrations for the file at `path`: nothing without a
+    /// factory.
+    fn extensions(&self, path: &Path) -> Result<Extensions, String> {
+        let mut extensions = Extensions::default();
+        let Some(factory) = self.factory else {
+            return Ok(extensions);
+        };
+        let given = Config::plugin_extensions(path)?;
+        factory(&mut extensions, &given).map_err(|error| format!("extensions: {error}"))?;
+        let (sources, routes, senders) = extensions.counts();
+        log_extensions(sources, routes, senders);
+        Ok(extensions)
+    }
+}
+
+fn log_extensions(sources: usize, routes: usize, senders: usize) {
+    // The runtime's telemetry isn't up yet: the host's log has it.
+    eprintln!(
+        "mtx-geyser: operator extensions: {sources} sources, {routes} routes, {senders} senders"
+    );
 }
 
 #[derive(Debug)]
@@ -78,9 +117,11 @@ impl GeyserPlugin for MtxGeyser {
 
     fn on_load(&mut self, config_file: &str, _is_reload: bool) -> PluginResult<()> {
         guarded(|| {
-            let config = Config::load(Path::new(config_file))
-                .map_err(|msg| GeyserPluginError::ConfigFileReadError { msg })?;
-            let (runtime, feed) = Runtime::start(config).map_err(custom)?;
+            let path = Path::new(config_file);
+            let config =
+                Config::load(path).map_err(|msg| GeyserPluginError::ConfigFileReadError { msg })?;
+            let extensions = self.extensions(path).map_err(custom)?;
+            let (runtime, feed) = Runtime::start_with(config, extensions).map_err(custom)?;
             self.running = Some(Running { feed, runtime });
             Ok(())
         })
@@ -278,18 +319,42 @@ fn slot_status(status: &HostSlotStatus) -> SlotStatus {
     }
 }
 
-/// What a host calls to make the plugin.
+/// Export the plugin a host loads, with an operator's registrations
+/// (`docs/rfd/0006`). In the operator's own `cdylib` crate, with this
+/// crate's default features off:
 ///
-/// # Safety
+/// ```ignore
+/// mtx_geyser::export_plugin!(|extensions, given| {
+///     extensions.route(MyRelay::from_config(given)?);
+///     Ok(())
+/// });
+/// ```
 ///
-/// The host takes the pointer as a `Box<dyn GeyserPlugin>`: it must have
-/// been built with this library's Rust toolchain and plugin interface.
-#[unsafe(no_mangle)]
-#[allow(improper_ctypes_definitions)]
-pub unsafe extern "C" fn _create_plugin() -> *mut dyn GeyserPlugin {
-    let plugin: Box<dyn GeyserPlugin> = Box::<MtxGeyser>::default();
-    Box::into_raw(plugin)
+/// The host takes the pointer as a `Box<dyn GeyserPlugin>`: the library
+/// must be built with the host's Rust toolchain and plugin interface.
+#[macro_export]
+macro_rules! export_plugin {
+    ($factory:expr) => {
+        /// What a host calls to make the plugin.
+        ///
+        /// # Safety
+        ///
+        /// Built with the host's toolchain and plugin interface.
+        #[unsafe(no_mangle)]
+        #[allow(improper_ctypes_definitions)]
+        pub unsafe extern "C" fn _create_plugin()
+        -> *mut dyn $crate::host::geyser_plugin_interface::GeyserPlugin {
+            let factory: $crate::Factory = $factory;
+            let plugin: Box<dyn $crate::host::geyser_plugin_interface::GeyserPlugin> =
+                Box::new($crate::MtxGeyser::with_extensions(factory));
+            Box::into_raw(plugin)
+        }
+    };
 }
+
+// mtx's own plugin registers nothing: the defaults only.
+#[cfg(all(feature = "plugin", not(feature = "operator-example")))]
+export_plugin!(|_, _| Ok(()));
 
 #[cfg(test)]
 mod tests {

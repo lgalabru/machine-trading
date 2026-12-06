@@ -9,6 +9,10 @@
 
 use std::sync::Arc;
 
+/// The versions of the traits' helpers mtx builds with, for extension crates.
+pub use async_trait::async_trait;
+pub use tokio_util::sync::CancellationToken;
+
 use super::{
     routes::TransactionRoute, sender::TransactionSender, sources::FeedSource,
     tpu::DeliveryExtensions,

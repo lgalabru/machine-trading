@@ -1,6 +1,6 @@
 # RFD 0006: Operator-supplied chain intake and transaction routes
 
-State: discussion
+State: adopted ([ADR 0003](../adr/0003-strategy-lifecycle.md#operator-extensions-feed-sources-routes-and-senders))
 Authors: MTX maintainers · Started: 2026-12-06
 
 ## Problem
@@ -155,6 +155,22 @@ build registers only the defaults, with no behavior change.
   and enforce the timeout.
 - Extension crates pin a mtx revision. A trait change breaks them at
   compile time, which is the intended failure.
+
+## Decisions taken in implementation
+
+- 2026-12-06: Operators may replace the delivery policy outright, not only add
+  routes. `TransactionSender` owns broadcast, followup and retries; mtx keeps
+  admission, signing, call bounds and the receipt watch outside it.
+- `RouteContext` carries the leader tracker's slot and leaders, not the shred
+  tip: the TPU client tracks the same first-shred notices, and the per-step tip
+  is already on `SlotArrival`.
+- `FeedEvent` gained no source field. The source index lives on `SourceFeed` and
+  in the slot clocks, which attribute each first shred and count wins.
+- `Transport::Operator(index)` is a new variant. Only runtimes with operator
+  routes write it, and only their readers need it, so the protocol number is
+  unchanged.
+- The first open question remains open: operator sources may not send account
+  writes.
 
 ## What we learned
 
