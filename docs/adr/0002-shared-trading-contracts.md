@@ -30,7 +30,7 @@ Unsupported actions or evidence requirements fail explicitly.
 | Binary outcome claims | [Forecast plans/replays](0011-prediction-market-support.md), outside the strategy-component execution path |
 | Spot order books | Phoenix v1 and OpenBook adapters; shared spot inventory does not make their order semantics identical |
 | AMM swaps | Venue-specific instruction/quote adapters; an inventory change is not an LP position |
-| Proprietary market makers | BisonFi v3 and HumidiFi v9/v8 read-only account observations; no executable quote or live swap admission |
+| Proprietary market makers | BisonFi v3 and HumidiFi v9/v8 observations; validated Jupiter cycle construction and pinned real-router replay; no live swap admission |
 | Lending | Reserve, supplied-asset and debt observations; supported actions and enforcement vary by profile |
 | LP or staking claims | Proposed profiles do not establish executable strategy support |
 
@@ -72,11 +72,28 @@ empty vault conservatively excludes the market from two-sided screening.
 
 BisonFi can return transaction success with zero output when a quote is stale
 or its market tick is absent. Its minimum-output argument is insufficient to
-guarantee a roundtrip settles. A live adapter needs independent on-chain final
-balance enforcement. HumidiFi needs the actual supported router, Instructions
-sysvar, program version and auxiliary state; a substituted router shim is not
-proof of production behavior. Neither protocol is admitted to the runtime's
-funded route allowlist by this observation feature.
+guarantee a roundtrip settles. `propamm::router::Leg` validates the supported
+Jupiter RouteV2 instruction shape, market identities, token accounts, privileges
+and independently approved auxiliary bindings. Unknown variants, fees, splits
+and account aliases fail closed. HumidiFi templates retain their authorization
+payload and are rejected outside the encoded slot window.
+
+Two validated legs can form one atomic cycle. The router passes the actual
+first-hop output to the second and enforces a final return of input plus a
+caller-supplied transaction-cost allowance and minimum profit. Integer overflow,
+zero input/profit, same-market cycles and incompatible token identities fail.
+This builder is not a quote and grants no signing authority. Neither protocol
+is yet admitted to the runtime's funded route allowlist.
+
+`cargo test -p mtx-grader --test propamm_router` executes the actual Jupiter and
+venue binaries, with real signature verification and captured sysvars. The
+[hashed public fixture](../../crates/grader/tests/fixtures/README.md) covers both
+venues in both directions, losing-cycle rollback, exact return-floor boundaries,
+no retained intermediate tokens and rollback after a successful BisonFi no-op.
+Its market-price dislocation is explicitly synthetic. Fixture results cannot
+replace fresh exact simulation, host risk admission and finalized accounting.
+Template acquisition and simulation belong in bounded background work, not in
+the per-slot strategy evaluation path.
 
 Layout and failure evidence comes from Surfpool revision
 [`4e93f144`](https://github.com/solana-foundation/surfpool/tree/4e93f14406e4b75c1dfd07581722717a53d04d13/crates/core/src/tests),
