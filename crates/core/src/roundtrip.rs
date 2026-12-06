@@ -4,6 +4,8 @@
 //! ceiling. The second sells exactly that amount for at least the return
 //! floor. Both instructions must be in one transaction, against standard
 //! tokens, with the same wallet as source and destination.
+pub mod receipt;
+
 use serde::{Deserialize, Serialize};
 
 /// Caller-supplied limits. Amounts are atoms of the settlement token.
@@ -30,6 +32,16 @@ pub struct Bounds {
     pub input_atoms_max: u64,
     pub intermediate_atoms: u64,
     pub return_atoms_min: u64,
+}
+
+/// Settlement bounds for a router that passes its actual intermediate output
+/// between hops and enforces the final return on chain. No fixed intermediate
+/// amount is invented for this execution profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettlementBounds {
+    pub input_units: u64,
+    pub return_units_min: u64,
 }
 
 /// Host-derived fee bound for a specific transaction compute ceiling.
@@ -80,14 +92,37 @@ impl Policy {
         quoted_ms: u64,
         now_ms: u64,
     ) -> Result<(), &'static str> {
-        self.validate()?;
-        if bounds.input_atoms_max == 0 || bounds.intermediate_atoms == 0 {
+        if bounds.intermediate_atoms == 0 {
             return Err("round trip amounts must be positive");
         }
-        if bounds.input_atoms_max > self.input_atoms_max {
+        self.check_settlement(
+            SettlementBounds {
+                input_units: bounds.input_atoms_max,
+                return_units_min: bounds.return_atoms_min,
+            },
+            available_atoms,
+            quoted_ms,
+            now_ms,
+        )
+    }
+
+    /// Shared capital, profit and freshness policy. The caller must separately
+    /// prove that its admitted on-chain execution profile enforces these bounds.
+    pub fn check_settlement(
+        &self,
+        bounds: SettlementBounds,
+        available_units: u64,
+        quoted_ms: u64,
+        now_ms: u64,
+    ) -> Result<(), &'static str> {
+        self.validate()?;
+        if bounds.input_units == 0 {
+            return Err("round trip amounts must be positive");
+        }
+        if bounds.input_units > self.input_atoms_max {
             return Err("round trip exceeds capital limit");
         }
-        if bounds.input_atoms_max > available_atoms {
+        if bounds.input_units > available_units {
             return Err("round trip exceeds available inventory");
         }
         let age_ms = now_ms
@@ -97,15 +132,15 @@ impl Policy {
             return Err("stale round trip quote");
         }
         let required = bounds
-            .input_atoms_max
+            .input_units
             .checked_add(self.cost_atoms_max)
             .and_then(|value| value.checked_add(self.profit_atoms_min))
             .ok_or("round trip return overflows")?;
-        if bounds.return_atoms_min < required {
+        if bounds.return_units_min < required {
             return Err("round trip does not cover bounded costs and profit");
         }
-        assert!(bounds.input_atoms_max <= available_atoms);
-        assert!(bounds.return_atoms_min > bounds.input_atoms_max);
+        assert!(bounds.input_units <= available_units);
+        assert!(bounds.return_units_min > bounds.input_units);
         Ok(())
     }
 }
@@ -176,6 +211,42 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn routed_settlement_bounds_keep_capital_profit_and_freshness_checks() {
+        let bounds = SettlementBounds {
+            input_units: 100,
+            return_units_min: 103,
+        };
+        assert_eq!(policy().check_settlement(bounds, 100, 10, 110), Ok(()));
+        for (input, returned, available, quoted, now) in [
+            (0, 103, 100, 10, 10),
+            (101, 104, 101, 10, 10),
+            (100, 103, 99, 10, 10),
+            (100, 102, 100, 10, 10),
+            (100, 103, 100, 10, 111),
+            (100, 103, 100, 11, 10),
+        ] {
+            assert!(
+                policy()
+                    .check_settlement(
+                        SettlementBounds {
+                            input_units: input,
+                            return_units_min: returned
+                        },
+                        available,
+                        quoted,
+                        now
+                    )
+                    .is_err()
+            );
+        }
+        let invalid = Policy {
+            cost_atoms_max: u64::MAX,
+            ..policy()
+        };
+        assert!(invalid.check_settlement(bounds, 100, 0, 0).is_err());
     }
 
     #[test]

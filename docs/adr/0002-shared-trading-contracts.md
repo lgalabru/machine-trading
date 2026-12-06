@@ -95,6 +95,16 @@ replace fresh exact simulation, host risk admission and finalized accounting.
 Template acquisition and simulation belong in bounded background work, not in
 the per-slot strategy evaluation path.
 
+`roundtrip::Policy::check_settlement` applies the same capital, fee allowance,
+profit and freshness bounds to a routed cycle without inventing a fixed
+intermediate amount. `roundtrip::receipt::Contract` defines the admitted token
+accounts and minimum return. A successful finalized receipt must preserve the
+intermediate balance and meet the net return floor. A failed receipt may debit
+only its network fee. Missing, duplicate or unexpected balance evidence fails
+closed. These contracts are reusable building blocks; the live router admission
+and persistence integration remain under construction.
+
+
 Layout and failure evidence comes from Surfpool revision
 [`4e93f144`](https://github.com/solana-foundation/surfpool/tree/4e93f14406e4b75c1dfd07581722717a53d04d13/crates/core/src/tests),
 the `bisonfi` and `humidifi` suites. Keep-alive and vault overrides are scenario
