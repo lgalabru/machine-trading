@@ -19,6 +19,8 @@ pub const WRAPPED_SOL_MINT: Pubkey =
     solana_pubkey::pubkey!("So11111111111111111111111111111111111111112");
 /// Retain at most two two-leg quote attempts, never a growing queue.
 const QUOTES_MAX: usize = 4;
+/// Match the pool desk limit while keeping authorization linear and bounded.
+pub const POOLS_MAX: usize = 12;
 
 struct Quote {
     program: Program,
@@ -30,7 +32,7 @@ struct Quote {
 
 pub struct Guard {
     policy: Policy,
-    pools: [Pubkey; 2],
+    pools: Vec<Pubkey>,
     wallet: Pubkey,
     risk: Arc<Mutex<super::risk::Authority>>,
     quotes: Mutex<VecDeque<Quote>>,
@@ -65,7 +67,7 @@ impl Guard {
         Ok(Arc::new(Self {
             priority,
             policy,
-            pools: [pools[0].address, pools[1].address],
+            pools: pools.iter().map(|pool| pool.address).collect(),
             wallet,
             risk,
             quotes: Mutex::new(VecDeque::with_capacity(QUOTES_MAX)),
@@ -76,10 +78,19 @@ impl Guard {
 /// This first profile has one settlement asset and no retained intermediate
 /// exposure. Other mint pairs and token extensions require their own profile.
 pub fn validate_pools(pools: &[Pool]) -> Result<(), String> {
-    if pools.len() != 2 || pools[0].address == pools[1].address {
-        return Err("live round trip requires two distinct pools".into());
+    if !(2..=POOLS_MAX).contains(&pools.len()) {
+        return Err("live round trip requires between two and twelve pools".into());
     }
-    for pool in pools {
+    for (index, pool) in pools.iter().enumerate() {
+        if pools[..index]
+            .iter()
+            .any(|previous| previous.address == pool.address)
+        {
+            return Err("live round trip requires distinct pools".into());
+        }
+        if !matches!(pool.program, Program::Whirlpool | Program::RaydiumClmm) {
+            return Err("live round trip pool program has no verified completion profile".into());
+        }
         if pool.base.mint != WRAPPED_SOL_MINT || pool.quote.mint != USDC_MINT {
             return Err("live round trip requires WSOL/USDC pools in canonical order".into());
         }
@@ -93,6 +104,18 @@ pub fn validate_pools(pools: &[Pool]) -> Result<(), String> {
 }
 
 impl ExecutionGuard for Guard {
+    fn roundtrip_cost(&self, compute_unit_limit: u32) -> SeatResult<mtx_core::roundtrip::Cost> {
+        let cost = self
+            .priority
+            .as_ref()
+            .ok_or("priority evidence unavailable")?
+            .cost(compute_unit_limit)?;
+        if cost.settlement_units_max > self.policy.cost_atoms_max {
+            return Err("transaction cost exceeds policy ceiling".into());
+        }
+        Ok(cost)
+    }
+
     fn observed(
         &self,
         pool: &Pool,
@@ -131,7 +154,24 @@ impl ExecutionGuard for Guard {
             .expect("risk poisoned")
             .pool_inventory(self.wallet, now_ms()?)?;
         let quotes = self.quotes.lock().expect("round trip quotes poisoned");
-        let mut authorized = validate_plan(plan, &quotes, &self.policy, inventory[1])?;
+        let cost = self
+            .priority
+            .as_ref()
+            .map(|_| self.roundtrip_cost(plan.compute_unit_limit))
+            .transpose()?;
+        let mut policy = self.policy.clone();
+        if let Some(cost) = cost {
+            policy.cost_atoms_max = cost.settlement_units_max;
+        }
+        let mut authorized = validate_plan(plan, &quotes, &policy, inventory[1])?;
+        if let Some(cost) = cost {
+            authorized.compute_unit_price = Some(cost.compute_unit_price);
+            authorized
+                .submission_context
+                .as_mut()
+                .expect("validated roundtrip context")
+                .fee_lamports_max = Some(cost.fee_lamports_max);
+        }
         if let Some(priority) = &self.priority {
             let first = quotes
                 .iter()
@@ -144,7 +184,6 @@ impl ExecutionGuard for Guard {
             if input > price_ceiling {
                 return Err("native quote exceeds fee conversion ceiling".into());
             }
-            authorized.compute_unit_price = Some(priority.price(authorized.compute_unit_limit)?);
         }
         Ok(authorized)
     }
@@ -183,6 +222,7 @@ fn validate_plan(
     let mut authorized = plan.clone();
     let quote_started = first.started.min(second.started);
     authorized.submission_context = Some(mtx_kit::chain::tx::SubmissionContext {
+        fee_lamports_max: None,
         quote_started,
         timing: Default::default(),
         broadcast_until: quote_started + std::time::Duration::from_millis(policy.quote_age_ms_max),
@@ -217,6 +257,40 @@ fn route_bounds(first: &Quote, second: &Quote) -> Result<Bounds, &'static str> {
         intermediate_atoms: first.order.amount,
         return_atoms_min: second.order.other_amount_threshold,
     })
+}
+
+pub struct CostReads {
+    pub inner: Box<dyn crate::host::Reads>,
+    pub guard: Arc<dyn ExecutionGuard>,
+}
+
+#[async_trait::async_trait]
+impl crate::host::Reads for CostReads {
+    async fn rpc(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        if method != "mtxRoundtripCost" {
+            return self.inner.rpc(method, params).await;
+        }
+        let values = params
+            .as_array()
+            .ok_or("cost parameters must be an array")?;
+        if values.len() != 1 {
+            return Err("cost requires one compute limit".into());
+        }
+        let units = values[0]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| (1..=1_400_000).contains(v))
+            .ok_or("invalid cost compute limit")?;
+        let cost = self
+            .guard
+            .roundtrip_cost(units)
+            .map_err(|e| e.to_string())?;
+        serde_json::to_value(cost).map_err(|e| e.to_string())
+    }
 }
 
 pub fn now_ms() -> Result<u64, String> {
@@ -281,6 +355,48 @@ mod tests {
             quote_age_ms_max: 1000,
         };
         (plan, quotes, policy)
+    }
+
+    fn pool() -> Pool {
+        let address = Pubkey::new_unique();
+        let token = |mint| crate::venue::amm::Token {
+            mint,
+            token_program: TOKEN_PROGRAM_ID,
+            vault: Pubkey::new_unique(),
+            asset: mtx_core::Asset::new(mint.to_string(), "T", 9).unwrap(),
+        };
+        Pool {
+            address,
+            instrument: mtx_core::mandate::MarketRef {
+                venue: "raydium".into(),
+                kind: mtx_core::mandate::MarketKind::Amm,
+                symbol: address.to_string(),
+            },
+            program: Program::RaydiumClmm,
+            base: token(WRAPPED_SOL_MINT),
+            quote: token(USDC_MINT),
+        }
+    }
+
+    #[test]
+    fn bounded_universe_rejects_duplicates_wrong_assets_and_unverified_programs() {
+        let mut pools: Vec<_> = (0..POOLS_MAX).map(|_| pool()).collect();
+        assert!(validate_pools(&pools).is_ok());
+        assert!(validate_pools(&pools[..1]).is_err());
+        pools.push(pool());
+        assert!(validate_pools(&pools).is_err());
+        pools.pop();
+        pools[2].address = pools[0].address;
+        assert!(validate_pools(&pools).is_err());
+        pools[2] = pool();
+        pools[2].base.mint = Pubkey::new_unique();
+        assert!(validate_pools(&pools).is_err());
+        pools[2] = pool();
+        pools[2].program = Program::MeteoraDammV2;
+        assert!(validate_pools(&pools).is_err());
+        pools[2] = pool();
+        pools[2].quote.token_program = Pubkey::new_unique();
+        assert!(validate_pools(&pools).is_err());
     }
 
     #[test]

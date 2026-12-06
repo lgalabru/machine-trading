@@ -79,14 +79,27 @@ See the [concept definitions](../concepts.md).
 
 `PoolsSpec.roundtrip: Option<Box<roundtrip::Policy>>` is absent for existing
 shadow strategies. Live pools require it plus a setup policy that retains
-at least `input_atoms_max` USDC and a positive WSOL target. The two pools
-must be distinct, classic SPL WSOL/USDC pools in canonical order.
+at least `input_atoms_max` USDC and a positive WSOL target. The universe contains
+2..=12 distinct classic SPL WSOL/USDC pools in canonical order, using Orca
+Whirlpool or Raydium CLMM. Each submitted transaction still uses exactly two
+pools and closes its intermediate inventory.
 
 The policy supplies `input_atoms_max`, `cost_atoms_max`, `profit_atoms_min`
 in USDC atoms, `quote_age_ms_max` in 1..=1000, `submissions_max` in 1..=4096,
 `duration_ms_max` in 1..=86400000, and at most four `lookup_tables`.
 Every admitted route must return at least its encoded input ceiling plus
-cost and profit allowances. The second leg must use Raydium CLMM full-input
+cost and profit allowances. `mtxRoundtripCost([compute_unit_limit])` returns a
+host-cached `roundtrip::Cost`: compute limit, micro-lamport compute price,
+native fee ceiling and conservative settlement cost. It accepts one positive
+compute limit at most 1,400,000 and makes no network request. Unconfigured or
+stale evidence is an error. Other execution guards do not inherit this capability.
+
+With fee evidence configured, authorization uses the current transaction cost,
+which must remain within `cost_atoms_max`, plus the unchanged profit floor.
+The durable policy is unchanged. A changed bid can invalidate a guest quote.
+Before reservation, admission rejects a final signed fee exceeding the host
+quote. Without fee evidence, the original full cost allowance remains mandatory.
+The second leg must use Raydium CLMM full-input
 enforcement. Only atomic grouping is accepted in guest transaction options.
 The host rejects extra instructions, incomplete routes, unmatched quotes,
 stale or frozen inventory, and unresolved wallet reservations.

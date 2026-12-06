@@ -202,6 +202,13 @@ never becomes a zero bid. The host caps the bid using integer arithmetic and
 checks its worst-case conversion against the round-trip cost allowance. The
 quote's native price must fit the conversion ceiling. Durable risk admission
 still independently reserves the actual network fee under existing budgets.
+A scoped `mtxRoundtripCost` read exposes the cached conservative estimate to the
+guest. Authorization recomputes it for the plan and requires its settlement cost
+plus minimum profit in the encoded return floor. The final signed fee cannot
+exceed that quote, even when the broader monetary budget has room. Neither this
+read nor the route universe changes the wallet's durable policy or run counters.
+The round-trip universe accepts up to twelve distinct supported pools; each send
+still contains two swaps and requires Raydium full-input closure.
 No client label automatically changes bidding or transport.
 
 For host-authorized round trips, simulation consumption selects a compute cap

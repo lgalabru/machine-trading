@@ -1338,6 +1338,10 @@ impl Limit {
 /// A host capability; guests never install or replace the execution guard.
 /// Observations are captured before the asynchronous quote read starts.
 pub trait ExecutionGuard: Send + Sync {
+    fn roundtrip_cost(&self, _compute_unit_limit: u32) -> SeatResult<mtx_core::roundtrip::Cost> {
+        Err("roundtrip cost capability unavailable".into())
+    }
+
     fn observed(
         &self,
         pool: &Pool,

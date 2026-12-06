@@ -300,7 +300,10 @@ impl Reads for HttpReads {
         method: &str,
         params: serde_json::Value,
     ) -> std::result::Result<serde_json::Value, String> {
-        if matches!(method, "mtxInventoryPosition" | "mtxStrategyContext") {
+        if matches!(
+            method,
+            "mtxInventoryPosition" | "mtxStrategyContext" | "mtxRoundtripCost"
+        ) {
             return Err("inventory position reads require a scoped live inventory host".into());
         }
         let body =
