@@ -77,6 +77,34 @@ pub struct StepTimings {
     pub total_us: u64,
 }
 
+/// Where a step's slot stood against the cluster: how its leader's block
+/// reached this node, and how far the cluster had moved on when the step
+/// ended. A same-slot strategy is late before it starts when the shreds or
+/// the replay are slow, or when the tip is already slots ahead. Times are
+/// microseconds on the runtime's monotonic clock; a stage the validator
+/// didn't report (an older validator, a recorded feed) is 0, and so is the
+/// tip.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SlotArrival {
+    /// The slot's first shred to its last.
+    pub shreds_us: u64,
+    /// The slot's first shred to the node's first banked status of it: the
+    /// shreds, then the replay up to the bank the step reads.
+    pub bank_us: u64,
+    /// The slot's first shred to the step's last send: the strategy's
+    /// reaction, counted from when its leader's block began to arrive.
+    pub reaction_us: u64,
+    /// The newest slot whose first shred had arrived as the step ended: the
+    /// cluster's slot, as near as this node can see it.
+    pub tip_slot: u64,
+    /// How many slots `tip_slot` is past the step's slot.
+    pub tip_lead_slots: u64,
+    /// How long the tip slot's first shred had been in as the step ended:
+    /// how far into its slot the cluster was.
+    pub tip_age_us: u64,
+}
+
 /// Which way a fill or a trade went.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -137,6 +165,9 @@ pub enum Event {
         /// `mtx live status` reports it.
         step_ms: u64,
         timings: StepTimings,
+        /// Its slot against the cluster's tip. Absent from older runtimes.
+        #[serde(default)]
+        arrival: SlotArrival,
         /// Whether its `step` returned a sheet.
         answered: bool,
         shadow: bool,

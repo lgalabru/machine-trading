@@ -138,7 +138,7 @@ on the same host, a sidecar reads its own delay off it) and an `event`.
 | Event | When | Carries |
 | --- | --- | --- |
 | `slot` | the runtime stepped on a bank slot (about 2.5 a second) | slot, slots behind the chain, feed events dropped |
-| `step` | a strategy's step ended | strategy, slot, step number, orders sent, position, PnL, drawdown, still running, and its `timings` (below) |
+| `step` | a strategy's step ended | strategy, slot, step number, orders sent, position, PnL, drawdown, still running, its `timings` and its `arrival` (below) |
 | `step_skipped` | a step came while the strategy's last still ran | strategy, slot |
 | `stopped` | a strategy can't step again: it trapped, or ran out of fuel or time | strategy, why |
 | `state` | a strategy's state changed, whoever changed it (a command, the kill switch, the enforcer, a trap) | strategy, its state as `status` tells it (below), `since_ms` |
@@ -178,6 +178,28 @@ bank to the step's last send:
 | `call_us` | the strategy's `step`, in its wasm sandbox |
 | `send_us` | planning, checking against the mandate, signing and sending its orders |
 | `total_us` | the plugin's callback to the last send |
+
+**A step's arrival** places its slot against the cluster. The timings
+start at the node's bank; a same-slot strategy can be late before then,
+while its leader's shreds arrive and the node replays them, or because
+the cluster is already slots ahead. Times are microseconds on the same
+clock. A stage the validator didn't report (an older validator without
+shred notices, a recorded feed) is 0, as is the whole object from a
+runtime that predates it.
+
+| Field | Meaning |
+| --- | --- |
+| `shreds_us` | the slot's first shred to its last |
+| `bank_us` | the slot's first shred to the node's first banked status of it |
+| `reaction_us` | the slot's first shred to the step's last send |
+| `tip_slot` | the newest slot whose first shred had arrived as the step ended: the cluster's slot as this node sees it |
+| `tip_lead_slots` | how many slots `tip_slot` is past the step's slot |
+| `tip_age_us` | how long the tip slot's first shred had been in as the step ended |
+
+A step with `tip_lead_slots` 0 acted while its slot's leader was still
+producing. With a lead of 2 and a `tip_age_us` of 200 ms, its sends left
+about two and a half slots behind the cluster. The runtime's log carries
+the same numbers on each `a strategy stepped` line.
 
 Measured on mainnet (mtx-alpha, Phoenix SOL, two shadow strategies), as
 `mtx live latency` prints it:

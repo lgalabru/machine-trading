@@ -9,7 +9,9 @@ use mtx_core::{
         CommandKind, ControlError, ErrorCode, FeedStatus, Hold, Reply, StopCause, StrategyState,
         StrategyStatus,
     },
-    events::{Event, Line, Liquidity, PROTOCOL, PaperModel, PauseReason, Side, StepTimings},
+    events::{
+        Event, Line, Liquidity, PROTOCOL, PaperModel, PauseReason, Side, SlotArrival, StepTimings,
+    },
 };
 use serde_json::Value;
 
@@ -80,6 +82,14 @@ fn lines() -> Vec<(Event, &'static str)> {
                     send_us: 6,
                     total_us: 230,
                 },
+                arrival: SlotArrival {
+                    shreds_us: 310_000,
+                    bank_us: 402_000,
+                    reaction_us: 402_230,
+                    tip_slot: 471945958,
+                    tip_lead_slots: 2,
+                    tip_age_us: 120_000,
+                },
                 answered: true,
                 shadow: true,
                 orders: 3,
@@ -88,7 +98,7 @@ fn lines() -> Vec<(Event, &'static str)> {
                 drawdown_usd: 0.02,
                 running: true,
             },
-            r#"{"at_us":1,"event":"step","strategy":"mm-sol","slot":471945956,"k":653,"step_ms":1,"timings":{"feed_us":5,"wake_us":17,"settle_us":6,"read_us":90,"call_us":70,"send_us":6,"total_us":230},"answered":true,"shadow":true,"orders":3,"position":0.05,"pnl_usd":-0.01,"drawdown_usd":0.02,"running":true}"#,
+            r#"{"at_us":1,"event":"step","strategy":"mm-sol","slot":471945956,"k":653,"step_ms":1,"timings":{"feed_us":5,"wake_us":17,"settle_us":6,"read_us":90,"call_us":70,"send_us":6,"total_us":230},"arrival":{"shreds_us":310000,"bank_us":402000,"reaction_us":402230,"tip_slot":471945958,"tip_lead_slots":2,"tip_age_us":120000},"answered":true,"shadow":true,"orders":3,"position":0.05,"pnl_usd":-0.01,"drawdown_usd":0.02,"running":true}"#,
         ),
         (
             Event::PaperFill {
@@ -298,6 +308,17 @@ fn every_event_is_the_line_the_contract_says() {
 
 /// A reader skips an event it doesn't know: a new variant isn't a new
 /// protocol.
+#[test]
+fn a_step_from_a_runtime_without_arrival_reads_as_unreported() {
+    // Runtimes before `SlotArrival` wrote no `arrival`: every stage reads as
+    // 0, the field's "not reported", and the line needs no new protocol.
+    let old = r#"{"at_us":1,"event":"step","strategy":"mm-sol","slot":9,"k":1,"step_ms":1,"timings":{"feed_us":0,"wake_us":0,"settle_us":0,"read_us":0,"call_us":0,"send_us":0,"total_us":0},"answered":true,"shadow":true,"orders":0,"position":0.0,"pnl_usd":0.0,"drawdown_usd":0.0,"running":true}"#;
+    let Event::Step { arrival, .. } = serde_json::from_str::<Line>(old).unwrap().event else {
+        unreachable!("the line is a step");
+    };
+    assert_eq!(arrival, SlotArrival::default());
+}
+
 #[test]
 fn an_event_this_build_does_not_know_is_an_error_a_reader_can_skip() {
     let future = r#"{"at_us":1,"event":"weather","rain_mm":3}"#;

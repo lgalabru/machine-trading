@@ -246,14 +246,16 @@ fn watch(socket: &Path, json: bool) -> Result<()> {
                 strategy,
                 slot,
                 timings,
+                arrival,
                 orders,
                 position,
                 pnl_usd,
                 ..
             } => format!(
-                "{strategy}: step at {slot}, {:.2} ms from the slot (call {:.2}), {orders} orders, position {position}, pnl {pnl_usd:.2}",
+                "{strategy}: step at {slot}, {:.2} ms from the slot (call {:.2}), tip +{} slots, {orders} orders, position {position}, pnl {pnl_usd:.2}",
                 timings.total_us as f64 / 1e3,
-                timings.call_us as f64 / 1e3
+                timings.call_us as f64 / 1e3,
+                arrival.tip_lead_slots
             ),
             Event::PaperFill {
                 strategy,
