@@ -36,8 +36,8 @@ const FOLDERS = [
 // the one after.
 const GUIDE_FOLDERS = [
   { dir: "guides/positions", title: "Positions", order: ["perp", "spot", "prediction", "lending"] },
-  { dir: "guides/strategies", title: "Strategies", order: ["arbitrage", "selling-a-large-position"] },
-  { dir: "guides/bots", title: "Bots", order: ["first-strategy", "writing-a-bot", "models"] },
+  { dir: "guides/strategies", title: "Strategies", order: ["arbitrage", "propamm-arbitrage", "selling-a-large-position"] },
+  { dir: "guides/bots", title: "Bots", order: ["first-strategy", "writing-a-bot", "models", "adding-a-task"] },
   { dir: "guides", title: "Reference" },
 ];
 const GUIDES_INDEX = "guides/index.html";

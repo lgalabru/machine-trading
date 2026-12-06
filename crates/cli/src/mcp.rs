@@ -47,8 +47,8 @@ struct Basics {
     summary: String,
     // Forms take a plain list of strings, not a described enum.
     #[schemars(
-        description = "Start from: shocks (the market moves along a scripted path; from flash-crash-nvda) or making (the grader runs counterparties the bot trades with; from market-making-cbrs)",
-        extend("enum" = ["shocks", "making"])
+        description = "Start from: shocks (the market moves along a scripted path; from flash-crash-nvda), making (counterparties; from market-making-cbrs), or arbitrage (atomic spot cycles; from backrun-sol-usdc)",
+        extend("enum" = ["shocks", "making", "arbitrage"])
     )]
     base: String,
 }
@@ -147,10 +147,11 @@ impl Server {
                         spec.name = b.name;
                         spec.title = b.title;
                         spec.summary = b.summary;
-                        spec.base = Some(if b.base == "making" {
-                            Base::Making
-                        } else {
-                            Base::Shocks
+                        spec.base = Some(match b.base.as_str() {
+                            "shocks" => Base::Shocks,
+                            "making" => Base::Making,
+                            "arbitrage" => Base::Arbitrage,
+                            _ => return Err(McpError::invalid_params("unknown task base", None)),
                         });
                     }
                     Ok(None)

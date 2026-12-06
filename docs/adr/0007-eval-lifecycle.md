@@ -94,3 +94,14 @@ Evidence-preserving caches cost storage and must stay inaccessible to evaluated
 agents. Native evaluation has fewer safe reuse opportunities. Changes to task
 readiness, session recovery or artifact identity belong here; scheduler deployment
 and registry repair belong in the automation theme.
+
+## Atomic task authoring
+
+The shared CLI/MCP scaffolder accepts `arbitrage` as a base, copying
+`backrun-sol-usdc` and preserving component anchors. Its generator, snapshot
+and venue assumptions remain inherited until replaced; its informed anchor is
+a marked placeholder. This creates no PMM adapter or published benchmark task.
+The [public authoring checklist](../../specs/guides/bots/adding-a-task.md)
+connects the commands to the existing task-design and teaching skills. The
+[PMM profile](../../specs/venues/propamm.md) records the first family's execution
+gaps. Verify this base with the authoring scaffold tests and the site build.

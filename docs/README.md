@@ -30,6 +30,11 @@ operated and published**. Strategy lifecycle explains **what can happen to a
 strategy**, while mandate/authority defines **what it is allowed to do**.
 This separation keeps each fact owned by one document.
 
+For a new benchmark task, use the [public task-author checklist](../specs/guides/bots/adding-a-task.md)
+and the task-design skill it links. The [prop-AMM guide](../specs/guides/strategies/propamm-arbitrage.md)
+explains the proposed BisonFi/HumidiFi task, with execution gaps tracked in
+its [venue profile](../specs/venues/propamm.md).
+
 ## Crate boundaries
 
 Dependency arrows below mean **depends on**, not runtime message flow.
