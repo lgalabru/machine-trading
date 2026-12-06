@@ -38,7 +38,7 @@ use mtx_core::{
         AddStrategy, Command, CommandKind, ControlError, ErrorCode, FeedStatus, MESSAGE_BYTES_MAX,
         OnPause, Reply, StrategyState, StrategyStatus,
     },
-    events::{Event, PauseReason, Side as EventSide, StepTimings},
+    events::{Event, PauseReason, Side as EventSide, SlotArrival, StepTimings},
     feed::Address,
     lifecycle::{Cures, Hold, Lifecycle, StopCause},
     mandate::{MarketRef, Observed},
@@ -52,7 +52,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
     bot::{self, BotSpec},
-    feed::{AccountCache, FeedProgress, SlotClock, Watch},
+    feed::{AccountCache, FeedProgress, ShredTip, SlotClock, Watch},
     perp::PerpReader,
 };
 use crate::desk::{Clock, TurnTimings, WasmBot};
@@ -241,6 +241,8 @@ pub struct Inputs {
     /// configuration sends over the TPU.
     pub slot_events:
         Option<mpsc::Receiver<solana_tpu_client_next::node_address_service::SlotEvent>>,
+    /// The operator's routes and senders, for the TPU client.
+    pub delivery: super::tpu::DeliveryExtensions,
 }
 
 /// Start the strategies' thread: restore the desired state, then step the
@@ -253,6 +255,7 @@ pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<std::thread::JoinH
         shared,
         slots,
         slot_events,
+        delivery,
     } = inputs;
     std::fs::create_dir_all(&config.logs).map_err(|e| format!("{}: {e}", config.logs.display()))?;
     let (commands, received) = mpsc::channel(COMMANDS_WAITING_MAX);
@@ -286,7 +289,7 @@ pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<std::thread::JoinH
             runtime.block_on(async move {
                 let tpu = match (&config.tpu, slot_events) {
                     (Some(tpu), Some(events)) => {
-                        match super::tpu::Tpu::start(tpu, &config.rpc_url, events).await {
+                        match super::tpu::Tpu::start_with(tpu, &config.rpc_url, events, delivery).await {
                             Ok(tpu) => Some(Arc::new(tpu)),
                             Err(error) => {
                                 // Shadow work continues; live sends refuse missing transport.
@@ -3100,6 +3103,7 @@ struct Stepped {
     answered: bool,
     took_ms: u64,
     timings: StepTimings,
+    arrival: SlotArrival,
     market: Option<mtx_kit::Market>,
 }
 
@@ -3190,6 +3194,8 @@ impl StepTask {
         let ended = std::time::Instant::now();
         let took_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let timings = step_timings(self.clock, self.woke, settle_us, bot.last_timings(), ended);
+        // Read after the turn: the tip is the cluster as the sends left.
+        let arrival = slot_arrival(self.slot, self.clock, self.progress.clocks().tip(), ended);
         let current = tracing::Span::current();
         current.record("answered", answered);
         current.record("step_ms", took_ms);
@@ -3197,6 +3203,7 @@ impl StepTask {
             answered,
             took_ms,
             timings,
+            arrival,
             market: bot.last_market().cloned(),
         }
     }
@@ -3252,6 +3259,12 @@ impl StepTask {
             strategy = %name,
             shadow = self.shadow,
             answered = stepped.answered,
+            slot = self.slot,
+            total_us = stepped.timings.total_us,
+            bank_us = stepped.arrival.bank_us,
+            reaction_us = stepped.arrival.reaction_us,
+            tip_lead_slots = stepped.arrival.tip_lead_slots,
+            tip_age_us = stepped.arrival.tip_age_us,
             "a strategy stepped"
         );
         self.events.emit(Event::Step {
@@ -3260,6 +3273,7 @@ impl StepTask {
             k,
             step_ms: stepped.took_ms,
             timings: stepped.timings,
+            arrival: stepped.arrival,
             answered: stepped.answered,
             shadow: self.shadow,
             orders: bot.last_orders(),
@@ -3570,8 +3584,8 @@ fn step_timings(
     turn: TurnTimings,
     ended: std::time::Instant,
 ) -> StepTimings {
-    let (notified, applied) = match clock {
-        Some(clock) => (clock.notified, clock.applied.unwrap_or(clock.notified)),
+    let (notified, applied) = match clock.and_then(|clock| clock.notified) {
+        Some(notified) => (notified, clock.and_then(|c| c.applied).unwrap_or(notified)),
         None => (woke, woke),
     };
     let timings = StepTimings {
@@ -3593,6 +3607,36 @@ fn step_timings(
         "the stages fit in the total: {timings:?}"
     );
     timings
+}
+
+/// Where step `slot` stood against the cluster as it `ended`: its shreds'
+/// and bank's times from its clock, and the shred tip. A stage the
+/// validator never reported is 0 (`SlotArrival`'s convention), and so is a
+/// tip it never reported.
+fn slot_arrival(
+    slot: u64,
+    clock: Option<SlotClock>,
+    tip: Option<ShredTip>,
+    ended: std::time::Instant,
+) -> SlotArrival {
+    let first_shred = clock.and_then(|clock| clock.first_shred);
+    let since_first_shred = |to: Option<std::time::Instant>| match (first_shred, to) {
+        (Some(from), Some(to)) => between(from, to),
+        _ => 0,
+    };
+    let arrival = SlotArrival {
+        shreds_us: since_first_shred(clock.and_then(|clock| clock.completed)),
+        bank_us: since_first_shred(clock.and_then(|clock| clock.notified)),
+        reaction_us: since_first_shred(Some(ended)),
+        tip_slot: tip.map_or(0, |tip| tip.slot),
+        tip_lead_slots: tip.map_or(0, |tip| tip.slot.saturating_sub(slot)),
+        tip_age_us: tip.map_or(0, |tip| between(tip.at, ended)),
+    };
+    debug_assert!(
+        arrival.bank_us <= arrival.reaction_us || first_shred.is_none(),
+        "the bank comes before the step that read it: {arrival:?}"
+    );
+    arrival
 }
 
 /// `symbol`'s perpetual, as mandates name it.
@@ -4537,7 +4581,10 @@ mod tests {
         let ended = woke + std::time::Duration::from_micros(2_000);
         let clock = SlotClock {
             slot: 9,
-            notified,
+            first_shred: None,
+            first_shred_source: None,
+            completed: None,
+            notified: Some(notified),
             applied: Some(applied),
         };
         let turn = TurnTimings {
@@ -4560,5 +4607,57 @@ mod tests {
             (timings.feed_us, timings.wake_us, timings.total_us),
             (0, 0, 2_000)
         );
+    }
+
+    #[test]
+    fn a_step_s_arrival_counts_from_its_slot_s_first_shred() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let clock = SlotClock {
+            slot: 100,
+            first_shred: Some(at(0)),
+            first_shred_source: Some(0),
+            completed: Some(at(380)),
+            notified: Some(at(450)),
+            applied: Some(at(451)),
+        };
+        let tip = ShredTip {
+            slot: 102,
+            at: at(700),
+        };
+        let arrival = slot_arrival(100, Some(clock), Some(tip), at(760));
+        assert_eq!(
+            arrival,
+            SlotArrival {
+                shreds_us: 380_000,
+                bank_us: 450_000,
+                reaction_us: 760_000,
+                tip_slot: 102,
+                tip_lead_slots: 2,
+                tip_age_us: 60_000,
+            }
+        );
+    }
+
+    #[test]
+    fn an_arrival_the_validator_did_not_report_is_zero() {
+        let now = std::time::Instant::now();
+        // An older validator: banked statuses only, no shreds, no tip.
+        let clock = SlotClock {
+            slot: 100,
+            first_shred: None,
+            first_shred_source: None,
+            completed: None,
+            notified: Some(now),
+            applied: Some(now),
+        };
+        assert_eq!(
+            slot_arrival(100, Some(clock), None, now),
+            SlotArrival::default()
+        );
+        assert_eq!(slot_arrival(100, None, None, now), SlotArrival::default());
+        // A tip behind the step (a fork switch) is no lead, never a wrap.
+        let behind = ShredTip { slot: 90, at: now };
+        assert_eq!(slot_arrival(100, None, Some(behind), now).tip_lead_slots, 0);
     }
 }

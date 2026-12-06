@@ -115,70 +115,151 @@ pub fn banked(status: mtx_core::feed::SlotStatus) -> bool {
 /// step ever looks back.
 pub const SLOT_CLOCKS_MAX: usize = 512;
 
-/// How many of the newest clocks a slot's notice is checked against: a slot
-/// is told of under a few banked statuses in a row (created, processed,
-/// confirmed), so a repeat is always among the last few.
-const SLOT_CLOCKS_RECENT: usize = 8;
-
-/// When the validator first told the plugin of each recent slot, and when
-/// the runtime's feed applied a banked status of it: where a step's
-/// [`mtx_core::events::StepTimings`] start.
+/// When the validator told the plugin of each recent slot's stages (its
+/// first shred, its last, its first banked status) and when the runtime's
+/// feed applied a banked status of it: where a step's
+/// [`mtx_core::events::StepTimings`] and [`mtx_core::events::SlotArrival`]
+/// start. It also keeps the shred tip, the newest slot whose first shred
+/// arrived: the cluster's slot as this node can see it.
 #[derive(Debug, Default)]
 pub struct SlotClocks {
-    slots: std::sync::Mutex<std::collections::VecDeque<SlotClock>>,
+    slots: std::sync::Mutex<Clocks>,
 }
 
+#[derive(Debug, Default)]
+struct Clocks {
+    /// In the order slots were first told of, oldest first: a slot's shreds
+    /// may start arriving while an older one is still replaying.
+    ring: std::collections::VecDeque<SlotClock>,
+    tip: Option<ShredTip>,
+    /// How many slots' first shred each source told of first, by source
+    /// index ([`super::sources`]).
+    first_shred_wins: [u64; SOURCES_MAX],
+}
+
+/// The feed's sources: the geyser and the operator's.
+pub const SOURCES_MAX: usize = 1 + super::sources::OPERATOR_SOURCES_MAX;
+
+/// One slot's stages, each the first time the validator told of it.
 #[derive(Debug, Clone, Copy)]
 pub struct SlotClock {
     pub slot: u64,
-    pub notified: std::time::Instant,
+    /// Its leader's first shred reached this node.
+    pub first_shred: Option<std::time::Instant>,
+    /// The source that told of it first.
+    pub first_shred_source: Option<u8>,
+    /// Its last shred did.
+    pub completed: Option<std::time::Instant>,
+    /// The validator's first banked status of it ([`banked`]).
+    pub notified: Option<std::time::Instant>,
+    /// The runtime's feed applied that status.
     pub applied: Option<std::time::Instant>,
 }
 
+/// The newest slot whose first shred arrived, and when it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShredTip {
+    pub slot: u64,
+    pub at: std::time::Instant,
+}
+
 impl SlotClocks {
-    /// The validator told of `slot`: kept the first time only.
-    fn notified(&self, slot: u64, at: std::time::Instant) {
+    /// The validator told of `slot` at `status`: each stage is kept the
+    /// first time only.
+    fn notified(
+        &self,
+        slot: u64,
+        status: mtx_core::feed::SlotStatus,
+        at: std::time::Instant,
+        source: u8,
+    ) {
+        assert!(usize::from(source) < SOURCES_MAX, "a bounded source index");
+        use mtx_core::feed::SlotStatus;
         // Poisoned: a thread panicked holding it. Clocks are a step's
         // timings, not its inputs, so none is kept rather than trust it.
-        let Ok(mut slots) = self.slots.lock() else {
+        let Ok(mut clocks) = self.slots.lock() else {
             return;
         };
-        if slots
-            .iter()
-            .rev()
-            .take(SLOT_CLOCKS_RECENT)
-            .any(|c| c.slot == slot)
+        if status == SlotStatus::FirstShredReceived && clocks.tip.is_none_or(|tip| slot > tip.slot)
         {
+            clocks.tip = Some(ShredTip { slot, at });
+        }
+        let clock = clocks.entry(slot);
+        if status == SlotStatus::FirstShredReceived && clock.first_shred.is_none() {
+            clock.first_shred_source = Some(source);
+            clocks.first_shred_wins[usize::from(source)] += 1;
+            let clock = clocks.entry(slot);
+            clock.first_shred = Some(at);
             return;
         }
-        if slots.len() == SLOT_CLOCKS_MAX {
-            slots.pop_front();
-        }
-        slots.push_back(SlotClock {
-            slot,
-            notified: at,
-            applied: None,
-        });
-        assert!(slots.len() <= SLOT_CLOCKS_MAX, "the clocks are a ring");
+        let stage = match status {
+            SlotStatus::FirstShredReceived => &mut clock.first_shred,
+            SlotStatus::Completed => &mut clock.completed,
+            SlotStatus::Dead => return,
+            banked_status => {
+                debug_assert!(banked(banked_status), "every other status is banked");
+                &mut clock.notified
+            }
+        };
+        stage.get_or_insert(at);
     }
 
     /// The feed applied a banked status of `slot`: kept the first time.
     pub fn applied(&self, slot: u64, at: std::time::Instant) {
         // Poisoned: as in `notified`, a timing is left out.
-        let Ok(mut slots) = self.slots.lock() else {
+        let Ok(mut clocks) = self.slots.lock() else {
             return;
         };
-        if let Some(clock) = slots.iter_mut().rev().find(|c| c.slot == slot)
-            && clock.applied.is_none()
-        {
-            clock.applied = Some(at);
+        if let Some(clock) = clocks.ring.iter_mut().rev().find(|c| c.slot == slot) {
+            clock.applied.get_or_insert(at);
         }
     }
 
     pub fn get(&self, slot: u64) -> Option<SlotClock> {
         // Poisoned: no clock, and the step is timed from its wake.
-        let slots = self.slots.lock().ok()?;
-        slots.iter().rev().find(|c| c.slot == slot).copied()
+        let clocks = self.slots.lock().ok()?;
+        clocks.ring.iter().rev().find(|c| c.slot == slot).copied()
+    }
+
+    /// The newest slot whose first shred arrived: none before the validator
+    /// reports shreds (an older validator, a recorded feed).
+    pub fn tip(&self) -> Option<ShredTip> {
+        self.slots.lock().ok()?.tip
+    }
+
+    /// How many slots' first shred each source told of first, by index.
+    pub fn first_shred_wins(&self) -> [u64; SOURCES_MAX] {
+        self.slots
+            .lock()
+            .map(|clocks| clocks.first_shred_wins)
+            .unwrap_or_default()
+    }
+}
+
+impl Clocks {
+    /// `slot`'s clock, made if the ring has none: the oldest is dropped to
+    /// make room.
+    fn entry(&mut self, slot: u64) -> &mut SlotClock {
+        let found = self.ring.iter().rposition(|c| c.slot == slot);
+        let index = match found {
+            Some(index) => index,
+            None => {
+                if self.ring.len() == SLOT_CLOCKS_MAX {
+                    self.ring.pop_front();
+                }
+                self.ring.push_back(SlotClock {
+                    slot,
+                    first_shred: None,
+                    first_shred_source: None,
+                    completed: None,
+                    notified: None,
+                    applied: None,
+                });
+                self.ring.len() - 1
+            }
+        };
+        assert!(self.ring.len() <= SLOT_CLOCKS_MAX, "the clocks are a ring");
+        &mut self.ring[index]
     }
 }
 
@@ -194,27 +275,42 @@ impl FeedSender {
         &self.watch.tape
     }
 
-    /// Hand `event` to the runtime, without waiting. With no room, the
-    /// event is dropped and counted. A runtime that stopped takes nothing,
-    /// and that isn't a loss.
+    /// Hand `event` to the runtime as the geyser, without waiting. With no
+    /// room, the event is dropped and counted. A runtime that stopped takes
+    /// nothing, and that isn't a loss.
     pub fn send(&self, event: FeedEvent) {
+        // The counts above are the outcome; the geyser has nothing to add.
+        let _ = self.send_from(super::sources::GEYSER_SOURCE, event);
+    }
+
+    /// Hand `event` to the runtime as source `source`, without waiting.
+    pub(super) fn send_from(&self, source: u8, event: FeedEvent) -> Handed {
         if let FeedEvent::Slot { slot, status, .. } = &event {
             self.notified_slot.fetch_max(*slot, Ordering::Release);
-            if banked(*status) {
-                self.clocks.notified(*slot, std::time::Instant::now());
-            }
+            self.clocks
+                .notified(*slot, *status, std::time::Instant::now(), source);
         }
         match self.events.try_send(event) {
             Ok(()) => {
                 self.sent.fetch_add(1, Ordering::Release);
+                Handed::Yes
             }
             // The runtime stopped: nothing reads the cache, so nothing is lost.
-            Err(TrySendError::Disconnected(_)) => {}
+            Err(TrySendError::Disconnected(_)) => Handed::Closed,
             Err(TrySendError::Full(_)) => {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
+                Handed::Dropped
             }
         }
     }
+}
+
+/// What became of an event handed to the feed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Handed {
+    Yes,
+    Dropped,
+    Closed,
 }
 
 /// The runtime's side of the feed.
@@ -479,9 +575,79 @@ impl AccountCache {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use mtx_core::feed::SlotStatus;
 
     use super::*;
+
+    #[test]
+    fn a_slot_s_clock_keeps_each_stage_the_first_time() {
+        let clocks = SlotClocks::default();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        clocks.notified(10, SlotStatus::FirstShredReceived, at(0), 0);
+        // The next leader's shreds start while 10 is still arriving.
+        clocks.notified(11, SlotStatus::FirstShredReceived, at(300), 0);
+        clocks.notified(10, SlotStatus::Completed, at(350), 0);
+        clocks.notified(10, SlotStatus::CreatedBank, at(360), 0);
+        clocks.notified(10, SlotStatus::Processed, at(420), 0);
+        clocks.notified(10, SlotStatus::FirstShredReceived, at(500), 0);
+        clocks.applied(10, at(361));
+        clocks.applied(10, at(421));
+        let clock = clocks.get(10).unwrap();
+        assert_eq!(clock.first_shred, Some(at(0)));
+        assert_eq!(clock.completed, Some(at(350)));
+        assert_eq!(clock.notified, Some(at(360)), "the first banked status");
+        assert_eq!(clock.applied, Some(at(361)));
+        assert_eq!(
+            clocks.tip(),
+            Some(ShredTip {
+                slot: 11,
+                at: at(300)
+            })
+        );
+        let next = clocks.get(11).unwrap();
+        assert_eq!((next.completed, next.notified), (None, None));
+    }
+
+    #[test]
+    fn the_shred_tip_never_goes_back_and_dead_slots_leave_no_stage() {
+        let clocks = SlotClocks::default();
+        let start = Instant::now();
+        assert_eq!(clocks.tip(), None, "no shreds reported yet");
+        clocks.notified(20, SlotStatus::FirstShredReceived, start, 0);
+        clocks.notified(
+            19,
+            SlotStatus::FirstShredReceived,
+            start + Duration::from_millis(5),
+            0,
+        );
+        assert_eq!(clocks.tip().map(|tip| tip.slot), Some(20));
+        clocks.notified(21, SlotStatus::Dead, start, 0);
+        let dead = clocks.get(21).unwrap();
+        assert!(dead.first_shred.is_none() && dead.notified.is_none());
+        // A clock applied before the validator told of it isn't made up.
+        clocks.applied(30, start);
+        assert!(clocks.get(30).is_none());
+    }
+
+    #[test]
+    fn the_clocks_keep_the_newest_slots_only() {
+        let clocks = SlotClocks::default();
+        let start = Instant::now();
+        let extra = 3_u64;
+        for slot in 0..SLOT_CLOCKS_MAX as u64 + extra {
+            clocks.notified(slot, SlotStatus::FirstShredReceived, start, 0);
+        }
+        assert!(clocks.get(extra - 1).is_none(), "the oldest was dropped");
+        assert!(clocks.get(extra).is_some());
+        assert_eq!(
+            clocks.slots.lock().unwrap().ring.len(),
+            SLOT_CLOCKS_MAX,
+            "the ring never grows past its bound"
+        );
+    }
 
     fn write(address: u8, slot: u64, write_version: u64, byte: u8) -> AccountWrite {
         AccountWrite {
