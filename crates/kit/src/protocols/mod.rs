@@ -39,6 +39,8 @@ pub mod openbook;
 pub mod orca;
 #[cfg(any(feature = "phoenix", feature = "phoenix-v1-venue"))]
 pub mod phoenix;
+#[cfg(feature = "propamm-venue")]
+pub mod propamm;
 #[cfg(feature = "pyth")]
 pub mod pyth;
 #[cfg(feature = "raydium-clmm-venue")]

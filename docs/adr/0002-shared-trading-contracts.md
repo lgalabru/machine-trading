@@ -30,6 +30,7 @@ Unsupported actions or evidence requirements fail explicitly.
 | Binary outcome claims | [Forecast plans/replays](0011-prediction-market-support.md), outside the strategy-component execution path |
 | Spot order books | Phoenix v1 and OpenBook adapters; shared spot inventory does not make their order semantics identical |
 | AMM swaps | Venue-specific instruction/quote adapters; an inventory change is not an LP position |
+| Proprietary market makers | BisonFi v3 and HumidiFi v8 read-only account observations; no executable quote or live swap admission |
 | Lending | Reserve, supplied-asset and debt observations; supported actions and enforcement vary by profile |
 | LP or staking claims | Proposed profiles do not establish executable strategy support |
 
@@ -45,6 +46,49 @@ behavior explicit. Changes to component wire shapes must account for supported
 interface versions. Update the authoritative specification, producer, consumer,
 audit and refusal tests together. Reuse accounting and scoring where semantics
 match; do not force unrelated instruments into a misleading common field.
+
+## Proprietary market-maker intake
+
+`mtx-kit::protocols::propamm` decodes supported market layouts and validates
+their declared mints, vaults, vault authority and Clock from one bank. Unknown
+schemas fail explicitly, including HumidiFi v9. The adapter does not apply v8
+pricing assumptions to v9. Classic SPL tokens are supported; Token-2022 needs
+separate extension and transfer semantics before admission.
+
+Discovery happens once. Subsequent refreshes deduplicate up to sixteen markets
+into one `getMultipleAccounts` request, at most 82 accounts. A conservative
+data budget is below 64 KiB before RPC encoding for sixteen supported markets.
+Network latency dominates this intake, so callers run refreshes in a bounded
+background worker and publish immutable snapshots. No RPC, allocation or
+simulation is required by `Snapshot::screen`. A changed account identity fails
+validation instead of combining discovery state with a different bank.
+
+Screening rejects stale observations, future or stale publications, halted
+markets, empty vaults and mismatched BisonFi ticks. Passing screening means
+`NeedsExactSimulation`, never an executable quote or submission authority.
+Vault balances are custody observations, not executable depth. A one-sided
+empty vault conservatively excludes the market from two-sided screening.
+
+BisonFi can return transaction success with zero output when a quote is stale
+or its market tick is absent. Its minimum-output argument is insufficient to
+guarantee a roundtrip settles. A live adapter needs independent on-chain final
+balance enforcement. HumidiFi needs the actual supported router, Instructions
+sysvar, program version and auxiliary state; a substituted router shim is not
+proof of production behavior. Neither protocol is admitted to the runtime's
+funded route allowlist by this observation feature.
+
+Layout and failure evidence comes from Surfpool revision
+[`fc08f779`](https://github.com/solana-foundation/surfpool/tree/fc08f77988a971b20134956451cc5cccdd3c3eb1/crates/core/src/tests),
+the `bisonfi` and `humidifi` suites. Keep-alive and vault overrides are scenario
+tools, not acceptable ways to manufacture production quote freshness.
+
+Run `cargo test -p mtx-kit --no-default-features --features propamm --lib propamm`.
+The deterministic tests cover truncated and unknown layouts, ownership,
+incoherent banks, account replacement, stale/future boundaries, stopped makers,
+empty vaults, missing ticks and one-batch refresh behavior. They do not execute
+the deployed programs. Inspect explicit caller-supplied markets with
+`MTX_RPC_URL=... cargo run -p mtx-kit --no-default-features --features propamm
+--example propamm_observe -- MARKET`. This diagnostic does not sign or send.
 
 ## Background market preparation
 
