@@ -16,7 +16,15 @@ use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use solana_transaction::Transaction;
 use spl_token_2022_interface::extension::{ExtensionType, transfer_fee};
-use surfpool_sdk::Surfnet;
+use surfpool_sdk::{BlockProductionMode, Surfnet};
+
+/// Slots come on a clock, as in a session. A surfnet that produces a block per
+/// transaction stops once nothing is pending, and a lookup table only serves
+/// its addresses from the slot after it was extended.
+const SLOT_TIME_MS: u64 = 50;
+/// How long the table's slot may take to come: 600 slot times, generous for a
+/// loaded runner, so only a surfnet that stopped producing blocks reaches it.
+const TABLE_SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 const DECIMALS: u8 = 6;
 const FEE_BPS: u16 = 100;
@@ -77,7 +85,13 @@ async fn token_info(chain: &dyn ChainClient, account: &Pubkey) -> TokenAccountIn
 
 #[tokio::test(flavor = "multi_thread")]
 async fn token_2022_and_v0_transactions_through_the_guard() {
-    let surfnet = Surfnet::builder().offline(true).start().await.unwrap();
+    let surfnet = Surfnet::builder()
+        .offline(true)
+        .block_production_mode(BlockProductionMode::Clock)
+        .slot_time_ms(SLOT_TIME_MS)
+        .start()
+        .await
+        .unwrap();
     let owner = Keypair::new();
     surfnet
         .cheatcodes()
@@ -170,8 +184,13 @@ async fn token_2022_and_v0_transactions_through_the_guard() {
     .unwrap();
     // A table serves its addresses from the slot after it was extended.
     let extended_at = rpc.get_slot().unwrap();
+    let deadline = std::time::Instant::now() + TABLE_SLOT_WAIT;
     while rpc.get_slot().unwrap() <= extended_at + 1 {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the surfnet stopped producing slots after {extended_at}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(SLOT_TIME_MS)).await;
     }
     let looked_up = lookup::lookup_table(&chain, &table).await.unwrap();
     assert_eq!(looked_up.addresses.len(), 4);
