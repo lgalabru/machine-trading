@@ -95,6 +95,25 @@ replace fresh exact simulation, host risk admission and finalized accounting.
 Template acquisition and simulation belong in bounded background work, not in
 the per-slot strategy evaluation path.
 
+`roundtrip::Policy::check_settlement` applies the same capital, fee allowance,
+profit and freshness bounds to a routed cycle without inventing a fixed
+intermediate amount. `roundtrip::receipt::Contract` defines the admitted token
+accounts and minimum return. A successful finalized receipt must preserve the
+intermediate balance and meet the net return floor. A failed receipt may debit
+only its network fee. Missing, duplicate or unexpected balance evidence fails
+closed.
+
+The live risk authority stages one bounded host plan per wallet. Routed messages
+must match that plan exactly, including fees and lookup-table message indices,
+and pass current inventory, quote-age and durable run checks. The economic
+contract is persisted in the same reservation event as fees and the wallet
+lease. Restart discards unsent proofs but retains contracts for pending receipts.
+Fee-only reconciliation cannot settle a routed cycle. A receipt violation holds
+the authority and retains the reservation. Template workers, the trusted venue
+guard, strategy interface and private route selection are not yet connected;
+these primitives do not enable live trading by themselves.
+
+
 Layout and failure evidence comes from Surfpool revision
 [`4e93f144`](https://github.com/solana-foundation/surfpool/tree/4e93f14406e4b75c1dfd07581722717a53d04d13/crates/core/src/tests),
 the `bisonfi` and `humidifi` suites. Keep-alive and vault overrides are scenario

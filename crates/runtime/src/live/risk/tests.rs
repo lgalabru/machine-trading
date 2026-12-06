@@ -1359,6 +1359,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
     for _ in 0..RECORDS_MAX - 1 {
         state
             .apply(Event::Reserve {
+                atomic: None,
                 at_ms: 0,
                 inventory: None,
                 roundtrip: None,
@@ -1387,6 +1388,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
     );
     state
         .apply(Event::Reserve {
+            atomic: None,
             at_ms: 0,
             inventory: None,
             roundtrip: None,

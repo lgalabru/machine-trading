@@ -23,6 +23,19 @@ struct Renewal {
 }
 
 impl Run {
+    pub(super) fn check_contract(
+        &self,
+        wallet: &str,
+        contract: &mtx_core::roundtrip::receipt::Contract,
+    ) -> Result<(), String> {
+        contract.validate(wallet)?;
+        // Replay rechecks immutable limits, not elapsed quote age. Freshness
+        // and actual inventory are checked before the reservation is written.
+        self.policy
+            .check_settlement(contract.bounds, contract.bounds.input_units, 0, 0)
+            .map_err(str::to_string)
+    }
+
     fn expires_ms(&self) -> Result<u64, String> {
         self.started_ms
             .checked_add(self.policy.duration_ms_max)
