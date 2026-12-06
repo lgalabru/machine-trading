@@ -16,7 +16,15 @@ use tokio_util::sync::CancellationToken;
 pub struct Config {
     #[serde(deserialize_with = "deserialize_accounts")]
     pub writable_accounts: Vec<Pubkey>,
+    /// The percentile of `getRecentPrioritizationFees` samples to bid. Each
+    /// sample is a slot's *lowest* fee among landed transactions locking these
+    /// accounts, so even a high percentile reads below what contested
+    /// transactions pay: the floor below is the operator's bid.
     pub percentile: u8,
+    /// The least the bid may be, micro-lamports per compute unit, whatever
+    /// the samples say. Still capped by `priority_fee_lamports_max`.
+    #[serde(default)]
+    pub compute_unit_price_floor_micro_lamports: u64,
     pub priority_fee_lamports_max: u64,
     /// Conservative settlement units per native token. Required for economic caps.
     pub native_price_settlement_units_max: u64,
@@ -172,7 +180,7 @@ impl Prices {
             return Err("priority fee evidence stale".into());
         }
         capped_price(
-            price,
+            price.max(self.config.compute_unit_price_floor_micro_lamports),
             compute_unit_limit,
             self.config.priority_fee_lamports_max,
         )
@@ -199,6 +207,7 @@ mod tests {
             priority_fee_lamports_max: 5_000,
             native_price_settlement_units_max: 500_000_000,
             base_fee_lamports_max: 5_000,
+            compute_unit_price_floor_micro_lamports: 0,
         }
     }
     #[test]
@@ -257,5 +266,33 @@ mod tests {
             let price = capped_price(u64::MAX, units, 5_000).unwrap();
             assert!((u128::from(price) * u128::from(units)).div_ceil(1_000_000) <= 5_000);
         }
+    }
+
+    #[test]
+    fn the_floor_raises_a_low_market_bid_and_the_cap_still_holds() {
+        let prices = Prices {
+            config: Config {
+                compute_unit_price_floor_micro_lamports: 20_000,
+                ..config()
+            },
+            latest: Mutex::new(Some((Instant::now(), 1))),
+        };
+        // A market of minimums (1 µL/CU) bids the floor instead.
+        assert_eq!(prices.price(100_000), Ok(20_000));
+        // A market above the floor bids the market.
+        *prices.latest.lock().unwrap() = Some((Instant::now(), 30_000));
+        assert_eq!(prices.price(100_000), Ok(30_000));
+        // The lamport cap (5,000 here) wins over the floor: 5,000 lamports over 1M CU is 5,000 µL/CU.
+        *prices.latest.lock().unwrap() = Some((Instant::now(), 1));
+        assert_eq!(prices.price(1_000_000), Ok(5_000));
+        // No evidence is still no bid: the floor never stands in for a stale market.
+        *prices.latest.lock().unwrap() = None;
+        assert!(prices.price(100_000).is_err());
+        // An absent floor reads as none.
+        let parsed: Config = serde_json::from_value(serde_json::json!({
+            "writable_accounts": [Pubkey::new_unique().to_string()], "percentile": 75,
+            "priority_fee_lamports_max": 5_000, "native_price_settlement_units_max": 1, "base_fee_lamports_max": 5_000
+        })).unwrap();
+        assert_eq!(parsed.compute_unit_price_floor_micro_lamports, 0);
     }
 }

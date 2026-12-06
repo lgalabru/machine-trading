@@ -65,6 +65,55 @@ impl Client {
     }
 }
 
+/// How a leader takes in transactions, which decides the route that reaches
+/// it. From the clients' public code: a Jito validator advertises its relayer
+/// and drops packets sent to its own TPU, a BAM one its BAM node, and a
+/// Harmonic one executes the blocks Harmonic's builder streams to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ingress {
+    /// Its own TPU, scheduled by fee per unit of cost.
+    Native,
+    /// Jito's relayer in front of the TPU; bundles through the block engine.
+    Jito,
+    /// A BAM node in front of the TPU, auctioning by fee and tip per unit.
+    Bam,
+    /// Harmonic's relayer and builder: batches ordered by priority fee.
+    Harmonic,
+    /// A client this registry doesn't know: no route is assumed for it.
+    Unknown,
+}
+
+impl Client {
+    pub const fn ingress(self) -> Ingress {
+        match self {
+            Self::SolanaLabs
+            | Self::Frankendancer
+            | Self::Agave
+            | Self::AgavePaladin
+            | Self::Firedancer
+            | Self::Sig
+            | Self::Rakurai
+            | Self::Raiku => Ingress::Native,
+            Self::JitoLabs => Ingress::Jito,
+            Self::AgaveBam | Self::FireBAM => Ingress::Bam,
+            Self::HarmonicFiredancer | Self::HarmonicAgave | Self::HarmonicFrankendancer => {
+                Ingress::Harmonic
+            }
+            Self::Unknown => Ingress::Unknown,
+        }
+    }
+}
+
+impl LeaderContext {
+    /// The leader producing `slot`, as the schedule observed it.
+    pub fn leader_at(&self, slot: u64) -> Option<&LeaderWindow> {
+        self.leaders
+            .iter()
+            .find(|window| (window.first_slot..=window.last_slot).contains(&slot))
+    }
+}
+
 pub const AGAVE_REVISION: &str = "67e3306a9456589499fb6f2f99c26e5c128fcb3a";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,6 +404,50 @@ impl ClientBehavior for SalsaBehavior {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_client_has_one_ingress_and_unknowns_assume_none() {
+        assert_eq!(Client::from_id(3).ingress(), Ingress::Native);
+        assert_eq!(Client::from_id(5).ingress(), Ingress::Native);
+        assert_eq!(Client::from_id(1).ingress(), Ingress::Jito);
+        assert_eq!(Client::from_id(6).ingress(), Ingress::Bam);
+        assert_eq!(Client::from_id(12).ingress(), Ingress::Bam);
+        for harmonic in [9, 10, 11] {
+            assert_eq!(Client::from_id(harmonic).ingress(), Ingress::Harmonic);
+        }
+        assert_eq!(Client::from_id(999).ingress(), Ingress::Unknown);
+        assert_eq!(
+            serde_json::to_string(&Ingress::Harmonic).unwrap(),
+            "\"harmonic\""
+        );
+    }
+
+    #[test]
+    fn the_leader_at_a_slot_is_the_window_that_holds_it() {
+        let window = |first, last, identity: &str| LeaderWindow {
+            first_slot: first,
+            last_slot: last,
+            identity: identity.into(),
+            client: None,
+        };
+        let context = LeaderContext {
+            schedule_observed_ms: 0,
+            feed_slot: 10,
+            leaders: vec![window(8, 11, "a"), window(12, 15, "b")],
+        };
+        assert_eq!(
+            context.leader_at(11).map(|w| w.identity.as_str()),
+            Some("a")
+        );
+        assert_eq!(
+            context.leader_at(12).map(|w| w.identity.as_str()),
+            Some("b")
+        );
+        assert!(
+            context.leader_at(16).is_none(),
+            "outside the observed schedule: no leader is guessed"
+        );
+    }
 
     #[test]
     fn jito_keeps_bundle_auctions_separate_from_normal_priority() {

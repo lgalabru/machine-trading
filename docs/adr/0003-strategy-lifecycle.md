@@ -204,6 +204,8 @@ route caused inclusion. First processed and confirmed observations are recorded
 separately with elapsed time and inclusion slot.
 
 Optional `control.tpu.priority` declares writable accounts, a fee percentile,
+an optional per-unit floor (the percentile is of each slot's lowest landed fee,
+so it underbids contested accounts; the floor is the operator's bid),
 a priority-fee ceiling, a base-fee allowance and a conservative settlement-token
 price ceiling for the native token. One background task samples bounded recent
 priority fees once per second. Missing or stale evidence refuses pricing; it
@@ -266,8 +268,14 @@ the default of each, and an operator may add to it or replace it.
   broadcast, a followup it leaves beside the receipt watch, and each retry on
   mtx's cadence. mtx's `RoutePolicy` takes a primary, a fallback on refusal,
   hedges raced after admission and a route per retry, from `control.tpu.routes`
-  or, without it, from the `delivery` flags exactly as before. `control.tpu.sender`
-  replaces it with an operator's.
+  or, without it, from the `delivery` flags exactly as before. `routes.by_ingress`
+  gives other roles to leaders of one ingress kind (`mtx_core::leader::Ingress`,
+  from the gossip client: native, Jito, BAM, Harmonic), chosen by the leader
+  producing the newest slot as each attempt starts. Validator clients take in
+  transactions differently (RFD 0002): a Harmonic leader executes its builder's
+  blocks, so the `harmonic_bundle` route (`tpu.harmonic_bundle_url`) reaches it
+  where a plain TPU packet only lands in a fallback block. `control.tpu.sender`
+  replaces the policy with an operator's.
 
 What protects funds stays outside every extension. Risk admission and the
 mandate run before any sender is called. Signing stays in mtx: senders and

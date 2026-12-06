@@ -93,3 +93,12 @@ connections to the next leaders, a fanout of 1–2 aimed at the current
 leader, a tight CU limit and a loaded-accounts-data-size limit, and no
 identical resends (all clients dedup by signature).
 
+2026-12-07: The first step of routing by client is implemented
+([ADR 0003](../adr/0003-strategy-lifecycle.md), operator extensions):
+`routes.by_ingress` chooses roles per ingress kind, `harmonic_bundle` sends a
+one-transaction bundle to a Harmonic block engine, and a priority floor
+replaces bidding a percentile of per-slot minimum fees. Still open: a tip
+inside the transaction for Jito leaders (it changes the guarded transaction's
+shape and its settlement checks), BAM's direct bundle ingest, and the
+loaded-accounts-data-size limit.
+
