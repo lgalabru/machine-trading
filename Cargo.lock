@@ -5712,6 +5712,7 @@ dependencies = [
  "agave-geyser-plugin-interface 5.0.0",
  "mtx-core",
  "mtx-runtime",
+ "serde_json",
 ]
 
 [[package]]

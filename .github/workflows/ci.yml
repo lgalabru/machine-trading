@@ -260,6 +260,9 @@ jobs:
           cargo build -p mtx-geyser
           MTX_TEST_GEYSER_PLUGIN="$PWD/target/debug/libmtx_geyser.so" \
             cargo test -p mtx-grader --test geyser_parity --test live_control -- --ignored
+          # An operator's build (docs/rfd/0006): the synthetic example
+          # exports its own plugin with a route, a sender and a source.
+          cargo test -p mtx-geyser --features operator-example --example operator
 
   # The tasks `gates` checks: those a pull request or a push to main
   # changes, or the one (or every task) a manual run names. A JSON array, for

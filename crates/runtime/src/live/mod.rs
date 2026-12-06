@@ -19,6 +19,7 @@ pub mod blockhash;
 pub mod bot;
 pub mod delivery;
 pub mod events;
+pub mod extensions;
 pub mod feed;
 pub mod inventory_route;
 pub mod journal;
@@ -33,9 +34,11 @@ pub mod retry;
 pub mod risk;
 pub mod roundtrip;
 pub mod routes;
+pub mod sender;
 pub mod session;
 pub mod setup;
 pub mod shadow;
+pub mod sources;
 pub mod stopping;
 pub mod strategies;
 pub mod tape;
@@ -135,6 +138,18 @@ impl Config {
         serde_json::from_value(mtx).map_err(|e| format!("{}: mtx: {e}", path.display()))
     }
 
+    /// The plugin file's `extensions` object, unread, for an operator's
+    /// build (`docs/rfd/0006`): `null` without one.
+    pub fn plugin_extensions(path: &Path) -> Result<serde_json::Value, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut file: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(file
+            .get_mut("extensions")
+            .map(serde_json::Value::take)
+            .unwrap_or_default())
+    }
+
     fn readers(&self) -> Result<Vec<PerpReader>, String> {
         if self.markets.len() > MARKETS_MAX {
             return Err(format!(
@@ -191,12 +206,27 @@ pub struct Runtime {
     /// Flushed once the runtime's thread has ended, so its last events go
     /// out.
     telemetry: Option<telemetry::Telemetry>,
+    /// The operator's feed sources: stopped first, so their feeds are gone.
+    sources: sources::Started,
 }
 
 impl Runtime {
     /// Start the runtime `config` describes. The sender is the feed's
     /// input: hand it to whatever sees the chain.
     pub fn start(config: Config) -> Result<(Self, FeedSender), String> {
+        Self::start_with(config, extensions::Extensions::default())
+    }
+
+    /// As [`Runtime::start`], with the operator's sources, routes and
+    /// senders (`docs/rfd/0006`).
+    pub fn start_with(
+        config: Config,
+        extensions: extensions::Extensions,
+    ) -> Result<(Self, FeedSender), String> {
+        let extensions::Extensions {
+            sources: operator_sources,
+            delivery,
+        } = extensions;
         let telemetry = config.telemetry.as_ref().map(telemetry::init).transpose()?;
         tracing::info!(
             version = env!("CARGO_PKG_VERSION"),
@@ -238,11 +268,12 @@ impl Runtime {
                     readings: Arc::default(),
                     references: Arc::default(),
                 };
-                let (events, thread) = spawn_strategies(control, shared, slots_seen)?;
+                let (events, thread) = spawn_strategies(control, shared, slots_seen, delivery)?;
                 (events, Some(thread))
             }
             None => (None, None),
         };
+        let mut started = sources::start(operator_sources, &sender)?;
         let thread = std::thread::Builder::new()
             .name("mtx-live".into())
             .spawn(move || {
@@ -263,12 +294,16 @@ impl Runtime {
                     },
                 );
             })
-            .map_err(|e| format!("the runtime's thread: {e}"))?;
+            .map_err(|e| {
+                started.stop();
+                format!("the runtime's thread: {e}")
+            })?;
         Ok((
             Self {
                 thread,
                 strategies,
                 telemetry,
+                sources: started,
             },
             sender,
         ))
@@ -276,7 +311,10 @@ impl Runtime {
 
     /// Wait for the runtime to end, once its senders are dropped. Its
     /// journal is complete when this returns.
-    pub fn join(self) {
+    pub fn join(mut self) {
+        // The operator's sources hold feeds too: the runtime ends once
+        // they're dropped.
+        self.sources.stop();
         if self.thread.join().is_err() {
             tracing::error!("the runtime's thread panicked");
         }
@@ -324,6 +362,7 @@ fn spawn_strategies(
     control: strategies::ControlConfig,
     shared: strategies::Shared,
     slots: tokio::sync::watch::Receiver<u64>,
+    delivery: tpu::DeliveryExtensions,
 ) -> Result<(Option<tpu::SlotEvents>, JoinHandle<()>), String> {
     let (events, received) = match control.tpu {
         Some(_) => {
@@ -338,6 +377,7 @@ fn spawn_strategies(
             shared,
             slots,
             slot_events: received,
+            delivery,
         },
     )?;
     Ok((events, thread))
@@ -599,6 +639,62 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    /// An operator's source that sends until told to stop.
+    struct Ticking;
+
+    impl sources::FeedSource for Ticking {
+        fn label(&self) -> &str {
+            "synthetic-ticks"
+        }
+        fn provides(&self) -> sources::Provides {
+            sources::Provides {
+                slots: true,
+                ..sources::Provides::default()
+            }
+        }
+        fn start(
+            self: Box<Self>,
+            feed: sources::SourceFeed,
+            stop: tokio_util::sync::CancellationToken,
+        ) -> Result<Option<JoinHandle<()>>, String> {
+            Ok(Some(std::thread::spawn(move || {
+                // Bounded by the test's stop; ten seconds at the most.
+                for tick in 0..10_000_u64 {
+                    if stop.is_cancelled() {
+                        return;
+                    }
+                    // A full or closed feed is the runtime's to count.
+                    let _ = feed.send(slot(100 + tick));
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            })))
+        }
+    }
+
+    #[test]
+    fn a_runtime_with_an_operator_source_stops_when_the_geyser_does() {
+        let dir = std::env::temp_dir().join(format!("mtx-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "journal": dir.join("journal.jsonl"),
+            "markets": [],
+        }))
+        .unwrap();
+        let mut extensions = extensions::Extensions::default();
+        extensions.source(Ticking);
+        let (runtime, feed) = Runtime::start_with(config, extensions).unwrap();
+        feed.send(slot(1));
+        let stopping = std::time::Instant::now();
+        drop(feed);
+        runtime.join();
+        assert!(
+            stopping.elapsed() < stopping::STOP_WITHIN,
+            "the source held the runtime"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What a plugin reload does to the runtime, twice: start it with
