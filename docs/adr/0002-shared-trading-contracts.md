@@ -30,6 +30,7 @@ Unsupported actions or evidence requirements fail explicitly.
 | Binary outcome claims | [Forecast plans/replays](0011-prediction-market-support.md), outside the strategy-component execution path |
 | Spot order books | Phoenix v1 and OpenBook adapters; shared spot inventory does not make their order semantics identical |
 | AMM swaps | Venue-specific instruction/quote adapters; an inventory change is not an LP position |
+| Proprietary market makers | BisonFi v3 and HumidiFi v9/v8 observations; validated Jupiter cycle construction and pinned real-router replay; no live swap admission |
 | Lending | Reserve, supplied-asset and debt observations; supported actions and enforcement vary by profile |
 | LP or staking claims | Proposed profiles do not establish executable strategy support |
 
@@ -45,6 +46,88 @@ behavior explicit. Changes to component wire shapes must account for supported
 interface versions. Update the authoritative specification, producer, consumer,
 audit and refusal tests together. Reuse accounting and scoring where semantics
 match; do not force unrelated instruments into a misleading common field.
+
+## Proprietary market-maker intake
+
+`mtx-kit::protocols::propamm` decodes supported market layouts and validates
+their declared mints, vaults, vault authority and Clock from one bank. Unknown
+schemas fail explicitly. HumidiFi v9 observation offsets are covered by
+Surfpool's schema-specific deployed-program tests, with v8 retained for legacy
+fixtures. This adapter exposes neither version's pricing model. Classic SPL tokens are supported; Token-2022 needs
+separate extension and transfer semantics before admission.
+
+Discovery happens once. Subsequent refreshes deduplicate up to sixteen markets
+into one `getMultipleAccounts` request, at most 82 accounts. A conservative
+data budget is below 64 KiB before RPC encoding for sixteen supported markets.
+Network latency dominates this intake, so callers run refreshes in a bounded
+background worker and publish immutable snapshots. No RPC, allocation or
+simulation is required by `Snapshot::screen`. A changed account identity fails
+validation instead of combining discovery state with a different bank.
+
+Screening rejects stale observations, future or stale publications, halted
+markets, empty vaults and mismatched BisonFi ticks. Passing screening means
+`NeedsExactSimulation`, never an executable quote or submission authority.
+Vault balances are custody observations, not executable depth. A one-sided
+empty vault conservatively excludes the market from two-sided screening.
+
+BisonFi can return transaction success with zero output when a quote is stale
+or its market tick is absent. Its minimum-output argument is insufficient to
+guarantee a roundtrip settles. `propamm::router::Leg` validates the supported
+Jupiter RouteV2 instruction shape, market identities, token accounts, privileges
+and independently approved auxiliary bindings. Unknown variants, fees, splits
+and account aliases fail closed. HumidiFi templates retain their authorization
+payload and are rejected outside the encoded slot window.
+
+Two validated legs can form one atomic cycle. The router passes the actual
+first-hop output to the second and enforces a final return of input plus a
+caller-supplied transaction-cost allowance and minimum profit. Integer overflow,
+zero input/profit, same-market cycles and incompatible token identities fail.
+This builder is not a quote and grants no signing authority. Neither protocol
+is yet admitted to the runtime's funded route allowlist.
+
+`cargo test -p mtx-grader --test propamm_router` executes the actual Jupiter and
+venue binaries, with real signature verification and captured sysvars. The
+[hashed public fixture](../../crates/grader/tests/fixtures/README.md) covers both
+venues in both directions, losing-cycle rollback, exact return-floor boundaries,
+no retained intermediate tokens and rollback after a successful BisonFi no-op.
+Its market-price dislocation is explicitly synthetic. Fixture results cannot
+replace fresh exact simulation, host risk admission and finalized accounting.
+Template acquisition and simulation belong in bounded background work, not in
+the per-slot strategy evaluation path.
+
+`roundtrip::Policy::check_settlement` applies the same capital, fee allowance,
+profit and freshness bounds to a routed cycle without inventing a fixed
+intermediate amount. `roundtrip::receipt::Contract` defines the admitted token
+accounts and minimum return. A successful finalized receipt must preserve the
+intermediate balance and meet the net return floor. A failed receipt may debit
+only its network fee. Missing, duplicate or unexpected balance evidence fails
+closed.
+
+The live risk authority stages one bounded host plan per wallet. Routed messages
+must match that plan exactly, including fees and lookup-table message indices,
+and pass current inventory, quote-age and durable run checks. The economic
+contract is persisted in the same reservation event as fees and the wallet
+lease. Restart discards unsent proofs but retains contracts for pending receipts.
+Fee-only reconciliation cannot settle a routed cycle. A receipt violation holds
+the authority and retains the reservation. Template workers, the trusted venue
+guard, strategy interface and private route selection are not yet connected;
+these primitives do not enable live trading by themselves.
+
+
+Layout and failure evidence comes from Surfpool revision
+[`4e93f144`](https://github.com/solana-foundation/surfpool/tree/4e93f14406e4b75c1dfd07581722717a53d04d13/crates/core/src/tests),
+the `bisonfi` and `humidifi` suites. Keep-alive and vault overrides are scenario
+tools, not acceptable ways to manufacture production quote freshness.
+
+Run `cargo test -p mtx-kit --no-default-features --features propamm --lib propamm`.
+The deterministic tests cover truncated and unknown layouts, ownership,
+incoherent banks, account replacement, stale/future boundaries, stopped makers,
+empty vaults, missing ticks and one-batch refresh behavior. These kit tests do not execute
+the deployed programs. The pinned Surfpool HumidiFi suite separately runs its
+schema-9 and legacy schema-8 deployed-program cases offline from hashed public
+accounts, with the router-shim limitations described above. Inspect explicit caller-supplied markets with
+`MTX_RPC_URL=... cargo run -p mtx-kit --no-default-features --features propamm
+--example propamm_observe -- MARKET`. This diagnostic does not sign or send.
 
 ## Background market preparation
 

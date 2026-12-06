@@ -218,6 +218,9 @@ impl Strategy for Probe {
             4 => {
                 orders.cancel_all().target_position(0.0);
             }
+            5 => {
+                orders.cycle("ab".repeat(32)).at("jupiter:amm:USDC");
+            }
             _ => {}
         }
         Ok(())

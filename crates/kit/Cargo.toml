@@ -96,6 +96,9 @@ raydium-clmm-venue = ["spot-venue"]
 # Meteora DAMM v2: validated state, exact-input quotes and bounded swap2 plans.
 meteora-damm-v2 = ["chain", "meteora-damm-v2-venue"]
 meteora-damm-v2-venue = ["spot-venue"]
+# Read-only proprietary market-maker observations. No swap or quote builder.
+propamm = ["chain", "propamm-venue"]
+propamm-venue = ["spot-venue"]
 # Pyth push-oracle price feeds: PriceUpdateV2 decoding and feed addresses;
 # the spot venues value their base assets at them.
 pyth = ["chain"]
@@ -180,3 +183,7 @@ features = ["json", "rustls-tls"]
 [[example]]
 name = "meteora_quote"
 required-features = ["meteora-damm-v2"]
+
+[[example]]
+name = "propamm_observe"
+required-features = ["propamm"]

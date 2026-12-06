@@ -1,6 +1,6 @@
 # Venue research: BisonFi and HumidiFi spot markets
 
-Status: proposed mtx adapters; upstream Surfpool scenario controls available
+Status: read-only mtx observations; upstream Surfpool scenario controls and HumidiFi replay available
 
 BisonFi and HumidiFi quote spot exchanges from maker-controlled state. Buying
 SOL with USDC creates a [spot position](../positions/spot.md); neither this
@@ -9,14 +9,17 @@ separate from the [Forecast prediction venue](jupiter-forecast.md).
 
 ## What is available
 
-The pinned Surfpool revision contains BisonFi version-3 and HumidiFi schema-8
-scenario templates. mtx does not yet have their spot quote/build/execute
-adapters, a pinned offline fixture for each, or a calibrated benchmark family.
+The pinned Surfpool revision contains BisonFi version-3 and HumidiFi schema-9
+and legacy schema-8 scenario templates. Its HumidiFi suite replays a pinned
+public program and account snapshot offline, with explicit router-shim limits.
+mtx provides batched, validated observations through `mtx-kit::protocols::propamm`.
+It does not yet provide their spot quote/build/execute adapters, an offline
+BisonFi fixture, or a calibrated benchmark family.
 The `arbitrage` task-authoring base copies the existing Orca/Raydium task. It
 does not enable either new venue. Studio execution and funded trading are
 unverified for these spot adapters.
 
-| Control or behavior | BisonFi v3 | HumidiFi schema 8 |
+| Control or behavior | BisonFi v3 | HumidiFi schemas 9 / 8 |
 | --- | --- | --- |
 | Scenario controls | Fair value, depth, spread | Fair value, spread tiers, payout vault |
 | Quote publication | Pool slot/time plus shared market tick | Market quote slot |
@@ -25,8 +28,8 @@ unverified for these spot adapters.
 | Other execution dependency | Shared tick account; same-slot depth consumption | Routed instruction slot window can add a fallback spread |
 
 These are version-specific findings from Surfpool's
-[BisonFi guide](https://github.com/solana-foundation/surfpool/blob/f210b4790342d11c1b9325865c9c745b034248d8/crates/core/src/scenarios/protocols/bisonfi/README.md)
-and [HumidiFi guide](https://github.com/solana-foundation/surfpool/blob/f210b4790342d11c1b9325865c9c745b034248d8/crates/core/src/scenarios/protocols/humidifi/v8/README.md).
+[BisonFi guide](https://github.com/solana-foundation/surfpool/blob/4e93f14406e4b75c1dfd07581722717a53d04d13/crates/core/src/scenarios/protocols/bisonfi/README.md)
+and [HumidiFi guide](https://github.com/solana-foundation/surfpool/blob/4e93f14406e4b75c1dfd07581722717a53d04d13/crates/core/src/scenarios/protocols/humidifi/v9/README.md).
 Revalidate account layouts and binary hashes when changing fixtures. Template
 support is not a reconstruction of a maker's private pricing policy.
 
