@@ -1,7 +1,8 @@
 //! A [`Strategy`](crate::Strategy) as a WebAssembly component the grader
 //! calls (feature `component`; `docs/adr/0003-strategy-lifecycle.md`). The world
-//! is `wit/strategy.wit`, `mtx:strategy@0.4.0`; the grader still loads a
-//! component built on 0.3.0 (`wit/0.3.0/strategy.wit`), 0.2.0 (`wit/0.2.0/strategy.wit`) or 0.1.0
+//! is `wit/strategy.wit`, `mtx:strategy@0.5.0`; the grader still loads a
+//! component built on 0.4.0 (`wit/0.4.0/strategy.wit`), 0.3.0
+//! (`wit/0.3.0/strategy.wit`), 0.2.0 (`wit/0.2.0/strategy.wit`) or 0.1.0
 //! (`wit/0.1.0/strategy.wit`).
 //!
 //! Build the strategy's crate as a `cdylib` for `wasm32-wasip2`, with
@@ -157,11 +158,87 @@ pub fn market(m: wit::Market) -> Market {
                 wit::Side::Ask => mtx_core::Side::Sell,
             },
             base: t.base,
-            // A guest is handed no mark: a predicted trigger is the host's to
-            // keep apart (`Trigger::predicted`).
-            predicted: false,
+            predicted: t.predicted,
         }),
+        // One the guest can't read (an address that isn't 32 bytes of
+        // base58) is left out: the host wrote them, so it never happens.
+        pending: m.pending.into_iter().filter_map(pending).collect(),
     }
+}
+
+/// A pending intent as the host handed it.
+fn pending(p: wit::PendingIntent) -> Option<mtx_core::pending::Pending> {
+    use mtx_core::pending as core;
+    let intent = match p.intent {
+        wit::IntentKind::Swap(s) => core::Intent::Swap(core::Swap {
+            venue: address(&s.venue)?,
+            pool: address(&s.pool)?,
+            direction: match s.direction {
+                wit::SwapDirection::BaseIn => core::SwapDirection::BaseIn,
+                wit::SwapDirection::QuoteIn => core::SwapDirection::QuoteIn,
+                wit::SwapDirection::PaysInto(vault) => {
+                    core::SwapDirection::PaysInto(address(&vault)?)
+                }
+            },
+            amount: s.amount,
+            limit: s.limit,
+            exact_in: s.exact_in,
+        }),
+        wit::IntentKind::BookOrder(o) => core::Intent::BookOrder(core::BookOrder {
+            venue: address(&o.venue)?,
+            market: address(&o.market)?,
+            side: match o.side {
+                wit::Side::Bid => mtx_core::Side::Buy,
+                wit::Side::Ask => mtx_core::Side::Sell,
+            },
+            price_ticks: o.price_ticks,
+            size_lots: o.size_lots,
+            action: match o.action {
+                wit::OrderAction::Place => core::OrderAction::Place,
+                wit::OrderAction::Take => core::OrderAction::Take,
+                wit::OrderAction::CancelAll => core::OrderAction::CancelAll,
+            },
+        }),
+        wit::IntentKind::OracleUpdate(u) => core::Intent::OracleUpdate(core::OracleUpdate {
+            venue: address(&u.venue)?,
+            feed: address(&u.feed)?,
+            price: u.price,
+            confidence: u.confidence,
+            exponent: u.exponent,
+        }),
+        wit::IntentKind::LiquidityChange(c) => {
+            core::Intent::LiquidityChange(core::LiquidityChange {
+                venue: address(&c.venue)?,
+                pool: address(&c.pool)?,
+                delta: c.delta.parse().ok()?,
+            })
+        }
+        wit::IntentKind::TokenTransfer(t) => core::Intent::TokenTransfer(core::TokenTransfer {
+            program: address(&t.program)?,
+            mint: match t.mint {
+                Some(mint) => Some(address(&mint)?),
+                None => None,
+            },
+            from: address(&t.source)?,
+            to: address(&t.destination)?,
+            amount: t.amount,
+        }),
+    };
+    Some(core::Pending {
+        slot: p.slot,
+        signature: bs58::decode(&p.signature)
+            .into_vec()
+            .ok()?
+            .try_into()
+            .ok()?,
+        instruction: p.instruction,
+        intent,
+    })
+}
+
+/// 32 bytes of base58.
+fn address(text: &str) -> Option<mtx_core::feed::Address> {
+    bs58::decode(text).into_vec().ok()?.try_into().ok()
 }
 
 fn position(p: wit::Position) -> Position {
@@ -667,4 +744,73 @@ macro_rules! export {
 
         $crate::component::bindings::export!(MtxStrategyComponent with_types_in $crate::component::bindings);
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(bytes: &[u8]) -> String {
+        bs58::encode(bytes).into_string()
+    }
+
+    fn transfer(mint: Option<String>) -> wit::PendingIntent {
+        wit::PendingIntent {
+            signature: text(&[3; 64]),
+            slot: 9,
+            instruction: 2,
+            intent: wit::IntentKind::TokenTransfer(wit::PendingTokenTransfer {
+                program: text(&[1; 32]),
+                mint,
+                source: text(&[2; 32]),
+                destination: text(&[4; 32]),
+                amount: 7,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_pending_intent_reads_as_the_host_wrote_it() {
+        let read = pending(transfer(Some(text(&[5; 32])))).expect("well formed");
+        assert_eq!(
+            (read.slot, read.signature, read.instruction),
+            (9, [3; 64], 2)
+        );
+        assert_eq!(
+            read.intent,
+            mtx_core::pending::Intent::TokenTransfer(mtx_core::pending::TokenTransfer {
+                program: [1; 32],
+                mint: Some([5; 32]),
+                from: [2; 32],
+                to: [4; 32],
+                amount: 7,
+            })
+        );
+        let change = wit::PendingIntent {
+            intent: wit::IntentKind::LiquidityChange(wit::PendingLiquidityChange {
+                venue: text(&[1; 32]),
+                pool: text(&[2; 32]),
+                delta: "-170141183460469231731687303715884105728".into(),
+            }),
+            ..transfer(None)
+        };
+        let Some(read) = pending(change) else {
+            panic!("an i128's least value reads");
+        };
+        assert!(matches!(
+            read.intent,
+            mtx_core::pending::Intent::LiquidityChange(c) if c.delta == i128::MIN
+        ));
+    }
+
+    #[test]
+    fn a_malformed_pending_intent_is_left_out() {
+        assert!(pending(transfer(Some("not base58!".into()))).is_none());
+        assert!(pending(transfer(Some(text(&[5; 31])))).is_none());
+        let short_signature = wit::PendingIntent {
+            signature: text(&[3; 32]),
+            ..transfer(None)
+        };
+        assert!(pending(short_signature).is_none());
+    }
 }

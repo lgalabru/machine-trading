@@ -649,6 +649,7 @@ impl<R: RawDesk> WasmBot<R> {
             notes: std::mem::take(&mut self.notes),
             fees: self.desk.sends.as_ref().map(|sends| sends.fee_view()),
             trigger: step.trigger.clone(),
+            pending: step.pending.clone(),
         })
     }
 
