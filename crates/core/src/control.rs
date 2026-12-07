@@ -65,12 +65,16 @@ pub struct AddStrategy {
     /// The pools it trades, for a strategy whose market is pools rather
     /// than a perp: an arbitrage across them. In a shadow run only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pools: Option<PoolsSpec>,
+    pub pools: Option<Box<PoolsSpec>>,
     /// The family of strategies it is a variant of (`book-maker`), as
     /// whoever adds it names it: what a sidecar groups strategies by. The
     /// runtime only carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub family: Option<String>,
+    /// The pending intents that step it at once, outside its schedule
+    /// (`docs/rfd/0007`). Off when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<Box<crate::pending::PendingSpec>>,
 }
 
 /// The most bytes of a family's name: a label a page shows.

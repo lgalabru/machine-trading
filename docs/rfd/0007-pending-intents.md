@@ -1,6 +1,6 @@
 # RFD 0007: Pending intents for every strategy family
 
-State: discussion
+State: discussion · decoders, the AMM predictor and wake adopted in [ADR 0003](../adr/0003-strategy-lifecycle.md#pending-intents)
 Authors: MTX maintainers · Started: 2026-12-06
 
 ## Problem

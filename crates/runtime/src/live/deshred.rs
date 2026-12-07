@@ -32,6 +32,10 @@ pub const DESHRED_INSTRUCTIONS_MAX: usize = 256;
 #[derive(Debug, Default)]
 pub struct Deshreds {
     ring: Mutex<Ring>,
+    /// Told on each push, for the one reader that wakes strategies on
+    /// pending intents (`live::pending`). A permit is kept while nobody
+    /// waits, so a push between two waits is never missed.
+    arrived: tokio::sync::Notify,
 }
 
 #[derive(Debug, Default)]
@@ -71,6 +75,15 @@ impl Deshreds {
             ring.transactions.len() <= DESHRED_TRANSACTIONS_MAX,
             "the ring is bounded"
         );
+        drop(ring);
+        // Never blocks: the validator's thread only stores a permit.
+        self.arrived.notify_one();
+    }
+
+    /// Until a transaction is pushed after the last return, or now if one
+    /// already was. One waiter: a second would share the permits.
+    pub async fn arrival(&self) {
+        self.arrived.notified().await;
     }
 
     /// The transactions after `cursor`, and the cursor to read from next. A
@@ -134,5 +147,19 @@ mod tests {
             "the oldest went: the reader is told how many"
         );
         assert_eq!(read.transactions.len(), DESHRED_TRANSACTIONS_MAX);
+    }
+
+    #[tokio::test]
+    async fn a_push_before_the_wait_is_not_missed() {
+        let ring = Deshreds::default();
+        ring.push(transaction(1));
+        ring.push(transaction(2));
+        // Both pushes left one permit: the first wait returns at once.
+        tokio::time::timeout(std::time::Duration::from_secs(1), ring.arrival())
+            .await
+            .expect("the permit was kept");
+        let waited =
+            tokio::time::timeout(std::time::Duration::from_millis(20), ring.arrival()).await;
+        assert!(waited.is_err(), "no push since: nothing to wake for");
     }
 }

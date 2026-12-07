@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-06
+Updated: 2026-12-07
 
 ## Scope and decision
 
@@ -287,21 +287,7 @@ first one per slot, and each step's `SlotArrival.deshred_us` says how much
 sooner than the bank it came. The host only creates this notifier at its
 start, so enabling it needs a validator restart.
 
-A pool desk may opt in to predicting from it (`predict_from_deshred`, off by
-default). `live::predict` decodes each top-level Orca Whirlpool and Raydium
-CLMM `swap` and `swap_v2` on the desk's pools, quotes them in order on the
-pools' observed states with the venue's own quote math
-(`amm::State::advance` carries each swap's end price, tick and liquidity to
-the next), and leaves out a swap whose own slippage bound the quote breaks.
-The first swap that moves a pool `trigger_bps` becomes the step's trigger,
-with its signature and size, and `Trigger::predicted` set. An observed move
-wins over a predicted one. The predicted states are dropped after the step:
-the wallet, the marks, the next step's reference prices and risk admission
-read observed state only, and a strategy is handed only the signature. Known
-gaps: swaps through an aggregator are inner instructions, invisible before
-replay; a transaction may still fail or its slot be skipped; transactions of
-the step's own slot may already be in the observed read and so count twice;
-and the desk steps on its usual schedule, not on each deshredded swap.
+Strategies use the feed through pending intents (below).
 
 What protects funds stays outside every extension. Risk admission and the
 mandate run before any sender is called. Signing stays in mtx: senders and
@@ -324,6 +310,73 @@ build exports the same macro with an empty factory, so nothing changes for a
 plain deployment. `crates/geyser/examples/operator.rs` is a synthetic operator
 build with a route, a sender and a source.
 
+## Pending intents
+
+The deshred feed is only useful if every strategy family can read it, so
+the runtime turns it into a closed set of typed intents and lets each stage
+be replaced (`live::pending`, [RFD 0007](../rfd/0007-pending-intents.md),
+[the guide](../../specs/reference/pending-intents.md)):
+
+1. **Decoders** (`PendingDecoder`) turn each top-level instruction of a
+   program they claim into at most one `mtx_core::pending::Intent`: a
+   `Swap`, `BookOrder`, `OracleUpdate`, `LiquidityChange` or
+   `TokenTransfer`, wrapped in `Pending` with the transaction's slot,
+   signature and instruction index. mtx's `ClmmSwaps` decodes Orca
+   Whirlpool and Raydium CLMM `swap` and `swap_v2`. A read decodes at most
+   `PENDING_INTENTS_PER_READ_MAX` intents.
+2. **Predictors** (`Predictor`) borrow a banked view (`Observed::Pools`
+   today: a desk's pools, their observed states and mids, and its
+   `trigger_bps`) and name the first intent that would move a market past
+   the threshold. mtx's `AmmPredictor` quotes swaps in order with the
+   venue's own quote math (`amm::State::advance` carries each swap's end
+   price, tick and liquidity to the next) on copies of the states it
+   touches, and leaves out a swap whose own slippage bound the quote
+   breaks. The runtime drops a prediction that names a transaction it
+   wasn't given or a size that isn't one.
+3. **Wake filters** (`WakeFilter`) decide which intents step a strategy at
+   once. A strategy opts in with `pending` in its `add`: the kinds that wake
+   it and 1 to 16 accounts, which the runtime watches so the plugin keeps
+   the transactions naming them. mtx's `DeclaredIntents` wakes on a declared
+   kind touching a declared account; `pending.filter` chooses an operator's
+   filter by label.
+
+The strategies' loop waits on the ring's arrival notice beside its slot
+updates. On a push it reads from its own cursor, keeps transactions of the
+banked slot or later, decodes them once, and asks each opted-in, running
+strategy's filter. A match steps the strategy immediately, at most
+`PENDING_WAKES_PER_SLOT_MAX` (2) times a slot, never while its previous
+step still runs, and never on a stale feed. The woken step's `Step.pending`
+holds the intents that woke it (host-side only, never in the turn
+protocol), and its event carries `woken`. Its banked schedule doesn't move,
+though a banked step that lands while a woken one runs is skipped as any
+overlapping step is.
+
+A pool desk with `predict_from_deshred` asks the predictors on every step,
+banked or woken, with what the feed brought since its previous step. The
+first prediction becomes the step's trigger, with its signature and size
+and `Trigger::predicted` set. An observed move wins over a predicted one.
+
+**Predicted state never reaches risk admission, settlement, marks or
+reference prices.** Decoders see bytes; predictors get a shared borrow of
+observed state and advance private copies dropped when they return; the
+only output is a trigger marked predicted and the intents themselves. The
+wallet, the marks, the next step's reference prices and risk admission read
+observed state only, and a strategy is handed only the trigger's signature.
+
+Operators register decoders, predictors and filters through `Extensions`
+(`decoder`, `predictor`, `wake_filter`), at most 8, 4 and 4. An operator's
+decoder or predictor is asked before mtx's, so it can replace a built-in;
+the first decoder to claim a program owns it.
+
+Families today: a pool desk can wake on `swap` and get the AMM predictor's
+trigger. Any other strategy can wake on a declared kind that has a decoder;
+its woken step carries no trigger until its family has a predicted view.
+Known gaps: swaps through an aggregator are inner instructions, invisible
+before replay; a transaction may still fail or its slot be skipped;
+transactions of the step's own slot may already be in the observed read and
+so count twice; there is no book or lending predictor and no oracle decoder
+yet (RFD 0007's open questions).
+
 ## Ownership and limitations
 
 The [risk design](0004-mandate-and-authority.md) owns admission semantics.
@@ -338,6 +391,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | --- | --- |
 | SDK and component host | [`kit`](../../crates/kit/src/lib.rs), [`host`](../../crates/runtime/src/host.rs) |
 | Live control and strategy hosting | [`control`](../../crates/core/src/control.rs), [`strategies`](../../crates/runtime/src/live/strategies.rs) |
+| Pending intents | [`pending`](../../crates/core/src/pending.rs) (types), [`live::pending`](../../crates/runtime/src/live/pending/mod.rs), [`amm`](../../crates/runtime/src/live/pending/amm.rs), [`deshred`](../../crates/runtime/src/live/deshred.rs), [guide](../../specs/reference/pending-intents.md) |
 | Operator extensions | [`extensions`](../../crates/runtime/src/live/extensions.rs), [`sources`](../../crates/runtime/src/live/sources.rs), [`routes`](../../crates/runtime/src/live/routes.rs), [`sender`](../../crates/runtime/src/live/sender.rs), [`export_plugin!`](../../crates/geyser/src/lib.rs), [example](../../crates/geyser/examples/operator.rs) |
 | Durable risk and receipt storage | [`risk`](../../crates/runtime/src/live/risk/mod.rs), [`store`](../../crates/runtime/src/live/risk/store.rs) |
 | Inventory transitions | [`inventory_cycle`](../../crates/core/src/inventory_cycle/mod.rs) |
@@ -357,6 +411,12 @@ sender replacing the default only when chosen, undeclared and account-bearing
 sources, first-shred attribution, a runtime stopping with a source still
 running, and the example plugin's export and load
 (`cargo test -p mtx-geyser --features operator-example --example operator`).
+Pending-intent tests cover decoding as the kit encodes each swap, registry
+bounds and decoder precedence, dropped predictions that break the contract,
+the AMM predictor leaving observed state as it was, a predicting desk's
+wallet and marks matching a desk that doesn't predict, and wakes reaching
+only declared, running strategies, at most twice a slot, with the banked
+schedule unchanged ([guide](../../specs/reference/pending-intents.md#verify)).
 
 ## Trade-offs and evolution
 

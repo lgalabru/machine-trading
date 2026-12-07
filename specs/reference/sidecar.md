@@ -181,7 +181,7 @@ on the same host, a sidecar reads its own delay off it) and an `event`.
 | Event | When | Carries |
 | --- | --- | --- |
 | `slot` | the runtime stepped on a bank slot (about 2.5 a second) | slot, slots behind the chain, feed events dropped |
-| `step` | a strategy's step ended | strategy, slot, step number, orders sent, position, PnL, drawdown, still running, its `timings` and its `arrival` (below) |
+| `step` | a strategy's step ended | strategy, slot, step number, orders sent, position, PnL, drawdown, still running, its `timings` and its `arrival` (below), and `woken` when a pending intent stepped it (absent otherwise) |
 | `step_skipped` | a step came while the strategy's last still ran | strategy, slot |
 | `stopped` | a strategy can't step again: it trapped, or ran out of fuel or time | strategy, why |
 | `state` | a strategy's state changed, whoever changed it (a command, the kill switch, the enforcer, a trap) | strategy, its state as `status` tells it (below), `since_ms` |
@@ -331,7 +331,8 @@ the code, a person reads the error. A code a newer runtime adds reads as
   move may still have one: a direct `swap` or `swap_v2` on one of its
   Orca Whirlpool or Raydium CLMM pools, seen before replay, whose quote on
   the pool's observed state (and after the swaps before it, in order)
-  moves the price `trigger_bps`. That trigger carries the swap's signature
+  moves the price `trigger_bps`, by mtx's predictor or an operator's
+  ([pending intents](pending-intents.md)). That trigger carries the swap's signature
   and size and is marked predicted on the host; the wallet, the marks and
   admission stay on observed state. Swaps routed through another program
   are not seen. Its atomic groups are built, signed
@@ -343,6 +344,23 @@ the code, a person reads the error. A code a newer runtime adds reads as
   it back with each strategy, beside `component`, its component's SHA-256.
   A sidecar groups the runtime's strategies into families by either: the
   name where it was given, the code where it wasn't.
+- `add` may declare the `pending` intents that step it at once, outside
+  its schedule (`docs/rfd/0007`, [pending intents](pending-intents.md)):
+  `"pending": {"wake_on": ["swap", "book_order"], "accounts": ["<address>"]}`,
+  with kinds from `swap`, `book_order`, `oracle_update`, `liquidity_change`
+  and `token_transfer`, each named once, and 1 to 16 accounts in base58,
+  which the runtime watches. With the plugin's `deshred` feed on, an intent
+  of a declared kind that touches a declared account, in a transaction
+  seen before replay of the step's slot or later, steps the strategy at
+  once: at most twice a slot, never while a step of it still runs, and on
+  a feed that is current. Its banked schedule doesn't move. `filter`
+  (optional) names an operator's wake filter by its label in place of
+  mtx's. The step event says `"woken": true`. A woken step on a pool desk
+  that predicts (`predict_from_deshred`) carries the predicted trigger;
+  on any other strategy it carries no trigger, and its intents reach a
+  component through `mtx:strategy@0.5.0` once that interface ships. Off
+  when absent; an unknown kind, an address that isn't one or a filter no
+  one registered is refused (`invalid`).
 - `upgrade` swaps a strategy's component for a new build, with no restart
   of anything else: it ends, and starts again on the new component under
   the same name, key and mandate, paused or running as it was. If the new

@@ -236,6 +236,7 @@ async fn a_live_runtime_is_controlled_while_it_runs() {
             shadow: false,
             pools: None,
             family: None,
+            pending: None,
         })
     };
 
