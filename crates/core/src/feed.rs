@@ -28,6 +28,28 @@ pub enum FeedEvent {
     },
 }
 
+/// A transaction the validator rebuilt from a slot's shreds, before it ran
+/// it: what the slot is about to do, not what it did. Its keys are static
+/// then loaded (writable, then read-only), as the transaction indexes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeshredTransaction {
+    pub slot: u64,
+    pub signature: [u8; 64],
+    pub account_keys: Vec<Address>,
+    pub instructions: Vec<CompiledInstruction>,
+    /// The completed data set that carried it: `[first, end)` shred
+    /// indexes, when the host reports them.
+    pub shreds: Option<(u32, u32)>,
+}
+
+/// One instruction of a transaction, by index into its account keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledInstruction {
+    pub program: u8,
+    pub accounts: Vec<u8>,
+    pub data: Vec<u8>,
+}
+
 /// An account as a write left it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountWrite {

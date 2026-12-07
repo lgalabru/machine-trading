@@ -117,6 +117,16 @@ Beside them, what the runtime's speed depends on:
   waiting for its order to land (its `fate` comes on the event stream),
   and without the node's simulation first unless this is on: a round trip
   on every order, against the fee of a transaction that fails on chain.
+- `deshred` (none): `{"lookup_tables": false}` asks the validator for
+  transactions as it rebuilds them from shreds, before replay. Those that
+  touch a watched account go to a bounded ring strategies and desks read
+  (`live::deshred`), with drops of their own: a flood never makes the
+  account feed lossy. `lookup_tables` resolves v0 lookup tables (an
+  accounts read on the host's shred path) so a pool reached through one is
+  seen. The validator decides at its start whether any plugin wants these
+  notifications: turning this on takes a validator restart, or
+  `--geyser-plugin-always-enabled`, not only a plugin reload. Agave 4.1 and
+  later; surfpool and older hosts never call it.
 - `tpu.harmonic_bundle_url` (none): a Harmonic block engine's bundle
   endpoint (`https://<region>.be.harmonic.gg/api/v1/bundles`), the
   `harmonic_bundle` route. Each send goes as a one-transaction
@@ -226,6 +236,7 @@ runtime that predates it.
 | `shreds_us` | the slot's first shred to its last |
 | `bank_us` | the slot's first shred to the node's first banked status of it |
 | `reaction_us` | the slot's first shred to the step's last send |
+| `deshred_us` | the slot's first shred to the first watched transaction rebuilt from its shreds (the deshred feed), before replay; 0 when the feed is off |
 | `tip_slot` | the newest slot whose first shred had arrived as the step ended: the cluster's slot as this node sees it |
 | `tip_lead_slots` | how many slots `tip_slot` is past the step's slot |
 | `tip_age_us` | how long the tip slot's first shred had been in as the step ended |

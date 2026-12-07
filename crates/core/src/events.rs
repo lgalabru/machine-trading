@@ -95,6 +95,11 @@ pub struct SlotArrival {
     /// The slot's first shred to the step's last send: the strategy's
     /// reaction, counted from when its leader's block began to arrive.
     pub reaction_us: u64,
+    /// The slot's first shred to the first watched transaction the node
+    /// rebuilt from its shreds, before replay: how much sooner than the
+    /// bank (`bank_us`) the deshred feed could tell what the slot will do.
+    /// 0 when the feed is off or nothing watched was in the slot.
+    pub deshred_us: u64,
     /// The newest slot whose first shred had arrived as the step ended: the
     /// cluster's slot, as near as this node can see it.
     pub tip_slot: u64,
