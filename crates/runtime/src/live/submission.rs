@@ -126,10 +126,10 @@ const CHUNKS_MAX: usize = 4096;
 /// A bundle id is a hash or a UUID: well under this.
 const BUNDLE_ID_BYTES_MAX: usize = 128;
 
-/// Three configured endpoints at most (an independent RPC, Jito, a Harmonic
-/// bundle engine); no strategy-owned maintenance.
+/// Two configured endpoints at most (an independent RPC, Jito); a bundle
+/// endpoint is never probed. No strategy-owned maintenance.
 pub(super) fn keep_warm(endpoints: Vec<Endpoint>, cancel: tokio_util::sync::CancellationToken) {
-    assert!(endpoints.len() <= 3);
+    assert!(endpoints.len() <= 2);
     if endpoints.is_empty() {
         return;
     }

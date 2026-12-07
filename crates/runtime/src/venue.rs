@@ -306,10 +306,22 @@ pub async fn send_plan(
             mtx_kit::chain::tx::bounded_compute_limit(used, plan.compute_unit_limit)
                 .map_err(str::to_string)?;
     }
+    if let (Some(price), Some(cap)) = (
+        adjusted.compute_unit_price,
+        plan.submission_context
+            .and_then(|context| context.priority_fee_lamports_max),
+    ) {
+        adjusted.compute_unit_price = Some(
+            mtx_kit::chain::tx::cap_compute_unit_price(price, adjusted.compute_unit_limit, cap)
+                .map_err(str::to_string)?,
+        );
+    }
     let final_transaction = adjusted
         .versioned(&signer.pubkey(), blockhash)
         .map_err(|e| e.to_string())?;
-    if adjusted.compute_unit_limit != plan.compute_unit_limit {
+    if adjusted.compute_unit_limit != plan.compute_unit_limit
+        || adjusted.compute_unit_price != plan.compute_unit_price
+    {
         // The exact message that will be signed must pass too. A changed compute
         // budget is observable to programs and must not inherit a different simulation.
         let checked = chain
@@ -599,6 +611,90 @@ mod tests {
     use mtx_kit::chain::RpcChainClient;
 
     use super::*;
+
+    /// The compute limit and unit price a signed transaction's budget sets.
+    fn budget(transaction: &VersionedTransaction) -> (Option<u32>, Option<u64>) {
+        let message = &transaction.message;
+        let keys = message.static_account_keys();
+        let (mut limit, mut price) = (None, None);
+        for instruction in message.instructions() {
+            let budget_program: Pubkey = "ComputeBudget111111111111111111111111111111"
+                .parse()
+                .unwrap();
+            if keys[usize::from(instruction.program_id_index)] != budget_program {
+                continue;
+            }
+            match instruction.data.split_first() {
+                Some((2, rest)) => limit = Some(u32::from_le_bytes(rest[..4].try_into().unwrap())),
+                Some((3, rest)) => price = Some(u64::from_le_bytes(rest[..8].try_into().unwrap())),
+                _ => {}
+            }
+        }
+        (limit, price)
+    }
+
+    #[tokio::test]
+    async fn a_bid_is_capped_against_the_simulated_limit_not_the_placeholder() {
+        use mtx_kit::chain::{SimulationOutcome, mock::MockChainClient, tx::SubmissionContext};
+        let signer = Keypair::new();
+        let transfer = solana_system_interface::instruction::transfer(
+            &signer.pubkey(),
+            &Pubkey::new_unique(),
+            1,
+        );
+        let plan_for = |cap: u64| {
+            let mut plan = TransactionPlan::from_group(
+                &mtx_kit::chain::tx::InstructionGroup {
+                    label: "test".into(),
+                    instructions: vec![transfer.clone()],
+                },
+                1_200_000,
+            )
+            .with_compute_unit_price(100_000);
+            let now = std::time::Instant::now();
+            plan.submission_context = Some(SubmissionContext {
+                fee_lamports_max: Some(5_000 + cap),
+                priority_fee_lamports_max: Some(cap),
+                quote_started: now,
+                timing: Default::default(),
+                broadcast_until: now + std::time::Duration::from_secs(5),
+            });
+            plan
+        };
+        for (cap, price) in [(20_000, 100_000), (5_000, 43_478)] {
+            let chain = MockChainClient::new();
+            chain.push_simulation(SimulationOutcome {
+                units_consumed: Some(95_000),
+                ..Default::default()
+            });
+            // The mock refuses a send with a quote deadline; the second
+            // simulation is of the exact message that would have been signed.
+            let refused = send_plan(&chain, &signer, &plan_for(cap))
+                .await
+                .unwrap_err();
+            assert!(refused.contains("quote expiry"), "{refused}");
+            let simulated = chain.simulated();
+            assert_eq!(
+                simulated.len(),
+                2,
+                "the exact signed budget is simulated again"
+            );
+            let (limit, bid) = budget(&simulated[1]);
+            assert_eq!(limit, Some(115_000), "the simulated limit, with its margin");
+            assert_eq!(
+                bid,
+                Some(price),
+                "cap {cap}: the floor survives unless the lamport cap binds"
+            );
+            let priority = u128::from(bid.unwrap()) * u128::from(limit.unwrap());
+            assert!(priority.div_ceil(1_000_000) <= u128::from(cap));
+            assert_eq!(
+                chain.simulated().len(),
+                2,
+                "the exact signed budget is simulated again"
+            );
+        }
+    }
 
     fn spot(symbol: &str) -> MarketRef {
         MarketRef {

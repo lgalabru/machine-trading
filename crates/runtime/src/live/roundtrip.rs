@@ -164,13 +164,16 @@ impl ExecutionGuard for Guard {
             policy.cost_atoms_max = cost.settlement_units_max;
         }
         let mut authorized = validate_plan(plan, &quotes, &policy, inventory[1])?;
-        if let Some(cost) = cost {
-            authorized.compute_unit_price = Some(cost.compute_unit_price);
-            authorized
+        if let (Some(cost), Some(priority)) = (cost, &self.priority) {
+            // The reservation covers the worst case at the placeholder limit;
+            // the bid is capped again once simulation sets the real limit.
+            authorized.compute_unit_price = Some(priority.bid()?);
+            let context = authorized
                 .submission_context
                 .as_mut()
-                .expect("validated roundtrip context")
-                .fee_lamports_max = Some(cost.fee_lamports_max);
+                .expect("validated roundtrip context");
+            context.fee_lamports_max = Some(cost.fee_lamports_max);
+            context.priority_fee_lamports_max = Some(priority.config.priority_fee_lamports_max);
         }
         if let Some(priority) = &self.priority {
             let first = quotes
@@ -223,6 +226,7 @@ fn validate_plan(
     let quote_started = first.started.min(second.started);
     authorized.submission_context = Some(mtx_kit::chain::tx::SubmissionContext {
         fee_lamports_max: None,
+        priority_fee_lamports_max: None,
         quote_started,
         timing: Default::default(),
         broadcast_until: quote_started + std::time::Duration::from_millis(policy.quote_age_ms_max),

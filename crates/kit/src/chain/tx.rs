@@ -69,6 +69,10 @@ impl InstructionGroup {
 pub struct SubmissionContext {
     /// A host economic bound, checked against the final signed transaction fee.
     pub fee_lamports_max: Option<u64>,
+    /// The most priority fee the final transaction may pay. The plan's price
+    /// is the bid; it is capped against the compute limit simulation sets,
+    /// not the plan's placeholder limit, so a floor survives the tightening.
+    pub priority_fee_lamports_max: Option<u64>,
     pub quote_started: std::time::Instant,
     pub timing: mtx_core::delivery::PipelineTiming,
     pub broadcast_until: std::time::Instant,
@@ -78,6 +82,23 @@ impl SubmissionContext {
     pub fn is_expired(self) -> bool {
         std::time::Instant::now() >= self.broadcast_until
     }
+}
+
+/// The most a transaction's compute-unit price may be (micro-lamports per
+/// unit) for its priority fee over `units` to stay within `cap_lamports`:
+/// `price` itself when it fits.
+pub fn cap_compute_unit_price(
+    price: u64,
+    units: u32,
+    cap_lamports: u64,
+) -> Result<u64, &'static str> {
+    if units == 0 || units > 1_400_000 {
+        return Err("priority price requires a compute limit within 1..=1,400,000");
+    }
+    let ceiling = u128::from(cap_lamports) * 1_000_000 / u128::from(units);
+    let capped = u128::from(price).min(ceiling);
+    assert!((capped * u128::from(units)).div_ceil(1_000_000) <= u128::from(cap_lamports));
+    u64::try_from(capped).map_err(|_| "priority price overflow")
 }
 
 /// Keep a 20% compute margin plus 1,000 units for budget-instruction variation.
