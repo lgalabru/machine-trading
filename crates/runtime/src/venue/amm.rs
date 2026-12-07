@@ -335,6 +335,18 @@ pub struct Quoted {
     pub amount_out: u64,
     /// The tick arrays `swap_v2` needs, in order.
     tick_arrays: Vec<Pubkey>,
+    /// Where the swap leaves its pool, for [`State::advance`]: `None` on a
+    /// Meteora pool, whose quote doesn't say.
+    end: Option<SwapEnd>,
+}
+
+/// A concentrated-liquidity pool's price, tick and active liquidity after
+/// a swap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SwapEnd {
+    sqrt_price_x64: u128,
+    tick: i32,
+    liquidity: u128,
 }
 
 impl Quoted {
@@ -480,6 +492,41 @@ impl State {
         Ok(quoted)
     }
 
+    /// This state once `quoted`, a quote on it, has executed: the pool's
+    /// price, tick and active liquidity move to where the quote ends. The
+    /// ticks it crossed keep their liquidity nets, so the next swap in the
+    /// same block quotes as the program would run it; fee growth and a
+    /// Whirlpool's adaptive-fee oracle are not advanced. For a prediction
+    /// only (`live::predict`): a state advanced here was never observed.
+    pub fn advance(&mut self, quoted: &Quoted) -> SeatResult<()> {
+        let Some(end) = quoted.end else {
+            return Err("a Meteora quote doesn't say where the pool ends".into());
+        };
+        assert!(end.sqrt_price_x64 > 0, "a quote ends at a price");
+        let before = self.sqrt_price_x64();
+        match self {
+            Self::MeteoraDammV2 { .. } => {
+                unreachable!("a Meteora quote carries no end, handled above")
+            }
+            Self::Whirlpool { pool, .. } => {
+                pool.sqrt_price_x64 = end.sqrt_price_x64;
+                pool.tick_current_index = end.tick;
+                pool.liquidity = end.liquidity;
+            }
+            Self::RaydiumClmm { pool, .. } => {
+                pool.sqrt_price_x64 = end.sqrt_price_x64;
+                pool.tick_current = end.tick;
+                pool.liquidity = end.liquidity;
+            }
+        }
+        // Paying base pushes the price down, paying quote pushes it up.
+        match quoted.direction {
+            Direction::BaseIn => assert!(end.sqrt_price_x64 <= before, "a sell lowers the price"),
+            Direction::QuoteIn => assert!(end.sqrt_price_x64 >= before, "a buy raises the price"),
+        }
+        Ok(())
+    }
+
     /// The pool's square-root price now, Q64.64 per atom.
     pub fn sqrt_price_x64(&self) -> u128 {
         match self {
@@ -568,7 +615,7 @@ impl State {
         if amount == 0 {
             return Err("a swap of nothing".into());
         }
-        let (amount_in, amount_out, tick_arrays) = match self {
+        let (amount_in, amount_out, tick_arrays, end) = match self {
             Self::MeteoraDammV2 { snapshot } => {
                 if sqrt_price_limit_x64 != 0 {
                     return Err("Meteora does not support partial price-limited swaps".into());
@@ -585,7 +632,7 @@ impl State {
                     observed.timestamp_s,
                 )
                 .map_err(|e| e.to_string())?;
-                (quote.amount_in, quote.amount_out, Vec::new())
+                (quote.amount_in, quote.amount_out, Vec::new(), None)
             }
 
             Self::Whirlpool {
@@ -603,10 +650,16 @@ impl State {
                 };
                 let quote = whirlpool::quote(address, pool, tick_arrays, oracle.as_ref(), &request)
                     .map_err(|e| e.to_string())?;
+                let end = SwapEnd {
+                    sqrt_price_x64: quote.sqrt_price_x64_end,
+                    tick: quote.tick_end,
+                    liquidity: quote.liquidity_end,
+                };
                 (
                     quote.amount_in,
                     quote.amount_out,
                     quote.tick_arrays.to_vec(),
+                    Some(end),
                 )
             }
             Self::RaydiumClmm {
@@ -632,7 +685,17 @@ impl State {
                     &request,
                 )
                 .map_err(|e| e.to_string())?;
-                (quote.amount_in, quote.amount_out, quote.tick_arrays)
+                let end = SwapEnd {
+                    sqrt_price_x64: quote.sqrt_price_x64_end,
+                    tick: quote.tick_end,
+                    liquidity: quote.liquidity_end,
+                };
+                (
+                    quote.amount_in,
+                    quote.amount_out,
+                    quote.tick_arrays,
+                    Some(end),
+                )
             }
         };
         Ok(Quoted {
@@ -641,6 +704,7 @@ impl State {
             amount_in,
             amount_out,
             tick_arrays,
+            end,
         })
     }
 
@@ -1701,7 +1765,7 @@ fn meteora_instruction(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{collections::HashMap, io::Read as _};
 
     use base64::Engine as _;
@@ -1734,7 +1798,7 @@ mod tests {
 
     /// A chain holding one of the kit's mainnet fixtures (the pool and its
     /// accounts, owned by `program`), both mints and the clock.
-    fn chain_of(fixture: &str, program: Program) -> (Arc<MockChainClient>, MarketRef) {
+    pub(crate) fn chain_of(fixture: &str, program: Program) -> (Arc<MockChainClient>, MarketRef) {
         let path = format!(
             "{}/../kit/tests/fixtures/{fixture}/accounts.json.gz",
             env!("CARGO_MANIFEST_DIR")
@@ -1799,8 +1863,55 @@ mod tests {
         (chain, market)
     }
 
-    const ORCA: (&str, Program) = ("orca-whirlpool-sol-usdc", Program::Whirlpool);
-    const RAYDIUM: (&str, Program) = ("raydium-clmm-sol-usdc", Program::RaydiumClmm);
+    pub(crate) const ORCA: (&str, Program) = ("orca-whirlpool-sol-usdc", Program::Whirlpool);
+    pub(crate) const RAYDIUM: (&str, Program) = ("raydium-clmm-sol-usdc", Program::RaydiumClmm);
+
+    #[tokio::test]
+    async fn an_advanced_state_quotes_the_next_swap_where_the_last_one_left_it() {
+        for (fixture, program) in [ORCA, RAYDIUM] {
+            let (chain, instrument) = chain_of(fixture, program);
+            let pool = Pool::read(&*chain, &instrument).await.expect("pool");
+            let observed = State::read(&*chain, &pool).await.expect("state");
+            let mut state = observed.clone();
+            let sell = state
+                .quote(
+                    &pool.address,
+                    Direction::BaseIn,
+                    Mode::ExactIn,
+                    100 * SOL_ATOMS,
+                )
+                .expect("a sell");
+            state.advance(&sell).expect("advanced");
+            assert!(
+                state.mid(&pool) < observed.mid(&pool),
+                "{fixture}: a sell lowers it"
+            );
+            // Two halves in a row fill as the whole does, give or take
+            // rounding per swap.
+            let mut halves = observed.clone();
+            let mut out = 0;
+            for _ in 0..2 {
+                let half = halves
+                    .quote(
+                        &pool.address,
+                        Direction::BaseIn,
+                        Mode::ExactIn,
+                        50 * SOL_ATOMS,
+                    )
+                    .expect("a half");
+                out += half.amount_out;
+                halves.advance(&half).expect("advanced");
+            }
+            assert!(
+                out.abs_diff(sell.amount_out) <= 10,
+                "{fixture}: {out} vs {}",
+                sell.amount_out
+            );
+            assert!(halves.sqrt_price_x64().abs_diff(state.sqrt_price_x64()) < 1 << 40);
+            // The observed state is untouched.
+            assert_ne!(observed.sqrt_price_x64(), state.sqrt_price_x64());
+        }
+    }
 
     #[tokio::test]
     async fn a_pool_reads_as_sol_against_usdc() {

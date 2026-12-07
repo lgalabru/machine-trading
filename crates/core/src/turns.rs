@@ -138,6 +138,13 @@ pub struct Trigger {
     pub side: Side,
     /// Its size, in base units.
     pub base: f64,
+    /// Whether the transaction has only been seen before replay (a live
+    /// pool desk's deshred feed, `docs/adr/0003-strategy-lifecycle.md`):
+    /// it may yet fail or its slot be skipped, and the move it names is a
+    /// quote on the pool's last observed state, not an observation. Kept
+    /// on the host; a strategy is handed the signature only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub predicted: bool,
 }
 
 impl Step {

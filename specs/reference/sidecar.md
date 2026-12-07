@@ -326,7 +326,15 @@ the code, a person reads the error. A code a newer runtime adds reads as
   `paper_base` on paper (a shadow key holds nothing, and a strategy sizes
   its routes on what it holds) and each pool's prices, read from the node;
   a pool that moved `trigger_bps` since its last step is the step's
-  trigger, with its side and no size. Its atomic groups are built, signed
+  trigger, with its side and no size. With `"predict_from_deshred": true`
+  (default false) and the plugin's `deshred` feed on, a step with no such
+  move may still have one: a direct `swap` or `swap_v2` on one of its
+  Orca Whirlpool or Raydium CLMM pools, seen before replay, whose quote on
+  the pool's observed state (and after the swaps before it, in order)
+  moves the price `trigger_bps`. That trigger carries the swap's signature
+  and size and is marked predicted on the host; the wallet, the marks and
+  admission stay on observed state. Swaps routed through another program
+  are not seen. Its atomic groups are built, signed
   and written to `<name>.shadow.jsonl`, and sent nowhere. Without `shadow`
   it is refused (`invalid`): nothing here sends a group to a block builder
   yet.

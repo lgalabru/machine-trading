@@ -168,6 +168,7 @@ impl crate::trigger::Triggers for Whale {
                 WhaleSide::Buy => mtx_core::Side::Buy,
             },
             base: chunk.sol,
+            predicted: false,
         })
     }
 }

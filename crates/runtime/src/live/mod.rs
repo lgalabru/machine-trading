@@ -30,6 +30,7 @@ mod operator_context;
 pub mod perp;
 pub mod pooldesk;
 pub mod pools;
+pub mod predict;
 pub mod reference;
 pub mod retry;
 pub mod risk;
