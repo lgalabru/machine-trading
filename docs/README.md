@@ -128,7 +128,7 @@ resolve its questions.
 | [0004: Task evidence](rfd/0004-task-evidence-lifecycle.md) | How does readiness survive, or become stale after, a revision? |
 | [0005: Competition formats](rfd/0005-competition-formats.md) | Which event should we build and what fairness rules does it require? |
 | [0006: Operator intake and routes](rfd/0006-operator-intake-and-routes.md) | Adopted in ADR 0003; open: can a non-geyser source send account writes safely? |
-| [0007: Pending intents](rfd/0007-pending-intents.md) | How does every strategy family decode, predict from and wake on transactions seen before replay? |
+| [0007: Pending intents](rfd/0007-pending-intents.md) | Adopted in ADR 0003; open: oracle decoding, and what view book and lending predictors share |
 
 ## Maintain themes, not a stream of mini-ADRs
 

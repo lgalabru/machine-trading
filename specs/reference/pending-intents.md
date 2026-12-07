@@ -20,7 +20,7 @@ deshred feed ──► PendingDecoder ──► Pending intents ──► Predic
 | Stage | Trait or type | mtx's built-ins |
 | --- | --- | --- |
 | What a transaction asks for | `mtx_core::pending::Intent`, wrapped in `Pending` (slot, signature, instruction index) | `Swap`, `BookOrder`, `OracleUpdate`, `LiquidityChange`, `TokenTransfer` |
-| Bytes to intents | `live::pending::PendingDecoder` | `ClmmSwaps`: Orca Whirlpool and Raydium CLMM `swap`, `swap_v2` |
+| Bytes to intents | `live::pending::PendingDecoder` | `ClmmPools`: Orca Whirlpool and Raydium CLMM swaps and liquidity changes; `TokenTransfers`: SPL Token and Token-2022 transfers; `PhoenixOrders`: Phoenix v1 orders and cancel-all |
 | Intents to a predicted move | `live::pending::Predictor` | `AmmPredictor`: quotes swaps in order on a pool desk's observed states |
 | Intents to a wake | `live::pending::WakeFilter` | `DeclaredIntents`: a declared kind touching a declared account |
 
@@ -52,8 +52,10 @@ What each family can use today:
 
 | Family | Wake on | Predicted view |
 | --- | --- | --- |
-| Pool desks (backrun, inventory) | `swap` on their pools | the AMM predictor's trigger |
-| Any other strategy | any declared kind with a decoder | none yet: a woken step carries its intents |
+| Pool desks (backrun, inventory) | `swap`, `liquidity_change` on their pools | the AMM predictor's trigger |
+| Order-book makers and takers | `book_order` on a Phoenix market | none yet: a woken step carries its intents |
+| Inventory and treasury | `token_transfer` touching a token account | none yet |
+| Lending and liquidation | nothing yet: no oracle decoder | none yet |
 
 A component built on `mtx:strategy@0.5.0` reads the intents that woke its
 step as `market.pending` (`mtx_kit::Market::pending` in Rust) and whether

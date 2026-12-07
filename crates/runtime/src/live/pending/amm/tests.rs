@@ -11,7 +11,7 @@ fn swaps(transaction: &DeshredTransaction) -> Vec<Swap> {
     transaction
         .instructions
         .iter()
-        .filter_map(|instruction| match ClmmSwaps.decode(keys, instruction)? {
+        .filter_map(|instruction| match ClmmPools.decode(keys, instruction)? {
             Intent::Swap(swap) => Some(swap),
             _ => None,
         })
@@ -410,5 +410,146 @@ async fn a_swap_its_own_slippage_bound_would_fail_is_left_out() {
             0.01
         ),
         None
+    );
+}
+
+#[test]
+fn liquidity_discriminators_are_anchors() {
+    use sha2::Digest as _;
+    for (name, discriminator) in [
+        ("increase_liquidity", INCREASE_LIQUIDITY),
+        ("decrease_liquidity", DECREASE_LIQUIDITY),
+        ("increase_liquidity_v2", INCREASE_LIQUIDITY_V2),
+        ("decrease_liquidity_v2", DECREASE_LIQUIDITY_V2),
+    ] {
+        let digest = sha2::Sha256::digest(format!("global:{name}"));
+        assert_eq!(digest[..8], discriminator, "{name}");
+    }
+}
+
+/// `discriminator` and `liquidity` as a position's liquidity change starts
+/// its data, then the two token bounds.
+fn liquidity_data(discriminator: [u8; 8], liquidity: u128) -> Vec<u8> {
+    let mut data = discriminator.to_vec();
+    data.extend_from_slice(&liquidity.to_le_bytes());
+    data.extend_from_slice(&[0; 16]);
+    data
+}
+
+#[test]
+fn liquidity_changes_decode_by_each_program_s_account_order() {
+    let pool = Pubkey::new_unique();
+    let any = Pubkey::new_unique;
+    let change = |program: Pubkey, accounts: Vec<Pubkey>, discriminator, liquidity| {
+        let transaction = compiled(
+            &[legacy(
+                program,
+                accounts,
+                liquidity_data(discriminator, liquidity),
+            )],
+            1,
+            1,
+        );
+        ClmmPools.decode(&transaction.account_keys, &transaction.instructions[0])
+    };
+    let expect = |program: Pubkey, delta| {
+        Some(Intent::LiquidityChange(LiquidityChange {
+            venue: program.to_bytes(),
+            pool: pool.to_bytes(),
+            delta,
+        }))
+    };
+    for discriminator in [INCREASE_LIQUIDITY, INCREASE_LIQUIDITY_V2] {
+        // A Whirlpool's pool comes first.
+        assert_eq!(
+            change(
+                whirlpool::PROGRAM_ID,
+                vec![pool, any(), any()],
+                discriminator,
+                5
+            ),
+            expect(whirlpool::PROGRAM_ID, 5)
+        );
+        // Raydium: owner, NFT account, pool.
+        assert_eq!(
+            change(
+                clmm::PROGRAM_ID,
+                vec![any(), any(), pool, any()],
+                discriminator,
+                5
+            ),
+            expect(clmm::PROGRAM_ID, 5)
+        );
+    }
+    for discriminator in [DECREASE_LIQUIDITY, DECREASE_LIQUIDITY_V2] {
+        assert_eq!(
+            change(
+                whirlpool::PROGRAM_ID,
+                vec![pool, any(), any()],
+                discriminator,
+                6
+            ),
+            expect(whirlpool::PROGRAM_ID, -6)
+        );
+        // Raydium: owner, NFT account, personal position, pool.
+        assert_eq!(
+            change(
+                clmm::PROGRAM_ID,
+                vec![any(), any(), any(), pool],
+                discriminator,
+                6
+            ),
+            expect(clmm::PROGRAM_ID, -6)
+        );
+    }
+    // Nothing to change, more than a pool can hold, too few accounts, short
+    // data.
+    assert_eq!(
+        change(whirlpool::PROGRAM_ID, vec![pool], INCREASE_LIQUIDITY, 0),
+        None
+    );
+    assert_eq!(
+        change(
+            whirlpool::PROGRAM_ID,
+            vec![pool],
+            INCREASE_LIQUIDITY,
+            u128::MAX
+        ),
+        None
+    );
+    assert_eq!(
+        change(clmm::PROGRAM_ID, vec![any(), any()], INCREASE_LIQUIDITY, 1),
+        None
+    );
+    let mut short = liquidity_data(DECREASE_LIQUIDITY, 1);
+    short.truncate(20);
+    let transaction = compiled(&[legacy(whirlpool::PROGRAM_ID, vec![pool], short)], 1, 1);
+    assert_eq!(
+        ClmmPools.decode(&transaction.account_keys, &transaction.instructions[0]),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_predictor_quotes_swaps_only() {
+    let (pool, observed) = fixture(ORCA).await;
+    let mid = observed.mid(&pool);
+    let withdrawal = legacy(
+        whirlpool::PROGRAM_ID,
+        vec![pool.address],
+        liquidity_data(DECREASE_LIQUIDITY, u128::from(u64::MAX)),
+    );
+    let transactions = [compiled(&[withdrawal], 10, 1)];
+    assert_eq!(pending_of(&transactions).len(), 1, "decoded");
+    assert_eq!(
+        predict(
+            std::slice::from_ref(&pool),
+            &[observed],
+            &[mid],
+            &transactions,
+            0.01
+        ),
+        None,
+        "a liquidity change moves no price"
     );
 }
