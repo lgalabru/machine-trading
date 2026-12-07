@@ -326,12 +326,9 @@ impl Tpu {
             })
             .transpose()?;
         super::submission::keep_warm(
-            submission_rpc
-                .iter()
-                .chain(jito.iter())
-                .chain(harmonic_bundle.iter())
-                .cloned()
-                .collect(),
+            // Not the bundle endpoint: its public tier rate-limits per IP, and a
+            // probe every 30 s spends the allowance a send needs.
+            submission_rpc.iter().chain(jito.iter()).cloned().collect(),
             cancel.child_token(),
         );
         let routes = routes(

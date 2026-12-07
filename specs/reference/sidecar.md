@@ -122,9 +122,14 @@ Beside them, what the runtime's speed depends on:
   `harmonic_bundle` route. Each send goes as a one-transaction
   `sendBundle`; the builder drops it if it reverts, so a stale send costs
   nothing. The bid is the transaction's priority fee: no tip is added.
+  The public tier is rate-limited per IP and never probed to keep warm;
+  give the route a `fallback` (Harmonic's Remote TPU is the leader's
+  advertised TPU) so a refused bundle still goes out.
 - `tpu.priority.compute_unit_price_floor_micro_lamports` (0): the least
   the priority fee may be, per compute unit, still capped by
-  `priority_fee_lamports_max`. The sampled percentile alone underbids:
+  `priority_fee_lamports_max`. The cap is applied against the compute
+  limit simulation sets, not the plan's placeholder, so the floor is the
+  bid a typical transaction pays. The sampled percentile alone underbids:
   each `getRecentPrioritizationFees` sample is a slot's lowest landed fee
   on the accounts, not what contested transactions pay.
 - `tpu.routes` (none): the default delivery policy's roles, by route

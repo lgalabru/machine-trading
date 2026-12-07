@@ -173,14 +173,21 @@ impl Prices {
             settlement_units_max,
         })
     }
-    pub fn price(&self, compute_unit_limit: u32) -> Result<u64, String> {
+    /// The bid before any cap: the larger of the fresh market sample and the
+    /// floor. A send caps it against its final compute limit
+    /// (`SubmissionContext::priority_fee_lamports_max`).
+    pub fn bid(&self) -> Result<u64, String> {
         let latest = *self.latest.lock().expect("priority cache poisoned");
         let (observed, price) = latest.ok_or("priority fee evidence unavailable")?;
         if observed.elapsed() > Duration::from_secs(3) {
             return Err("priority fee evidence stale".into());
         }
+        Ok(price.max(self.config.compute_unit_price_floor_micro_lamports))
+    }
+
+    pub fn price(&self, compute_unit_limit: u32) -> Result<u64, String> {
         capped_price(
-            price.max(self.config.compute_unit_price_floor_micro_lamports),
+            self.bid()?,
             compute_unit_limit,
             self.config.priority_fee_lamports_max,
         )
@@ -188,13 +195,7 @@ impl Prices {
 }
 
 fn capped_price(market: u64, units: u32, cap_lamports: u64) -> Result<u64, String> {
-    if units == 0 || units > 1_400_000 {
-        return Err("priority price requires positive compute limit".into());
-    }
-    let ceiling = u128::from(cap_lamports) * 1_000_000 / u128::from(units);
-    let price = u128::from(market).min(ceiling);
-    assert!((price * u128::from(units)).div_ceil(1_000_000) <= u128::from(cap_lamports));
-    u64::try_from(price).map_err(|_| "priority price overflow".into())
+    mtx_kit::chain::tx::cap_compute_unit_price(market, units, cap_lamports).map_err(str::to_string)
 }
 
 #[cfg(test)]
