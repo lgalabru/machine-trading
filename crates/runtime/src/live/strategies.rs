@@ -289,6 +289,13 @@ pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<std::thread::JoinH
             runtime.block_on(async move {
                 let tpu = match (&config.tpu, slot_events) {
                     (Some(tpu), Some(events)) => {
+                        // A validator loads the plugin before its own RPC answers:
+                        // starting delivery then would leave live strategies without it.
+                        if let Err(error) =
+                            wait_for_rpc(&config.rpc_url, RPC_READY_WITHIN, RPC_READY_POLL).await
+                        {
+                            tracing::error!(%error, "the node's RPC is not answering; starting TPU delivery anyway");
+                        }
                         match super::tpu::Tpu::start_with(tpu, &config.rpc_url, events, delivery).await {
                             Ok(tpu) => Some(Arc::new(tpu)),
                             Err(error) => {
@@ -3702,9 +3709,78 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// How long the strategies wait for the node's RPC before starting TPU
+/// delivery: a validator that just booted loads its snapshot and replays
+/// before its RPC answers, a few minutes on mainnet.
+const RPC_READY_WITHIN: std::time::Duration = std::time::Duration::from_secs(600);
+/// How often it asks meanwhile.
+const RPC_READY_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+/// The longest one readiness request may take.
+const RPC_READY_REQUEST: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Wait until the node's RPC answers `getEpochInfo` (what the leader tracker
+/// reads first), for at most `within`.
+async fn wait_for_rpc(
+    url: &str,
+    within: std::time::Duration,
+    poll: std::time::Duration,
+) -> Result<(), String> {
+    assert!(!poll.is_zero(), "a poll interval");
+    let client = solana_rpc_client::nonblocking::rpc_client::RpcClient::new(url.to_string());
+    let started = std::time::Instant::now();
+    let polls_max = within.as_millis() / poll.as_millis() + 1;
+    for _ in 0..polls_max {
+        if let Ok(Ok(_)) = tokio::time::timeout(RPC_READY_REQUEST, client.get_epoch_info()).await {
+            return Ok(());
+        }
+        if started.elapsed() >= within {
+            break;
+        }
+        tokio::time::sleep(poll).await;
+    }
+    Err(format!("no answer within {} s", within.as_secs()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn waiting_for_rpc_stops_at_its_bound_and_returns_once_it_answers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Nothing listens: the wait gives up at its bound instead of hanging.
+        let started = std::time::Instant::now();
+        let closed = wait_for_rpc(
+            "http://127.0.0.1:1",
+            std::time::Duration::from_millis(300),
+            std::time::Duration::from_millis(100),
+        )
+        .await;
+        assert!(closed.is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // A node that answers getEpochInfo is ready at once.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0_u8; 4096];
+            let _ = socket.read(&mut request).await.unwrap();
+            let body = r#"{"jsonrpc":"2.0","id":1,"result":{"absoluteSlot":10,"blockHeight":9,"epoch":1,"slotIndex":2,"slotsInEpoch":432000,"transactionCount":3}}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        });
+        wait_for_rpc(
+            &url,
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_millis(100),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+    }
 
     /// A cache that lacks a watched market's accounts at first and gains
     /// them later: what a retry still asks the node for shrinks to nothing,
