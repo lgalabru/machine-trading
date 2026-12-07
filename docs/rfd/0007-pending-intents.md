@@ -1,6 +1,6 @@
 # RFD 0007: Pending intents for every strategy family
 
-State: discussion · decoders, the AMM predictor and wake adopted in [ADR 0003](../adr/0003-strategy-lifecycle.md#pending-intents)
+State: discussion · intents, decoders, the AMM predictor, wake and the 0.5.0 interface adopted in [ADR 0003](../adr/0003-strategy-lifecycle.md#pending-intents); open: oracle decoding, book and lending predictors
 Authors: MTX maintainers · Started: 2026-12-06
 
 ## Problem
@@ -48,7 +48,7 @@ nothing has executed:
 | Intent | Fields | Default decoders |
 | --- | --- | --- |
 | `Swap` | venue program, pool, direction, amount, limit, exact in | Orca Whirlpool and Raydium CLMM `swap`, `swap_v2` |
-| `BookOrder` | venue program, market, side, price, size, action (place, take, cancel all) | Phoenix v1 swap, place limit order, cancel all |
+| `BookOrder` | venue program, market, side, price, size, action (place, take, cancel all) | Phoenix v1 swap, place limit order (post-only, limit, immediate-or-cancel), cancel all |
 | `LiquidityChange` | venue program, pool, signed liquidity delta | Whirlpool and Raydium CLMM increase and decrease liquidity |
 | `TokenTransfer` | token program, mint when named, from, to, amount | SPL Token and Token-2022 `Transfer`, `TransferChecked` |
 | `OracleUpdate` | oracle program, feed, price, confidence, exponent | none yet (see open questions) |

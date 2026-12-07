@@ -126,7 +126,7 @@ fn the_runtime_refuses_operator_extensions_past_their_bounds() {
     }
     assert_eq!(
         Registry::new(at_most).map(|r| r.counts().0).ok(),
-        Some(OPERATOR_DECODERS_MAX + 1)
+        Some(OPERATOR_DECODERS_MAX + defaults::decoders().len())
     );
 }
 

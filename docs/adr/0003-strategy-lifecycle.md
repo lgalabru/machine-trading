@@ -330,9 +330,13 @@ be replaced (`live::pending`, [RFD 0007](../rfd/0007-pending-intents.md),
    program they claim into at most one `mtx_core::pending::Intent`: a
    `Swap`, `BookOrder`, `OracleUpdate`, `LiquidityChange` or
    `TokenTransfer`, wrapped in `Pending` with the transaction's slot,
-   signature and instruction index. mtx's `ClmmSwaps` decodes Orca
-   Whirlpool and Raydium CLMM `swap` and `swap_v2`. A read decodes at most
-   `PENDING_INTENTS_PER_READ_MAX` intents.
+   signature and instruction index. mtx's decoders: `ClmmPools` (Orca
+   Whirlpool and Raydium CLMM `swap` and `swap_v2` into swaps, and their
+   increase and decrease liquidity, v1 and v2, into liquidity changes),
+   `TokenTransfers` (SPL Token and Token-2022 `Transfer` and
+   `TransferChecked`) and `PhoenixOrders` (Phoenix v1 swaps, limit and
+   post-only orders, and cancel-all, from the order packet's leading
+   fields). A read decodes at most `PENDING_INTENTS_PER_READ_MAX` intents.
 2. **Predictors** (`Predictor`) borrow a banked view (`Observed::Pools`
    today: a desk's pools, their observed states and mids, and its
    `trigger_bps`) and name the first intent that would move a market past
@@ -378,15 +382,20 @@ Operators register decoders, predictors and filters through `Extensions`
 decoder or predictor is asked before mtx's, so it can replace a built-in;
 the first decoder to claim a program owns it.
 
-Families today: a pool desk can wake on `swap` and get the AMM predictor's
-trigger. Any other strategy can wake on a declared kind that has a decoder;
-its woken step carries the intents (`mtx:strategy@0.5.0`'s `market.pending`)
-and no trigger until its family has a predicted view.
-Known gaps: swaps through an aggregator are inner instructions, invisible
+Families today: a pool desk can wake on `swap` or `liquidity_change` on its
+pools and get the AMM predictor's trigger; an order-book maker or taker can
+wake on `book_order` on a Phoenix market; an inventory or treasury strategy
+can wake on `token_transfer` into or out of a token account it names. Their
+woken steps carry the intents (`mtx:strategy@0.5.0`'s `market.pending`); only
+a pool desk also gets a predicted trigger. Known gaps: swaps through an
+aggregator, and transfers a program makes, are inner instructions, invisible
 before replay; a transaction may still fail or its slot be skipped;
 transactions of the step's own slot may already be in the observed read and
-so count twice; there is no book or lending predictor and no oracle decoder
-yet (RFD 0007's open questions).
+so count twice; the Raydium liquidity account positions come from the
+program's published sources and are covered by synthetic tests, not yet by a
+mainnet capture; there is no book or lending predictor, no oracle decoder,
+and no decoder for Phoenix's multiple-order or reduce instructions (RFD
+0007's open questions).
 
 ## Ownership and limitations
 

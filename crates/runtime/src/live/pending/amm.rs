@@ -1,5 +1,6 @@
-//! mtx's concentrated-liquidity swaps: the Orca Whirlpool and Raydium CLMM
-//! decoder, and the predictor that quotes them on a desk's pools.
+//! mtx's concentrated-liquidity pools: the Orca Whirlpool and Raydium CLMM
+//! decoder (swaps and liquidity changes), and the predictor that quotes
+//! swaps on a desk's pools.
 //!
 //! A deshredded `swap` or `swap_v2` says how much it pays or wants, which
 //! way, and the worst price it takes. Quoted in order on the pools' last
@@ -17,7 +18,7 @@
 use mtx_core::{
     Side,
     feed::{Address, CompiledInstruction},
-    pending::{Intent, Pending, Swap, SwapDirection},
+    pending::{Intent, LiquidityChange, Pending, Swap, SwapDirection},
 };
 use mtx_kit::protocols::{orca::whirlpool, raydium::clmm};
 
@@ -38,18 +39,28 @@ const SWAP_DISCRIMINATOR: [u8; 8] = [0xf8, 0xc6, 0x9e, 0x91, 0xe1, 0x75, 0x87, 0
 /// `is_exact_in: bool`; a Whirlpool's then `a_to_b: bool`.
 const SWAP_DATA_LEN: usize = 8 + 8 + 8 + 16 + 1;
 
+/// Anchor's discriminators, `sha256("global:<name>")[..8]`, of the
+/// instructions that add or take a position's liquidity. Both programs name
+/// them alike.
+const INCREASE_LIQUIDITY: [u8; 8] = [0x2e, 0x9c, 0xf3, 0x76, 0x0d, 0xcd, 0xfb, 0xb2];
+const DECREASE_LIQUIDITY: [u8; 8] = [0xa0, 0x26, 0xd0, 0x6f, 0x68, 0x5b, 0x2c, 0x01];
+const INCREASE_LIQUIDITY_V2: [u8; 8] = [0x85, 0x1d, 0x59, 0xdf, 0x45, 0xee, 0xb0, 0x0a];
+const DECREASE_LIQUIDITY_V2: [u8; 8] = [0x3a, 0x7f, 0xbc, 0x3e, 0x4f, 0x52, 0xc4, 0x60];
+
 const PROGRAMS: [Address; 2] = [
     whirlpool::PROGRAM_ID.to_bytes(),
     clmm::PROGRAM_ID.to_bytes(),
 ];
 
-/// Decodes top-level `swap` and `swap_v2` of Orca Whirlpools and Raydium
-/// CLMM pools into [`Intent::Swap`].
-pub struct ClmmSwaps;
+/// Decodes top-level instructions of Orca Whirlpools and Raydium CLMM
+/// pools: `swap` and `swap_v2` into [`Intent::Swap`], and increasing or
+/// decreasing a position's liquidity (v1 and v2) into
+/// [`Intent::LiquidityChange`].
+pub struct ClmmPools;
 
-impl PendingDecoder for ClmmSwaps {
+impl PendingDecoder for ClmmPools {
     fn label(&self) -> &str {
-        "clmm-swaps"
+        "clmm-pools"
     }
 
     fn programs(&self) -> &[Address] {
@@ -58,8 +69,56 @@ impl PendingDecoder for ClmmSwaps {
 
     fn decode(&self, keys: &[Address], instruction: &CompiledInstruction) -> Option<Intent> {
         let program = *keys.get(usize::from(instruction.program))?;
-        decode_swap(program, keys, instruction).map(Intent::Swap)
+        let discriminator: [u8; 8] = instruction.data.get(..8)?.try_into().ok()?;
+        match discriminator {
+            INCREASE_LIQUIDITY
+            | DECREASE_LIQUIDITY
+            | INCREASE_LIQUIDITY_V2
+            | DECREASE_LIQUIDITY_V2 => {
+                decode_liquidity(program, keys, instruction).map(Intent::LiquidityChange)
+            }
+            _ => decode_swap(program, keys, instruction).map(Intent::Swap),
+        }
     }
+}
+
+/// The liquidity change `instruction` of `program` makes, if it is one.
+/// Its data starts `liquidity: u128` after the discriminator in all four
+/// instructions of both programs; a Raydium increase of zero sizes itself
+/// from token amounts, which the instruction doesn't fix, and is left out.
+fn decode_liquidity(
+    program: Address,
+    keys: &[Address],
+    instruction: &CompiledInstruction,
+) -> Option<LiquidityChange> {
+    let data = &instruction.data;
+    let discriminator: [u8; 8] = data.get(..8)?.try_into().ok()?;
+    let liquidity = u128::from_le_bytes(data.get(8..24)?.try_into().ok()?);
+    let is_increase = matches!(discriminator, INCREASE_LIQUIDITY | INCREASE_LIQUIDITY_V2);
+    // The pool's place among the accounts: a Whirlpool's `ModifyLiquidity`
+    // and `ModifyLiquidityV2` name the pool first; Raydium's increases name
+    // the owner, its position NFT's account, then the pool, and its
+    // decreases the personal position before the pool.
+    let pool_at = if program == PROGRAMS[0] {
+        0
+    } else if program == PROGRAMS[1] {
+        if is_increase { 2 } else { 3 }
+    } else {
+        return None;
+    };
+    let index = *instruction.accounts.get(pool_at)?;
+    let pool = *keys.get(usize::from(index))?;
+    if liquidity == 0 {
+        return None;
+    }
+    // Past i128::MAX is no liquidity a pool can hold: both programs keep a
+    // pool's total in a u128 that real positions stay far below.
+    let magnitude = i128::try_from(liquidity).ok()?;
+    Some(LiquidityChange {
+        venue: program,
+        pool,
+        delta: if is_increase { magnitude } else { -magnitude },
+    })
 }
 
 /// The swap `instruction` of `program` makes, if it is one.
