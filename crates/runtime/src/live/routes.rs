@@ -96,6 +96,7 @@ pub struct RouteSet {
     independent_rpc: Option<Arc<dyn TransactionRoute>>,
     jito: Option<Arc<dyn TransactionRoute>>,
     harmonic_bundle: Option<Arc<dyn TransactionRoute>>,
+    jito_bundle: Option<Arc<dyn TransactionRoute>>,
     operator: Vec<Arc<dyn TransactionRoute>>,
 }
 
@@ -111,6 +112,7 @@ impl RouteSet {
             Transport::IndependentRpc => &mut self.independent_rpc,
             Transport::Jito => &mut self.jito,
             Transport::HarmonicBundle => &mut self.harmonic_bundle,
+            Transport::JitoBundle => &mut self.jito_bundle,
             Transport::Operator(_) => unreachable!("operator routes go through with_operator"),
         };
         assert!(slot.is_none(), "each built-in route is set once");
@@ -139,6 +141,7 @@ impl RouteSet {
             Transport::IndependentRpc => self.independent_rpc.as_ref(),
             Transport::Jito => self.jito.as_ref(),
             Transport::HarmonicBundle => self.harmonic_bundle.as_ref(),
+            Transport::JitoBundle => self.jito_bundle.as_ref(),
             Transport::Operator(index) => self.operator.get(usize::from(index)),
         }
     }
@@ -224,8 +227,8 @@ impl TransactionRoute for EndpointRoute {
     }
 }
 
-/// A one-transaction bundle endpoint (Harmonic's block engine): the builder
-/// drops the bundle if its transaction reverts.
+/// A one-transaction bundle endpoint (Harmonic's or Jito's block engine):
+/// the builder drops the bundle if its transaction reverts.
 pub(super) struct BundleRoute {
     pub(super) label: &'static str,
     pub(super) endpoint: super::submission::Endpoint,
@@ -237,8 +240,13 @@ impl TransactionRoute for BundleRoute {
         self.label
     }
 
-    async fn submit(&self, wire: &SignedWire, _context: &RouteContext) -> Result<(), String> {
-        self.endpoint.send_bundle(wire.bytes()).await
+    async fn submit(&self, wire: &SignedWire, context: &RouteContext) -> Result<(), String> {
+        let bundle_id = self.endpoint.send_bundle(wire.bytes()).await?;
+        // The engine's id is the handle its status API and support take; the
+        // receipt watch still decides the fate from the chain.
+        tracing::info!(route = self.label, %bundle_id, signature = %wire.signature(),
+            attempt = context.attempt, feed_slot = ?context.feed_slot, "bundle accepted");
+        Ok(())
     }
 }
 

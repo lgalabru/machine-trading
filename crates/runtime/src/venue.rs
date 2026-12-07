@@ -658,6 +658,7 @@ mod tests {
                 quote_started: now,
                 timing: Default::default(),
                 broadcast_until: now + std::time::Duration::from_secs(5),
+                only_route: None,
             });
             plan
         };

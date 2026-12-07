@@ -135,6 +135,12 @@ Beside them, what the runtime's speed depends on:
   The public tier is rate-limited per IP and never probed to keep warm;
   give the route a `fallback` (Harmonic's Remote TPU is the leader's
   advertised TPU) so a refused bundle still goes out.
+- `tpu.jito_bundle_url` (none): a Jito block engine's bundle endpoint
+  (`https://<region>.mainnet.block-engine.jito.wtf/api/v1/bundles`), the
+  `jito_bundle` route. Only a pool desk's tipped round trips
+  (`pools.bundle`) take it, and every attempt of theirs takes it alone; it
+  can't be named in `tpu.routes`, since an untipped bundle loses every
+  auction. Never probed to keep warm.
 - `tpu.priority.compute_unit_price_floor_micro_lamports` (0): the least
   the priority fee may be, per compute unit, still capped by
   `priority_fee_lamports_max`. The cap is applied against the compute
@@ -144,7 +150,8 @@ Beside them, what the runtime's speed depends on:
   on the accounts, not what contested transactions pay.
 - `tpu.routes` (none): the default delivery policy's roles, by route
   name (`tpu`, `rpc`, `independent_rpc`, `jito`, `harmonic_bundle`, or
-  `operator:<label>` for a route an operator's build registered):
+  `operator:<label>` for a route an operator's build registered; not
+  `jito_bundle`, which `pools.bundle` owns):
   `{"primary": "operator:relay", "fallback": "rpc", "hedges": ["tpu", "jito"], "retries": ["tpu"]}`.
   The fallback is tried once if the primary refuses; hedges race once the
   primary accepts (or at once if it refuses); each retry from attempt 2
@@ -339,6 +346,30 @@ the code, a person reads the error. A code a newer runtime adds reads as
   and written to `<name>.shadow.jsonl`, and sent nowhere. Without `shadow`
   it is refused (`invalid`): nothing here sends a group to a block builder
   yet.
+- `pools.bundle` (none), with a `roundtrip` profile: send each round trip
+  as a tipped Jito bundle, where a leader takes bundles:
+  `"bundle": {"tip_bps_of_profit": 5000, "tip_lamports_min": 1000, "tip_lamports_max": 200000, "otherwise": "skip"}`.
+  Needs `tpu.jito_bundle_url` and `tpu.priority`; the strategy is refused
+  without them. Before signing, the host reads the leaders the tracker
+  expects for the newest slot and the next. If either runs a client whose
+  ingress takes Jito bundles (`jito`, `bam`), it appends a system transfer
+  to one of Jito's eight tip accounts as the transaction's last instruction
+  and sends it over `jito_bundle` alone: the bundle lands whole or not at
+  all, so a lost race costs nothing, and only a bundle that lands pays its
+  tip. The tip is `tip_bps_of_profit` of the quote's profit after fees,
+  converted at `priority.native_price_settlement_units_max`, then clamped
+  to `[tip_lamports_min, tip_lamports_max]` (1,000 to 10,000,000 lamports);
+  a candidate whose tip leaves less than `profit_atoms_min` is refused. With
+  neither leader taking bundles (a native or Harmonic client, an unknown
+  client, or a slot the schedule doesn't place), no tip is built:
+  `"otherwise": "skip"` (the default) doesn't send, `"plain"` sends it
+  untipped over the usual routes. Risk admission reserves the tip with the
+  fee, against the same budgets and `transaction_fee_lamports_max`, and
+  settlement consumes it only when the transaction succeeded; each decision
+  is logged (`bundle delivery decision`: `bundle`, `plain`,
+  `skipped_for_leader` or `refused_by_tip`, with both leaders' ingress),
+  and each landed send's lateness (`a send's landing`: `decided_slot`,
+  `landed_slot`, `slots_late`, `landing_ingress`).
 - `add` may name the `family` the strategy is a variant of (`book-maker`,
   64 bytes of text at most). The runtime only carries it: `status` gives
   it back with each strategy, beside `component`, its component's SHA-256.

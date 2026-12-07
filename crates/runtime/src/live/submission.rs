@@ -66,9 +66,9 @@ impl Endpoint {
     }
 
     /// One transaction as a bundle (`sendBundle`, the Jito-compatible form a
-    /// Harmonic block engine takes): the builder drops it if it reverts. The
-    /// acknowledgment is the bundle's id, not the transaction's signature.
-    pub async fn send_bundle(&self, wire: &[u8]) -> Result<(), String> {
+    /// Harmonic block engine takes too): the builder drops it if it reverts.
+    /// The acknowledgment is the bundle's id, not the transaction's signature.
+    pub async fn send_bundle(&self, wire: &[u8]) -> Result<String, String> {
         assert!(!wire.is_empty() && wire.len() <= WIRE_BYTES_MAX);
         let body = serde_json::json!({
             "jsonrpc":"2.0", "id":1, "method":"sendBundle",
@@ -175,14 +175,16 @@ fn acknowledgment(bytes: &[u8], expected: Signature) -> Result<(), String> {
     Ok(())
 }
 
-fn bundle_acknowledgment(bytes: &[u8]) -> Result<(), String> {
+fn bundle_acknowledgment(bytes: &[u8]) -> Result<String, String> {
     let reply: Reply =
         serde_json::from_slice(bytes).map_err(|_| "invalid bundle acknowledgment")?;
     if reply.jsonrpc != "2.0" || reply.id != 1 || reply.error.is_some() {
         return Err("bundle endpoint rejected or mismatched acknowledgment".into());
     }
     match reply.result.as_deref() {
-        Some(id) if !id.is_empty() && id.len() <= BUNDLE_ID_BYTES_MAX && id.is_ascii() => Ok(()),
+        Some(id) if !id.is_empty() && id.len() <= BUNDLE_ID_BYTES_MAX && id.is_ascii() => {
+            Ok(id.to_string())
+        }
         _ => Err("bundle endpoint returned no bundle id".into()),
     }
 }

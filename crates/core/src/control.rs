@@ -127,6 +127,11 @@ pub struct PoolsSpec {
     /// default; needs the plugin's `deshred` feed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub predict_from_deshred: bool,
+    /// Send each round trip as a tipped, revert-protected Jito bundle where
+    /// a leader takes bundles (`roundtrip` profile only; needs the runtime's
+    /// `tpu.jito_bundle_url` and `tpu.priority`). Off by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<crate::roundtrip::BundleDelivery>,
 }
 
 /// Ten: past the fee band of a pair's two 4 bp pools, under the 30 bp a

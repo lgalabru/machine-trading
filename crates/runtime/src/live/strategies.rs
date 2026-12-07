@@ -787,6 +787,25 @@ impl Ctx {
         })
     }
 
+    /// What a desk that tips bundles needs from the runtime: its TPU's
+    /// leader tracker, and a configured `jito_bundle` route to send on.
+    fn bundles(
+        &self,
+        delivery: mtx_core::roundtrip::BundleDelivery,
+    ) -> Result<super::roundtrip::Bundles, String> {
+        let tpu = self
+            .tpu
+            .clone()
+            .ok_or("bundle delivery needs the runtime's TPU")?;
+        if !tpu.has_route(mtx_core::delivery::Transport::JitoBundle) {
+            return Err("bundle delivery needs `tpu.jito_bundle_url`".into());
+        }
+        Ok(super::roundtrip::Bundles {
+            delivery,
+            leaders: Arc::new(move || tpu.leader_context()),
+        })
+    }
+
     fn risk_authority(&self) -> Result<Arc<Mutex<super::risk::Authority>>, ControlError> {
         self.risk
             .as_ref()
@@ -924,13 +943,26 @@ impl Ctx {
             let risk = self.risk_authority().map_err(|e| e.error)?;
             let guard: Arc<dyn crate::venue::amm::ExecutionGuard> =
                 match (&pools_spec.roundtrip, &pools_spec.inventory) {
-                    (Some(policy), None) => super::roundtrip::Guard::with_priority(
-                        *policy.clone(),
-                        pools,
-                        strategy.authority,
-                        risk,
-                        self.tpu.as_ref().and_then(|tpu| tpu.priority.clone()),
-                    )?,
+                    (Some(policy), None) => {
+                        let priority = self.tpu.as_ref().and_then(|tpu| tpu.priority.clone());
+                        match pools_spec.bundle {
+                            None => super::roundtrip::Guard::with_priority(
+                                *policy.clone(),
+                                pools,
+                                strategy.authority,
+                                risk,
+                                priority,
+                            )?,
+                            Some(delivery) => super::roundtrip::Guard::with_bundles(
+                                *policy.clone(),
+                                pools,
+                                strategy.authority,
+                                risk,
+                                priority,
+                                self.bundles(delivery)?,
+                            )?,
+                        }
+                    }
                     (None, Some(profile)) => super::inventory_route::Guard::new(
                         profile.cycle.clone(),
                         profile.opening,
@@ -4094,6 +4126,7 @@ mod tests {
             paper_base: 50.0,
             trigger_bps: 10.0,
             predict_from_deshred: false,
+            bundle: None,
         }));
         spec
     }

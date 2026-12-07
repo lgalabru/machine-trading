@@ -18,6 +18,12 @@ pub enum Transport {
     /// A reader older than this variant fails on the line, and only runtimes
     /// with a Harmonic bundle endpoint write it.
     HarmonicBundle,
+    /// A one-transaction bundle to Jito's block engine (`sendBundle`), the
+    /// only route of a transaction that tips a Jito tip account: the engine
+    /// lands it whole or not at all, so a lost race costs nothing. A reader
+    /// older than this variant fails on the line, and only runtimes with a
+    /// Jito bundle endpoint write it.
+    JitoBundle,
     /// An operator's route, by its index among the operator routes (below
     /// [`OPERATOR_ROUTES_MAX`]). Its label stays in the operator's logs. A
     /// reader older than this variant fails on the line, and only runtimes

@@ -84,6 +84,18 @@ pub enum Ingress {
     Unknown,
 }
 
+impl Ingress {
+    /// Whether a leader behind this ingress takes Jito block-engine bundles:
+    /// a Jito relayer's and a BAM node's do; a native TPU, Harmonic's builder
+    /// and a client nobody classified are assumed not to.
+    pub const fn takes_jito_bundles(self) -> bool {
+        match self {
+            Self::Jito | Self::Bam => true,
+            Self::Native | Self::Harmonic | Self::Unknown => false,
+        }
+    }
+}
+
 impl Client {
     pub const fn ingress(self) -> Ingress {
         match self {
@@ -111,6 +123,12 @@ impl LeaderContext {
         self.leaders
             .iter()
             .find(|window| (window.first_slot..=window.last_slot).contains(&slot))
+    }
+
+    /// The ingress of the leader producing `slot`: none when the schedule
+    /// doesn't place it or its client went unreported.
+    pub fn ingress_at(&self, slot: u64) -> Option<Ingress> {
+        Some(self.leader_at(slot)?.client.as_ref()?.client.ingress())
     }
 }
 

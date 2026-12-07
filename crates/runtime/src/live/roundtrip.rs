@@ -30,6 +30,18 @@ struct Quote {
     started: Instant,
 }
 
+/// The leaders the TPU's tracker expects now, read when a send is decided.
+pub type LeaderSource =
+    Arc<dyn Fn() -> Option<mtx_core::leader::LeaderContext> + Send + Sync + 'static>;
+
+/// A desk's opt-in to tipped bundles (`pools.bundle`), with the leaders that
+/// decide each candidate's delivery.
+#[derive(Clone)]
+pub struct Bundles {
+    pub delivery: mtx_core::roundtrip::BundleDelivery,
+    pub leaders: LeaderSource,
+}
+
 pub struct Guard {
     policy: Policy,
     pools: Vec<Pubkey>,
@@ -37,6 +49,7 @@ pub struct Guard {
     risk: Arc<Mutex<super::risk::Authority>>,
     quotes: Mutex<VecDeque<Quote>>,
     priority: Option<Arc<super::priority::Prices>>,
+    bundles: Option<Bundles>,
 }
 
 impl Guard {
@@ -47,6 +60,27 @@ impl Guard {
         risk: Arc<Mutex<super::risk::Authority>>,
     ) -> Result<Arc<Self>, String> {
         Self::with_priority(policy, pools, wallet, risk, None)
+    }
+
+    /// As [`Guard::with_priority`], tipping round trips as `bundles` says.
+    /// Tips are sized against the priority configuration's native price, so
+    /// bundles need it.
+    pub fn with_bundles(
+        policy: Policy,
+        pools: &[Pool],
+        wallet: Pubkey,
+        risk: Arc<Mutex<super::risk::Authority>>,
+        priority: Option<Arc<super::priority::Prices>>,
+        bundles: Bundles,
+    ) -> Result<Arc<Self>, String> {
+        bundles.delivery.validate()?;
+        if priority.is_none() {
+            return Err("bundle delivery needs `tpu.priority` to price its tip".into());
+        }
+        let guard = Self::with_priority(policy, pools, wallet, risk, priority)?;
+        let mut guard = Arc::into_inner(guard).expect("a guard just built has one owner");
+        guard.bundles = Some(bundles);
+        Ok(Arc::new(guard))
     }
 
     pub fn with_priority(
@@ -71,6 +105,7 @@ impl Guard {
             wallet,
             risk,
             quotes: Mutex::new(VecDeque::with_capacity(QUOTES_MAX)),
+            bundles: None,
         }))
     }
 }
@@ -163,7 +198,7 @@ impl ExecutionGuard for Guard {
         if let Some(cost) = cost {
             policy.cost_atoms_max = cost.settlement_units_max;
         }
-        let mut authorized = validate_plan(plan, &quotes, &policy, inventory[1])?;
+        let (mut authorized, bounds) = validate_plan(plan, &quotes, &policy, inventory[1])?;
         if let (Some(cost), Some(priority)) = (cost, &self.priority) {
             // The reservation covers the worst case at the placeholder limit;
             // the bid is capped again once simulation sets the real limit.
@@ -188,7 +223,82 @@ impl ExecutionGuard for Guard {
                 return Err("native quote exceeds fee conversion ceiling".into());
             }
         }
+        if let (Some(bundles), Some(priority)) = (&self.bundles, &self.priority) {
+            let surplus = bounds
+                .return_atoms_min
+                .checked_sub(bounds.input_atoms_max)
+                .and_then(|gross| gross.checked_sub(policy.cost_atoms_max))
+                .ok_or("round trip return below its bounded costs")?;
+            let decision = self.bundle_decision(
+                bundles,
+                surplus,
+                priority.config.native_price_settlement_units_max,
+            )?;
+            apply_bundle(&mut authorized, decision, self.wallet)?;
+        }
         Ok(authorized)
+    }
+}
+
+impl Guard {
+    /// How this candidate travels: decided on the leaders in reach now, and
+    /// logged so lost candidates can be counted by leader.
+    fn bundle_decision(
+        &self,
+        bundles: &Bundles,
+        surplus_units: u64,
+        native_price_units_max: u64,
+    ) -> SeatResult<super::bundle::Decision> {
+        let context = (bundles.leaders)();
+        let slot = context.as_ref().map_or(0, |context| context.feed_slot);
+        let leaders = super::bundle::reachable(context.as_ref());
+        let decision = super::bundle::decide(&bundles.delivery, leaders, slot, || {
+            bundles.delivery.tip(
+                surplus_units,
+                native_price_units_max,
+                self.policy.profit_atoms_min,
+            )
+        });
+        let tip_lamports = match &decision {
+            Ok(super::bundle::Decision::Bundle { tip, .. }) => tip.lamports,
+            _ => 0,
+        };
+        let label = decision
+            .as_ref()
+            .map_or("refused_by_tip", |decision| decision.label());
+        tracing::info!(counter.mtx_bundle_decisions = 1_u64, decision = label,
+            feed_slot = slot, current_ingress = ?leaders[0], next_ingress = ?leaders[1],
+            tip_lamports, surplus_units, "bundle delivery decision");
+        Ok(decision?)
+    }
+}
+
+/// Tip `authorized` and pin it to the bundle route, leave it plain, or
+/// refuse it, as `decision` says.
+fn apply_bundle(
+    authorized: &mut TransactionPlan,
+    decision: super::bundle::Decision,
+    wallet: Pubkey,
+) -> SeatResult {
+    use super::bundle::Decision;
+    match decision {
+        Decision::Skip => Err("no leader in reach takes bundles: not sent".into()),
+        Decision::Plain => Ok(()),
+        Decision::Bundle { tip, account } => {
+            // Last, so the transfer runs only once both swaps have.
+            authorized.instructions.push(super::bundle::tip_instruction(
+                wallet,
+                account,
+                tip.lamports,
+            ));
+            let context = authorized
+                .submission_context
+                .as_mut()
+                .expect("validated roundtrip context");
+            context.only_route = decision.only_route();
+            assert_eq!(authorized.instructions.len(), 3, "two swaps and the tip");
+            Ok(())
+        }
     }
 }
 
@@ -197,7 +307,7 @@ fn validate_plan(
     quotes: &VecDeque<Quote>,
     policy: &Policy,
     available_atoms: u64,
-) -> SeatResult<TransactionPlan> {
+) -> SeatResult<(TransactionPlan, Bounds)> {
     // Match complete host-built legs, including their accounts and thresholds.
     // An individual swap or injected instruction cannot pass this boundary.
     if plan.instructions.len() != 6 {
@@ -230,12 +340,13 @@ fn validate_plan(
         quote_started,
         timing: Default::default(),
         broadcast_until: quote_started + std::time::Duration::from_millis(policy.quote_age_ms_max),
+        only_route: None,
     });
     // Setup owns account creation. Missing ATAs must fail instead of
     // spending unreserved rent during trading. Only the two swaps remain.
     authorized.instructions = vec![plan.instructions[2].clone(), plan.instructions[5].clone()];
     assert_eq!(authorized.instructions.len(), 2);
-    Ok(authorized)
+    Ok((authorized, bounds))
 }
 
 fn route_bounds(first: &Quote, second: &Quote) -> Result<Bounds, &'static str> {
@@ -406,7 +517,7 @@ mod tests {
     #[test]
     fn only_two_complete_profitable_legs_can_leave_the_host() {
         let (mut plan, mut quotes, policy) = fixture();
-        let authorized = validate_plan(&plan, &quotes, &policy, 100).unwrap();
+        let (authorized, _) = validate_plan(&plan, &quotes, &policy, 100).unwrap();
         assert_eq!(
             authorized.instructions,
             vec![plan.instructions[2].clone(), plan.instructions[5].clone()]
@@ -441,5 +552,42 @@ mod tests {
         quotes[1].order.other_amount_threshold = 103;
         quotes[1].pool = quotes[0].pool;
         assert!(validate_plan(&plan, &quotes, &policy, 100).is_err());
+    }
+
+    #[test]
+    fn a_bundle_decision_appends_its_tip_last_and_pins_the_bundle_route() {
+        use super::super::bundle::{Decision, TIP_ACCOUNTS};
+        let (plan, quotes, policy) = fixture();
+        let (authorized, _) = validate_plan(&plan, &quotes, &policy, 100).unwrap();
+        let wallet = Pubkey::new_unique();
+        let tip = mtx_core::roundtrip::Tip {
+            lamports: 4_000,
+            settlement_units: 800,
+        };
+        let mut tipped = authorized.clone();
+        apply_bundle(
+            &mut tipped,
+            Decision::Bundle {
+                tip,
+                account: TIP_ACCOUNTS[5],
+            },
+            wallet,
+        )
+        .unwrap();
+        assert_eq!(tipped.instructions[..2], authorized.instructions[..]);
+        assert_eq!(
+            tipped.instructions[2],
+            super::super::bundle::tip_instruction(wallet, TIP_ACCOUNTS[5], 4_000)
+        );
+        assert_eq!(
+            tipped.submission_context.unwrap().only_route,
+            Some(mtx_core::delivery::Transport::JitoBundle)
+        );
+        let mut plain = authorized.clone();
+        apply_bundle(&mut plain, Decision::Plain, wallet).unwrap();
+        assert_eq!(plain.instructions, authorized.instructions, "no tip");
+        assert_eq!(plain.submission_context.unwrap().only_route, None);
+        let mut skipped = authorized.clone();
+        assert!(apply_bundle(&mut skipped, Decision::Skip, wallet).is_err());
     }
 }

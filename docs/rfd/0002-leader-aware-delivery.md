@@ -97,8 +97,15 @@ identical resends (all clients dedup by signature).
 ([ADR 0003](../adr/0003-strategy-lifecycle.md), operator extensions):
 `routes.by_ingress` chooses roles per ingress kind, `harmonic_bundle` sends a
 one-transaction bundle to a Harmonic block engine, and a priority floor
-replaces bidding a percentile of per-slot minimum fees. Still open: a tip
-inside the transaction for Jito leaders (it changes the guarded transaction's
-shape and its settlement checks), BAM's direct bundle ingest, and the
-loaded-accounts-data-size limit.
+replaces bidding a percentile of per-slot minimum fees. Still open: BAM's
+direct bundle ingest, and the loaded-accounts-data-size limit.
+
+2026-12-07: A tip inside the transaction is implemented for pool round trips
+(`pools.bundle`, ADR 0003, opportunity-aware delivery): a tipped
+one-transaction bundle to Jito's block engine, sent only when the current or
+next leader is classified Jito or BAM, the tip reserved and settled by risk.
+Open: whether Jito's block engine delivers bundles to BAM leaders, given the
+BAM note above (only BAM batches execute while connected). Counting
+`bundle delivery decision` and `a send's landing` lines by ingress settles it;
+if BAM leaders never land a bundle, `takes_jito_bundles` should drop BAM.
 

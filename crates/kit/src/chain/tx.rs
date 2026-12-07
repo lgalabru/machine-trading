@@ -76,6 +76,11 @@ pub struct SubmissionContext {
     pub quote_started: std::time::Instant,
     pub timing: mtx_core::delivery::PipelineTiming,
     pub broadcast_until: std::time::Instant,
+    /// The one route every attempt takes, past the delivery policy: a
+    /// transaction that tips a bundle auction must never also travel as a
+    /// plain transaction, which would land and fail, or pay the tip outside
+    /// the auction. `None`: the policy chooses.
+    pub only_route: Option<mtx_core::delivery::Transport>,
 }
 
 impl SubmissionContext {

@@ -59,6 +59,12 @@ pub fn validate(spec: &PoolsSpec) -> Result<(), String> {
     if !(spec.trigger_bps.is_finite() && spec.trigger_bps > 0.0) {
         return Err(format!("trigger_bps {}: above zero", spec.trigger_bps));
     }
+    if let Some(bundle) = &spec.bundle {
+        if spec.roundtrip.is_none() {
+            return Err("bundle delivery tips round trips only: it needs `roundtrip`".into());
+        }
+        bundle.validate()?;
+    }
     Ok(())
 }
 
@@ -520,7 +526,29 @@ mod tests {
             paper_base: 10.0,
             trigger_bps: 10.0,
             predict_from_deshred: false,
+            bundle: None,
         }
+    }
+
+    #[test]
+    fn a_bundle_tips_round_trips_only_within_its_bounds() {
+        let bundle = mtx_core::roundtrip::BundleDelivery {
+            tip_bps_of_profit: 5_000,
+            tip_lamports_min: 1_000,
+            tip_lamports_max: 100_000,
+            otherwise: mtx_core::roundtrip::NonBundleLeader::Skip,
+        };
+        let without_roundtrip = PoolsSpec {
+            bundle: Some(bundle),
+            ..spec(2)
+        };
+        assert!(validate(&without_roundtrip).is_err());
+        let parsed: PoolsSpec = serde_json::from_value(serde_json::json!({
+            "venues": [], "paper_base": 1.0,
+            "bundle": {"tip_bps_of_profit": 0, "tip_lamports_min": 1000, "tip_lamports_max": 2000}
+        }))
+        .unwrap();
+        assert!(parsed.bundle.unwrap().validate().is_err());
     }
 
     #[test]
@@ -623,6 +651,7 @@ mod tests {
             venues: vec![instrument],
             trigger_bps: 1.0,
             predict_from_deshred: predicts,
+            bundle: None,
             ..spec(2)
         };
         let reads = PoolReads::new(Arc::new(vec![pool]), chain, spec);

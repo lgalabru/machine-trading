@@ -51,6 +51,44 @@ pub trait TransactionSender: Send + Sync + 'static {
     async fn rebroadcast(&self, outgoing: &Outgoing, attempt: u16) -> Result<(), String>;
 }
 
+/// A send's first broadcast: over its forced route alone (`only`, a tipped
+/// bundle's), else by `policy`. Bounded by [`SENDER_CALL_WITHIN`].
+pub(super) async fn broadcast(
+    policy: &dyn TransactionSender,
+    outgoing: &Outgoing,
+    only: Option<Transport>,
+) -> Result<Followup, String> {
+    let Some(route) = only else {
+        return tokio::time::timeout(SENDER_CALL_WITHIN, policy.broadcast(outgoing))
+            .await
+            .map_err(|_| format!("the sender's broadcast exceeded {SENDER_CALL_WITHIN:?}"))?;
+    };
+    // Past the policy: no hedge, fallback or followup may carry these bytes.
+    tokio::time::timeout(SENDER_CALL_WITHIN, outgoing.via(route, 1))
+        .await
+        .map_err(|_| format!("the {route:?} broadcast exceeded {SENDER_CALL_WITHIN:?}"))??;
+    Ok(None)
+}
+
+/// A send's retry `attempt`: its forced route again, else `policy`'s choice.
+pub(super) async fn rebroadcast(
+    policy: &dyn TransactionSender,
+    outgoing: &Outgoing,
+    only: Option<Transport>,
+    attempt: u16,
+) -> Result<(), String> {
+    assert!(attempt >= 2, "attempt 1 is the broadcast");
+    let retry = async {
+        match only {
+            Some(route) => outgoing.via(route, attempt).await,
+            None => policy.rebroadcast(outgoing, attempt).await,
+        }
+    };
+    tokio::time::timeout(SENDER_CALL_WITHIN, retry)
+        .await
+        .map_err(|_| format!("the sender's rebroadcast exceeded {SENDER_CALL_WITHIN:?}"))?
+}
+
 /// The send in hand, as a sender may touch it.
 #[derive(Clone)]
 pub struct Outgoing(pub(super) Arc<dyn OutgoingCore>);
@@ -98,7 +136,7 @@ impl Outgoing {
 }
 
 /// A route, as a configuration names it: `tpu`, `rpc`, `independent_rpc`,
-/// `jito`, `harmonic_bundle`, or `operator:<label>`.
+/// `jito`, `harmonic_bundle`, `jito_bundle`, or `operator:<label>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteName {
     Builtin(Transport),
@@ -120,6 +158,7 @@ impl RouteName {
             "independent_rpc" => Transport::IndependentRpc,
             "jito" => Transport::Jito,
             "harmonic_bundle" => Transport::HarmonicBundle,
+            "jito_bundle" => Transport::JitoBundle,
             _ => {
                 return match text.strip_prefix("operator:") {
                     Some(label) if !label.is_empty() => Ok(Self::Operator(label.into())),
@@ -198,6 +237,18 @@ impl Roles {
         routes: &RouteSet,
     ) -> Result<Self, String> {
         let (primary, fallback, hedges, retries) = names;
+        let all = std::iter::once(primary)
+            .chain(fallback)
+            .chain(hedges)
+            .chain(retries);
+        if all
+            .into_iter()
+            .any(|name| *name == RouteName::Builtin(Transport::JitoBundle))
+        {
+            // An untipped bundle loses every auction; the route carries only
+            // the tipped round trips `pools.bundle` builds, on its own.
+            return Err("jito_bundle is not a plan route: `pools.bundle` uses it".into());
+        }
         if hedges.len() > HEDGES_MAX {
             return Err(format!("at most {HEDGES_MAX} hedges"));
         }
