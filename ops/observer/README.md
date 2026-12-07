@@ -53,6 +53,26 @@ history or an excessive backlog emits unavailable evidence and does not skip
 forward. Storage errors are fatal. Archives share the account observer's
 128 MiB cap, private permissions, exclusive lock and fsync policy.
 
+### Segments
+
+A live transaction archive at or past 256 MiB is sealed between polls as a
+read-only, numbered segment beside it (`<archive>.000001`, `.000002`, …, at
+most 64). The fresh live archive starts with the same manifest and a
+`continuation` record: the sealed segment's name, size and SHA-256, the
+receipt cursor and slot it ended on, its last receipt's block time, the
+baseline time and the coverage it proved. An address scan still open at the
+seal is written again after the continuation, so collection resumes it
+exactly. A seal is crash-safe: the segment is a hard link made first, and
+the fresh archive replaces the live path atomically; an interrupted seal is
+finished on the next start. A full chain refuses to grow.
+
+`segments.records(archive)` reads the chain in order: one manifest, every
+record, each continuation checked against the segment it names (size,
+digest, final cursor). A missing or altered segment is refused. With
+`since_ms`, reading starts at the newest segment whose continuation proves
+coverage at or before that time; that first continuation is trusted as
+written and the rest are verified.
+
 These records are not OHLCV bars or USDC-valued volume. A consumer must verify
 mint identity and units, provide a coherent quote-currency conversion, reject
 coverage gaps and construct completed bars before using them for signals.
