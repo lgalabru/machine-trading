@@ -18,6 +18,7 @@
 pub mod blockhash;
 pub mod bot;
 pub mod delivery;
+pub mod deshred;
 pub mod events;
 pub mod extensions;
 pub mod feed;
@@ -109,6 +110,22 @@ pub struct Config {
     /// runtime's events go nowhere.
     #[serde(default)]
     pub telemetry: Option<telemetry::TelemetryConfig>,
+    /// Ask the host for transactions as it rebuilds them from shreds,
+    /// before replay ([`deshred`]). The host decides at its start whether
+    /// any plugin wants them: turning this on takes a validator restart (or
+    /// `--geyser-plugin-always-enabled`), not only a plugin reload.
+    #[serde(default)]
+    pub deshred: Option<DeshredConfig>,
+}
+
+/// The deshred feed's options.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DeshredConfig {
+    /// Resolve v0 transactions' lookup tables, so a pool reached through
+    /// one is seen. Costs the host an accounts read on its shred path.
+    #[serde(default)]
+    pub lookup_tables: bool,
 }
 
 /// One account on one market, to read.
@@ -925,6 +942,7 @@ mod tests {
             session: None,
             control: None,
             telemetry: None,
+            deshred: None,
         };
         assert!(config.readers().unwrap_err().contains("at most"));
     }

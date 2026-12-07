@@ -37,11 +37,15 @@ pub use agave_geyser_plugin_interface as host;
 pub use agave_geyser_plugin_interface_5 as host;
 use host::geyser_plugin_interface::{
     GeyserPlugin, GeyserPluginError, ReplicaAccountInfoVersions, ReplicaBlockInfoVersions,
-    ReplicaTransactionInfoVersions, Result as PluginResult, SlotStatus as HostSlotStatus,
+    ReplicaDeshredTransactionInfoVersions, ReplicaTransactionInfoVersions, Result as PluginResult,
+    SlotStatus as HostSlotStatus,
 };
-use mtx_core::feed::{AccountWrite, Address, FeedEvent, SlotStatus};
+use mtx_core::feed::{
+    AccountWrite, Address, CompiledInstruction, DeshredTransaction, FeedEvent, SlotStatus,
+};
 use mtx_runtime::live::{
     Config, Runtime,
+    deshred::{DESHRED_INSTRUCTIONS_MAX, DESHRED_KEYS_MAX},
     extensions::Extensions,
     feed::FeedSender,
     tape::{TAPE_INSTRUCTIONS_MAX, Tape, TapeTransaction},
@@ -97,6 +101,8 @@ fn log_extensions(sources: usize, routes: usize, senders: usize) {
 struct Running {
     feed: FeedSender,
     runtime: Runtime,
+    /// The deshred feed's options, if the configuration asks for it.
+    deshred: Option<mtx_runtime::live::DeshredConfig>,
 }
 
 impl MtxGeyser {
@@ -121,8 +127,13 @@ impl GeyserPlugin for MtxGeyser {
             let config =
                 Config::load(path).map_err(|msg| GeyserPluginError::ConfigFileReadError { msg })?;
             let extensions = self.extensions(path).map_err(custom)?;
+            let deshred = config.deshred;
             let (runtime, feed) = Runtime::start_with(config, extensions).map_err(custom)?;
-            self.running = Some(Running { feed, runtime });
+            self.running = Some(Running {
+                feed,
+                runtime,
+                deshred,
+            });
             Ok(())
         })
     }
@@ -131,7 +142,7 @@ impl GeyserPlugin for MtxGeyser {
     /// finishes what it was handed, so its journal is whole.
     fn on_unload(&mut self) {
         // Not loaded (a load that failed): nothing runs, nothing to stop.
-        let Some(Running { feed, runtime }) = self.running.take() else {
+        let Some(Running { feed, runtime, .. }) = self.running.take() else {
             return;
         };
         drop(feed);
@@ -206,6 +217,87 @@ impl GeyserPlugin for MtxGeyser {
 
     fn account_data_notifications_enabled(&self) -> bool {
         true
+    }
+
+    /// The host asks once, at its start: a configuration turned on later
+    /// waits for a validator restart.
+    fn deshred_transaction_notifications_enabled(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|running| running.deshred.is_some())
+    }
+
+    fn deshred_transaction_alt_resolution_enabled(&self) -> bool {
+        self.running
+            .as_ref()
+            .and_then(|running| running.deshred)
+            .is_some_and(|deshred| deshred.lookup_tables)
+    }
+
+    /// A transaction rebuilt from shreds, before replay: kept if it touches
+    /// a watched account ([`mtx_runtime::live::deshred`]).
+    fn notify_deshred_transaction(
+        &self,
+        transaction: ReplicaDeshredTransactionInfoVersions,
+        slot: u64,
+    ) -> PluginResult<()> {
+        guarded(|| {
+            // Both versions carry the same transaction; 0.0.2 adds its shreds.
+            let (signature, is_vote, transaction, loaded, shreds) = match transaction {
+                ReplicaDeshredTransactionInfoVersions::V0_0_1(info) => (
+                    info.signature,
+                    info.is_vote,
+                    info.transaction,
+                    info.loaded_addresses,
+                    None,
+                ),
+                ReplicaDeshredTransactionInfoVersions::V0_0_2(info) => (
+                    info.signature,
+                    info.is_vote,
+                    info.transaction,
+                    info.loaded_addresses,
+                    Some((
+                        info.completed_data_set_starting_shred_index,
+                        info.completed_data_set_ending_shred_index_exclusive,
+                    )),
+                ),
+            };
+            if is_vote {
+                return Ok(());
+            }
+            let message = &transaction.message;
+            let mut keys: Vec<Address> = message
+                .static_account_keys()
+                .iter()
+                .map(|key| key.to_bytes())
+                .collect();
+            if let Some(loaded) = loaded {
+                keys.extend(
+                    loaded
+                        .writable
+                        .iter()
+                        .chain(loaded.readonly.iter())
+                        .map(|key| key.to_bytes()),
+                );
+            }
+            let instructions = message
+                .instructions()
+                .iter()
+                .map(|instruction| CompiledInstruction {
+                    program: instruction.program_id_index,
+                    accounts: instruction.accounts.clone(),
+                    data: instruction.data.clone(),
+                })
+                .collect();
+            let signature: [u8; 64] = signature
+                .as_ref()
+                .try_into()
+                .map_err(|_| custom("a signature that isn't 64 bytes"))?;
+            if let Some(kept) = deshred_record(slot, signature, keys, instructions, shreds) {
+                self.feed()?.deshredded(kept);
+            }
+            Ok(())
+        })
     }
 
     /// Every transaction comes by, and those that ran Phoenix go on the
@@ -293,6 +385,27 @@ impl GeyserPlugin for MtxGeyser {
     }
 }
 
+/// A deshredded transaction as the runtime keeps it, or none past the bounds
+/// a kept transaction respects.
+fn deshred_record(
+    slot: u64,
+    signature: [u8; 64],
+    account_keys: Vec<Address>,
+    instructions: Vec<CompiledInstruction>,
+    shreds: Option<(u32, u32)>,
+) -> Option<DeshredTransaction> {
+    if account_keys.len() > DESHRED_KEYS_MAX || instructions.len() > DESHRED_INSTRUCTIONS_MAX {
+        return None;
+    }
+    Some(DeshredTransaction {
+        slot,
+        signature,
+        account_keys,
+        instructions,
+        shreds,
+    })
+}
+
 /// Run a callback's body, and turn a panic into an error the host logs: it
 /// must not cross into the host's thread.
 fn guarded(body: impl FnOnce() -> PluginResult<()>) -> PluginResult<()> {
@@ -359,6 +472,44 @@ export_plugin!(|_, _| Ok(()));
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deshredded_transaction_past_the_bounds_is_left_out() {
+        let instruction = CompiledInstruction {
+            program: 0,
+            accounts: vec![0],
+            data: vec![1],
+        };
+        let kept = deshred_record(
+            3,
+            [1; 64],
+            vec![[2; 32]],
+            vec![instruction.clone()],
+            Some((4, 9)),
+        )
+        .unwrap();
+        assert_eq!((kept.slot, kept.shreds), (3, Some((4, 9))));
+        assert!(
+            deshred_record(
+                3,
+                [1; 64],
+                vec![[2; 32]; DESHRED_KEYS_MAX + 1],
+                Vec::new(),
+                None
+            )
+            .is_none()
+        );
+        assert!(
+            deshred_record(
+                3,
+                [1; 64],
+                Vec::new(),
+                vec![instruction; DESHRED_INSTRUCTIONS_MAX + 1],
+                None
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn a_plugin_that_isnt_loaded_refuses_its_callbacks() {

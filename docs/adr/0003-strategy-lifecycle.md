@@ -277,6 +277,16 @@ the default of each, and an operator may add to it or replace it.
   where a plain TPU packet only lands in a fallback block. `control.tpu.sender`
   replaces the policy with an operator's.
 
+**Deshred feed.** With `deshred` configured, the plugin asks the validator
+(Agave 4.1 and later) for each transaction as it is rebuilt from shreds,
+before replay. Those touching a watched account go to `live::deshred`, a
+bounded ring with its own drop count, apart from the account feed: they are
+inputs to a prediction, never observed state, and admission and settlement
+keep reading banked accounts and real quotes. The slot clock records the
+first one per slot, and each step's `SlotArrival.deshred_us` says how much
+sooner than the bank it came. The host only creates this notifier at its
+start, so enabling it needs a validator restart.
+
 What protects funds stays outside every extension. Risk admission and the
 mandate run before any sender is called. Signing stays in mtx: senders and
 routes handle `Outgoing` and `SignedWire`, never a keypair, and can't change

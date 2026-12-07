@@ -86,6 +86,7 @@ fn lines() -> Vec<(Event, &'static str)> {
                     shreds_us: 310_000,
                     bank_us: 402_000,
                     reaction_us: 402_230,
+                    deshred_us: 12_000,
                     tip_slot: 471945958,
                     tip_lead_slots: 2,
                     tip_age_us: 120_000,
@@ -98,7 +99,7 @@ fn lines() -> Vec<(Event, &'static str)> {
                 drawdown_usd: 0.02,
                 running: true,
             },
-            r#"{"at_us":1,"event":"step","strategy":"mm-sol","slot":471945956,"k":653,"step_ms":1,"timings":{"feed_us":5,"wake_us":17,"settle_us":6,"read_us":90,"call_us":70,"send_us":6,"total_us":230},"arrival":{"shreds_us":310000,"bank_us":402000,"reaction_us":402230,"tip_slot":471945958,"tip_lead_slots":2,"tip_age_us":120000},"answered":true,"shadow":true,"orders":3,"position":0.05,"pnl_usd":-0.01,"drawdown_usd":0.02,"running":true}"#,
+            r#"{"at_us":1,"event":"step","strategy":"mm-sol","slot":471945956,"k":653,"step_ms":1,"timings":{"feed_us":5,"wake_us":17,"settle_us":6,"read_us":90,"call_us":70,"send_us":6,"total_us":230},"arrival":{"shreds_us":310000,"bank_us":402000,"reaction_us":402230,"deshred_us":12000,"tip_slot":471945958,"tip_lead_slots":2,"tip_age_us":120000},"answered":true,"shadow":true,"orders":3,"position":0.05,"pnl_usd":-0.01,"drawdown_usd":0.02,"running":true}"#,
         ),
         (
             Event::PaperFill {

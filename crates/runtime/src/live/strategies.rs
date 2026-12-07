@@ -3263,6 +3263,7 @@ impl StepTask {
             total_us = stepped.timings.total_us,
             bank_us = stepped.arrival.bank_us,
             reaction_us = stepped.arrival.reaction_us,
+            deshred_us = stepped.arrival.deshred_us,
             tip_lead_slots = stepped.arrival.tip_lead_slots,
             tip_age_us = stepped.arrival.tip_age_us,
             "a strategy stepped"
@@ -3628,6 +3629,7 @@ fn slot_arrival(
         shreds_us: since_first_shred(clock.and_then(|clock| clock.completed)),
         bank_us: since_first_shred(clock.and_then(|clock| clock.notified)),
         reaction_us: since_first_shred(Some(ended)),
+        deshred_us: since_first_shred(clock.and_then(|clock| clock.first_deshred)),
         tip_slot: tip.map_or(0, |tip| tip.slot),
         tip_lead_slots: tip.map_or(0, |tip| tip.slot.saturating_sub(slot)),
         tip_age_us: tip.map_or(0, |tip| between(tip.at, ended)),
@@ -4585,6 +4587,7 @@ mod tests {
             first_shred_source: None,
             completed: None,
             notified: Some(notified),
+            first_deshred: None,
             applied: Some(applied),
         };
         let turn = TurnTimings {
@@ -4619,6 +4622,7 @@ mod tests {
             first_shred_source: Some(0),
             completed: Some(at(380)),
             notified: Some(at(450)),
+            first_deshred: Some(at(400)),
             applied: Some(at(451)),
         };
         let tip = ShredTip {
@@ -4632,6 +4636,7 @@ mod tests {
                 shreds_us: 380_000,
                 bank_us: 450_000,
                 reaction_us: 760_000,
+                deshred_us: 400_000,
                 tip_slot: 102,
                 tip_lead_slots: 2,
                 tip_age_us: 60_000,
@@ -4649,6 +4654,7 @@ mod tests {
             first_shred_source: None,
             completed: None,
             notified: Some(now),
+            first_deshred: None,
             applied: Some(now),
         };
         assert_eq!(

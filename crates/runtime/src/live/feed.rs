@@ -39,6 +39,8 @@ pub struct Watch {
     addresses: RwLock<HashSet<Address>>,
     /// The transactions of the program the tape keeps ([`super::tape`]).
     pub tape: super::tape::Tape,
+    /// Watched transactions as rebuilt from shreds ([`super::deshred`]).
+    pub deshreds: super::deshred::Deshreds,
 }
 
 impl Watch {
@@ -51,6 +53,7 @@ impl Watch {
         Self {
             addresses: RwLock::new(addresses),
             tape: super::tape::Tape::default(),
+            deshreds: super::deshred::Deshreds::default(),
         }
     }
 
@@ -152,6 +155,9 @@ pub struct SlotClock {
     pub completed: Option<std::time::Instant>,
     /// The validator's first banked status of it ([`banked`]).
     pub notified: Option<std::time::Instant>,
+    /// The first watched transaction rebuilt from its shreds
+    /// ([`super::deshred`]), before replay.
+    pub first_deshred: Option<std::time::Instant>,
     /// The runtime's feed applied that status.
     pub applied: Option<std::time::Instant>,
 }
@@ -204,6 +210,16 @@ impl SlotClocks {
         stage.get_or_insert(at);
     }
 
+    /// A watched transaction of `slot` was rebuilt from shreds: kept the
+    /// first time.
+    fn deshredded(&self, slot: u64, at: std::time::Instant) {
+        // Poisoned: as in `notified`, a timing is left out.
+        let Ok(mut clocks) = self.slots.lock() else {
+            return;
+        };
+        clocks.entry(slot).first_deshred.get_or_insert(at);
+    }
+
     /// The feed applied a banked status of `slot`: kept the first time.
     pub fn applied(&self, slot: u64, at: std::time::Instant) {
         // Poisoned: as in `notified`, a timing is left out.
@@ -253,6 +269,7 @@ impl Clocks {
                     first_shred_source: None,
                     completed: None,
                     notified: None,
+                    first_deshred: None,
                     applied: None,
                 });
                 self.ring.len() - 1
@@ -267,6 +284,26 @@ impl FeedSender {
     /// Whether a write to `address` is worth copying.
     pub fn watches(&self, address: &[u8]) -> bool {
         self.watch.has(address)
+    }
+
+    /// A transaction rebuilt from shreds: kept, and its slot's clock noted,
+    /// only if one of its keys is watched. Never waits.
+    pub fn deshredded(&self, transaction: mtx_core::feed::DeshredTransaction) {
+        if !transaction
+            .account_keys
+            .iter()
+            .any(|key| self.watch.has(key))
+        {
+            return;
+        }
+        self.clocks
+            .deshredded(transaction.slot, std::time::Instant::now());
+        self.watch.deshreds.push(transaction);
+    }
+
+    /// The ring of watched deshredded transactions, for a reader.
+    pub fn deshreds(&self) -> &super::deshred::Deshreds {
+        &self.watch.deshreds
     }
 
     /// Where the transactions of [`super::tape::Tape::program`] go: apart
@@ -580,6 +617,55 @@ mod tests {
     use mtx_core::feed::SlotStatus;
 
     use super::*;
+
+    fn deshredded(slot: u64, keys: Vec<Address>) -> mtx_core::feed::DeshredTransaction {
+        mtx_core::feed::DeshredTransaction {
+            slot,
+            signature: [7; 64],
+            account_keys: keys,
+            instructions: Vec::new(),
+            shreds: Some((0, 32)),
+        }
+    }
+
+    #[test]
+    fn only_watched_deshredded_transactions_are_kept_and_the_first_one_is_clocked() {
+        let watched = [9; 32];
+        let (sender, _receiver) = channel(Arc::new(Watch::new([watched])));
+        sender.deshredded(deshredded(5, vec![[1; 32], [2; 32]]));
+        assert!(
+            sender.clocks.get(5).is_none(),
+            "an unwatched transaction leaves no trace"
+        );
+        let (read, _) = sender.deshreds().since(Some(0));
+        assert!(read.transactions.is_empty());
+        sender.deshredded(deshredded(5, vec![[1; 32], watched]));
+        let first = sender.clocks.get(5).unwrap().first_deshred.unwrap();
+        sender.deshredded(deshredded(5, vec![watched]));
+        assert_eq!(
+            sender.clocks.get(5).unwrap().first_deshred,
+            Some(first),
+            "the first one wins"
+        );
+        let (read, _) = sender.deshreds().since(Some(0));
+        assert_eq!(read.transactions.len(), 2);
+    }
+
+    #[test]
+    fn a_deshred_flood_never_makes_the_account_feed_lossy() {
+        let watched = [9; 32];
+        let (sender, receiver) = channel(Arc::new(Watch::new([watched])));
+        for slot in 0..(super::super::deshred::DESHRED_TRANSACTIONS_MAX as u64 * 2) {
+            sender.deshredded(deshredded(slot, vec![watched]));
+        }
+        assert_eq!(
+            receiver.dropped(),
+            0,
+            "deshred overflow is the ring's, not the feed's"
+        );
+        let (read, _) = sender.deshreds().since(Some(0));
+        assert!(read.missed > 0, "the ring says what it dropped");
+    }
 
     #[test]
     fn a_slot_s_clock_keeps_each_stage_the_first_time() {
