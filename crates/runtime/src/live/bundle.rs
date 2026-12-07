@@ -309,7 +309,10 @@ mod tests {
             accounts: vec![],
             data: vec![1],
         };
-        assert_eq!(declared_tip(&transaction(std::slice::from_ref(&swap), payer)), Ok(0));
+        assert_eq!(
+            declared_tip(&transaction(std::slice::from_ref(&swap), payer)),
+            Ok(0)
+        );
         let tip = tip_instruction(payer, TIP_ACCOUNTS[3], 7_000);
         assert_eq!(
             tip,
