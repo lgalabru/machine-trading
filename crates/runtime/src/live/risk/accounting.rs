@@ -12,13 +12,14 @@ impl Authority {
         signature: Signature,
         receipt: Settlement,
     ) -> Result<(), String> {
-        self.settle_with_error(signature, receipt, None)
+        self.settle_with_error(signature, receipt, None, None)
     }
     pub(super) fn settle_with_error(
         &mut self,
         signature: Signature,
         receipt: Settlement,
         error: Option<String>,
+        failure: Option<mtx_core::failure::Failure>,
     ) -> Result<(), String> {
         let key = signature.to_string();
         let record = self
@@ -61,6 +62,7 @@ impl Authority {
         self.persist(Event::Settlement {
             at_ms: super::super::roundtrip::now_ms()?,
             error: error.map(|e| e.chars().take(256).collect()),
+            failure,
             signature: key,
             receipt,
         })

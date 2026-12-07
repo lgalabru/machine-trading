@@ -41,6 +41,7 @@ mod error;
 pub mod events;
 pub mod execution;
 pub mod exit;
+pub mod failure;
 pub mod feed;
 pub mod fill;
 pub mod holding;

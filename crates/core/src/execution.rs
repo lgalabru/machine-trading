@@ -50,9 +50,55 @@ pub struct Record {
     pub slot: Option<u64>,
     pub fee_lamports: Option<u64>,
     pub error: Option<String>,
+    /// Why it failed, decoded from the receipt; absent for older records and
+    /// failures the receipt didn't explain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Decoded>,
     pub flows: Vec<Flow>,
     /// False means consumers must not infer total profit from these flows.
     pub flows_complete: bool,
+}
+
+/// A receipt's failure and, when the catalog knows its program and code,
+/// what it means (`crate::failure`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decoded {
+    #[serde(flatten)]
+    pub failure: crate::failure::Failure,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<crate::failure::Protocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::failure::Kind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meaning: Option<String>,
+    /// The logged amount the program checked, and the limit it held it to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+}
+
+impl Decoded {
+    /// `failure`, read against the catalog as it stands.
+    pub fn new(failure: crate::failure::Failure) -> Self {
+        let explained = crate::failure::explain(&failure);
+        let ordered = match (explained.and_then(|e| e.actual_is_left), failure.logged) {
+            (Some(true), Some([left, right])) => (Some(left), Some(right)),
+            (Some(false), Some([left, right])) => (Some(right), Some(left)),
+            _ => (None, None),
+        };
+        Self {
+            protocol: explained.map(|e| e.protocol),
+            name: explained.map(|e| e.name.to_string()),
+            kind: explained.map(|e| e.kind),
+            meaning: explained.map(|e| e.meaning.to_string()),
+            actual: ordered.0,
+            limit: ordered.1,
+            failure,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,5 +120,52 @@ mod decimal {
         String::deserialize(deserializer)?
             .parse()
             .map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::failure::{Failure, Kind, Protocol, RAYDIUM_CLMM};
+
+    #[test]
+    fn a_decoded_failure_orders_its_amounts_by_the_catalog() {
+        let on = |code, logged| Failure {
+            instruction: 2,
+            program: Some(RAYDIUM_CLMM.into()),
+            code,
+            logged,
+        };
+        // TooLittleOutputReceived logs the output, then the minimum.
+        let short = Decoded::new(on(6018, Some([24_832_414, 24_914_595])));
+        assert_eq!(
+            (short.actual, short.limit),
+            (Some(24_832_414), Some(24_914_595))
+        );
+        assert_eq!(
+            (short.protocol, short.kind),
+            (Some(Protocol::RaydiumClmm), Some(Kind::Slippage))
+        );
+        // TooMuchInputPaid logs the maximum, then what the swap needed.
+        let dear = Decoded::new(on(6019, Some([24_899_997, 24_955_459])));
+        assert_eq!(
+            (dear.actual, dear.limit),
+            (Some(24_955_459), Some(24_899_997))
+        );
+        // An uncatalogued code keeps the raw facts and claims no meaning.
+        let unknown = Decoded::new(on(1, Some([1, 2])));
+        assert_eq!((unknown.name.as_deref(), unknown.actual), (None, None));
+        assert_eq!(unknown.failure.logged, Some([1, 2]));
+        // On the wire the raw facts sit beside the meaning; absent parts are left out.
+        let line = serde_json::to_value(&short).unwrap();
+        assert_eq!(line["code"], 6018);
+        assert_eq!(line["name"], "TooLittleOutputReceived");
+        assert!(
+            serde_json::to_value(&unknown)
+                .unwrap()
+                .get("name")
+                .is_none()
+        );
+        assert_eq!(serde_json::from_value::<Decoded>(line).unwrap(), short);
     }
 }

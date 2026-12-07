@@ -150,6 +150,7 @@ impl State {
             slot: None,
             fee_lamports: reserved.fee_paid_lamports,
             error: None,
+            failure: None,
             flows: vec![],
             flows_complete: false,
         });
@@ -187,6 +188,7 @@ impl State {
         receipt: &Settlement,
         at_ms: u64,
         error: Option<String>,
+        failure: Option<mtx_core::failure::Failure>,
     ) {
         self.ensure_execution(signature, 0);
         let mut record = self.execution.records[signature].clone();
@@ -199,6 +201,7 @@ impl State {
         record.slot = Some(receipt.slot);
         record.fee_lamports = Some(receipt.network_fee_lamports);
         record.error = error.map(|e| e.chars().take(ERROR_CHARS_MAX).collect());
+        record.failure = failure.map(mtx_core::execution::Decoded::new);
         let mut assets = BTreeMap::new();
         for change in &receipt.changes {
             let delta = i128::from(change.after) - i128::from(change.before);
@@ -247,6 +250,7 @@ mod tests {
             slot: None,
             fee_lamports: None,
             error: None,
+            failure: None,
             flows: vec![],
             flows_complete: false,
         }

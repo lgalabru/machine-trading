@@ -357,6 +357,19 @@ error text. `expired` requires the existing finalized nonlanding proof.
 `settled_unclassified` preserves older fee-only evidence without inventing
 success. Missing historical timestamps stay absent.
 
+A `finalized_failed` record whose receipt failed in one instruction's custom
+program error carries `failure` (`mtx_core::execution::Decoded`): the
+`instruction`, its `program` from the receipt's logs (absent if they don't
+say), the `code`, and `logged`, the `Left`/`Right` amounts the program logged
+with its check. Codes are per program, so a code is read only with its
+program. When the catalog (`mtx_core::failure`) knows the program and code,
+the record adds `protocol` (`orca_whirlpool`, `raydium_clmm`), `name`, `kind`
+(`slippage`, `liquidity`, `accounts`, `arithmetic`, `other`), `meaning`, and,
+where the program logs them, the checked `actual` amount and its `limit` in
+integer token units. A failure the catalog doesn't know keeps its raw facts
+and claims no meaning. The journal keeps only the raw facts; the meaning is
+read from the catalog as the record is rebuilt.
+
 The authority retains 8192 snapshots and never evicts an unresolved snapshot.
 `gap` reports eviction past the consumer cursor or a cursor beyond the ledger.
 Consumers continue from `next_revision` and disclose incomplete older history.
