@@ -183,6 +183,10 @@ pub enum Event {
         drawdown_usd: f64,
         /// Still stepping after this step: the enforcer didn't stop it.
         running: bool,
+        /// Stepped at once on a pending intent (`docs/rfd/0007`), outside
+        /// its schedule. Absent (false) from older runtimes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        woken: bool,
     },
     /// A shadow strategy's order filled on paper.
     PaperFill {

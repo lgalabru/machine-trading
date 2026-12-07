@@ -27,10 +27,10 @@ pub mod journal;
 pub mod leaders;
 pub mod lending;
 mod operator_context;
+pub mod pending;
 pub mod perp;
 pub mod pooldesk;
 pub mod pools;
-pub mod predict;
 pub mod reference;
 pub mod retry;
 pub mod risk;
@@ -244,7 +244,9 @@ impl Runtime {
         let extensions::Extensions {
             sources: operator_sources,
             delivery,
+            pending,
         } = extensions;
+        let pending = Arc::new(pending::Registry::new(pending)?);
         let telemetry = config.telemetry.as_ref().map(telemetry::init).transpose()?;
         tracing::info!(
             version = env!("CARGO_PKG_VERSION"),
@@ -285,6 +287,7 @@ impl Runtime {
                     blockhash: latest_blockhash.clone(),
                     readings: Arc::default(),
                     references: Arc::default(),
+                    pending,
                 };
                 let (events, thread) = spawn_strategies(control, shared, slots_seen, delivery)?;
                 (events, Some(thread))

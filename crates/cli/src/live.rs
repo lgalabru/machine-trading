@@ -578,15 +578,19 @@ fn to_request(command: LiveCommand) -> Result<Command> {
             run,
             close_on_breach,
             shadow,
-            pools: paper_base.map(|paper_base| mtx_core::control::PoolsSpec {
-                roundtrip: None,
-                inventory: None,
-                venues: pool,
-                paper_base,
-                trigger_bps,
-                predict_from_deshred: false,
+            pools: paper_base.map(|paper_base| {
+                Box::new(mtx_core::control::PoolsSpec {
+                    roundtrip: None,
+                    inventory: None,
+                    venues: pool,
+                    paper_base,
+                    trigger_bps,
+                    predict_from_deshred: false,
+                })
             }),
             family,
+            // A sidecar declares pending wakes in its own `add`.
+            pending: None,
         }),
         LiveCommand::Remove { name } => Command::Remove { name },
         LiveCommand::Upgrade { name, component } => Command::Upgrade { name, component },

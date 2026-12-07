@@ -1,0 +1,414 @@
+use mtx_core::feed::DeshredTransaction;
+use solana_pubkey::Pubkey;
+use solana_transaction::{AccountMeta, Instruction};
+
+use super::{super::PoolsView, *};
+use crate::venue::amm::tests::{ORCA, RAYDIUM, chain_of};
+
+/// The swaps `transaction` asks for, as mtx's decoder reads them.
+fn swaps(transaction: &DeshredTransaction) -> Vec<Swap> {
+    let keys = &transaction.account_keys;
+    transaction
+        .instructions
+        .iter()
+        .filter_map(|instruction| match ClmmSwaps.decode(keys, instruction)? {
+            Intent::Swap(swap) => Some(swap),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Which way `swap` goes through `pool`.
+fn direction_of(swap: &Swap, pool: &amm::Pool) -> Option<amm::Direction> {
+    direction(swap, pool)
+}
+
+/// The pending intents of `transactions`, in order.
+fn pending_of(transactions: &[DeshredTransaction]) -> Vec<Pending> {
+    super::super::Registry::default().decode(transactions)
+}
+
+/// What mtx's predictor says of `transactions` on the pools' observed
+/// `states`, which it must leave as they were.
+fn predict(
+    pools: &[amm::Pool],
+    states: &[amm::State],
+    mids: &[f64],
+    transactions: &[DeshredTransaction],
+    trigger_bps: f64,
+) -> Option<Prediction> {
+    let before: Vec<u128> = states.iter().map(amm::State::sqrt_price_x64).collect();
+    let view = Observed::Pools(PoolsView {
+        pools,
+        states,
+        mids,
+        trigger_bps,
+    });
+    let prediction = AmmPredictor.predict(&view, &pending_of(transactions));
+    let after: Vec<u128> = states.iter().map(amm::State::sqrt_price_x64).collect();
+    assert_eq!(before, after, "observed state is only read");
+    prediction
+}
+
+const SOL_ATOMS: u64 = 1_000_000_000;
+
+/// One of the kit's mainnet fixture pools and its observed state.
+async fn fixture((name, program): (&str, amm::Program)) -> (amm::Pool, amm::State) {
+    let (chain, instrument) = chain_of(name, program);
+    let pool = amm::Pool::read(&*chain, &instrument).await.expect("pool");
+    let state = amm::State::read(&*chain, &pool).await.expect("state");
+    (pool, state)
+}
+
+/// `instructions` as a transaction before replay carries them: one key
+/// list, instructions indexing into it.
+pub(crate) fn compiled(instructions: &[Instruction], slot: u64, mark: u8) -> DeshredTransaction {
+    let mut keys: Vec<Address> = Vec::new();
+    let mut index = |key: &Pubkey| -> u8 {
+        let bytes = key.to_bytes();
+        let at = keys.iter().position(|k| *k == bytes).unwrap_or_else(|| {
+            keys.push(bytes);
+            keys.len() - 1
+        });
+        u8::try_from(at).expect("a small transaction")
+    };
+    let instructions = instructions
+        .iter()
+        .map(|instruction| CompiledInstruction {
+            program: index(&instruction.program_id),
+            accounts: instruction
+                .accounts
+                .iter()
+                .map(|a| index(&a.pubkey))
+                .collect(),
+            data: instruction.data.clone(),
+        })
+        .collect();
+    DeshredTransaction {
+        slot,
+        signature: [mark; 64],
+        account_keys: keys,
+        instructions,
+        shreds: None,
+    }
+}
+
+/// `swap_v2` through `pool`, as the kit builds it for a trader.
+pub(crate) fn swap_v2(
+    pool: &amm::Pool,
+    state: &amm::State,
+    direction: amm::Direction,
+    mode: amm::Mode,
+    amount: u64,
+    threshold: u64,
+) -> Instruction {
+    let owner = Pubkey::new_unique();
+    match state {
+        amm::State::Whirlpool { pool: decoded, .. } => whirlpool::ix::swap_v2(
+            &owner,
+            &pool.address,
+            decoded,
+            &whirlpool::ix::MintPrograms::default(),
+            &[Pubkey::new_unique(); whirlpool::SWAP_TICK_ARRAYS_MAX],
+            &whirlpool::ix::SwapV2Args {
+                direction: match direction {
+                    amm::Direction::BaseIn => whirlpool::SwapDirection::AToB,
+                    amm::Direction::QuoteIn => whirlpool::SwapDirection::BToA,
+                },
+                mode: match mode {
+                    amm::Mode::ExactIn => whirlpool::SwapMode::ExactIn,
+                    amm::Mode::ExactOut => whirlpool::SwapMode::ExactOut,
+                },
+                amount,
+                other_amount_threshold: threshold,
+                sqrt_price_limit_x64: 0,
+            },
+        ),
+        amm::State::RaydiumClmm { pool: decoded, .. } => clmm::ix::swap_v2(
+            &owner,
+            &pool.address,
+            decoded,
+            &clmm::ix::MintPrograms::default(),
+            None,
+            &[Pubkey::new_unique()],
+            &clmm::ix::SwapV2Args {
+                direction: match direction {
+                    amm::Direction::BaseIn => clmm::SwapDirection::ZeroForOne,
+                    amm::Direction::QuoteIn => clmm::SwapDirection::OneForZero,
+                },
+                mode: match mode {
+                    amm::Mode::ExactIn => clmm::SwapMode::ExactIn,
+                    amm::Mode::ExactOut => clmm::SwapMode::ExactOut,
+                },
+                amount,
+                other_amount_threshold: threshold,
+                sqrt_price_limit_x64: 0,
+            },
+        ),
+        amm::State::MeteoraDammV2 { .. } => unreachable!("the fixtures are CLMMs"),
+    }
+}
+
+/// The legacy `swap` data: what `swap_v2` encodes, under `swap`'s
+/// discriminator.
+fn swap_data(amount: u64, threshold: u64, exact_in: u8, a_to_b: Option<u8>) -> Vec<u8> {
+    let mut data = SWAP_DISCRIMINATOR.to_vec();
+    data.extend_from_slice(&amount.to_le_bytes());
+    data.extend_from_slice(&threshold.to_le_bytes());
+    data.extend_from_slice(&0u128.to_le_bytes());
+    data.push(exact_in);
+    data.extend(a_to_b);
+    data
+}
+
+fn legacy(program: Pubkey, accounts: Vec<Pubkey>, data: Vec<u8>) -> Instruction {
+    Instruction {
+        program_id: program,
+        accounts: accounts
+            .into_iter()
+            .map(|key| AccountMeta::new(key, false))
+            .collect(),
+        data,
+    }
+}
+
+#[test]
+fn both_programs_name_their_swaps_alike() {
+    assert_eq!(
+        whirlpool::ix::SWAP_V2_DISCRIMINATOR,
+        clmm::ix::SWAP_V2_DISCRIMINATOR
+    );
+    assert_eq!(SWAP_DATA_LEN, 41);
+}
+
+#[tokio::test]
+async fn a_swap_v2_decodes_as_the_kit_encodes_it() {
+    for venue in [ORCA, RAYDIUM] {
+        let (pool, state) = fixture(venue).await;
+        for (direction, mode) in [
+            (amm::Direction::BaseIn, amm::Mode::ExactIn),
+            (amm::Direction::QuoteIn, amm::Mode::ExactOut),
+        ] {
+            let instruction = swap_v2(&pool, &state, direction, mode, 7 * SOL_ATOMS, 42);
+            let decoded = swaps(&compiled(&[instruction], 1, 1));
+            assert_eq!(decoded.len(), 1, "{}", venue.0);
+            let swap = decoded[0];
+            assert_eq!(
+                (swap.pool, swap.exact_in, swap.amount, swap.limit),
+                (
+                    pool.address.to_bytes(),
+                    mode == amm::Mode::ExactIn,
+                    7 * SOL_ATOMS,
+                    42
+                )
+            );
+            assert_eq!(direction_of(&swap, &pool), Some(direction), "{}", venue.0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_legacy_swap_decodes_by_its_own_account_order() {
+    let (orca, _) = fixture(ORCA).await;
+    let (raydium, _) = fixture(RAYDIUM).await;
+    let any = Pubkey::new_unique;
+    // Whirlpool `swap`: token program, authority, pool, then accounts.
+    let whirlpool_swap = legacy(
+        whirlpool::PROGRAM_ID,
+        vec![any(), any(), orca.address, any(), orca.base.vault],
+        swap_data(5, 6, 1, Some(0)),
+    );
+    // Raydium `swap`: payer, config, pool, two accounts, the vault paid
+    // into.
+    let raydium_swap = legacy(
+        clmm::PROGRAM_ID,
+        vec![
+            any(),
+            any(),
+            raydium.address,
+            any(),
+            any(),
+            raydium.base.vault,
+        ],
+        swap_data(8, 9, 0, None),
+    );
+    let decoded = swaps(&compiled(&[whirlpool_swap, raydium_swap], 1, 1));
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded[0].pool, orca.address.to_bytes());
+    assert_eq!(
+        direction_of(&decoded[0], &orca),
+        Some(amm::Direction::QuoteIn)
+    );
+    assert_eq!((decoded[0].exact_in, decoded[0].amount), (true, 5));
+    assert_eq!(decoded[1].pool, raydium.address.to_bytes());
+    assert_eq!(
+        direction_of(&decoded[1], &raydium),
+        Some(amm::Direction::BaseIn)
+    );
+    assert_eq!((decoded[1].exact_in, decoded[1].limit), (false, 9));
+}
+
+#[tokio::test]
+async fn what_isnt_a_swap_of_these_programs_is_ignored() {
+    let (raydium, state) = fixture(RAYDIUM).await;
+    let any = Pubkey::new_unique;
+    let real = swap_v2(
+        &raydium,
+        &state,
+        amm::Direction::BaseIn,
+        amm::Mode::ExactIn,
+        SOL_ATOMS,
+        0,
+    );
+    let mut other_program = real.clone();
+    other_program.program_id = any();
+    let mut unknown = real.clone();
+    unknown.data[0] ^= 0xff;
+    let mut truncated = real.clone();
+    truncated.data.truncate(SWAP_DATA_LEN - 1);
+    let mut not_a_bool = real.clone();
+    not_a_bool.data[40] = 2;
+    let mut nothing = real.clone();
+    nothing.data[8..16].copy_from_slice(&0u64.to_le_bytes());
+    let mut too_few_accounts = real.clone();
+    too_few_accounts.accounts.truncate(5);
+    let whirlpool_without_direction = legacy(
+        whirlpool::PROGRAM_ID,
+        vec![any(), any(), any()],
+        swap_data(5, 6, 1, None),
+    );
+    let ignored = [
+        other_program,
+        unknown,
+        truncated,
+        not_a_bool,
+        nothing,
+        too_few_accounts,
+        whirlpool_without_direction,
+    ];
+    assert!(swaps(&compiled(&ignored, 1, 1)).is_empty());
+    // A Raydium swap paying into a vault that isn't the pool's goes no
+    // known way.
+    let mut stranger = real;
+    stranger.accounts[5].pubkey = any();
+    let transactions = [compiled(&[stranger], 1, 1)];
+    assert_eq!(direction_of(&swaps(&transactions[0])[0], &raydium), None);
+    let states = vec![state];
+    let mid = states[0].mid(&raydium);
+    assert_eq!(
+        predict(&[raydium], &states, &[mid], &transactions, 0.01),
+        None
+    );
+}
+
+#[tokio::test]
+async fn swaps_are_quoted_in_order_on_the_state_each_one_leaves() {
+    for venue in [ORCA, RAYDIUM] {
+        let (pool, observed) = fixture(venue).await;
+        let mid = observed.mid(&pool);
+        // How far one sell moves the pool alone.
+        let sell = |state: &amm::State| {
+            swap_v2(
+                &pool,
+                state,
+                amm::Direction::BaseIn,
+                amm::Mode::ExactIn,
+                200 * SOL_ATOMS,
+                0,
+            )
+        };
+        let mut alone = observed.clone();
+        let quoted = alone
+            .quote(
+                &pool.address,
+                amm::Direction::BaseIn,
+                amm::Mode::ExactIn,
+                200 * SOL_ATOMS,
+            )
+            .expect("a sell");
+        alone.advance(&quoted).expect("advanced");
+        let one_bps = (alone.mid(&pool) / mid).ln().abs() * 10_000.0;
+        assert!(one_bps > 0.0, "{}", venue.0);
+        // A trigger between one sell's move and two's: the second
+        // sell, quoted where the first left the pool, fires it.
+        let trigger_bps = one_bps * 1.5;
+        let transactions = [
+            compiled(&[sell(&observed)], 10, 1),
+            compiled(&[sell(&observed)], 10, 2),
+        ];
+        let states = vec![observed.clone()];
+        let predicted = predict(
+            std::slice::from_ref(&pool),
+            &states,
+            &[mid],
+            &transactions,
+            trigger_bps,
+        )
+        .expect("the second sell triggers");
+        assert_eq!(predicted.signature, [2; 64], "{}", venue.0);
+        assert_eq!((predicted.slot, &predicted.market), (10, &pool.instrument));
+        assert_eq!(predicted.side, Side::Sell);
+        assert_eq!(predicted.base, 200.0);
+        assert!(predicted.move_bps <= -trigger_bps);
+        // A buy back in between undoes the first: nothing triggers.
+        let buy_back = swap_v2(
+            &pool,
+            &observed,
+            amm::Direction::QuoteIn,
+            amm::Mode::ExactIn,
+            quoted.amount_out,
+            0,
+        );
+        let transactions = [
+            compiled(&[sell(&observed), buy_back], 10, 1),
+            compiled(&[sell(&observed)], 10, 2),
+        ];
+        let states = vec![observed.clone()];
+        assert_eq!(
+            predict(
+                std::slice::from_ref(&pool),
+                &states,
+                &[mid],
+                &transactions,
+                trigger_bps
+            ),
+            None,
+            "{}",
+            venue.0
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_swap_its_own_slippage_bound_would_fail_is_left_out() {
+    let (pool, observed) = fixture(ORCA).await;
+    let mid = observed.mid(&pool);
+    let quoted = observed
+        .quote(
+            &pool.address,
+            amm::Direction::BaseIn,
+            amm::Mode::ExactIn,
+            200 * SOL_ATOMS,
+        )
+        .expect("a sell");
+    let greedy = swap_v2(
+        &pool,
+        &observed,
+        amm::Direction::BaseIn,
+        amm::Mode::ExactIn,
+        200 * SOL_ATOMS,
+        quoted.amount_out + 1,
+    );
+    let states = vec![observed.clone()];
+    let transactions = [compiled(&[greedy], 10, 1)];
+    assert_eq!(
+        predict(
+            std::slice::from_ref(&pool),
+            &states,
+            &[mid],
+            &transactions,
+            0.01
+        ),
+        None
+    );
+}

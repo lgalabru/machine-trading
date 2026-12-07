@@ -29,6 +29,7 @@
 //! | [`meter`] | The [`AccountMeter`] trait: what an enforcer reads from a venue |
 //! | [`mandate`] | The mandate: universe, limits, and the audit |
 //! | [`turns`] | The `mtx-turn-1` protocol |
+//! | [`pending`] | What a transaction seen before replay asks for: typed intents and a strategy's wake declaration |
 //! | [`feed`] | What a chain tells a host as it happens: account writes, slots, blocks |
 //! | [`session`] | What a host measures of a session: the account, the trades, each send's fate |
 //! | [`control`] | The commands a live runtime takes while it runs, and its answers |
@@ -53,6 +54,7 @@ pub mod mandate;
 pub mod market;
 pub mod meter;
 pub mod order;
+pub mod pending;
 pub mod position;
 pub mod prediction;
 pub mod preparation;

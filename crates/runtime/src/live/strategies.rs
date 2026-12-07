@@ -230,6 +230,8 @@ pub struct Shared {
     /// The exchanges' latest prices (`control.references`), as every
     /// strategy reads them.
     pub references: Arc<super::reference::Latest>,
+    /// The decoders, predictors and wake filters of pending intents.
+    pub pending: Arc<super::pending::Registry>,
 }
 
 /// What the strategies' thread starts with besides the configuration.
@@ -492,6 +494,38 @@ struct Strategy {
     inner: Arc<tokio::sync::Mutex<Inner>>,
     /// What status reports, readable while a step runs.
     stats: Arc<Mutex<Stats>>,
+    /// Its opt-in to pending intents (`AddStrategy::pending`).
+    wake: Option<Wake>,
+}
+
+/// A strategy's opt-in to pending intents, as the runtime holds it
+/// (`live::pending`).
+struct Wake {
+    spec: super::pending::WakeSpec,
+    filter: Arc<dyn super::pending::WakeFilter>,
+    /// The newest slot it was woken for, and how many times.
+    budget: Mutex<(u64, u32)>,
+}
+
+impl Wake {
+    /// Whether one more wake for an intent of `slot` fits
+    /// [`super::pending::PENDING_WAKES_PER_SLOT_MAX`]: counted if so. An
+    /// intent of a slot older than the newest woken for is stale.
+    fn take(&self, slot: u64) -> bool {
+        let mut budget = lock(&self.budget);
+        if slot < budget.0 {
+            return false;
+        }
+        if slot > budget.0 {
+            *budget = (slot, 0);
+        }
+        if budget.1 >= super::pending::PENDING_WAKES_PER_SLOT_MAX {
+            return false;
+        }
+        budget.1 += 1;
+        assert!(budget.1 <= super::pending::PENDING_WAKES_PER_SLOT_MAX);
+        true
+    }
 }
 
 impl Strategy {
@@ -616,6 +650,7 @@ impl Ctx {
             .subscribe_balances(&spec, authority)
             .await
             .map_err(invalid)?;
+        let wake = self.prepare_wake(&spec)?;
         let strategy = Strategy {
             _balances: balances,
             component_sha256: component_sha256.clone(),
@@ -637,6 +672,7 @@ impl Ctx {
             })),
             stats: Arc::new(Mutex::new(Stats::added())),
             spec: spec.clone(),
+            wake,
         };
         let (kept_hash, kept_holds) = match restored {
             Some(restored) => (Some(restored.component_sha256), restored.holds),
@@ -684,6 +720,32 @@ impl Ctx {
             }
         }
         Ok(strategy)
+    }
+
+    /// `spec`'s opt-in to pending intents: its accounts parsed and watched,
+    /// so the plugin keeps the transactions that name them, and its filter
+    /// found.
+    fn prepare_wake(&self, spec: &AddStrategy) -> Result<Option<Wake>, ControlError> {
+        let Some(pending) = &spec.pending else {
+            return Ok(None);
+        };
+        let wake_spec = super::pending::WakeSpec::parse(pending).map_err(invalid)?;
+        let filter = self
+            .shared
+            .pending
+            .filter(pending.filter.as_deref())
+            .map_err(invalid)?;
+        for account in &wake_spec.accounts {
+            self.shared
+                .watch
+                .add(*account)
+                .map_err(|e| ControlError::new(ErrorCode::StartFailed, e))?;
+        }
+        Ok(Some(Wake {
+            spec: wake_spec,
+            filter,
+            budget: Mutex::new((0, 0)),
+        }))
     }
 
     /// A perp strategy's market: its limits under the mandate, its reader
@@ -785,7 +847,7 @@ impl Ctx {
                     .add(pool.address.to_bytes())
                     .map_err(|e| ControlError::new(ErrorCode::StartFailed, e))?;
             }
-            reads = reads.predicting(self.shared.watch.clone());
+            reads = reads.predicting(self.shared.watch.clone(), self.shared.pending.clone());
         }
         let (cap, max_drawdown) = spec_limits(spec).map_err(invalid)?;
         Ok(PreparedMarket {
@@ -849,7 +911,7 @@ impl Ctx {
                     .map_err(|e| e.to_string())?,
             );
         }
-        let mut reads = super::pooldesk::PoolReads::new(shared, chain, pools_spec.clone());
+        let mut reads = super::pooldesk::PoolReads::new(shared, chain, (**pools_spec).clone());
         let (mut wallet, _) = reads.step(strategy.slot.load(Ordering::Acquire)).await?;
         let guard = if spec.shadow {
             None
@@ -1325,6 +1387,9 @@ struct Manager {
     /// the desired state is written again at the next slot, so a restart
     /// doesn't run what the enforcer paused.
     unsaved: Arc<AtomicBool>,
+    /// Where waking on pending intents is in the deshred feed: `None` until
+    /// the first read, so nothing from before the strategies started.
+    pending_cursor: Option<u64>,
 }
 
 impl Manager {
@@ -1367,6 +1432,7 @@ impl Manager {
                 (sender, Some(receiver))
             },
             unsaved: Arc::new(AtomicBool::new(false)),
+            pending_cursor: None,
         }
     }
 
@@ -1910,6 +1976,7 @@ impl Manager {
         mut commands: mpsc::Receiver<Request>,
     ) {
         let mut prepared = self.prepared.1.take().expect("the strategies serve once");
+        let watch = self.shared.watch.clone();
         loop {
             tokio::select! {
                 done = prepared.recv() => {
@@ -1917,6 +1984,7 @@ impl Manager {
                         self.finish_add(done);
                     }
                 }
+                () = watch.deshreds.arrival() => self.wake_on_pending(),
                 changed = slots.changed() => {
                     if changed.is_err() {
                         return;
@@ -1977,35 +2045,51 @@ impl Manager {
             let Some(inner) = self.take_due(name, strategy, slot) else {
                 continue;
             };
-            let task = StepTask {
-                name: name.clone(),
-                slot,
-                woke,
-                // The step's clock starts as its slot reaches the strategies.
-                started: std::time::Instant::now(),
-                clock: self.shared.progress.clocks().get(slot),
-                progress: self.shared.progress.clone(),
-                events: self.shared.events.clone(),
-                slot_cell: strategy.slot.clone(),
-                stats: strategy.stats.clone(),
-                mandate: strategy.spec.mandate.clone(),
-                close_on_breach: strategy.spec.close_on_breach,
-                instrument: instrument_of(&strategy.spec.symbol),
-                shadow: strategy.spec.shadow,
-                unsaved: self.unsaved.clone(),
-                risk: self.risk.clone(),
-            };
-            let span = tracing::info_span!(
-                "strategy.step",
-                strategy = %name,
-                slot,
-                k = inner.k,
-                shadow = task.shadow,
-                answered = tracing::field::Empty,
-                step_ms = tracing::field::Empty,
-            );
-            tokio::spawn(tracing::Instrument::instrument(task.run(inner), span));
+            self.spawn_step(name, strategy, inner, slot, woke, Vec::new());
         }
+    }
+
+    /// Step `strategy` on a task, at `slot`: `pending` are the intents that
+    /// woke it, empty on its banked schedule.
+    fn spawn_step(
+        &self,
+        name: &str,
+        strategy: &Strategy,
+        inner: tokio::sync::OwnedMutexGuard<Inner>,
+        slot: u64,
+        woke: std::time::Instant,
+        pending: Vec<mtx_core::pending::Pending>,
+    ) {
+        let task = StepTask {
+            name: name.to_string(),
+            slot,
+            woke,
+            pending,
+            // The step's clock starts as its slot reaches the strategies.
+            started: std::time::Instant::now(),
+            clock: self.shared.progress.clocks().get(slot),
+            progress: self.shared.progress.clone(),
+            events: self.shared.events.clone(),
+            slot_cell: strategy.slot.clone(),
+            stats: strategy.stats.clone(),
+            mandate: strategy.spec.mandate.clone(),
+            close_on_breach: strategy.spec.close_on_breach,
+            instrument: instrument_of(&strategy.spec.symbol),
+            shadow: strategy.spec.shadow,
+            unsaved: self.unsaved.clone(),
+            risk: self.risk.clone(),
+        };
+        let span = tracing::info_span!(
+            "strategy.step",
+            strategy = %name,
+            slot,
+            k = inner.k,
+            shadow = task.shadow,
+            woken = !task.pending.is_empty(),
+            answered = tracing::field::Empty,
+            step_ms = tracing::field::Empty,
+        );
+        tokio::spawn(tracing::Instrument::instrument(task.run(inner), span));
     }
 
     /// Tell the event stream of `slot`, and the metrics every few slots.
@@ -2101,6 +2185,76 @@ impl Manager {
             return None;
         };
         Some(inner)
+    }
+
+    /// Step every opted-in strategy whose filter accepts an intent of the
+    /// deshredded transactions since the last read, at once and outside
+    /// its schedule (`live::pending`). Nothing on a stale feed: the banked
+    /// step pauses for it.
+    fn wake_on_pending(&mut self) {
+        let (read, next) = self.shared.watch.deshreds.since(self.pending_cursor);
+        self.pending_cursor = Some(next);
+        let is_waking = self
+            .strategies
+            .values()
+            .any(|strategy| strategy.wake.is_some());
+        if !is_waking || read.transactions.is_empty() || self.feed_staleness().is_some() {
+            return;
+        }
+        if read.missed > 0 {
+            tracing::warn!(
+                counter.mtx_pending_deshreds_missed = read.missed,
+                missed = read.missed,
+                "waking on pending intents fell behind the deshred feed"
+            );
+        }
+        // What the banked slot already replayed is no news.
+        let ahead: Vec<_> = read
+            .transactions
+            .into_iter()
+            .filter(|transaction| transaction.slot >= self.slot)
+            .collect();
+        let pending = self.shared.pending.decode(&ahead);
+        if pending.is_empty() {
+            return;
+        }
+        let woke = std::time::Instant::now();
+        for (name, strategy) in &self.strategies {
+            let Some(wake) = &strategy.wake else {
+                continue;
+            };
+            let waking: Vec<_> = pending
+                .iter()
+                .filter(|intent| wake.filter.wakes(&wake.spec, intent))
+                .cloned()
+                .collect();
+            let Some(first) = waking.first() else {
+                continue;
+            };
+            // A held strategy spends none of its slot's wakes.
+            if !lock(&strategy.stats).life.is_running() {
+                continue;
+            }
+            if !wake.take(first.slot) {
+                tracing::debug!(
+                    counter.mtx_strategy_wakes_refused = 1_u64,
+                    strategy = %name,
+                    slot = first.slot,
+                    "a wake is past its slot's bound"
+                );
+                continue;
+            }
+            let Some(inner) = take_woken(name, strategy) else {
+                continue;
+            };
+            tracing::info!(
+                counter.mtx_strategy_wakes = 1_u64,
+                strategy = %name,
+                intents = waking.len(),
+                "a strategy is woken by a pending intent"
+            );
+            self.spawn_step(name, strategy, inner, self.slot, woke, waking);
+        }
     }
 
     async fn handle(&mut self, command: Command) -> Reply {
@@ -2646,6 +2800,9 @@ impl Manager {
         }
         spec.mandate.validate().map_err(invalid)?;
         spec_limits(spec).map_err(invalid)?;
+        if let Some(pending) = &spec.pending {
+            pending.validate().map_err(invalid)?;
+        }
         if let Some(family) = &spec.family {
             let is_label = !family.is_empty()
                 && family.len() <= mtx_core::control::FAMILY_BYTES_MAX
@@ -3093,11 +3250,30 @@ impl Manager {
 
 /// One strategy's step, run on a task of its own off the strategies' loop:
 /// what it needs of the manager, cloned.
+/// `strategy`'s component, locked for a woken step, if it runs and isn't
+/// stepping. Its banked schedule doesn't move.
+fn take_woken(name: &str, strategy: &Strategy) -> Option<tokio::sync::OwnedMutexGuard<Inner>> {
+    if !lock(&strategy.stats).life.is_running() {
+        return None;
+    }
+    let Ok(inner) = strategy.inner.clone().try_lock_owned() else {
+        tracing::debug!(
+            counter.mtx_strategy_wakes_skipped = 1_u64,
+            strategy = %name,
+            "a wake is skipped: a step still runs"
+        );
+        return None;
+    };
+    Some(inner)
+}
+
 struct StepTask {
     name: String,
     slot: u64,
     /// When the strategies' loop woke for `slot`.
     woke: std::time::Instant,
+    /// The pending intents that woke it: empty on its banked schedule.
+    pending: Vec<mtx_core::pending::Pending>,
     /// When this step was handed its task: what `step_ms` counts from.
     started: std::time::Instant,
     /// When the validator told of `slot`, and the feed applied it.
@@ -3190,6 +3366,7 @@ impl StepTask {
         }
         self.slot_cell.store(self.slot, Ordering::Release);
         let mut step = mtx_core::Step::new(k, self.slot, false);
+        step.pending = self.pending.clone();
         if let Some(tape) = tape {
             step.tape =
                 super::journal::step_tape(&tape.trades(&self.name), &self.instrument.to_string());
@@ -3282,6 +3459,7 @@ impl StepTask {
             bank_us = stepped.arrival.bank_us,
             reaction_us = stepped.arrival.reaction_us,
             deshred_us = stepped.arrival.deshred_us,
+            woken = !self.pending.is_empty(),
             tip_lead_slots = stepped.arrival.tip_lead_slots,
             tip_age_us = stepped.arrival.tip_age_us,
             "a strategy stepped"
@@ -3300,6 +3478,7 @@ impl StepTask {
             pnl_usd: stats.pnl.unwrap_or(0.0),
             drawdown_usd: stats.drawdown.unwrap_or(0.0),
             running: stats.life.is_running(),
+            woken: !self.pending.is_empty(),
         });
         paused
     }
@@ -3857,6 +4036,7 @@ mod tests {
                     shadow: false,
                     pools: None,
                     family: None,
+                    pending: None,
                 },
                 component_sha256: "ab".into(),
                 holds: BTreeMap::from([(Hold::Mandate, "the enforcer: drawdown".into())]),
@@ -3896,6 +4076,7 @@ mod tests {
             shadow: false,
             pools: None,
             family: None,
+            pending: None,
         }
     }
 
@@ -3903,7 +4084,7 @@ mod tests {
     fn on_pools(mut spec: AddStrategy, shadow: bool) -> AddStrategy {
         let pool = |address: &str| -> MarketRef { format!("orca:amm:{address}").parse().unwrap() };
         spec.shadow = shadow;
-        spec.pools = Some(mtx_core::control::PoolsSpec {
+        spec.pools = Some(Box::new(mtx_core::control::PoolsSpec {
             roundtrip: None,
             inventory: None,
             venues: vec![
@@ -3913,7 +4094,7 @@ mod tests {
             paper_base: 50.0,
             trigger_bps: 10.0,
             predict_from_deshred: false,
-        });
+        }));
         spec
     }
 
@@ -4181,6 +4362,7 @@ mod tests {
             blockhash: Arc::default(),
             readings: Arc::default(),
             references: Arc::default(),
+            pending: Arc::default(),
         };
         Manager::new(config, shared, None)
     }
@@ -4216,7 +4398,133 @@ mod tests {
                 pool_reads: None,
             })),
             stats: Arc::new(Mutex::new(stats)),
+            wake: None,
         }
+    }
+
+    /// A legacy Whirlpool `swap` of one atom through `pool`, seen before
+    /// replay in `slot`.
+    fn deshredded_swap(pool: Pubkey, slot: u64, mark: u8) -> mtx_core::feed::DeshredTransaction {
+        let mut data = vec![0xf8, 0xc6, 0x9e, 0x91, 0xe1, 0x75, 0x87, 0xc8];
+        data.extend_from_slice(&1_u64.to_le_bytes());
+        data.extend_from_slice(&0_u64.to_le_bytes());
+        data.extend_from_slice(&0_u128.to_le_bytes());
+        data.extend_from_slice(&[1, 1]);
+        mtx_core::feed::DeshredTransaction {
+            slot,
+            signature: [mark; 64],
+            account_keys: vec![
+                [1; 32],
+                [2; 32],
+                pool.to_bytes(),
+                mtx_kit::protocols::orca::whirlpool::PROGRAM_ID.to_bytes(),
+            ],
+            instructions: vec![mtx_core::feed::CompiledInstruction {
+                program: 3,
+                accounts: vec![0, 1, 2],
+                data,
+            }],
+            shreds: None,
+        }
+    }
+
+    fn waking_on(pool: Pubkey) -> Option<Wake> {
+        Some(Wake {
+            spec: super::super::pending::WakeSpec {
+                kinds: vec![mtx_core::pending::IntentKind::Swap],
+                accounts: vec![pool.to_bytes()],
+            },
+            filter: Arc::new(super::super::pending::DeclaredIntents),
+            budget: Mutex::new((0, 0)),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_pending_intent_wakes_only_the_strategies_that_declared_it_and_boundedly() {
+        let pool = Pubkey::new_unique();
+        let mut manager = running(&[
+            ("woken", true),
+            ("held", false),
+            ("banked", true),
+            ("elsewhere", true),
+        ]);
+        for name in ["woken", "held"] {
+            manager.strategies.get_mut(name).unwrap().wake = waking_on(pool);
+        }
+        manager.strategies.get_mut("elsewhere").unwrap().wake = waking_on(Pubkey::new_unique());
+        manager.slot = 100;
+        let deshreds = &manager.shared.watch.clone().deshreds;
+        // The first read starts the cursor: nothing from before.
+        deshreds.push(deshredded_swap(pool, 101, 1));
+        manager.wake_on_pending();
+        let budget = |manager: &Manager, name: &str| {
+            *lock(&manager.strategies[name].wake.as_ref().unwrap().budget)
+        };
+        assert_eq!(budget(&manager, "woken"), (0, 0));
+        // A swap of a slot the banked read replayed is no news.
+        deshreds.push(deshredded_swap(pool, 99, 2));
+        manager.wake_on_pending();
+        assert_eq!(budget(&manager, "woken"), (0, 0));
+        let due = lock(&manager.strategies["woken"].stats).due;
+        for (wakes, mark) in [(1, 3), (2, 4), (2, 5)] {
+            deshreds.push(deshredded_swap(pool, 101, mark));
+            manager.wake_on_pending();
+            // The component isn't locked by a step: no bot, the task ends.
+            tokio::task::yield_now().await;
+            assert_eq!(
+                budget(&manager, "woken"),
+                (101, wakes),
+                "at most {} a slot",
+                super::super::pending::PENDING_WAKES_PER_SLOT_MAX
+            );
+        }
+        assert_eq!(budget(&manager, "held"), (0, 0), "held: never woken");
+        assert_eq!(budget(&manager, "elsewhere"), (0, 0), "another account");
+        assert!(manager.strategies["banked"].wake.is_none());
+        // A new slot has its own wakes; the banked schedule never moved.
+        deshreds.push(deshredded_swap(pool, 102, 6));
+        manager.wake_on_pending();
+        assert_eq!(budget(&manager, "woken"), (102, 1));
+        assert_eq!(lock(&manager.strategies["woken"].stats).due, due);
+    }
+
+    #[test]
+    fn an_add_declaring_pending_intents_is_checked() {
+        let manager = manager();
+        let declared = |accounts: Vec<String>, filter: Option<&str>| AddStrategy {
+            pending: Some(Box::new(mtx_core::pending::PendingSpec {
+                wake_on: vec![mtx_core::pending::IntentKind::Swap],
+                accounts,
+                filter: filter.map(str::to_string),
+            })),
+            ..spec("p")
+        };
+        assert!(
+            manager
+                .check_add(&declared(Vec::new(), None), false)
+                .is_err()
+        );
+        let pool = Pubkey::new_unique().to_string();
+        assert!(
+            manager
+                .check_add(&declared(vec![pool.clone()], None), false)
+                .is_ok()
+        );
+        let ctx = manager.ctx();
+        assert!(
+            ctx.prepare_wake(&declared(vec!["nope".into()], None))
+                .is_err()
+        );
+        assert!(
+            ctx.prepare_wake(&declared(vec![pool.clone()], Some("theirs")))
+                .is_err()
+        );
+        let wake = ctx
+            .prepare_wake(&declared(vec![pool.clone()], None))
+            .unwrap()
+            .expect("declared");
+        assert!(manager.shared.watch.has(&wake.spec.accounts[0]), "watched");
+        assert!(ctx.prepare_wake(&spec("plain")).unwrap().is_none());
     }
 
     fn running(names: &[(&str, bool)]) -> Manager {

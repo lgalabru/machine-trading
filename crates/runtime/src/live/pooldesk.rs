@@ -13,7 +13,7 @@
 //!   isn't known, only its side;
 //! - with [`PoolsSpec::predict_from_deshred`], a step with no such move
 //!   may still have a trigger: a swap seen before replay that would move a
-//!   pool that much (`live::predict`), marked predicted.
+//!   pool that much (`live::pending`'s predictors), marked predicted.
 //!
 //! Its routes go nowhere: the shadow chain writes each transaction down
 //! (`live::shadow`).
@@ -223,22 +223,6 @@ fn top(pool: &amm::Pool, state: &amm::State) -> Top {
     }
 }
 
-/// The step's trigger for a swap `predicted` through `pool`.
-fn predicted_trigger(pool: &amm::Pool, predicted: &super::predict::Predicted) -> Trigger {
-    let scale = 10f64.powi(i32::from(pool.base.asset.decimals));
-    Trigger {
-        signature: solana_transaction::Signature::from(predicted.signature).to_string(),
-        slot: predicted.slot,
-        market: pool.instrument.to_string(),
-        side: match predicted.direction {
-            amm::Direction::BaseIn => Side::Sell,
-            amm::Direction::QuoteIn => Side::Buy,
-        },
-        base: predicted.base_atoms as f64 / scale,
-        predicted: true,
-    }
-}
-
 /// A pool strategy's pools, read each step.
 pub struct PoolReads {
     pools: Arc<Vec<amm::Pool>>,
@@ -254,6 +238,8 @@ pub struct PoolReads {
 
 struct DeshredCursor {
     watch: Arc<super::feed::Watch>,
+    /// What decodes the feed and predicts from it.
+    registry: Arc<super::pending::Registry>,
     /// `None` until the first step: nothing from before the desk started.
     next: Option<u64>,
 }
@@ -283,7 +269,11 @@ impl PoolReads {
     /// Predict triggers from the deshred feed `watch` holds
     /// ([`PoolsSpec::predict_from_deshred`]). The pools must be watched, or
     /// the plugin keeps none of their swaps.
-    pub fn predicting(mut self, watch: Arc<super::feed::Watch>) -> Self {
+    pub fn predicting(
+        mut self,
+        watch: Arc<super::feed::Watch>,
+        registry: Arc<super::pending::Registry>,
+    ) -> Self {
         assert!(
             self.spec.predict_from_deshred,
             "only a desk that opted in predicts"
@@ -294,7 +284,11 @@ impl PoolReads {
                 .all(|pool| watch.has(&pool.address.to_bytes())),
             "a predicting desk's pools are watched"
         );
-        self.deshreds = Some(DeshredCursor { watch, next: None });
+        self.deshreds = Some(DeshredCursor {
+            watch,
+            registry,
+            next: None,
+        });
         self
     }
 
@@ -314,12 +308,7 @@ impl PoolReads {
     /// The trigger the deshredded swaps since the last step predict, on
     /// `states` observed now: from transactions of `slot` on, which the
     /// read can't have replayed yet. `None` if the desk doesn't predict.
-    fn predicted(
-        &mut self,
-        mut states: Vec<amm::State>,
-        tops: &[Top],
-        slot: u64,
-    ) -> Option<Trigger> {
+    fn predicted(&mut self, states: &[amm::State], tops: &[Top], slot: u64) -> Option<Trigger> {
         let cursor = self.deshreds.as_mut()?;
         let (read, next) = cursor.watch.deshreds.since(cursor.next);
         cursor.next = Some(next);
@@ -330,20 +319,24 @@ impl PoolReads {
                 "a predicting desk fell behind the deshred feed"
             );
         }
-        let pending: Vec<_> = read
+        let ahead: Vec<_> = read
             .transactions
             .into_iter()
             .filter(|transaction| transaction.slot >= slot)
             .collect();
+        if ahead.is_empty() {
+            return None;
+        }
+        let pending = cursor.registry.decode(&ahead);
         let mids: Vec<f64> = tops.iter().map(|top| top.mid).collect();
-        let predicted = super::predict::predict(
-            &self.pools,
-            &mut states,
-            &mids,
-            &pending,
-            self.spec.trigger_bps,
-        )?;
-        Some(predicted_trigger(&self.pools[predicted.at], &predicted))
+        let observed = super::pending::Observed::Pools(super::pending::PoolsView {
+            pools: &self.pools,
+            states,
+            mids: &mids,
+            trigger_bps: self.spec.trigger_bps,
+        });
+        let prediction = cursor.registry.predict(&observed, &pending)?;
+        Some(prediction.into_trigger())
     }
 
     /// The step at `slot`: the paper wallet at the pools' prices now, and
@@ -367,7 +360,7 @@ impl PoolReads {
         let observed = trigger(&self.pools, &self.mids, &tops, self.spec.trigger_bps, slot);
         // Read every step, so a swap is never predicted twice; an observed
         // move wins over a predicted one.
-        let predicted = self.predicted(states, &tops, slot);
+        let predicted = self.predicted(&states, &tops, slot);
         let trigger = observed.or(predicted);
         self.mids = tops.iter().map(|top| Some(top.mid)).collect();
         let is_predicted = trigger.as_ref().is_some_and(|trigger| trigger.predicted);
@@ -634,7 +627,7 @@ mod tests {
         };
         let reads = PoolReads::new(Arc::new(vec![pool]), chain, spec);
         let reads = if predicts {
-            reads.predicting(watch.clone())
+            reads.predicting(watch.clone(), Arc::default())
         } else {
             reads
         };
@@ -643,7 +636,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_deshredded_swap_is_a_predicted_trigger_and_moves_nothing_observed() {
-        use super::super::predict::tests::{compiled, swap_v2};
+        use super::super::pending::amm::tests::{compiled, swap_v2};
         let watch = Arc::new(super::super::feed::Watch::new([]));
         let (mut predicting, state) = desk(true, &watch).await;
         let (mut observing, _) = desk(false, &watch).await;
@@ -692,6 +685,6 @@ mod tests {
     async fn a_desk_that_did_not_opt_in_cannot_predict() {
         let watch = Arc::new(super::super::feed::Watch::new([]));
         let (reads, _) = desk(false, &watch).await;
-        let _ = reads.predicting(watch);
+        let _ = reads.predicting(watch, Arc::default());
     }
 }

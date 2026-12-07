@@ -121,6 +121,12 @@ pub struct Step {
     /// step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<Trigger>,
+    /// A live step woken by pending intents (`docs/rfd/0007`): the intents
+    /// that woke it, of transactions not yet executed. Kept on the host:
+    /// never in the turn protocol, and handed to a component only through
+    /// an interface that names them.
+    #[serde(skip)]
+    pub pending: Vec<crate::pending::Pending>,
 }
 
 /// The transaction a trigger step ends behind: a large swap through one
