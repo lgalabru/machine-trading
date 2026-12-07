@@ -769,6 +769,17 @@ impl Ctx {
         if !spec.shadow {
             reads = reads.funded(wallet, self.risk_authority()?);
         }
+        if pools_spec.predict_from_deshred {
+            // The plugin keeps a deshredded transaction only if it touches
+            // a watched account.
+            for pool in pools.iter() {
+                self.shared
+                    .watch
+                    .add(pool.address.to_bytes())
+                    .map_err(|e| ControlError::new(ErrorCode::StartFailed, e))?;
+            }
+            reads = reads.predicting(self.shared.watch.clone());
+        }
         let (cap, max_drawdown) = spec_limits(spec).map_err(invalid)?;
         Ok(PreparedMarket {
             cap,
@@ -3825,6 +3836,7 @@ mod tests {
             ],
             paper_base: 50.0,
             trigger_bps: 10.0,
+            predict_from_deshred: false,
         });
         spec
     }

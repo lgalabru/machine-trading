@@ -157,6 +157,9 @@ pub fn market(m: wit::Market) -> Market {
                 wit::Side::Ask => mtx_core::Side::Sell,
             },
             base: t.base,
+            // A guest is handed no mark: a predicted trigger is the host's to
+            // keep apart (`Trigger::predicted`).
+            predicted: false,
         }),
     }
 }

@@ -287,6 +287,22 @@ first one per slot, and each step's `SlotArrival.deshred_us` says how much
 sooner than the bank it came. The host only creates this notifier at its
 start, so enabling it needs a validator restart.
 
+A pool desk may opt in to predicting from it (`predict_from_deshred`, off by
+default). `live::predict` decodes each top-level Orca Whirlpool and Raydium
+CLMM `swap` and `swap_v2` on the desk's pools, quotes them in order on the
+pools' observed states with the venue's own quote math
+(`amm::State::advance` carries each swap's end price, tick and liquidity to
+the next), and leaves out a swap whose own slippage bound the quote breaks.
+The first swap that moves a pool `trigger_bps` becomes the step's trigger,
+with its signature and size, and `Trigger::predicted` set. An observed move
+wins over a predicted one. The predicted states are dropped after the step:
+the wallet, the marks, the next step's reference prices and risk admission
+read observed state only, and a strategy is handed only the signature. Known
+gaps: swaps through an aggregator are inner instructions, invisible before
+replay; a transaction may still fail or its slot be skipped; transactions of
+the step's own slot may already be in the observed read and so count twice;
+and the desk steps on its usual schedule, not on each deshredded swap.
+
 What protects funds stays outside every extension. Risk admission and the
 mandate run before any sender is called. Signing stays in mtx: senders and
 routes handle `Outgoing` and `SignedWire`, never a keypair, and can't change

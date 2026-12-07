@@ -116,6 +116,13 @@ pub struct PoolsSpec {
     /// large swap.
     #[serde(default = "default_trigger_bps")]
     pub trigger_bps: f64,
+    /// Fire the trigger early, on a direct Orca Whirlpool or Raydium CLMM
+    /// swap through one of the pools seen in the deshred feed before it
+    /// has run: the move it would make, quoted on the pool's last observed
+    /// state, marked [`Trigger::predicted`](crate::turns::Trigger). Off by
+    /// default; needs the plugin's `deshred` feed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub predict_from_deshred: bool,
 }
 
 /// Ten: past the fee band of a pair's two 4 bp pools, under the 30 bp a

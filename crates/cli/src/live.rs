@@ -584,6 +584,7 @@ fn to_request(command: LiveCommand) -> Result<Command> {
                 venues: pool,
                 paper_base,
                 trigger_bps,
+                predict_from_deshred: false,
             }),
             family,
         }),
