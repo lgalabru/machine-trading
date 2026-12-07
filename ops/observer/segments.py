@@ -16,17 +16,20 @@ import accounts
 import pagination
 
 # A segment is read whole on every start (receipt cursor, open scan), and a
-# consumer rereads the live one on every refresh: at about 21 seconds a GiB
-# of parsing, 256 MiB keeps either under ten seconds. It stays well inside
-# ARCHIVE_BYTES_MAX, which still bounds the live file between rotations.
-SEGMENT_BYTES_MAX = 256 * 1024 * 1024
-# 64 segments of 256 MiB is 16 GiB of evidence for one archive. Past it the
+# consumer that caches sealed segments rereads only the live one on each
+# refresh. Measured on a 1,073,732,168-byte archive of receipts: a full
+# parse took 21.2 s, about 20 s a GiB, so 64 MiB parses in about 1.3 s. It
+# stays well inside ARCHIVE_BYTES_MAX, which still bounds the live file.
+SEGMENT_BYTES_MAX = 64 * 1024 * 1024
+# 1,024 segments of 64 MiB is 64 GiB of evidence for one archive: about six
+# months at the 350 MB a day one busy pool's receipts grew by. Past it the
 # chain refuses to grow, as a full archive does: evidence is never dropped.
-SEGMENTS_MAX = 64
+SEGMENTS_MAX = 1024
 # Lines a single file holds at most: a 1 GiB file of 20 KiB receipts and
 # their checkpoints is about 110,000 lines.
 RECORDS_PER_FILE_MAX = 250_000
 LINE_BYTES_MAX = accounts.RESPONSE_BYTES_MAX + accounts.HEADER_BYTES_MAX
+# Six digits name every segment SEGMENTS_MAX allows, in sorting order.
 SUFFIX_DIGITS = 6
 
 

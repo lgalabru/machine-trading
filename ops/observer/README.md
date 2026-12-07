@@ -55,9 +55,10 @@ forward. Storage errors are fatal. Archives share the account observer's
 
 ### Segments
 
-A live transaction archive at or past 256 MiB is sealed between polls as a
+A live transaction archive at or past 64 MiB is sealed between polls as a
 read-only, numbered segment beside it (`<archive>.000001`, `.000002`, …, at
-most 64). The fresh live archive starts with the same manifest and a
+most 1,024). A sealed segment never changes, so a consumer can cache its
+parse keyed by its SHA-256 and reread only the live file. The fresh live archive starts with the same manifest and a
 `continuation` record: the sealed segment's name, size and SHA-256, the
 receipt cursor and slot it ended on, its last receipt's block time, the
 baseline time and the coverage it proved. An address scan still open at the
