@@ -17,6 +17,7 @@
 
 pub mod blockhash;
 pub mod bot;
+pub mod bundle;
 pub mod delivery;
 pub mod deshred;
 pub mod events;

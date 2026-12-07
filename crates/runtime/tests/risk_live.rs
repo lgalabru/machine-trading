@@ -280,6 +280,7 @@ async fn tpu_transport(
                 submission_rpc_url: None,
                 jito_submission_url: None,
                 harmonic_bundle_url: None,
+                jito_bundle_url: None,
                 priority: None,
                 routes: None,
                 sender: None,

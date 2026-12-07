@@ -92,6 +92,15 @@ struct Record {
     reservations: [Reservation; 3],
     fee_reserved_lamports: u64,
     fee_paid_lamports: Option<u64>,
+    /// The Jito tip the transaction declares, inside `fee_reserved_lamports`:
+    /// paid only if it succeeds. Absent before tipped bundles, and for any
+    /// send that doesn't tip.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    tip_lamports: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -162,8 +171,13 @@ enum Event {
         blockhash: Option<Hash>,
         #[serde(default)]
         purpose: exits::Purpose,
+        /// The lamports reserved: the network fee, plus `tip_lamports`.
         fee: u64,
         balance_lamports: u64,
+        /// Written only when the send tips, so journals without tips stay
+        /// readable by runtimes before this field.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        tip_lamports: u64,
     },
     Receipt {
         signature: String,
@@ -257,6 +271,8 @@ impl Authority {
         })))
     }
 
+    /// [`Authority::reserve_tipped`] without a tip, as tests reserve.
+    #[cfg(test)]
     fn reserve(
         &mut self,
         strategy: &str,
@@ -266,6 +282,32 @@ impl Authority {
         fee: u64,
         balance_lamports: u64,
     ) -> Result<(), String> {
+        self.reserve_tipped(
+            strategy,
+            wallet,
+            signature,
+            identity,
+            fee,
+            0,
+            balance_lamports,
+        )
+    }
+
+    /// Reserve `fee` plus the `tip` the transaction declares: both count
+    /// against every budget, and settlement consumes the tip only if the
+    /// transaction succeeded.
+    #[allow(clippy::too_many_arguments)]
+    fn reserve_tipped(
+        &mut self,
+        strategy: &str,
+        wallet: &Pubkey,
+        signature: Signature,
+        identity: impl Into<TransactionIdentity>,
+        fee: u64,
+        tip: u64,
+        balance_lamports: u64,
+    ) -> Result<(), String> {
+        let fee = fee.checked_add(tip).ok_or("fee and tip overflow")?;
         if self.state.cycles.contains_key(&wallet.to_string()) {
             return Err("inventory wallet requires inventory admission".into());
         }
@@ -299,6 +341,7 @@ impl Authority {
             purpose: identity.purpose,
             fee,
             balance_lamports,
+            tip_lamports: tip,
         })
     }
 
@@ -505,7 +548,13 @@ impl State {
                 purpose,
                 fee,
                 balance_lamports,
+                tip_lamports,
             } => {
+                if tip_lamports > fee
+                    || (tip_lamports > 0 && (atomic.is_some() || inventory.is_some()))
+                {
+                    return Err("a tip outside its fee reservation or profile".into());
+                }
                 if let Some(contract) = &atomic {
                     if inventory.is_some() || !matches!(purpose, exits::Purpose::Orders) {
                         return Err("atomic settlement conflicts with admission profile".into());
@@ -550,10 +599,12 @@ impl State {
                     },
                     fee,
                 )?;
-                self.records
+                let record = self
+                    .records
                     .get_mut(&signature.to_string())
-                    .expect("reserved signature")
-                    .atomic = atomic;
+                    .expect("reserved signature");
+                record.atomic = atomic;
+                record.tip_lamports = tip_lamports;
                 self.ensure_execution(&signature.to_string(), at_ms);
                 if let Some(cycle) = cycle {
                     self.cycles.insert(wallet.to_string(), cycle);
@@ -689,6 +740,7 @@ impl State {
                 reservations: [portfolio, wallet_reservation, strategy_reservation],
                 fee_reserved_lamports: fee,
                 fee_paid_lamports: None,
+                tip_lamports: 0,
             },
         );
         Ok(())

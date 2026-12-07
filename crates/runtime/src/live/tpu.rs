@@ -53,7 +53,7 @@ use super::{
         BundleRoute, EndpointRoute, NodeRpcRoute, RouteContext, RouteSet, SignedWire, TpuRoute,
         TransactionRoute,
     },
-    sender::{self, Followup, Outgoing, OutgoingCore, RoutePlan, RoutePolicy, SENDER_CALL_WITHIN},
+    sender::{self, Followup, Outgoing, OutgoingCore, RoutePlan, RoutePolicy},
 };
 
 /// How the runtime sends: the `tpu` member of its `control` configuration.
@@ -93,6 +93,12 @@ pub struct TpuConfig {
     /// it reverts. The bid is the transaction's priority fee; no tip is added.
     #[serde(default)]
     pub harmonic_bundle_url: Option<String>,
+    /// Opt-in Jito block-engine bundle endpoint (`/api/v1/bundles`): the
+    /// `jito_bundle` route, the only one a round trip that tips a Jito tip
+    /// account takes (`pools.bundle`). Never a route of a plan: an untipped
+    /// bundle loses every auction.
+    #[serde(default)]
+    pub jito_bundle_url: Option<String>,
     #[serde(default)]
     pub priority: Option<super::priority::Config>,
     /// The default policy's route roles; without it, the RPC flags of
@@ -115,6 +121,7 @@ impl std::fmt::Debug for TpuConfig {
             .field("independent_rpc", &self.submission_rpc_url.is_some())
             .field("jito", &self.jito_submission_url.is_some())
             .field("harmonic_bundle", &self.harmonic_bundle_url.is_some())
+            .field("jito_bundle", &self.jito_bundle_url.is_some())
             .field("priority", &self.priority.is_some())
             .field("routes", &self.routes)
             .field("sender", &self.sender)
@@ -262,6 +269,11 @@ impl Tpu {
             .as_deref()
             .map(super::submission::Endpoint::new)
             .transpose()?;
+        let jito_bundle = config
+            .jito_bundle_url
+            .as_deref()
+            .map(super::submission::Endpoint::new)
+            .transpose()?;
         let identity = match &config.identity {
             Some(path) => Some(super::read_keypair(path)?),
             None => None,
@@ -339,6 +351,7 @@ impl Tpu {
                 independent_rpc: submission_rpc,
                 jito,
                 harmonic_bundle,
+                jito_bundle,
             },
             extensions.routes,
         )?;
@@ -368,6 +381,11 @@ impl Tpu {
             .ok_or("an unsigned transaction")?;
         self.enqueue(prepare(transaction)?)?;
         Ok(signature)
+    }
+
+    /// Whether a route is configured under `transport`.
+    pub fn has_route(&self, transport: Transport) -> bool {
+        self.routes.has(transport)
     }
 
     /// Cached discovery evidence for policy adapters. No discovery RPC runs here.
@@ -420,6 +438,7 @@ struct Endpoints {
     independent_rpc: Option<super::submission::Endpoint>,
     jito: Option<super::submission::Endpoint>,
     harmonic_bundle: Option<super::submission::Endpoint>,
+    jito_bundle: Option<super::submission::Endpoint>,
 }
 
 /// How often the QUIC client's counters are logged: often enough to line a
@@ -492,6 +511,7 @@ fn routes(
         independent_rpc,
         jito,
         harmonic_bundle,
+        jito_bundle,
     } = endpoints;
     let mut routes = RouteSet::default()
         .with_builtin(Transport::Tpu, Arc::new(TpuRoute(tpu)))
@@ -516,6 +536,13 @@ fn routes(
             endpoint,
         };
         routes = routes.with_builtin(Transport::HarmonicBundle, Arc::new(route));
+    }
+    if let Some(endpoint) = jito_bundle {
+        let route = BundleRoute {
+            label: "jito_bundle",
+            endpoint,
+        };
+        routes = routes.with_builtin(Transport::JitoBundle, Arc::new(route));
     }
     for route in operator {
         routes = routes.with_operator(route)?;
@@ -698,6 +725,7 @@ impl ChainClient for TpuChainClient {
     ) -> Result<Signature, ChainError> {
         let permit = self.permit()?;
         let pending = self.pending_with_context(transaction, context)?;
+        let decided_slot = pending.feed_slot();
         let followup = pending.initial().await.map_err(ChainError::Rpc)?;
         let signature = pending.wire.signature();
         let sent_at = Instant::now();
@@ -714,6 +742,7 @@ impl ChainClient for TpuChainClient {
                 Fate::Failed { slot, error } => (false, Some(slot), Some(error.to_string())),
                 Fate::Unknown(error) => (false, None, Some(error)),
             };
+            pending.log_lateness(decided_slot, slot, landed);
             events.emit(mtx_core::events::Event::Fate {
                 strategy,
                 signature: signature.to_string(),
@@ -826,13 +855,39 @@ impl Pending {
                 "quote delivery timing");
         }
         let outgoing = Outgoing(self.clone());
-        let broadcast = self.tpu.sender_policy.broadcast(&outgoing);
-        let followup = tokio::time::timeout(SENDER_CALL_WITHIN, broadcast)
-            .await
-            .map_err(|_| format!("the sender's broadcast exceeded {SENDER_CALL_WITHIN:?}"))??;
+        let followup = sender::broadcast(
+            self.tpu.sender_policy.as_ref(),
+            &outgoing,
+            self.only_route(),
+        )
+        .await?;
         // A sender that sent on its own, not through `via`, used attempt 1.
         self.initial_attempts.fetch_max(1, Ordering::Relaxed);
         Ok(followup)
+    }
+
+    /// How many slots after the one it was decided on a send landed, and
+    /// which leader took it: the lateness a route and a leader's ingress
+    /// cost, counted per send.
+    fn log_lateness(&self, decided_slot: Option<u64>, landed_slot: Option<u64>, succeeded: bool) {
+        let (Some(decided_slot), Some(landed_slot)) = (decided_slot, landed_slot) else {
+            return;
+        };
+        let ingress = self
+            .tpu
+            .leaders
+            .context(landed_slot, 1)
+            .and_then(|context| context.ingress_at(landed_slot));
+        tracing::info!(strategy = %self.strategy, signature = %self.wire.signature(),
+            decided_slot, landed_slot, slots_late = landed_slot.saturating_sub(decided_slot),
+            succeeded, landing_ingress = ?ingress, only_route = ?self.only_route(),
+            histogram.mtx_send_slots_late = landed_slot.saturating_sub(decided_slot),
+            "a send's landing");
+    }
+
+    /// The route every attempt of this send takes, when its context forces one.
+    fn only_route(&self) -> Option<Transport> {
+        self.context.and_then(|context| context.only_route)
     }
 
     async fn watch(&self, followup: Followup) -> Fate {
@@ -976,10 +1031,13 @@ impl Delivery for Pending {
             .upgrade()
             .expect("a pending send is alive while it retries");
         let outgoing = Outgoing(me);
-        let rebroadcast = self.tpu.sender_policy.rebroadcast(&outgoing, attempt);
-        tokio::time::timeout(SENDER_CALL_WITHIN, rebroadcast)
-            .await
-            .map_err(|_| format!("the sender's rebroadcast exceeded {SENDER_CALL_WITHIN:?}"))?
+        sender::rebroadcast(
+            self.tpu.sender_policy.as_ref(),
+            &outgoing,
+            self.only_route(),
+            attempt,
+        )
+        .await
     }
 
     async fn submit_route(&self, transport: Transport, attempt: u16) -> Result<(), String> {
@@ -1203,6 +1261,7 @@ mod tests {
             submission_rpc_url: None,
             jito_submission_url: None,
             harmonic_bundle_url: None,
+            jito_bundle_url: None,
             priority: None,
             routes: None,
             sender: None,

@@ -1371,6 +1371,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
                 purpose: exits::Purpose::Orders,
                 fee: 0,
                 balance_lamports: 100,
+                tip_lamports: 0,
             })
             .unwrap();
     }
@@ -1400,6 +1401,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
             purpose: exits::Purpose::HostExit,
             fee: 3,
             balance_lamports: 100,
+            tip_lamports: 0,
         })
         .unwrap();
     assert_eq!(state.records.len(), RECORDS_MAX);
@@ -1773,4 +1775,90 @@ async fn inventory_without_expiry_cache_refuses_without_transport_or_reservation
     assert!(guard.send(&transaction(&key)).await.is_err());
     assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
     assert!(guard.authority.lock().unwrap().pending().is_empty());
+}
+
+fn tipped_receipt(
+    succeeded: bool,
+    before: u64,
+    after: u64,
+) -> mtx_core::risk::accounting::Settlement {
+    mtx_core::risk::accounting::Settlement {
+        slot: 9,
+        network_fee_lamports: 2,
+        succeeded,
+        changes: vec![mtx_core::risk::accounting::BalanceChange {
+            account: Pubkey::default().to_string(),
+            asset: mtx_core::risk::accounting::Asset::Native,
+            before,
+            after,
+        }],
+    }
+}
+
+fn reserve_tipped(
+    authority: &mut Authority,
+    signature: Signature,
+    fee: u64,
+    tip: u64,
+) -> Result<(), String> {
+    authority.reserve_tipped(
+        "first",
+        &Pubkey::default(),
+        signature,
+        [5; 32],
+        fee,
+        tip,
+        100,
+    )
+}
+
+#[test]
+fn a_tip_is_reserved_with_its_fee_and_consumed_only_when_the_send_succeeds() {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let (landed, reverted) = (signature(), signature());
+    {
+        let mut authority = authority.lock().unwrap();
+        reserve_tipped(&mut authority, landed, 2, 5).unwrap();
+        assert_eq!(
+            authority.status().unwrap().portfolio.reserved_lamports,
+            7,
+            "fee and tip"
+        );
+        authority
+            .settle_with_error(landed, tipped_receipt(true, 100, 93), None, None)
+            .unwrap();
+        assert_eq!(authority.state.portfolio.budget().committed, 7);
+        reserve_tipped(&mut authority, reverted, 2, 1).unwrap();
+        authority
+            .settle_with_error(reverted, tipped_receipt(false, 93, 91), None, None)
+            .unwrap();
+        assert_eq!(
+            authority.state.portfolio.budget().committed,
+            9,
+            "no tip on a failure"
+        );
+    }
+    drop(authority);
+    // The journal replays to the same accounting.
+    let reopened = Authority::open(config).unwrap();
+    let reopened = reopened.lock().unwrap();
+    assert_eq!(reopened.state.portfolio.budget().committed, 9);
+    assert_eq!(reopened.state.records[&landed.to_string()].tip_lamports, 5);
+}
+
+#[test]
+fn a_tip_past_the_fee_limit_or_a_mismatched_receipt_is_refused() {
+    let authority = Authority::open(config()).unwrap();
+    let mut authority = authority.lock().unwrap();
+    // The per-transaction limit is 10: fee and tip count together.
+    assert!(reserve_tipped(&mut authority, signature(), 6, 5).is_err());
+    let sent = signature();
+    reserve_tipped(&mut authority, sent, 2, 5).unwrap();
+    // Succeeded, yet the payer moved only the fee: the tip isn't accounted.
+    assert!(
+        authority
+            .settle_with_error(sent, tipped_receipt(true, 100, 98), None, None)
+            .is_err()
+    );
 }

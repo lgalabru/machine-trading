@@ -45,7 +45,7 @@ impl Authority {
         let validation = atomic_validation.map_err(str::to_string).and_then(|()| {
             self.state.settled_cycle(&key, &receipt).and_then(|_| {
                 self.state
-                    .check_receipt(&key, receipt.network_fee_lamports)
+                    .check_receipt(&key, consumed_lamports(record, &receipt)?)
                     .and_then(|()| {
                         self.state
                             .accounting
@@ -88,7 +88,8 @@ impl State {
             .accounting
             .settled(&record.wallet, &record.strategy, receipt)?;
         let digest = digest(receipt)?;
-        self.apply_receipt(signature, receipt.network_fee_lamports)?;
+        let consumed = consumed_lamports(record, receipt)?;
+        self.apply_receipt(signature, consumed)?;
         self.accounting = next;
         if let Some(cycle) = cycle {
             self.cycles.insert(wallet, cycle);
@@ -100,6 +101,36 @@ impl State {
         Ok(())
     }
 }
+/// What a settled send consumed of its reservation: its network fee, plus
+/// its tip if it tipped and succeeded. A tipped send's payer must have moved
+/// exactly that: a round trip touches native lamports only to pay them.
+fn consumed_lamports(record: &super::Record, receipt: &Settlement) -> Result<u64, String> {
+    if record.tip_lamports == 0 {
+        return Ok(receipt.network_fee_lamports);
+    }
+    let tip = if receipt.succeeded {
+        record.tip_lamports
+    } else {
+        0
+    };
+    let consumed = receipt
+        .network_fee_lamports
+        .checked_add(tip)
+        .ok_or("fee and tip overflow")?;
+    let payer = receipt
+        .changes
+        .first()
+        .filter(|change| {
+            change.account == record.wallet
+                && change.asset == mtx_core::risk::accounting::Asset::Native
+        })
+        .ok_or("a tipped receipt without its payer's native balance")?;
+    if payer.before.checked_sub(payer.after) != Some(consumed) {
+        return Err("a tipped receipt's native movement differs from its fee and tip".into());
+    }
+    Ok(consumed)
+}
+
 fn digest(receipt: &Settlement) -> Result<[u8; 32], String> {
     let bytes = serde_json::to_vec(receipt).map_err(|error| error.to_string())?;
     Ok(Sha256::digest(bytes).into())

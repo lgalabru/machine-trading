@@ -135,6 +135,7 @@ impl Authority {
             purpose: reservation.identity.purpose,
             fee: reservation.fee_lamports,
             balance_lamports: reservation.balance_lamports,
+            tip_lamports: 0,
         })?;
         self.staged_atomic.remove(&wallet);
         Ok(())

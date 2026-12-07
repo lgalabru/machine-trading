@@ -200,6 +200,9 @@ impl GuardedChain {
         fee_lamports_max: Option<u64>,
     ) -> Result<Signature, ChainError> {
         let (signature, digest) = validate_transaction(transaction, self.wallet)?;
+        // A tip is a cost like the fee: reserved with it, against the same
+        // budgets, and refused where its accounting has no profile.
+        let tip = super::super::bundle::declared_tip(transaction).map_err(refused)?;
         let identity = super::TransactionIdentity {
             purpose: self.purpose,
             digest,
@@ -222,7 +225,7 @@ impl GuardedChain {
                 transaction,
                 signature,
                 identity,
-                fee,
+                (fee, tip),
                 balance,
             )?;
             return Ok(signature);
@@ -256,7 +259,7 @@ impl GuardedChain {
             transaction,
             signature,
             identity,
-            fee,
+            (fee, tip),
             balance_lamports,
         )?;
         // No await between durable admission and invoking the transport.
@@ -269,10 +272,19 @@ impl GuardedChain {
         transaction: &VersionedTransaction,
         signature: Signature,
         identity: super::TransactionIdentity,
-        fee: u64,
+        (fee, tip): (u64, u64),
         balance: u64,
     ) -> Result<(), ChainError> {
-        if super::atomic::is_routed(transaction).map_err(refused)? {
+        let is_routed = super::atomic::is_routed(transaction).map_err(refused)?;
+        let is_cycle = authority
+            .state
+            .cycles
+            .contains_key(&self.wallet.to_string());
+        if tip > 0 && (is_routed || is_cycle) {
+            // Their receipt contracts allow the payer the network fee only.
+            return Err(refused("a tip on a routed or inventory send"));
+        }
+        if is_routed {
             return authority
                 .reserve_atomic(
                     self.wallet,
@@ -287,11 +299,7 @@ impl GuardedChain {
                 )
                 .map_err(refused);
         }
-        if authority
-            .state
-            .cycles
-            .contains_key(&self.wallet.to_string())
-        {
+        if is_cycle {
             if self.evidence.is_none() {
                 return Err(refused(
                     "inventory admission requires cached blockhash provenance",
@@ -318,12 +326,13 @@ impl GuardedChain {
             return Ok(());
         }
         authority
-            .reserve(
+            .reserve_tipped(
                 &self.strategy,
                 &self.wallet,
                 signature,
                 identity,
                 fee,
+                tip,
                 balance,
             )
             .map_err(refused)

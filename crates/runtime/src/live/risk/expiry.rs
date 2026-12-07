@@ -287,4 +287,43 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn an_expired_tipped_send_releases_its_fee_and_tip() {
+        let config = config();
+        let authority = Authority::open(config).unwrap();
+        let signature = Signature::from([8; 64]);
+        let blockhash = Hash::new_from_array([3; 32]);
+        let mut authority = authority.lock().unwrap();
+        authority
+            .reserve_tipped(
+                "first",
+                &solana_pubkey::Pubkey::default(),
+                signature,
+                TransactionIdentity {
+                    digest: [4; 32],
+                    blockhash: Some(blockhash),
+                    purpose: super::super::exits::Purpose::Orders,
+                },
+                2,
+                5,
+                100,
+            )
+            .unwrap();
+        assert_eq!(authority.status().unwrap().portfolio.reserved_lamports, 7);
+        authority.hold(true).unwrap();
+        authority
+            .persist(Event::Expired {
+                proof: proof(signature, blockhash),
+                at_ms: 1,
+            })
+            .unwrap();
+        assert_eq!(authority.state.portfolio.pending_count(), 0);
+        assert_eq!(
+            authority.state.portfolio.budget().committed,
+            0,
+            "nothing landed, nothing paid"
+        );
+        assert_eq!(authority.status().unwrap().portfolio.reserved_lamports, 0);
+    }
 }

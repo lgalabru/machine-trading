@@ -177,6 +177,7 @@ impl Authority {
             purpose: identity.purpose,
             fee,
             balance_lamports,
+            tip_lamports: 0,
         };
         self.persist(event)
     }

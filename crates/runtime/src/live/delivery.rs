@@ -117,6 +117,7 @@ pub(super) trait Delivery: Sync {
             Transport::IndependentRpc
             | Transport::Jito
             | Transport::HarmonicBundle
+            | Transport::JitoBundle
             | Transport::Operator(_) => Err("route not configured".into()),
         }
     }

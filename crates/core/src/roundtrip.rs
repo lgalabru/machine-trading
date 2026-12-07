@@ -55,6 +55,114 @@ pub struct Cost {
     pub settlement_units_max: u64,
 }
 
+/// The least tip a Jito bundle may carry: the block engine refuses bundles
+/// tipping under 1,000 lamports (Jito's low-latency sending docs,
+/// `docs.jito.wtf/lowlatencytxnsend`).
+pub const BUNDLE_TIP_LAMPORTS_MIN: u64 = 1_000;
+/// The most tip one round trip may pay: 0.01 SOL, far above what a bundle
+/// behind a small round trip needs, so a misconfigured share can't drain the
+/// wallet's fee budget in one send.
+pub const BUNDLE_TIP_LAMPORTS_MAX: u64 = 10_000_000;
+/// Basis points in a whole: a tip share is at most all of the profit.
+const BPS_PER_WHOLE: u64 = 10_000;
+/// Lamports per SOL: settlement prices are per whole native token.
+const LAMPORTS_PER_SOL: u128 = 1_000_000_000;
+
+/// How a round trip travels when it may tip: a one-transaction Jito bundle
+/// whose last instruction pays a tip account, sent only where a leader takes
+/// bundles. The bundle lands whole or not at all, so a race lost to another
+/// searcher costs nothing; the tip is paid only by a bundle that lands.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BundleDelivery {
+    /// The share of the quoted profit, after fees, offered as the tip.
+    pub tip_bps_of_profit: u16,
+    /// The tip's floor, from [`BUNDLE_TIP_LAMPORTS_MIN`].
+    pub tip_lamports_min: u64,
+    /// The tip's ceiling, up to [`BUNDLE_TIP_LAMPORTS_MAX`].
+    pub tip_lamports_max: u64,
+    /// What a candidate does when neither the current nor the next leader
+    /// takes bundles.
+    #[serde(default)]
+    pub otherwise: NonBundleLeader,
+}
+
+/// A candidate's delivery when no leader in reach takes bundles.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NonBundleLeader {
+    /// Don't send: keep the revert protection, give up the candidate.
+    #[default]
+    Skip,
+    /// Send it untipped over the strategy's usual routes, where a lost race
+    /// lands and fails for its fee.
+    Plain,
+}
+
+/// A tip, in both units it is checked in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tip {
+    pub lamports: u64,
+    /// What it costs at the conservative native price, rounded up.
+    pub settlement_units: u64,
+}
+
+impl BundleDelivery {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.tip_bps_of_profit == 0 || u64::from(self.tip_bps_of_profit) > BPS_PER_WHOLE {
+            return Err("bundle tip share must be within 1..=10000 bps of profit");
+        }
+        if self.tip_lamports_min < BUNDLE_TIP_LAMPORTS_MIN
+            || self.tip_lamports_max > BUNDLE_TIP_LAMPORTS_MAX
+            || self.tip_lamports_min > self.tip_lamports_max
+        {
+            return Err("bundle tip bounds must be within 1000..=10000000 lamports, min <= max");
+        }
+        Ok(())
+    }
+
+    /// The tip for a round trip whose quote clears its fees by
+    /// `surplus_units` (settlement units: the bounded return less the input
+    /// ceiling and the fee cost), converted at `native_price_units_max`
+    /// settlement units per SOL. Refused when paying it would leave less
+    /// than `profit_units_min`.
+    pub fn tip(
+        &self,
+        surplus_units: u64,
+        native_price_units_max: u64,
+        profit_units_min: u64,
+    ) -> Result<Tip, &'static str> {
+        self.validate()?;
+        if native_price_units_max == 0 {
+            return Err("bundle tip requires a native price");
+        }
+        let share_units = u128::from(surplus_units) * u128::from(self.tip_bps_of_profit)
+            / u128::from(BPS_PER_WHOLE);
+        // Converting at the price ceiling buys the fewest lamports a unit can:
+        // the tip never exceeds its share at the true price.
+        let share_lamports = share_units * LAMPORTS_PER_SOL / u128::from(native_price_units_max);
+        let lamports = u64::try_from(share_lamports)
+            .unwrap_or(u64::MAX)
+            .clamp(self.tip_lamports_min, self.tip_lamports_max);
+        let settlement_units = u64::try_from(
+            (u128::from(lamports) * u128::from(native_price_units_max)).div_ceil(LAMPORTS_PER_SOL),
+        )
+        .map_err(|_| "bundle tip cost overflow")?;
+        let kept = surplus_units
+            .checked_sub(settlement_units)
+            .ok_or("bundle tip exceeds the round trip's profit")?;
+        if kept < profit_units_min {
+            return Err("bundle tip leaves the round trip below its profit floor");
+        }
+        assert!((self.tip_lamports_min..=self.tip_lamports_max).contains(&lamports));
+        assert!(settlement_units + profit_units_min <= surplus_units);
+        Ok(Tip {
+            lamports,
+            settlement_units,
+        })
+    }
+}
+
 impl Policy {
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.lookup_tables.len() > 4 {
@@ -291,6 +399,71 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    fn bundle() -> BundleDelivery {
+        BundleDelivery {
+            tip_bps_of_profit: 5_000,
+            tip_lamports_min: 1_000,
+            tip_lamports_max: 100_000,
+            otherwise: NonBundleLeader::Skip,
+        }
+    }
+
+    #[test]
+    fn a_tip_is_a_share_of_profit_within_its_bounds() {
+        // 200 SOL at 6 decimals: 1 settlement unit buys 5 lamports.
+        let price = 200_000_000;
+        let tip = bundle().tip(20_000, price, 1).unwrap();
+        assert_eq!(
+            tip.lamports, 50_000,
+            "half of 20,000 units at 5 lamports each"
+        );
+        assert_eq!(tip.settlement_units, 10_000);
+        let capped = bundle().tip(1_000_000, price, 1).unwrap();
+        assert_eq!(capped.lamports, 100_000, "the ceiling holds");
+        let floored = bundle().tip(400, price, 1).unwrap();
+        assert_eq!(floored.lamports, 1_000, "the floor holds");
+        assert_eq!(floored.settlement_units, 200);
+    }
+
+    #[test]
+    fn a_tip_that_breaks_the_profit_floor_is_refused() {
+        let price = 200_000_000;
+        assert!(
+            bundle().tip(20_000, price, 10_000).is_ok(),
+            "exactly the floor"
+        );
+        assert!(bundle().tip(20_000, price, 10_001).is_err());
+        assert!(
+            bundle().tip(150, price, 1).is_err(),
+            "the floor tip exceeds the profit"
+        );
+        assert!(bundle().tip(20_000, 0, 1).is_err());
+    }
+
+    #[test]
+    fn bundle_bounds_are_validated() {
+        let mut bad = bundle();
+        bad.tip_bps_of_profit = 0;
+        assert!(bad.validate().is_err());
+        bad = bundle();
+        bad.tip_bps_of_profit = 10_001;
+        assert!(bad.validate().is_err());
+        bad = bundle();
+        bad.tip_lamports_min = 999;
+        assert!(bad.validate().is_err());
+        bad = bundle();
+        bad.tip_lamports_max = BUNDLE_TIP_LAMPORTS_MAX + 1;
+        assert!(bad.validate().is_err());
+        bad = bundle();
+        bad.tip_lamports_min = 200_000;
+        assert!(bad.validate().is_err());
+        let parsed: BundleDelivery = serde_json::from_value(serde_json::json!({
+            "tip_bps_of_profit": 5000, "tip_lamports_min": 1000, "tip_lamports_max": 100000
+        }))
+        .unwrap();
+        assert_eq!(parsed.otherwise, NonBundleLeader::Skip, "skip unless asked");
     }
 }
 

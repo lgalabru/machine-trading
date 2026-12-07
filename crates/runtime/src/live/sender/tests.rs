@@ -337,3 +337,54 @@ fn by_ingress_roles_name_known_kinds_and_configured_routes() {
         "the failing kind is named: {error}"
     );
 }
+
+#[tokio::test]
+async fn a_forced_route_carries_every_attempt_and_no_hedge() {
+    let with_bundle =
+        routes(true).with_builtin(Transport::JitoBundle, Arc::new(Answer("jito_bundle", true)));
+    let core = Core::new(with_bundle, 4);
+    // A plan that would race two hedges beside the TPU.
+    let config: RoutePlanConfig =
+        serde_json::from_str(r#"{"primary":"tpu","hedges":["rpc","jito"],"retries":["rpc"]}"#)
+            .unwrap();
+    let policy = RoutePolicy::new(
+        RoutePlan::resolve(&config, &delivery(false, true), &core.routes).unwrap(),
+    );
+    let outgoing = Outgoing(core.clone());
+    let followup = broadcast(&policy, &outgoing, Some(Transport::JitoBundle))
+        .await
+        .unwrap();
+    assert!(followup.is_none(), "nothing races beside it");
+    rebroadcast(&policy, &outgoing, Some(Transport::JitoBundle), 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        *core.sent.lock().unwrap(),
+        vec![(Transport::JitoBundle, 1), (Transport::JitoBundle, 2)]
+    );
+    // Unforced, the same plan races its hedges.
+    let core = Core::new(routes(true), 4);
+    let outgoing = Outgoing(core.clone());
+    let followup = broadcast(&policy, &outgoing, None).await.unwrap();
+    followup.expect("hedges follow").await;
+    let sent = core.sent.lock().unwrap().clone();
+    assert!(sent.contains(&(Transport::Rpc, 2)) && sent.contains(&(Transport::Jito, 3)));
+}
+
+#[test]
+fn jito_bundle_is_never_a_plan_route() {
+    let with_bundle =
+        routes(true).with_builtin(Transport::JitoBundle, Arc::new(Answer("jito_bundle", true)));
+    for plan in [
+        r#"{"primary":"jito_bundle"}"#,
+        r#"{"primary":"tpu","hedges":["jito_bundle"]}"#,
+        r#"{"primary":"tpu","retries":["jito_bundle"]}"#,
+        r#"{"primary":"tpu","by_ingress":{"jito":{"primary":"jito_bundle"}}}"#,
+    ] {
+        let config: RoutePlanConfig = serde_json::from_str(plan).unwrap();
+        assert!(
+            RoutePlan::resolve(&config, &delivery(false, true), &with_bundle).is_err(),
+            "{plan}"
+        );
+    }
+}
