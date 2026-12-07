@@ -303,6 +303,7 @@ impl Tpu {
             .max_cache_size(
                 std::num::NonZeroUsize::new(CONNECTIONS_MAX).expect("a positive constant"),
             )
+            .metric_reporter(report_client_stats)
             .build()
             .map_err(|e| format!("the TPU client: {e}"))?;
         tracing::info!(
@@ -419,6 +420,65 @@ struct Endpoints {
     independent_rpc: Option<super::submission::Endpoint>,
     jito: Option<super::submission::Endpoint>,
     harmonic_bundle: Option<super::submission::Endpoint>,
+}
+
+/// How often the QUIC client's counters are logged: often enough to line a
+/// connection failure up with a send, and silent when nothing happened.
+const CLIENT_STATS_EVERY: Duration = Duration::from_secs(10);
+
+/// Log what the QUIC client did with the packets it was handed. Queueing a
+/// packet is all a TPU attempt's "accepted" means; these counters say whether
+/// it reached a leader: sent streams, failed connections, closed streams and
+/// congestion, each reset as it is read.
+async fn report_client_stats(
+    stats: Arc<solana_tpu_client_next::SendTransactionStats>,
+    cancel: CancellationToken,
+) {
+    let mut interval = tokio::time::interval(CLIENT_STATS_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! { biased;
+            () = cancel.cancelled() => return,
+            _ = interval.tick() => {}
+        }
+        let view = stats.read_and_reset();
+        let connect_errors = view.connect_error_cids_exhausted
+            + view.connect_error_invalid_remote_address
+            + view.connect_error_other;
+        let connection_errors = view.connection_error_application_closed
+            + view.connection_error_cids_exhausted
+            + view.connection_error_connection_closed
+            + view.connection_error_locally_closed
+            + view.connection_error_reset
+            + view.connection_error_timed_out
+            + view.connection_error_transport_error
+            + view.connection_error_version_mismatch;
+        let write_errors = view.write_error_closed_stream
+            + view.write_error_connection_lost
+            + view.write_error_stopped
+            + view.write_error_zero_rtt_rejected;
+        let active = view.successfully_sent
+            + connect_errors
+            + connection_errors
+            + write_errors
+            + view.transport_congestion_events;
+        if active == 0 {
+            continue;
+        }
+        tracing::info!(
+            counter.mtx_tpu_sent = view.successfully_sent,
+            counter.mtx_tpu_connect_errors = connect_errors,
+            counter.mtx_tpu_connection_errors = connection_errors,
+            counter.mtx_tpu_write_errors = write_errors,
+            counter.mtx_tpu_congestion_events = view.transport_congestion_events,
+            connection_timed_out = view.connection_error_timed_out,
+            connection_reset = view.connection_error_reset,
+            connection_closed =
+                view.connection_error_application_closed + view.connection_error_connection_closed,
+            zero_rtt_rejected = view.write_error_zero_rtt_rejected,
+            "TPU client stats"
+        );
+    }
 }
 
 /// mtx's routes, as configured, then the operator's.
