@@ -350,6 +350,8 @@ function layout({ page, title, head, body }) {
 <meta property="og:image:height" content="640">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="${SITE}/social.png">
+<link rel="icon" href="${SITE}/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="${SITE}/favicon-32.png">
 <link rel="apple-touch-icon" href="${SITE}/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="mtx">
 <link rel="stylesheet" href="${link(page, "style.css")}">
@@ -498,6 +500,9 @@ fs.copyFileSync(path.join(here, "social.png"), path.join(out, "social.png"));
 // The icon a phone's home screen shows for the site: square and opaque, the
 // phone rounds it.
 fs.copyFileSync(path.join(here, "apple-touch-icon.png"), path.join(out, "apple-touch-icon.png"));
+// The tab's icon: the same mark, at the sizes browsers ask for.
+for (const icon of ["favicon.ico", "favicon-32.png"])
+  fs.copyFileSync(path.join(here, icon), path.join(out, icon));
 // Serve files as they are: no Jekyll processing on GitHub Pages.
 fs.writeFileSync(path.join(out, ".nojekyll"), "");
 // Pages that moved: keep their old links working.
