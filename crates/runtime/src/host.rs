@@ -12,8 +12,9 @@
 //! again, so it plays no more of the session. Its memory is capped. A
 //! component that doesn't load plays the session without trading.
 //!
-//! A component is built on `mtx:strategy@0.4.0` (`wit/strategy.wit`), or on
-//! 0.3.0 (`wit/0.3.0/strategy.wit`), 0.2.0 or 0.1.0 (`wit/0.2.0/strategy.wit`, `wit/0.1.0/strategy.wit`). All
+//! A component is built on `mtx:strategy@0.5.0` (`wit/strategy.wit`), or on
+//! 0.4.0 (`wit/0.4.0/strategy.wit`), 0.3.0 (`wit/0.3.0/strategy.wit`), 0.2.0
+//! or 0.1.0 (`wit/0.2.0/strategy.wit`, `wit/0.1.0/strategy.wit`). All
 //! play the same way: the grader reads the market into `mtx_kit::Market`,
 //! hands each version its own view of it, and plans every version's sheet
 //! with `mtx_kit::plan_sheet`. A 0.2.0 sheet is a 0.3.0 sheet without atomic
@@ -38,11 +39,21 @@ use wasmtime_wasi::{
 
 use crate::Error;
 
-/// `mtx:strategy@0.4.0`, the kit's.
-pub mod v4 {
+/// `mtx:strategy@0.5.0`, the kit's.
+pub mod v5 {
     wasmtime::component::bindgen!({
         world: "strategy",
         path: "../kit/wit/strategy.wit",
+        imports: { default: async },
+        exports: { default: async },
+    });
+}
+
+/// `mtx:strategy@0.4.0`, before pending intents.
+pub mod v4 {
+    wasmtime::component::bindgen!({
+        world: "strategy",
+        path: "../kit/wit/0.4.0/strategy.wit",
         imports: { default: async },
         exports: { default: async },
     });
@@ -433,6 +444,29 @@ impl<R: RawSend> Host<R> {
     }
 }
 
+impl<R: RawSend> v5::mtx::strategy::types::Host for Host<R> {}
+
+impl<R: RawSend> v5::StrategyImports for Host<R> {
+    async fn log(&mut self, line: String) {
+        Host::log(self, line)
+    }
+
+    async fn rpc(&mut self, method: String, params: String) -> std::result::Result<String, String> {
+        Host::rpc(self, method, params).await
+    }
+
+    async fn send(
+        &mut self,
+        tx: v5::mtx::strategy::types::RawTransaction,
+    ) -> std::result::Result<v5::mtx::strategy::types::RawReceipt, String> {
+        let receipt = Host::send(self, wit5::raw_transaction(tx)).await?;
+        Ok(v5::mtx::strategy::types::RawReceipt {
+            id: receipt.id,
+            fresh_signers: receipt.fresh_signers,
+        })
+    }
+}
+
 impl<R: RawSend> v4::mtx::strategy::types::Host for Host<R> {}
 
 impl<R: RawSend> v4::StrategyImports for Host<R> {
@@ -551,6 +585,7 @@ pub enum Outcome<T> {
 
 /// The world a component was built on, and its instance.
 enum Bindings {
+    V5(v5::Strategy),
     V4(v4::Strategy),
     V3(v3::Strategy),
     V2(v2::Strategy),
@@ -559,6 +594,7 @@ enum Bindings {
 
 /// A component checked against a world, not yet instantiated.
 enum Pre<R: RawSend> {
+    V5(v5::StrategyPre<Host<R>>),
     V4(v4::StrategyPre<Host<R>>),
     V3(v3::StrategyPre<Host<R>>),
     V2(v2::StrategyPre<Host<R>>),
@@ -626,6 +662,8 @@ impl<R: RawSend> WasmStrategy<R> {
             add(&mut linker)?;
             Ok::<_, wasmtime::Error>(linker)
         };
+        let v5_linker = linker(|l| v5::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))
+            .map_err(wasm_error)?;
         let v4_linker = linker(|l| v4::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))
             .map_err(wasm_error)?;
         let v3_linker = linker(|l| v3::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))
@@ -637,27 +675,33 @@ impl<R: RawSend> WasmStrategy<R> {
         // Which world it was built on: the newest whose imports and exports
         // type-check, before any of its code runs. A component that fits
         // none is refused with the newest world's reason.
-        let pre = match v4_linker
+        let newest = v5_linker
             .instantiate_pre(&component)
-            .and_then(v4::StrategyPre::new)
-        {
-            Ok(v4) => Pre::V4(v4),
-            Err(v4_error) => match v3_linker
+            .and_then(v5::StrategyPre::new);
+        let pre = match newest {
+            Ok(v5) => Pre::V5(v5),
+            Err(v5_error) => match v4_linker
                 .instantiate_pre(&component)
-                .and_then(v3::StrategyPre::new)
+                .and_then(v4::StrategyPre::new)
             {
-                Ok(v3) => Pre::V3(v3),
-                Err(_) => match v2_linker
+                Ok(v4) => Pre::V4(v4),
+                Err(_) => match v3_linker
                     .instantiate_pre(&component)
-                    .and_then(v2::StrategyPre::new)
+                    .and_then(v3::StrategyPre::new)
                 {
-                    Ok(v2) => Pre::V2(v2),
-                    Err(_) => Pre::V1(
-                        v1_linker
-                            .instantiate_pre(&component)
-                            .and_then(v1::StrategyPre::new)
-                            .map_err(|_| wasm_error(v4_error))?,
-                    ),
+                    Ok(v3) => Pre::V3(v3),
+                    Err(_) => match v2_linker
+                        .instantiate_pre(&component)
+                        .and_then(v2::StrategyPre::new)
+                    {
+                        Ok(v2) => Pre::V2(v2),
+                        Err(_) => Pre::V1(
+                            v1_linker
+                                .instantiate_pre(&component)
+                                .and_then(v1::StrategyPre::new)
+                                .map_err(|_| wasm_error(v5_error))?,
+                        ),
+                    },
                 },
             },
         };
@@ -699,6 +743,9 @@ impl<R: RawSend> WasmStrategy<R> {
         let mut this_fuel = session_fuel.min(FUEL_PER_CALL);
         store.set_fuel(this_fuel).map_err(wasm_error)?;
         let strategy = match pre {
+            Pre::V5(v5) => {
+                Bindings::V5(v5.instantiate_async(&mut store).await.map_err(wasm_error)?)
+            }
             Pre::V4(v4) => {
                 Bindings::V4(v4.instantiate_async(&mut store).await.map_err(wasm_error)?)
             }
@@ -727,9 +774,10 @@ impl<R: RawSend> WasmStrategy<R> {
         })
     }
 
-    /// The world the component was built on, from `0.1.0` through `0.4.0`.
+    /// The world the component was built on, from `0.1.0` through `0.5.0`.
     pub fn interface(&self) -> &'static str {
         match self.strategy {
+            Bindings::V5(_) => "0.5.0",
             Bindings::V4(_) => "0.4.0",
             Bindings::V3(_) => "0.3.0",
             Bindings::V2(_) => "0.2.0",
@@ -822,6 +870,10 @@ impl<R: RawSend> WasmStrategy<R> {
         };
         let timer = self.arm();
         let result = match &self.strategy {
+            Bindings::V5(s) => {
+                s.call_start(&mut self.store, &wit5::session(session, mandate))
+                    .await
+            }
             Bindings::V4(s) => {
                 s.call_start(&mut self.store, &wit4::session(session, mandate))
                     .await
@@ -855,6 +907,10 @@ impl<R: RawSend> WasmStrategy<R> {
         }
         let timer = self.arm();
         let result = match &self.strategy {
+            Bindings::V5(s) => s
+                .call_step(&mut self.store, &wit5::market(market))
+                .await
+                .map(|r| r.map(|intents| intents.into_iter().map(wit5::line).collect())),
             Bindings::V4(s) => s
                 .call_step(&mut self.store, &wit4::market(market))
                 .await
@@ -894,6 +950,10 @@ impl<R: RawSend> WasmStrategy<R> {
         }
         let timer = self.arm();
         let result = match &self.strategy {
+            Bindings::V5(s) => {
+                let last = last.map(wit5::market);
+                s.call_end(&mut self.store, last.as_ref()).await
+            }
             Bindings::V4(s) => {
                 let last = last.map(wit4::market);
                 s.call_end(&mut self.store, last.as_ref()).await
@@ -922,14 +982,16 @@ impl<R: RawSend> WasmStrategy<R> {
 /// drift. What a later version added comes in as match arms: `orders` turns
 /// the kit's newer actions into the world's planned orders (or returns
 /// `None`, for a world that can't say them), `actions` the world's newer
-/// actions into the kit's intents, `atomic` reads a line's atomic id, and
-/// `trigger` (from 0.3.0) gives the market a trigger step's trigger.
+/// actions into the kit's intents, `atomic` reads a line's atomic id,
+/// `trigger` (from 0.3.0) gives the market a trigger step's trigger, and
+/// `pending` (from 0.5.0) a woken step's pending intents.
 macro_rules! since_0_2_0 {
     (
         orders: { $($orders:tt)* },
         actions: { $($actions:tt)* },
         atomic: $atomic:expr
-        $(, trigger: $trigger:expr)? $(,)?
+        $(, trigger: $trigger:expr)?
+        $(, pending: $pending:expr)? $(,)?
     ) => {
         use mtx_kit::{
             Action, AmountUnit, Intent, LineOptions, LiquidityShape, Market, InterfaceKind, PriceRange,
@@ -1283,6 +1345,7 @@ macro_rules! since_0_2_0 {
                     leaders: f.leaders.clone(),
                 }),
                 $(trigger: ($trigger)(m),)?
+                $(pending: ($pending)(m),)?
             }
         }
 
@@ -1467,7 +1530,106 @@ macro_rules! since_0_2_0 {
     };
 }
 
-/// `mtx:strategy@0.4.0`'s side of the kit's types.
+/// `mtx:strategy@0.5.0`'s side of the kit's types.
+mod wit5 {
+    use super::v5::mtx::strategy::types as w;
+
+    since_0_2_0! {
+        orders: {
+            Action::Cycle { quote_id } => w::Order::Cycle(quote_id.clone()),
+            &Action::Lending(mtx_kit::LendingAction::Flash { amount }) => w::Order::Flash(amount),
+            Action::Lending(mtx_kit::LendingAction::PushPrice) => w::Order::PushPrice,
+        },
+        actions: {
+            w::Action::Cycle(quote_id) => Intent::Cycle { quote_id },
+            w::Action::Flash(amount) => Intent::Flash { amount },
+            w::Action::PushPrice => Intent::PushPrice,
+        },
+        atomic: |tx: &w::TxOptions| tx.atomic,
+        trigger: |m: &Market| m.trigger.as_ref().map(|t| w::Trigger {
+            signature: t.signature.clone(),
+            slot: t.slot,
+            venue: t.market.clone(),
+            side: match t.side {
+                mtx_core::Side::Buy => w::Side::Bid,
+                mtx_core::Side::Sell => w::Side::Ask,
+            },
+            base: t.base,
+            predicted: t.predicted,
+        }),
+        pending: |m: &Market| m.pending.iter().map(pending).collect(),
+    }
+
+    /// A pending intent as the world names it: addresses and signatures in
+    /// base58.
+    pub fn pending(p: &mtx_core::pending::Pending) -> w::PendingIntent {
+        use mtx_core::pending as core;
+        let text = |address: &mtx_core::feed::Address| {
+            solana_pubkey::Pubkey::new_from_array(*address).to_string()
+        };
+        let intent = match &p.intent {
+            core::Intent::Swap(s) => w::IntentKind::Swap(w::PendingSwap {
+                venue: text(&s.venue),
+                pool: text(&s.pool),
+                direction: match &s.direction {
+                    core::SwapDirection::BaseIn => w::SwapDirection::BaseIn,
+                    core::SwapDirection::QuoteIn => w::SwapDirection::QuoteIn,
+                    core::SwapDirection::PaysInto(vault) => w::SwapDirection::PaysInto(text(vault)),
+                },
+                amount: s.amount,
+                limit: s.limit,
+                exact_in: s.exact_in,
+            }),
+            core::Intent::BookOrder(o) => w::IntentKind::BookOrder(w::PendingBookOrder {
+                venue: text(&o.venue),
+                market: text(&o.market),
+                side: match o.side {
+                    mtx_core::Side::Buy => w::Side::Bid,
+                    mtx_core::Side::Sell => w::Side::Ask,
+                },
+                price_ticks: o.price_ticks,
+                size_lots: o.size_lots,
+                action: match o.action {
+                    core::OrderAction::Place => w::OrderAction::Place,
+                    core::OrderAction::Take => w::OrderAction::Take,
+                    core::OrderAction::CancelAll => w::OrderAction::CancelAll,
+                },
+            }),
+            core::Intent::OracleUpdate(u) => w::IntentKind::OracleUpdate(w::PendingOracleUpdate {
+                venue: text(&u.venue),
+                feed: text(&u.feed),
+                price: u.price,
+                confidence: u.confidence,
+                exponent: u.exponent,
+            }),
+            core::Intent::LiquidityChange(c) => {
+                w::IntentKind::LiquidityChange(w::PendingLiquidityChange {
+                    venue: text(&c.venue),
+                    pool: text(&c.pool),
+                    delta: c.delta.to_string(),
+                })
+            }
+            core::Intent::TokenTransfer(t) => {
+                w::IntentKind::TokenTransfer(w::PendingTokenTransfer {
+                    program: text(&t.program),
+                    mint: t.mint.as_ref().map(text),
+                    source: text(&t.from),
+                    destination: text(&t.to),
+                    amount: t.amount,
+                })
+            }
+        };
+        w::PendingIntent {
+            signature: solana_transaction::Signature::from(p.signature).to_string(),
+            slot: p.slot,
+            instruction: p.instruction,
+            intent,
+        }
+    }
+}
+
+/// `mtx:strategy@0.4.0`'s side of the kit's types: 0.5.0 without pending
+/// intents, and its trigger without the predicted flag.
 mod wit4 {
     use super::v4::mtx::strategy::types as w;
 
@@ -1746,15 +1908,14 @@ mod tests {
         .unwrap()
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn version_three_component_remains_compatible() {
+    /// A frozen starter component, decompressed into a file.
+    fn frozen(compressed: &[u8]) -> tempfile::NamedTempFile {
         use std::io::Read;
 
-        // The frozen starter is under 1 MiB; reject a corrupt fixture before
-        // allocating unbounded decompressed bytes.
+        // The frozen starters are under 1 MiB; reject a corrupt fixture
+        // before allocating unbounded decompressed bytes.
         const COMPONENT_BYTES_MAX: u64 = 1024 * 1024;
-        let compressed = include_bytes!("../tests/fixtures/starter-v3.wasm.gz");
-        let decoder = flate2::read::GzDecoder::new(compressed.as_slice());
+        let decoder = flate2::read::GzDecoder::new(compressed);
         let mut bytes = Vec::new();
         decoder
             .take(COMPONENT_BYTES_MAX + 1)
@@ -1763,17 +1924,116 @@ mod tests {
         assert!(bytes.len() <= COMPONENT_BYTES_MAX as usize);
         let mut file = tempfile::NamedTempFile::new().unwrap();
         file.write_all(&bytes).unwrap();
+        file
+    }
+
+    /// A frozen starter of `interface` loads as that interface and plays a
+    /// step through the current host, on a market with what newer
+    /// interfaces add (a predicted trigger, pending intents).
+    async fn plays_frozen(compressed: &[u8], interface: &str) {
+        let file = frozen(compressed);
         let log = Shared::default();
         let mut strategy = load(file.path(), &log).await;
-        assert_eq!(strategy.interface(), "0.3.0");
+        assert_eq!(strategy.interface(), interface);
         let session = session(mtx_core::Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0));
         assert!(matches!(strategy.start(&session).await, Outcome::Done(())));
-        let Outcome::Done(lines) = strategy.step(&market(0, 100.0, 0.0)).await else {
-            panic!("version three starter trapped")
+        let woken = mtx_kit::Market {
+            trigger: Some(predicted_trigger()),
+            pending: vec![pending_swap()],
+            ..market(0, 100.0, 0.0)
+        };
+        let Outcome::Done(lines) = strategy.step(&woken).await else {
+            panic!("the {interface} starter trapped")
         };
         assert!(lines.is_empty());
         assert!(strategy.raw_sends().is_empty());
         assert!(matches!(strategy.end(None).await, Outcome::Done(())));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn version_three_component_remains_compatible() {
+        plays_frozen(
+            include_bytes!("../tests/fixtures/starter-v3.wasm.gz"),
+            "0.3.0",
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn version_four_component_remains_compatible() {
+        plays_frozen(
+            include_bytes!("../tests/fixtures/starter-v4.wasm.gz"),
+            "0.4.0",
+        )
+        .await;
+    }
+
+    fn predicted_trigger() -> mtx_core::turns::Trigger {
+        mtx_core::turns::Trigger {
+            signature: solana_transaction::Signature::from([3; 64]).to_string(),
+            slot: 9,
+            market: "orca:amm:pool".into(),
+            side: mtx_core::Side::Sell,
+            base: 200.0,
+            predicted: true,
+        }
+    }
+
+    fn pending_swap() -> mtx_core::pending::Pending {
+        mtx_core::pending::Pending {
+            slot: 9,
+            signature: [3; 64],
+            instruction: 1,
+            intent: mtx_core::pending::Intent::Swap(mtx_core::pending::Swap {
+                venue: [1; 32],
+                pool: [2; 32],
+                direction: mtx_core::pending::SwapDirection::PaysInto([4; 32]),
+                amount: 5,
+                limit: 6,
+                exact_in: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn version_five_hands_over_pending_intents_and_the_predicted_flag() {
+        use super::v5::mtx::strategy::types as w;
+        let woken = mtx_kit::Market {
+            trigger: Some(predicted_trigger()),
+            pending: vec![pending_swap()],
+            ..market(0, 100.0, 0.0)
+        };
+        let handed = wit5::market(&woken);
+        assert!(handed.trigger.expect("a trigger").predicted);
+        assert_eq!(handed.pending.len(), 1);
+        let intent = &handed.pending[0];
+        assert_eq!(
+            (intent.slot, intent.instruction, intent.signature.as_str()),
+            (
+                9,
+                1,
+                solana_transaction::Signature::from([3; 64])
+                    .to_string()
+                    .as_str()
+            )
+        );
+        let w::IntentKind::Swap(swap) = &intent.intent else {
+            panic!("a swap")
+        };
+        assert_eq!(
+            swap.pool,
+            solana_pubkey::Pubkey::new_from_array([2; 32]).to_string()
+        );
+        assert_eq!((swap.amount, swap.limit, swap.exact_in), (5, 6, false));
+        assert!(matches!(&swap.direction, w::SwapDirection::PaysInto(vault)
+            if *vault == solana_pubkey::Pubkey::new_from_array([4; 32]).to_string()));
+        // An older world has no field for either: its market is the same as
+        // a step that wasn't woken.
+        let plain = wit4::market(&mtx_kit::Market {
+            trigger: Some(predicted_trigger()),
+            ..market(0, 100.0, 0.0)
+        });
+        assert_eq!(plain.trigger.expect("a trigger").base, 200.0);
     }
 
     fn limited_store() -> (Engine, Store<Limits>) {
@@ -1875,7 +2135,7 @@ mod tests {
             let interface = if var == "MTX_TEST_WASM_V1" {
                 "0.1.0"
             } else {
-                "0.4.0"
+                "0.5.0"
             };
             assert_eq!(strategy.interface(), interface, "{var}");
             let mandate = mtx_core::Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0);
@@ -2066,7 +2326,7 @@ mod tests {
         let path = PathBuf::from(std::env::var("MTX_TEST_PROBE_WASM").unwrap());
         let log = Shared::default();
         let mut strategy = load(&path, &log).await;
-        assert_eq!(strategy.interface(), "0.4.0");
+        assert_eq!(strategy.interface(), "0.5.0");
         let session = session(mtx_core::Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0));
         assert!(matches!(strategy.start(&session).await, Outcome::Done(())));
         let Outcome::Done(lines) = strategy.step(&market(5, 100.0, 0.0)).await else {
@@ -2088,7 +2348,7 @@ mod tests {
         let path = PathBuf::from(std::env::var("MTX_TEST_PROBE_WASM").unwrap());
         let log = Shared::default();
         let mut strategy = load(&path, &log).await;
-        assert_eq!(strategy.interface(), "0.4.0");
+        assert_eq!(strategy.interface(), "0.5.0");
         let mut mandate = mtx_core::Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0);
         mandate
             .universe

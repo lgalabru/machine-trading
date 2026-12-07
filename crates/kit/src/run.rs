@@ -191,6 +191,8 @@ async fn session<S: Strategy>(mut strategy: S) -> BotResult {
             notes: std::mem::take(&mut notes),
             fees: None,
             trigger: step.trigger,
+            // The turn protocol carries none: only a live host's woken step.
+            pending: step.pending,
         };
         let mut orders = Orders::new();
         match strategy.step(&market, &mut orders) {

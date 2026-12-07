@@ -26,12 +26,21 @@ research evidence. Neither authorizes live funds or proves a held-out score.
 
 ## Component interface compatibility
 
-The current world is `mtx:strategy@0.4.0`. Its cycle intent names a bounded,
-immutable host quote digest; it cannot carry arbitrary instructions or override
-transaction options. Hosts retain the `0.3.0`, `0.2.0` and `0.1.0` worlds and
-select a matching interface before running component code. Older worlds never
-receive a cycle as a different order kind. Unsupported seats refuse the action.
-The public WIT probe exercises the cycle through the actual component boundary.
+The current world is `mtx:strategy@0.5.0`. It adds pending intents to the
+market (`market.pending`, the intents that woke a live step, see *Pending
+intents*) and `trigger.predicted`, so a component can tell a trigger quoted
+from a transaction not yet executed from an observed one. A host fills both
+only for a strategy that opted in (`pending` in its `add`, or
+`predict_from_deshred` on a pool desk); every other step has none. 0.4.0's
+cycle intent names a bounded, immutable host quote digest; it cannot carry
+arbitrary instructions or override transaction options. Hosts retain the
+`0.4.0`, `0.3.0`, `0.2.0` and `0.1.0` worlds and select the newest matching
+interface before running component code; an older world gets neither pending
+field. Older worlds never receive a cycle as a different order kind.
+Unsupported seats refuse the action. The public WIT probe exercises the cycle
+through the actual component boundary, and frozen 0.3.0 and 0.4.0 starters
+(`crates/runtime/tests/fixtures`) play a woken, predicted step through the
+current host.
 
 ## Evaluation and promotion
 
@@ -361,7 +370,8 @@ reference prices.** Decoders see bytes; predictors get a shared borrow of
 observed state and advance private copies dropped when they return; the
 only output is a trigger marked predicted and the intents themselves. The
 wallet, the marks, the next step's reference prices and risk admission read
-observed state only, and a strategy is handed only the trigger's signature.
+observed state only. A strategy sees the trigger's signature, side and size,
+`predicted` from 0.5.0 on, and the intents themselves.
 
 Operators register decoders, predictors and filters through `Extensions`
 (`decoder`, `predictor`, `wake_filter`), at most 8, 4 and 4. An operator's
@@ -370,7 +380,8 @@ the first decoder to claim a program owns it.
 
 Families today: a pool desk can wake on `swap` and get the AMM predictor's
 trigger. Any other strategy can wake on a declared kind that has a decoder;
-its woken step carries no trigger until its family has a predicted view.
+its woken step carries the intents (`mtx:strategy@0.5.0`'s `market.pending`)
+and no trigger until its family has a predicted view.
 Known gaps: swaps through an aggregator are inner instructions, invisible
 before replay; a transaction may still fail or its slot be skipped;
 transactions of the step's own slot may already be in the observed read and

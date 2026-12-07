@@ -26,7 +26,14 @@
 /// 0.1.0 component, and hands each its own version's market.
 /// 0.4.0 adds cycle intents identified by an immutable host quote digest.
 /// The host owns simulation, transaction construction, fees and risk admission.
-package mtx:strategy@0.4.0;
+///
+/// 0.5.0 keeps 0.4.0's fields and meanings, and adds pending intents
+/// (`docs/rfd/0007`): on a live step woken by a transaction seen before
+/// replay, what it asks for (`market.pending`), and whether the step's
+/// trigger was predicted from one rather than observed
+/// (`trigger.predicted`). A host fills them only for a strategy that opted
+/// in; every other step has none.
+package mtx:strategy@0.5.0;
 
 interface types {
   /// The session, as `start` sees it.
@@ -296,6 +303,10 @@ interface types {
     /// has landed, its slot is still open, and what the strategy sends now
     /// competes for the rest of that slot. None on every other step.
     trigger: option<trigger>,
+    /// On a live step woken by pending intents, the intents that woke it,
+    /// in the order their transactions were seen: none executed yet, any
+    /// may fail, and its slot may be skipped. Empty on every other step.
+    pending: list<pending-intent>,
   }
 
   /// The transaction a trigger step ends behind: a large swap through one
@@ -310,6 +321,92 @@ interface types {
     side: side,
     /// Its size, in base units.
     base: f64,
+    /// Seen before replay and quoted on the pool's last observed state,
+    /// not observed: it may yet fail, and the move it names is a model's.
+    predicted: bool,
+  }
+
+  /// What one top-level instruction of a transaction not yet executed asks
+  /// for. Addresses and signatures are base58.
+  record pending-intent {
+    signature: string,
+    /// The slot whose shreds carried it.
+    slot: u64,
+    /// The instruction's place in its transaction.
+    instruction: u8,
+    intent: intent-kind,
+  }
+
+  variant intent-kind {
+    swap(pending-swap),
+    book-order(pending-book-order),
+    oracle-update(pending-oracle-update),
+    liquidity-change(pending-liquidity-change),
+    token-transfer(pending-token-transfer),
+  }
+
+  /// A trade against a pool's curve.
+  record pending-swap {
+    /// The pool's program.
+    venue: string,
+    pool: string,
+    direction: swap-direction,
+    /// Atoms in for exact in, out for exact out.
+    amount: u64,
+    /// The least it takes out (exact in) or the most it pays in.
+    limit: u64,
+    exact-in: bool,
+  }
+
+  variant swap-direction {
+    /// It pays the pool's first token in.
+    base-in,
+    /// It pays the pool's second token in.
+    quote-in,
+    /// It names the vault it pays into.
+    pays-into(string),
+  }
+
+  /// An order to a central limit order book.
+  record pending-book-order {
+    venue: string,
+    market: string,
+    side: side,
+    /// In the book's ticks; none for a taking order with no limit or a
+    /// cancel.
+    price-ticks: option<u64>,
+    /// In base lots; 0 for a cancel.
+    size-lots: u64,
+    action: order-action,
+  }
+
+  enum order-action { place, take, cancel-all }
+
+  /// A new price for an oracle feed: `price * 10^exponent`.
+  record pending-oracle-update {
+    venue: string,
+    feed: string,
+    price: s64,
+    confidence: u64,
+    exponent: s32,
+  }
+
+  /// Liquidity added to or taken from a pool.
+  record pending-liquidity-change {
+    venue: string,
+    pool: string,
+    /// In the pool's liquidity units, as a decimal integer: negative takes.
+    delta: string,
+  }
+
+  /// Tokens moved between two token accounts.
+  record pending-token-transfer {
+    program: string,
+    /// Named only by a checked transfer.
+    mint: option<string>,
+    source: string,
+    destination: string,
+    amount: u64,
   }
 
   enum side { bid, ask }

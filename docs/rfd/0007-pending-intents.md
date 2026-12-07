@@ -126,7 +126,8 @@ reference prices are the same with prediction on and off.
 
 `mtx:strategy@0.5.0` adds the step's pending intents and the trigger's
 `predicted` flag to the market a component reads. The host keeps instantiating
-0.1.0 through 0.4.0 components unchanged, and only fills the new fields for a
+0.1.0 through 0.4.0 components unchanged (frozen 0.3.0 and 0.4.0 starters
+prove it), and only fills the new fields for a
 strategy whose spec opted in.
 
 ## Open questions

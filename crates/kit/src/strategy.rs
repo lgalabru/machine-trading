@@ -602,6 +602,11 @@ pub struct Market {
     /// competes for the rest of that slot (ADR 0004). `None` on every other
     /// step.
     pub trigger: Option<mtx_core::turns::Trigger>,
+    /// On a live step woken by pending intents (`docs/rfd/0007`), the
+    /// intents that woke it: transactions seen before replay, none executed
+    /// yet. Empty on every other step, and for a strategy that didn't opt
+    /// in.
+    pub pending: Vec<mtx_core::pending::Pending>,
 }
 
 /// A venue at one step.

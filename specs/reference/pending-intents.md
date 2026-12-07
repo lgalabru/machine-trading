@@ -53,7 +53,12 @@ What each family can use today:
 | Family | Wake on | Predicted view |
 | --- | --- | --- |
 | Pool desks (backrun, inventory) | `swap` on their pools | the AMM predictor's trigger |
-| Any other strategy | any declared kind with a decoder | none yet: a woken step carries its intents, which reach a component through `mtx:strategy@0.5.0` |
+| Any other strategy | any declared kind with a decoder | none yet: a woken step carries its intents |
+
+A component built on `mtx:strategy@0.5.0` reads the intents that woke its
+step as `market.pending` (`mtx_kit::Market::pending` in Rust) and whether
+the trigger was predicted as `trigger.predicted`. Components built on 0.4.0
+and earlier keep loading and get neither.
 
 ## Write a decoder
 

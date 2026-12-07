@@ -357,8 +357,9 @@ the code, a person reads the error. A code a newer runtime adds reads as
   (optional) names an operator's wake filter by its label in place of
   mtx's. The step event says `"woken": true`. A woken step on a pool desk
   that predicts (`predict_from_deshred`) carries the predicted trigger;
-  on any other strategy it carries no trigger, and its intents reach a
-  component through `mtx:strategy@0.5.0` once that interface ships. Off
+  on any other strategy it carries no trigger. A component built on
+  `mtx:strategy@0.5.0` gets the intents as `market.pending` and the
+  trigger's `predicted` flag; an older one gets neither. Off
   when absent; an unknown kind, an address that isn't one or a filter no
   one registered is refused (`invalid`).
 - `upgrade` swaps a strategy's component for a new build, with no restart

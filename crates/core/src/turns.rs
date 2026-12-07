@@ -147,8 +147,8 @@ pub struct Trigger {
     /// Whether the transaction has only been seen before replay (a live
     /// pool desk's deshred feed, `docs/adr/0003-strategy-lifecycle.md`):
     /// it may yet fail or its slot be skipped, and the move it names is a
-    /// quote on the pool's last observed state, not an observation. Kept
-    /// on the host; a strategy is handed the signature only.
+    /// quote on the pool's last observed state, not an observation. A
+    /// component sees it from `mtx:strategy@0.5.0` on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub predicted: bool,
 }
