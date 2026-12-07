@@ -358,12 +358,33 @@ impl GuardedChain {
                     .map_err(|_| refused("invalid reserved wallet"))?;
                 let settlement =
                     mtx_kit::chain::accounting::settlement(&receipt, wallet).map_err(refused)?;
+                let failure = receipt_failure(receipt.error.as_ref(), &receipt.logs);
                 authority
-                    .settle_with_error(signature, settlement, receipt.error.map(|e| e.to_string()))
+                    .settle_with_error(
+                        signature,
+                        settlement,
+                        receipt.error.map(|e| e.to_string()),
+                        failure,
+                    )
                     .map_err(refused)?;
             }
         }
         Ok(())
+    }
+}
+
+/// A receipt's custom program error, read with its logs: none for success or
+/// for a failure that isn't one instruction's custom error.
+fn receipt_failure(
+    error: Option<&solana_transaction::TransactionError>,
+    logs: &[String],
+) -> Option<mtx_core::failure::Failure> {
+    use solana_transaction::{InstructionError, TransactionError};
+    match error? {
+        TransactionError::InstructionError(index, InstructionError::Custom(code)) => {
+            Some(mtx_core::failure::read(*index, *code, logs))
+        }
+        _ => None,
     }
 }
 
@@ -616,5 +637,33 @@ mod quote_fee_tests {
         assert!(check_quote_fee(5000, Some(5000)).is_ok());
         assert!(check_quote_fee(5001, Some(5000)).is_err());
         assert!(check_quote_fee(5001, None).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_one_instruction_s_custom_error_is_decoded() {
+        use solana_transaction::{InstructionError, TransactionError};
+        let logs = vec![format!(
+            "Program {} invoke [1]",
+            mtx_core::failure::RAYDIUM_CLMM
+        )];
+        let custom = TransactionError::InstructionError(0, InstructionError::Custom(6018));
+        let failure = receipt_failure(Some(&custom), &logs).unwrap();
+        assert_eq!((failure.instruction, failure.code), (0, 6018));
+        assert_eq!(
+            failure.program.as_deref(),
+            Some(mtx_core::failure::RAYDIUM_CLMM)
+        );
+        assert!(
+            receipt_failure(None, &logs).is_none(),
+            "success has no failure"
+        );
+        let other = TransactionError::InstructionError(0, InstructionError::InvalidArgument);
+        assert!(receipt_failure(Some(&other), &logs).is_none());
+        assert!(receipt_failure(Some(&TransactionError::AccountNotFound), &logs).is_none());
     }
 }

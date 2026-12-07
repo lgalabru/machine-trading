@@ -174,6 +174,10 @@ enum Event {
         at_ms: u64,
         #[serde(default)]
         error: Option<String>,
+        /// The decoded failure; written only when there is one, so a journal
+        /// without failures stays readable by runtimes before this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failure: Option<mtx_core::failure::Failure>,
         signature: String,
         receipt: mtx_core::risk::accounting::Settlement,
     },
@@ -574,9 +578,10 @@ impl State {
                 receipt,
                 at_ms,
                 error,
+                failure,
             } => {
                 self.apply_settlement(&signature, &receipt)?;
-                self.execution_settled(&signature, &receipt, at_ms, error);
+                self.execution_settled(&signature, &receipt, at_ms, error, failure);
                 Ok(())
             }
             Event::Hold { held } => {
