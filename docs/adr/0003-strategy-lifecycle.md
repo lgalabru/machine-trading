@@ -201,8 +201,32 @@ adds Jito's single-transaction proxy to that initial race. Every route consumes
 one attempt, with unique attempt numbers and unchanged signed bytes. Responses
 are bounded, redirects refused and returned signatures checked. This is not a
 bundle auction implementation: no tip is inserted, and a Jito rejection remains
-a rejection. Enabling a paid bundle experiment requires separately authorized
-tip construction and accounting; the ordinary proxy makes no auction promise.
+a rejection; the ordinary proxy makes no auction promise.
+
+A pool desk may instead send its round trips as tipped Jito bundles
+(`pools.bundle`, `live::bundle`). The reason is revert protection: a round
+trip that loses the race to another searcher lands and fails for its fee over
+the TPU, while a one-transaction bundle lands whole or not at all. The guard
+decides each candidate before signing, from the leaders the tracker expects
+for the newest slot and the next. If either one's ingress takes Jito bundles
+(`Ingress::takes_jito_bundles`: Jito and BAM), it appends a system transfer to
+a Jito tip account as the last instruction, so only a bundle whose swaps both
+ran pays it, and sets `SubmissionContext::only_route` to `jito_bundle`. Every
+attempt then takes that route alone, past the delivery policy: a plain copy
+would land and fail, or pay the tip outside an auction. For any other leader
+no tip is built: the candidate is skipped (the default) or sent untipped over
+the usual plan. The tip is a share of the quoted profit after fees, converted
+at the priority configuration's native price ceiling and clamped to the
+configured bounds; a candidate whose tip breaks the profit floor is refused.
+Risk admission reads the tip back from the signed message
+(`bundle::declared_tip`: one transfer from the payer to a tip account, none
+through a lookup table) and reserves it with the fee against the same budgets.
+Settlement consumes it only if the transaction succeeded and the payer's
+native movement equals fee plus tip; expiry releases both. Routed (propAMM)
+and inventory sends refuse tips: their receipt contracts allow the payer the
+network fee only. Each decision is logged with both leaders' ingress, and each
+landed send with its slots late and the landing leader's ingress, so
+candidates lost to leaders without bundles can be counted.
 
 `delivery.broadcast_ms_max` bounds active retries independently of
 `delivery.deadline_ms`. A host quote deadline can shorten broadcasting further.
@@ -437,6 +461,14 @@ the AMM predictor leaving observed state as it was, a predicting desk's
 wallet and marks matching a desk that doesn't predict, and wakes reaching
 only declared, running strategies, at most twice a slot, with the banked
 schedule unchanged ([guide](../../specs/reference/pending-intents.md#verify)).
+Bundle tests (`cargo test -p mtx-runtime --features live --lib -- bundle tip
+forced_route jito_bundle`) derive the tip accounts from the tip-payment program,
+give Jito and BAM leaders a tipped bundle only and every other or unknown leader
+no tip (skip or plain), refuse a tip that breaks the profit floor, keep every
+attempt of a forced route off hedges and retries, refuse `jito_bundle` in a
+plan, and reserve a tip with its fee, consume it only on success, refuse a
+receipt whose native movement disagrees, and release it on expiry. They don't
+show that a bundle lands on mainnet or pays for itself.
 
 ## Trade-offs and evolution
 
