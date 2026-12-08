@@ -173,6 +173,9 @@ pub struct PoolBotSpec<'a> {
     pub log: Box<dyn Write + Send>,
     /// The chain its routes go through: a shadow's, which sends nothing.
     pub sends: Arc<dyn mtx_kit::chain::ChainClient>,
+    /// Where its seats read the pools' state, if not `sends`: the reads its
+    /// component quoted on ([`crate::venue::amm::PoolSeat::reading`]).
+    pub state_reads: Option<Arc<dyn mtx_kit::chain::ChainClient>>,
     pub observer: Option<Arc<dyn crate::desk::StepObserver>>,
     pub references: Option<Arc<super::reference::Latest>>,
     /// What answers its own reads of the node: [`LiveReads`] on a chain
@@ -198,6 +201,10 @@ pub async fn start_pools(spec: PoolBotSpec<'_>) -> Result<WasmBot, String> {
                 spec.keypair.insecure_clone(),
             );
             let seat = seat.with_lookup_tables(spec.lookup_tables.clone());
+            let seat = match &spec.state_reads {
+                Some(reads) => seat.reading(reads.clone()),
+                None => seat,
+            };
             let seat = match &spec.guard {
                 Some(guard) => seat.guarded(guard.clone()),
                 None => seat,

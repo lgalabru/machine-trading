@@ -1421,6 +1421,9 @@ pub struct PoolSeat {
     market: String,
     pool: Pool,
     chain: Arc<dyn ChainClient>,
+    /// Where it reads the pool's state to quote and build on, if not
+    /// `chain` ([`PoolSeat::reading`]).
+    reads: Option<Arc<dyn ChainClient>>,
     signer: Keypair,
     /// Its chain pools sends (see [`SeatChain::pooled`]).
     pooled: bool,
@@ -1436,10 +1439,26 @@ impl PoolSeat {
             market: pool.instrument.to_string(),
             pool,
             chain,
+            reads: None,
             signer,
             pooled: false,
             lookup_tables: Vec::new(),
         }
+    }
+
+    /// This seat, quoting and building its swaps on the pool state `reads`
+    /// gives: the same state its strategy decided on, where `chain` (which
+    /// its sends go through) would read an older one.
+    pub fn reading(self, reads: Arc<dyn ChainClient>) -> Self {
+        Self {
+            reads: Some(reads),
+            ..self
+        }
+    }
+
+    /// The chain its pool state comes from.
+    fn state_chain(&self) -> &dyn ChainClient {
+        self.reads.as_deref().unwrap_or(self.chain.as_ref())
     }
 
     pub fn guarded(mut self, guard: Arc<dyn ExecutionGuard>) -> Self {
@@ -1658,7 +1677,7 @@ impl Seat for PoolSeat {
         }
         let started = std::time::Instant::now();
         let order = SwapOrder::from_swap(&self.pool, side, amount, unit, limit)?;
-        let state = State::read(self.chain.as_ref(), &self.pool)
+        let state = State::read(self.state_chain(), &self.pool)
             .await
             .map_err(|e| e.to_string())?;
         let quoted = state.quote(
@@ -1687,7 +1706,7 @@ impl Seat for PoolSeat {
     }
 
     async fn top(&self) -> SeatResult<(Option<f64>, Option<f64>)> {
-        let state = State::read(self.chain.as_ref(), &self.pool)
+        let state = State::read(self.state_chain(), &self.pool)
             .await
             .map_err(|e| e.to_string())?;
         Ok(state.top(&self.pool))
@@ -2233,6 +2252,19 @@ pub(crate) mod tests {
             );
             assert!(sent.sent);
         }
+    }
+
+    #[tokio::test]
+    async fn a_reading_seat_quotes_on_its_reads_not_on_its_sends() {
+        let (reads, market) = market_of(ORCA.0, ORCA.1).await;
+        // The chain its sends go through holds none of the pool's state: a
+        // seat that quoted there couldn't quote at all.
+        let sends: Arc<dyn ChainClient> = Arc::new(MockChainClient::new());
+        let blind = PoolSeat::new(market.pool().clone(), sends.clone(), Keypair::new());
+        assert!(blind.top().await.is_err());
+        let seat = PoolSeat::new(market.pool().clone(), sends, Keypair::new()).reading(reads);
+        let (bid, ask) = seat.top().await.expect("the reads hold the pool");
+        assert!(bid.is_some_and(|bid| bid > 0.0) && ask.is_some_and(|ask| ask > 0.0));
     }
 
     #[tokio::test]
