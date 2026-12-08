@@ -248,6 +248,8 @@ impl ExecutionGuard for Guard {
         &self,
         pool: &Pool,
         order: SwapOrder,
+        // The order's threshold already bounds an inventory swap.
+        _quoted: &crate::venue::amm::Quoted,
         instructions: &[Instruction],
         started: Instant,
     ) -> SeatResult {

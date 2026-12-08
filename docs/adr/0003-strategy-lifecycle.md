@@ -215,9 +215,18 @@ ran pays it, and sets `SubmissionContext::only_route` to `jito_bundle`. Every
 attempt then takes that route alone, past the delivery policy: a plain copy
 would land and fail, or pay the tip outside an auction. For any other leader
 no tip is built: the candidate is skipped (the default) or sent untipped over
-the usual plan. The tip is a share of the quoted profit after fees, converted
-at the priority configuration's native price ceiling and clamped to the
-configured bounds; a candidate whose tip breaks the profit floor is refused.
+the usual plan. The tip is a share of what the quoted return clears above the
+input ceiling, the fee cost and the profit floor, converted at the priority
+configuration's native price ceiling and clamped to the configured bounds. It
+is sized on the quote, not on the exit swap's minimum return: a strategy sets
+that minimum at its floor, so the guaranteed surplus is the floor and leaves
+nothing to tip (the first version sized it there and refused every
+candidate). To keep the tip paid out of real profit, the guard raises the
+exit swap's `other_amount_threshold` by the tip's settlement cost, rounded
+up, before signing: the transaction, and so its bundle, then fails unless the
+return clears input, fees, floor and tip. The raise is written only over the
+threshold the guard matched, never lowers it, and must stay at or under the
+quoted return, else the candidate is refused.
 Risk admission reads the tip back from the signed message
 (`bundle::declared_tip`: one transfer from the payer to a tip account, none
 through a lookup table) and reserves it with the fee against the same budgets.
@@ -512,7 +521,10 @@ seat quotes on its reads rather than on the chain its sends go through.
 Bundle tests (`cargo test -p mtx-runtime --features live --lib -- bundle tip
 forced_route jito_bundle`) derive the tip accounts from the tip-payment program,
 give Jito and BAM leaders a tipped bundle only and every other or unknown leader
-no tip (skip or plain), refuse a tip that breaks the profit floor, keep every
+no tip (skip or plain), refuse a tip that breaks the profit floor, size it on
+the quoted surplus above the floor, raise the exit's threshold by its cost on
+both swap programs (never lower it, never past the quote, never tip without
+the raise), keep every
 attempt of a forced route off hedges and retries, refuse `jito_bundle` in a
 plan, and reserve a tip with its fee, consume it only on success, refuse a
 receipt whose native movement disagrees, and release it on expiry. They don't
