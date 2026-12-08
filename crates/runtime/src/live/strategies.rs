@@ -486,6 +486,9 @@ struct Strategy {
     reader: Option<PerpReader>,
     /// The pools it trades, read once, for a strategy on pools.
     pools: Option<Arc<Vec<crate::venue::amm::Pool>>>,
+    /// The floor a strategy on pools reads its pools behind: its desk's,
+    /// its component's and its seats' reads share it.
+    fresh: Option<mtx_kit::chain::FreshReads>,
     /// The slot its market is read at: its step's.
     slot: Arc<AtomicU64>,
     cap: f64,
@@ -660,6 +663,11 @@ impl Ctx {
             keypair: Arc::new(keypair),
             reader: market.reader,
             pools: market.pools,
+            fresh: market
+                .pool_reads
+                .as_ref()
+                .and_then(super::pooldesk::PoolReads::fresh)
+                .cloned(),
             slot: Arc::new(AtomicU64::new(slot)),
             cap: market.cap,
             max_drawdown: market.max_drawdown,
@@ -822,10 +830,14 @@ impl Ctx {
         pools_spec: &mtx_core::control::PoolsSpec,
         wallet: Pubkey,
     ) -> Result<PreparedMarket, ControlError> {
-        let chain: Arc<dyn mtx_kit::chain::ChainClient> = Arc::new(RpcChainClient::with_timeout(
-            &self.config.rpc_url,
-            BACKFILL_TIMEOUT,
-        ));
+        // Its steps quote at `processed`, each read no older than the last:
+        // the desk's trigger, the component's routes and the seats' checks
+        // see one bank, not `confirmed`'s two slots behind it.
+        let fresh = mtx_kit::chain::FreshReads::new();
+        let chain: Arc<dyn mtx_kit::chain::ChainClient> = Arc::new(
+            RpcChainClient::with_timeout(&self.config.rpc_url, BACKFILL_TIMEOUT)
+                .with_fresh_reads(fresh.clone()),
+        );
         let pools = super::pooldesk::pools(&*chain, &pools_spec.venues)
             .await
             .map_err(|e| ControlError::new(ErrorCode::StartFailed, e))?;
@@ -853,7 +865,8 @@ impl Ctx {
             }
         }
         let pools = Arc::new(pools);
-        let mut reads = super::pooldesk::PoolReads::new(pools.clone(), chain, pools_spec.clone());
+        let mut reads = super::pooldesk::PoolReads::new(pools.clone(), chain, pools_spec.clone())
+            .reading_fresh(fresh);
         if !spec.shadow {
             reads = reads.funded(wallet, self.risk_authority()?);
         }
@@ -908,6 +921,16 @@ impl Ctx {
             .pools
             .clone()
             .expect("a pool strategy has its pools");
+        let fresh = strategy
+            .fresh
+            .clone()
+            .ok_or("a pool strategy's desk reads fresh")?;
+        // The seats check and build what the component decided on the bank
+        // it read, behind the floor the desk and the component share.
+        let state_reads: Arc<dyn mtx_kit::chain::ChainClient> = Arc::new(
+            RpcChainClient::with_timeout(&self.config.rpc_url, BACKFILL_TIMEOUT)
+                .with_fresh_reads(fresh.clone()),
+        );
         let table_addresses = pools_spec
             .roundtrip
             .as_ref()
@@ -991,20 +1014,24 @@ impl Ctx {
             wallet,
             log: Box::new(log),
             sends,
-            reads: if !spec.shadow && pools_spec.inventory.is_some() {
-                Box::new(super::inventory_route::PositionReads {
-                    inner: self.reads(),
-                    risk: self.risk_authority().map_err(|error| error.error)?,
-                    wallet: strategy.authority,
-                    strategy: spec.name.clone(),
-                    context_path: pools_spec
-                        .inventory
-                        .as_ref()
-                        .and_then(|profile| profile.context_path.clone()),
-                })
-            } else {
-                self.reads()
-            },
+            state_reads: Some(state_reads),
+            reads: Box::new(super::pooldesk::FreshComponentReads {
+                fresh,
+                inner: if !spec.shadow && pools_spec.inventory.is_some() {
+                    Box::new(super::inventory_route::PositionReads {
+                        inner: self.reads(),
+                        risk: self.risk_authority().map_err(|error| error.error)?,
+                        wallet: strategy.authority,
+                        strategy: spec.name.clone(),
+                        context_path: pools_spec
+                            .inventory
+                            .as_ref()
+                            .and_then(|profile| profile.context_path.clone()),
+                    })
+                } else {
+                    self.reads()
+                },
+            }),
             references: (!self.config.references.is_empty())
                 .then(|| self.shared.references.clone()),
             // Its steps are journaled; a pool has no book to fill on
@@ -4420,6 +4447,7 @@ mod tests {
             keypair: Arc::new(keypair),
             reader: None,
             pools: None,
+            fresh: None,
             slot: Arc::default(),
             cap: 1.0,
             max_drawdown: 100.0,

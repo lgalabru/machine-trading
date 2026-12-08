@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-07
+Updated: 2026-12-08
 
 ## Scope and decision
 
@@ -343,6 +343,47 @@ build exports the same macro with an empty factory, so nothing changes for a
 plain deployment. `crates/geyser/examples/operator.rs` is a synthetic operator
 build with a route, a sender and a source.
 
+## Pool reads: one bank per step
+
+A strategy on pools quotes three times in a step: its desk reads every pool
+for the trigger and the paper wallet, its component reads the pools and their
+tick arrays to choose a route, and each seat re-reads the pool to check the
+component's limit and build the swap. These reads must see the same chain
+state, or a move the desk saw becomes a spread the seat refuses, or worse,
+signs.
+
+They used to see different states. The desk and the seats read through the
+kit's `RpcChainClient` at `confirmed`, while a component that asks for
+`processed` gets the node's newest bank. Measured on a mainnet node against
+the runtime's feed slot, `processed` trailed by one slot (289 of 300 samples)
+and `confirmed` by one to three (mostly two). A component would find a route
+on the newest bank, and the seat would re-quote it on a bank two slots older
+and refuse it ("the pool fills it at …, past the limit …"), or build its swap
+on tick arrays the pool had already left (Raydium's `InvalidFirstTickArrayAccount`).
+
+Now every read in a pool strategy's steps is at `processed` and behind one
+floor, `mtx_kit::chain::FreshReads`: each read asks the node for at least the
+newest slot any of them has answered from (`minContextSlot`) and raises the
+floor to the slot it got. The desk's chain and the seats' state chain are
+`RpcChainClient::with_fresh_reads` clients sharing the strategy's floor
+(`PoolReads::reading_fresh`, `PoolSeat::reading`); the component's own
+`processed` account reads (`getMultipleAccounts`, `getAccountInfo`) pass
+through `pooldesk::FreshComponentReads`, which adds the floor and records the
+answer's slot. So the component never quotes on a bank older than the one its
+trigger came from, and a seat never checks or builds on a bank older than the
+one the component decided on. When a seat still refuses, the pool moved
+between the two reads. Reads at another commitment pass as the component
+asked. A read the node can't answer at the floor is retried
+`FRESH_READ_RETRIES_MAX` (3) times, 2 ms apart, then fails the step; an answer
+from a bank below the floor is refused. Sends, simulation, receipts and
+settlement keep `confirmed`. The desk's read log carries `read_slot`, the
+floor after its read.
+
+A component sees its snapshot's slot in the read's `context.slot` and can
+refuse to decide on a bank older than its step. The floor makes the reads
+monotonic, not one snapshot: the desk, the component and a seat can each see a
+newer bank than the read before.
+
 ## Pending intents
 
 The deshred feed is only useful if every strategy family can read it, so
@@ -435,6 +476,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | --- | --- |
 | SDK and component host | [`kit`](../../crates/kit/src/lib.rs), [`host`](../../crates/runtime/src/host.rs) |
 | Live control and strategy hosting | [`control`](../../crates/core/src/control.rs), [`strategies`](../../crates/runtime/src/live/strategies.rs) |
+| Pool reads on one bank | [`FreshReads`](../../crates/kit/src/chain/client.rs), [`pooldesk`](../../crates/runtime/src/live/pooldesk.rs) (`FreshComponentReads`), [`PoolSeat::reading`](../../crates/runtime/src/venue/amm.rs) |
 | Pending intents | [`pending`](../../crates/core/src/pending.rs) (types), [`live::pending`](../../crates/runtime/src/live/pending/mod.rs), [`amm`](../../crates/runtime/src/live/pending/amm.rs), [`deshred`](../../crates/runtime/src/live/deshred.rs), [guide](../../specs/reference/pending-intents.md) |
 | Operator extensions | [`extensions`](../../crates/runtime/src/live/extensions.rs), [`sources`](../../crates/runtime/src/live/sources.rs), [`routes`](../../crates/runtime/src/live/routes.rs), [`sender`](../../crates/runtime/src/live/sender.rs), [`export_plugin!`](../../crates/geyser/src/lib.rs), [example](../../crates/geyser/examples/operator.rs) |
 | Durable risk and receipt storage | [`risk`](../../crates/runtime/src/live/risk/mod.rs), [`store`](../../crates/runtime/src/live/risk/store.rs) |
@@ -461,6 +503,12 @@ the AMM predictor leaving observed state as it was, a predicting desk's
 wallet and marks matching a desk that doesn't predict, and wakes reaching
 only declared, running strategies, at most twice a slot, with the banked
 schedule unchanged ([guide](../../specs/reference/pending-intents.md#verify)).
+Pool-read tests (`cargo test -p mtx-kit --all-features --lib fresh_read`,
+`cargo test -p mtx-runtime --all-features --lib -- pooldesk a_reading_seat`)
+check that fresh reads ask for `processed` at the floor and raise it, retry a
+node behind the floor a bounded number of times and then fail, refuse an
+answer from an older bank, leave other commitments alone, and that a reading
+seat quotes on its reads rather than on the chain its sends go through.
 Bundle tests (`cargo test -p mtx-runtime --features live --lib -- bundle tip
 forced_route jito_bundle`) derive the tip accounts from the tip-payment program,
 give Jito and BAM leaders a tipped bundle only and every other or unknown leader

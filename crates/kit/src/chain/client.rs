@@ -2,7 +2,8 @@
 //!
 //! [`ChainClient`] is the narrow set of node operations this crate needs. The
 //! production implementation, [`RpcChainClient`], wraps the non-blocking RPC
-//! client at `confirmed` commitment; tests use
+//! client at `confirmed` commitment (account reads at `processed` behind a
+//! shared floor with [`RpcChainClient::with_fresh_reads`]); tests use
 //! [`MockChainClient`](crate::chain::mock::MockChainClient). Keeping the
 //! surface small is deliberate: every method here is something we have to be
 //! able to fake deterministically.
@@ -305,6 +306,44 @@ pub struct RpcChainClient {
     receipts: Option<Box<RpcChainClient>>,
     rpc: RpcClient,
     url: String,
+    /// Account reads at `processed`, never older than this slot
+    /// ([`RpcChainClient::with_fresh_reads`]); `None` reads at `confirmed`.
+    fresh: Option<FreshReads>,
+}
+
+/// The newest bank a series of account reads has seen. Every read asks the
+/// node for at least this slot (`minContextSlot`) and raises it to the
+/// slot it answered from, so a later read never sees an older bank than an
+/// earlier one did. Shared by everything that must quote on the same state:
+/// a strategy's own reads and the host's checks of what it decided.
+#[derive(Debug, Clone, Default)]
+pub struct FreshReads {
+    floor: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// Retries of a read the node can't answer at the floor yet. The node's
+/// `processed` bank moves back only when it switches forks; a few
+/// milliseconds settle it, and past that the read fails rather than wait.
+pub const FRESH_READ_RETRIES_MAX: u32 = 3;
+/// The wait between those retries.
+pub const FRESH_READ_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(2);
+
+impl FreshReads {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The newest slot read so far; 0 before the first read.
+    pub fn floor(&self) -> u64 {
+        self.floor.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Record that a read answered from `slot`. The floor never falls.
+    pub fn observed(&self, slot: u64) {
+        self.floor
+            .fetch_max(slot, std::sync::atomic::Ordering::AcqRel);
+        assert!(self.floor() >= slot, "the floor holds every slot read");
+    }
 }
 
 impl RpcChainClient {
@@ -315,6 +354,7 @@ impl RpcChainClient {
             receipts: None,
             rpc: RpcClient::new_with_commitment(url.clone(), CommitmentConfig::confirmed()),
             url,
+            fresh: None,
         }
     }
 
@@ -330,6 +370,71 @@ impl RpcChainClient {
                 CommitmentConfig::confirmed(),
             ),
             url,
+            fresh: None,
+        }
+    }
+
+    /// This client, its account reads (`get_account`,
+    /// `get_multiple_accounts`, `account_snapshot`) at `processed` and never
+    /// older than `fresh`'s floor. Everything else (simulation, sends,
+    /// receipts, balances by owner) keeps `confirmed`.
+    ///
+    /// `confirmed` trails the node's newest bank by one to three slots: a
+    /// state quoted there is a state the market has already left.
+    pub fn with_fresh_reads(mut self, fresh: FreshReads) -> Self {
+        self.fresh = Some(fresh);
+        self
+    }
+
+    /// Accounts at `processed`, no older than the floor, with the slot they
+    /// were read at.
+    async fn fresh_accounts(
+        &self,
+        fresh: &FreshReads,
+        pubkeys: &[Pubkey],
+    ) -> Result<(u64, Vec<Option<Account>>), ChainError> {
+        let mut attempt = 0_u32;
+        loop {
+            let floor = fresh.floor();
+            let config = RpcAccountInfoConfig {
+                encoding: Some(UiAccountEncoding::Base64),
+                commitment: Some(CommitmentConfig::processed()),
+                min_context_slot: (floor > 0).then_some(floor),
+                ..RpcAccountInfoConfig::default()
+            };
+            match self
+                .rpc
+                .get_multiple_ui_accounts_with_config(pubkeys, config)
+                .await
+            {
+                Ok(response) => {
+                    let slot = response.context.slot;
+                    if slot < floor || response.value.len() != pubkeys.len() {
+                        return Err(ChainError::Rpc(format!(
+                            "a fresh read answered from slot {slot}, below its floor {floor}"
+                        )));
+                    }
+                    let mut accounts = Vec::with_capacity(pubkeys.len());
+                    for ui in &response.value {
+                        accounts.push(match ui {
+                            None => None,
+                            Some(ui) => Some(ui_to_account(ui).ok_or(ChainError::Decode {
+                                what: "account",
+                                detail: "a fresh read's data is not binary".into(),
+                            })?),
+                        });
+                    }
+                    fresh.observed(slot);
+                    return Ok((slot, accounts));
+                }
+                Err(error)
+                    if is_below_min_context_slot(&error) && attempt < FRESH_READ_RETRIES_MAX =>
+                {
+                    attempt += 1;
+                    tokio::time::sleep(FRESH_READ_RETRY_WAIT).await;
+                }
+                Err(error) => return Err(self.rpc_err(error)),
+            }
         }
     }
 
@@ -392,6 +497,14 @@ impl std::fmt::Debug for RpcChainClient {
         // The URL may carry an API key.
         f.debug_struct("RpcChainClient").finish_non_exhaustive()
     }
+}
+
+/// Whether the node refused a read because its bank is older than the
+/// read's `minContextSlot` (JSON-RPC error -32016).
+fn is_below_min_context_slot(error: &ClientError) -> bool {
+    error
+        .to_string()
+        .contains("Minimum context slot has not been reached")
 }
 
 fn parse_pubkey(what: &'static str, value: &str) -> Result<Pubkey, ChainError> {
@@ -585,6 +698,13 @@ impl ChainClient for RpcChainClient {
     }
 
     async fn get_account(&self, pubkey: &Pubkey) -> Result<Option<Account>, ChainError> {
+        if let Some(fresh) = &self.fresh {
+            let (_, mut accounts) = self
+                .fresh_accounts(fresh, std::slice::from_ref(pubkey))
+                .await?;
+            assert_eq!(accounts.len(), 1, "one answer for one key");
+            return Ok(accounts.pop().flatten());
+        }
         Ok(self
             .rpc
             .get_account_with_commitment(pubkey, CommitmentConfig::confirmed())
@@ -600,6 +720,9 @@ impl ChainClient for RpcChainClient {
         if pubkeys.is_empty() {
             return Ok(Vec::new());
         }
+        if let Some(fresh) = &self.fresh {
+            return Ok(self.fresh_accounts(fresh, pubkeys).await?.1);
+        }
         self.rpc
             .get_multiple_accounts(pubkeys)
             .await
@@ -609,6 +732,10 @@ impl ChainClient for RpcChainClient {
     async fn account_snapshot(&self, keys: &[Pubkey]) -> Result<AccountSnapshot, ChainError> {
         if keys.is_empty() || keys.len() > SNAPSHOT_ACCOUNTS_MAX {
             return Err(ChainError::Rpc("account snapshot bounds".into()));
+        }
+        if let Some(fresh) = &self.fresh {
+            let (slot, accounts) = self.fresh_accounts(fresh, keys).await?;
+            return Ok(AccountSnapshot { slot, accounts });
         }
         let response = self
             .rpc
@@ -1141,6 +1268,7 @@ mod funding_rpc_tests {
             receipts: None,
             rpc: RpcClient::new_sender(sender, RpcClientConfig::default()),
             url: URL.into(),
+            fresh: None,
         };
         (client, calls)
     }
@@ -1260,9 +1388,11 @@ mod risk_rpc_tests {
                 receipts: None,
                 rpc: RpcClient::new_sender(History(calls.clone()), RpcClientConfig::default()),
                 url: "http://history.synthetic.invalid".into(),
+                fresh: None,
             })),
             rpc: RpcClient::new_sender(Evidence { fee: Some(42) }, RpcClientConfig::default()),
             url: "http://submission.synthetic.invalid".into(),
+            fresh: None,
         };
         assert!(
             client
@@ -1288,6 +1418,7 @@ mod risk_rpc_tests {
                 receipts: None,
                 rpc: RpcClient::new_sender(Evidence { fee }, RpcClientConfig::default()),
                 url: "http://synthetic.invalid".into(),
+                fresh: None,
             };
             let transaction = VersionedTransaction::default();
             let quote = client.transaction_fee(&transaction).await;
@@ -1367,6 +1498,7 @@ mod send_recovery_tests {
                 receipts: None,
                 rpc: RpcClient::new_sender(AlreadySent { receipt }, RpcClientConfig::default()),
                 url: "http://synthetic.invalid".into(),
+                fresh: None,
             };
             let signature = Signature::from([9; 64]);
             let transaction = VersionedTransaction {
@@ -1428,6 +1560,7 @@ mod simulation_rpc_tests {
             receipts: None,
             rpc: RpcClient::new_sender(SimulationRpc(response), RpcClientConfig::default()),
             url: "http://simulation.test".into(),
+            fresh: None,
         };
         let payer = Pubkey::new_unique();
         let transaction =
@@ -1457,5 +1590,133 @@ mod simulation_rpc_tests {
         ] {
             assert!(simulate(accounts).await.is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod fresh_read_tests {
+    use std::sync::{Arc, Mutex};
+
+    use solana_rpc_client::{
+        rpc_client::RpcClientConfig,
+        rpc_sender::{RpcSender, RpcTransportStats},
+    };
+    use solana_rpc_client_api::{client_error::ErrorKind, request::RpcRequest};
+
+    use super::*;
+
+    /// A node whose `processed` bank answers from `slots` in turn; a
+    /// slot of 0 refuses the read as below its `minContextSlot`.
+    struct Banks {
+        slots: Mutex<Vec<u64>>,
+        asked: Arc<Mutex<Vec<serde_json::Value>>>,
+    }
+
+    #[async_trait]
+    impl RpcSender for Banks {
+        async fn send(
+            &self,
+            method: RpcRequest,
+            params: serde_json::Value,
+        ) -> solana_rpc_client_api::client_error::Result<serde_json::Value> {
+            assert_eq!(method, RpcRequest::GetMultipleAccounts);
+            self.asked.lock().unwrap().push(params[1].clone());
+            let slot = self.slots.lock().unwrap().remove(0);
+            if slot == 0 {
+                return Err(ErrorKind::Custom(
+                    "RPC response error -32016: Minimum context slot has not been reached".into(),
+                )
+                .into());
+            }
+            let accounts = params[0].as_array().unwrap().len();
+            Ok(
+                serde_json::json!({"context":{"slot":slot},"value":vec![serde_json::Value::Null; accounts]}),
+            )
+        }
+        fn get_transport_stats(&self) -> RpcTransportStats {
+            RpcTransportStats::default()
+        }
+        fn url(&self) -> String {
+            "http://fresh.invalid".into()
+        }
+    }
+
+    fn fresh_client(
+        slots: Vec<u64>,
+    ) -> (
+        RpcChainClient,
+        FreshReads,
+        Arc<Mutex<Vec<serde_json::Value>>>,
+    ) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let fresh = FreshReads::new();
+        let client = RpcChainClient {
+            receipts: None,
+            rpc: RpcClient::new_sender(
+                Banks {
+                    slots: Mutex::new(slots),
+                    asked: asked.clone(),
+                },
+                RpcClientConfig::default(),
+            ),
+            url: "http://fresh.invalid".into(),
+            fresh: None,
+        }
+        .with_fresh_reads(fresh.clone());
+        (client, fresh, asked)
+    }
+
+    #[tokio::test]
+    async fn fresh_reads_are_processed_and_never_older_than_the_last() {
+        let (client, fresh, asked) = fresh_client(vec![100, 102]);
+        let key = Pubkey::new_unique();
+        assert_eq!(client.account_snapshot(&[key]).await.unwrap().slot, 100);
+        assert_eq!(fresh.floor(), 100);
+        client.get_multiple_accounts(&[key, key]).await.unwrap();
+        assert_eq!(fresh.floor(), 102);
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked[0]["commitment"], "processed");
+        assert!(
+            asked[0]["minContextSlot"].is_null(),
+            "no floor before the first read"
+        );
+        assert_eq!(
+            asked[1]["minContextSlot"], 100,
+            "the second read starts at the first"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_below_the_floor_waits_a_bounded_number_of_times() {
+        let (client, fresh, asked) = fresh_client(vec![100, 0, 0, 101]);
+        let key = Pubkey::new_unique();
+        client.get_account(&key).await.unwrap();
+        client.get_account(&key).await.unwrap();
+        assert_eq!(fresh.floor(), 101);
+        assert_eq!(asked.lock().unwrap().len(), 4);
+
+        let refused = vec![100]
+            .into_iter()
+            .chain(std::iter::repeat_n(0, 1 + FRESH_READ_RETRIES_MAX as usize));
+        let (client, fresh, asked) = fresh_client(refused.collect());
+        client.get_account(&key).await.unwrap();
+        assert!(
+            client.get_account(&key).await.is_err(),
+            "past its retries a read fails"
+        );
+        assert_eq!(fresh.floor(), 100, "a failed read leaves the floor");
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            2 + FRESH_READ_RETRIES_MAX as usize
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_older_than_the_floor_is_refused() {
+        let (client, fresh, _) = fresh_client(vec![100, 99]);
+        let key = Pubkey::new_unique();
+        client.get_account(&key).await.unwrap();
+        assert!(client.get_account(&key).await.is_err());
+        assert_eq!(fresh.floor(), 100);
     }
 }

@@ -240,6 +240,9 @@ pub struct PoolReads {
     live: Option<(Pubkey, Arc<std::sync::Mutex<super::risk::Authority>>)>,
     /// The deshred feed a predicting desk reads, and where it is in it.
     deshreds: Option<DeshredCursor>,
+    /// The floor its reads share with the component's and its seats' own
+    /// ([`PoolReads::reading_fresh`]); `None` reads at `confirmed`.
+    fresh: Option<mtx_kit::chain::FreshReads>,
 }
 
 struct DeshredCursor {
@@ -256,11 +259,25 @@ impl PoolReads {
         Self {
             live: None,
             deshreds: None,
+            fresh: None,
             mids: vec![None; pools.len()],
             pools,
             chain,
             spec,
         }
+    }
+
+    /// Note that `chain` reads at `processed` behind `fresh`'s floor
+    /// ([`mtx_kit::chain::RpcChainClient::with_fresh_reads`]), so the floor
+    /// can be handed to everything else that quotes in the strategy's steps.
+    pub fn reading_fresh(mut self, fresh: mtx_kit::chain::FreshReads) -> Self {
+        self.fresh = Some(fresh);
+        self
+    }
+
+    /// The floor its reads share, if it reads fresh.
+    pub fn fresh(&self) -> Option<&mtx_kit::chain::FreshReads> {
+        self.fresh.as_ref()
     }
 
     pub fn funded(
@@ -376,6 +393,10 @@ impl PoolReads {
             counter.mtx_pool_desk_triggers = u64::from(trigger.is_some()),
             counter.mtx_pool_desk_predicted_triggers = u64::from(is_predicted),
             pools = self.pools.len(),
+            read_slot = self
+                .fresh
+                .as_ref()
+                .map_or(0, mtx_kit::chain::FreshReads::floor),
             "a pool strategy's pools were read"
         );
         let mut wallet = wallet(&self.pools, &tops, self.spec.paper_base, price_usd);
@@ -410,8 +431,165 @@ impl PoolReads {
     }
 }
 
+/// A pool strategy's own account reads (its `rpc` import), held to the
+/// floor its desk and seats read at: a `processed` read of accounts asks
+/// the node for no older a bank than any read before it, and raises the
+/// floor to the bank it answered from. So what the component quotes on is
+/// never older than its step's trigger, and the seat that checks and
+/// builds what it decided reads at least that bank.
+///
+/// Reads at another commitment, and every other method, pass as asked.
+pub struct FreshComponentReads {
+    pub inner: Box<dyn crate::host::Reads>,
+    pub fresh: mtx_kit::chain::FreshReads,
+}
+
+/// The account reads a floor applies to.
+const FRESH_METHODS: [&str; 2] = ["getMultipleAccounts", "getAccountInfo"];
+
+#[async_trait::async_trait]
+impl crate::host::Reads for FreshComponentReads {
+    async fn rpc(
+        &mut self,
+        method: &str,
+        mut params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let config = params.get_mut(1).filter(|config| config.is_object());
+        let processed = config
+            .as_ref()
+            .is_some_and(|config| config["commitment"] == "processed");
+        if !(FRESH_METHODS.contains(&method) && processed) {
+            return self.inner.rpc(method, params).await;
+        }
+        let mut attempt = 0_u32;
+        loop {
+            let floor = self.fresh.floor();
+            if floor > 0 {
+                params[1]["minContextSlot"] = serde_json::json!(floor);
+            }
+            match self.inner.rpc(method, params.clone()).await {
+                Ok(answer) => {
+                    let slot = answer["context"]["slot"]
+                        .as_u64()
+                        .ok_or("an account read answered without its bank's slot")?;
+                    if slot < floor {
+                        return Err(format!(
+                            "an account read answered from slot {slot}, below its floor {floor}"
+                        ));
+                    }
+                    self.fresh.observed(slot);
+                    return Ok(answer);
+                }
+                Err(error)
+                    if error.contains("Minimum context slot has not been reached")
+                        && attempt < mtx_kit::chain::FRESH_READ_RETRIES_MAX =>
+                {
+                    attempt += 1;
+                    tokio::time::sleep(mtx_kit::chain::FRESH_READ_RETRY_WAIT).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// A node answering account reads from `slots` in turn; 0 refuses one
+    /// as below its `minContextSlot`. What each read asked is kept.
+    struct Banks {
+        slots: Vec<u64>,
+        asked: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::host::Reads for Banks {
+        async fn rpc(
+            &mut self,
+            _method: &str,
+            params: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            self.asked.lock().unwrap().push(params.clone());
+            match self.slots.remove(0) {
+                0 => Err("Minimum context slot has not been reached".into()),
+                slot => Ok(serde_json::json!({"context":{"slot":slot},"value":[null]})),
+            }
+        }
+    }
+
+    fn fresh_reads(
+        slots: Vec<u64>,
+    ) -> (
+        FreshComponentReads,
+        Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    ) {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reads = FreshComponentReads {
+            inner: Box::new(Banks {
+                slots,
+                asked: asked.clone(),
+            }),
+            fresh: mtx_kit::chain::FreshReads::new(),
+        };
+        (reads, asked)
+    }
+
+    fn processed() -> serde_json::Value {
+        serde_json::json!([["11111111111111111111111111111111"], {"commitment":"processed"}])
+    }
+
+    #[tokio::test]
+    async fn a_components_reads_never_see_an_older_bank_than_its_desks() {
+        use crate::host::Reads as _;
+        let (mut reads, asked) = fresh_reads(vec![41, 42]);
+        // The desk read the step's pools at 40.
+        reads.fresh.observed(40);
+        reads.rpc("getMultipleAccounts", processed()).await.unwrap();
+        assert_eq!(
+            reads.fresh.floor(),
+            41,
+            "its read raises the floor the seats check at"
+        );
+        reads.rpc("getAccountInfo", processed()).await.unwrap();
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked[0][1]["minContextSlot"], 40);
+        assert_eq!(asked[1][1]["minContextSlot"], 41);
+    }
+
+    #[tokio::test]
+    async fn a_read_the_node_cant_answer_at_the_floor_is_retried_then_refused() {
+        use crate::host::Reads as _;
+        let (mut reads, asked) = fresh_reads(vec![0, 0, 50]);
+        reads.fresh.observed(50);
+        reads.rpc("getMultipleAccounts", processed()).await.unwrap();
+        assert_eq!(asked.lock().unwrap().len(), 3);
+
+        let never = vec![0; 1 + mtx_kit::chain::FRESH_READ_RETRIES_MAX as usize];
+        let (mut reads, asked) = fresh_reads(never);
+        reads.fresh.observed(50);
+        assert!(reads.rpc("getMultipleAccounts", processed()).await.is_err());
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            1 + mtx_kit::chain::FRESH_READ_RETRIES_MAX as usize,
+            "its retries are bounded"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_from_an_older_bank_is_refused_and_other_reads_pass() {
+        use crate::host::Reads as _;
+        let (mut reads, asked) = fresh_reads(vec![49, 30]);
+        reads.fresh.observed(50);
+        assert!(reads.rpc("getMultipleAccounts", processed()).await.is_err());
+        assert_eq!(reads.fresh.floor(), 50);
+        // A `confirmed` read is the component's choice: no floor is put on it.
+        let confirmed =
+            serde_json::json!([["11111111111111111111111111111111"], {"commitment":"confirmed"}]);
+        reads.rpc("getMultipleAccounts", confirmed).await.unwrap();
+        assert!(asked.lock().unwrap()[1][1].get("minContextSlot").is_none());
+        assert_eq!(reads.fresh.floor(), 50, "only floored reads move it");
+    }
     use mtx_core::{Asset, mandate::MarketKind};
 
     use super::*;

@@ -342,7 +342,12 @@ the code, a person reads the error. A code a newer runtime adds reads as
   ([pending intents](pending-intents.md)). That trigger carries the swap's signature
   and size and is marked predicted on the host; the wallet, the marks and
   admission stay on observed state. Swaps routed through another program
-  are not seen. Its atomic groups are built, signed
+  are not seen. Every pool read in its steps (the desk's, the component's own
+  `processed` account reads, and each seat's check and build of a swap) is
+  at `processed` and never older than the newest slot one of them answered
+  from (`minContextSlot`), so a route is checked on the bank it was chosen
+  on or a newer one ([ADR 0003](../../docs/adr/0003-strategy-lifecycle.md#pool-reads-one-bank-per-step)).
+  Its atomic groups are built, signed
   and written to `<name>.shadow.jsonl`, and sent nowhere. Without `shadow`
   it is refused (`invalid`): nothing here sends a group to a block builder
   yet.
