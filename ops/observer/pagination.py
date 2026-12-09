@@ -3,8 +3,12 @@ import json
 import accounts
 import swaps
 
-# At 1,000 signatures per page this covers 50 pages without unbounded RAM/disk.
-SIGNATURES_MAX = 50_000
+# The signatures one scan may hold, so the oldest can be fetched first.
+# A busy pool writes about 1,700 an hour (measured on 2026-12-08), so a
+# collector that was down for 35 hours came back to 60,000 and stopped at
+# the old bound of 50,000 for good. 150,000 is about 88 hours of that pool,
+# 150 pages of 1,000, and about 40 MB held: inside the collector's 256 MiB.
+SIGNATURES_MAX = 150_000
 
 
 class Scan:
