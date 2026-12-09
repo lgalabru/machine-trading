@@ -115,7 +115,7 @@ these primitives do not enable live trading by themselves.
 
 
 Layout and failure evidence comes from Surfpool revision
-[`4e93f144`](https://github.com/solana-foundation/surfpool/tree/4e93f14406e4b75c1dfd07581722717a53d04d13/crates/core/src/tests),
+[`b36b41ad`](https://github.com/solana-foundation/surfpool/tree/b36b41ada96f535a0dbb1e30a0dd0f26ebc570bd/crates/core/src/tests),
 the `bisonfi` and `humidifi` suites. Keep-alive and vault overrides are scenario
 tools, not acceptable ways to manufacture production quote freshness.
 
