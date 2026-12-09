@@ -343,6 +343,35 @@ impl Studio {
         self.event("progress", body);
     }
 
+    /// Where a prediction run is, for the page's status line, its console
+    /// and the terminal. Only the first of the identical runs is told.
+    fn prediction_progress(&self, progress: &mtx_grader::forecast::Progress) {
+        use mtx_grader::forecast::Stage as Run;
+        if progress.run != 1 {
+            return;
+        }
+        let elapsed_ms = u64::try_from(progress.elapsed.as_millis()).unwrap_or(u64::MAX);
+        let (stage, mut body) = match &progress.stage {
+            Run::Starting => ("starting", json!({})),
+            Run::Ready => ("ready", json!({})),
+            Run::Step {
+                index,
+                count,
+                action,
+            } => (
+                "step",
+                json!({"step": index + 1, "steps": count,
+                    "action": crate::prediction::step_name(*action)}),
+            ),
+            Run::Resolving => ("resolving", json!({})),
+            Run::Settled => ("settled", json!({})),
+        };
+        body["stage"] = json!(stage);
+        body["elapsed_ms"] = json!(elapsed_ms);
+        tracing::info!(stage, elapsed_ms, "a prediction run's progress");
+        self.event("prediction_progress", body);
+    }
+
     fn output(&self, category: &str, text: &str) {
         self.event("output", json!({ "category": category, "text": text }));
     }
@@ -617,7 +646,10 @@ async fn handle(studio: &Arc<Studio>, command: &str, args: &Value) -> Result<Val
             if !parent.starts_with(&studio.dir) {
                 bail!("prediction output must stay inside the workspace");
             }
-            crate::prediction::execute(&path, &output).await
+            let reporting = Arc::clone(studio);
+            let report: mtx_grader::forecast::Report =
+                Arc::new(move |progress| reporting.prediction_progress(&progress));
+            crate::prediction::execute(&path, &output, report).await
         }
         "prediction/read" => {
             let path = prediction_path(studio, &str_arg("path")?)?;

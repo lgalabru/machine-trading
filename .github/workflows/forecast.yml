@@ -2,10 +2,10 @@ name: Forecast integration
 
 on:
   pull_request:
-    paths: ['Cargo.toml', 'Cargo.lock', 'ops/research/jupiter-forecast/**', 'crates/core/src/prediction/**', 'crates/cli/src/prediction*', 'crates/cli/src/main.rs', 'crates/cli/src/studio.*', 'crates/cli/src/studio/prediction*', '.github/workflows/forecast.yml']
+    paths: ['Cargo.toml', 'Cargo.lock', 'ops/research/jupiter-forecast/**', 'crates/core/src/prediction/**', 'crates/cli/src/prediction*', 'crates/cli/src/main.rs', 'crates/cli/src/studio.*', 'crates/cli/src/studio/prediction*', 'crates/grader/src/forecast.rs', 'crates/grader/fixtures/forecast/**', 'crates/grader/tests/forecast.rs', '.github/workflows/forecast.yml']
   push:
     branches: [main]
-    paths: ['Cargo.toml', 'Cargo.lock', 'ops/research/jupiter-forecast/**', 'crates/core/src/prediction/**', 'crates/cli/src/prediction*', 'crates/cli/src/main.rs', 'crates/cli/src/studio.*', 'crates/cli/src/studio/prediction*', '.github/workflows/forecast.yml']
+    paths: ['Cargo.toml', 'Cargo.lock', 'ops/research/jupiter-forecast/**', 'crates/core/src/prediction/**', 'crates/cli/src/prediction*', 'crates/cli/src/main.rs', 'crates/cli/src/studio.*', 'crates/cli/src/studio/prediction*', 'crates/grader/src/forecast.rs', 'crates/grader/fixtures/forecast/**', 'crates/grader/tests/forecast.rs', '.github/workflows/forecast.yml']
   workflow_dispatch:
 
 permissions:
@@ -63,14 +63,14 @@ jobs:
           --output forecast.prediction.json
       - name: Check the published debug fixture against measured frames
         run: cmp forecast.prediction.json crates/core/src/prediction/fixtures/forecast.json
-      - name: Build MTX's authored scenario runner
-        run: cargo build --locked -p mtx-cli --no-default-features --features host --target-dir target
-      - name: Verify authored scenarios and mandate refusal paths
-        run: >-
-          python3 ops/research/jupiter-forecast/verify_execution.py
-          --mtx target/debug/mtx
-          --surfpool-source .forecast-surfpool
-          --surfpool target/debug/surfpool
+      - name: Check MTX's copy of the fixture against the pinned upstream
+        run: |
+          upstream=.forecast-surfpool/crates/core/src/scenarios/protocols/jupiter/forecast/tests
+          for file in fixture.json venue.fixture.json fixture.snapshot.json.gz venue.snapshot.json.gz; do
+            cmp "$upstream/$file" "crates/grader/fixtures/forecast/$file"
+          done
+      - name: Verify authored scenarios and refusal paths on the in-process fixture
+        run: cargo test --locked -p mtx-grader --test forecast --target-dir target
       - uses: actions/upload-artifact@v4
         with:
           name: forecast-results

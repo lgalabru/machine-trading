@@ -105,25 +105,24 @@ and [Socratic guide](../../../specs/guides/positions/prediction.md).
 ### Authored scenarios
 
 `mtx prediction check PLAN` validates an executable plan.
-`mtx prediction run PLAN --out RESULT` freezes that plan, prepares the pinned
-toolchain, simulates and admits each trade through MTX, confirms its balances,
-and repeats the experiment before writing the result. Studio's prediction
-composer instructions and Run prediction button use this path.
+`mtx prediction run PLAN --out RESULT` freezes that plan, runs it twice at
+once on in-process surfnets (`crates/grader/src/forecast.rs`), simulates and
+admits each trade through MTX, confirms its balances, and requires identical
+evidence from both runs before writing the result. It builds nothing and
+calls none of these scripts. Studio's prediction composer instructions and
+Run prediction button use this path.
 
 Quote-only plans use `observe` with both amount fields zero. The common
 scenario model is venue-independent; native adapter dispatch owns Forecast's
 fixture identity, transfer/quote limits and executor selection.
 
-Run admission unit tests with:
+Run the authored-scenario suite with:
 
 ```sh
-uv run --with solders==0.29.0 python -m unittest discover \
-  -s ops/research/jupiter-forecast -v
-python3 ops/research/jupiter-forecast/verify_execution.py \
-  --mtx /path/to/mtx --surfpool-source /path/to/pinned-surfpool \
-  --surfpool /path/to/surfpool
+cargo test -p mtx-grader --test forecast
 ```
 
-The integration verifier checks both winners, all four trade actions, a
-quote-only path and three refusal cases. CI builds both binaries, runs this
-suite, and retains the canonical fixture-drift check.
+It checks both winners, all four trade actions, a quote-only path, three
+refusal cases, a deadline and two executions at once. CI also checks MTX's
+copy of the fixture against the pinned upstream and retains the canonical
+fixture-drift check for the scripts in this directory.

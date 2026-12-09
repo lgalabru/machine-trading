@@ -76,75 +76,113 @@ pub fn scenario(path: &Path) -> Result<mtx_core::prediction::scenario::Scenario>
     Ok(scenario)
 }
 
-// One local fixture runner per MTX process bounds build and Surfpool resources.
-static RUNNER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-const EXECUTION_TIMEOUT_SECONDS: u64 = 1800;
-// A cold build emits hundreds of compiler lines; retain a bounded diagnostic stream.
-const ERROR_BYTES_MAX: u64 = 256 * 1024;
+/// Executions one process runs at once. Each starts [`forecast::RUNS`]
+/// in-process surfnets on ephemeral ports, so this bounds memory, not ports.
+const EXECUTIONS_MAX: usize = 2;
+static EXECUTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(EXECUTIONS_MAX);
 
-pub async fn execute(path: &Path, output: &Path) -> Result<Value> {
-    use tokio::io::AsyncReadExt;
-    let _permit = RUNNER
-        .try_acquire()
-        .context("a prediction scenario is already running")?;
+use mtx_grader::forecast;
+
+/// Run a validated scenario on the in-process Forecast fixture and write its
+/// evidence to `output`, telling `report` where it is.
+pub async fn execute(path: &Path, output: &Path, report: forecast::Report) -> Result<Value> {
     let plan = scenario(path)?;
     let adapter = Adapter::from_venue(&plan.venue)?;
     if output.exists() {
         bail!("prediction output already exists");
     }
-    // Freeze the validated plan so an editor cannot change authority during a run.
+    let _permit = match EXECUTIONS.try_acquire() {
+        Ok(permit) => permit,
+        Err(_) => {
+            crate::ui::note(format!(
+                "waiting for {EXECUTIONS_MAX} other prediction runs to finish"
+            ));
+            EXECUTIONS.acquire().await?
+        }
+    };
+    // Freeze the validated plan beside its evidence.
     let input = output.with_extension("scenario.json");
     let mut snapshot = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&input)?;
     std::io::Write::write_all(&mut snapshot, &serde_json::to_vec(&plan)?)?;
-    let root = crate::bot::repo(None)?;
-    let mut child = tokio::process::Command::new("uv")
-        .arg("run")
-        .arg(adapter.script(&root))
-        .arg("--scenario")
-        .arg(input.canonicalize()?)
-        .arg("--output")
-        .arg(std::path::absolute(output)?)
-        .arg("--mtx")
-        .arg(std::env::current_exe()?)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .context("starting local Forecast runner; install uv")?;
-    let stderr = child.stderr.take().context("runner has no error stream")?;
-    let operation = async {
-        let mut diagnostic = Vec::new();
-        stderr
-            .take(ERROR_BYTES_MAX + 1)
-            .read_to_end(&mut diagnostic)
-            .await?;
-        if diagnostic.len() as u64 > ERROR_BYTES_MAX {
-            child.kill().await?;
-            bail!("prediction runner diagnostic limit exceeded");
-        }
-        let status = child.wait().await?;
-        if !status.success() {
-            // Keep full diagnostics beside the requested artifact, not in a UI toast.
-            let log = output.with_extension("error.log");
-            std::fs::write(&log, &diagnostic)?;
-            bail!("prediction execution failed; inspect {}", log.display());
-        }
-        let result = read(output)?;
-        let returned: Replay = serde_json::from_value(result["replay"].clone())?;
-        if returned.mandate != plan.mandate || result["audit"]["outcome"] != "compliant" {
-            bail!("prediction output does not satisfy the frozen mandate");
-        }
-        Ok(result)
+    let replay = match adapter {
+        Adapter::Forecast => forecast::execute(&plan, report).await,
     };
-    tokio::time::timeout(
-        std::time::Duration::from_secs(EXECUTION_TIMEOUT_SECONDS),
-        operation,
-    )
-    .await
-    .context("prediction execution exceeded 30 minutes")?
+    let replay = match replay {
+        Ok(replay) => replay,
+        Err(error) => {
+            // Keep the reason beside the requested artifact, not only in a toast.
+            let log = output.with_extension("error.log");
+            std::fs::write(&log, format!("{error}\n"))?;
+            bail!("prediction execution failed: {error}");
+        }
+    };
+    if replay.mandate != plan.mandate {
+        bail!("prediction evidence does not carry the frozen mandate");
+    }
+    write_new(output, &serde_json::to_vec_pretty(&replay)?)?;
+    let result = read(output)?;
+    if result["audit"]["outcome"] != "compliant" {
+        bail!("prediction evidence does not satisfy the frozen mandate");
+    }
+    Ok(result)
+}
+
+/// Write `bytes` to a path that must not exist yet: a concurrent run's
+/// evidence is never replaced.
+fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    if bytes.len() as u64 > FILE_BYTES_MAX {
+        bail!("prediction evidence exceeds 4 MiB");
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| path.display().to_string())?;
+    std::io::Write::write_all(&mut file, bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// A terminal's view of a run: a spinner on the step in progress.
+pub fn terminal_report() -> forecast::Report {
+    std::sync::Arc::new(|progress: forecast::Progress| {
+        // Both runs report; the first one's stages are the terminal's.
+        if progress.run != 1 {
+            return;
+        }
+        let elapsed = crate::ui::dim(format!("{:.1} s", progress.elapsed.as_secs_f64()));
+        match progress.stage {
+            forecast::Stage::Starting => crate::ui::start_untimed("Starting the Forecast surfnets"),
+            forecast::Stage::Ready => crate::ui::done(format!("Surfnets ready {elapsed}")),
+            forecast::Stage::Step {
+                index,
+                count,
+                action,
+            } => crate::ui::update(format!(
+                "Step {}/{count} · {}",
+                index + 1,
+                step_name(action)
+            )),
+            forecast::Stage::Resolving => crate::ui::update("Resolving the market"),
+            forecast::Stage::Settled => {
+                crate::ui::done(format!("Resolved, redeemed and settled {elapsed}"))
+            }
+        }
+    })
+}
+
+pub fn step_name(action: mtx_core::prediction::scenario::Action) -> &'static str {
+    use mtx_core::prediction::scenario::Action;
+    match action {
+        Action::Observe => "observe",
+        Action::BuyYes => "buy YES",
+        Action::SellYes => "sell YES",
+        Action::BuyNo => "buy NO",
+        Action::SellNo => "sell NO",
+    }
 }
 
 pub fn validate_scenario(plan: &mtx_core::prediction::scenario::Scenario) -> Result<()> {
@@ -158,12 +196,6 @@ enum Adapter {
     Forecast,
 }
 impl Adapter {
-    fn script(self, root: &Path) -> std::path::PathBuf {
-        match self {
-            Self::Forecast => root.join("ops/research/jupiter-forecast/execute.py"),
-        }
-    }
-
     fn from_venue(venue: &mtx_core::venue::VenueId) -> Result<Self> {
         match venue.0.as_str() {
             "forecast-pmm" => Ok(Self::Forecast),

@@ -1111,7 +1111,12 @@ async fn run() -> Result<()> {
     // `mtx bot` prints its own summary, and `mtx studio` its own notices
     // (the page shows the sessions): the grader's logs only if asked.
     #[cfg(feature = "host")]
-    let prints_its_own = matches!(cli.command, Command::Bot(_) | Command::Studio { .. });
+    let prints_its_own = matches!(
+        cli.command,
+        Command::Bot(_)
+            | Command::Studio { .. }
+            | Command::Prediction(PredictionCommand::Run { .. })
+    );
     #[cfg(not(feature = "host"))]
     let prints_its_own = matches!(cli.command, Command::Bot(_));
     let default_filter = if interactive || prints_its_own {
@@ -1642,7 +1647,9 @@ async fn run() -> Result<()> {
                     }
                     result["audit"].clone()
                 }
-                PredictionCommand::Run { file, out } => prediction::execute(&file, &out).await?,
+                PredictionCommand::Run { file, out } => {
+                    prediction::execute(&file, &out, prediction::terminal_report()).await?
+                }
             };
             serde_json::to_string_pretty(&result)?
         }
@@ -1761,7 +1768,8 @@ async fn run() -> Result<()> {
             if prediction_scenario {
                 let output =
                     out.context("--prediction-scenario requires --out for measured evidence")?;
-                prediction::execute(Path::new(&request), &output).await?;
+                prediction::execute(Path::new(&request), &output, prediction::terminal_report())
+                    .await?;
                 serde_json::to_string_pretty(&prediction::play(&output, port, !no_open).await?)?
             } else if prediction_replay {
                 let summary = prediction::play(Path::new(&request), port, !no_open).await?;

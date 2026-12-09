@@ -1309,15 +1309,21 @@ $("prediction-run-form").addEventListener("submit", async (event) => {
   const button = $("prediction-run"); button.disabled = true;
   S.predictionRunning = true; showPredictionMode(true);
   $("prediction-widget").replaceChildren();
-  $("prediction-run-status").textContent = "Running local Forecast scenario twice; preparing the pinned toolchain if needed…";
+  S.predictionSince = performance.now();
+  $("prediction-run-status").textContent = "Starting the Forecast surfnets…";
+  console.info("[mtx studio] prediction run requested", $("prediction-scenario-path").value);
   try {
     const evidence = await link.send("prediction/run", { path: $("prediction-scenario-path").value });
     const { mountPrediction } = await import("./studio/prediction.js");
     $("prediction-market-plan").replaceChildren();
     showPredictionMode(true);
     mountPrediction($("prediction-widget"), evidence);
-    $("prediction-run-status").textContent = "Completed twice with matching measured results. Mandate checks passed before and after each trade.";
-  } catch (error) { $("prediction-run-status").textContent = error.message; }
+    $("prediction-run-status").textContent = `Completed twice with matching measured results in ${predictionSeconds()}. Mandate checks passed before and after each trade.`;
+    console.info("[mtx studio] prediction run finished", `${Math.round(performance.now() - S.predictionSince)} ms`);
+  } catch (error) {
+    $("prediction-run-status").textContent = error.message;
+    console.error("[mtx studio] prediction run failed", error.message);
+  }
   finally { button.disabled = false; S.predictionRunning = false; renderControls(); }
 });
 $("prediction-form").addEventListener("submit", async (event) => {
@@ -1511,6 +1517,21 @@ const onSession = {
   },
 };
 // The server's stages of a Play, logged with their timings.
+// A prediction run's stages: its status line and the console.
+const PREDICTION_STAGES = {
+  starting: () => "Starting the Forecast surfnets…",
+  ready: () => "Surfnets ready",
+  step: (b) => `Step ${b.step}/${b.steps} · ${b.action}`,
+  resolving: () => "Resolving the market, redeeming and settling…",
+  settled: () => "Settled; checking the two runs agree…",
+};
+function predictionSeconds() { return `${((performance.now() - (S.predictionSince || performance.now())) / 1000).toFixed(1)} s`; }
+link.on("prediction_progress", (b) => {
+  console.info(`[mtx studio] prediction ${b.stage}`, `${b.elapsed_ms} ms`, b);
+  if (!S.predictionRunning) return;
+  const label = (PREDICTION_STAGES[b.stage] || (() => b.stage))(b);
+  $("prediction-run-status").textContent = `${label} · ${predictionSeconds()}`;
+});
 link.on("progress", (b) => {
   console.info(`[mtx studio] ${b.stage}`, `${b.elapsed_ms} ms`, b);
   if (b.stage === "failed") { S.play.stage = null; return; }
