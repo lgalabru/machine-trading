@@ -1406,10 +1406,12 @@ pub trait ExecutionGuard: Send + Sync {
         Err("roundtrip cost capability unavailable".into())
     }
 
+    /// A swap the seat built for `order`, with what the pool quoted it at.
     fn observed(
         &self,
         pool: &Pool,
         order: SwapOrder,
+        quoted: &Quoted,
         instructions: &[Instruction],
         started: std::time::Instant,
     ) -> SeatResult;
@@ -1695,7 +1697,7 @@ impl Seat for PoolSeat {
         }
         let instructions = self.swap_instructions(&state, &order, &quoted)?;
         if let Some(guard) = &self.guard {
-            guard.observed(&self.pool, order, &instructions, started)?;
+            guard.observed(&self.pool, order, &quoted, &instructions, started)?;
         }
         Ok(Built {
             instructions,

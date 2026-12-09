@@ -12,7 +12,7 @@ use solana_transaction::Instruction;
 
 use crate::venue::{
     SeatResult,
-    amm::{Direction, ExecutionGuard, Mode, Pool, Program, SwapOrder},
+    amm::{Direction, ExecutionGuard, Mode, Pool, Program, Quoted, SwapOrder},
 };
 
 pub const WRAPPED_SOL_MINT: Pubkey =
@@ -26,8 +26,25 @@ struct Quote {
     program: Program,
     pool: Pubkey,
     order: SwapOrder,
+    /// What the pool quoted the order's other side at: the atoms out of an
+    /// exact-input swap, the atoms in of an exact-output one.
+    quoted_atoms: u64,
     instructions: Vec<Instruction>,
     started: Instant,
+}
+
+/// Where both swap_v2 ABIs (Orca Whirlpool, Raydium CLMM) keep
+/// `other_amount_threshold`: after the 8-byte discriminator and the u64
+/// amount (`mtx_kit::protocols::{orca::whirlpool, raydium::clmm}::ix`).
+const THRESHOLD_BYTES: std::ops::Range<usize> = 16..24;
+
+/// A plan that passed [`validate_plan`], with what its route was quoted at.
+struct Validated {
+    plan: TransactionPlan,
+    bounds: Bounds,
+    /// The exit swap's quoted return, at or above `bounds.return_atoms_min`.
+    quoted_return_atoms: u64,
+    exit_program: Program,
 }
 
 /// The leaders the TPU's tracker expects now, read when a send is decided.
@@ -155,11 +172,19 @@ impl ExecutionGuard for Guard {
         &self,
         pool: &Pool,
         order: SwapOrder,
+        quoted: &Quoted,
         instructions: &[Instruction],
         started: Instant,
     ) -> SeatResult {
         if !self.pools.contains(&pool.address) || instructions.len() != 3 {
             return Err("round trip quote outside configured pools or instruction shape".into());
+        }
+        let quoted_atoms = match order.mode {
+            Mode::ExactIn => quoted.amount_out,
+            Mode::ExactOut => quoted.amount_in,
+        };
+        if !order.accepts(quoted) {
+            return Err("round trip quote past its own threshold".into());
         }
         // Both supported swap_v2 ABIs place the u128 price limit after
         // discriminator, amount and threshold. Zero requires full execution.
@@ -175,6 +200,7 @@ impl ExecutionGuard for Guard {
             program: pool.program,
             pool: pool.address,
             order,
+            quoted_atoms,
             instructions: instructions.to_vec(),
             started,
         });
@@ -198,7 +224,12 @@ impl ExecutionGuard for Guard {
         if let Some(cost) = cost {
             policy.cost_atoms_max = cost.settlement_units_max;
         }
-        let (mut authorized, bounds) = validate_plan(plan, &quotes, &policy, inventory[1])?;
+        let Validated {
+            plan: mut authorized,
+            bounds,
+            quoted_return_atoms,
+            exit_program,
+        } = validate_plan(plan, &quotes, &policy, inventory[1])?;
         if let (Some(cost), Some(priority)) = (cost, &self.priority) {
             // The reservation covers the worst case at the placeholder limit;
             // the bid is capped again once simulation sets the real limit.
@@ -224,17 +255,37 @@ impl ExecutionGuard for Guard {
             }
         }
         if let (Some(bundles), Some(priority)) = (&self.bundles, &self.priority) {
-            let surplus = bounds
-                .return_atoms_min
-                .checked_sub(bounds.input_atoms_max)
-                .and_then(|gross| gross.checked_sub(policy.cost_atoms_max))
-                .ok_or("round trip return below its bounded costs")?;
+            let surplus = |return_atoms: u64| {
+                return_atoms
+                    .checked_sub(bounds.input_atoms_max)
+                    .and_then(|gross| gross.checked_sub(policy.cost_atoms_max))
+                    .ok_or("round trip return below its bounded costs")
+            };
+            let surplus = Surplus {
+                quoted_units: surplus(quoted_return_atoms)?,
+                guaranteed_units: surplus(bounds.return_atoms_min)?,
+            };
             let decision = self.bundle_decision(
                 bundles,
                 surplus,
                 priority.config.native_price_settlement_units_max,
             )?;
-            apply_bundle(&mut authorized, decision, self.wallet)?;
+            let exit = Exit {
+                program: exit_program,
+                return_atoms_min: bounds.return_atoms_min,
+                quoted_return_atoms,
+            };
+            let raised = apply_bundle(&mut authorized, decision, self.wallet, exit)?;
+            // The raised minimum only tightens the route the policy admitted.
+            policy.check(
+                Bounds {
+                    return_atoms_min: raised,
+                    ..bounds
+                },
+                inventory[1],
+                0,
+                0,
+            )?;
         }
         Ok(authorized)
     }
@@ -246,7 +297,7 @@ impl Guard {
     fn bundle_decision(
         &self,
         bundles: &Bundles,
-        surplus_units: u64,
+        surplus: Surplus,
         native_price_units_max: u64,
     ) -> SeatResult<super::bundle::Decision> {
         let context = (bundles.leaders)();
@@ -254,7 +305,7 @@ impl Guard {
         let leaders = super::bundle::reachable(context.as_ref());
         let decision = super::bundle::decide(&bundles.delivery, leaders, slot, || {
             bundles.delivery.tip(
-                surplus_units,
+                surplus.quoted_units,
                 native_price_units_max,
                 self.policy.profit_atoms_min,
             )
@@ -268,23 +319,57 @@ impl Guard {
             .map_or("refused_by_tip", |decision| decision.label());
         tracing::info!(counter.mtx_bundle_decisions = 1_u64, decision = label,
             feed_slot = slot, current_ingress = ?leaders[0], next_ingress = ?leaders[1],
-            tip_lamports, surplus_units, "bundle delivery decision");
+            tip_lamports, quoted_surplus_units = surplus.quoted_units,
+            guaranteed_surplus_units = surplus.guaranteed_units, "bundle delivery decision");
         Ok(decision?)
     }
 }
 
+/// A round trip's surplus over its input ceiling and fee cost, in
+/// settlement units: at its quoted return, and at its guaranteed minimum.
+#[derive(Debug, Clone, Copy)]
+struct Surplus {
+    quoted_units: u64,
+    guaranteed_units: u64,
+}
+
+/// The exit swap a tip is funded from.
+#[derive(Debug, Clone, Copy)]
+struct Exit {
+    program: Program,
+    return_atoms_min: u64,
+    quoted_return_atoms: u64,
+}
+
 /// Tip `authorized` and pin it to the bundle route, leave it plain, or
-/// refuse it, as `decision` says.
+/// refuse it, as `decision` says. Returns the exit's minimum return after:
+/// raised by the tip's settlement cost when tipped, so the transaction (and
+/// its bundle) fails unless the trade clears its floor and the tip.
 fn apply_bundle(
     authorized: &mut TransactionPlan,
     decision: super::bundle::Decision,
     wallet: Pubkey,
-) -> SeatResult {
+    exit: Exit,
+) -> SeatResult<u64> {
     use super::bundle::Decision;
+    assert_eq!(authorized.instructions.len(), 2, "the two swaps");
     match decision {
         Decision::Skip => Err("no leader in reach takes bundles: not sent".into()),
-        Decision::Plain => Ok(()),
+        Decision::Plain => Ok(exit.return_atoms_min),
         Decision::Bundle { tip, account } => {
+            let raised = exit
+                .return_atoms_min
+                .checked_add(tip.settlement_units)
+                .ok_or("raised minimum return overflows")?;
+            if raised > exit.quoted_return_atoms {
+                return Err("the quote doesn't cover the tip's raised minimum return".into());
+            }
+            raise_threshold(
+                &mut authorized.instructions[1],
+                exit.program,
+                exit.return_atoms_min,
+                raised,
+            )?;
             // Last, so the transfer runs only once both swaps have.
             authorized.instructions.push(super::bundle::tip_instruction(
                 wallet,
@@ -297,9 +382,42 @@ fn apply_bundle(
                 .expect("validated roundtrip context");
             context.only_route = decision.only_route();
             assert_eq!(authorized.instructions.len(), 3, "two swaps and the tip");
-            Ok(())
+            Ok(raised)
         }
     }
+}
+
+/// Write `raised` over the `expected` minimum of a host-built swap_v2.
+/// Refused unless the bytes hold `expected`: only a threshold the guard
+/// matched can be edited, and only upward.
+fn raise_threshold(
+    swap: &mut Instruction,
+    program: Program,
+    expected: u64,
+    raised: u64,
+) -> SeatResult {
+    if !matches!(program, Program::Whirlpool | Program::RaydiumClmm)
+        || swap.program_id != program.id()
+    {
+        return Err("raising a threshold needs a host-built swap_v2".into());
+    }
+    if raised < expected {
+        return Err("a minimum return is never lowered".into());
+    }
+    let field = swap
+        .data
+        .get_mut(THRESHOLD_BYTES)
+        .ok_or("swap data too short for its threshold")?;
+    if *field != expected.to_le_bytes() {
+        return Err("swap threshold differs from the one quoted".into());
+    }
+    field.copy_from_slice(&raised.to_le_bytes());
+    assert_eq!(
+        swap.data[THRESHOLD_BYTES],
+        raised.to_le_bytes(),
+        "the raised threshold is written"
+    );
+    Ok(())
 }
 
 fn validate_plan(
@@ -307,7 +425,7 @@ fn validate_plan(
     quotes: &VecDeque<Quote>,
     policy: &Policy,
     available_atoms: u64,
-) -> SeatResult<(TransactionPlan, Bounds)> {
+) -> SeatResult<Validated> {
     // Match complete host-built legs, including their accounts and thresholds.
     // An individual swap or injected instruction cannot pass this boundary.
     if plan.instructions.len() != 6 {
@@ -323,6 +441,10 @@ fn validate_plan(
     let first = find(&plan.instructions[..3])?;
     let second = find(&plan.instructions[3..])?;
     let bounds = route_bounds(first, second)?;
+    assert!(
+        second.quoted_atoms >= bounds.return_atoms_min,
+        "an observed exit quote clears its own threshold"
+    );
     let age_ms = u64::try_from(
         first
             .started
@@ -346,7 +468,12 @@ fn validate_plan(
     // spending unreserved rent during trading. Only the two swaps remain.
     authorized.instructions = vec![plan.instructions[2].clone(), plan.instructions[5].clone()];
     assert_eq!(authorized.instructions.len(), 2);
-    Ok((authorized, bounds))
+    Ok(Validated {
+        plan: authorized,
+        bounds,
+        quoted_return_atoms: second.quoted_atoms,
+        exit_program: second.program,
+    })
 }
 
 fn route_bounds(first: &Quote, second: &Quote) -> Result<Bounds, &'static str> {
@@ -421,6 +548,20 @@ mod tests {
 
     use super::*;
 
+    /// A swap_v2's data as both kits encode it: discriminator, amount,
+    /// threshold, a zero price limit, the trailing flags.
+    fn swap_data(amount: u64, threshold: u64) -> Vec<u8> {
+        let mut data = vec![7_u8; 8];
+        data.extend_from_slice(&amount.to_le_bytes());
+        data.extend_from_slice(&threshold.to_le_bytes());
+        data.extend_from_slice(&[0_u8; 16]);
+        data.push(1);
+        data
+    }
+
+    /// The quoted exit return of the fixture: 3 atoms above its minimum.
+    const QUOTED_RETURN: u64 = 106;
+
     fn fixture() -> (TransactionPlan, VecDeque<Quote>, Policy) {
         let quotes: VecDeque<_> = (0..2_u8)
             .map(|index| Quote {
@@ -429,6 +570,7 @@ mod tests {
                 } else {
                     Program::RaydiumClmm
                 },
+                quoted_atoms: if index == 0 { 100 } else { QUOTED_RETURN },
                 pool: Pubkey::new_unique(),
                 order: SwapOrder {
                     direction: if index == 0 {
@@ -445,10 +587,24 @@ mod tests {
                     other_amount_threshold: if index == 0 { 100 } else { 103 },
                 },
                 instructions: (0..3_u8)
-                    .map(|instruction| Instruction {
-                        program_id: Pubkey::new_unique(),
-                        accounts: Vec::new(),
-                        data: vec![index, instruction],
+                    .map(|instruction| {
+                        if instruction < 2 {
+                            return Instruction {
+                                program_id: Pubkey::new_unique(),
+                                accounts: Vec::new(),
+                                data: vec![index, instruction],
+                            };
+                        }
+                        let (program, threshold) = if index == 0 {
+                            (Program::Whirlpool, 100)
+                        } else {
+                            (Program::RaydiumClmm, 103)
+                        };
+                        Instruction {
+                            program_id: program.id(),
+                            accounts: Vec::new(),
+                            data: swap_data(50, threshold),
+                        }
                     })
                     .collect(),
                 started: Instant::now(),
@@ -517,7 +673,7 @@ mod tests {
     #[test]
     fn only_two_complete_profitable_legs_can_leave_the_host() {
         let (mut plan, mut quotes, policy) = fixture();
-        let (authorized, _) = validate_plan(&plan, &quotes, &policy, 100).unwrap();
+        let authorized = validate_plan(&plan, &quotes, &policy, 100).unwrap().plan;
         assert_eq!(
             authorized.instructions,
             vec![plan.instructions[2].clone(), plan.instructions[5].clone()]
@@ -558,23 +714,30 @@ mod tests {
     fn a_bundle_decision_appends_its_tip_last_and_pins_the_bundle_route() {
         use super::super::bundle::{Decision, TIP_ACCOUNTS};
         let (plan, quotes, policy) = fixture();
-        let (authorized, _) = validate_plan(&plan, &quotes, &policy, 100).unwrap();
+        let authorized = validate_plan(&plan, &quotes, &policy, 100).unwrap().plan;
         let wallet = Pubkey::new_unique();
         let tip = mtx_core::roundtrip::Tip {
             lamports: 4_000,
-            settlement_units: 800,
+            settlement_units: 2,
         };
         let mut tipped = authorized.clone();
-        apply_bundle(
+        let raised = apply_bundle(
             &mut tipped,
             Decision::Bundle {
                 tip,
                 account: TIP_ACCOUNTS[5],
             },
             wallet,
+            exit(),
         )
         .unwrap();
-        assert_eq!(tipped.instructions[..2], authorized.instructions[..]);
+        assert_eq!(raised, 105, "the minimum return rises by the tip's cost");
+        assert_eq!(tipped.instructions[0], authorized.instructions[0]);
+        assert_eq!(
+            tipped.instructions[1].data,
+            swap_data(50, 105),
+            "only the exit's threshold changes"
+        );
         assert_eq!(
             tipped.instructions[2],
             super::super::bundle::tip_instruction(wallet, TIP_ACCOUNTS[5], 4_000)
@@ -584,10 +747,111 @@ mod tests {
             Some(mtx_core::delivery::Transport::JitoBundle)
         );
         let mut plain = authorized.clone();
-        apply_bundle(&mut plain, Decision::Plain, wallet).unwrap();
-        assert_eq!(plain.instructions, authorized.instructions, "no tip");
+        assert_eq!(
+            apply_bundle(&mut plain, Decision::Plain, wallet, exit()),
+            Ok(103)
+        );
+        assert_eq!(
+            plain.instructions, authorized.instructions,
+            "no tip, no raise"
+        );
         assert_eq!(plain.submission_context.unwrap().only_route, None);
         let mut skipped = authorized.clone();
-        assert!(apply_bundle(&mut skipped, Decision::Skip, wallet).is_err());
+        assert!(apply_bundle(&mut skipped, Decision::Skip, wallet, exit()).is_err());
+    }
+
+    fn exit() -> Exit {
+        Exit {
+            program: Program::RaydiumClmm,
+            return_atoms_min: 103,
+            quoted_return_atoms: QUOTED_RETURN,
+        }
+    }
+
+    fn bundled(tip_units: u64) -> super::super::bundle::Decision {
+        super::super::bundle::Decision::Bundle {
+            tip: mtx_core::roundtrip::Tip {
+                lamports: 1_000,
+                settlement_units: tip_units,
+            },
+            account: super::super::bundle::TIP_ACCOUNTS[0],
+        }
+    }
+
+    #[test]
+    fn a_tip_the_quote_cannot_cover_is_refused_and_nothing_is_tipped() {
+        let (plan, quotes, policy) = fixture();
+        let authorized = validate_plan(&plan, &quotes, &policy, 100).unwrap().plan;
+        let wallet = Pubkey::new_unique();
+        let mut exact = authorized.clone();
+        assert_eq!(
+            apply_bundle(&mut exact, bundled(3), wallet, exit()),
+            Ok(QUOTED_RETURN),
+            "a raise to exactly the quote passes"
+        );
+        let mut over = authorized.clone();
+        assert!(apply_bundle(&mut over, bundled(4), wallet, exit()).is_err());
+        assert_eq!(
+            over.instructions, authorized.instructions,
+            "refused untouched"
+        );
+    }
+
+    #[test]
+    fn a_threshold_is_raised_on_both_programs_and_never_lowered() {
+        for program in [Program::Whirlpool, Program::RaydiumClmm] {
+            let mut swap = Instruction {
+                program_id: program.id(),
+                accounts: Vec::new(),
+                data: swap_data(50, 103),
+            };
+            assert!(
+                raise_threshold(&mut swap, program, 103, 102).is_err(),
+                "lowered"
+            );
+            assert!(
+                raise_threshold(&mut swap, program, 104, 110).is_err(),
+                "not the quoted one"
+            );
+            assert_eq!(swap.data, swap_data(50, 103), "a refusal writes nothing");
+            raise_threshold(&mut swap, program, 103, 110).unwrap();
+            assert_eq!(swap.data, swap_data(50, 110), "{program:?}");
+        }
+        let mut foreign = Instruction {
+            program_id: Pubkey::new_unique(),
+            accounts: Vec::new(),
+            data: swap_data(50, 103),
+        };
+        assert!(raise_threshold(&mut foreign, Program::RaydiumClmm, 103, 110).is_err());
+        let mut short = Instruction {
+            program_id: Program::RaydiumClmm.id(),
+            accounts: Vec::new(),
+            data: vec![0; 20],
+        };
+        assert!(raise_threshold(&mut short, Program::RaydiumClmm, 103, 110).is_err());
+    }
+
+    #[test]
+    fn the_tip_is_sized_on_the_quoted_surplus_not_the_guaranteed_one() {
+        // A minimum return at the floor guarantees nothing above it; the
+        // quote's 30,200 units above input and cost do.
+        let bundle = mtx_core::roundtrip::BundleDelivery {
+            tip_bps_of_profit: 5_000,
+            tip_lamports_min: 1_000,
+            tip_lamports_max: 100_000,
+            otherwise: mtx_core::roundtrip::NonBundleLeader::Skip,
+        };
+        let price = 200_000_000;
+        assert!(
+            bundle.tip(10_000, price, 10_000).is_err(),
+            "guaranteed surplus"
+        );
+        let tip = bundle.tip(30_200, price, 10_000).unwrap();
+        assert_eq!(
+            tip.settlement_units, 10_100,
+            "half of what clears the floor"
+        );
+        // The raised minimum then keeps the floor: input + cost + floor + tip.
+        assert!(30_200 - tip.settlement_units >= 10_000);
     }
 }

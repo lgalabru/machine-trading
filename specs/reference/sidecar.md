@@ -361,10 +361,13 @@ the code, a person reads the error. A code a newer runtime adds reads as
   to one of Jito's eight tip accounts as the transaction's last instruction
   and sends it over `jito_bundle` alone: the bundle lands whole or not at
   all, so a lost race costs nothing, and only a bundle that lands pays its
-  tip. The tip is `tip_bps_of_profit` of the quote's profit after fees,
-  converted at `priority.native_price_settlement_units_max`, then clamped
-  to `[tip_lamports_min, tip_lamports_max]` (1,000 to 10,000,000 lamports);
-  a candidate whose tip leaves less than `profit_atoms_min` is refused. With
+  tip. The tip is `tip_bps_of_profit` of what the quoted return clears
+  above the input ceiling, the fee cost and `profit_atoms_min`, converted
+  at `priority.native_price_settlement_units_max`, then clamped to
+  `[tip_lamports_min, tip_lamports_max]` (1,000 to 10,000,000 lamports).
+  The exit swap's minimum return is raised by the tip's cost before
+  signing, so the bundle lands only if the trade clears its floor and the
+  tip; a candidate whose quote can't cover that is refused. With
   neither leader taking bundles (a native or Harmonic client, an unknown
   client, or a slot the schedule doesn't place), no tip is built:
   `"otherwise": "skip"` (the default) doesn't send, `"plain"` sends it
@@ -372,7 +375,8 @@ the code, a person reads the error. A code a newer runtime adds reads as
   fee, against the same budgets and `transaction_fee_lamports_max`, and
   settlement consumes it only when the transaction succeeded; each decision
   is logged (`bundle delivery decision`: `bundle`, `plain`,
-  `skipped_for_leader` or `refused_by_tip`, with both leaders' ingress),
+  `skipped_for_leader` or `refused_by_tip`, with both leaders' ingress
+  and the `quoted_surplus_units` and `guaranteed_surplus_units`),
   and each landed send's lateness (`a send's landing`: `decided_slot`,
   `landed_slot`, `slots_late`, `landing_ingress`).
 - `add` may name the `family` the strategy is a variant of (`book-maker`,

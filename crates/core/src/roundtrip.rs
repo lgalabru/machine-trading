@@ -122,10 +122,16 @@ impl BundleDelivery {
     }
 
     /// The tip for a round trip whose quote clears its fees by
-    /// `surplus_units` (settlement units: the bounded return less the input
-    /// ceiling and the fee cost), converted at `native_price_units_max`
-    /// settlement units per SOL. Refused when paying it would leave less
-    /// than `profit_units_min`.
+    /// `surplus_units` (settlement units: the quoted return less the input
+    /// ceiling and the fee cost): `tip_bps_of_profit` of what the surplus
+    /// holds above `profit_units_min`, converted at `native_price_units_max`
+    /// settlement units per SOL and clamped to the tip bounds. Refused when
+    /// paying it would leave less than `profit_units_min`.
+    ///
+    /// The surplus is the quote's, not the guaranteed one: a strategy sets
+    /// its minimum return at the floor, so the guaranteed surplus is the
+    /// floor and leaves nothing to tip. The caller keeps the tip safe by
+    /// raising the exit's minimum return by the tip's `settlement_units`.
     pub fn tip(
         &self,
         surplus_units: u64,
@@ -136,7 +142,10 @@ impl BundleDelivery {
         if native_price_units_max == 0 {
             return Err("bundle tip requires a native price");
         }
-        let share_units = u128::from(surplus_units) * u128::from(self.tip_bps_of_profit)
+        let excess_units = surplus_units
+            .checked_sub(profit_units_min)
+            .ok_or("bundle tip leaves the round trip below its profit floor")?;
+        let share_units = u128::from(excess_units) * u128::from(self.tip_bps_of_profit)
             / u128::from(BPS_PER_WHOLE);
         // Converting at the price ceiling buys the fewest lamports a unit can:
         // the tip never exceeds its share at the true price.
@@ -414,12 +423,17 @@ mod tests {
     fn a_tip_is_a_share_of_profit_within_its_bounds() {
         // 200 SOL at 6 decimals: 1 settlement unit buys 5 lamports.
         let price = 200_000_000;
-        let tip = bundle().tip(20_000, price, 1).unwrap();
+        let tip = bundle().tip(20_000, price, 0).unwrap();
         assert_eq!(
             tip.lamports, 50_000,
             "half of 20,000 units at 5 lamports each"
         );
         assert_eq!(tip.settlement_units, 10_000);
+        let above_floor = bundle().tip(30_000, price, 10_000).unwrap();
+        assert_eq!(
+            above_floor.lamports, 50_000,
+            "the share is of what clears the floor"
+        );
         let capped = bundle().tip(1_000_000, price, 1).unwrap();
         assert_eq!(capped.lamports, 100_000, "the ceiling holds");
         let floored = bundle().tip(400, price, 1).unwrap();
@@ -430,11 +444,16 @@ mod tests {
     #[test]
     fn a_tip_that_breaks_the_profit_floor_is_refused() {
         let price = 200_000_000;
+        // The minimum tip costs 200 units at this price.
         assert!(
-            bundle().tip(20_000, price, 10_000).is_ok(),
-            "exactly the floor"
+            bundle().tip(10_200, price, 10_000).is_ok(),
+            "the minimum tip exactly fits above the floor"
         );
-        assert!(bundle().tip(20_000, price, 10_001).is_err());
+        assert!(bundle().tip(10_199, price, 10_000).is_err());
+        assert!(
+            bundle().tip(9_999, price, 10_000).is_err(),
+            "below the floor before any tip"
+        );
         assert!(
             bundle().tip(150, price, 1).is_err(),
             "the floor tip exceeds the profit"
