@@ -1862,3 +1862,165 @@ fn a_tip_past_the_fee_limit_or_a_mismatched_receipt_is_refused() {
             .is_err()
     );
 }
+
+/// A finalized chain for the expiry watch, with no skipped slot: block
+/// `height` sits at slot `height`, and the reservation was signed against
+/// `origin`'s.
+struct History {
+    origin: u64,
+    tip: AtomicU64,
+    landed_at: Option<u64>,
+    signature: Signature,
+}
+fn history_hash(height: u64) -> Hash {
+    let mut bytes = [7; 32];
+    bytes[..8].copy_from_slice(&height.to_le_bytes());
+    Hash::new_from_array(bytes)
+}
+#[async_trait]
+impl mtx_kit::chain::expiry::Reader for History {
+    async fn finalized_block(&self, slot: u64) -> Result<mtx_kit::chain::expiry::Block, String> {
+        let height = slot;
+        Ok(mtx_kit::chain::expiry::Block {
+            blockhash: history_hash(height),
+            previous_blockhash: history_hash(height - 1),
+            parent_slot: slot - 1,
+            block_height: height,
+            signatures: if self.landed_at == Some(height) {
+                vec![self.signature]
+            } else {
+                vec![]
+            },
+        })
+    }
+    async fn finalized_slot(&self) -> Result<u64, String> {
+        Ok(self.tip.load(Ordering::Relaxed))
+    }
+}
+
+fn watched(
+    blockhash: Hash,
+) -> (
+    Arc<Mutex<Authority>>,
+    Arc<Wire>,
+    Signature,
+    Arc<expiry_watch::Watch>,
+) {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let sent = signature();
+    authority
+        .lock()
+        .unwrap()
+        .reserve(
+            "first",
+            &Pubkey::default(),
+            sent,
+            TransactionIdentity {
+                digest: [5; 32],
+                blockhash: Some(blockhash),
+                purpose: exits::Purpose::Orders,
+            },
+            7,
+            100,
+        )
+        .unwrap();
+    let bank = Arc::new(Wire {
+        mock: MockChainClient::new(),
+        path: config.state.clone(),
+        calls: AtomicU64::new(0),
+        reads: AtomicU64::new(0),
+        fail: false,
+        fee: 1,
+        balance: 100,
+        hang: false,
+        blockhash_valid: AtomicU64::new(1),
+        confirm_delay: std::time::Duration::ZERO,
+    });
+    (authority, bank, sent, Arc::default())
+}
+
+/// Run passes, each past the watch's pacing, until `done` or a bound.
+async fn passes(
+    watch: &Arc<expiry_watch::Watch>,
+    authority: &Arc<Mutex<Authority>>,
+    bank: &Wire,
+    reader: &Arc<dyn mtx_kit::chain::expiry::Reader>,
+    done: impl Fn() -> bool,
+) {
+    for _ in 0..20 {
+        watch.pass(authority, bank, reader).await;
+        // The paused clock runs a spawned proof's paced reads meanwhile.
+        tokio::time::sleep(expiry_watch::CHECK_EVERY).await;
+        if done() {
+            return;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_runtime_proves_a_transaction_that_never_landed_expired_and_releases_it() {
+    let origin = 1_000;
+    let (authority, bank, sent, watch) = watched(history_hash(origin));
+    let history = Arc::new(History {
+        origin,
+        tip: AtomicU64::new(origin + 100),
+        landed_at: None,
+        signature: sent,
+    });
+    assert_eq!(history.origin, origin);
+    let reader: Arc<dyn mtx_kit::chain::expiry::Reader> = history.clone();
+    let pending = || authority.lock().unwrap().state.portfolio.pending_count();
+    // Still valid: nothing is concluded, however many passes.
+    passes(&watch, &authority, &bank, &reader, || pending() == 0).await;
+    assert_eq!(pending(), 1, "a valid blockhash may still land");
+    // Expired at height origin + 151; the proof waits PROOF_DELAY_SLOTS.
+    bank.blockhash_valid.store(0, Ordering::Relaxed);
+    history.tip.store(origin + 151, Ordering::Relaxed);
+    passes(&watch, &authority, &bank, &reader, || pending() == 0).await;
+    assert_eq!(pending(), 1, "no proof before 300 blocks of age");
+    history.tip.store(
+        origin + 151 + expiry_watch::PROOF_DELAY_SLOTS,
+        Ordering::Relaxed,
+    );
+    passes(&watch, &authority, &bank, &reader, || pending() == 0).await;
+    let ledger = authority.lock().unwrap();
+    assert_eq!(ledger.state.portfolio.pending_count(), 0);
+    assert_eq!(ledger.state.portfolio.budget().committed, 0);
+    let record = &ledger.state.records[&sent.to_string()];
+    assert!(
+        record.expiry_proof.is_some(),
+        "released by proof, not inferred"
+    );
+    assert_eq!(record.fee_paid_lamports, Some(0));
+    assert!(!ledger.state.portfolio.is_held(), "the watch never holds");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_watch_never_releases_a_transaction_that_landed_or_one_it_cant_prove() {
+    for landed in [true, false] {
+        let origin = 1_000;
+        // Out of reach: a blockhash older than the scan's 512 blocks.
+        let blockhash = if landed {
+            history_hash(origin)
+        } else {
+            history_hash(origin - 400)
+        };
+        let (authority, bank, sent, watch) = watched(blockhash);
+        let reader: Arc<dyn mtx_kit::chain::expiry::Reader> = Arc::new(History {
+            origin,
+            tip: AtomicU64::new(origin + 151 + expiry_watch::PROOF_DELAY_SLOTS + 1),
+            landed_at: landed.then_some(origin + 40),
+            signature: sent,
+        });
+        bank.blockhash_valid.store(0, Ordering::Relaxed);
+        let pending = || authority.lock().unwrap().state.portfolio.pending_count();
+        passes(&watch, &authority, &bank, &reader, || pending() == 0).await;
+        assert_eq!(pending(), 1, "landed: {landed}");
+        assert!(
+            authority.lock().unwrap().state.records[&sent.to_string()]
+                .expiry_proof
+                .is_none()
+        );
+    }
+}

@@ -44,6 +44,28 @@ impl Authority {
         })
     }
 
+    /// The recent blockhash an unresolved order reservation was signed
+    /// against, for the runtime's own expiry watch: no hold needed, because
+    /// only a complete finalized proof ([`Authority::expire_proven`]) releases it.
+    pub(super) fn unresolved_blockhash(&self, signature: &Signature) -> Option<Hash> {
+        self.state.expiry_candidate(&signature.to_string()).ok()
+    }
+
+    /// Release a reservation the runtime proved can no longer land. The proof
+    /// is the same complete finalized-ancestry scan an operator's recovery
+    /// uses, so the authority needn't be held: nothing else can be concluded
+    /// about a transaction whose blockhash expired with it absent.
+    pub(super) fn expire_proven(&mut self, proof: Proof) -> Result<(), String> {
+        let blockhash = self.state.expiry_candidate(&proof.signature.to_string())?;
+        if blockhash != proof.recent_blockhash {
+            return Err("expiry evidence blockhash mismatch".into());
+        }
+        self.persist(Event::Expired {
+            proof,
+            at_ms: super::super::roundtrip::now_ms()?,
+        })
+    }
+
     fn expiry_candidate(&self, signature: Signature, sequence: u64) -> Result<Hash, String> {
         if sequence != self.state.sequence || !self.state.portfolio.is_held() {
             return Err("expiry recovery requires held authority and exact sequence".into());
@@ -69,10 +91,9 @@ impl State {
             .ok_or_else(|| "reservation lacks recent blockhash evidence".into())
     }
     pub(super) fn apply_expiry(&mut self, proof: Proof) -> Result<(), String> {
+        // An operator's recovery is held at the command ([`Authority::reconcile_expired`]);
+        // the runtime's own watch isn't. Either way the proof is complete.
         proof.validate()?;
-        if !self.portfolio.is_held() {
-            return Err("expiry recovery requires held authority".into());
-        }
         let signature = proof.signature.to_string();
         if self.expiry_candidate(&signature)? != proof.recent_blockhash {
             return Err("expiry evidence blockhash mismatch".into());

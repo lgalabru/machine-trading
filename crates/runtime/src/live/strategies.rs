@@ -389,6 +389,7 @@ fn listen(
                                 max = CONTROL_CONNECTIONS_MAX,
                                 "a control connection refused: too many"
                             );
+                            refuse_connection(stream);
                             continue;
                         }
                         let kept = match connections.keep(&stream) {
@@ -421,6 +422,31 @@ fn listen(
         })
         .map_err(|e| format!("the control thread: {e}"))?;
     Ok(())
+}
+
+/// How long a refused connection may take to read its one-line refusal.
+const REFUSAL_WRITE_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// Tell a connection over [`CONTROL_CONNECTIONS_MAX`] why it's closed, in
+/// one line, instead of resetting it: its client can wait and retry.
+fn refuse_connection(stream: UnixStream) {
+    let reply = Reply::Error {
+        error: ControlError::new(
+            ErrorCode::TooMany,
+            format!("{CONTROL_CONNECTIONS_MAX} control connections are open: retry shortly"),
+        ),
+    };
+    let Ok(mut text) = serde_json::to_string(&reply) else {
+        return;
+    };
+    text.push('\n');
+    // Best effort and bounded: a peer that doesn't read loses only the reason.
+    if stream
+        .set_write_timeout(Some(REFUSAL_WRITE_TIMEOUT))
+        .is_ok()
+    {
+        let _ = (&stream).write_all(text.as_bytes());
+    }
 }
 
 /// Answer one connection's commands, in order, until it closes.
@@ -1328,13 +1354,22 @@ impl Ctx {
             )),
             None => reader.clone(),
         };
-        Ok(super::risk::GuardedChain::new(
-            reader,
-            transport,
-            authority,
-            spec.name.clone(),
-            wallet,
-        ))
+        // The same history endpoint an operator's recovery reads, at the
+        // node's pace rather than a shared archive's.
+        let history = self
+            .config
+            .receipt_rpc_url
+            .as_ref()
+            .unwrap_or(&self.config.rpc_url)
+            .clone();
+        let expiry = mtx_kit::chain::expiry::RpcReader::with_pace(
+            history,
+            super::risk::expiry_watch::PROOF_PACE,
+        )?;
+        Ok(
+            super::risk::GuardedChain::new(reader, transport, authority, spec.name.clone(), wallet)
+                .with_expiry_reader(Arc::new(expiry)),
+        )
     }
 
     /// Watch a new strategy's accounts, and read them once from the node:
@@ -2083,12 +2118,61 @@ impl Manager {
                         self.begin_add(spec, reply);
                         continue;
                     }
+                    // An expiry proof reads hundreds of blocks: off this loop,
+                    // or every strategy waits for it.
+                    if let Command::RiskReconcileExpired { signature, end_slot, expected_sequence } = command {
+                        self.spawn_reconcile_expired(signature, end_slot, expected_sequence, reply);
+                        continue;
+                    }
                     let answer = self.handle(command).await;
                     // A client that hung up doesn't need the answer.
                     let _ = reply.send(answer);
                 }
             }
         }
+    }
+
+    /// Answer `risk_reconcile_expired` on a task of its own: its proof reads
+    /// up to 512 finalized blocks, which must not stall the strategies' steps.
+    fn spawn_reconcile_expired(
+        &self,
+        signature: String,
+        end_slot: u64,
+        expected_sequence: u64,
+        reply: oneshot::Sender<Reply>,
+    ) {
+        let authority = self.risk.clone();
+        let url = self
+            .config
+            .receipt_rpc_url
+            .as_ref()
+            .unwrap_or(&self.config.rpc_url)
+            .clone();
+        tokio::spawn(async move {
+            let recover = async {
+                let signature = signature.parse().map_err(|_| "invalid expiry signature")?;
+                let authority = authority?.ok_or("risk admission not configured")?;
+                let reader = mtx_kit::chain::expiry::RpcReader::new(url)?;
+                super::risk::Authority::reconcile_expired(
+                    &authority,
+                    &reader,
+                    signature,
+                    end_slot,
+                    expected_sequence,
+                )
+                .await?;
+                // The risk status after the release: its reservation is gone.
+                authority.lock().expect("risk authority poisoned").status()
+            };
+            let answer = match recover.await {
+                Ok(risk) => Reply::Risk { risk },
+                Err(error) => Reply::Error {
+                    error: invalid(error),
+                },
+            };
+            // A client that hung up doesn't need the answer.
+            let _ = reply.send(answer);
+        });
     }
 
     /// Step every running strategy whose step is due at `slot`, each on a
@@ -2470,35 +2554,8 @@ impl Manager {
                         .configure(expected_sequence, *config)
                         .map_err(invalid)
                 }),
-            Command::RiskReconcileExpired {
-                signature,
-                end_slot,
-                expected_sequence,
-            } => {
-                let recover = async {
-                    let signature = signature.parse().map_err(|_| "invalid expiry signature")?;
-                    let authority = self
-                        .risk
-                        .as_ref()
-                        .map_err(Clone::clone)?
-                        .as_ref()
-                        .ok_or("risk admission not configured")?;
-                    let url = self
-                        .config
-                        .receipt_rpc_url
-                        .as_ref()
-                        .unwrap_or(&self.config.rpc_url);
-                    let reader = mtx_kit::chain::expiry::RpcReader::new(url.clone())?;
-                    super::risk::Authority::reconcile_expired(
-                        authority,
-                        &reader,
-                        signature,
-                        end_slot,
-                        expected_sequence,
-                    )
-                    .await
-                };
-                recover.await.map_err(invalid)
+            Command::RiskReconcileExpired { .. } => {
+                unreachable!("the strategies loop answers expiry recovery on its own task")
             }
             Command::RiskRenewRun {
                 wallet,
@@ -3982,6 +4039,19 @@ async fn wait_for_rpc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_control_connection_is_told_why() {
+        let (server, client) = UnixStream::pair().unwrap();
+        refuse_connection(server);
+        let mut line = String::new();
+        BufReader::new(client).read_line(&mut line).unwrap();
+        let reply: Reply = serde_json::from_str(&line).unwrap();
+        let Reply::Error { error } = reply else {
+            panic!("a refusal is an error reply: {line}")
+        };
+        assert_eq!(error.code, ErrorCode::TooMany);
+    }
 
     #[tokio::test]
     async fn waiting_for_rpc_stops_at_its_bound_and_returns_once_it_answers() {

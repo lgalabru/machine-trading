@@ -56,6 +56,11 @@ impl Proof {
 #[async_trait]
 pub trait Reader: Send + Sync {
     async fn finalized_block(&self, slot: u64) -> Result<Block, String>;
+    /// The newest finalized slot: always a produced block, so a proof may end
+    /// there. Readers without it can still prove from an operator's end slot.
+    async fn finalized_slot(&self) -> Result<u64, String> {
+        Err("finalized slot unsupported by this expiry reader".into())
+    }
 }
 
 /// Scan one canonical finalized parent chain. Never infer missing blocks from
@@ -104,65 +109,95 @@ pub async fn prove(
     Err("recent blockhash not found within finalized ancestry bound".into())
 }
 
+/// An operator's recovery paces itself to five history calls a second: it
+/// may run against a shared, rate-limited archive.
+const OPERATOR_PACE: Duration = Duration::from_millis(200);
+
 /// History-capable RPC reader. Errors deliberately omit the credential-bearing URL.
 pub struct RpcReader {
     client: reqwest::Client,
     url: String,
+    pace: Duration,
 }
 impl RpcReader {
     pub fn new(url: String) -> Result<Self, String> {
+        Self::with_pace(url, OPERATOR_PACE)
+    }
+
+    /// As [`RpcReader::new`], waiting `pace` before each block request.
+    pub fn with_pace(url: String, pace: Duration) -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| "expiry HTTP client initialization failed")?;
-        Ok(Self { client, url })
+        Ok(Self { client, url, pace })
     }
-}
-#[async_trait]
-impl Reader for RpcReader {
-    async fn finalized_block(&self, slot: u64) -> Result<Block, String> {
-        // At most five history calls per second; this path is operator-triggered.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+
+    async fn call(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
         let mut response = self
             .client
             .post(&self.url)
-            .json(&serde_json::json!({
-                "jsonrpc": "2.0", "id": 1, "method": "getBlock", "params": [slot, {
-                    "commitment": "finalized", "transactionDetails": "signatures", "rewards": false,
-                    "maxSupportedTransactionVersion": 0
-                }]
-            }))
+            .json(
+                &serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
+            )
             .send()
             .await
-            .map_err(|_| "finalized block request failed")?;
+            .map_err(|_| "expiry evidence request failed")?;
         if !response.status().is_success() {
-            return Err("finalized block HTTP failure".into());
+            return Err("expiry evidence HTTP failure".into());
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| "finalized block body failed")?
+            .map_err(|_| "expiry evidence body failed")?
         {
             if chunk.len() > RESPONSE_BYTES_MAX.saturating_sub(bytes.len()) {
-                return Err("finalized block body exceeds bound".into());
+                return Err("expiry evidence body exceeds bound".into());
             }
             bytes.extend_from_slice(&chunk);
         }
         let value: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|_| "invalid finalized block JSON")?;
+            serde_json::from_slice(&bytes).map_err(|_| "invalid expiry evidence JSON")?;
         if value.get("error").is_some() {
-            return Err("finalized block RPC refused evidence".into());
+            return Err("expiry evidence RPC refused".into());
         }
-        let wire: WireBlock = serde_json::from_value(
-            value
-                .get("result")
-                .cloned()
-                .ok_or("missing finalized block result")?,
-        )
-        .map_err(|_| "missing or invalid finalized block evidence")?;
+        value
+            .get("result")
+            .cloned()
+            .ok_or_else(|| "missing expiry evidence result".into())
+    }
+}
+#[async_trait]
+impl Reader for RpcReader {
+    async fn finalized_block(&self, slot: u64) -> Result<Block, String> {
+        tokio::time::sleep(self.pace).await;
+        let result = self
+            .call(
+                "getBlock",
+                serde_json::json!([slot, {
+                    "commitment": "finalized", "transactionDetails": "signatures", "rewards": false,
+                    "maxSupportedTransactionVersion": 0
+                }]),
+            )
+            .await?;
+        let wire: WireBlock = serde_json::from_value(result)
+            .map_err(|_| "missing or invalid finalized block evidence")?;
         wire.decode()
+    }
+
+    async fn finalized_slot(&self) -> Result<u64, String> {
+        let result = self
+            .call("getSlot", serde_json::json!([{"commitment": "finalized"}]))
+            .await?;
+        result
+            .as_u64()
+            .ok_or_else(|| "invalid finalized slot".into())
     }
 }
 

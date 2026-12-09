@@ -40,6 +40,15 @@ pub struct GuardedChain {
     purpose: super::exits::Purpose,
     pub(super) wallet: Pubkey,
     pub(super) evidence: Option<super::evidence::Cache>,
+    /// Proves its unlanded transactions expired, when given a history reader.
+    expiry: Option<Expiry>,
+}
+
+/// A history reader and the watch it serves ([`super::expiry_watch`]).
+#[derive(Clone)]
+struct Expiry {
+    reader: Arc<dyn mtx_kit::chain::expiry::Reader>,
+    watch: Arc<super::expiry_watch::Watch>,
 }
 
 impl GuardedChain {
@@ -62,7 +71,18 @@ impl GuardedChain {
             purpose: super::exits::Purpose::Orders,
             wallet,
             evidence: None,
+            expiry: None,
         }
+    }
+
+    /// Prove, through `reader`, that its transactions which never land
+    /// expired, releasing their reservations ([`super::expiry_watch`]).
+    pub fn with_expiry_reader(mut self, reader: Arc<dyn mtx_kit::chain::expiry::Reader>) -> Self {
+        self.expiry = Some(Expiry {
+            reader,
+            watch: Arc::default(),
+        });
+        self
     }
 
     /// A runtime-only capability. Guest sends never receive this transport.
@@ -76,6 +96,8 @@ impl GuardedChain {
             strategy: self.strategy.clone(),
             wallet: self.wallet,
             evidence: None,
+            // The trading transport's watch already covers the wallet's records.
+            expiry: None,
             purpose: super::exits::Purpose::HostExit,
         })
     }
@@ -119,6 +141,12 @@ impl GuardedChain {
                     chain.refresh_evidence().await
                 }
                 .await;
+                if let Some(expiry) = &chain.expiry {
+                    expiry
+                        .watch
+                        .pass(&chain.authority, chain.reader.as_ref(), &expiry.reader)
+                        .await;
+                }
                 let maintenance = chain.retire_settled().await;
                 if maintenance.is_err() {
                     let mut authority = chain.authority.lock().expect("risk authority poisoned");

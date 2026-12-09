@@ -9,6 +9,7 @@ mod evidence;
 mod execution;
 mod exits;
 mod expiry;
+pub(crate) mod expiry_watch;
 mod fees;
 mod inventory;
 mod inventory_cycle;
