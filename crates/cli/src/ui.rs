@@ -201,12 +201,6 @@ pub fn dim(text: impl AsRef<str>) -> String {
     format!("{}{}{}", paint(DIM), text.as_ref(), paint(RESET))
 }
 
-/// The longest answer a prompt reads: a name or a number, never a document.
-const ANSWER_BYTES_MAX: u64 = 256;
-/// Unreadable answers to one question before it gives up, so a stuck pipe
-/// can't loop forever.
-const ANSWER_ATTEMPTS_MAX: u32 = 3;
-
 /// Whether to ask questions: someone is at a terminal on both ends.
 pub fn is_interactive() -> bool {
     ui().tty && io::stdin().is_terminal()
@@ -230,87 +224,6 @@ pub fn warn(message: impl AsRef<str>) {
         paint(RESET),
         message.as_ref()
     ));
-}
-
-/// Ask a question with a default, answered by pressing enter.
-pub fn ask(question: &str, default: &str) -> io::Result<String> {
-    prompt(&format!(
-        "{} {} {}",
-        accent("?"),
-        bold(question),
-        dim(format!("({default})"))
-    ))?;
-    let answer = read_answer()?;
-    Ok(if answer.is_empty() {
-        default.to_string()
-    } else {
-        answer
-    })
-}
-
-/// Ask a yes-or-no question.
-pub fn confirm(question: &str, default: bool) -> io::Result<bool> {
-    let hint = if default { "(Y/n)" } else { "(y/N)" };
-    for _ in 0..ANSWER_ATTEMPTS_MAX {
-        prompt(&format!("{} {} {}", accent("?"), bold(question), dim(hint)))?;
-        match read_answer()?.to_ascii_lowercase().as_str() {
-            "" => return Ok(default),
-            "y" | "yes" => return Ok(true),
-            "n" | "no" => return Ok(false),
-            _ => continue,
-        }
-    }
-    Err(io::Error::other(format!("no answer to: {question}")))
-}
-
-/// Ask for one of `options` (a name and what it is), by number.
-pub fn choose(question: &str, options: &[(&str, &str)], default: usize) -> io::Result<usize> {
-    assert!(default < options.len(), "the default is one of the options");
-    line(&format!("{} {}", accent("?"), bold(question)));
-    let width = options
-        .iter()
-        .map(|(name, _)| name.len())
-        .max()
-        .unwrap_or(0);
-    for (index, (name, about)) in options.iter().enumerate() {
-        line(&format!("  {}. {name:width$}  {}", index + 1, dim(about)));
-    }
-    for _ in 0..ANSWER_ATTEMPTS_MAX {
-        prompt(&format!(
-            "  {} {}",
-            accent("›"),
-            dim(format!("({})", default + 1))
-        ))?;
-        let answer = read_answer()?;
-        if answer.is_empty() {
-            return Ok(default);
-        }
-        if let Ok(number) = answer.parse::<usize>()
-            && (1..=options.len()).contains(&number)
-        {
-            return Ok(number - 1);
-        }
-    }
-    Err(io::Error::other(format!("no answer to: {question}")))
-}
-
-/// Write a question without ending its line, for the answer to follow.
-fn prompt(text: &str) -> io::Result<()> {
-    let mut err = io::stderr().lock();
-    write!(err, "{text} ")?;
-    err.flush()
-}
-
-/// One line of stdin, at most [`ANSWER_BYTES_MAX`] bytes, trimmed. End of
-/// input reads as an empty answer: the default.
-fn read_answer() -> io::Result<String> {
-    use io::{BufRead, Read};
-    let mut answer = String::new();
-    io::stdin()
-        .lock()
-        .take(ANSWER_BYTES_MAX)
-        .read_line(&mut answer)?;
-    Ok(answer.trim().to_string())
 }
 
 fn paint(code: &'static str) -> &'static str {

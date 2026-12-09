@@ -19,6 +19,7 @@ default = ["generate"]
 # (`mtx scenario check`), and that is all it does.
 host = [
   "dep:axum",
+  "dep:dialoguer",
   "dep:flate2",
   "dep:futures",
   "dep:include_dir",
@@ -60,6 +61,8 @@ tracing-subscriber.workspace = true
 # The host's commands only (`host`): the agent's `mtx` uses none of them
 # itself (the grader it runs has its own).
 axum = { workspace = true, optional = true }
+# `mtx bot new`'s prompts: an arrow-key menu and line editing on a terminal.
+dialoguer = { version = "0.11", default-features = false, optional = true }
 flate2 = { version = "1", optional = true }
 futures = { workspace = true, optional = true }
 include_dir = { version = "0.7", optional = true }

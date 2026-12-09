@@ -13,6 +13,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use dialoguer::{Confirm, Input, Select, console::Style, theme::ColorfulTheme};
 
 use crate::{bot, ui};
 
@@ -93,7 +94,7 @@ pub fn run(options: Options<'_>) -> Result<String> {
     let interactive = !options.yes && ui::is_interactive();
     let toolchain = probe();
     let made = if interactive {
-        create(options, &mut Terminal, toolchain, true)?
+        create(options, &mut Terminal::new(), toolchain, true)?
     } else {
         create(options, &mut NoPrompts, toolchain, false)?
     };
@@ -418,6 +419,10 @@ pub fn next_steps(shown: &str) -> String {
             "mtx bot practice".to_string(),
             "grade it on the practice scenarios",
         ),
+        (
+            "mtx studio".to_string(),
+            "edit it and play it step by step in the browser",
+        ),
     ];
     let width = rows
         .iter()
@@ -441,38 +446,77 @@ pub fn next_steps(shown: &str) -> String {
     text
 }
 
-/// Asks at the terminal.
-struct Terminal;
+/// The xterm-256 color nearest the Machine Trading accent `#A2EF5B`:
+/// `#AFFF5F`. dialoguer's `console` 0.15 has no true color.
+const ACCENT_256: u8 = 155;
+
+/// Asks at the terminal: an arrow-key menu for the template, line editing
+/// for the name, in the accent color.
+struct Terminal {
+    theme: ColorfulTheme,
+}
+
+impl Terminal {
+    fn new() -> Self {
+        let accent = Style::new().for_stderr().color256(ACCENT_256);
+        Self {
+            theme: ColorfulTheme {
+                prompt_prefix: accent.apply_to("?".to_string()),
+                success_prefix: accent.apply_to("✓".to_string()),
+                active_item_prefix: accent.apply_to("›".to_string()),
+                active_item_style: accent.clone().bold(),
+                values_style: accent,
+                hint_style: Style::new().for_stderr().dim(),
+                ..ColorfulTheme::default()
+            },
+        }
+    }
+}
 
 impl Prompts for Terminal {
     fn name(&mut self) -> Result<String> {
-        for _ in 0..3 {
-            let answer = ui::ask("Name your bot", "my-bot")?;
-            match validate_name(&answer) {
-                Ok(name) => return Ok(name),
-                Err(error) => ui::warn(error.to_string()),
-            }
-        }
-        bail!("no usable name")
+        let name: String = Input::with_theme(&self.theme)
+            .with_prompt("Name your bot")
+            .default("my-bot".to_string())
+            .validate_with(|answer: &String| {
+                validate_name(answer).map(drop).map_err(|e| e.to_string())
+            })
+            .interact_text()?;
+        validate_name(&name)
     }
 
     fn template(&mut self) -> Result<Template> {
-        let options: Vec<(&str, &str)> = Template::ALL
+        let width = Template::ALL
             .iter()
-            .map(|template| (template.name(), template.about()))
+            .map(|t| t.name().len())
+            .max()
+            .unwrap_or(0);
+        let items: Vec<String> = Template::ALL
+            .iter()
+            .map(|t| format!("{:width$}  {}", t.name(), t.about()))
             .collect();
-        Ok(Template::ALL[ui::choose("Start from", &options, 0)?])
+        let chosen = Select::with_theme(&self.theme)
+            .with_prompt("Start from")
+            .items(&items)
+            .default(0)
+            .interact()?;
+        Ok(Template::ALL[chosen])
     }
 
     fn install_target(&mut self) -> Result<bool> {
-        Ok(ui::confirm(
-            &format!("The {WASM_TARGET} target is missing. Install it now?"),
-            true,
-        )?)
+        Ok(Confirm::with_theme(&self.theme)
+            .with_prompt(format!(
+                "The {WASM_TARGET} target is missing. Install it now?"
+            ))
+            .default(true)
+            .interact()?)
     }
 
     fn git_init(&mut self) -> Result<bool> {
-        Ok(ui::confirm("Make it a git repository?", false)?)
+        Ok(Confirm::with_theme(&self.theme)
+            .with_prompt("Make it a git repository?")
+            .default(false)
+            .interact()?)
     }
 }
 
@@ -538,6 +582,7 @@ mod tests {
         assert_eq!(lib, Template::Starter.lib(), "the starter by default");
         assert!(next.contains("mtx bot run --debug"), "{next}");
         assert!(next.contains("mtx bot practice"), "{next}");
+        assert!(next.contains("mtx studio"), "{next}");
         assert!(next.contains("/src/lib.rs"), "{next}");
         assert!(!next.contains('\x1b'), "no color off a terminal: {next:?}");
         std::fs::remove_dir_all(&dir).unwrap();
