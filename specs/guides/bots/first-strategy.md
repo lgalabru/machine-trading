@@ -62,12 +62,14 @@ You need Rust with the `wasm32-wasip2` target, [`just`](https://just.systems),
 and `mtx` (`just install mtx` in the repository); no Docker.
 
 ```sh
-rustup target add wasm32-wasip2
 mtx bot new ~/my-bot          # a strategy that watches the market and never trades
 cd ~/my-bot
 ```
 
-The strategy is in `src/lib.rs`. `just build` builds it into `bot.wasm`, a
+On a terminal, `mtx bot new` asks what to start from (the starter, or this
+guide's finished strategy), checks for `just` and the `wasm32-wasip2` target,
+and offers to install the target if it's missing. `--yes` takes the defaults
+and asks nothing. The strategy is in `src/lib.rs`. `just build` builds it into `bot.wasm`, a
 WebAssembly component: the one file the grader loads.
 
 ## 2. A strategy that prints

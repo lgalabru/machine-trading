@@ -66,7 +66,10 @@ cd ~/my-bot
 mtx bot practice              # build it, and grade it on a task's practice scenarios
 ```
 
-The strategy is in `src/lib.rs`, and `just build` (the bot's `Justfile`)
+`mtx bot new` lists each file it makes, checks the toolchain and offers to
+install the `wasm32-wasip2` target if it's missing; `--template
+first-strategy` starts from the tutorial's strategy instead of the starter,
+and `--yes` asks nothing. The strategy is in `src/lib.rs`, and `just build` (the bot's `Justfile`)
 builds it into `bot.wasm`. `mtx bot practice` builds it, runs the same
 grader the benchmark uses on the task's practice scenarios, and prints one
 line a session, then the grade:
