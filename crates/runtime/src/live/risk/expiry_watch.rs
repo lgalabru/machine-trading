@@ -26,7 +26,6 @@ use std::{
 
 use mtx_kit::chain::{ChainClient, expiry::Reader};
 use solana_transaction::{Hash, Signature};
-
 // Tokio's clock, so a paused test clock paces the watch too.
 use tokio::time::Instant;
 
