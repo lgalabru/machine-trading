@@ -143,12 +143,18 @@ def write_record(file, record):
     assert os.fstat(file.fileno()).st_size <= ARCHIVE_BYTES_MAX
 
 
-@contextlib.contextmanager
-def archive(path, settings, metadata=None):
-    metadata = dict(metadata) if metadata is not None else {"kind": "manifest", "version": 1, "commitment": "finalized",
-                "accounts": settings["accounts"], "interval_seconds": settings["interval_seconds"]}
+def manifest(metadata):
+    """An archive's first record: its metadata and that metadata's digest."""
+    metadata = dict(metadata)
     # Endpoint credentials never enter the archive or logs.
     metadata["source_digest"] = hashlib.sha256(json.dumps(metadata, sort_keys=True).encode()).hexdigest()
+    return metadata
+
+
+@contextlib.contextmanager
+def archive(path, settings, metadata=None):
+    metadata = manifest(metadata if metadata is not None else {"kind": "manifest", "version": 1, "commitment": "finalized",
+                "accounts": settings["accounts"], "interval_seconds": settings["interval_seconds"]})
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "a+b") as file:
         fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -13,6 +13,7 @@ import accounts
 import swaps
 import pagination
 import backfill
+import segments
 
 # Solana permits 1,000 signatures per page. Two pages bound outage recovery
 # at 2,000 signatures while retaining the 4 MiB per-response and poll deadlines.
@@ -211,7 +212,8 @@ def restore(file):
         record = json.loads(line)
         if not isinstance(record, dict):
             raise ValueError("invalid archive record envelope")
-        if record.get("kind") in ("checkpoint", "baseline"):
+        # A fresh segment's continuation carries the sealed one's cursor.
+        if record.get("kind") in ("checkpoint", "baseline", "continuation"):
             if not signature(record.get("through_signature")):
                 raise ValueError("invalid saved cursor")
             cursor = record["through_signature"]
@@ -225,35 +227,55 @@ def collect(settings, output, stop, reader=rpc):
     if "history_start_ms" in settings:
         metadata["history_start_ms"] = settings["history_start_ms"]
     counts = {"polls": 0, "unavailable": 0}
-    failures = 0
-    with accounts.archive(output, settings, metadata) as file:
-        cursor = restore(file)
-        scan = pagination.restore(file, accounts.ARCHIVE_BYTES_MAX,
-                                  accounts.RESPONSE_BYTES_MAX + accounts.HEADER_BYTES_MAX)
-        for index in range(settings["samples_max"]):
-            if stop.is_set():
-                break
-            started = time.monotonic()
-            try:
-                coverage = finalized_watermark(settings, reader) if cursor is not None and scan.cursor is None else None
-                cursor = poll(settings, cursor, file, stop, reader, scan, coverage)
-                counts["polls"] += 1
-                failures = 0
-            except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
-                if isinstance(error, ProgressError):
-                    cursor, error = error.cursor, error.error
-                # Record a status code, never a provider URL, header or response body.
-                record = {"kind": "unavailable", "error_type": type(error).__name__,
-                          "captured_ms": time.time_ns() // 1_000_000}
-                if isinstance(error, urllib.error.HTTPError):
-                    record["http_status"] = error.code
-                write(file, record)
-                counts["unavailable"] += 1
-                failures = min(failures + 1, 4)
-            if index + 1 < settings["samples_max"]:
-                interval = retry_interval(settings["interval_seconds"], failures)
-                stop.wait(max(0, interval - (time.monotonic() - started)))
-    return counts
+    progress = {"polls_left": settings["samples_max"], "failures": 0}
+    # Each pass runs one live segment until it is due to be sealed; the
+    # chain's own bound limits the passes.
+    just_sealed = False
+    for _ in range(segments.SEGMENTS_MAX + 1):
+        with accounts.archive(output, settings, metadata) as file:
+            manifest = accounts.manifest(metadata)
+            cursor = restore(file)
+            scan = segments.restore_scan(file)
+            if not run(settings, file, stop, reader, cursor, scan, counts, progress, just_sealed):
+                return counts
+            segments.seal(output, file, manifest, scan)
+            just_sealed = True
+    raise ArchiveError("segment chain full")
+
+
+def run(settings, file, stop, reader, cursor, scan, counts, progress, just_sealed):
+    """Poll into one live segment. True when it is due to be sealed first."""
+    # A segment just sealed into is checked again only once a poll wrote to
+    # it: its header alone never makes it due.
+    may_seal = not just_sealed
+    while progress["polls_left"] > 0 and not stop.is_set():
+        # Seal between polls, where every record is whole. An open scan is
+        # rebuilt in the fresh segment, so a long catch-up can still rotate.
+        if may_seal and segments.due(file, cursor):
+            return True
+        may_seal = True
+        started = time.monotonic()
+        try:
+            coverage = finalized_watermark(settings, reader) if cursor is not None and scan.cursor is None else None
+            cursor = poll(settings, cursor, file, stop, reader, scan, coverage)
+            counts["polls"] += 1
+            progress["failures"] = 0
+        except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+            if isinstance(error, ProgressError):
+                cursor, error = error.cursor, error.error
+            # Record a status code, never a provider URL, header or response body.
+            record = {"kind": "unavailable", "error_type": type(error).__name__,
+                      "captured_ms": time.time_ns() // 1_000_000}
+            if isinstance(error, urllib.error.HTTPError):
+                record["http_status"] = error.code
+            write(file, record)
+            counts["unavailable"] += 1
+            progress["failures"] = min(progress["failures"] + 1, 4)
+        progress["polls_left"] -= 1
+        if progress["polls_left"] > 0:
+            interval = retry_interval(settings["interval_seconds"], progress["failures"])
+            stop.wait(max(0, interval - (time.monotonic() - started)))
+    return False
 
 
 def finalized_watermark(settings, reader):
