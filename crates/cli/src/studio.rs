@@ -556,6 +556,23 @@ async fn connection(socket: WebSocket, studio: Arc<Studio>) {
     send.abort();
 }
 
+/// What a page opening is told: the workspace, its scenarios and agent.
+fn initialize(studio: &Studio) -> Result<Value> {
+    Ok(json!({
+        "workspace": studio.dir,
+        "task": studio.task,
+        "files": workspace_files(&studio.dir),
+        "scenarios": scenario_names(&studio.dir),
+        // What a new page opens: the studio's five-step scenario.
+        "defaultScenario": scenario_names(&studio.dir)
+            .into_iter()
+            .find(|n| n == FIRST_SCENARIO)
+            .or_else(|| scenario_names(&studio.dir).into_iter().next()),
+        "agent": agent_pick(studio),
+        "session": session_state(studio),
+    }))
+}
+
 async fn handle(studio: &Arc<Studio>, command: &str, args: &Value) -> Result<Value> {
     let str_arg = |name: &str| -> Result<String> {
         args[name]
@@ -564,19 +581,13 @@ async fn handle(studio: &Arc<Studio>, command: &str, args: &Value) -> Result<Val
             .with_context(|| format!("{command} needs `{name}`"))
     };
     match command {
-        "initialize" => Ok(json!({
-            "workspace": studio.dir,
-            "task": studio.task,
-            "files": workspace_files(&studio.dir),
-            "scenarios": scenario_names(&studio.dir),
-            // What a new page opens: the studio's five-step scenario.
-            "defaultScenario": scenario_names(&studio.dir)
-                .into_iter()
-                .find(|n| n == FIRST_SCENARIO)
-                .or_else(|| scenario_names(&studio.dir).into_iter().next()),
-            "agent": agent_pick(studio),
-            "session": session_state(studio),
-        })),
+        "initialize" => {
+            // A page opening is the time to find out whether the agent can
+            // answer at all.
+            let warming = studio.clone();
+            tokio::task::spawn_blocking(move || warm_agent(&warming));
+            initialize(studio)
+        }
         "session/history" => Ok(json!({
             "events": studio
                 .debug
@@ -719,10 +730,13 @@ async fn handle(studio: &Arc<Studio>, command: &str, args: &Value) -> Result<Val
                     .as_str()
                     .map(str::to_string)
                     .filter(|m| !m.is_empty());
-                // The next prompt starts the new agent.
-                state.client = None;
+                drop_client(&mut state);
             }
             studio.save_settings()?;
+            // Start the new agent now: a sign-in problem shows before the
+            // first message, not after it.
+            let warming = studio.clone();
+            tokio::task::spawn_blocking(move || warm_agent(&warming));
             Ok(agent_pick(studio))
         }
         "composer/send" => {
@@ -730,8 +744,18 @@ async fn handle(studio: &Arc<Studio>, command: &str, args: &Value) -> Result<Val
             let context = args["context"].clone();
             let studio = studio.clone();
             let images: Vec<Value> = args["images"].as_array().cloned().unwrap_or_default();
-            tokio::task::spawn_blocking(move || compose(&studio, &text, &context, &images))
-                .await??;
+            tokio::task::spawn_blocking(move || compose(&studio, &text, &context, &images)).await?;
+            Ok(json!({}))
+        }
+        // Retry after signing in, with no message to resend: start it again.
+        "composer/check" => {
+            studio
+                .agent
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .warm_failed = false;
+            let warming = studio.clone();
+            tokio::task::spawn_blocking(move || warm_agent(&warming)).await?;
             Ok(json!({}))
         }
         "composer/cancel" => {
@@ -1708,6 +1732,19 @@ struct AgentState {
     /// Whether the agent takes images in a prompt (ACP's
     /// `promptCapabilities.image`), once it has started.
     images: bool,
+    /// Whether this client has had the studio's primer, sent with the
+    /// first prompt it answers.
+    primed: bool,
+    /// A start ahead of the first message failed and said so: pages
+    /// opening again don't repeat it until someone asks.
+    warm_failed: bool,
+}
+
+/// Forget the agent's process: the next prompt starts a new one.
+fn drop_client(state: &mut AgentState) {
+    state.client = None;
+    state.primed = false;
+    state.warm_failed = false;
 }
 
 fn agent_id(agent: Agent) -> &'static str {
@@ -1925,7 +1962,7 @@ fn next_message_id(studio: &Studio) -> String {
 /// One prompt to the agent, its reply streamed to the page. `images` are
 /// pasted screenshots, `{mimeType, data}` (base64), sent as ACP image
 /// blocks. Scenarios the turn breaks go back to the agent to fix.
-fn compose(studio: &Studio, text: &str, context: &Value, images: &[Value]) -> Result<()> {
+fn compose(studio: &Studio, text: &str, context: &Value, images: &[Value]) {
     let first_line: String = text
         .lines()
         .next()
@@ -1960,37 +1997,29 @@ fn compose(studio: &Studio, text: &str, context: &Value, images: &[Value]) -> Re
         "composer/message",
         json!({ "id": user, "role": "user", "text": text, "done": true, "images": images.len() }),
     );
+    // Every message ends with an answer or an error under it.
+    if let Err(error) = converse(studio, text, context, images) {
+        report_agent_error(studio, Some(&user), &error);
+    }
+}
+
+/// The agent's turn on a message, and the turns fixing the scenarios it
+/// broke.
+fn converse(studio: &Studio, text: &str, context: &Value, images: &[Value]) -> Result<()> {
     let (client, session, first) = {
         let mut state = studio.agent.lock().unwrap_or_else(|e| e.into_inner());
         if state.busy {
             bail!("the agent is still answering: cancel it first");
         }
         let pick = state.pick.unwrap_or(Agent::ClaudeCode);
-        let first = state.client.is_none();
-        if first {
+        if state.client.is_none() {
             studio.output("agent", &format!("starting {}…", pick.name()));
-            let log = std::fs::File::create(studio.dir.join("target/mtx-studio-agent.log"))
-                .or_else(|_| {
-                    std::fs::File::create(std::env::temp_dir().join("mtx-studio-agent.log"))
-                })?;
-            let client = AgentClient::spawn_with_stderr(
-                pick.command(state.model.as_deref()),
-                PermissionPolicy::AllowAll,
-                log.into(),
-            )
-            .with_context(|| pick.how_to_install())?;
-            let init = client.initialize().context("ACP initialize")?;
-            state.images = init.agent_capabilities["promptCapabilities"]["image"] == json!(true);
-            let session = client
-                .new_session(&studio.dir, &[])
-                .context("ACP session/new")?;
-            if let Some(model) = pick.session_model(state.model.as_deref()) {
-                client
-                    .set_model(&session, model)
-                    .context("ACP session/set_model")?;
-            }
-            state.client = Some((Arc::new(client), session));
+            let started = start_client(studio, pick, state.model.as_deref())?;
+            state.images = started.images;
+            state.client = Some((started.client, started.session));
         }
+        let first = !state.primed;
+        state.primed = true;
         if !images.is_empty() && !state.images {
             bail!(
                 "{} doesn't take images here: describe the chart instead",
@@ -2277,9 +2306,184 @@ fn run(
     let mut state = studio.agent.lock().unwrap_or_else(|e| e.into_inner());
     state.busy = false;
     if result.is_err() {
-        state.client = None;
+        drop_client(&mut state);
     }
     result
+}
+
+/// An agent process with its ACP session open.
+struct Started {
+    client: Arc<AgentClient>,
+    session: String,
+    images: bool,
+}
+
+/// Start `pick` and open its session in the studio's directory.
+fn start_client(studio: &Studio, pick: Agent, model: Option<&str>) -> Result<Started> {
+    let log = std::fs::File::create(studio.dir.join("target/mtx-studio-agent.log"))
+        .or_else(|_| std::fs::File::create(std::env::temp_dir().join("mtx-studio-agent.log")))?;
+    let client =
+        AgentClient::spawn_with_stderr(pick.command(model), PermissionPolicy::AllowAll, log.into())
+            .with_context(|| pick.how_to_install())?;
+    let init = client.initialize().context("ACP initialize")?;
+    let images = init.agent_capabilities["promptCapabilities"]["image"] == json!(true);
+    let session = client
+        .new_session(&studio.dir, &[])
+        .context("ACP session/new")?;
+    if let Some(model) = pick.session_model(model) {
+        client
+            .set_model(&session, model)
+            .context("ACP session/set_model")?;
+    }
+    Ok(Started {
+        client: Arc::new(client),
+        session,
+        images,
+    })
+}
+
+/// Start the picked agent before anyone types, so a sign-in problem it
+/// can see at its start shows at once. An expired login some agents only
+/// find on the first prompt; that one shows under the message.
+fn warm_agent(studio: &Studio) {
+    let (pick, model) = {
+        let state = studio.agent.lock().unwrap_or_else(|e| e.into_inner());
+        if state.busy || state.client.is_some() || state.warm_failed {
+            return;
+        }
+        let Some(pick) = state.pick else { return };
+        (pick, state.model.clone())
+    };
+    match start_client(studio, pick, model.as_deref()) {
+        Ok(started) => {
+            let mut state = studio.agent.lock().unwrap_or_else(|e| e.into_inner());
+            // A prompt started its own meanwhile, or the pick changed: this
+            // one goes, and its process with it.
+            if state.client.is_none() && state.pick == Some(pick) && !state.busy {
+                state.images = started.images;
+                state.client = Some((started.client, started.session));
+            }
+        }
+        Err(error) => {
+            report_agent_error(studio, None, &error);
+            // After the report, which forgets the client and its flags.
+            studio
+                .agent
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .warm_failed = true;
+        }
+    }
+}
+
+/// Why an agent couldn't answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentFailure {
+    /// Its own login is missing or expired: only its owner can fix it.
+    SignedOut,
+    Other,
+}
+
+impl AgentFailure {
+    fn as_str(self) -> &'static str {
+        match self {
+            AgentFailure::SignedOut => "signed_out",
+            AgentFailure::Other => "other",
+        }
+    }
+}
+
+/// What agents say when their login is missing or expired: ACP's
+/// "Authentication required" (-32000), and the harnesses' own wording.
+const SIGNED_OUT_SIGNS: [&str; 7] = [
+    "authentication required",
+    "failed to authenticate",
+    "oauth",
+    "please run /login",
+    "not logged in",
+    "login required",
+    "unauthorized",
+];
+
+fn classify_agent_error(raw: &str) -> AgentFailure {
+    let lower = raw.to_ascii_lowercase();
+    if SIGNED_OUT_SIGNS.iter().any(|sign| lower.contains(sign)) {
+        AgentFailure::SignedOut
+    } else {
+        AgentFailure::Other
+    }
+}
+
+/// How to sign `agent` back in, in the words of its own command line.
+fn sign_in_hint(agent: Agent) -> &'static str {
+    match agent {
+        Agent::ClaudeCode => {
+            "Claude Code isn't signed in, or its session expired. Run `claude` in a terminal and use /login, then press Retry."
+        }
+        Agent::Codex => {
+            "Codex isn't signed in, or its session expired. Run `codex login` in a terminal, then press Retry."
+        }
+    }
+}
+
+/// The longest raw error the thread shows; the console and the terminal
+/// have it whole.
+const AGENT_ERROR_CHARS_MAX: usize = 400;
+
+/// An error chain with the causes it repeats said once: agents nest the
+/// same message in several layers.
+fn without_repeats(raw: &str) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    for part in raw.split(": ").map(str::trim) {
+        if !part.is_empty() && !seen.contains(&part) {
+            seen.push(part);
+        }
+    }
+    let joined = seen.join(": ");
+    match joined.char_indices().nth(AGENT_ERROR_CHARS_MAX) {
+        Some((end, _)) => format!("{}…", &joined[..end]),
+        None => joined,
+    }
+}
+
+/// What the thread says when `agent` fails with `raw`.
+fn agent_error_text(agent: Agent, failure: AgentFailure, raw: &str) -> String {
+    match failure {
+        AgentFailure::SignedOut => sign_in_hint(agent).to_string(),
+        AgentFailure::Other => {
+            format!("{} couldn't answer: {}", agent.name(), without_repeats(raw))
+        }
+    }
+}
+
+/// Put an agent's failure in the thread, under the message it answers, and
+/// whole in the terminal.
+fn report_agent_error(studio: &Studio, reply_to: Option<&str>, error: &anyhow::Error) {
+    let raw = format!("{error:#}");
+    let failure = classify_agent_error(&raw);
+    let agent = {
+        let mut state = studio.agent.lock().unwrap_or_else(|e| e.into_inner());
+        state.busy = false;
+        if failure == AgentFailure::SignedOut {
+            drop_client(&mut state);
+        }
+        state.pick.unwrap_or(Agent::ClaudeCode)
+    };
+    notice::print(
+        NoticeLevel::Error,
+        &format!("{} couldn't answer", agent.name()),
+        &raw,
+    );
+    let id = next_message_id(studio);
+    composer_event(
+        studio,
+        "composer/message",
+        json!({
+            "id": id, "role": "error", "text": agent_error_text(agent, failure, &raw),
+            "failure": failure.as_str(), "agent": agent.name(), "raw": raw,
+            "replyTo": reply_to, "done": true,
+        }),
+    );
 }
 
 #[cfg(test)]
@@ -2374,6 +2578,61 @@ mod tests {
             "released when dropped"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What the owner saw: Claude Code's expired login, nested twice.
+    const EXPIRED: &str = "agent returned error -32603: Internal error: Failed to authenticate: OAuth session expired and could not be refreshed: Failed to authenticate: OAuth session expired and could not be refreshed";
+
+    #[test]
+    fn an_expired_login_reads_as_signed_out() {
+        assert_eq!(classify_agent_error(EXPIRED), AgentFailure::SignedOut);
+        assert_eq!(
+            classify_agent_error("agent returned error -32000: Authentication required"),
+            AgentFailure::SignedOut
+        );
+        assert_eq!(
+            classify_agent_error("agent returned error -32603: Internal error: rate limited"),
+            AgentFailure::Other
+        );
+        assert_eq!(
+            classify_agent_error("timed out waiting for the agent"),
+            AgentFailure::Other
+        );
+    }
+
+    #[test]
+    fn each_agent_is_told_its_own_way_to_sign_in() {
+        let claude = agent_error_text(Agent::ClaudeCode, AgentFailure::SignedOut, EXPIRED);
+        assert!(
+            claude.starts_with("Claude Code isn't signed in"),
+            "{claude}"
+        );
+        assert!(
+            claude.contains("/login") && claude.contains("Retry"),
+            "{claude}"
+        );
+        assert!(
+            !claude.contains("OAuth"),
+            "the hint, not the raw error: {claude}"
+        );
+        let codex = agent_error_text(Agent::Codex, AgentFailure::SignedOut, EXPIRED);
+        assert!(codex.contains("`codex login`"), "{codex}");
+        assert!(!codex.contains("claude"), "{codex}");
+    }
+
+    #[test]
+    fn a_raw_error_says_each_cause_once_within_its_bound() {
+        assert_eq!(
+            without_repeats(EXPIRED),
+            "agent returned error -32603: Internal error: Failed to authenticate: OAuth session expired and could not be refreshed"
+        );
+        let other = agent_error_text(Agent::Codex, AgentFailure::Other, "x: y: x: y");
+        assert_eq!(other, "Codex couldn't answer: x: y");
+        let long = "a".repeat(AGENT_ERROR_CHARS_MAX * 2);
+        assert_eq!(
+            without_repeats(&long).chars().count(),
+            AGENT_ERROR_CHARS_MAX + 1
+        );
     }
 
     #[test]

@@ -292,6 +292,9 @@
   .shot button:hover { color: var(--text); background: #3a3a40; }
   .msg .pics { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; justify-content: flex-end; }
   .msg .pics .count { font: 11px var(--mono); color: var(--text-3); }
+  .msg.error { align-self: stretch; display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255, 95, 87, .45); background: rgba(255, 95, 87, .07); color: var(--text); font-size: 12.5px; }
+  .msg.error .what { flex: 1; min-width: 0; } .msg.error code { font: 12px var(--mono); padding: 0 4px; border-radius: 4px; background: var(--raise-2); }
+  .msg.error .btn { height: 24px; padding: 0 9px; }
   .msg.studio { align-self: stretch; display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; padding: 7px 10px; border-radius: 8px; border: 1px dashed rgba(245, 183, 74, .45); background: rgba(245, 183, 74, .06); color: #e9d6ab; font: 12px/1.55 var(--mono); white-space: pre-wrap; }
   .msg.studio::before { content: "!"; font-weight: 700; color: var(--warn); text-align: center; }
   #p-composer.drop { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft) inset; }
@@ -1675,6 +1678,7 @@ function showMessage(m) {
   }
   const text = texts.get(m.id) + (m.text ?? ""); texts.set(m.id, text);
   if (m.role === "user") {
+    if (lastPrompt && lastPrompt.id === null && (m.text ?? "") === (lastPrompt.text || "Look at this.")) lastPrompt.id = m.id;
     // The server echoes how many images went with it; the page still has
     // the ones it just sent.
     const count = m.images ?? Number(el.dataset.images || 0);
@@ -1684,6 +1688,14 @@ function showMessage(m) {
     el.innerHTML = esc(text) + (count ? `<div class="pics">${mine ? mine.map((x) => `<img src="${x.url}" alt="">`).join("") : `<span class="count">${count} image${count > 1 ? "s" : ""}</span>`}</div>` : "");
   }
   else if (m.role === "studio") el.textContent = text;
+  else if (m.role === "error") {
+    // The thread gets the hint; the console keeps what the agent said.
+    console.error(`[mtx studio] ${m.agent || "the agent"} failed (${m.failure})`, m.raw);
+    const code = (t) => esc(t).replace(/`([^`]+)`/g, "<code>$1</code>");
+    el.innerHTML = `<span class="what">${code(m.text || "")}</span><button class="btn retry" type="button">Retry</button>`;
+    el.querySelector(".retry").addEventListener("click", () => retryPrompt(el));
+    pulse.replying = false; pulse.thinking = false;
+  }
   else el.innerHTML = md(text);
   renderLive();
   if (stick) threadScroll.scrollTop = threadScroll.scrollHeight;
@@ -1863,6 +1875,17 @@ composerPane.addEventListener("drop", (e) => { if (hasFiles(e)) { e.preventDefau
 addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
 addEventListener("drop", (e) => { if (hasFiles(e)) e.preventDefault(); });
 
+// The last message sent, for Retry after an agent's failure.
+let lastPrompt = null;
+async function retryPrompt(card) {
+  if (S.busy) return;
+  card.remove();
+  if (!lastPrompt) { try { await link.send("composer/check"); } catch (e) { tell(e); } return; }
+  // The failed exchange goes; the message is sent again as it was.
+  const sent = document.getElementById("cm-" + lastPrompt.id); if (sent) sent.remove();
+  $("prompt").value = lastPrompt.text; shots = lastPrompt.images || []; renderShots();
+  return sendPrompt();
+}
 async function sendPrompt() {
   const box = $("prompt"), text = box.value.trim();
   if ((!text && !shots.length) || S.busy) return;
@@ -1874,6 +1897,7 @@ async function sendPrompt() {
   // The agent reads files from disk: save what's on screen first.
   if (!(await saveAll())) return;
   const images = shots; shots = []; renderShots();
+  lastPrompt = { text, images, id: null };
   box.value = ""; grow(); setBusy(true);
   sentShots = images.length ? images : null;
   try { await link.send("composer/send", { text: text || "Look at this.", context: { ...context(), marketKind: $("market-kind").value, predictionScenario: $("prediction-scenario-path").value }, ...(images.length ? { images: images.map(({ mimeType, data }) => ({ mimeType, data })) } : {}) }); }
