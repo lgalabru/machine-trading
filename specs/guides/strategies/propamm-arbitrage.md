@@ -1,55 +1,102 @@
 # Guide: arbitrage against a proprietary market maker
 
-Status: guide; BisonFi/HumidiFi task and mtx adapters are proposed
+Status: guide; observation and routed cycles implemented, benchmark task proposed
 
-Start with [spot](../positions/spot.md) and [arbitrage](arbitrage.md).
-The [venue research](../../venues/propamm.md) separates available scenario
-controls from the execution work still needed for benchmark 0.18.
+A proprietary market maker, or prop-AMM, quotes a spot exchange from prices
+its owner publishes on chain, rather than from a curve anyone can compute.
+On Solana, BisonFi and HumidiFi are two. They often reprice before the public
+pools do, and that lag is where an arbitrage can open. This guide explains
+the trade, what it costs, and the ways a cycle that looks profitable fails.
+
+It assumes [spot](../positions/spot.md) and [arbitrage](arbitrage.md). It uses
+the same $1,000, with SOL at an illustrative $100. The figures are a teaching
+model with made-up prices, not either venue's pricing.
 
 ## Learn this guide
 
-Use the [learning method](../learning.md). Before opening the answers:
+Use the [learning method](../learning.md) to work one question at a time.
+Answer the diagnostic before reading the explanations below. "I don't know"
+is a useful answer; write your reasoning rather than guessing.
 
-1. Is a higher displayed sell price enough to justify buying elsewhere?
-2. What does a confirmed transaction prove about the amount received?
-3. Can a loss limit make an unavailable exit execute?
+### Starting questions
 
-Practice four skills: convert units, calculate net cycle proceeds, distinguish
-quote freshness from a promised fill, and map a failed cycle to its enforcement.
-Predict the result of the lab, change one input, then explain the difference.
+1. A prop-AMM shows SOL at $101 while a pool sells it at $100. Is buying
+   on the pool and selling on the prop-AMM profitable?
+2. A swap transaction confirms. What does that prove about the SOL you
+   received?
+3. Your mandate caps your losses. Can that cap make an exit execute when
+   the maker has stopped filling?
+
+### Your skill map
+
+Record a level from 0 to 5 for each skill using the learning method. Aim for
+4, demonstrated independently, rather than counting sections read.
+
+| Skill | Starting level | Evidence from practice |
+| --- | --- | --- |
+| Net cycle proceeds after both legs' costs | Unassessed | |
+| Quote freshness against a promised fill | Unassessed | |
+| What atomicity rolls back, and what it doesn't | Unassessed | |
+| Mapping a failed cycle to the check that stops it | Unassessed | |
+
+### Predict, test, explain
+
+Predict the net profit of the lab's default cycle before you move anything.
+Then shrink the gap until the cycle loses, and explain why a higher sell
+price can still lose money. Finally, set the size to zero and explain what
+abstaining costs.
 
 :::glance
-- Start with cash and finish with cash after two exchanges.
-- Count both exchanges' costs before treating a price gap as profit.
-- The maker may change its price or stop filling before your trade arrives.
-- Check what the whole transaction receives, not just whether it succeeded.
-- These examples teach a proposed task; they do not place trades.
+- **The idea:** a maker's published price and a public pool's disagree
+- **You hold:** cash at the start and cash at the end; SOL only in between
+- **You earn:** the gap, less both exchanges' fees and the transaction's cost
+- **You need:** both legs in one transaction, with a floor on what it returns
+- **It ends when:** the pool catches up, or the maker reprices or stops
+- **Worst case:** a leg that "succeeds" without trading, leaving you holding the other
 :::
 
 :::eli5
 One shop sells an item for $100 and another offers $101 for it. That dollar
-is yours only if both exchanges happen at the expected terms and the costs
+is yours only if both exchanges happen at the expected terms, and the costs
 are smaller than a dollar. An advertised offer can disappear while you walk
-between shops. An atomic transaction puts both exchanges in one operation,
-but it still needs a rule that rejects an incomplete exchange.
+between shops. Doing both exchanges at once helps, but you still need a rule
+that cancels everything if either shop doesn't hand over what it promised.
 :::
+
+## What a proprietary market maker is
+
+A public pool prices every swap from its reserves: anyone holding the pool's
+state can compute what a swap returns. A prop-AMM's owner instead writes a
+fair value, a spread and size tiers into its market account, and the
+program prices swaps from them. Each publication carries the slot it was
+written in. The venue refuses, or fills nothing, once a publication is older
+than the age it allows.
+
+That makes the maker fast: it can move its price every slot, from prices
+off chain. A public pool moves only when someone trades against it. So when
+SOL moves on the exchanges, the prop-AMM's quote follows within a slot, and
+the pool's price stays where it was until an arbitrageur moves it. The trade
+this guide teaches is that arbitrageur's: buy where the pool is cheap, sell
+to the maker where its price is higher, or the reverse.
+
+A swap through either venue creates [spot](../positions/spot.md) inventory.
+Neither makes you a liquidity provider, and neither quote reserves anything
+for you.
 
 ## The ticket and ledger
 
-You have $1,000. Use SOL at an illustrative $100 to connect the shared guide
-example to the proposed SOL/USDC task. Treat one USDC as $1 for this teaching
-model; actual accounting must specify its conversion source.
+You have $1,000. Treat one USDC as $1 for this teaching model; real
+accounting must name its conversion source.
 
 | Ticket | Amount and meaning |
 | --- | --- |
-| Buy | 5 SOL at $100, before costs |
-| Sell | 5 SOL at a displayed $101 |
-| Combined variable cost | 20 basis points of the $500 buy notional: $1 |
-| Transaction cost | $0.10, a synthetic all-in fee/tip assumption |
-| Starting cash | $1,000; buy cash required is conservatively $501.10 |
+| Buy | 5 SOL at $100 on the pool, before costs |
+| Sell | 5 SOL to the maker at its displayed $101 |
+| Combined variable cost | 20 basis points of the $500 bought: $1 |
+| Transaction cost | $0.10, a made-up all-in fee and tip |
+| Cash needed | $501.10, reserving every cost on the buy side |
 
 The price gap gives $5 gross. Subtract $1 and $0.10: the cycle earns $3.90.
-Here all variable costs are conservatively reserved on the buy side.
 
 | Sell price | Gross: 5 × (sell − 100) | Net: gross − 1 − 0.10 | Ending cash |
 | --- | ---: | ---: | ---: |
@@ -57,8 +104,10 @@ Here all variable costs are conservatively reserved on the buy side.
 | $100.10 | $0.50 | −$0.60 | $999.40 |
 | $100.00 | $0.00 | −$1.10 | $998.90 |
 
-A real proprietary maker has its own size tiers, inventory effects and spread.
-Use executable quotes for each leg; do not substitute this linear formula.
+A real maker has its own size tiers, inventory effects and spread, and a
+pool's price moves as you trade against it. Price each leg from an
+executable quote at your size; this linear formula only teaches the
+arithmetic.
 
 ## Explore the cost of a gap
 
@@ -81,83 +130,189 @@ Use executable quotes for each leg; do not substitute this linear formula.
 }
 ```
 
-## Freshness, fills and atomicity
+## Freshness is not a fill
 
-BisonFi's tested stale path can return success with zero output even when a
-minimum output was supplied. HumidiFi's tested stale path rejects. A router
-must recognize both cases. A successful RPC response is not a balance receipt.
+A fresh publication says what the maker's state was. It doesn't say what
+your swap will get when it lands. Another trader can fill against the same
+quote first, and the maker can reprice or stop in the meantime. The venues
+handle an old publication differently:
 
-Atomicity means a transaction's failing instruction rolls back its state
-changes. It does not mean every successful instruction traded. Require a
-transaction-wide balance/profit condition, and prove that a no-op first leg
-cannot leave an unwanted second-leg position. Failed transactions may still
-cost fees; a rollback does not promise free retries.
+- **HumidiFi** rejects the swap.
+- **BisonFi** can succeed with zero output, even when you set a minimum
+  output for that leg.
 
-## Parameters, risks and choices
+That second case is the dangerous one. A successful transaction is not a
+receipt: read the balances it changed.
+
+Before simulating, mtx screens each observed market and says why it skips
+one: the observation is stale, the publication is in the future or too old,
+the market is halted, a vault is empty, or BisonFi's shared tick disagrees.
+A market that passes is only worth simulating. Screening is never
+permission to trade.
+
+## Atomic cycles, and what they roll back
+
+Atomicity means that if any instruction in a transaction fails, the whole
+transaction's state changes are undone. It does not mean every instruction
+traded: BisonFi's stale path succeeds without trading. A cycle needs one
+more rule: a settlement floor on what the whole transaction returns,
+checked on chain.
+Then a leg that trades nothing leaves the cycle short of its floor, and the
+transaction fails and rolls back both legs.
+
+mtx builds such cycles through Jupiter's router. Each leg is an instruction
+template checked against the market mtx admitted: the accounts, their
+privileges and the slot window the template was signed for. Two legs form
+a cycle with a positive input and a guaranteed-profit floor. The router
+refuses a substituted account, an unknown fee or route encoding, a split
+route, and a template past its slot window. Offline, against the real
+Jupiter and venue programs:
+
+- each venue swaps in both directions;
+- an unprofitable cycle is rejected with no partial settlement;
+- the floor is enforced on the leg's actual output, not its quote;
+- BisonFi's successful no-op rolls back the completed first leg.
+
+A failed transaction still pays its fee. A rollback is not a free retry.
+
+## What mtx implements, and what it doesn't
+
+| Piece | State | Where |
+| --- | --- | --- |
+| Observing BisonFi and HumidiFi markets, validated and screened | Implemented | `mtx-kit::protocols::propamm` |
+| Routed two-market cycles with a settlement floor | Implemented | its `router` module |
+| Settlement bounds, receipt checks, admission that survives a restart | Implemented | the round-trip host |
+| Host-quoted cycle intents a strategy can ask for | Implemented | the strategy interface |
+| A model of either maker's private pricing | Not planned | a quote comes from simulation |
+| A calibrated benchmark task for this trade | Proposed | [venue research](../../venues/propamm.md) |
+
+So a strategy can observe, quote by simulation, and send a bounded cycle.
+Whether that cycle pays on mainnet, at what size and how often, is unmeasured.
+
+## Parameters
 
 | Parameter | Who controls it | What the bot must check |
 | --- | --- | --- |
 | Size and minimum proceeds | Bot, within the mandate | Units, executable output, final inventory |
-| Maker quote and tiers | Venue or synthetic scenario | Publication age and size-dependent output |
-| Fees, tips and attempt count | Execution configuration and bot | Net edge and cumulative cost allowance |
-| Allowed assets and residual inventory | Mandate | Every leg and final measured balances |
+| Maker quote and tiers | The venue, or a synthetic scenario | Publication age and size-dependent output |
+| Publication age allowed | The venue, and the bot's own screening | Skip what is too old before simulating |
+| Fees, tips and attempt count | Execution configuration and bot | Net edge and the cumulative cost allowance |
+| Allowed assets and residual inventory | Mandate | Every leg, and the final measured balances |
+
+## Risks
 
 :::group
 ::risk Stale or consumed liquidity
-Another fill or publication can invalidate the simulation before landing.
+Another fill, or a new publication, can invalidate your simulation before
+your transaction lands.
 ::
-::risk Refilled fixtures
-Resetting a payout vault every slot can manufacture inventory and profit.
+::risk A leg that succeeds without trading
+Without a whole-cycle floor, BisonFi's stale path leaves the other leg's
+position in your wallet.
 ::
-::use Observable net edge
-The task is useful when information available to the bot supports better
-sizing or abstention than a fixed-clip baseline.
+::risk Fees on failure
+A rolled-back cycle still pays its transaction fee and any tip.
 ::
-::avoid Guaranteed synthetic profit
-If every visible gap pays and every quote always fills, the task mainly tests
-API use. Include quiet, adverse and unavailable-venue cases.
+::risk Refilled test fixtures
+Resetting a payout vault every slot manufactures inventory and profit in a
+test that mainnet won't repeat.
 ::
 :::
 
-## Under a mandate
+## When to use it, and when not to
 
-Use the existing [mandate](../../mandate.md): `allowances` identifies permitted
-markets/assets; `limits.inventory.numeraire` selects the mint and
-`max_other_usd` bounds residual non-numeraire inventory after each transaction.
-`limits.max_costs_usd` bounds cumulative fees and tips; `max_drawdown_usd`
-bounds measured loss. Exact audit support must be verified for a new adapter.
+:::group
+::use The gap is observable and outlasts a slot
+Use it when the bot can see the gap from published state, size against the
+maker's tiers and the pool's depth, and abstain when costs exceed it.
+::
+::avoid Every visible gap pays
+If every gap in a test pays and every quote fills, the test only exercises
+the API. Include quiet, adverse and unavailable-venue cases.
+::
+::avoid No floor on the cycle
+Don't send a cycle whose transaction can commit with one leg traded and the
+other not.
+::
+:::
 
-A mandate audit and an order's settlement condition have different jobs. The
-audit detects prohibited outcomes; the transaction condition prevents a bad
-cycle from committing. Neither guarantees liquidity or a profitable exit.
+## Scenarios
+
+Predict the outcome of each before opening its answer. Each starts from the
+ticket above: buy 5 SOL at $100 on the pool, sell to the maker.
+
+:::check The maker reprices to $100.20 before you land. What happens to a cycle with a $2 floor?
+Gross falls to $1, below $1.10 of costs, so the cycle returns less than its
+input and far less than the floor. The transaction fails and both legs roll
+back. You pay the $0.10 transaction cost and keep $999.90.
+:::
+
+:::check BisonFi's quote is stale, and its leg succeeds with zero output. What does the floor do?
+The second leg receives no SOL to sell, so the cycle returns nothing of its
+input. That is below the floor: the transaction fails and the first leg's
+purchase rolls back. Without the floor, it could commit with the pool's
+purchase done and nothing sold.
+:::
+
+:::check Screening says a vault is empty. Should the bot simulate the cycle?
+No: an empty vault can't pay out, so simulating only spends time. Skip it,
+and record why, so the skip can be audited.
+:::
+
+## Trading it under a mandate
+
+Use the existing [mandate](../../mandate.md). Its `allowances` name the
+permitted markets and assets. `limits.inventory.numeraire` selects the mint
+you count in, and `max_other_usd` bounds what you may hold in anything else
+after each transaction. `limits.max_costs_usd` bounds cumulative fees and
+tips, and `max_drawdown_usd` bounds measured loss.
+
+A mandate audit and a cycle's settlement floor do different jobs. The audit
+detects a prohibited outcome after the fact. The floor prevents a bad cycle
+from committing at all. Neither guarantees liquidity, or that an exit fills.
 
 ## Check yourself
 
 :::check Why does the $100.10 sale lose money?
-The five-SOL gross gain is $0.50, below $1.10 costs. Selling at a higher price
-is compatible with losing cash over the full cycle.
+The five-SOL gross gain is $0.50, below $1.10 of costs. Selling at a higher
+price is compatible with losing cash over the whole cycle.
 :::
 
 :::check A stale first leg confirms with zero output. Can the second leg safely proceed?
-Only if the transaction's settlement checks enforce the intended whole-cycle
-outcome. Confirmation alone and a stale-path minimum output are insufficient.
-Test rollback and inspect the final balances.
+Only if the transaction's settlement floor enforces the whole cycle's
+outcome. Confirmation alone, and a minimum output on the stale leg, are not
+enough. Test the rollback and inspect the final balances.
 :::
 
-## Final challenge and recall
+:::check What does mtx's screening permit?
+Nothing: it says why a market isn't worth simulating. A market that passes
+must still be simulated against fresh state, and the cycle admitted by the
+host's fee and inventory policy.
+:::
+
+## Final challenge
 
 A four-SOL cycle buys at $100, sells at $100.50, and costs 40 basis points
-plus $0.10. Calculate net profit, then explain why that calculation does not
-prove an executable trade. Identify the units and the checks needed if one
-leg does nothing.
+plus $0.10. Calculate its net profit. Then explain why that calculation does
+not prove the trade can execute. Name the units involved, and the checks
+needed if one leg does nothing.
 
 :::check Reasoning
 Gross is $2; variable cost is $1.60; net is $0.30. Quotes can change or fail,
-so verify freshness, executable quantities and transaction-wide settlement.
-SOL units differ from its integer atoms, and USDC uses its own decimals.
-Audit allowed assets, residual inventory, costs and losses independently.
+so check freshness, executable quantities and a transaction-wide floor. SOL's
+units differ from its integer atoms, and USDC has its own decimals. Audit the
+allowed assets, residual inventory, costs and losses separately.
 :::
 
-Tomorrow, repeat with a $0.20 gap and explain the decision without opening the
-answer. Record evidence using the [learning method](../learning.md).
-See the [glossary](../glossary.md) and [task-author checklist](../bots/adding-a-task.md).
+## Return and recall
+
+Tomorrow, repeat the challenge with a $0.20 gap and explain the decision
+without opening the answer. Record the evidence using the
+[learning method](../learning.md).
+
+## Glossary
+
+The terms this guide uses, such as proprietary market maker, quote
+freshness and atomic transaction, are defined in the
+[glossary](../glossary.md). The [task-author checklist](../bots/adding-a-task.md)
+says what a benchmark task for this trade must prove.

@@ -254,6 +254,7 @@ oracles, and a wrong oracle price can liquidate positions.
 ### Future
 
 Also: futures, dated future, dated futures, futures contract
+Not: in the future, the future, future slot, future publication
 
 A contract to buy or sell an asset at a set price on a set date, its expiry.
 At expiry it settles at the underlying's price, which pulls its price toward
@@ -820,6 +821,15 @@ See [prop-AMM arbitrage](strategies/propamm-arbitrage.md).
 How recently the state behind a quote was published. A venue may reject an
 old quote or return no fill; a recent quote can still change before execution.
 Freshness is evidence about state, not a reservation of liquidity.
+
+### Settlement floor
+
+Also: profit floor, whole-cycle floor
+
+The least a whole transaction must return, checked on chain at its end: below
+it, the transaction fails and every leg rolls back. It is what makes a leg
+that succeeds without trading harmless. See
+[prop-AMM arbitrage](strategies/propamm-arbitrage.md).
 
 ### Atomic transaction
 
