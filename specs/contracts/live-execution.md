@@ -342,8 +342,10 @@ strategy's guarded transport therefore runs an expiry watch
    an operator's recovery makes. A complete chain without the signature
    releases the reservation and records `expiry_proof`; the execution becomes
    `expired`. The signature in any block leaves it to the receipt. Anything
-   else (an incomplete chain, a blockhash past the scan's 512 blocks, as after
-   a long downtime) leaves it pending for an operator, logged once.
+   else (an incomplete chain, an endpoint failure, a blockhash past the scan's
+   512 blocks, as after a long downtime) is tried again 50 slots later, and
+   after three tries left pending for an operator, logged once. Block reads
+   are paced at ten a second, for a shared history endpoint.
 
 The watch needs no hold: only a complete proof releases anything. A wallet
 whose transaction never landed is therefore blocked for about 150 blocks of
