@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Marked } from "marked";
+import { BOOK, CALLOUTS, GLOSSARY, GUIDE_FOLDERS, calloutExtension, escape, glossaryOf, slug, stripGlossaryData } from "./shared.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -28,21 +29,12 @@ const FOLDERS = [
   { dir: "venues", title: "Venues" },
   { dir: "examples", title: "Examples" },
 ];
-// The guides have their own index, guides/index.html, in the same style.
-// Its folders, and the guides `order` names in each, are in reading order:
-// a guide assumes the ones before it (spot builds on the perp guide's
-// example, arbitrage on perps, selling a large position on spot, and the
-// bots trade a perp). Each guide ends with links to the one before it and
-// the one after.
-const GUIDE_FOLDERS = [
-  { dir: "guides/positions", title: "Positions", order: ["perp", "spot", "prediction", "lending"] },
-  { dir: "guides/strategies", title: "Strategies", order: ["arbitrage", "propamm-arbitrage", "selling-a-large-position"] },
-  { dir: "guides/bots", title: "Bots", order: ["first-strategy", "writing-a-bot", "models", "adding-a-task"] },
-  { dir: "guides", title: "Reference" },
-];
+// The guides have their own index, guides/index.html, in the same style,
+// its folders in reading order (shared.mjs's GUIDE_FOLDERS).
 const GUIDES_INDEX = "guides/index.html";
 const GUIDES_INTRO = `<p>Guides that teach the protocol's positions, market mechanisms and strategies, and how to write a bot that trades them, one idea at a time, with interactive figures. The position and strategy guides share one running example: you have $1,000, and the market is at $100.</p>
 <p><strong>New to trading?</strong> Read them in the order below, starting with <a href="positions/perp.html">perpetual futures</a>: the other guides build on it. <strong>Here to write a bot?</strong> Start with <a href="bots/first-strategy.html">your first strategy, step by step</a>, then <a href="bots/writing-a-bot.html">writing a bot</a>.</p>
+<p><strong>Reading offline, or onboarding someone?</strong> <a href="machine-trading-guides.epub" download>Download every guide as one EPUB book</a>, for any e-reader. Its questions hide their answers in notes to open after you've answered, its labs become exercises to predict, and every glossary word links to its definition. It is rebuilt from these pages each time they change.</p>
 <p>The guides are not normative. Where a guide and a specification disagree, the <a href="../index.html">specification</a> is right.</p>`;
 const INDEX_PAGES = new Set(["index.html", GUIDES_INDEX]);
 // Guide pages load the labs' runtime, and their own models: the .js file
@@ -81,17 +73,6 @@ function nameOf(spec) {
 const pageOf = (file) => rel(file).replace(/\.md$/, ".html");
 const titleOf = (markdown) => (markdown.match(/^#\s+(.+)$/m)?.[1] ?? "").replace(/`/g, "").trim();
 const statusOf = (markdown) => markdown.match(/^Status:\s*(.+)$/m)?.[1]?.trim();
-const slug = (text) =>
-  text
-    .toLowerCase()
-    .replace(/<[^>]+>/g, "")
-    .replace(/&#?\w+;/g, "")
-    .replace(/[^\p{L}\p{N}\s-]/gu, "")
-    .trim()
-    .replace(/\s+/g, "-");
-const escape = (text) =>
-  text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-
 /** A relative link from one page to another, both relative to the site root. */
 function link(from, to) {
   const target = path.posix.relative(path.posix.dirname(from), to);
@@ -114,44 +95,14 @@ function rewrite(href, page) {
   return link(page, to) + (anchor ? `#${anchor}` : "");
 }
 
-// Callouts, in guides: a block between `:::kind Optional title` and `:::`.
-const CALLOUTS = {
-  glance: ["◎", "At a glance"],
-  eli5: ["✦", "Explain it like I'm five"],
-  use: ["✓", "Use it when"],
-  avoid: ["✕", "Don't use it when"],
-  risk: ["!", "Risk"],
-  note: ["i", "Note"],
-  example: ["→", "Example"],
-  history: ["§", "A bit of history"],
-  check: ["?", "Check yourself"],
-};
-const callout = {
-  name: "callout",
-  level: "block",
-  start: (src) => src.match(/^:::/m)?.index,
-  tokenizer(src) {
-    const match = /^:::([a-z0-9-]+)[ \t]*([^\n]*)\n([\s\S]*?)\n:::[ \t]*(?:\n+|$)/.exec(src);
-    if (!match) return undefined;
-    const [raw, kind, title, inner] = match;
-    const token = { type: "callout", raw, kind, title: title.trim(), tokens: [] };
-    if (kind === "group") token.tokens = this.lexer.blockTokens(inner.replace(/^::/gm, ":::"), []);
-    else this.lexer.blockTokens(inner, token.tokens);
-    return token;
-  },
-  renderer(token) {
-    const body = this.parser.parse(token.tokens);
-    // ::group wraps callouts side by side; inside it they open with `::`.
-    if (token.kind === "group") return `<div class="callouts">${body}</div>\n`;
-    const known = CALLOUTS[token.kind];
-    if (!known) throw new Error(`unknown callout :::${token.kind}`);
-    const [icon, fallback] = known;
-    const title = token.title ? new Marked().parseInline(token.title) : fallback;
-    if (token.kind === "check")
-      return `<details class="callout callout-check"><summary>${title}</summary>${body}</details>\n`;
-    return `<aside class="callout callout-${token.kind}"><p class="callout-title"><span class="icon" aria-hidden="true">${icon}</span>${title}</p>${body}</aside>\n`;
-  },
-};
+// Callouts, in guides (shared.mjs): a check is a <details> to open after
+// answering, the rest an aside with its icon and title.
+const callout = calloutExtension((kind, title, body) => {
+  if (kind === "group") return `<div class="callouts">${body}</div>\n`;
+  if (kind === "check") return `<details class="callout callout-check"><summary>${title}</summary>${body}</details>\n`;
+  const [icon] = CALLOUTS[kind];
+  return `<aside class="callout callout-${kind}"><p class="callout-title"><span class="icon" aria-hidden="true">${icon}</span>${title}</p>${body}</aside>\n`;
+});
 
 /**
  * A lab, in guides: a ```lab block of JSON naming one of the page's models,
@@ -190,32 +141,6 @@ ${config.caption ? `<figcaption>${new Marked().parse(config.caption)}</figcaptio
 </figure>
 `;
 }
-
-/**
- * The glossary, guides/glossary.md: every `### Term` is an entry, with
- * optional `Also:` (other forms that refer to it) and `Not:` (phrases that
- * contain it but mean something else) lines, which the page doesn't show.
- * The entry's first paragraph is its definition on hover, in every guide.
- */
-const GLOSSARY = "guides/glossary.md";
-function glossaryOf(markdown) {
-  const list = (line) => (line ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  return markdown
-    .split(/^### /m)
-    .slice(1)
-    .map((chunk) => {
-      const [heading, ...rest] = chunk.split("\n");
-      const term = heading.trim();
-      const body = rest.join("\n");
-      const also = body.match(/^Also:(.*)$/m)?.[1];
-      const not = body.match(/^Not:(.*)$/m)?.[1];
-      const text = body.replace(/^(Also|Not):.*$/gm, "").split(/^## /m)[0].trim();
-      const first = text.split(/\n\s*\n/)[0].replace(/\n/g, " ");
-      const html = new Marked().parseInline(first).replace(/<\/?a\b[^>]*>/g, "");
-      return { term, id: slug(term), aliases: list(also), not: list(not), html };
-    });
-}
-const stripGlossaryData = (markdown) => markdown.replace(/^(Also|Not):.*\n/gm, "");
 
 /** The models a guide pages's script registers. */
 function modelsOf(file) {
@@ -411,8 +336,10 @@ function pager(spec) {
 }
 for (const spec of specs) {
   const { body, toc } = render(spec.markdown, spec.page, modelsOf(spec.file));
+  // A guide also says where its book is: every guide, offline, in one file.
+  const book = isGuide(spec.page) ? `<dt>Book</dt><dd><a href="${link(spec.page, BOOK)}" download>Download all guides (EPUB)</a></dd>` : "";
   const meta = spec.status
-    ? `<dl class="meta"><dt>Status</dt><dd>${escape(spec.status)}</dd><dt>Source</dt><dd><a href="${SOURCE}">${SOURCE.replace("https://", "")}</a></dd></dl>`
+    ? `<dl class="meta"><dt>Status</dt><dd>${escape(spec.status)}</dd><dt>Source</dt><dd><a href="${SOURCE}">${SOURCE.replace("https://", "")}</a></dd>${book}</dl>`
     : "";
   write(
     spec.page,

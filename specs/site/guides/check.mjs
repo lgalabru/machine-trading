@@ -10,6 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { labsOf, modelsFor, readouts } from "./models.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const specs = path.resolve(here, "..", "..");
@@ -22,37 +23,22 @@ function guides(dir) {
   });
 }
 
-// The runtime, without a page: mt.js registers MT on `window`.
-globalThis.window = {};
-globalThis.document = { addEventListener() {} };
-new Function(fs.readFileSync(path.join(here, "mt.js"), "utf8"))();
-const MT = window.MT;
-const models = {};
-globalThis.MT = { ...MT, register: (name, fn) => (models[name] = fn) };
-
 const files = process.argv.slice(2).map((f) => path.resolve(f));
 let failed = false;
 for (const file of files.length ? files : guides(path.join(specs, "guides"))) {
-  new Function(fs.readFileSync(file.replace(/\.md$/, ".js"), "utf8"))();
+  const runtime = modelsFor(file);
   console.log(`\n# ${path.relative(specs, file)}`);
-  const markdown = fs.readFileSync(file, "utf8");
-  for (const [, json] of markdown.matchAll(/```lab\n([\s\S]*?)```/g)) {
-    const lab = JSON.parse(json);
-    const defaults = Object.fromEntries(lab.controls.map((c) => [c.id, c.value]));
-    for (const preset of [{ label: "defaults", set: {} }, ...(lab.presets ?? [])]) {
-      console.log(`\n[${lab.model}] ${preset.label}${preset.note ? `\n  claims: ${preset.note}` : ""}`);
-      try {
-        const out = models[lab.model]({ ...defaults, ...(lab.fixed ?? {}), ...preset.set });
-        for (const s of out.stats ?? []) {
-          const value = typeof s.value === "number" ? MT.format(s.format, s.value) : s.value;
-          if (/NaN|Infinity/.test(String(value))) failed = true;
-          console.log(`  ${s.label}: ${value}${s.tone ? ` (${s.tone})` : ""}${s.hint ? ` · ${s.hint}` : ""}`);
-        }
-        if (out.note) console.log(`  note: ${out.note}`);
-      } catch (error) {
+  for (const lab of labsOf(fs.readFileSync(file, "utf8"))) {
+    for (const r of readouts(lab, runtime)) {
+      console.log(`\n[${lab.model}] ${r.label}${r.note ? `\n  claims: ${r.note}` : ""}`);
+      if (r.error && !r.stats.length) {
         failed = true;
-        console.log(`  THREW: ${error.message}`);
+        console.log(`  THREW: ${r.error}`);
+        continue;
       }
+      if (r.error) failed = true;
+      for (const s of r.stats) console.log(`  ${s.label}: ${s.text}${s.tone ? ` (${s.tone})` : ""}${s.hint ? ` · ${s.hint}` : ""}`);
+      if (r.comment) console.log(`  note: ${r.comment}`);
     }
   }
 }
