@@ -21,21 +21,21 @@ use mtx_grader::{
 
 /// The checkout this `mtx` was built from (`just install mtx` builds in
 /// place): where the tasks' practice scenarios, the snapshots and the SDK are.
-const BUILT_FROM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-const REPO_URL: &str = "https://github.com/lgalabru/machine-trading";
+pub(crate) const BUILT_FROM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+pub(crate) const REPO_URL: &str = "https://github.com/lgalabru/machine-trading";
 /// The commit this `mtx` was built from, when it was built from a git
 /// checkout (see `build.rs`).
-const BUILT_COMMIT: Option<&str> = option_env!("MTX_GIT_COMMIT");
-const STARTER_LIB: &str = include_str!("../../../bots/starter/src/lib.rs");
-const STARTER_JUSTFILE: &str = include_str!("../../../bots/starter/Justfile");
+pub(crate) const BUILT_COMMIT: Option<&str> = option_env!("MTX_GIT_COMMIT");
+pub(crate) const STARTER_JUSTFILE: &str = include_str!("../../../bots/starter/Justfile");
 /// What a coding agent working on a bot is told on every turn (Claude Code
 /// and Codex both read `AGENTS.md`): every line documented, sizes from the cap.
 pub(crate) const STARTER_AGENTS: &str = include_str!("../../../bots/starter/AGENTS.md");
 /// The kit's features a strategy component builds with.
-const KIT_FEATURES: &str = r#"default-features = false, features = ["component", "venue"]"#;
+pub(crate) const KIT_FEATURES: &str =
+    r#"default-features = false, features = ["component", "venue"]"#;
 /// The workspace's lockfile, so a new bot builds against the versions the
 /// SDK is tested with. Cargo drops the entries the bot doesn't use.
-const LOCKFILE: &str = include_str!("../../../Cargo.lock");
+pub(crate) const LOCKFILE: &str = include_str!("../../../Cargo.lock");
 
 /// The tasks a bot can practise for: every task in the checkout with a
 /// practice set, by name, in order.
@@ -157,69 +157,6 @@ pub(crate) fn practice_scenarios(root: &Path, task: &str) -> Result<Vec<PathBuf>
         bail!("{} holds no practice scenarios", dir.display());
     }
     Ok(files)
-}
-
-/// `mtx bot new`: a strategy component that watches the market and never
-/// trades (bots/starter), ready to build and practise.
-pub fn new(dir: &Path, git: bool, given_repo: Option<&Path>) -> Result<String> {
-    if dir.exists() && dir.read_dir()?.next().is_some() {
-        bail!("{} exists and isn't empty", dir.display());
-    }
-    let kit = if git {
-        let rev = BUILT_COMMIT
-            .context("this mtx wasn't built from a git checkout, so it can't pin the SDK by commit: leave out --git")?;
-        format!(r#"mtx-kit = {{ git = "{REPO_URL}", rev = "{rev}", {KIT_FEATURES} }}"#)
-    } else {
-        let sdk = repo(given_repo)?.join("crates/kit");
-        format!(
-            r#"mtx-kit = {{ path = "{}", {KIT_FEATURES} }}"#,
-            sdk.display()
-        )
-    };
-    // Refuse before making anything: the checkout's workspace would claim it.
-    let absolute = std::path::absolute(dir)?;
-    if let Ok(root) = repo(given_repo)
-        && (absolute.starts_with(&root) || absolute.starts_with(BUILT_FROM))
-    {
-        bail!(
-            "{} is inside the machine-trading checkout, whose workspace would claim it: make the bot somewhere else",
-            dir.display()
-        );
-    }
-    std::fs::create_dir_all(dir.join("src")).with_context(|| dir.display().to_string())?;
-    let dir = dir.canonicalize()?;
-    let cargo = format!(
-        r#"# A bot for the machine-trading bench. What the grader runs and allows:
-# https://lgalabru.github.io/machine-trading/guides/bots/writing-a-bot.html
-[package]
-name = "bot"
-edition = "2024"
-version = "0.1.0"
-publish = false
-
-# A strategy component: `just build` builds it for wasm32-wasip2 into bot.wasm.
-[lib]
-crate-type = ["cdylib"]
-path = "src/lib.rs"
-
-[dependencies]
-{kit}
-
-# Its own workspace, wherever it's created.
-[workspace]
-"#
-    );
-    std::fs::write(dir.join("Cargo.toml"), cargo)?;
-    std::fs::write(dir.join("Cargo.lock"), LOCKFILE)?;
-    std::fs::write(dir.join("src/lib.rs"), STARTER_LIB)?;
-    std::fs::write(dir.join("Justfile"), STARTER_JUSTFILE)?;
-    std::fs::write(dir.join("AGENTS.md"), STARTER_AGENTS)?;
-    std::fs::write(dir.join(".gitignore"), "/target\n/bot.wasm\n")?;
-    Ok(format!(
-        "made a bot in {}\n\n  rustup target add wasm32-wasip2   # once: the bot builds into a wasm component\n  cd {}\n  mtx bot run --debug               # build it, and watch it play one session, step by step\n  mtx bot practice                  # grade it on the practice scenarios\n\nThe strategy goes in src/lib.rs. A first strategy, step by step: https://lgalabru.github.io/machine-trading/guides/bots/first-strategy.html\nThe rules it runs under: https://lgalabru.github.io/machine-trading/guides/bots/writing-a-bot.html",
-        dir.display(),
-        dir.display()
-    ))
 }
 
 pub struct Practice<'a> {
@@ -496,25 +433,5 @@ mod tests {
         }
         assert!(resolve_task(&root, None).unwrap().contains("flash-crash"));
         assert!(resolve_task(&root, Some("no-such-task")).is_err());
-    }
-
-    #[test]
-    fn new_makes_a_bot_outside_the_checkout_only() {
-        let dir = std::env::temp_dir().join(format!("mtx-bot-new-{}", uuid::Uuid::new_v4()));
-        new(&dir, false, None).unwrap();
-        for file in [
-            "Cargo.toml",
-            "Cargo.lock",
-            "Justfile",
-            "src/lib.rs",
-            ".gitignore",
-        ] {
-            assert!(dir.join(file).is_file(), "no {file}");
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
-
-        let inside = repo(None).unwrap().join("bots/mtx-bot-new-test");
-        assert!(new(&inside, false, None).is_err());
-        assert!(!inside.exists(), "refused, but made {}", inside.display());
     }
 }

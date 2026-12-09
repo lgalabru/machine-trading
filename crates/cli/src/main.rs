@@ -37,6 +37,8 @@ mod authoring;
 mod bot;
 mod bot_check;
 #[cfg(feature = "host")]
+mod bot_new;
+#[cfg(feature = "host")]
 mod charts;
 #[cfg(feature = "host")]
 mod compact;
@@ -464,12 +466,22 @@ enum Command {
 
 #[derive(Subcommand)]
 enum BotCommand {
-    /// Make a bot that connects, watches the market and never trades: the
-    /// plumbing works, the strategy is yours.
+    /// Make a bot from a template: by default one that connects, watches the
+    /// market and never trades, so the plumbing works and the strategy is
+    /// yours. On a terminal it asks for what it isn't given and offers to
+    /// install the wasm32-wasip2 target if it's missing.
     #[cfg(feature = "host")]
     New {
         /// Where to make it: an empty or new directory, outside this checkout.
-        dir: PathBuf,
+        /// Asked for on a terminal when left out.
+        dir: Option<PathBuf>,
+        /// What it starts from (asked for on a terminal when left out;
+        /// otherwise the starter).
+        #[arg(long, value_enum)]
+        template: Option<bot_new::Template>,
+        /// Take every default and ask nothing, as off a terminal.
+        #[arg(long, short)]
+        yes: bool,
         /// Depend on the bot SDK by git, at the commit this mtx was built
         /// from, instead of by path to this checkout.
         #[arg(long)]
@@ -2094,7 +2106,19 @@ async fn run() -> Result<()> {
         }
         Command::Bot(command) => match command {
             #[cfg(feature = "host")]
-            BotCommand::New { dir, git, repo } => bot::new(&dir, git, repo.as_deref())?,
+            BotCommand::New {
+                dir,
+                template,
+                yes,
+                git,
+                repo,
+            } => bot_new::run(bot_new::Options {
+                dir: dir.as_deref(),
+                template,
+                git,
+                repo: repo.as_deref(),
+                yes,
+            })?,
             #[cfg(feature = "host")]
             BotCommand::Practice {
                 bot,
