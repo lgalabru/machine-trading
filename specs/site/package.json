@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.mjs",
+    "build": "node build.mjs && node epub.mjs",
     "check": "node guides/check.mjs"
   },
   "dependencies": {

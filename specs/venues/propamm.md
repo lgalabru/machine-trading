@@ -1,6 +1,6 @@
 # Venue research: BisonFi and HumidiFi spot markets
 
-Status: read-only mtx observations; upstream Surfpool scenario controls and HumidiFi replay available
+Status: mtx observations and routed atomic cycles implemented; benchmark task proposed
 
 BisonFi and HumidiFi quote spot exchanges from maker-controlled state. Buying
 SOL with USDC creates a [spot position](../positions/spot.md); neither this
@@ -12,9 +12,13 @@ separate from the [Forecast prediction venue](jupiter-forecast.md).
 The pinned Surfpool revision contains BisonFi version-3 and HumidiFi schema-9
 and legacy schema-8 scenario templates. Its HumidiFi suite replays a pinned
 public program and account snapshot offline, with explicit router-shim limits.
-mtx provides batched, validated observations through `mtx-kit::protocols::propamm`.
-It does not yet provide their spot quote/build/execute adapters, an offline
-BisonFi fixture, or a calibrated benchmark family.
+mtx provides batched, validated observations through `mtx-kit::protocols::propamm`,
+and builds two-market cycles through Jupiter's router with a settlement
+floor (its `router` module), replayed offline through the deployed router
+and venue programs. The round-trip host checks settlement bounds and
+receipts, and strategies can ask it for host-quoted cycle intents. It does
+not model either maker's pricing (a quote comes from simulation), and it
+has no calibrated benchmark family yet.
 The `arbitrage` task-authoring base copies the existing Orca/Raydium task. It
 does not enable either new venue. Studio execution and funded trading are
 unverified for these spot adapters.

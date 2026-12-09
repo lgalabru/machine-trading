@@ -201,3 +201,30 @@ every lab's readouts under each preset's claim, and make the two agree.
 
 The approach behind the guides, and how to check and publish one, is in the
 `writing-guides` skill (`skills/writing-guides/SKILL.md`).
+
+## The book
+
+`epub.mjs` renders every guide into one EPUB 3 book,
+`guides/machine-trading-guides.epub` in the site, which each guide page and
+the guides' index link to for download. `npm run build` builds it after the
+pages, and CI checks it with W3C's EPUBCheck before publishing. It follows
+the reading order in `shared.mjs`: the learning method first, then the
+positions, the strategies and the bots, then the glossary.
+
+The book keeps the learning method, so write guides with it in mind:
+
+- A `:::check` callout becomes its question, with the answer in a footnote
+  the reader opens after answering. Readers that support EPUB footnotes show
+  it as a pop-up; the rest jump to the chapter's answers, with a link back.
+- A lab becomes an exercise: its controls' starting values and its presets,
+  each to predict before opening its result. The results are computed from
+  the guide's own model at build time, the same readouts `check.mjs` prints,
+  so a lab whose model throws fails the book's build too.
+- The first mention of a glossary term in each section links to its entry,
+  under the same `Also:` and `Not:` rules as the pages' hover definitions.
+- A link to another guide becomes a link inside the book; a link to a spec
+  goes to its page on the site.
+
+The book is reproducible: with `SOURCE_DATE_EPOCH` set, as CI sets it from
+the commit, an unchanged set of guides builds to the same bytes. Set
+`EPUB_UNPACKED=<dir>` to write its files unzipped as well, for checking.

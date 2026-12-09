@@ -37,9 +37,27 @@ jobs:
       - name: Build the site
         working-directory: specs/site
         run: |
+          # The book of guides is dated by the commit, so an unchanged book
+          # builds to the same bytes.
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           npm ci
           npm run build
           node ../../bench/test_review.mjs
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Check the book of guides
+        # W3C's EPUB validator, pinned by version and checksum: a book that
+        # fails it isn't published.
+        env:
+          EPUBCHECK: "5.4.0"
+          EPUBCHECK_SHA256: "33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c"
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/epubcheck.zip" "https://github.com/w3c/epubcheck/releases/download/v$EPUBCHECK/epubcheck-$EPUBCHECK.zip"
+          echo "$EPUBCHECK_SHA256  $RUNNER_TEMP/epubcheck.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/epubcheck.zip" -d "$RUNNER_TEMP"
+          java -jar "$RUNNER_TEMP/epubcheck-$EPUBCHECK/epubcheck.jar" --failonwarnings specs/site/_site/guides/machine-trading-guides.epub
       - name: Restore immutable benchmark data
         id: benchmark-cache
         uses: actions/cache@v4
