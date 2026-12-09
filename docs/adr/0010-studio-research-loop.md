@@ -1,7 +1,7 @@
 # ADR 0010: Studio research loop
 
 Status: accepted · Living design
-Updated: 2026-12-05
+Updated: 2026-12-09
 
 ## Context
 
@@ -43,7 +43,25 @@ ADR owns the common workspace, agent and UI boundary.
 ## Failure and access boundaries
 
 Malformed authored files enter validation/repair rather than execution. Failed
-runs retain bounded diagnostics and explicit failure state. Recorded evidence
+runs retain bounded diagnostics and explicit failure state.
+
+A Play reports its preparation as `progress` events (building, built,
+starting, started, failed) so the page and the terminal show where the wait
+is. A cold `cargo build` is most of it (about 15 s for a new bot on a warm
+cargo cache, 2026-12-09); the market's start is a fraction of a second in a
+release build. Studio therefore builds when it opens, behind the same lock as
+Build and Play, so a build is never run twice at once and the first Play
+usually starts from a built `bot.wasm`. One Play may be starting at a time;
+a build is stopped after 15 minutes.
+
+Every composer message ends with the agent's answer or an error under it. An
+error that says the agent's own login is missing or expired (ACP's
+`Authentication required`, or the harness's wording) is shown as how to sign
+that agent back in, with a Retry; the agent's process is dropped so the retry
+starts a fresh one. Studio starts the picked agent when a page opens, so a
+login problem the agent sees at its start shows before anyone types. An
+expired OAuth session that only the first prompt reveals shows under that
+prompt instead. Recorded evidence
 can be inspected independently, but cannot authorize a new transaction. A local
 agent may edit and execute in its workspace using its configured permissions;
 the Studio server's path checks are not a substitute for an agent sandbox.

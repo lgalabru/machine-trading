@@ -6,7 +6,8 @@ It does not submit a benchmark result or connect that bot to a funded live walle
 
 ```sh
 mtx bot new ~/my-strategy
-mtx studio --bot-path ~/my-strategy
+cd ~/my-strategy
+mtx studio                    # or, from anywhere: mtx studio --bot-path ~/my-strategy
 ```
 
 The bot directory must contain `Cargo.toml` and `src/lib.rs`. `--bot-path` also
@@ -18,14 +19,30 @@ The default task resolves through the CLI's bot helper.
 
 1. Edit the strategy or a workspace scenario. Version checks reject saving over
    a file that changed since the editor loaded it.
-2. Build the component. Compiler diagnostics return to the editor.
+2. Build the component. Compiler diagnostics return to the editor. Studio
+   also builds when it opens, so the first Play usually finds `bot.wasm` ready.
 3. Launch a scenario. Pause, step, continue, restart or terminate the simulation.
+   While a Play is prepared, its button shows the stage ("Building bot…",
+   "Starting market…") and the time since it was pressed; the session's state
+   then reads `running · step N/M`. The stages and their timings also go to the
+   browser console (`[mtx studio] …`) and to the terminal running `mtx studio`.
+   A second Play while one is starting is refused, and a build is stopped after
+   15 minutes.
 4. Inspect charts, orders, logs and the session history. Adjust the bot or scenario.
+
+A prediction-market scenario or replay shows the YES probability over its steps:
+the current chance and its change, YES and NO prices in cents, the strategy's
+trades marked on the line, and the resolution at its end. Hovering reads the
+probability, and the trade, at each point.
 
 The server seeds practice scenarios and agent guidance in the workspace. Its
 composer can invoke a locally installed coding agent. That agent works with the
 local workspace and its configured credentials; it is not the isolated Harbor
-agent used for official evaluations. Practice replay does not produce hidden-set
+agent used for official evaluations. Studio starts the picked agent when the page
+opens. When the agent can't answer, the thread says why under the message, with
+a Retry; an agent that isn't signed in, or whose login expired, gets the command
+that signs it back in (`claude` then `/login`, or `codex login`). The raw error
+goes to the browser console and the terminal. Practice replay does not produce hidden-set
 certification. Use the [benchmark methodology](methodology.md) for that boundary.
 
 ## Access and implementation
