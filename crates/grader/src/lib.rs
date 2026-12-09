@@ -8,6 +8,7 @@ pub mod chain;
 pub mod crank;
 mod error;
 pub mod faults;
+pub mod forecast;
 pub mod generators;
 pub mod grade;
 pub mod guard;

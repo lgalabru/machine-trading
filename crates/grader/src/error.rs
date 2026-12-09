@@ -49,6 +49,9 @@ pub enum Error {
         symbol: String,
         held: String,
     },
+    /// A prediction scenario that couldn't run, or whose evidence fails.
+    #[error("prediction: {0}")]
+    Prediction(String),
     #[error("transaction {label} failed: {reason}")]
     Transaction { label: String, reason: String },
     /// A market read some other way than through Hawkeye's views.
