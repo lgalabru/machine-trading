@@ -325,6 +325,30 @@ tests. The default and all-feature builds also check the preflight. The
 native strategy-session RPC import requires its runner; direct funding
 reads use `RpcChainClient` independently of that process transport.
 
+### Automatic nonlanding recovery
+
+A transaction that never lands has no receipt, so its reservation, and the
+wallet lease that comes with it, would stay pending until proven expired. A
+revert-protected bundle that loses its auction is the common case. Each hosted
+strategy's guarded transport therefore runs an expiry watch
+(`live::risk::expiry_watch`), at most every 2 seconds:
+
+1. While the finalized bank still accepts a pending reservation's recent
+   blockhash, the transaction may land and nothing is concluded.
+2. Once it doesn't, the watch notes the finalized slot, then waits 200 more
+   finalized slots.
+3. It scans the finalized chain from the newest finalized block back to the
+   blockhash's block through the configured history endpoint, the same proof
+   an operator's recovery makes. A complete chain without the signature
+   releases the reservation and records `expiry_proof`; the execution becomes
+   `expired`. The signature in any block leaves it to the receipt. Anything
+   else (an incomplete chain, a blockhash past the scan's 512 blocks, as after
+   a long downtime) leaves it pending for an operator, logged once.
+
+The watch needs no hold: only a complete proof releases anything. A wallet
+whose transaction never landed is therefore blocked for about 150 blocks of
+blockhash validity, 200 slots, and the scan: roughly four minutes.
+
 ### Explicit nonlanding recovery
 
 Control command `risk_reconcile_expired` takes `signature`, `end_slot`, and
@@ -332,8 +356,14 @@ Control command `risk_reconcile_expired` takes `signature`, `end_slot`, and
 supplies finalized signature-only blocks; callers cannot supply their own proof.
 Any gap, inconsistent ancestry, observed signature, insufficient age, unsupported
 reservation or concurrent sequence change returns an error without releasing the
-reservation. The operation has a 180-second deadline. Clients should allow a
-slightly longer response timeout and inspect `risk_status` after disconnects.
+reservation. The proof scans back from `end_slot` to the blockhash's block, at
+most 512 blocks and at least 300: choose an `end_slot` that many blocks after
+the transaction was signed, not the current tip, for a transaction older than
+that. The operation has a 180-second deadline and runs on its own task, so
+strategies keep stepping meanwhile; it answers with `risk_status` on success.
+Clients should allow a slightly longer response timeout and inspect
+`risk_status` after disconnects. A connection over the control socket's
+16-connection bound gets one `too_many` error line before it's closed.
 Repeated recovery of an already resolved record is refused without mutation.
 
 The CLI equivalent is `mtx live risk-reconcile-expired --signature <signature>

@@ -430,7 +430,13 @@ inventory enforcement remain inside the runtime. See the
 Live hosted sends require explicit `control.risk` configuration. The public
 `mtx_core::risk::FeeRiskConfig` type lets an operator assemble budgets without
 linking the runtime. `risk_status` reports cumulative fee accounting;
-`risk_hold` controls a durable operator hold. See [contracts](../contracts/live-risk.md) for
+`risk_hold` controls a durable operator hold. A transaction that never lands,
+such as a bundle that lost its auction, is proven expired and released by the
+runtime itself about four minutes after it was signed, through the receipt
+endpoint (`receipt_rpc_url`, else `rpc_url`), which must serve finalized
+`getBlock`; `risk_reconcile_expired` remains for what that watch can't prove
+([nonlanding recovery](../contracts/live-execution.md#automatic-nonlanding-recovery)).
+See [contracts](../contracts/live-risk.md) for
 wire shapes, limits and recovery, and [design](../../docs/README.md) for the trust boundary.
 
 `just risk-check` runs deterministic accounting and transport failure tests,

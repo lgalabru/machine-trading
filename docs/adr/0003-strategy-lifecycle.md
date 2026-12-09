@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-08
+Updated: 2026-12-09
 
 ## Scope and decision
 
@@ -231,7 +231,13 @@ Risk admission reads the tip back from the signed message
 (`bundle::declared_tip`: one transfer from the payer to a tip account, none
 through a lookup table) and reserves it with the fee against the same budgets.
 Settlement consumes it only if the transaction succeeded and the payer's
-native movement equals fee plus tip; expiry releases both. Routed (propAMM)
+native movement equals fee plus tip; expiry releases both. A bundle that
+loses its auction never lands, so it has no receipt: the transport's expiry
+watch (`risk::expiry_watch`) proves it expired from finalized ancestry once
+its blockhash is past validity, and releases the reservation and the wallet
+lease without an operator. Without it, a lost bundle would lease its wallet
+until an operator proved it expired. That recovery now runs on its own task
+too: run inline on the strategies loop, its scan stalled every strategy ([contract](../../specs/contracts/live-execution.md#automatic-nonlanding-recovery)). Routed (propAMM)
 and inventory sends refuse tips: their receipt contracts allow the payer the
 network fee only. Each decision is logged with both leaders' ingress, and each
 landed send with its slots late and the landing leader's ingress, so
@@ -528,7 +534,11 @@ the raise), keep every
 attempt of a forced route off hedges and retries, refuse `jito_bundle` in a
 plan, and reserve a tip with its fee, consume it only on success, refuse a
 receipt whose native movement disagrees, and release it on expiry. They don't
-show that a bundle lands on mainnet or pays for itself.
+show that a bundle lands on mainnet or pays for itself. The expiry watch's
+tests (`cargo test -p mtx-runtime --features live --lib risk::tests::the_`)
+release a never-landed reservation only after its blockhash expired and the
+proof's age is reached, never hold the authority, and leave a landed or
+out-of-reach transaction pending.
 
 ## Trade-offs and evolution
 
