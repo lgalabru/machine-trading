@@ -17,9 +17,9 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, bail};
@@ -151,9 +151,18 @@ pub async fn studio(options: StudioOptions<'_>) -> Result<()> {
         agent: Mutex::new(AgentState::default()),
         written: Mutex::new(HashMap::new()),
         start_mark: Mutex::new(None),
+        launching: AtomicBool::new(false),
+        building: Mutex::new(()),
     });
     studio.load_settings();
     tokio::spawn(watch(studio.clone()));
+    // Build while the page loads, so the first Play doesn't wait on cargo.
+    let warming = studio.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = build_if_stale(&warming) {
+            tracing::warn!("the studio couldn't build the strategy ahead of Play: {error:#}");
+        }
+    });
 
     let host: std::net::IpAddr = options
         .host
@@ -306,6 +315,11 @@ struct Studio {
     written: Mutex<HashMap<PathBuf, SystemTime>>,
     /// The mark the last session started at; before one, the snapshot's.
     start_mark: Mutex<Option<(String, f64)>>,
+    /// A Play between its request and its session: a second one is refused.
+    launching: AtomicBool,
+    /// Held for a whole `cargo build`: the warm-up build, Build and Play
+    /// share one target directory and one `bot.wasm`.
+    building: Mutex<()>,
 }
 
 impl Studio {
@@ -318,6 +332,15 @@ impl Studio {
         let message =
             json!({ "seq": self.next_seq(), "type": "event", "event": event, "body": body });
         let _ = self.events.send(message.to_string());
+    }
+
+    /// Where a Play is, for the page's button and the terminal's log.
+    fn progress(&self, stage: Stage, launched: Instant, mut body: Value) {
+        let elapsed_ms = u64::try_from(launched.elapsed().as_millis()).unwrap_or(u64::MAX);
+        body["stage"] = json!(stage.as_str());
+        body["elapsed_ms"] = json!(elapsed_ms);
+        tracing::info!(stage = stage.as_str(), elapsed_ms, "a play's progress");
+        self.event("progress", body);
     }
 
     fn output(&self, category: &str, text: &str) {
@@ -649,7 +672,11 @@ async fn handle(studio: &Arc<Studio>, command: &str, args: &Value) -> Result<Val
         }
         "build" => {
             let studio = studio.clone();
-            let built = tokio::task::spawn_blocking(move || build(&studio)).await??;
+            let built = tokio::task::spawn_blocking(move || {
+                let _building = studio.building.lock().unwrap_or_else(|e| e.into_inner());
+                build(&studio)
+            })
+            .await??;
             Ok(built)
         }
         "launch" => launch(studio, args).await,
@@ -828,6 +855,7 @@ async fn watch(studio: Arc<Studio>) {
 /// returning its diagnostics, by file and line.
 fn build(studio: &Studio) -> Result<Value> {
     studio.output("build", "building the strategy for wasm32-wasip2…");
+    let started = Instant::now();
     let mut child = Command::new("cargo")
         .args([
             "build",
@@ -843,7 +871,28 @@ fn build(studio: &Studio) -> Result<Value> {
         .spawn()
         .context("running cargo")?;
     let stderr = child.stderr.take();
+    let stdout = child.stdout.take().context("cargo's output")?;
+    let child = Mutex::new(child);
+    let (finished, finished_rx) = std::sync::mpsc::channel::<()>();
     let progress = std::thread::scope(|scope| -> Result<(Vec<Value>, Option<PathBuf>)> {
+        // A build past the limit is killed: its pipes close and the reads
+        // below end.
+        let child = &child;
+        scope.spawn(move || {
+            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                finished_rx.recv_timeout(BUILD_TIMEOUT)
+            {
+                // Exited between the timeout and the kill: nothing to stop.
+                let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+                studio.output(
+                    "build",
+                    &format!(
+                        "error: the build took over {} s and was stopped",
+                        BUILD_TIMEOUT.as_secs()
+                    ),
+                );
+            }
+        });
         if let Some(stderr) = stderr {
             scope.spawn(|| {
                 for line in std::io::BufReader::new(stderr)
@@ -856,7 +905,6 @@ fn build(studio: &Studio) -> Result<Value> {
         }
         let mut diagnostics = Vec::new();
         let mut wasm = None;
-        let stdout = child.stdout.take().context("cargo's output")?;
         for line in std::io::BufReader::new(stdout)
             .lines()
             .map_while(Result::ok)
@@ -899,16 +947,27 @@ fn build(studio: &Studio) -> Result<Value> {
                 _ => {}
             }
         }
+        // The watchdog has nothing left to do; a dropped receiver is fine.
+        let _ = finished.send(());
         Ok((diagnostics, wasm))
     });
     let (diagnostics, wasm) = progress?;
-    let ok = child.wait()?.success() && wasm.is_some();
+    let status = child
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .wait()?;
+    let ok = status.success() && wasm.is_some();
     if let (true, Some(wasm)) = (ok, &wasm) {
         std::fs::copy(wasm, studio.dir.join(mtx_grader::wasm::BOT_WASM))?;
         studio.output("build", "built bot.wasm");
     }
+    let build_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if ok {
-        notice::print(NoticeLevel::Success, "Built", "bot.wasm");
+        notice::print(
+            NoticeLevel::Success,
+            "Built",
+            &format!("bot.wasm in {}", seconds(build_ms)),
+        );
     } else {
         let errors: Vec<String> = diagnostics
             .iter()
@@ -925,9 +984,70 @@ fn build(studio: &Studio) -> Result<Value> {
             .collect();
         notice::print(NoticeLevel::Error, "Build failed", &errors.join("\n"));
     }
-    let built = json!({ "ok": ok, "diagnostics": diagnostics });
+    let built = json!({ "ok": ok, "diagnostics": diagnostics, "build_ms": build_ms });
     studio.event("built", built.clone());
     Ok(built)
+}
+
+/// A cargo build of one strategy takes seconds warm and a few minutes cold,
+/// fetching and compiling the SDK; fifteen minutes is a stuck build.
+const BUILD_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// `ms` as seconds, to a tenth.
+fn seconds(ms: u64) -> String {
+    format!("{:.1} s", ms as f64 / 1000.0)
+}
+
+/// Build when the strategy changed since `bot.wasm`, waiting for a build
+/// already running. `None` when nothing needed building.
+fn build_if_stale(studio: &Studio) -> Result<Option<Value>> {
+    let _building = studio.building.lock().unwrap_or_else(|e| e.into_inner());
+    if !stale(&studio.dir) {
+        return Ok(None);
+    }
+    build(studio).map(Some)
+}
+
+/// The stages a Play goes through before its first step, as the page and
+/// the terminal show them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Building,
+    Built,
+    Starting,
+    Started,
+    Failed,
+}
+
+impl Stage {
+    fn as_str(self) -> &'static str {
+        match self {
+            Stage::Building => "building",
+            Stage::Built => "built",
+            Stage::Starting => "starting",
+            Stage::Started => "started",
+            Stage::Failed => "failed",
+        }
+    }
+}
+
+/// The one Play allowed between its request and its session; released when
+/// dropped, whichever way the launch ends.
+struct Launching<'a>(&'a AtomicBool);
+
+impl<'a> Launching<'a> {
+    fn take(flag: &'a AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Launching(flag))
+    }
+}
+
+impl Drop for Launching<'_> {
+    fn drop(&mut self) {
+        let was = self.0.swap(false, Ordering::AcqRel);
+        assert!(was, "a launch guard releases a taken flag");
+    }
 }
 
 /// Whether the strategy changed since `bot.wasm` was built.
@@ -949,6 +1069,10 @@ fn stale(dir: &Path) -> bool {
 /// Start a session on a scenario: build if the strategy changed, then play
 /// it in the grader, stopping where the page asked.
 async fn launch(studio: &Arc<Studio>, args: &Value) -> Result<Value> {
+    let Some(_launching) = Launching::take(&studio.launching) else {
+        bail!("a session is starting: wait for it");
+    };
+    let launched = Instant::now();
     if let Some(control) = studio
         .debug
         .lock()
@@ -965,19 +1089,13 @@ async fn launch(studio: &Arc<Studio>, args: &Value) -> Result<Value> {
     let path = studio.dir.join(SCENARIOS).join(format!("{name}.json"));
     let scenario = Scenario::load(&path).with_context(|| path.display().to_string())?;
     let snapshot = crate::bot::snapshot_for(&studio.snapshot, &scenario.symbol)?;
-    if stale(&studio.dir) {
-        let builder = studio.clone();
-        let built = tokio::task::spawn_blocking(move || build(&builder)).await??;
-        if built["ok"] != json!(true) {
-            bail!("the strategy doesn't build: see the build output");
-        }
-    }
+    prepare(studio, launched).await?;
     notice::print(
         NoticeLevel::Info,
         &format!("Playing {name}"),
         &scenario.description,
     );
-    let control = Arc::new(Control::new(args, studio.clone()));
+    let control = Arc::new(Control::new(args, studio.clone(), launched));
     *studio.debug.lock().unwrap_or_else(|e| e.into_inner()) = Some(control.clone());
     let studio = studio.clone();
     // Its own thread and runtime: the grader's session isn't `Send`, and the
@@ -1102,9 +1220,35 @@ async fn launch(studio: &Arc<Studio>, args: &Value) -> Result<Value> {
     Ok(json!({ "scenario": name }))
 }
 
+/// Build if the strategy changed, saying so to the page as it goes, up to
+/// the session's start.
+async fn prepare(studio: &Arc<Studio>, launched: Instant) -> Result<()> {
+    if stale(&studio.dir) {
+        studio.progress(Stage::Building, launched, json!({}));
+    }
+    let builder = studio.clone();
+    let built = tokio::task::spawn_blocking(move || build_if_stale(&builder)).await??;
+    match built {
+        Some(built) if built["ok"] != json!(true) => {
+            studio.progress(Stage::Failed, launched, json!({ "reason": "build" }));
+            bail!("the strategy doesn't build: see the build output");
+        }
+        Some(built) => studio.progress(
+            Stage::Built,
+            launched,
+            json!({ "cached": false, "build_ms": built["build_ms"] }),
+        ),
+        None => studio.progress(Stage::Built, launched, json!({ "cached": true })),
+    }
+    studio.progress(Stage::Starting, launched, json!({}));
+    Ok(())
+}
+
 /// A debug session's controls, shared by the page's requests and the
 /// grader's observer, which blocks on them.
 struct Control {
+    /// When its Play was asked for: the page's and the terminal's timings.
+    launched: Instant,
     state: Mutex<ControlState>,
     wake: Condvar,
     studio: Arc<Studio>,
@@ -1173,8 +1317,9 @@ impl Breakpoints {
 }
 
 impl Control {
-    fn new(args: &Value, studio: Arc<Studio>) -> Self {
+    fn new(args: &Value, studio: Arc<Studio>, launched: Instant) -> Self {
         Self {
+            launched,
             state: Mutex::new(ControlState {
                 mode: Mode::Running,
                 started: false,
@@ -1288,6 +1433,17 @@ impl StepObserver for Control {
             .unwrap_or_else(|e| e.into_inner()) =
             Some((session.symbol.clone(), session.start_mark));
         self.lock().started = true;
+        self.studio.progress(
+            Stage::Started,
+            self.launched,
+            json!({ "steps": session.steps }),
+        );
+        let since_play_ms = u64::try_from(self.launched.elapsed().as_millis()).unwrap_or(u64::MAX);
+        notice::print(
+            NoticeLevel::Info,
+            "Market started",
+            &format!("{} after Play", seconds(since_play_ms)),
+        );
         let rpc = self.rpc.lock().unwrap_or_else(|e| e.into_inner()).clone();
         self.event(
             "started",
@@ -2129,6 +2285,96 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A studio on `dir`, with no task or snapshot behind it: enough for the
+    /// steps of a Play before its session.
+    fn studio_on(dir: &Path) -> Arc<Studio> {
+        let (events, _) = broadcast::channel(64);
+        Arc::new(Studio {
+            dir: dir.to_path_buf(),
+            task: "test".into(),
+            snapshot: dir.join("no-snapshot"),
+            events,
+            seq: AtomicU64::new(1),
+            debug: Mutex::new(None),
+            agent: Mutex::new(AgentState::default()),
+            written: Mutex::new(HashMap::new()),
+            start_mark: Mutex::new(None),
+            launching: AtomicBool::new(false),
+            building: Mutex::new(()),
+        })
+    }
+
+    fn scratch() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mtx-studio-play-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src")).expect("workspace");
+        dir.canonicalize().expect("canonical workspace")
+    }
+
+    /// The stages a page was told, in order.
+    fn stages(events: &mut broadcast::Receiver<String>) -> Vec<String> {
+        let mut stages = Vec::new();
+        while let Ok(text) = events.try_recv() {
+            let event: Value = serde_json::from_str(&text).expect("an event is JSON");
+            if event["event"] == "progress" {
+                assert!(event["body"]["elapsed_ms"].is_u64(), "{event}");
+                stages.push(
+                    event["body"]["stage"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                );
+            }
+        }
+        stages
+    }
+
+    #[tokio::test]
+    async fn a_built_strategy_goes_straight_to_starting() {
+        let dir = scratch();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+        // Written after the sources: nothing to build.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(dir.join(mtx_grader::wasm::BOT_WASM), b"").unwrap();
+        let studio = studio_on(&dir);
+        let mut events = studio.events.subscribe();
+        prepare(&studio, Instant::now())
+            .await
+            .expect("nothing to build");
+        assert_eq!(stages(&mut events), ["built", "starting"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_strategy_that_doesnt_build_ends_its_play_as_failed() {
+        let dir = scratch();
+        // Not a manifest cargo can read: the build fails at once.
+        std::fs::write(dir.join("Cargo.toml"), "not toml [").unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+        let studio = studio_on(&dir);
+        let mut events = studio.events.subscribe();
+        assert!(prepare(&studio, Instant::now()).await.is_err());
+        assert_eq!(stages(&mut events), ["building", "failed"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_second_play_is_refused_while_one_starts() {
+        let dir = scratch();
+        let studio = studio_on(&dir);
+        let first = Launching::take(&studio.launching).expect("the first takes it");
+        let error = launch(&studio, &json!({ "scenario": "any" }))
+            .await
+            .expect_err("a second launch while one starts");
+        assert!(error.to_string().contains("starting"), "{error}");
+        drop(first);
+        assert!(
+            Launching::take(&studio.launching).is_some(),
+            "released when dropped"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn breakpoints_read_the_page_s_arguments() {

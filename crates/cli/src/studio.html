@@ -253,6 +253,11 @@
   .mk.failed { color: var(--down); } .mk.failed::before { content: "✗"; }
   .mk.pending, .mk.in_progress { border: 1.5px solid var(--line); border-top-color: var(--warn); border-radius: 99px; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  /* Play while a session is being prepared: what it's doing, and for how long. */
+  .btn .spinner { width: 11px; height: 11px; border: 1.6px solid currentColor; border-right-color: transparent; border-radius: 99px; animation: spin .8s linear infinite; flex: none; }
+  .btn.go:disabled[aria-busy="true"] { opacity: 1; cursor: progress; }
+  .btn .elapsed { font: 500 11px var(--mono); opacity: .7; }
+  @media (prefers-reduced-motion: reduce) { .btn .spinner { animation: none; border-right-color: currentColor; opacity: .6; } }
   .call .detail { margin: 3px 0 8px 22px; font: 11.5px/1.5 var(--mono); min-width: 0; }
   .call .detail pre { margin: 0 0 4px; padding: 6px 9px; border-radius: 7px; background: #060607; border: 1px solid var(--line); max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); scrollbar-width: thin; }
   .call .detail pre.cmd { color: var(--text); }
@@ -607,6 +612,8 @@ const S = {
   agents: [], pick: { agent: null, model: null }, busy: false,
   ctx: { file: true, scenario: true, step: true, build: true },
   view: "session", predictionMode: false, predictionRunning: false,
+  // The Play being prepared: its stage from the server, and when it began.
+  play: { stage: null, since: 0 },
 };
 
 // ---------------------------------------------------------------- layout
@@ -1219,15 +1226,33 @@ for (const b of document.querySelectorAll("[data-bp]")) b.addEventListener("clic
 $("bp-steps").addEventListener("click", (e) => { if (e.target.dataset.k) toggleBreakpoint(Number(e.target.dataset.k)); });
 
 const lbl = (text) => `<span class="lbl">${text}</span>`;
+// What Play says while a session is prepared: the server's stage first,
+// the page's own guess before the first one arrives.
+const STAGE_LABEL = { building: "Building bot…", built: "Starting market…", starting: "Starting market…" };
+function busyLabel() {
+  const stage = S.play.stage || (S.session === "starting" ? "starting" : "building");
+  const secs = Math.floor((performance.now() - S.play.since) / 1000);
+  return `<span class="spinner" aria-hidden="true"></span>${lbl(STAGE_LABEL[stage] || "Preparing…")}<span class="elapsed">${secs}s</span>`;
+}
+// The elapsed clock ticks only while a Play is prepared.
+let busyTimer = null;
+function tickBusy(busy) {
+  if (busy && !busyTimer) busyTimer = setInterval(() => { $("play").innerHTML = busyLabel(); }, 500);
+  if (!busy && busyTimer) { clearInterval(busyTimer); busyTimer = null; }
+}
 function renderControls() {
   const s = S.session, playing = s === "running", busy = s === "building" || s === "starting";
-  $("play").innerHTML = (playing ? ICON.pause + lbl("Pause") : ICON.play + lbl(s === "stopped" ? "Continue" : "Play"));
+  $("play").innerHTML = busy ? busyLabel() : (playing ? ICON.pause + lbl("Pause") : ICON.play + lbl(s === "stopped" ? "Continue" : "Play"));
   $("play").disabled = busy || !S.scenario;
+  $("play").setAttribute("aria-busy", busy ? "true" : "false");
+  tickBusy(busy);
   $("step").innerHTML = ICON.step + lbl("Step"); $("step").disabled = playing || busy || !S.scenario;
   $("restart").innerHTML = ICON.restart + lbl("Restart"); $("restart").disabled = busy || s === "idle";
   $("stop").innerHTML = ICON.stop; $("stop").disabled = !live() && s !== "starting";
   $("build").innerHTML = ICON.build + "Build"; $("build").disabled = busy || playing;
-  const label = { idle: "idle", building: "building", starting: "starting the market", running: "running", stopped: `stopped${S.steps.length ? " at " + S.steps.length : ""}`, terminated: "ended", failed: "failed" }[s];
+  const total = S.started?.steps;
+  const at = total ? ` · step ${Math.min(S.steps.length, total)}/${total}` : "";
+  const label = { idle: "idle", building: "building", starting: "starting the market", running: `running${at}`, stopped: `stopped${S.steps.length ? " at " + S.steps.length : ""}`, terminated: "ended", failed: "failed" }[s];
   $("state").className = "state " + s; $("state").lastElementChild.textContent = label;
   if (S.predictionMode) {
     $("play").innerHTML = ICON.play + lbl("Run prediction");
@@ -1412,6 +1437,8 @@ function flush() {
   markCurrent();
   if (follow && S.sel === null) scroller.scrollTop = scroller.scrollHeight;
   renderMarket();
+  // The step counter beside the session's state.
+  if (S.session === "running") renderControls();
 }
 const startedHtml = () => (S.started ? (S.started.printed || []).map((p) => `<div class="note printed">${esc(p)}</div>`).join("") + (S.started.failed ? `<div class="note bad">start failed: ${esc(S.started.failed)}</div>` : "") : "");
 function markCurrent() {
@@ -1455,6 +1482,7 @@ function reportHtml(r) {
 
 const onSession = {
   started(b) {
+    console.info("[mtx studio] market started", `${Math.round(performance.now() - S.play.since)} ms after Play`);
     S.steps = []; pending.length = 0; S.report = null; S.sel = null; follow = true;
     S.started = { ...b.session, printed: b.printed, failed: b.failed, rpc: b.rpc };
     $("steps").innerHTML = startedHtml();
@@ -1468,6 +1496,7 @@ const onSession = {
   },
   continued() { setSession("running"); },
   terminated(b) {
+    if (b.error) console.error("[mtx studio] the session failed", b.error); else console.info("[mtx studio] ended", b);
     flush(); S.report = b; renderTxs();
     if ($("steps").querySelector(".empty")) $("steps").innerHTML = "";
     $("steps").insertAdjacentHTML("beforeend", reportHtml(b));
@@ -1475,6 +1504,15 @@ const onSession = {
     if (follow) scroller.scrollTop = scroller.scrollHeight;
   },
 };
+// The server's stages of a Play, logged with their timings.
+link.on("progress", (b) => {
+  console.info(`[mtx studio] ${b.stage}`, `${b.elapsed_ms} ms`, b);
+  if (b.stage === "failed") { S.play.stage = null; return; }
+  if (b.stage === "started") { S.play.stage = null; return; }
+  S.play.stage = b.stage;
+  if (S.session === "building" && b.stage === "starting") S.session = "starting";
+  renderControls();
+});
 // After Stop, what the old session still sends is not shown.
 let halted = false;
 for (const [name, fn] of Object.entries(onSession)) link.on(name, (b) => { if (!halted) fn(b); });
@@ -1503,7 +1541,7 @@ async function launch(stopOnEntry) {
   // On a small screen, playing from the code shows what it does.
   if (layout.mode === "phone" && layout.tab === "editor") showTab("market");
   if (layout.mode === "medium" && layout.tab === "editor") showTab("exec");
-  clearSession(); halted = false; setSession("building");
+  clearSession(); halted = false; S.play = { stage: null, since: performance.now() }; setSession("building");
   try { await link.send("launch", { scenario: S.scenario, stopOnEntry, breakpoints: bpArgs(), msPerStep: msPerStep() }); if (S.session === "building") setSession("starting"); }
   catch (e) { setSession("failed"); if (built && !built.ok) setView("build"); else tell(e); }
 }
@@ -1523,7 +1561,7 @@ async function restart() {
   if (S.session === "building" || S.session === "starting") return;
   if (!(await saveAll())) return;
   const had = S.session !== "idle";
-  clearSession(); halted = false; setSession("building");
+  clearSession(); halted = false; S.play = { stage: null, since: performance.now() }; setSession("building");
   try { await link.send(had ? "restart" : "launch", had ? {} : { scenario: S.scenario, stopOnEntry: false, breakpoints: bpArgs(), msPerStep: msPerStep() }); if (S.session === "building") setSession("starting"); }
   catch (e) { setSession("failed"); if (built && !built.ok) setView("build"); else tell(e); }
 }
