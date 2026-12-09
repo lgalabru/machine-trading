@@ -1,7 +1,7 @@
 # ADR 0011: Prediction market support
 
 Status: accepted · Living design
-Updated: 2026-12-05
+Updated: 2026-12-09
 
 ## Product and scope
 
@@ -37,14 +37,18 @@ records the observations behind that choice.
    a plan manually. The composer writes a typed plan in `predictions/`.
 2. Shared validation checks schema, binary resolution, bounded steps and mandate.
    The native adapter checks its supported venue, fixture identities and policies.
-3. The runner freezes the input and starts local Surfpool from the exact pin in
-   `Cargo.toml`. The first run prepares the pinned toolchain.
+3. The runner freezes the input and starts two surfnets inside the process
+   through the Surfpool SDK at the exact pin in `Cargo.toml`, loaded with the
+   fixture MTX carries. Nothing is built or downloaded, and every port is
+   ephemeral, TPU-QUIC included: the SDK has no switch to leave TPU off, which
+   is wanted upstream. Runs report their stages to the terminal and Studio.
 4. Each quote-only step observes without trading. For each trade, the executor
    simulates the exact transaction and submits observed balances to MTX's shared
    mandate auditor. Admission binds to that exact transaction and is consumed once.
 5. Submission is followed by confirmed account reads. They must match the admitted
    simulation. Resolution, redemption and venue settlement use the real programs.
-6. Repeat the experiment on a fresh local instance and require matching evidence.
+6. The two runs execute at once on separate surfnets and must produce matching
+   evidence.
    Publish the complete result atomically without replacing an existing artifact.
 7. Studio or `mtx scenario play --prediction-replay` displays normalized frames:
    quotes, holdings, resolution, redemption, collateral and mandate findings.
@@ -118,11 +122,16 @@ requires a configured local coding agent.
 
 Read [`core prediction`](../../crates/core/src/prediction/mod.rs),
 [`CLI adapter`](../../crates/cli/src/prediction.rs),
-[`execute.py`](../../ops/research/jupiter-forecast/execute.py),
+[`forecast executor`](../../crates/grader/src/forecast.rs) with its
+[fixture](../../crates/grader/fixtures/forecast/SOURCE.md),
 [schemas](../../specs/contracts/prediction.md) and
 [the integration workflow](../../.github/workflows/forecast.yml).
-Run the [protocol suite](../../ops/research/jupiter-forecast/README.md#authored-scenarios)
-for both winners, all four trade actions, quote-only paths and refusal cases.
+Run `cargo test -p mtx-grader --test forecast`
+([authored scenarios](../../crates/grader/tests/forecast.rs)) for both winners,
+all four trade actions, quote-only paths, refusal cases, a deadline and two
+concurrent executions. Until 2026-12-09 a Python wrapper built Surfpool from
+source and drove a `surfpool start` process; it took minutes on a first run
+and collided on Surfpool's fixed TPU port when two runs overlapped.
 Keep the canonical measured fixture-drift check. Unit tests alone do not prove
 program parity or Studio rendering.
 

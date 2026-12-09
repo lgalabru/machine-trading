@@ -33,7 +33,11 @@ The default task resolves through the CLI's bot helper.
 A prediction-market scenario or replay shows the YES probability over its steps:
 the current chance and its change, YES and NO prices in cents, the strategy's
 trades marked on the line, and the resolution at its end. Hovering reads the
-probability, and the trade, at each point.
+probability, and the trade, at each point. **Run prediction** executes the
+scenario on in-process surfnets in a few seconds and shows where it is (surfnets
+ready, step N/M, resolving, settled) with its elapsed time; each stage is also
+logged to the browser console as `[mtx studio] prediction …` and to the
+terminal running `mtx studio`.
 
 The server seeds practice scenarios and agent guidance in the workspace. Its
 composer can invoke a locally installed coding agent. That agent works with the

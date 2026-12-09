@@ -173,12 +173,16 @@ Output files are never overwritten. Each run keeps its frozen `.scenario.json`
 input beside the measured result, and a bounded `.error.log` if execution
 fails. Rejection does not relax a mandate or fall back to fabricated frames.
 
-The first run downloads the exact Surfpool revision in MTX's `Cargo.toml`
-and builds it under `target/forecast`. It requires `git`, `cargo`, `uv` and
-the platform's Surfpool build dependencies. Later runs reuse that toolchain.
-For development, `MTX_FORECAST_SOURCE` selects a clean checkout at the exact
-pin; `MTX_FORECAST_BINARY` selects an already-built binary. The latter is an
-explicit developer override, not binary provenance verification.
+A run needs nothing beyond `mtx`: it starts two surfnets inside the process
+through the Surfpool SDK at the revision MTX pins, loads the fixture MTX
+carries (`crates/grader/fixtures/forecast/`), and takes a few seconds. There
+is no Surfpool build, no Python and no fixed port. Each surfnet binds its RPC,
+websocket and TPU-QUIC servers on ephemeral loopback ports, so runs started
+at the same time, by Studio and a coding agent say, never collide. The SDK
+has no switch to leave TPU off; an ephemeral port is the next best thing.
+`mtx prediction run` shows each stage on a terminal (surfnets ready, step
+N/M, resolved and settled); Studio shows the same stages under Run
+prediction and logs them to the browser console as `[mtx studio] prediction …`.
 
 A live Jupiter router, arbitrary issuer rounds, prediction WASM strategies,
 production mandate enforcement, fees and valuation-based policies remain

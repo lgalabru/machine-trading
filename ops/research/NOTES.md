@@ -1094,7 +1094,11 @@ records that decision.
 
 ## Authored Forecast execution (2026-12-04)
 
-`execute.py` wraps the pinned upstream harness with pre-send admission.
+`execute.py` wrapped the pinned upstream harness with pre-send admission.
+(2026-12-09: the CLI now runs this lifecycle in Rust on in-process surfnets,
+`crates/grader/src/forecast.rs`, with the same admission rules; `execute.py`
+and `verify_execution.py` are retired and their cases are
+`crates/grader/tests/forecast.rs`.)
 Surfpool omits simulation accounts that the transaction never loads. We
 only substitute prior state when the address is absent from the serialized
 transaction's account keys; missing evidence for a referenced account fails.
