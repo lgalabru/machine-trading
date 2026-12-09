@@ -1,7 +1,7 @@
 # Forecast fixture
 
 Copied unchanged from Surfpool (Apache-2.0) at revision
-`b36b41ada96f535a0dbb1e30a0dd0f26ebc570bd`, the revision the workspace pins,
+`2d45b5a7a515212ab2263027006983a2ab38a66e`, the revision the workspace pins,
 from `crates/core/src/scenarios/protocols/jupiter/forecast/tests/`:
 
 | File | What it holds |

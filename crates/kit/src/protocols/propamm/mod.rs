@@ -4,7 +4,7 @@
 //! observation is not an executable quote. The router module assembles validated
 //! instruction templates, but provides no submission authority or price model.
 //! Market layout evidence is pinned to Surfpool revision
-//! b36b41ada96f535a0dbb1e30a0dd0f26ebc570bd, tests/{bisonfi,humidifi}.
+//! 2d45b5a7a515212ab2263027006983a2ab38a66e, tests/{bisonfi,humidifi}.
 mod market;
 #[cfg(feature = "propamm")]
 pub mod read;
