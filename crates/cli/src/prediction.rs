@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 const FILE_BYTES_MAX: u64 = 4 * 1024 * 1024;
 const PAGE: &str = include_str!("prediction.html");
 const WIDGET: &str = include_str!("studio/prediction.js");
+/// The probability chart the widget imports.
+const CHART: &str = include_str!("studio/prediction-chart.js");
 
 pub fn read(path: &Path) -> Result<Value> {
     let replay: Replay =
@@ -34,6 +36,12 @@ pub async fn play(path: &Path, port: u16, open: bool) -> Result<Value> {
             "/studio/prediction.js",
             get(|| async {
                 ([("content-type", "text/javascript; charset=utf-8")], WIDGET).into_response()
+            }),
+        )
+        .route(
+            "/studio/prediction-chart.js",
+            get(|| async {
+                ([("content-type", "text/javascript; charset=utf-8")], CHART).into_response()
             }),
         )
         .route(

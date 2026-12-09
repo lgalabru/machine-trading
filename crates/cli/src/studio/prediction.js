@@ -1,5 +1,7 @@
 // Venue-independent rendering of server-validated evidence. All external strings
 // use textContent, including contract questions and audit findings.
+import { modelFromReplay, probabilityChart } from './prediction-chart.js';
+
 export function mountPrediction(root, { replay, audit }) {
   root.replaceChildren();
   const host = document.createElement('section');
@@ -32,6 +34,8 @@ export function mountPrediction(root, { replay, audit }) {
     ['YES mint', replay.contract.yes_mint], ['NO mint', replay.contract.no_mint],
     ['Collateral mint', replay.contract.collateral_mint],
   ]) add('p', `${label}: ${value}`, identities);
+  const chart = probabilityChart(modelFromReplay(replay));
+  shadow.append(chart.el);
   const label = add('label', 'Recorded step');
   const slider = document.createElement('input');
   slider.type = 'range'; slider.min = '0'; slider.max = String(replay.frames.length - 1);
@@ -71,7 +75,7 @@ export function mountPrediction(root, { replay, audit }) {
       ? `Redeemable winning tokens: ${units(winner === 'yes' ? frame.yes_atoms : frame.no_atoms)}. Losing tokens pay zero; redemption and venue settlement are separate steps.`
       : 'Unresolved: recorded quotes are not an oracle verdict or a guaranteed fill.';
   }
-  slider.addEventListener('input', render);
+  slider.addEventListener('input', () => { render(); chart.highlight(Number(slider.value)); });
   back.addEventListener('click', () => { slider.value = String(Number(slider.value) - 1); render(); });
   next.addEventListener('click', () => { slider.value = String(Number(slider.value) + 1); render(); });
   render();

@@ -1291,6 +1291,9 @@ async function previewPrediction() {
     container.append(list);
     const outcome = document.createElement("p"); outcome.textContent = `Then resolve ${plan.resolution.toUpperCase()}, redeem winning tokens and settle the venue.`; container.append(outcome);
     $("prediction-market-plan").replaceChildren(...[...container.children].map(node => node.cloneNode(true)));
+    // The market pane leads with the plan's probability over its steps.
+    const { probabilityChart, modelFromPlan } = await import("./studio/prediction-chart.js");
+    $("prediction-market-plan").prepend(probabilityChart(modelFromPlan(plan)).el);
     await openFile($("prediction-scenario-path").value);
     renderCtx();
     $("prediction-run-status").textContent = "Plan validated. Trade simulations must pass the mandate before submission.";
