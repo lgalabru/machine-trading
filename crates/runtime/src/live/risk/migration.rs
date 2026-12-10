@@ -1,4 +1,6 @@
 //! Explicit budget changes preserve every committed cost and replay identity.
+use mtx_core::risk::{Budget, RiskEnforcer};
+
 use super::{Authority, Config, Event, State, debug, validate_config};
 
 impl Authority {
@@ -21,11 +23,26 @@ impl State {
         if !self.portfolio.is_held() || self.portfolio.pending_count() != 0 {
             return Err("fee migration requires a held authority with no pending receipts".into());
         }
+        // A migration may add a strategy scope, which owns no records yet,
+        // but never drops or renames one, nor touches wallet ownership.
         if config.state != self.config.state
             || !config.wallets.keys().eq(self.config.wallets.keys())
-            || !config.strategies.keys().eq(self.config.strategies.keys())
+            || !self
+                .config
+                .strategies
+                .keys()
+                .all(|name| config.strategies.contains_key(name))
         {
             return Err("fee migration cannot replace ledger identity or scope ownership".into());
+        }
+        let added: Vec<String> = config
+            .strategies
+            .keys()
+            .filter(|name| !self.strategies.contains_key(*name))
+            .cloned()
+            .collect();
+        if self.strategies.len() + added.len() > super::SCOPES_MAX {
+            return Err("fee migration exceeds the scope bound".into());
         }
         // Retained historical exit receipts retain their provenance.
         if self.config.exit_reserve.is_some() && config.exit_reserve.is_none() {
@@ -50,6 +67,17 @@ impl State {
         self.portfolio
             .reconfigure(config.portfolio_fee_lamports, config.pending_max)
             .map_err(debug)?;
+        for name in added {
+            let ledger = RiskEnforcer::new(
+                Budget {
+                    limit: config.strategies[&name],
+                    committed: 0,
+                },
+                config.pending_max,
+            )
+            .map_err(debug)?;
+            self.strategies.insert(name, ledger);
+        }
         for (ledgers, limits) in [
             (&mut self.wallets, &config.wallets),
             (&mut self.strategies, &config.strategies),

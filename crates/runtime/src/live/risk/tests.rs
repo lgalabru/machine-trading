@@ -1529,6 +1529,45 @@ fn fee_migration_rejects_lost_scope_history_faults_and_insufficient_reserve() {
 }
 
 #[test]
+fn a_migration_adds_a_strategy_scope_but_never_drops_one() {
+    let original = config();
+    let authority = Authority::open(original.clone()).unwrap();
+    let mut added = original.clone();
+    added.strategies.insert("newcomer".into(), 20);
+    {
+        let mut guard = authority.lock().unwrap();
+        guard.hold(true).unwrap();
+        let mut dropped = original.clone();
+        let first = dropped.strategies.keys().next().unwrap().clone();
+        dropped.strategies.remove(&first);
+        dropped.strategies.insert("renamed".into(), 0);
+        let sequence = guard.state.sequence;
+        assert!(
+            guard.configure(sequence, dropped).is_err(),
+            "a scope's history stays owned"
+        );
+        guard.configure(sequence, added.clone()).unwrap();
+        let newcomer = &guard.state.strategies["newcomer"];
+        assert_eq!(newcomer.budget().limit, 20);
+        assert_eq!(newcomer.budget().committed, 0, "a new scope starts empty");
+        guard.hold(false).unwrap();
+        guard
+            .reserve("newcomer", &Pubkey::default(), signature(), [3; 32], 1, 100)
+            .unwrap();
+    }
+    drop(authority);
+    let restored = Authority::open(added).unwrap();
+    assert!(
+        restored
+            .lock()
+            .unwrap()
+            .state
+            .strategies
+            .contains_key("newcomer")
+    );
+}
+
+#[test]
 fn one_funded_strategy_does_not_fund_other_scopes_or_erase_costs() {
     let original = config();
     let authority = Authority::open(original.clone()).unwrap();

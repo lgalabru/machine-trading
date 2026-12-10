@@ -281,8 +281,10 @@ reservations and invalidate admission evidence.
 
 `RiskConfigure { expected_sequence, config }` changes explicit fee ceilings and
 exit reserves while the authority is held with no unresolved reservations.
-It preserves costs, signatures, faults and scope ownership. Scope names and
-ledger path cannot change. The caller must update its external launch config to
+It preserves costs, signatures, faults and scope ownership. Wallet scopes and
+the ledger path cannot change, and no strategy scope can be dropped or renamed;
+a new strategy scope may be added, with an empty budget of its configured
+limit. The caller must update its external launch config to
 match before restart; mismatched startup configuration fails closed. This does
 not allocate capital, transfer funds, change the charter or resume execution.
 
