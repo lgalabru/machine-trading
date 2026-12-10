@@ -822,7 +822,8 @@ impl Ctx {
     }
 
     /// What a desk that tips bundles needs from the runtime: its TPU's
-    /// leader tracker, and a configured `jito_bundle` route to send on.
+    /// leader tracker, a configured `jito_bundle` route to send on, and a
+    /// `harmonic_bundle` one too when it bundles for Harmonic leaders.
     fn bundles(
         &self,
         delivery: mtx_core::roundtrip::BundleDelivery,
@@ -833,6 +834,9 @@ impl Ctx {
             .ok_or("bundle delivery needs the runtime's TPU")?;
         if !tpu.has_route(mtx_core::delivery::Transport::JitoBundle) {
             return Err("bundle delivery needs `tpu.jito_bundle_url`".into());
+        }
+        if delivery.harmonic && !tpu.has_route(mtx_core::delivery::Transport::HarmonicBundle) {
+            return Err("Harmonic bundle delivery needs `tpu.harmonic_bundle_url`".into());
         }
         Ok(super::roundtrip::Bundles {
             delivery,

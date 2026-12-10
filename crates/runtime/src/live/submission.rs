@@ -28,6 +28,16 @@ impl Endpoint {
         Ok(Self { client, url })
     }
 
+    /// A block engine's bundle endpoint: HTTPS only. A signed, tipped
+    /// transaction travels to it, and nowhere else.
+    pub fn bundle(url: &str) -> Result<Self, String> {
+        let parsed = reqwest::Url::parse(url).map_err(|_| "invalid bundle endpoint")?;
+        if parsed.scheme() != "https" {
+            return Err("a bundle endpoint must be https".into());
+        }
+        Self::new(url)
+    }
+
     async fn warm(&self) -> Result<(), String> {
         // A JSON-RPC method error still warms HTTP/TLS. This probe establishes
         // connectivity only, never route eligibility or transaction acceptance.
@@ -287,6 +297,9 @@ mod tests {
         }
         assert!(Endpoint::new("file:///secret").is_err());
         assert!(Endpoint::new("https://example.invalid/#secret").is_err());
+        // A tipped transaction only travels encrypted.
+        assert!(Endpoint::bundle("http://fra.be.harmonic.example/api/v1/bundles").is_err());
+        assert!(Endpoint::bundle("https://fra.be.harmonic.example/api/v1/bundles").is_ok());
     }
 
     #[tokio::test]

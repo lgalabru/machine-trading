@@ -68,8 +68,9 @@ const BPS_PER_WHOLE: u64 = 10_000;
 /// Lamports per SOL: settlement prices are per whole native token.
 const LAMPORTS_PER_SOL: u128 = 1_000_000_000;
 
-/// How a round trip travels when it may tip: a one-transaction Jito bundle
-/// whose last instruction pays a tip account, sent only where a leader takes
+/// How a round trip travels when it may tip: a one-transaction bundle whose
+/// tip is paid only if it lands (a Jito tip account's transfer as its last
+/// instruction, or, for a Harmonic leader, its priority fee), sent only where a leader takes
 /// bundles. The bundle lands whole or not at all, so a race lost to another
 /// searcher costs nothing; the tip is paid only by a bundle that lands.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -85,6 +86,12 @@ pub struct BundleDelivery {
     /// takes bundles.
     #[serde(default)]
     pub otherwise: NonBundleLeader,
+    /// Also bundle for Harmonic leaders, through Harmonic's block engine
+    /// (`tpu.harmonic_bundle_url`). Harmonic's tip is the priority fee, not a
+    /// transfer: the same tip is paid as compute-unit price, and the bundle
+    /// is dropped, unpaid, if its transaction reverts.
+    #[serde(default)]
+    pub harmonic: bool,
 }
 
 /// A candidate's delivery when no leader in reach takes bundles.
@@ -416,6 +423,7 @@ mod tests {
             tip_lamports_min: 1_000,
             tip_lamports_max: 100_000,
             otherwise: NonBundleLeader::Skip,
+            harmonic: false,
         }
     }
 

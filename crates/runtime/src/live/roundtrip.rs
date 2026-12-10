@@ -21,6 +21,17 @@ pub const WRAPPED_SOL_MINT: Pubkey =
 const QUOTES_MAX: usize = 4;
 /// Match the pool desk limit while keeping authorization linear and bounded.
 pub const POOLS_MAX: usize = super::pooldesk::POOLS_MAX;
+/// One opportunity is one bundle: a desk woken twice in a slot, or stepped
+/// again the next, decides the same swaps again. Two seconds is about five
+/// slots, past which the same swaps are a new opportunity at a new price.
+const BUNDLE_REPEAT_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+/// The most bundles one desk sends a minute. Block engines police revert
+/// rates and rate-limit unauthenticated senders, and a desk seeing more
+/// than one real opportunity every ten seconds is seeing one opportunity
+/// many times.
+const BUNDLES_PER_MINUTE_MAX: usize = 6;
+/// The bundles remembered for both bounds: a minute's worth, at most.
+const BUNDLES_REMEMBERED_MAX: usize = BUNDLES_PER_MINUTE_MAX;
 
 struct Quote {
     program: Program,
@@ -67,6 +78,8 @@ pub struct Guard {
     quotes: Mutex<VecDeque<Quote>>,
     priority: Option<Arc<super::priority::Prices>>,
     bundles: Option<Bundles>,
+    /// The bundles this desk sent recently: when, and which two swaps.
+    sent_bundles: Mutex<VecDeque<(Instant, Vec<Instruction>)>>,
 }
 
 impl Guard {
@@ -123,6 +136,7 @@ impl Guard {
             risk,
             quotes: Mutex::new(VecDeque::with_capacity(QUOTES_MAX)),
             bundles: None,
+            sent_bundles: Mutex::new(VecDeque::with_capacity(BUNDLES_REMEMBERED_MAX)),
         }))
     }
 }
@@ -270,6 +284,14 @@ impl ExecutionGuard for Guard {
                 surplus,
                 priority.config.native_price_settlement_units_max,
             )?;
+            if decision.tip().is_some() {
+                // Before the threshold is raised: the swaps as decided.
+                admit_bundle(
+                    &mut self.sent_bundles.lock().expect("sent bundles poisoned"),
+                    &authorized.instructions,
+                    Instant::now(),
+                )?;
+            }
             let exit = Exit {
                 program: exit_program,
                 return_atoms_min: bounds.return_atoms_min,
@@ -310,10 +332,11 @@ impl Guard {
                 self.policy.profit_atoms_min,
             )
         });
-        let tip_lamports = match &decision {
-            Ok(super::bundle::Decision::Bundle { tip, .. }) => tip.lamports,
-            _ => 0,
-        };
+        let tip_lamports = decision
+            .as_ref()
+            .ok()
+            .and_then(super::bundle::Decision::tip)
+            .map_or(0, |tip| tip.lamports);
         let label = decision
             .as_ref()
             .map_or("refused_by_tip", |decision| decision.label());
@@ -356,20 +379,35 @@ fn apply_bundle(
     match decision {
         Decision::Skip => Err("no leader in reach takes bundles: not sent".into()),
         Decision::Plain => Ok(exit.return_atoms_min),
+        Decision::HarmonicBundle { tip } => {
+            let raised = raise_for_tip(authorized, exit, tip)?;
+            let context = authorized
+                .submission_context
+                .as_mut()
+                .expect("validated roundtrip context");
+            // The tip is priority fee: the bid is raised to pay it once the
+            // limit is simulated, and every fee bound grows by it alone.
+            context.priority_tip_lamports = Some(tip.lamports);
+            context.priority_fee_lamports_max = Some(
+                context
+                    .priority_fee_lamports_max
+                    .ok_or("a priority tip needs priority pricing")?
+                    .checked_add(tip.lamports)
+                    .ok_or("priority bound overflows")?,
+            );
+            context.fee_lamports_max = Some(
+                context
+                    .fee_lamports_max
+                    .ok_or("a priority tip needs a fee bound")?
+                    .checked_add(tip.lamports)
+                    .ok_or("fee bound overflows")?,
+            );
+            context.only_route = decision.only_route();
+            assert_eq!(authorized.instructions.len(), 2, "no tip instruction");
+            Ok(raised)
+        }
         Decision::Bundle { tip, account } => {
-            let raised = exit
-                .return_atoms_min
-                .checked_add(tip.settlement_units)
-                .ok_or("raised minimum return overflows")?;
-            if raised > exit.quoted_return_atoms {
-                return Err("the quote doesn't cover the tip's raised minimum return".into());
-            }
-            raise_threshold(
-                &mut authorized.instructions[1],
-                exit.program,
-                exit.return_atoms_min,
-                raised,
-            )?;
+            let raised = raise_for_tip(authorized, exit, tip)?;
             // Last, so the transfer runs only once both swaps have.
             authorized.instructions.push(super::bundle::tip_instruction(
                 wallet,
@@ -385,6 +423,54 @@ fn apply_bundle(
             Ok(raised)
         }
     }
+}
+
+/// Count a bundle about to be signed against a desk's bounds: refused if
+/// the same swaps went out within [`BUNDLE_REPEAT_WITHIN`], or if
+/// [`BUNDLES_PER_MINUTE_MAX`] went out in the last minute. Refused before
+/// admission, so a refusal reserves nothing.
+fn admit_bundle(
+    sent: &mut VecDeque<(Instant, Vec<Instruction>)>,
+    swaps: &[Instruction],
+    now: Instant,
+) -> SeatResult {
+    let minute = std::time::Duration::from_secs(60);
+    sent.retain(|(at, _)| now.saturating_duration_since(*at) < minute);
+    if sent.iter().any(|(at, same)| {
+        same == swaps && now.saturating_duration_since(*at) < BUNDLE_REPEAT_WITHIN
+    }) {
+        return Err("the same bundle just went out: one opportunity, one bundle".into());
+    }
+    if sent.len() >= BUNDLES_PER_MINUTE_MAX {
+        return Err("this desk's bundle rate limit is reached".into());
+    }
+    sent.push_back((now, swaps.to_vec()));
+    assert!(sent.len() <= BUNDLES_REMEMBERED_MAX, "a bounded memory");
+    Ok(())
+}
+
+/// Raise the exit's minimum return by `tip`'s settlement cost: the
+/// transaction, and its bundle, then fail unless the trade clears its floor
+/// and the tip, whichever engine is paid.
+fn raise_for_tip(
+    authorized: &mut TransactionPlan,
+    exit: Exit,
+    tip: mtx_core::roundtrip::Tip,
+) -> SeatResult<u64> {
+    let raised = exit
+        .return_atoms_min
+        .checked_add(tip.settlement_units)
+        .ok_or("raised minimum return overflows")?;
+    if raised > exit.quoted_return_atoms {
+        return Err("the quote doesn't cover the tip's raised minimum return".into());
+    }
+    raise_threshold(
+        &mut authorized.instructions[1],
+        exit.program,
+        exit.return_atoms_min,
+        raised,
+    )?;
+    Ok(raised)
 }
 
 /// Write `raised` over the `expected` minimum of a host-built swap_v2.
@@ -463,6 +549,7 @@ fn validate_plan(
         timing: Default::default(),
         broadcast_until: quote_started + std::time::Duration::from_millis(policy.quote_age_ms_max),
         only_route: None,
+        priority_tip_lamports: None,
     });
     // Setup owns account creation. Missing ATAs must fail instead of
     // spending unreserved rent during trading. Only the two swaps remain.
@@ -798,6 +885,98 @@ mod tests {
     }
 
     #[test]
+    fn a_harmonic_bundle_pays_its_tip_as_priority_fee_with_no_transfer() {
+        use super::super::bundle::Decision;
+        let (plan, quotes, policy) = fixture();
+        let mut authorized = validate_plan(&plan, &quotes, &policy, 100).unwrap().plan;
+        let context = authorized.submission_context.as_mut().unwrap();
+        context.priority_fee_lamports_max = Some(20_000);
+        context.fee_lamports_max = Some(25_000);
+        let wallet = Pubkey::new_unique();
+        let tip = mtx_core::roundtrip::Tip {
+            lamports: 60_000,
+            settlement_units: 2,
+        };
+        let mut tipped = authorized.clone();
+        let raised = apply_bundle(
+            &mut tipped,
+            Decision::HarmonicBundle { tip },
+            wallet,
+            exit(),
+        )
+        .unwrap();
+        assert_eq!(
+            raised, 105,
+            "the minimum return rises by the tip's cost, as for Jito"
+        );
+        assert_eq!(tipped.instructions.len(), 2, "no tip transfer");
+        assert_eq!(tipped.instructions[1].data, swap_data(50, 105));
+        let context = tipped.submission_context.unwrap();
+        assert_eq!(context.priority_tip_lamports, Some(60_000));
+        assert_eq!(
+            context.priority_fee_lamports_max,
+            Some(80_000),
+            "the cap grows by the tip"
+        );
+        assert_eq!(context.fee_lamports_max, Some(85_000));
+        assert_eq!(
+            context.only_route,
+            Some(mtx_core::delivery::Transport::HarmonicBundle),
+            "no hedge: its engine's route alone"
+        );
+        // Without priority pricing there's nothing to pay the tip with.
+        let mut unpriced = validate_plan(&plan, &quotes, &policy, 100).unwrap().plan;
+        assert!(
+            apply_bundle(
+                &mut unpriced,
+                Decision::HarmonicBundle { tip },
+                wallet,
+                exit()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn one_opportunity_sends_one_bundle_and_a_desk_s_rate_is_capped() {
+        let swap = |amount: u64| Instruction {
+            program_id: Program::RaydiumClmm.id(),
+            accounts: Vec::new(),
+            data: swap_data(amount, 103),
+        };
+        let mut sent = VecDeque::new();
+        let start = Instant::now();
+        admit_bundle(&mut sent, &[swap(1)], start).unwrap();
+        assert!(
+            admit_bundle(
+                &mut sent,
+                &[swap(1)],
+                start + std::time::Duration::from_millis(400)
+            )
+            .is_err(),
+            "the same swaps again, a slot later"
+        );
+        assert_eq!(sent.len(), 1, "a refusal is not counted");
+        let later = start + BUNDLE_REPEAT_WITHIN;
+        admit_bundle(&mut sent, &[swap(1)], later).unwrap();
+        for amount in 2..u64::try_from(BUNDLES_PER_MINUTE_MAX).unwrap() {
+            admit_bundle(&mut sent, &[swap(amount)], later).unwrap();
+        }
+        assert!(
+            admit_bundle(&mut sent, &[swap(99)], later).is_err(),
+            "past the minute's cap"
+        );
+        // A minute on, the window has room again.
+        admit_bundle(
+            &mut sent,
+            &[swap(99)],
+            later + std::time::Duration::from_secs(60),
+        )
+        .unwrap();
+        assert!(sent.len() <= BUNDLES_REMEMBERED_MAX);
+    }
+
+    #[test]
     fn a_threshold_is_raised_on_both_programs_and_never_lowered() {
         for program in [Program::Whirlpool, Program::RaydiumClmm] {
             let mut swap = Instruction {
@@ -840,6 +1019,7 @@ mod tests {
             tip_lamports_min: 1_000,
             tip_lamports_max: 100_000,
             otherwise: mtx_core::roundtrip::NonBundleLeader::Skip,
+            harmonic: false,
         };
         let price = 200_000_000;
         assert!(

@@ -81,6 +81,12 @@ pub struct SubmissionContext {
     /// plain transaction, which would land and fail, or pay the tip outside
     /// the auction. `None`: the policy chooses.
     pub only_route: Option<mtx_core::delivery::Transport>,
+    /// A bundle tip paid as priority fee (Harmonic's auction: the tip is
+    /// what goes to the validator, not a transfer). Once simulation sets the
+    /// compute limit, the price is raised so the priority fee covers it, and
+    /// the cap is `priority_fee_lamports_max`, which already includes it.
+    /// `None`: an ordinary bid.
+    pub priority_tip_lamports: Option<u64>,
 }
 
 impl SubmissionContext {
@@ -104,6 +110,18 @@ pub fn cap_compute_unit_price(
     let capped = u128::from(price).min(ceiling);
     assert!((capped * u128::from(units)).div_ceil(1_000_000) <= u128::from(cap_lamports));
     u64::try_from(capped).map_err(|_| "priority price overflow")
+}
+
+/// The compute-unit price (micro-lamports per unit) whose priority fee over
+/// `units` pays at least `lamports`, and at least `price`.
+pub fn price_for_priority_fee(price: u64, units: u32, lamports: u64) -> Result<u64, &'static str> {
+    if units == 0 || units > 1_400_000 {
+        return Err("priority price requires a compute limit within 1..=1,400,000");
+    }
+    let needed = (u128::from(lamports) * 1_000_000).div_ceil(u128::from(units));
+    let raised = u128::from(price).max(needed);
+    assert!(raised * u128::from(units) / 1_000_000 >= u128::from(lamports));
+    u64::try_from(raised).map_err(|_| "priority price overflow")
 }
 
 /// Keep a 20% compute margin plus 1,000 units for budget-instruction variation.

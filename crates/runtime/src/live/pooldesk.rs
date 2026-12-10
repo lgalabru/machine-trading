@@ -715,6 +715,7 @@ mod tests {
             tip_lamports_min: 1_000,
             tip_lamports_max: 100_000,
             otherwise: mtx_core::roundtrip::NonBundleLeader::Skip,
+            harmonic: false,
         };
         let without_roundtrip = PoolsSpec {
             bundle: Some(bundle),

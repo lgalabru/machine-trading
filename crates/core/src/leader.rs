@@ -86,12 +86,23 @@ pub enum Ingress {
 
 impl Ingress {
     /// Whether a leader behind this ingress takes Jito block-engine bundles:
-    /// a Jito relayer's and a BAM node's do; a native TPU, Harmonic's builder
-    /// and a client nobody classified are assumed not to.
+    /// a Jito relayer's does. A BAM node's is assumed not to: no
+    /// one-transaction bundle sent to the block engine for a BAM leader has
+    /// been seen to land (`docs/rfd/0002-leader-aware-delivery.md`). A native
+    /// TPU, Harmonic's builder and a client nobody classified don't either.
     pub const fn takes_jito_bundles(self) -> bool {
         match self {
-            Self::Jito | Self::Bam => true,
-            Self::Native | Self::Harmonic | Self::Unknown => false,
+            Self::Jito => true,
+            Self::Bam | Self::Native | Self::Harmonic | Self::Unknown => false,
+        }
+    }
+
+    /// Whether a leader behind this ingress takes Harmonic block-engine
+    /// bundles: Harmonic's builder does, and only it.
+    pub const fn takes_harmonic_bundles(self) -> bool {
+        match self {
+            Self::Harmonic => true,
+            Self::Jito | Self::Bam | Self::Native | Self::Unknown => false,
         }
     }
 }
@@ -430,6 +441,21 @@ mod tests {
         assert_eq!(Client::from_id(1).ingress(), Ingress::Jito);
         assert_eq!(Client::from_id(6).ingress(), Ingress::Bam);
         assert_eq!(Client::from_id(12).ingress(), Ingress::Bam);
+        // One block engine per ingress: a Jito bundle for a Jito relayer, a
+        // Harmonic bundle for Harmonic's builder, none for BAM until one lands.
+        for ingress in [
+            Ingress::Native,
+            Ingress::Jito,
+            Ingress::Bam,
+            Ingress::Harmonic,
+            Ingress::Unknown,
+        ] {
+            assert_eq!(ingress.takes_jito_bundles(), ingress == Ingress::Jito);
+            assert_eq!(
+                ingress.takes_harmonic_bundles(),
+                ingress == Ingress::Harmonic
+            );
+        }
         for harmonic in [9, 10, 11] {
             assert_eq!(Client::from_id(harmonic).ingress(), Ingress::Harmonic);
         }

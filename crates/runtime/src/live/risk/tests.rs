@@ -1847,6 +1847,44 @@ fn a_tip_is_reserved_with_its_fee_and_consumed_only_when_the_send_succeeds() {
     assert_eq!(reopened.state.records[&landed.to_string()].tip_lamports, 5);
 }
 
+/// A Harmonic bundle's tip is its priority fee: reserved as fee, with no
+/// transfer to account, and paid by the receipt's network fee on success and
+/// failure alike, against the same per-transaction limit.
+#[test]
+fn a_tip_paid_as_priority_fee_is_reserved_and_settled_as_fee() {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let receipt = |succeeded: bool, before: u64, fee: u64| mtx_core::risk::accounting::Settlement {
+        slot: 9,
+        network_fee_lamports: fee,
+        succeeded,
+        changes: vec![mtx_core::risk::accounting::BalanceChange {
+            account: Pubkey::default().to_string(),
+            asset: mtx_core::risk::accounting::Asset::Native,
+            before,
+            after: before - fee,
+        }],
+    };
+    let (landed, failed) = (signature(), signature());
+    let mut authority = authority.lock().unwrap();
+    // Base fee 2 plus a 3-lamport priority tip, no transfer.
+    reserve_tipped(&mut authority, landed, 5, 0).unwrap();
+    assert_eq!(authority.status().unwrap().portfolio.reserved_lamports, 5);
+    authority
+        .settle_with_error(landed, receipt(true, 100, 5), None, None)
+        .unwrap();
+    assert_eq!(authority.state.portfolio.budget().committed, 5);
+    assert_eq!(authority.state.records[&landed.to_string()].tip_lamports, 0);
+    // A landed failure still pays its priority fee, as any transaction does.
+    reserve_tipped(&mut authority, failed, 4, 0).unwrap();
+    authority
+        .settle_with_error(failed, receipt(false, 95, 4), None, None)
+        .unwrap();
+    assert_eq!(authority.state.portfolio.budget().committed, 9);
+    // A priority tip past the per-transaction limit is refused like any fee.
+    assert!(reserve_tipped(&mut authority, signature(), 11, 0).is_err());
+}
+
 #[test]
 fn a_tip_past_the_fee_limit_or_a_mismatched_receipt_is_refused() {
     let authority = Authority::open(config()).unwrap();

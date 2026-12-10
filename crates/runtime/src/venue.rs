@@ -311,6 +311,18 @@ pub async fn send_plan(
         plan.submission_context
             .and_then(|context| context.priority_fee_lamports_max),
     ) {
+        // A tip paid as priority fee raises the bid to cover it over the
+        // limit simulation set; the cap already includes the tip.
+        let price = match plan
+            .submission_context
+            .and_then(|context| context.priority_tip_lamports)
+        {
+            Some(tip) => {
+                mtx_kit::chain::tx::price_for_priority_fee(price, adjusted.compute_unit_limit, tip)
+                    .map_err(str::to_string)?
+            }
+            None => price,
+        };
         adjusted.compute_unit_price = Some(
             mtx_kit::chain::tx::cap_compute_unit_price(price, adjusted.compute_unit_limit, cap)
                 .map_err(str::to_string)?,
@@ -659,6 +671,7 @@ mod tests {
                 timing: Default::default(),
                 broadcast_until: now + std::time::Duration::from_secs(5),
                 only_route: None,
+                priority_tip_lamports: None,
             });
             plan
         };
@@ -695,6 +708,54 @@ mod tests {
                 "the exact signed budget is simulated again"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_tip_paid_as_priority_fee_is_priced_over_the_simulated_limit() {
+        use mtx_kit::chain::{SimulationOutcome, mock::MockChainClient, tx::SubmissionContext};
+        let signer = Keypair::new();
+        let transfer = solana_system_interface::instruction::transfer(
+            &signer.pubkey(),
+            &Pubkey::new_unique(),
+            1,
+        );
+        let tip = 60_000;
+        let cap = 20_000;
+        let mut plan = TransactionPlan::from_group(
+            &mtx_kit::chain::tx::InstructionGroup {
+                label: "test".into(),
+                instructions: vec![transfer],
+            },
+            1_200_000,
+        )
+        .with_compute_unit_price(100_000);
+        let now = std::time::Instant::now();
+        plan.submission_context = Some(SubmissionContext {
+            fee_lamports_max: Some(5_000 + cap + tip),
+            priority_fee_lamports_max: Some(cap + tip),
+            quote_started: now,
+            timing: Default::default(),
+            broadcast_until: now + std::time::Duration::from_secs(5),
+            only_route: None,
+            priority_tip_lamports: Some(tip),
+        });
+        let chain = MockChainClient::new();
+        chain.push_simulation(SimulationOutcome {
+            units_consumed: Some(95_000),
+            ..Default::default()
+        });
+        let refused = send_plan(&chain, &signer, &plan).await.unwrap_err();
+        assert!(refused.contains("quote expiry"), "{refused}");
+        let (limit, price) = budget(&chain.simulated()[1]);
+        let priority = u128::from(price.unwrap()) * u128::from(limit.unwrap()) / 1_000_000;
+        assert!(
+            priority >= u128::from(tip),
+            "the priority fee pays the tip: {priority}"
+        );
+        assert!(
+            priority <= u128::from(cap + tip),
+            "within the cap that includes it"
+        );
     }
 
     fn spot(symbol: &str) -> MarketRef {

@@ -371,6 +371,39 @@ async fn a_forced_route_carries_every_attempt_and_no_hedge() {
     assert!(sent.contains(&(Transport::Rpc, 2)) && sent.contains(&(Transport::Jito, 3)));
 }
 
+#[tokio::test]
+async fn a_bundle_s_forced_route_stops_resending_after_its_attempt_cap() {
+    for route in [Transport::JitoBundle, Transport::HarmonicBundle] {
+        // The test routes already carry Harmonic's engine.
+        let with_bundle = match route {
+            Transport::JitoBundle => {
+                routes(true).with_builtin(route, Arc::new(Answer("jito_bundle", true)))
+            }
+            _ => routes(true),
+        };
+        let core = Core::new(with_bundle, 8);
+        let config: RoutePlanConfig = serde_json::from_str(r#"{"primary":"tpu"}"#).unwrap();
+        let policy = RoutePolicy::new(
+            RoutePlan::resolve(&config, &delivery(false, true), &core.routes).unwrap(),
+        );
+        let outgoing = Outgoing(core.clone());
+        broadcast(&policy, &outgoing, Some(route)).await.unwrap();
+        for attempt in 2..=8 {
+            rebroadcast(&policy, &outgoing, Some(route), attempt)
+                .await
+                .unwrap();
+        }
+        let sent = core.sent.lock().unwrap().clone();
+        assert_eq!(
+            sent,
+            (1..=BUNDLE_ATTEMPTS_MAX)
+                .map(|attempt| (route, attempt))
+                .collect::<Vec<_>>(),
+            "{route:?}: only its own route, and no more than the cap"
+        );
+    }
+}
+
 #[test]
 fn jito_bundle_is_never_a_plan_route() {
     let with_bundle =

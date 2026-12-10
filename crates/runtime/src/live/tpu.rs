@@ -267,12 +267,12 @@ impl Tpu {
         let harmonic_bundle = config
             .harmonic_bundle_url
             .as_deref()
-            .map(super::submission::Endpoint::new)
+            .map(super::submission::Endpoint::bundle)
             .transpose()?;
         let jito_bundle = config
             .jito_bundle_url
             .as_deref()
-            .map(super::submission::Endpoint::new)
+            .map(super::submission::Endpoint::bundle)
             .transpose()?;
         let identity = match &config.identity {
             Some(path) => Some(super::read_keypair(path)?),

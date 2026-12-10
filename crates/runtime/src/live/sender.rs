@@ -23,6 +23,12 @@ use super::{
 /// The longest mtx waits on one call into a sender: a primary route, its
 /// fallback and a hedge, each bounded by [`REQUEST_WITHIN`](super::delivery::REQUEST_WITHIN).
 pub const SENDER_CALL_WITHIN: Duration = Duration::from_secs(3);
+/// The most attempts a bundle's forced route makes. A bundle is decided for
+/// the newest slot's leader and the next's; three attempts at the retry
+/// pace cover both. Block engines take a resent identical bundle as the
+/// same one and rate-limit unauthenticated senders, so more attempts only
+/// risk refusals.
+pub const BUNDLE_ATTEMPTS_MAX: u16 = 3;
 
 /// The most hedges a route plan races beside its primary: past a few, a
 /// send only costs bandwidth.
@@ -78,6 +84,14 @@ pub(super) async fn rebroadcast(
     attempt: u16,
 ) -> Result<(), String> {
     assert!(attempt >= 2, "attempt 1 is the broadcast");
+    let is_bundle = matches!(
+        only,
+        Some(Transport::JitoBundle | Transport::HarmonicBundle)
+    );
+    if is_bundle && attempt > BUNDLE_ATTEMPTS_MAX {
+        // Sent enough: the receipt watch keeps watching for it.
+        return Ok(());
+    }
     let retry = async {
         match only {
             Some(route) => outgoing.via(route, attempt).await,

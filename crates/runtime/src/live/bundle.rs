@@ -1,17 +1,25 @@
-//! Tipped, revert-protected Jito bundles for round trips.
+//! Tipped, revert-protected bundles for round trips.
 //!
 //! A round trip that races other searchers lands and fails for its fee when
-//! it loses. Sent as a one-transaction bundle to Jito's block engine, it
-//! lands whole or not at all; the tip that buys its place is the last
-//! instruction of the same transaction, so only a bundle that lands pays it.
+//! it loses. Sent as a one-transaction bundle to a block engine, it lands
+//! whole or not at all, and only a bundle that lands pays its tip. Two
+//! engines, built differently:
 //!
-//! A tip in a transaction no bundle auction sees is still paid, so the tip
-//! is added only where the current or the next leader takes bundles
-//! ([`Ingress::takes_jito_bundles`]). Elsewhere the candidate is skipped or
-//! sent untipped, as its [`BundleDelivery::otherwise`] says. The transaction
-//! that carries a tip goes over [`Transport::JitoBundle`] alone, every
-//! attempt: a plain copy would land and fail, or pay the tip outside the
-//! auction.
+//! - **Jito's**, for a Jito leader ([`Ingress::takes_jito_bundles`]): the
+//!   tip is a transfer to a Jito tip account, the transaction's last
+//!   instruction.
+//! - **Harmonic's**, for a Harmonic leader when the delivery opts in
+//!   ([`BundleDelivery::harmonic`], [`Ingress::takes_harmonic_bundles`]):
+//!   Harmonic's auction values what goes to the validator, so the tip is
+//!   the priority fee (`SubmissionContext::priority_tip_lamports`), with no
+//!   transfer.
+//!
+//! The leader producing the newest slot is preferred over the next: a bundle
+//! for it can land sooner. A tip in a transaction no bundle auction sees is
+//! still paid, so a candidate whose leaders take neither is skipped or sent
+//! untipped, as [`BundleDelivery::otherwise`] says. A tipped transaction goes
+//! over its engine's route alone, every attempt: a plain copy would land and
+//! fail, or pay the tip outside the auction.
 
 use mtx_core::{
     delivery::Transport,
@@ -47,6 +55,9 @@ const TRANSFER_DATA_BYTES: usize = 12;
 pub enum Decision {
     /// Tip `tip` to `account`, and send over [`Transport::JitoBundle`] only.
     Bundle { tip: Tip, account: Pubkey },
+    /// Pay `tip` as priority fee, and send over
+    /// [`Transport::HarmonicBundle`] only.
+    HarmonicBundle { tip: Tip },
     /// No tip; the strategy's usual routes.
     Plain,
     /// Not sent: no leader in reach takes bundles.
@@ -57,8 +68,17 @@ impl Decision {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Bundle { .. } => "bundle",
+            Self::HarmonicBundle { .. } => "harmonic_bundle",
             Self::Plain => "plain",
             Self::Skip => "skipped_for_leader",
+        }
+    }
+
+    /// The tip it pays, if it tips.
+    pub fn tip(&self) -> Option<Tip> {
+        match self {
+            Self::Bundle { tip, .. } | Self::HarmonicBundle { tip } => Some(*tip),
+            Self::Plain | Self::Skip => None,
         }
     }
 
@@ -66,6 +86,7 @@ impl Decision {
     pub fn only_route(&self) -> Option<Transport> {
         match self {
             Self::Bundle { .. } => Some(Transport::JitoBundle),
+            Self::HarmonicBundle { .. } => Some(Transport::HarmonicBundle),
             Self::Plain | Self::Skip => None,
         }
     }
@@ -87,25 +108,28 @@ pub fn reachable(context: Option<&LeaderContext>) -> [Option<Ingress>; 2] {
     ]
 }
 
-/// Decide a candidate's delivery: a tip sized by `bundle` when a reachable
-/// leader takes bundles, else what `bundle.otherwise` says. An unknown
-/// schedule or client counts as a leader that doesn't. `tip` sizes it; its
-/// refusal (the profit floor) refuses the candidate.
+/// Decide a candidate's delivery: a tip sized by `bundle` for the first
+/// reachable leader whose engine takes it (the newest slot's, then the
+/// next's), else what `bundle.otherwise` says. An unknown schedule or client
+/// counts as a leader that takes neither. `tip` sizes it; its refusal (the
+/// profit floor) refuses the candidate.
 pub fn decide(
     bundle: &BundleDelivery,
     leaders: [Option<Ingress>; 2],
     slot: u64,
     tip: impl FnOnce() -> Result<Tip, &'static str>,
 ) -> Result<Decision, &'static str> {
-    let takes = leaders
-        .iter()
-        .any(|ingress| ingress.is_some_and(Ingress::takes_jito_bundles));
-    if takes {
-        let account = TIP_ACCOUNTS[usize::try_from(slot % 8).expect("below eight")];
-        return Ok(Decision::Bundle {
-            tip: tip()?,
-            account,
-        });
+    for ingress in leaders.into_iter().flatten() {
+        if ingress.takes_jito_bundles() {
+            let account = TIP_ACCOUNTS[usize::try_from(slot % 8).expect("below eight")];
+            return Ok(Decision::Bundle {
+                tip: tip()?,
+                account,
+            });
+        }
+        if bundle.harmonic && ingress.takes_harmonic_bundles() {
+            return Ok(Decision::HarmonicBundle { tip: tip()? });
+        }
     }
     Ok(match bundle.otherwise {
         NonBundleLeader::Skip => Decision::Skip,
@@ -211,6 +235,14 @@ mod tests {
             tip_lamports_min: 1_000,
             tip_lamports_max: 100_000,
             otherwise,
+            harmonic: false,
+        }
+    }
+
+    fn with_harmonic(otherwise: NonBundleLeader) -> BundleDelivery {
+        BundleDelivery {
+            harmonic: true,
+            ..bundle(otherwise)
         }
     }
 
@@ -230,23 +262,20 @@ mod tests {
     }
 
     #[test]
-    fn a_jito_or_bam_leader_gets_a_tipped_bundle_only() {
-        for client in [Client::JitoLabs, Client::AgaveBam] {
-            let leaders = reachable(Some(&context(
-                10,
-                [(8, 11, client), (12, 15, Client::Agave)],
-            )));
-            let decision =
-                decide(&bundle(NonBundleLeader::Plain), leaders, 10, || Ok(TIP)).unwrap();
-            assert_eq!(
-                decision,
-                Decision::Bundle {
-                    tip: TIP,
-                    account: TIP_ACCOUNTS[2]
-                }
-            );
-            assert_eq!(decision.only_route(), Some(Transport::JitoBundle));
-        }
+    fn a_jito_leader_gets_a_tipped_bundle_only() {
+        let leaders = reachable(Some(&context(
+            10,
+            [(8, 11, Client::JitoLabs), (12, 15, Client::Agave)],
+        )));
+        let decision = decide(&bundle(NonBundleLeader::Plain), leaders, 10, || Ok(TIP)).unwrap();
+        assert_eq!(
+            decision,
+            Decision::Bundle {
+                tip: TIP,
+                account: TIP_ACCOUNTS[2]
+            }
+        );
+        assert_eq!(decision.only_route(), Some(Transport::JitoBundle));
         // The next slot's leader is enough: the bundle may land with it.
         let leaders = reachable(Some(&context(
             11,
@@ -260,7 +289,13 @@ mod tests {
 
     #[test]
     fn other_leaders_get_no_tip_skip_or_plain_as_configured() {
-        for client in [Client::HarmonicAgave, Client::Agave, Client::Unknown] {
+        // BAM included: no Jito bundle for a BAM leader has been seen to land.
+        for client in [
+            Client::AgaveBam,
+            Client::HarmonicAgave,
+            Client::Agave,
+            Client::Unknown,
+        ] {
             let leaders = reachable(Some(&context(10, [(8, 11, client), (12, 15, client)])));
             let never =
                 || -> Result<Tip, &'static str> { panic!("no tip is sized for {client:?}") };
@@ -272,6 +307,70 @@ mod tests {
             assert_eq!(plain, Decision::Plain);
             assert_eq!(plain.only_route(), None);
         }
+    }
+
+    #[test]
+    fn a_harmonic_leader_gets_a_harmonic_bundle_only_when_opted_in() {
+        let leaders = reachable(Some(&context(
+            10,
+            [(8, 11, Client::HarmonicAgave), (12, 15, Client::Agave)],
+        )));
+        let decision = decide(&with_harmonic(NonBundleLeader::Plain), leaders, 10, || {
+            Ok(TIP)
+        })
+        .unwrap();
+        assert_eq!(decision, Decision::HarmonicBundle { tip: TIP });
+        assert_eq!(decision.only_route(), Some(Transport::HarmonicBundle));
+        assert_eq!(decision.tip(), Some(TIP));
+        // Not opted in: Harmonic is a leader that takes no bundle.
+        assert_eq!(
+            decide(&bundle(NonBundleLeader::Skip), leaders, 10, || Ok(TIP)),
+            Ok(Decision::Skip)
+        );
+    }
+
+    #[test]
+    fn the_newest_slot_s_leader_decides_before_the_next() {
+        let harmonic_then_jito = reachable(Some(&context(
+            11,
+            [(8, 11, Client::HarmonicAgave), (12, 15, Client::JitoLabs)],
+        )));
+        assert_eq!(
+            decide(
+                &with_harmonic(NonBundleLeader::Skip),
+                harmonic_then_jito,
+                11,
+                || Ok(TIP)
+            ),
+            Ok(Decision::HarmonicBundle { tip: TIP })
+        );
+        let jito_then_harmonic = reachable(Some(&context(
+            11,
+            [(8, 11, Client::JitoLabs), (12, 15, Client::HarmonicAgave)],
+        )));
+        assert!(matches!(
+            decide(
+                &with_harmonic(NonBundleLeader::Skip),
+                jito_then_harmonic,
+                11,
+                || Ok(TIP)
+            ),
+            Ok(Decision::Bundle { .. })
+        ));
+        // BAM now, Harmonic next: the Harmonic bundle may land next slot.
+        let bam_then_harmonic = reachable(Some(&context(
+            11,
+            [(8, 11, Client::AgaveBam), (12, 15, Client::HarmonicAgave)],
+        )));
+        assert_eq!(
+            decide(
+                &with_harmonic(NonBundleLeader::Skip),
+                bam_then_harmonic,
+                11,
+                || Ok(TIP)
+            ),
+            Ok(Decision::HarmonicBundle { tip: TIP })
+        );
     }
 
     #[test]
