@@ -7,7 +7,8 @@
 //! catalog of the swap errors of the pool programs mtx trades, from each
 //! program's source (`raydium-io/raydium-clmm` `programs/amm/src/error.rs`,
 //! `orca-so/whirlpools` `programs/whirlpool/src/errors.rs`) or, for
-//! PumpSwap, its IDL (`pump-fun/pump-public-docs` `idl/pump_amm.json`).
+//! PumpSwap and Meteora DLMM, their IDLs (`pump-fun/pump-public-docs`
+//! `idl/pump_amm.json`, `MeteoraAg/dlmm-sdk` `idls/dlmm.json`).
 use serde::{Deserialize, Serialize};
 
 /// The most log lines a receipt's failure is read from: Solana caps a
@@ -39,6 +40,7 @@ pub enum Protocol {
     RaydiumClmm,
     #[serde(rename = "pumpswap")]
     PumpSwap,
+    MeteoraDlmm,
 }
 
 /// What kind of refusal an error is: which tells a strategy what to change.
@@ -73,6 +75,7 @@ pub struct Explanation {
 pub const ORCA_WHIRLPOOL: &str = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc";
 pub const RAYDIUM_CLMM: &str = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
 pub const PUMPSWAP: &str = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA";
+pub const METEORA_DLMM: &str = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
 
 /// The catalogued error behind `failure`; none for another program or an
 /// uncatalogued code.
@@ -81,6 +84,7 @@ pub fn explain(failure: &Failure) -> Option<Explanation> {
         ORCA_WHIRLPOOL => orca(failure.code),
         RAYDIUM_CLMM => raydium(failure.code),
         PUMPSWAP => pumpswap(failure.code),
+        METEORA_DLMM => dlmm(failure.code),
         _ => None,
     }
 }
@@ -368,6 +372,73 @@ fn pumpswap(code: u32) -> Option<Explanation> {
     }
 }
 
+/// Meteora DLMM's swap errors (`idls/dlmm.json`, program 0.12.0). Its
+/// logs carry no amounts mtx reads.
+fn dlmm(code: u32) -> Option<Explanation> {
+    use Kind::*;
+    let d = Protocol::MeteoraDlmm;
+    match code {
+        6003 => entry(
+            d,
+            "ExceededAmountSlippageTolerance",
+            Slippage,
+            "The swap would receive less than its minimum",
+            None,
+        ),
+        6004 => entry(
+            d,
+            "ExceededBinSlippageTolerance",
+            Slippage,
+            "The active bin moved past the swap's bound",
+            None,
+        ),
+        6009 => entry(
+            d,
+            "BinArrayNotFound",
+            Accounts,
+            "The swap walked into a bin array the transaction didn't carry",
+            None,
+        ),
+        6012 => entry(
+            d,
+            "PairInsufficientLiquidity",
+            Liquidity,
+            "The pair lacks the liquidity to fill the swap",
+            None,
+        ),
+        6018 => entry(d, "MathOverflow", Arithmetic, "An amount overflowed", None),
+        6027 => entry(
+            d,
+            "InvalidBinArray",
+            Accounts,
+            "A bin array isn't the pair's",
+            None,
+        ),
+        6028 => entry(
+            d,
+            "NonContinuousBinArrays",
+            Accounts,
+            "The bin arrays aren't consecutive in walking order",
+            None,
+        ),
+        6039 => entry(
+            d,
+            "InsufficientOutAmount",
+            Slippage,
+            "The input doesn't buy the minimum output",
+            None,
+        ),
+        6074 => entry(
+            d,
+            "InsufficientRemainingAccounts",
+            Accounts,
+            "The transaction carried too few remaining accounts",
+            None,
+        ),
+        _ => None,
+    }
+}
+
 /// Read the failure of top-level `instruction` with custom `code` from a
 /// receipt's `logs`: its program is the one the `instruction`-th top-level
 /// invocation names, and its amounts the first `Left`/`Right` pair that
@@ -439,6 +510,17 @@ mod tests {
         assert_eq!(explain(&failure(6040)).unwrap().kind, Kind::Slippage);
         assert_eq!(explain(&failure(6063)).unwrap().kind, Kind::Liquidity);
         assert_eq!(explain(&failure(9999)), None);
+        let dlmm = Failure {
+            program: Some(METEORA_DLMM.into()),
+            ..failure(6003)
+        };
+        assert_eq!(
+            (
+                explain(&dlmm).unwrap().protocol,
+                explain(&dlmm).unwrap().kind
+            ),
+            (Protocol::MeteoraDlmm, Kind::Slippage)
+        );
         assert_eq!(
             serde_json::to_string(&Protocol::PumpSwap).unwrap(),
             "\"pumpswap\""

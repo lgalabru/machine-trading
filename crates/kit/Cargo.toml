@@ -96,6 +96,10 @@ raydium-clmm-venue = ["spot-venue"]
 # Meteora DAMM v2: validated state, exact-input quotes and bounded swap2 plans.
 meteora-damm-v2 = ["chain", "meteora-damm-v2-venue"]
 meteora-damm-v2-venue = ["spot-venue"]
+# Meteora DLMM: pair, bin array and bitmap decoding, an exact-in quote with
+# the variable fee, and the swap2 instruction.
+meteora-dlmm = ["chain", "meteora-dlmm-venue"]
+meteora-dlmm-venue = ["spot-venue"]
 # PumpSwap constant-product pools: pool, global config and fee schedule
 # decoding, an exact swap quote with the tiered fees, and the v2 trades.
 pumpswap = ["chain", "pumpswap-venue"]

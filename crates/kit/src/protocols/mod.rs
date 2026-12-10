@@ -10,6 +10,7 @@
 //! | `raydium` | `raydium::clmm` (feature `raydium-clmm`) | `swap_v2` instructions from an exact quote | wallet tokens | — |
 //!
 //! | `meteora` | `meteora::damm_v2` | validated `swap2` exact-input plans | wallet tokens | — |
+//! | `meteora-dlmm` | `meteora::dlmm` (feature `meteora-dlmm`) | `swap2` instructions from an exact-in quote | wallet tokens | — |
 //! | `pump` | [`pumpswap`] (feature `pumpswap`) | v2 trade instructions from an exact quote | wallet tokens | — |
 //!
 //! The two concentrated-liquidity adapters are building blocks for atomic
@@ -32,7 +33,7 @@
 
 #[cfg(any(feature = "openbook-v2", feature = "phoenix-v1", feature = "phoenix"))]
 pub mod fills;
-#[cfg(feature = "meteora-damm-v2-venue")]
+#[cfg(any(feature = "meteora-damm-v2-venue", feature = "meteora-dlmm-venue"))]
 pub mod meteora;
 #[cfg(feature = "openbook-v2-venue")]
 pub mod openbook;
@@ -53,7 +54,8 @@ pub mod spot;
 #[cfg(any(
     feature = "orca-whirlpool-venue",
     feature = "raydium-clmm-venue",
-    feature = "meteora-damm-v2-venue"
+    feature = "meteora-damm-v2-venue",
+    feature = "meteora-dlmm-venue"
 ))]
 pub(crate) mod wide;
 
