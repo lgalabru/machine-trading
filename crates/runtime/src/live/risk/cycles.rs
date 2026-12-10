@@ -175,6 +175,7 @@ impl Authority {
             digest: identity.digest,
             blockhash: identity.blockhash,
             purpose: identity.purpose,
+            role: identity.role,
             fee,
             balance_lamports,
             tip_lamports: 0,
@@ -394,6 +395,7 @@ mod tests {
             digest: [4; 32],
             blockhash: Some(Hash::new_from_array([5; 32])),
             purpose: super::super::exits::Purpose::Orders,
+            role: mtx_core::execution::Role::Trade,
         }
     }
     fn configured() -> super::super::Config {

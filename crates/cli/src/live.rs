@@ -736,6 +736,7 @@ mod tests {
             position: Some(0.5),
             pnl: None,
             drawdown: None,
+            results: None,
             since_ms: None,
             family: None,
             component: None,

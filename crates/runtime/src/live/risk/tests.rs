@@ -1001,6 +1001,7 @@ fn retiring_settled_records_preserves_totals_and_unknowns() {
         let mut ledger = authority.lock().unwrap();
         let identity = TransactionIdentity {
             purpose: exits::Purpose::Orders,
+            role: mtx_core::execution::Role::Trade,
             digest: [0; 32],
             blockhash: Some(Hash::new_unique()),
         };
@@ -1147,6 +1148,7 @@ fn impossible_retirement_count_is_rejected_during_recovery() {
 fn exit_identity() -> TransactionIdentity {
     TransactionIdentity {
         purpose: exits::Purpose::HostExit,
+        role: mtx_core::execution::Role::Trade,
         digest: [9; 32],
         blockhash: None,
     }
@@ -1369,6 +1371,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
                 digest: [0; 32],
                 blockhash: None,
                 purpose: exits::Purpose::Orders,
+                role: mtx_core::execution::Role::Trade,
                 fee: 0,
                 balance_lamports: 100,
                 tip_lamports: 0,
@@ -1399,6 +1402,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
             digest: [0; 32],
             blockhash: None,
             purpose: exits::Purpose::HostExit,
+            role: mtx_core::execution::Role::Trade,
             fee: 3,
             balance_lamports: 100,
             tip_lamports: 0,
@@ -2014,6 +2018,7 @@ fn watched(
                 digest: [5; 32],
                 blockhash: Some(blockhash),
                 purpose: exits::Purpose::Orders,
+                role: mtx_core::execution::Role::Trade,
             },
             7,
             100,
@@ -2242,4 +2247,63 @@ async fn a_watch_that_fell_behind_ends_its_proof_near_the_expiry() {
         newest <= origin + 151 + expiry_watch::PROOF_DELAY_SLOTS + 16,
         "{newest}"
     );
+}
+
+#[test]
+fn a_funding_reservation_is_recorded_as_funding_and_survives_reopening() {
+    use mtx_core::execution::{Phase, Role};
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let funding = signature();
+    let trade = signature();
+    {
+        let mut ledger = authority.lock().unwrap();
+        let identity = |role| TransactionIdentity {
+            purpose: exits::Purpose::Orders,
+            role,
+            digest: [0; 32],
+            blockhash: Some(Hash::new_unique()),
+        };
+        ledger
+            .reserve(
+                "first",
+                &Pubkey::default(),
+                funding,
+                identity(Role::Funding),
+                3,
+                100,
+            )
+            .unwrap();
+        ledger
+            .reserve(
+                "first",
+                &Pubkey::default(),
+                trade,
+                identity(Role::Trade),
+                3,
+                100,
+            )
+            .unwrap();
+    }
+    drop(authority);
+    let reopened = Authority::open(config).unwrap();
+    let ledger = reopened.lock().unwrap();
+    let page = ledger.executions(0, 64).unwrap();
+    let role = |signature: Signature| {
+        page.records
+            .iter()
+            .find(|record| record.signature == signature.to_string())
+            .map(|record| (record.role, record.phase))
+            .unwrap()
+    };
+    assert_eq!(role(funding), (Role::Funding, Phase::Admitted));
+    assert_eq!(role(trade), (Role::Trade, Phase::Admitted));
+    let results = ledger.results(
+        "first",
+        Pubkey::default(),
+        mtx_core::results::WRAPPED_SOL,
+        None,
+    );
+    assert_eq!((results.funding, results.pending), (1, 1));
+    assert_eq!((results.trading, results.capital), (0, 0));
 }

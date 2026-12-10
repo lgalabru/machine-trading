@@ -95,6 +95,24 @@ impl Authority {
     pub fn executions(&self, after: u64, limit: u32) -> Result<Page, String> {
         self.state.execution.page(after, limit)
     }
+    /// `strategy`'s results in `mint`, from its retained execution records
+    /// and `wallet`'s latest inventory ([`mtx_core::results`]).
+    pub fn results(
+        &self,
+        strategy: &str,
+        wallet: solana_pubkey::Pubkey,
+        mint: &str,
+        funding_slot: Option<u64>,
+    ) -> mtx_core::results::Results {
+        let inventory = self.setup_inventory(wallet).map(|(snapshot, _)| snapshot);
+        mtx_core::results::compute(
+            mint,
+            strategy,
+            self.state.execution.records.values(),
+            inventory.as_ref(),
+            funding_slot,
+        )
+    }
     pub(super) fn delivery_observed(
         &mut self,
         signature: String,
@@ -145,6 +163,7 @@ impl State {
             signature: signature.into(),
             strategy: reserved.strategy.clone(),
             phase,
+            role: reserved.role,
             admitted_ms: (at_ms != 0).then_some(at_ms),
             updated_ms: (at_ms != 0).then_some(at_ms),
             slot: None,
@@ -245,6 +264,7 @@ mod tests {
             signature: signature.into(),
             strategy: "synthetic".into(),
             phase,
+            role: Default::default(),
             admitted_ms: Some(1),
             updated_ms: Some(2),
             slot: None,

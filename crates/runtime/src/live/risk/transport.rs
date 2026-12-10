@@ -38,6 +38,8 @@ pub struct GuardedChain {
     pub(super) authority: Arc<Mutex<Authority>>,
     strategy: String,
     purpose: super::exits::Purpose,
+    /// Funding for deployment setup, or the strategy's own trades.
+    role: mtx_core::execution::Role,
     pub(super) wallet: Pubkey,
     pub(super) evidence: Option<super::evidence::Cache>,
     /// Proves its unlanded transactions expired, when given a history reader.
@@ -69,10 +71,18 @@ impl GuardedChain {
             authority,
             strategy,
             purpose: super::exits::Purpose::Orders,
+            role: mtx_core::execution::Role::Trade,
             wallet,
             evidence: None,
             expiry: None,
         }
+    }
+
+    /// The same transport for deployment setup: what it sends funds the
+    /// wallet, so results count it as capital, never profit.
+    pub fn for_funding(mut self) -> Self {
+        self.role = mtx_core::execution::Role::Funding;
+        self
     }
 
     /// Prove, through `reader`, that its transactions which never land
@@ -99,6 +109,7 @@ impl GuardedChain {
             // The trading transport's watch already covers the wallet's records.
             expiry: None,
             purpose: super::exits::Purpose::HostExit,
+            role: mtx_core::execution::Role::Trade,
         })
     }
 
@@ -233,6 +244,7 @@ impl GuardedChain {
         let tip = super::super::bundle::declared_tip(transaction).map_err(refused)?;
         let identity = super::TransactionIdentity {
             purpose: self.purpose,
+            role: self.role,
             digest,
             blockhash: Some(*transaction.message.recent_blockhash()),
         };

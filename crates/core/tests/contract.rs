@@ -38,6 +38,7 @@ fn status() -> StrategyStatus {
         position: Some(0.0),
         pnl: Some(0.0),
         drawdown: Some(0.0),
+        results: None,
         since_ms: None,
         family: None,
         component: None,

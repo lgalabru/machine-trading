@@ -30,6 +30,23 @@ impl Phase {
     }
 }
 
+/// Why an execution was sent: results count trades as trading and funding
+/// as capital (`crate::results`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    #[default]
+    Trade,
+    /// Converting or moving a wallet's assets before it trades: capital,
+    /// never profit.
+    Funding,
+}
+impl Role {
+    pub fn is_trade(&self) -> bool {
+        *self == Self::Trade
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flow {
     pub asset: crate::risk::accounting::Asset,
@@ -44,6 +61,11 @@ pub struct Record {
     pub signature: String,
     pub strategy: String,
     pub phase: Phase,
+    /// What the execution was for: a strategy's own trade, or funding its
+    /// wallet (deployment setup). Absent on records written before roles,
+    /// and on trades.
+    #[serde(default, skip_serializing_if = "Role::is_trade")]
+    pub role: Role,
     /// Missing for reservations written by older runtimes.
     pub admitted_ms: Option<u64>,
     pub updated_ms: Option<u64>,
@@ -111,7 +133,7 @@ pub struct Page {
 }
 
 // Decimal strings preserve integer balances in JavaScript clients.
-mod decimal {
+pub(crate) mod decimal {
     use serde::{Deserialize, Deserializer, Serializer};
     pub fn serialize<S: Serializer>(value: &i128, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&value.to_string())

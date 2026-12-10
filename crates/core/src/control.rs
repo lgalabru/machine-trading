@@ -393,9 +393,17 @@ pub struct StrategyStatus {
     pub last_send_error: Option<String>,
     /// The slot of its last step, and what it read there.
     pub last_slot: Option<u64>,
+    /// Marks from its desk, in USD: they value the whole wallet, so funding
+    /// and the settlement asset's price move them. Kept for compatibility;
+    /// `results` is what a strategy with a settlement asset made.
     pub position: Option<f64>,
     pub pnl: Option<f64>,
     pub drawdown: Option<f64>,
+    /// What it made in its settlement asset, from its exact execution
+    /// flows: capital, trading, failure costs, net and leftover
+    /// ([`crate::results`]). Absent without a settlement asset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub results: Option<crate::results::Results>,
     /// When its state last changed, by the runtime's clock, in
     /// milliseconds since the epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]

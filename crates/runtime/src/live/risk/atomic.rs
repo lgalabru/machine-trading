@@ -133,6 +133,7 @@ impl Authority {
             digest: reservation.identity.digest,
             blockhash: reservation.identity.blockhash,
             purpose: reservation.identity.purpose,
+            role: reservation.identity.role,
             fee: reservation.fee_lamports,
             balance_lamports: reservation.balance_lamports,
             tip_lamports: 0,
@@ -301,6 +302,7 @@ mod tests {
                 signature: transaction.signatures[0],
                 identity: TransactionIdentity {
                     purpose: super::super::exits::Purpose::Orders,
+                    role: mtx_core::execution::Role::Trade,
                     digest: [7; 32],
                     blockhash: Some(*transaction.message.recent_blockhash()),
                 },

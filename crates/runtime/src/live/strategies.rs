@@ -525,6 +525,10 @@ struct Strategy {
     stats: Arc<Mutex<Stats>>,
     /// Its opt-in to pending intents (`AddStrategy::pending`).
     wake: Option<Wake>,
+    /// The slot setup's last acquisition finalized in, 0 for none: tells
+    /// executions recorded before roles apart as funding. Refreshed by
+    /// status, read by steps.
+    funding_slot: Arc<AtomicU64>,
 }
 
 /// A strategy's opt-in to pending intents, as the runtime holds it
@@ -707,6 +711,7 @@ impl Ctx {
             stats: Arc::new(Mutex::new(Stats::added())),
             spec: spec.clone(),
             wake,
+            funding_slot: Arc::new(AtomicU64::new(0)),
         };
         let (kept_hash, kept_holds) = match restored {
             Some(restored) => (Some(restored.component_sha256), restored.holds),
@@ -2228,6 +2233,9 @@ impl Manager {
             shadow: strategy.spec.shadow,
             unsaved: self.unsaved.clone(),
             risk: self.risk.clone(),
+            settlement: settlement_mint(&strategy.spec),
+            wallet: strategy.authority,
+            funding_slot: strategy.funding_slot.clone(),
         };
         let span = tracing::info_span!(
             "strategy.step",
@@ -3113,10 +3121,12 @@ impl Manager {
         }
         // Setup has no warm fast path. Read admission evidence in this worker
         // instead of racing a newly spawned trading-cache refresher.
+        // What setup sends funds the wallet: capital, never profit.
         let chain = Arc::new(
             self.ctx()
                 .live_guard(&strategy.spec, strategy.authority)
-                .map_err(invalid)?,
+                .map_err(invalid)?
+                .for_funding(),
         );
         stats
             .life
@@ -3301,6 +3311,20 @@ impl Manager {
         Some(status)
     }
 
+    /// What `strategy` made in its settlement asset, when it has one and
+    /// the risk authority holds its executions. Refreshes the funding slot
+    /// its steps read.
+    fn results(&self, name: &str, strategy: &Strategy) -> Option<mtx_core::results::Results> {
+        let mint = settlement_mint(&strategy.spec)?;
+        let funding = super::setup::funding_slot(&super::setup::path(&self.config.logs, name));
+        strategy
+            .funding_slot
+            .store(funding.unwrap_or(0), Ordering::Release);
+        let authority = self.risk.as_ref().ok()?.as_ref()?;
+        let authority = authority.lock().expect("risk poisoned");
+        Some(authority.results(name, strategy.authority, &mint, funding))
+    }
+
     fn status(&self) -> Vec<StrategyStatus> {
         self.strategies
             .iter()
@@ -3325,6 +3349,7 @@ impl Manager {
                     position: stats.position,
                     pnl: stats.pnl,
                     drawdown: stats.drawdown,
+                    results: self.results(name, strategy),
                     since_ms: Some(stats.life.since_ms()),
                     family: strategy.spec.family.clone(),
                     component: Some(strategy.component_sha256.clone()),
@@ -3431,6 +3456,11 @@ struct StepTask {
     risk: Result<Option<Arc<Mutex<super::risk::Authority>>>, String>,
     /// Set when the step changed what a restart must bring back.
     unsaved: Arc<AtomicBool>,
+    /// The asset its results are measured in, and its wallet: a strategy
+    /// on pools is held to its drawdown limit on those results.
+    settlement: Option<String>,
+    wallet: Pubkey,
+    funding_slot: Arc<AtomicU64>,
 }
 
 /// What a step came to, for its strategy's stats and the event stream.
@@ -3443,6 +3473,22 @@ struct Stepped {
 }
 
 impl StepTask {
+    /// Its results' drawdown in USD, at `mark` (the settlement asset's
+    /// price in USD on a SOL desk) for SOL, at par for a stablecoin; `None`
+    /// without a settlement asset, a risk authority, or a price.
+    fn settlement_drawdown_usd(&self, mark: f64) -> Option<f64> {
+        let mint = self.settlement.as_deref()?;
+        let authority = self.risk.as_ref().ok()?.as_ref()?;
+        let funding = Some(self.funding_slot.load(Ordering::Acquire)).filter(|slot| *slot > 0);
+        let results = authority.lock().expect("risk poisoned").results(
+            &self.name,
+            self.wallet,
+            mint,
+            funding,
+        );
+        drawdown_usd(mint, results.drawdown, mark)
+    }
+
     /// Step the component once, record what it did, and enforce the
     /// mandate on what it left: a breach pauses it, cancels its orders,
     /// and closes its position if its spec says so.
@@ -3467,6 +3513,13 @@ impl StepTask {
         // no order: nothing of it for the enforcer to see on a perp.
         if let (Some(market), false) = (&stepped.market, on_pools) {
             observe(observed, &self.instrument, market);
+        }
+        // A strategy on pools that settles in one asset is held to its
+        // drawdown limit on what it made there, never on its wallet's marks.
+        if let (Some(market), true) = (&stepped.market, on_pools)
+            && let Some(drawn) = self.settlement_drawdown_usd(market.mark)
+        {
+            observed.max_drawdown_usd = observed.max_drawdown_usd.max(drawn);
         }
         let breach = self.mandate.audit(observed).failure();
         let paused = self.record(bot, k, &stepped, breach.as_ref());
@@ -3724,6 +3777,48 @@ fn send_outcome(state: &mtx_kit::SendState) -> &'static str {
     }
 }
 
+/// USDC and USDT: six-decimal stablecoins valued at par when a strategy
+/// settles in one.
+const STABLE_MINTS: [&str; 2] = [
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+];
+
+/// A settlement-asset drawdown, in its smallest units, in USD: SOL at
+/// `mark`, a stablecoin at par; `None` for any other asset or without a
+/// usable price.
+fn drawdown_usd(mint: &str, drawdown: i128, mark: f64) -> Option<f64> {
+    assert!(drawdown >= 0, "a drawdown is never negative");
+    let drawn = drawdown as f64;
+    if mtx_core::results::is_sol(mint) {
+        return (mark.is_finite() && mark > 0.0).then(|| drawn / 1e9 * mark);
+    }
+    STABLE_MINTS.contains(&mint).then(|| drawn / 1e6)
+}
+
+/// The asset a strategy's results are measured in: its round trip's
+/// settlement token (USDC for the first profile, which names none), or
+/// its mandate's inventory numeraire.
+fn settlement_mint(spec: &AddStrategy) -> Option<String> {
+    let roundtrip = spec
+        .pools
+        .as_ref()
+        .and_then(|pools| pools.roundtrip.as_ref());
+    if let Some(policy) = roundtrip {
+        return Some(
+            policy
+                .settlement_mint
+                .clone()
+                .unwrap_or_else(|| STABLE_MINTS[0].to_string()),
+        );
+    }
+    spec.mandate
+        .limits
+        .inventory
+        .as_ref()
+        .map(|inventory| inventory.numeraire.clone())
+}
+
 /// A held strategy, as status shows it: stopped, waiting for the node, or
 /// not restored.
 fn held_status(stored: &Stored, why: &Option<String>) -> StrategyStatus {
@@ -3763,6 +3858,7 @@ fn held_status(stored: &Stored, why: &Option<String>) -> StrategyStatus {
         position: None,
         pnl: None,
         drawdown: None,
+        results: None,
         since_ms: None,
         family: spec.family.clone(),
         component: Some(stored.component_sha256.clone()),
@@ -4570,6 +4666,38 @@ mod tests {
 
     /// A strategy with no component: what a command does to its life is
     /// all there is to see.
+    #[test]
+    fn a_settlement_drawdown_is_valued_in_sol_or_at_par_and_nothing_else() {
+        let sol = mtx_core::results::WRAPPED_SOL;
+        assert_eq!(drawdown_usd(sol, 50_000_000, 60.0), Some(3.0));
+        assert_eq!(drawdown_usd(sol, 1, f64::NAN), None);
+        assert_eq!(drawdown_usd(sol, 1, 0.0), None);
+        assert_eq!(drawdown_usd(STABLE_MINTS[0], 2_500_000, 60.0), Some(2.5));
+        assert_eq!(
+            drawdown_usd("Other1111111111111111111111111111111111111", 9, 1.0),
+            None
+        );
+    }
+
+    #[test]
+    fn settlement_comes_from_the_round_trip_then_the_numeraire() {
+        let mut pooled = roundtrip_spec(2);
+        assert_eq!(settlement_mint(&pooled).as_deref(), Some(STABLE_MINTS[0]));
+        pooled
+            .pools
+            .as_mut()
+            .unwrap()
+            .roundtrip
+            .as_mut()
+            .unwrap()
+            .settlement_mint = Some(mtx_core::results::WRAPPED_SOL.into());
+        assert_eq!(
+            settlement_mint(&pooled).as_deref(),
+            Some(mtx_core::results::WRAPPED_SOL)
+        );
+        assert_eq!(settlement_mint(&spec("plain")), None);
+    }
+
     fn idle(name: &str, run: bool) -> Strategy {
         let keypair = Keypair::new();
         let mut stats = Stats::added();
@@ -4601,6 +4729,7 @@ mod tests {
             })),
             stats: Arc::new(Mutex::new(stats)),
             wake: None,
+            funding_slot: Arc::new(AtomicU64::new(0)),
         }
     }
 

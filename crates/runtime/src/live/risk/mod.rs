@@ -31,7 +31,10 @@ use std::{
 };
 
 pub use inventory_cycle::InventoryCycle;
-use mtx_core::risk::{Budget, Reservation, RiskEnforcer, RiskPolicy};
+use mtx_core::{
+    execution::Role,
+    risk::{Budget, Reservation, RiskEnforcer, RiskPolicy},
+};
 use serde::{Deserialize, Serialize};
 use solana_pubkey::Pubkey;
 use solana_transaction::{Hash, Signature};
@@ -88,6 +91,8 @@ struct Record {
     blockhash: Option<Hash>,
     #[serde(default)]
     purpose: exits::Purpose,
+    #[serde(default, skip_serializing_if = "Role::is_trade")]
+    role: Role,
     wallet: String,
     strategy: String,
     reservations: [Reservation; 3],
@@ -176,6 +181,10 @@ enum Event {
         blockhash: Option<Hash>,
         #[serde(default)]
         purpose: exits::Purpose,
+        /// Funding (deployment setup) or a trade; written only for funding,
+        /// so journals without it stay readable by older runtimes.
+        #[serde(default, skip_serializing_if = "Role::is_trade")]
+        role: Role,
         /// The lamports reserved: the network fee, plus `tip_lamports`.
         fee: u64,
         balance_lamports: u64,
@@ -344,6 +353,7 @@ impl Authority {
             digest: identity.digest,
             blockhash: identity.blockhash,
             purpose: identity.purpose,
+            role: identity.role,
             fee,
             balance_lamports,
             tip_lamports: tip,
@@ -551,6 +561,7 @@ impl State {
                 digest,
                 blockhash,
                 purpose,
+                role,
                 fee,
                 balance_lamports,
                 tip_lamports,
@@ -601,6 +612,7 @@ impl State {
                         digest,
                         blockhash,
                         purpose,
+                        role,
                     },
                     fee,
                 )?;
@@ -744,6 +756,7 @@ impl State {
                 digest: identity.digest,
                 blockhash: identity.blockhash,
                 purpose: identity.purpose,
+                role: identity.role,
                 wallet: wallet.to_string(),
                 strategy: strategy.into(),
                 reservations: [portfolio, wallet_reservation, strategy_reservation],
@@ -960,6 +973,7 @@ impl State {
 #[derive(Clone, Copy)]
 struct TransactionIdentity {
     purpose: exits::Purpose,
+    role: Role,
     digest: [u8; 32],
     blockhash: Option<Hash>,
 }
@@ -967,6 +981,7 @@ impl From<[u8; 32]> for TransactionIdentity {
     fn from(digest: [u8; 32]) -> Self {
         Self {
             purpose: exits::Purpose::Orders,
+            role: Role::Trade,
             digest,
             blockhash: None,
         }

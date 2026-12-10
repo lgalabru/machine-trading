@@ -50,6 +50,15 @@ pub fn pending(path: &Path, policy: &Policy, wallet: &str) -> Result<Option<Stat
     }))
 }
 
+/// The slot setup's last acquisition finalized in, if any: what tells an
+/// execution recorded before roles existed apart as funding
+/// ([`mtx_core::results::compute`]).
+pub fn funding_slot(path: &Path) -> Option<u64> {
+    // An unreadable or absent ledger just leaves older records unlabeled.
+    let state = store::read(path).ok()??;
+    (state.finalized_slot > 0).then_some(state.finalized_slot)
+}
+
 pub fn check_ready(path: &Path, slot: u64) -> Result<(), String> {
     if store::read(path)?.is_some_and(|state| state.finalized_slot > slot) {
         return Err("setup inventory predates its acquisition receipt".into());
