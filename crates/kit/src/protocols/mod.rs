@@ -10,6 +10,7 @@
 //! | `raydium` | `raydium::clmm` (feature `raydium-clmm`) | `swap_v2` instructions from an exact quote | wallet tokens | — |
 //!
 //! | `meteora` | `meteora::damm_v2` | validated `swap2` exact-input plans | wallet tokens | — |
+//! | `pump` | [`pumpswap`] (feature `pumpswap`) | v2 trade instructions from an exact quote | wallet tokens | — |
 //!
 //! The two concentrated-liquidity adapters are building blocks for atomic
 //! arbitrage (`docs/adr/0002-shared-trading-contracts.md`): each decodes its
@@ -41,6 +42,8 @@ pub mod orca;
 pub mod phoenix;
 #[cfg(feature = "propamm-venue")]
 pub mod propamm;
+#[cfg(feature = "pumpswap-venue")]
+pub mod pumpswap;
 #[cfg(feature = "pyth")]
 pub mod pyth;
 #[cfg(feature = "raydium-clmm-venue")]

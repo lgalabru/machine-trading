@@ -6,7 +6,8 @@
 //! [`Failure`] is what a receipt shows; [`explain`] reads it against a
 //! catalog of the swap errors of the pool programs mtx trades, from each
 //! program's source (`raydium-io/raydium-clmm` `programs/amm/src/error.rs`,
-//! `orca-so/whirlpools` `programs/whirlpool/src/errors.rs`).
+//! `orca-so/whirlpools` `programs/whirlpool/src/errors.rs`) or, for
+//! PumpSwap, its IDL (`pump-fun/pump-public-docs` `idl/pump_amm.json`).
 use serde::{Deserialize, Serialize};
 
 /// The most log lines a receipt's failure is read from: Solana caps a
@@ -36,6 +37,8 @@ pub struct Failure {
 pub enum Protocol {
     OrcaWhirlpool,
     RaydiumClmm,
+    #[serde(rename = "pumpswap")]
+    PumpSwap,
 }
 
 /// What kind of refusal an error is: which tells a strategy what to change.
@@ -69,6 +72,7 @@ pub struct Explanation {
 
 pub const ORCA_WHIRLPOOL: &str = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc";
 pub const RAYDIUM_CLMM: &str = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
+pub const PUMPSWAP: &str = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA";
 
 /// The catalogued error behind `failure`; none for another program or an
 /// uncatalogued code.
@@ -76,6 +80,7 @@ pub fn explain(failure: &Failure) -> Option<Explanation> {
     match failure.program.as_deref()? {
         ORCA_WHIRLPOOL => orca(failure.code),
         RAYDIUM_CLMM => raydium(failure.code),
+        PUMPSWAP => pumpswap(failure.code),
         _ => None,
     }
 }
@@ -287,6 +292,82 @@ fn orca(code: u32) -> Option<Explanation> {
     }
 }
 
+/// PumpSwap's trade errors (`idl/pump_amm.json`). The IDL says nothing of
+/// logged amounts, so none are read.
+fn pumpswap(code: u32) -> Option<Explanation> {
+    use Kind::*;
+    let p = Protocol::PumpSwap;
+    match code {
+        6001 => entry(
+            p,
+            "ZeroBaseAmount",
+            Other,
+            "The trade's base amount is zero",
+            None,
+        ),
+        6002 => entry(
+            p,
+            "ZeroQuoteAmount",
+            Other,
+            "The trade's quote amount is zero",
+            None,
+        ),
+        6004 => entry(
+            p,
+            "ExceededSlippage",
+            Slippage,
+            "The trade would pay past its maximum or receive under its minimum",
+            None,
+        ),
+        6020 => entry(p, "DisabledBuy", Other, "Buys are disabled", None),
+        6021 => entry(p, "DisabledSell", Other, "Sells are disabled", None),
+        6023 => entry(p, "Overflow", Arithmetic, "An amount overflowed", None),
+        6039 => entry(
+            p,
+            "BuyNotEnoughQuoteTokensToCoverFees",
+            Liquidity,
+            "The quote paid in doesn't cover the fees",
+            None,
+        ),
+        6040 => entry(
+            p,
+            "BuySlippageBelowMinBaseAmountOut",
+            Slippage,
+            "The buy would receive less base than its minimum",
+            None,
+        ),
+        6053 => entry(
+            p,
+            "BuybackFeeRecipientNotAuthorized",
+            Accounts,
+            "The buyback fee recipient isn't one the global config lists",
+            None,
+        ),
+        6063 => entry(
+            p,
+            "InsufficientRealQuoteReserves",
+            Liquidity,
+            "The sell would pay out more than the quote vault really holds",
+            None,
+        ),
+        6079 => entry(
+            p,
+            "CashbackCoinNotSupported",
+            Accounts,
+            "A v2 trade on a cashback coin, which needs the v1 instructions",
+            None,
+        ),
+        6080 => entry(
+            p,
+            "MayhemPoolNotSupported",
+            Accounts,
+            "A v2 trade on a mayhem-mode pool, which needs the v1 instructions",
+            None,
+        ),
+        _ => None,
+    }
+}
+
 /// Read the failure of top-level `instruction` with custom `code` from a
 /// receipt's `logs`: its program is the one the `instruction`-th top-level
 /// invocation names, and its amounts the first `Left`/`Right` pair that
@@ -341,6 +422,28 @@ fn logged_pair(lines: &[String]) -> Option<[u64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pumpswap_codes_are_its_own() {
+        let failure = |code| Failure {
+            instruction: 2,
+            program: Some(PUMPSWAP.into()),
+            code,
+            logged: None,
+        };
+        let slippage = explain(&failure(6004)).expect("catalogued");
+        assert_eq!(
+            (slippage.protocol, slippage.name, slippage.kind),
+            (Protocol::PumpSwap, "ExceededSlippage", Kind::Slippage)
+        );
+        assert_eq!(explain(&failure(6040)).unwrap().kind, Kind::Slippage);
+        assert_eq!(explain(&failure(6063)).unwrap().kind, Kind::Liquidity);
+        assert_eq!(explain(&failure(9999)), None);
+        assert_eq!(
+            serde_json::to_string(&Protocol::PumpSwap).unwrap(),
+            "\"pumpswap\""
+        );
+    }
 
     fn logs(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|line| line.to_string()).collect()
