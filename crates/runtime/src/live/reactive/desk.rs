@@ -553,14 +553,6 @@ async fn act(
 ) -> Acted {
     let seen_at = timeline.woke;
     let trigger = solana_transaction::Signature::from(pending.signature).to_string();
-    let leaders = config.leaders.as_ref().and_then(|leaders| leaders());
-    let (current, next) = leaders
-        .as_ref()
-        .map(|context| {
-            let ingress = |slot| context.ingress_at(slot).map(|i| format!("{i:?}"));
-            (ingress(context.feed_slot), ingress(context.feed_slot + 1))
-        })
-        .unwrap_or((None, None));
     let decision = match decision {
         Ok(decision) => decision,
         Err(reason) => {
@@ -585,6 +577,16 @@ async fn act(
         )
     };
     let send_us = u64::try_from(seen_at.elapsed().as_micros()).unwrap_or(u64::MAX);
+    // Read after the send: the leader context is evidence, and building it
+    // takes milliseconds the send can't spare.
+    let leaders = config.leaders.as_ref().and_then(|leaders| leaders());
+    let (current, next) = leaders
+        .as_ref()
+        .map(|context| {
+            let ingress = |slot| context.ingress_at(slot).map(|i| format!("{i:?}"));
+            (ingress(context.feed_slot), ingress(context.feed_slot + 1))
+        })
+        .unwrap_or((None, None));
     // The timeline from the trigger slot's first shred: its leader's window
     // closes with the slot's last shred, or a slot after its first.
     let clocks = config.progress.clocks();
