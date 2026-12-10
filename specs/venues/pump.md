@@ -1,10 +1,11 @@
-# Venue profile: PumpSwap (`pump`), proposed v0.1.0
+# Venue profile: PumpSwap (`pump`), v0.1.0
 
-Status: proposed, no execution adapter
+Status: kit adapter and runtime pool seat implemented; funded-execution
+evidence incomplete (see [Implementation status](#implementation-status))
 
-This profile proposes how PumpSwap fits the existing
-[AMM market profile](../markets/amm.md). It does not add support to the
-runtime. The bonding curve and graduation are outside this first profile.
+This profile describes how PumpSwap fits the existing
+[AMM market profile](../markets/amm.md). The bonding curve and graduation
+are outside this first profile.
 The implementation plan is [RFD 0001](../../docs/rfd/0001-venue-execution-parity.md).
 
 <a id="instruments-and-identity"></a>
@@ -71,9 +72,31 @@ can spend that budget.
 
 The mandate parser accepts the reference shape and existing v0.3.0 limits.
 It does not establish that a pool exists or that a host supports its venue.
-There is no PumpSwap kit adapter, runtime seat, grader integration or
-verified round-trip fixture in this change. Live pool hosting remains
-subject to the existing [launch gates](../../docs/adr/0003-strategy-lifecycle.md).
+
+`mtx_kit::protocols::pumpswap` (feature `pumpswap`) decodes the pool, the
+global config and the Pump Fees schedule, quotes exact-in sells, exact-in
+buys and exact-out buys with the tiered fees and signed effective quote
+reserves, and builds the v2 trades (`sell_v2`, `buy_exact_quote_in_v2`,
+`buy_v2`). The runtime's AMM venue hosts `pump:amm:<ADDRESS>` pools through
+the same pool seat, state and prediction path as Orca and Raydium, and the
+pending-intent registry decodes PumpSwap trades. Evidence, recorded in the
+module documentation:
+
+- 60 mainnet trades of all three kinds, quoted from the reserves and fee
+  rates their own events report: every amount and fee matched to the atom.
+- 20 v2 trades through the builder on a Surfpool fork of mainnet (three SOL
+  pools, one USDC pool): every trade moved the trader's accounts by exactly
+  the quote, and every trade one atom past its quote was refused.
+
+Refused before signing: mayhem-mode pools and cashback coins (the program
+refuses v2 trades on them), exact-out sells (no such instruction), and
+price-limited swaps. Not modelled: Token-2022 transfer fees and hooks.
+
+Still missing for the [validation checklist](../reference/pumpswap-validation.md):
+a fixture frozen to the program's bytes and replayed offline, the failure
+matrix, restart reconciliation of a timed-out trade, and grader
+integration. Live pool hosting remains subject to the existing
+[launch gates](../../docs/adr/0003-strategy-lifecycle.md).
 
 The [bounded-position example](../examples/pumpswap-bounded-position.json)
 uses a synthetic pool address. Its tests cover mandate auditing only.

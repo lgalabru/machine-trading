@@ -42,6 +42,14 @@ Private operator identities and capital allocations must not enter fixtures.
 
 ## What we learned
 
+2026-12-10: PumpSwap has a kit adapter (`mtx_kit::protocols::pumpswap`) and
+runtime pool seat. Quotes matched 60 mainnet trades to the atom from their
+own events, and 20 v2 trades built by the adapter on a Surfpool fork moved
+exactly the quoted amounts, with one-atom-tighter thresholds refused. This
+answers quote and builder parity for SOL- and USDC-quoted pools only; the
+frozen-binary fixture, failure matrix and restart reconciliation in the
+[checklist](../../specs/reference/pumpswap-validation.md) remain open.
+
 2026-12-05: The [live scope](../../specs/reference/live.md) separates implemented profiles
 from proposals. [Forecast](../adr/0011-prediction-market-support.md) proves a local
 historical binary round only. Preserve this distinction in UI and docs.

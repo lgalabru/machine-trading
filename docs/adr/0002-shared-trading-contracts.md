@@ -1,7 +1,7 @@
 # ADR 0002: Shared trading contracts
 
 Status: accepted · Living design
-Updated: 2026-12-05
+Updated: 2026-12-10
 
 ## Context
 
@@ -29,7 +29,7 @@ Unsupported actions or evidence requirements fail explicitly.
 | Perpetual exposure | [Phoenix end-to-end support](0012-perpetual-support.md), with venue-specific runtime and scenario assumptions |
 | Binary outcome claims | [Forecast plans/replays](0011-prediction-market-support.md), outside the strategy-component execution path |
 | Spot order books | Phoenix v1 and OpenBook adapters; shared spot inventory does not make their order semantics identical |
-| AMM swaps | Venue-specific instruction/quote adapters; an inventory change is not an LP position |
+| AMM swaps | Venue-specific instruction/quote adapters (Orca Whirlpool, Raydium CLMM, Meteora DAMM v2, PumpSwap); an inventory change is not an LP position |
 | Proprietary market makers | BisonFi v3 and HumidiFi v9/v8 observations; validated Jupiter cycle construction and pinned real-router replay; no live swap admission |
 | Lending | Reserve, supplied-asset and debt observations; supported actions and enforcement vary by profile |
 | LP or staking claims | Proposed profiles do not establish executable strategy support |

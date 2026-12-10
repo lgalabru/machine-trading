@@ -1,6 +1,8 @@
 # Validating bounded PumpSwap execution
 
-Status: implementation checklist, no runnable PumpSwap adapter yet.
+Status: implementation checklist. The kit adapter and runtime pool seat
+exist (`mtx_kit::protocols::pumpswap`); quote-to-program parity in both
+directions is shown on a live mainnet fork, not yet on a frozen fixture.
 
 Use this checklist to establish execution evidence for
 [RFD 0001](../../docs/rfd/0001-venue-execution-parity.md). The public
