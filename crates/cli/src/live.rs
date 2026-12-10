@@ -587,6 +587,7 @@ fn to_request(command: LiveCommand) -> Result<Command> {
                     trigger_bps,
                     predict_from_deshred: false,
                     bundle: None,
+                    reactive: None,
                 })
             }),
             family,

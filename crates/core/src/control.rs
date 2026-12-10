@@ -132,6 +132,11 @@ pub struct PoolsSpec {
     /// `tpu.jito_bundle_url` and `tpu.priority`). Off by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle: Option<crate::roundtrip::BundleDelivery>,
+    /// Discover pools pairing the settlement token with long-tail tokens
+    /// and send same-slot round trips through them (`roundtrip` profile
+    /// only; needs the plugin's `deshred` feed). Off by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reactive: Option<Box<crate::reactive::ReactiveSpec>>,
 }
 
 /// Ten: past the fee band of a pair's two 4 bp pools, under the 30 bp a

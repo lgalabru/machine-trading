@@ -1,0 +1,686 @@
+//! Tokens worth watching: paired with the settlement token on at least two
+//! pools across the discovery venues, one able to open a cycle and another
+//! able to close it, each deep enough to fill a trade.
+//!
+//! Sightings ([`super::sightings`]) say which pools are being written, and
+//! so traded. A pool's two mints come from its own account data, decoded
+//! here off the validator's thread; a token with enough pools is then
+//! judged once against the node: its mint must be plain (SPL Token, or
+//! Token-2022 with only harmless extensions) with no freeze authority, each pool must
+//! read and quote with the venue's own refusals (Token-2022 extensions,
+//! limit-order bins, compounding pools, mayhem coins), and buying the
+//! depth probe and selling it straight back must lose at most the spec's
+//! bound. A token that passes joins the watch list and its pools the
+//! plugin's watch set; one unseen for `idle_seconds_max` leaves both. The
+//! list holds at most `tokens_max` tokens: a newcomer evicts the least
+//! recently seen.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+    time::{Duration, Instant},
+};
+
+use mtx_core::{
+    mandate::{MarketKind, MarketRef},
+    reactive::ReactiveSpec,
+};
+use mtx_kit::{
+    chain::ChainClient,
+    protocols::{
+        meteora::{damm_v2 as damm, dlmm},
+        orca::whirlpool,
+        pumpswap as pump,
+        raydium::clmm,
+    },
+};
+use solana_pubkey::Pubkey;
+
+use super::{
+    cycle,
+    sightings::{Sighting, Watched},
+};
+use crate::venue::amm::{Direction, Mode, Pool, Program, State};
+
+/// Tokens followed before judging at most: every token seen paired with
+/// the settlement token on a discovery venue in the last idle period. The
+/// venues create tens of thousands of pools a day; the oldest seen goes.
+pub const CANDIDATES_MAX: usize = 16_384;
+/// Tokens judged a pass at most: each costs a few node reads per pool.
+pub const JUDGED_PER_PASS_MAX: usize = 4;
+/// A token judged and refused isn't judged again for this long, unless a
+/// new pool of it is seen: depth and mints change slowly.
+pub const REJUDGE_AFTER: Duration = Duration::from_secs(600);
+/// Pools followed per candidate token at most, before judging: the busiest
+/// memecoins have a pool on each venue and rarely more than a few per venue.
+pub const CANDIDATE_POOLS_MAX: usize = 16;
+/// Where a classic mint keeps its freeze authority's `COption` tag
+/// (`spl_token::state::Mint`: mint authority 0..36, supply, decimals,
+/// initialized, then the freeze authority at 46).
+const FREEZE_AUTHORITY_TAG: std::ops::Range<usize> = 46..50;
+
+/// The programs discovery watches for `spec`, with their pool accounts'
+/// lengths: what the plugin compares each write against.
+pub fn programs(spec: &ReactiveSpec) -> Vec<Watched> {
+    spec.watched_venues()
+        .into_iter()
+        .filter_map(Program::of_venue)
+        .map(|program| {
+            let (bytes_min, bytes_max) = match program {
+                Program::PumpSwap => (PUMP_POOL_BYTES_MIN, PUMP_POOL_BYTES_MAX),
+                Program::MeteoraDammV2 => (damm::POOL_BYTES, damm::POOL_BYTES),
+                Program::MeteoraDlmm => (dlmm::LB_PAIR_BYTES, dlmm::LB_PAIR_BYTES),
+                Program::Whirlpool => (
+                    whirlpool::state::WHIRLPOOL_SIZE,
+                    whirlpool::state::WHIRLPOOL_SIZE,
+                ),
+                Program::RaydiumClmm => (clmm::state::POOL_SIZE, clmm::state::POOL_SIZE),
+            };
+            Watched {
+                program: program.id().to_bytes(),
+                bytes_min,
+                bytes_max,
+            }
+        })
+        .collect()
+}
+
+/// PumpSwap pools have grown fields over versions: the decoder reads the
+/// first 261 bytes and the accounts on mainnet are 300 to 301 bytes long.
+const PUMP_POOL_BYTES_MIN: usize = 261;
+const PUMP_POOL_BYTES_MAX: usize = 400;
+
+/// The program owning `address`'s account and its two mints, decoded from
+/// `data`: `None` for anything that isn't a pool of a discovery venue.
+pub fn mints(program: &[u8; 32], data: &[u8]) -> Option<(Program, [Pubkey; 2])> {
+    let program = Pubkey::new_from_array(*program);
+    let decoded = if program == pump::PROGRAM_ID {
+        let pool = pump::Pool::decode(data).ok()?;
+        (Program::PumpSwap, [pool.base_mint, pool.quote_mint])
+    } else if program == damm::PROGRAM_ID {
+        let pool = damm::Pool::decode(&program, data).ok()?;
+        (Program::MeteoraDammV2, pool.mints())
+    } else if program == dlmm::PROGRAM_ID {
+        let pair = dlmm::LbPair::decode(data).ok()?;
+        (Program::MeteoraDlmm, [pair.token_x_mint, pair.token_y_mint])
+    } else if program == whirlpool::PROGRAM_ID {
+        let pool = whirlpool::Whirlpool::decode(data).ok()?;
+        (Program::Whirlpool, [pool.token_mint_a, pool.token_mint_b])
+    } else if program == clmm::PROGRAM_ID {
+        let pool = clmm::Pool::decode(data).ok()?;
+        (Program::RaydiumClmm, [pool.token_mint_0, pool.token_mint_1])
+    } else {
+        return None;
+    };
+    (decoded.1[0] != decoded.1[1]).then_some(decoded)
+}
+
+/// The mandate name of `program`'s pools.
+pub fn venue(program: Program) -> &'static str {
+    match program {
+        Program::MeteoraDammV2 => "meteora",
+        Program::Whirlpool => whirlpool::VENUE,
+        Program::RaydiumClmm => clmm::VENUE,
+        Program::PumpSwap => pump::VENUE,
+        Program::MeteoraDlmm => dlmm::VENUE,
+    }
+}
+
+/// Whether `program` can buy an exact output, so open a cycle.
+fn opens(program: Program) -> bool {
+    !matches!(program, Program::MeteoraDlmm)
+}
+
+/// Whether `program` refuses a partial fill of an exact input, so it may
+/// close a cycle ([`cycle::closes`] decides per direction once read).
+fn may_close(program: Program) -> bool {
+    !matches!(program, Program::Whirlpool)
+}
+
+#[derive(Debug, Clone)]
+struct Candidate {
+    pools: HashMap<Pubkey, Program>,
+    last_seen: Instant,
+    /// When it was last judged and refused, and with how many pools.
+    refused: Option<(Instant, usize)>,
+}
+
+/// A watched token: its pools, read once, and when one was last seen.
+#[derive(Debug, Clone)]
+pub struct WatchedToken {
+    pub mint: Pubkey,
+    pub pools: Vec<Pool>,
+    pub last_seen: Instant,
+}
+
+/// The tokens the desk acts on, shared with it.
+#[derive(Debug, Default)]
+pub struct Watchlist {
+    tokens: HashMap<Pubkey, WatchedToken>,
+    /// Each watched pool's token.
+    pools: HashMap<Pubkey, Pubkey>,
+}
+
+impl Watchlist {
+    /// The token `pool` trades, with all its watched pools.
+    pub fn token_of(&self, pool: &Pubkey) -> Option<&WatchedToken> {
+        self.tokens.get(self.pools.get(pool)?)
+    }
+
+    pub fn len(&self) -> usize {
+        self.tokens.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tokens.is_empty()
+    }
+
+    pub fn pools(&self) -> usize {
+        self.pools.len()
+    }
+}
+
+/// Where watch-set changes go: the plugin's watch set in the runtime, a
+/// record in tests.
+pub trait Watching: Send + Sync {
+    fn add(&self, address: Pubkey) -> Result<(), String>;
+    fn remove(&self, address: &Pubkey);
+}
+
+impl Watching for super::super::feed::Watch {
+    fn add(&self, address: Pubkey) -> Result<(), String> {
+        super::super::feed::Watch::add(self, address.to_bytes())
+    }
+
+    fn remove(&self, address: &Pubkey) {
+        super::super::feed::Watch::remove(self, &address.to_bytes());
+    }
+}
+
+/// Discovery's state: the candidates and the shared watch list.
+pub struct Discovery {
+    spec: ReactiveSpec,
+    settlement: Pubkey,
+    candidates: HashMap<Pubkey, Candidate>,
+    list: Arc<RwLock<Watchlist>>,
+    watch: Arc<dyn Watching>,
+}
+
+impl Discovery {
+    pub fn new(spec: ReactiveSpec, settlement: Pubkey, watch: Arc<dyn Watching>) -> Self {
+        assert!(spec.validate().is_ok(), "a validated reactive spec");
+        Self {
+            spec,
+            settlement,
+            candidates: HashMap::new(),
+            list: Arc::new(RwLock::new(Watchlist::default())),
+            watch,
+        }
+    }
+
+    /// The watch list the desk reads.
+    pub fn list(&self) -> Arc<RwLock<Watchlist>> {
+        self.list.clone()
+    }
+
+    /// Take `sightings` in: each pool pairing the settlement token with
+    /// another becomes, or refreshes, a candidate of that token, and keeps
+    /// a watched token alive.
+    pub fn absorb(&mut self, sightings: &[Sighting], now: Instant) {
+        for sighting in sightings {
+            let Some((program, [a, b])) = mints(&sighting.program, &sighting.data) else {
+                continue;
+            };
+            let token = if a == self.settlement {
+                b
+            } else if b == self.settlement {
+                a
+            } else {
+                continue;
+            };
+            let address = Pubkey::new_from_array(sighting.address);
+            if let Some(watched) = self
+                .list
+                .write()
+                .expect("watch list never poisoned")
+                .tokens
+                .get_mut(&token)
+            {
+                watched.last_seen = now;
+            }
+            if self.candidates.len() >= CANDIDATES_MAX && !self.candidates.contains_key(&token) {
+                let oldest = self
+                    .candidates
+                    .iter()
+                    .min_by_key(|(_, c)| c.last_seen)
+                    .map(|(token, _)| *token)
+                    .expect("a full map has an oldest");
+                self.candidates.remove(&oldest);
+            }
+            let candidate = self.candidates.entry(token).or_insert_with(|| Candidate {
+                pools: HashMap::new(),
+                last_seen: now,
+                refused: None,
+            });
+            candidate.last_seen = now;
+            if candidate.pools.len() < CANDIDATE_POOLS_MAX {
+                candidate.pools.insert(address, program);
+            }
+            assert!(candidate.pools.len() <= CANDIDATE_POOLS_MAX);
+        }
+        assert!(self.candidates.len() <= CANDIDATES_MAX);
+    }
+
+    /// The tokens worth judging now, at most [`JUDGED_PER_PASS_MAX`]: not
+    /// watched, with a pool that opens and another that may close, and not
+    /// refused recently with no new pool since.
+    pub fn due(&self, now: Instant) -> Vec<Pubkey> {
+        let list = self.list.read().expect("watch list never poisoned");
+        let mut due: Vec<(&Pubkey, &Candidate)> = self
+            .candidates
+            .iter()
+            .filter(|(token, _)| !list.tokens.contains_key(*token))
+            .filter(|(_, c)| {
+                c.pools.len() >= 2
+                    && c.pools.values().any(|p| opens(*p))
+                    && c.pools.values().any(|p| may_close(*p))
+            })
+            .filter(|(_, c)| match c.refused {
+                Some((at, pools)) => {
+                    c.pools.len() > pools || now.duration_since(at) >= REJUDGE_AFTER
+                }
+                None => true,
+            })
+            .collect();
+        due.sort_by_key(|(_, c)| std::cmp::Reverse(c.last_seen));
+        due.into_iter()
+            .take(JUDGED_PER_PASS_MAX)
+            .map(|(token, _)| *token)
+            .collect()
+    }
+
+    /// Judge `token` against the node: watched if its mint and at least
+    /// two of its pools (one opening, one closing) pass, refused otherwise.
+    /// Returns why it was refused.
+    pub async fn judge(
+        &mut self,
+        chain: &dyn ChainClient,
+        token: Pubkey,
+        now: Instant,
+    ) -> Result<(), String> {
+        let Some(candidate) = self.candidates.get(&token).cloned() else {
+            return Err("no longer a candidate".into());
+        };
+        let verdict = self.judged(chain, token, &candidate).await;
+        match verdict {
+            Ok(pools) => {
+                self.promote(token, pools, now)?;
+                Ok(())
+            }
+            Err(reason) => {
+                if let Some(c) = self.candidates.get_mut(&token) {
+                    c.refused = Some((now, candidate.pools.len()));
+                }
+                Err(reason)
+            }
+        }
+    }
+
+    async fn judged(
+        &self,
+        chain: &dyn ChainClient,
+        token: Pubkey,
+        candidate: &Candidate,
+    ) -> Result<Vec<Pool>, String> {
+        plain_unfreezable(chain, &token).await?;
+        let mut passed = Vec::new();
+        let mut reasons = Vec::new();
+        for (address, program) in &candidate.pools {
+            if passed.len() == self.spec.pools_per_token_max as usize {
+                break;
+            }
+            let instrument = MarketRef {
+                venue: venue(*program).into(),
+                kind: MarketKind::Amm,
+                symbol: address.to_string(),
+            };
+            match self.deep(chain, &instrument).await {
+                Ok(pool) => passed.push(pool),
+                Err(reason) => reasons.push(format!("{instrument}: {reason}")),
+            }
+        }
+        let opening = passed.iter().any(|p| opens(p.program));
+        let closing = passed
+            .iter()
+            .any(|p| cycle::closes(p.program, p.base.mint == self.settlement));
+        if passed.len() >= 2 && opening && closing {
+            Ok(passed)
+        } else {
+            Err(format!(
+                "{} of {} pools pass, opening {opening}, closing {closing}; {}",
+                passed.len(),
+                candidate.pools.len(),
+                reasons.join("; ")
+            ))
+        }
+    }
+
+    /// The pool `instrument` names, if it reads, quotes, and loses at most
+    /// the spec's bound buying the depth probe and selling it back.
+    async fn deep(&self, chain: &dyn ChainClient, instrument: &MarketRef) -> Result<Pool, String> {
+        let pool = Pool::read(chain, instrument)
+            .await
+            .map_err(|e| e.to_string())?;
+        let state = State::read(chain, &pool).await.map_err(|e| e.to_string())?;
+        let settlement_is_base = pool.base.mint == self.settlement;
+        let (buy, sell) = if settlement_is_base {
+            (Direction::BaseIn, Direction::QuoteIn)
+        } else {
+            (Direction::QuoteIn, Direction::BaseIn)
+        };
+        let probe = self.spec.depth_probe_lamports;
+        let bought = state.quote(&pool.address, buy, Mode::ExactIn, probe)?;
+        let sold = state.quote(&pool.address, sell, Mode::ExactIn, bought.amount_out)?;
+        let loss_bps =
+            u128::from(probe.saturating_sub(sold.amount_out)) * 10_000 / u128::from(probe);
+        if loss_bps > u128::from(self.spec.round_trip_loss_bps_max) {
+            return Err(format!("the probe loses {loss_bps} bps round trip"));
+        }
+        Ok(pool)
+    }
+
+    /// Watch `token`'s `pools`, evicting the least recently seen token if
+    /// the list is full.
+    fn promote(&mut self, token: Pubkey, pools: Vec<Pool>, now: Instant) -> Result<(), String> {
+        assert!(pools.len() >= 2, "a watched token has a cycle's two pools");
+        let mut list = self.list.write().expect("watch list never poisoned");
+        if list.tokens.len() >= self.spec.tokens_max as usize {
+            let oldest = list
+                .tokens
+                .values()
+                .min_by_key(|t| t.last_seen)
+                .map(|t| t.mint)
+                .expect("a full list has an oldest");
+            unwatch(&mut list, self.watch.as_ref(), &oldest);
+        }
+        for pool in &pools {
+            self.watch.add(pool.address)?;
+            list.pools.insert(pool.address, token);
+        }
+        list.tokens.insert(
+            token,
+            WatchedToken {
+                mint: token,
+                pools,
+                last_seen: now,
+            },
+        );
+        assert!(list.tokens.len() <= self.spec.tokens_max as usize);
+        Ok(())
+    }
+
+    /// Unwatch every token unseen for the spec's idle period. Returns how
+    /// many left.
+    pub fn evict_idle(&mut self, now: Instant) -> usize {
+        let idle = Duration::from_secs(self.spec.idle_seconds_max);
+        let mut list = self.list.write().expect("watch list never poisoned");
+        let stale: Vec<Pubkey> = list
+            .tokens
+            .values()
+            .filter(|t| now.duration_since(t.last_seen) >= idle)
+            .map(|t| t.mint)
+            .collect();
+        for token in &stale {
+            unwatch(&mut list, self.watch.as_ref(), token);
+        }
+        self.candidates
+            .retain(|_, c| now.duration_since(c.last_seen) < idle);
+        stale.len()
+    }
+}
+
+fn unwatch(list: &mut Watchlist, watch: &dyn Watching, token: &Pubkey) {
+    if let Some(watched) = list.tokens.remove(token) {
+        for pool in &watched.pools {
+            watch.remove(&pool.address);
+            list.pools.remove(&pool.address);
+        }
+    }
+}
+
+/// The mint extensions a cycle's token may carry: metadata and the
+/// harmless account flags. Anything else (a transfer fee, which leaves the
+/// exit selling more than arrived; a hook; a permanent delegate; frozen or
+/// non-transferable accounts; confidential transfers; scaled amounts) is
+/// refused: the cycle buys and sells an exact amount it must hold whole.
+const HARMLESS_EXTENSIONS: [mtx_kit::token::Extension; 5] = [
+    mtx_kit::token::Extension::MetadataPointer,
+    mtx_kit::token::Extension::TokenMetadata,
+    mtx_kit::token::Extension::ImmutableOwner,
+    mtx_kit::token::Extension::MintCloseAuthority,
+    mtx_kit::token::Extension::MemoTransfer,
+];
+
+/// Refused unless `mint` is a plain mint: SPL Token, or Token-2022 with
+/// only [`HARMLESS_EXTENSIONS`], and no freeze authority either way.
+async fn plain_unfreezable(chain: &dyn ChainClient, mint: &Pubkey) -> Result<(), String> {
+    let account = chain
+        .get_account(mint)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("no mint at its address")?;
+    let decoded =
+        mtx_kit::token::Mint::decode(&account.owner, &account.data).map_err(|e| e.to_string())?;
+    if let Some(extension) = decoded
+        .extensions
+        .iter()
+        .find(|e| !HARMLESS_EXTENSIONS.contains(e))
+    {
+        return Err(format!("the mint carries {extension:?}"));
+    }
+    let tag = account
+        .data
+        .get(FREEZE_AUTHORITY_TAG)
+        .ok_or("a short mint")?;
+    if tag != [0, 0, 0, 0] {
+        return Err("the mint has a freeze authority".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use mtx_kit::chain::ChainClient as _;
+
+    use super::*;
+    use crate::venue::amm::tests::pumpswap_chain;
+
+    const WSOL: Pubkey = solana_pubkey::pubkey!("So11111111111111111111111111111111111111112");
+
+    #[derive(Default)]
+    struct Recorded(Mutex<Vec<(bool, Pubkey)>>);
+
+    impl Watching for Recorded {
+        fn add(&self, address: Pubkey) -> Result<(), String> {
+            self.0.lock().unwrap().push((true, address));
+            Ok(())
+        }
+        fn remove(&self, address: &Pubkey) {
+            self.0.lock().unwrap().push((false, *address));
+        }
+    }
+
+    fn spec() -> ReactiveSpec {
+        ReactiveSpec {
+            venues: vec![],
+            tokens_max: 1,
+            pools_per_token_max: 4,
+            depth_probe_lamports: 10_000_000,
+            round_trip_loss_bps_max: 500,
+            idle_seconds_max: 60,
+            bid_bps_of_surplus: 500,
+            bid_lamports_max: 200_000,
+            sends_per_minute_max: 6,
+            candidates_per_slot_max: 32,
+        }
+    }
+
+    /// The fixture PumpSwap pool, and a second pool of the same token: the
+    /// same account at another address.
+    async fn two_pools() -> (
+        Arc<mtx_kit::chain::mock::MockChainClient>,
+        Pubkey,
+        [Sighting; 2],
+    ) {
+        let (chain, instrument) = pumpswap_chain();
+        let first: Pubkey = instrument.symbol.parse().unwrap();
+        let account = chain.get_account(&first).await.unwrap().unwrap();
+        let second = Pubkey::new_unique();
+        chain.set_account(second, account.clone());
+        let decoded = pump::Pool::decode(&account.data).unwrap();
+        assert_eq!(decoded.quote_mint, WSOL, "a SOL-quoted pool");
+        let sighting = |address: Pubkey| Sighting {
+            slot: 1,
+            program: pump::PROGRAM_ID.to_bytes(),
+            address: address.to_bytes(),
+            data: account.data.clone(),
+        };
+        (
+            chain,
+            decoded.base_mint,
+            [sighting(first), sighting(second)],
+        )
+    }
+
+    #[test]
+    fn programs_cover_each_venue_with_its_pool_lengths() {
+        let watched = programs(&spec());
+        assert_eq!(watched.len(), mtx_core::reactive::VENUES.len());
+        assert!(watched.iter().all(|w| w.bytes_min <= w.bytes_max));
+        let mut one = spec();
+        one.venues = vec!["meteora-dlmm".into()];
+        assert_eq!(programs(&one)[0].bytes_min, dlmm::LB_PAIR_BYTES);
+    }
+
+    #[tokio::test]
+    async fn a_token_with_two_deep_pools_is_watched_then_evicted_when_idle() {
+        let (chain, token, sightings) = two_pools().await;
+        let recorded = Arc::new(Recorded::default());
+        let mut discovery = Discovery::new(spec(), WSOL, recorded.clone());
+        let now = Instant::now();
+        discovery.absorb(&sightings[..1], now);
+        assert!(discovery.due(now).is_empty(), "one pool is no cycle");
+        discovery.absorb(&sightings[1..], now);
+        assert_eq!(discovery.due(now), vec![token]);
+        discovery
+            .judge(&*chain, token, now)
+            .await
+            .expect("judged deep");
+        let list = discovery.list();
+        assert_eq!(list.read().unwrap().len(), 1);
+        assert_eq!(list.read().unwrap().pools(), 2);
+        let first = Pubkey::new_from_array(sightings[0].address);
+        assert_eq!(list.read().unwrap().token_of(&first).unwrap().mint, token);
+        assert_eq!(
+            recorded
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(add, _)| *add)
+                .count(),
+            2
+        );
+        assert!(
+            discovery.due(now).is_empty(),
+            "a watched token isn't judged again"
+        );
+        let later = now + Duration::from_secs(61);
+        assert_eq!(discovery.evict_idle(later), 1);
+        assert!(list.read().unwrap().is_empty());
+        assert_eq!(
+            recorded
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(add, _)| !*add)
+                .count(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn a_freezable_mint_or_a_thin_probe_is_refused_and_not_rejudged_soon() {
+        let (chain, token, sightings) = two_pools().await;
+        let mut thin = spec();
+        thin.round_trip_loss_bps_max = 1;
+        thin.depth_probe_lamports = 1_000_000_000_000;
+        let mut discovery = Discovery::new(thin, WSOL, Arc::new(Recorded::default()));
+        let now = Instant::now();
+        discovery.absorb(&sightings, now);
+        assert!(
+            discovery.judge(&*chain, token, now).await.is_err(),
+            "too thin"
+        );
+        assert!(discovery.due(now).is_empty(), "refused recently");
+        assert_eq!(discovery.due(now + REJUDGE_AFTER), vec![token]);
+        let mut mint = chain.get_account(&token).await.unwrap().unwrap();
+        mint.data[46] = 1;
+        chain.set_account(token, mint);
+        let mut discovery = Discovery::new(spec(), WSOL, Arc::new(Recorded::default()));
+        discovery.absorb(&sightings, now);
+        let refused = discovery.judge(&*chain, token, now).await.unwrap_err();
+        assert!(refused.contains("freeze authority"), "{refused}");
+    }
+
+    fn token(mint: Pubkey) -> crate::venue::amm::Token {
+        crate::venue::amm::Token {
+            mint,
+            token_program: mtx_kit::token::TOKEN_PROGRAM_ID,
+            vault: Pubkey::new_unique(),
+            asset: mtx_core::Asset::new(mint.to_string(), "T".to_string(), 6).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_full_list_evicts_its_least_recently_seen_token_and_candidates_stay_bounded() {
+        let mut discovery = Discovery::new(spec(), WSOL, Arc::new(Recorded::default()));
+        let now = Instant::now();
+        let pool = |seed: u8| Pool {
+            instrument: MarketRef {
+                venue: "pump".into(),
+                kind: MarketKind::Amm,
+                symbol: String::new(),
+            },
+            address: Pubkey::new_from_array([seed; 32]),
+            program: Program::PumpSwap,
+            base: token(Pubkey::new_unique()),
+            quote: token(WSOL),
+        };
+        let (a, b) = (Pubkey::new_unique(), Pubkey::new_unique());
+        discovery.promote(a, vec![pool(1), pool(2)], now).unwrap();
+        discovery
+            .promote(b, vec![pool(3), pool(4)], now + Duration::from_secs(1))
+            .unwrap();
+        let list = discovery.list();
+        let list = list.read().unwrap();
+        assert_eq!(list.len(), 1, "tokens_max is one");
+        assert!(list.token_of(&Pubkey::new_from_array([3; 32])).is_some());
+        assert!(list.token_of(&Pubkey::new_from_array([1; 32])).is_none());
+        let unknown = Sighting {
+            slot: 1,
+            program: [9; 32],
+            address: [9; 32],
+            data: vec![0; 300],
+        };
+        drop(list);
+        discovery.absorb(&[unknown], now);
+        assert!(
+            discovery.candidates.is_empty(),
+            "not a pool of a discovery venue"
+        );
+    }
+}

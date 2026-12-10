@@ -162,6 +162,7 @@ impl GeyserPlugin for MtxGeyser {
                 ));
             };
             let feed = self.feed()?;
+            feed.sight(account.owner, account.pubkey, slot, account.data);
             if !feed.watches(account.pubkey) {
                 return Ok(());
             }

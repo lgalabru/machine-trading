@@ -1,0 +1,587 @@
+//! The reactive desk: on a swap through a watched pool, seen in the deshred
+//! feed before it runs, the best cycle its token offers on the state it
+//! leaves, sent at once.
+//!
+//! For each pending swap the desk reads the token's pools at the node's
+//! newest bank, applies the swap to its own pool's copy (the predictor's
+//! [`super::super::pending::amm::apply`]), and sizes every ordered pair of
+//! pools as a cycle ([`super::cycle::best`]). The best that clears the
+//! round trip's profit floor after its fee and bid is built as one
+//! transaction: the entry pool's token accounts created if missing, the
+//! entry buying an exact amount of the token, the exit selling exactly that
+//! with its minimum return set to input, fee, bid and floor, and the
+//! token's account closed again if this transaction created it, so the
+//! rent comes back in the same transaction. It isn't simulated (the bank
+//! hasn't run the trigger yet); the risk authority admits its fee, and the
+//! leader-aware sender sends it to the leaders now producing.
+//!
+//! Every decision is logged as evidence: the trigger, the cycle, the bid,
+//! the leaders, and what became of the send.
+
+use std::{
+    collections::VecDeque,
+    sync::{Arc, RwLock},
+    time::{Duration, Instant},
+};
+
+use mtx_core::{
+    pending::{Intent, Pending},
+    reactive::ReactiveSpec,
+    roundtrip::{Bounds, Policy},
+};
+use mtx_kit::chain::{
+    ChainClient, TransactionPlan,
+    tx::{Simulation, SubmissionContext},
+};
+use solana_keypair::Keypair;
+use solana_pubkey::Pubkey;
+use solana_signer::Signer;
+use solana_transaction::{AccountMeta, Instruction};
+
+use super::{
+    cycle::{self, Cycle, Leg},
+    discovery::{Discovery, Watchlist},
+};
+use crate::venue::amm::{Direction, Mode, Pool, PoolSeat, State, SwapOrder};
+
+/// The base fee of a one-signature transaction, in lamports.
+pub const BASE_FEE_LAMPORTS: u64 = 5_000;
+/// Compute units for the compute-budget, token-account create and close
+/// instructions around a cycle's two swaps: an idempotent create is about
+/// 25,000 when it creates, a close about 3,000.
+pub const OVERHEAD_COMPUTE_UNITS: u32 = 40_000;
+/// Pending swaps acted on per deshred read at most: a read carries a few
+/// slots' watched transactions at the busiest.
+pub const PENDING_PER_READ_MAX: usize = 64;
+/// How often discovery drains its sightings and judges candidates.
+pub const DISCOVERY_PASS: Duration = Duration::from_millis(500);
+/// How often idle tokens are evicted.
+pub const EVICT_EVERY: Duration = Duration::from_secs(60);
+/// The longest the desk waits for a deshred arrival before looking at its
+/// strategy's state again.
+pub const ARRIVAL_WAIT: Duration = Duration::from_millis(200);
+/// Sends remembered for the per-minute bound.
+const SENT_REMEMBERED_MAX: usize = mtx_core::reactive::SENDS_PER_MINUTE_MAX as usize;
+/// Both token programs' `CloseAccount` instruction tag.
+const CLOSE_ACCOUNT: u8 = 9;
+
+/// What the desk of one strategy needs.
+pub struct Config {
+    pub name: String,
+    pub spec: ReactiveSpec,
+    pub policy: Policy,
+    pub settlement: Pubkey,
+    /// Where its transactions go: the strategy's risk-admitted chain.
+    pub sends: Arc<dyn ChainClient>,
+    /// Where it reads pools and the wallet: the node's newest bank.
+    pub reads: Arc<dyn ChainClient>,
+    pub keypair: Arc<Keypair>,
+    pub watch: Arc<super::super::feed::Watch>,
+    pub registry: Arc<super::super::pending::Registry>,
+    /// The leaders now in reach, for evidence.
+    pub leaders: Option<super::super::roundtrip::LeaderSource>,
+    /// Whether the strategy runs: `None` once it is gone.
+    pub running: Arc<dyn Fn() -> Option<bool> + Send + Sync>,
+}
+
+/// The desk running for each strategy, by name: a strategy started again
+/// (upgraded, its mandate replaced) gets one desk, never two.
+static DESKS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, tokio::task::AbortHandle>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Start `config`'s desk, stopping the one its strategy had before.
+pub fn spawn(config: Config) {
+    let name = config.name.clone();
+    let handle = tokio::spawn(run(config)).abort_handle();
+    let mut desks = DESKS.lock().expect("desks never poisoned");
+    if let Some(previous) = desks.insert(name, handle) {
+        previous.abort();
+    }
+    assert!(
+        desks.len() <= super::super::MARKETS_MAX,
+        "a desk a strategy, bounded"
+    );
+}
+
+/// Run discovery and the desk until the strategy is gone.
+pub async fn run(config: Config) {
+    let programs = super::discovery::programs(&config.spec);
+    if let Err(error) = config.watch.sightings.watch(&programs) {
+        tracing::error!(strategy = %config.name, %error, "reactive discovery can't watch its venues");
+        return;
+    }
+    let discovery = Discovery::new(config.spec.clone(), config.settlement, config.watch.clone());
+    let list = discovery.list();
+    let config = Arc::new(config);
+    let discovering = tokio::spawn(discover(config.clone(), discovery));
+    react(config, list).await;
+    discovering.abort();
+}
+
+async fn discover(config: Arc<Config>, mut discovery: Discovery) {
+    let mut cursor = None;
+    let mut evicted_at = Instant::now();
+    loop {
+        tokio::time::sleep(DISCOVERY_PASS).await;
+        if (config.running)().is_none() {
+            return;
+        }
+        let (read, next) = config.watch.sightings.since(cursor);
+        cursor = Some(next);
+        let now = Instant::now();
+        if read.missed > 0 {
+            tracing::warn!(strategy = %config.name, missed = read.missed, "reactive discovery fell behind its sightings");
+        }
+        discovery.absorb(&read.sightings, now);
+        for token in discovery.due(now) {
+            match discovery.judge(config.reads.as_ref(), token, now).await {
+                Ok(()) => tracing::info!(strategy = %config.name, %token,
+                    counter.mtx_reactive_tokens_watched = 1_u64, "a token joined the reactive watch list"),
+                Err(reason) => tracing::debug!(strategy = %config.name, %token, %reason,
+                    "a token was refused by reactive discovery"),
+            }
+        }
+        if now.duration_since(evicted_at) >= EVICT_EVERY {
+            let evicted = discovery.evict_idle(now);
+            evicted_at = now;
+            let list = discovery.list();
+            let list = list.read().expect("watch list never poisoned");
+            tracing::info!(strategy = %config.name, evicted, tokens = list.len(), pools = list.pools(),
+                sightings_dropped = config.watch.sightings.dropped(), "reactive watch list");
+        }
+    }
+}
+
+/// The per-slot and per-minute bounds on the desk's work.
+struct Budget {
+    slot: u64,
+    candidates: u32,
+    sent: VecDeque<Instant>,
+}
+
+impl Budget {
+    /// Whether one more candidate of `slot` fits the spec's per-slot bound.
+    fn candidate(&mut self, slot: u64, spec: &ReactiveSpec) -> bool {
+        if slot > self.slot {
+            self.slot = slot;
+            self.candidates = 0;
+        }
+        if slot < self.slot || self.candidates >= spec.candidates_per_slot_max {
+            return false;
+        }
+        self.candidates += 1;
+        true
+    }
+
+    /// Whether one more send fits the spec's per-minute bound, counted if so.
+    fn send(&mut self, now: Instant, spec: &ReactiveSpec) -> bool {
+        while self
+            .sent
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= Duration::from_secs(60))
+        {
+            self.sent.pop_front();
+        }
+        if self.sent.len() >= spec.sends_per_minute_max as usize {
+            return false;
+        }
+        self.sent.push_back(now);
+        assert!(self.sent.len() <= SENT_REMEMBERED_MAX);
+        true
+    }
+}
+
+async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
+    let mut cursor = None;
+    let mut budget = Budget {
+        slot: 0,
+        candidates: 0,
+        sent: VecDeque::with_capacity(SENT_REMEMBERED_MAX),
+    };
+    let signer = config.keypair.pubkey();
+    loop {
+        let arrived = tokio::time::timeout(ARRIVAL_WAIT, config.watch.deshreds.arrival()).await;
+        match (config.running)() {
+            None => return,
+            Some(false) => continue,
+            Some(true) => {}
+        }
+        if arrived.is_err() && cursor.is_some() {
+            continue;
+        }
+        let (read, next) = config.watch.deshreds.since(cursor);
+        cursor = Some(next);
+        let seen_at = Instant::now();
+        let pending = config.registry.decode(&read.transactions);
+        let swaps: Vec<&Pending> = pending
+            .iter()
+            .filter(|p| matches!(p.intent, Intent::Swap(_)))
+            // Our own transactions come back through the feed too.
+            .filter(|p| {
+                read.transactions
+                    .iter()
+                    .find(|t| t.signature == p.signature)
+                    .is_none_or(|t| t.account_keys.first() != Some(&signer.to_bytes()))
+            })
+            .take(PENDING_PER_READ_MAX)
+            .collect();
+        for pending in swaps {
+            let Intent::Swap(swap) = &pending.intent else {
+                unreachable!("filtered to swaps")
+            };
+            let pool = Pubkey::new_from_array(swap.pool);
+            let Some(token) = list
+                .read()
+                .expect("watch list never poisoned")
+                .token_of(&pool)
+                .cloned()
+            else {
+                continue;
+            };
+            if !budget.candidate(pending.slot, &config.spec) {
+                continue;
+            }
+            let decision = decide(&config, &token.pools, pool, swap, seen_at).await;
+            act(&config, &mut budget, pending, token.mint, decision, seen_at).await;
+        }
+    }
+}
+
+/// A cycle worth sending, with its pools and the states it was sized on.
+struct Decision {
+    entry: Pool,
+    exit: Pool,
+    entry_state: State,
+    exit_state: State,
+    cycle: Cycle,
+    bid_lamports: u64,
+    return_min: u64,
+    available: u64,
+    token_account_exists: bool,
+}
+
+/// The best cycle `swap` through `trigger` leaves among `pools`, priced and
+/// bounded, or why there is none.
+async fn decide(
+    config: &Config,
+    pools: &[Pool],
+    trigger: Pubkey,
+    swap: &mtx_core::pending::Swap,
+    seen_at: Instant,
+) -> Result<Decision, String> {
+    assert!(pools.len() >= 2, "a watched token has two pools");
+    let wallet = config.keypair.pubkey();
+    let reads = config.reads.as_ref();
+    let token = pools
+        .iter()
+        .find(|p| p.address == trigger)
+        .map(|p| {
+            if p.base.mint == config.settlement {
+                p.quote.clone()
+            } else {
+                p.base.clone()
+            }
+        })
+        .ok_or("the trigger isn't one of its token's pools")?;
+    let token_account =
+        mtx_kit::token::associated_token_address(&wallet, &token.mint, &token.token_program);
+    let states = futures_util::future::join_all(pools.iter().map(|pool| State::read(reads, pool)));
+    let (states, available, token_account) = tokio::join!(
+        states,
+        mtx_kit::chain::token::owned_amount(reads, &wallet, &config.settlement),
+        reads.get_account(&token_account),
+    );
+    let available = available.map_err(|e| e.to_string())?;
+    let token_account_exists = token_account.map_err(|e| e.to_string())?.is_some();
+    let mut states: Vec<State> = states
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    let at = pools
+        .iter()
+        .position(|p| p.address == trigger)
+        .expect("found above");
+    super::super::pending::amm::apply(&pools[at], &mut states[at], swap)
+        .ok_or("the pending swap wouldn't execute on the pool's state")?;
+    let budget = config.policy.input_atoms_max.min(available);
+    let mut best: Option<(usize, usize, Cycle)> = None;
+    for entry in 0..pools.len() {
+        for exit in 0..pools.len() {
+            if entry == exit {
+                continue;
+            }
+            let leg = |i: usize| Leg {
+                pool: &pools[i],
+                state: &states[i],
+                settlement_is_base: pools[i].base.mint == config.settlement,
+            };
+            if let Some(found) = cycle::best(leg(entry), leg(exit), budget)
+                && best
+                    .as_ref()
+                    .is_none_or(|(_, _, b)| found.gross() > b.gross())
+            {
+                best = Some((entry, exit, found));
+            }
+        }
+    }
+    let (entry, exit, cycle) = best.ok_or("no cycle makes money before fees")?;
+    let floor = BASE_FEE_LAMPORTS
+        .checked_add(config.policy.profit_atoms_min)
+        .expect("bounded policy amounts");
+    let surplus = cycle
+        .gross()
+        .checked_sub(floor)
+        .filter(|s| *s > 0)
+        .ok_or_else(|| format!("gross {} under the floor {floor}", cycle.gross()))?;
+    let bid_lamports = config.spec.bid(surplus);
+    let cost = BASE_FEE_LAMPORTS + bid_lamports;
+    if cost > config.policy.cost_atoms_max {
+        return Err(format!(
+            "cost {cost} past the policy's {}",
+            config.policy.cost_atoms_max
+        ));
+    }
+    let return_min = cycle.input_atoms + cost + config.policy.profit_atoms_min;
+    assert!(
+        return_min <= cycle.return_atoms,
+        "the surplus covers the bid"
+    );
+    let mut policy = config.policy.clone();
+    policy.cost_atoms_max = cost;
+    let quoted_ms = super::super::roundtrip::now_ms()?
+        .saturating_sub(u64::try_from(seen_at.elapsed().as_millis()).unwrap_or(u64::MAX));
+    policy.check(
+        Bounds {
+            input_atoms_max: cycle.input_atoms,
+            intermediate_atoms: cycle.intermediate_atoms,
+            return_atoms_min: return_min,
+        },
+        available,
+        quoted_ms,
+        super::super::roundtrip::now_ms()?,
+    )?;
+    Ok(Decision {
+        entry: pools[entry].clone(),
+        exit: pools[exit].clone(),
+        entry_state: states[entry].clone(),
+        exit_state: states[exit].clone(),
+        cycle,
+        bid_lamports,
+        return_min,
+        available,
+        token_account_exists,
+    })
+}
+
+/// Send `decision` if the bounds allow, and log what happened as evidence.
+async fn act(
+    config: &Config,
+    budget: &mut Budget,
+    pending: &Pending,
+    token: Pubkey,
+    decision: Result<Decision, String>,
+    seen_at: Instant,
+) {
+    let trigger = solana_transaction::Signature::from(pending.signature).to_string();
+    let leaders = config.leaders.as_ref().and_then(|leaders| leaders());
+    let (current, next) = leaders
+        .as_ref()
+        .map(|context| {
+            let ingress = |slot| context.ingress_at(slot).map(|i| format!("{i:?}"));
+            (ingress(context.feed_slot), ingress(context.feed_slot + 1))
+        })
+        .unwrap_or((None, None));
+    let decision = match decision {
+        Ok(decision) => decision,
+        Err(reason) => {
+            tracing::debug!(strategy = %config.name, trigger, trigger_slot = pending.slot,
+                %token, %reason, "reactive candidate refused");
+            return;
+        }
+    };
+    let decided_us = u64::try_from(seen_at.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let sendable = budget.send(Instant::now(), &config.spec);
+    let outcome = if sendable {
+        match send(config, &decision).await {
+            Ok(signature) => format!("sent {signature}"),
+            Err(reason) => format!("not sent: {reason}"),
+        }
+    } else {
+        "not sent: the per-minute send bound".to_string()
+    };
+    let send_us = u64::try_from(seen_at.elapsed().as_micros()).unwrap_or(u64::MAX);
+    tracing::info!(strategy = %config.name, counter.mtx_reactive_decisions = 1_u64,
+        trigger, trigger_slot = pending.slot, %token,
+        entry = %decision.entry.instrument, exit = %decision.exit.instrument,
+        intermediate_atoms = decision.cycle.intermediate_atoms,
+        input_atoms = decision.cycle.input_atoms, return_atoms = decision.cycle.return_atoms,
+        return_min = decision.return_min, gross = decision.cycle.gross(),
+        bid_lamports = decision.bid_lamports, available = decision.available,
+        feed_slot = leaders.as_ref().map(|l| l.feed_slot), current_ingress = current,
+        next_ingress = next, decided_us, send_us, outcome, "reactive cycle");
+}
+
+/// Build, sign and send `decision`'s transaction through the strategy's
+/// chain. Returns its signature.
+async fn send(config: &Config, decision: &Decision) -> Result<String, String> {
+    let wallet = config.keypair.pubkey();
+    let seat = |pool: &Pool| {
+        PoolSeat::new(
+            pool.clone(),
+            config.sends.clone(),
+            Keypair::try_from(config.keypair.to_bytes().as_slice()).expect("a keypair's own bytes"),
+        )
+    };
+    let entry_settlement_is_base = decision.entry.base.mint == config.settlement;
+    let exit_settlement_is_base = decision.exit.base.mint == config.settlement;
+    let entry_order = SwapOrder {
+        direction: if entry_settlement_is_base {
+            Direction::BaseIn
+        } else {
+            Direction::QuoteIn
+        },
+        mode: Mode::ExactOut,
+        amount: decision.cycle.intermediate_atoms,
+        other_amount_threshold: decision.cycle.input_atoms,
+    };
+    let exit_order = SwapOrder {
+        direction: if exit_settlement_is_base {
+            Direction::QuoteIn
+        } else {
+            Direction::BaseIn
+        },
+        mode: Mode::ExactIn,
+        amount: decision.cycle.intermediate_atoms,
+        other_amount_threshold: decision.return_min,
+    };
+    let entry = seat(&decision.entry).swap_instructions(
+        &decision.entry_state,
+        &entry_order,
+        &decision.cycle.entry,
+    )?;
+    let exit = seat(&decision.exit).swap_instructions(
+        &decision.exit_state,
+        &exit_order,
+        &decision.cycle.exit,
+    )?;
+    let swap_of = |built: &[Instruction]| {
+        built
+            .last()
+            .cloned()
+            .ok_or_else(|| "a swap builds its swap last".to_string())
+    };
+    let mut instructions: Vec<Instruction> = entry[..entry.len() - 1].to_vec();
+    instructions.push(swap_of(&entry)?);
+    instructions.push(swap_of(&exit)?);
+    if !decision.token_account_exists {
+        let token = if entry_settlement_is_base {
+            &decision.entry.quote
+        } else {
+            &decision.entry.base
+        };
+        let account =
+            mtx_kit::token::associated_token_address(&wallet, &token.mint, &token.token_program);
+        instructions.push(close_account(token.token_program, account, wallet));
+    }
+    let compute_unit_limit = decision.entry.program.compute_unit_limit()
+        + decision.exit.program.compute_unit_limit()
+        + OVERHEAD_COMPUTE_UNITS;
+    let price =
+        mtx_kit::chain::tx::price_for_priority_fee(0, compute_unit_limit, decision.bid_lamports)
+            .map_err(str::to_string)?;
+    let now = Instant::now();
+    let plan = TransactionPlan {
+        labels: vec![format!(
+            "reactive cycle {} -> {}",
+            decision.entry.instrument, decision.exit.instrument
+        )],
+        submission_context: Some(SubmissionContext {
+            fee_lamports_max: Some(BASE_FEE_LAMPORTS + decision.bid_lamports),
+            priority_fee_lamports_max: Some(decision.bid_lamports),
+            quote_started: now,
+            timing: Default::default(),
+            broadcast_until: now + Duration::from_millis(config.policy.quote_age_ms_max),
+            only_route: None,
+            priority_tip_lamports: None,
+            bundle_tip_lamports: None,
+            simulation: Simulation::SkippedForPredictedState,
+        }),
+        instructions,
+        compute_unit_limit,
+        compute_unit_price: (price > 0).then_some(price),
+        lookup_tables: Vec::new(),
+    };
+    crate::venue::send_plan(config.sends.as_ref(), &config.keypair, &plan)
+        .await
+        .map(|signature| signature.to_string())
+}
+
+/// `CloseAccount` of `program` (SPL Token or Token-2022, which share the
+/// instruction): `account`'s rent back to `owner`, who signs.
+fn close_account(program: Pubkey, account: Pubkey, owner: Pubkey) -> Instruction {
+    assert!(
+        mtx_kit::token::is_token_program(&program),
+        "a token program closes"
+    );
+    Instruction {
+        program_id: program,
+        accounts: vec![
+            AccountMeta::new(account, false),
+            AccountMeta::new(owner, false),
+            AccountMeta::new_readonly(owner, true),
+        ],
+        data: vec![CLOSE_ACCOUNT],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec() -> ReactiveSpec {
+        ReactiveSpec {
+            venues: vec![],
+            tokens_max: 8,
+            pools_per_token_max: 4,
+            depth_probe_lamports: 100_000_000,
+            round_trip_loss_bps_max: 300,
+            idle_seconds_max: 3_600,
+            bid_bps_of_surplus: 500,
+            bid_lamports_max: 200_000,
+            sends_per_minute_max: 2,
+            candidates_per_slot_max: 3,
+        }
+    }
+
+    #[test]
+    fn the_budget_bounds_candidates_per_slot_and_sends_per_minute() {
+        let spec = spec();
+        let mut budget = Budget {
+            slot: 0,
+            candidates: 0,
+            sent: VecDeque::new(),
+        };
+        assert!((0..3).all(|_| budget.candidate(10, &spec)));
+        assert!(!budget.candidate(10, &spec), "three a slot");
+        assert!(!budget.candidate(9, &spec), "an older slot is stale");
+        assert!(budget.candidate(11, &spec), "a new slot resets");
+        let now = Instant::now();
+        assert!(budget.send(now, &spec) && budget.send(now, &spec));
+        assert!(!budget.send(now, &spec), "two a minute");
+        assert!(
+            budget.send(now + Duration::from_secs(61), &spec),
+            "the window slides"
+        );
+    }
+
+    #[test]
+    fn a_close_returns_the_rent_to_its_signing_owner() {
+        let (account, owner) = (Pubkey::new_unique(), Pubkey::new_unique());
+        let close = close_account(mtx_kit::token::TOKEN_PROGRAM_ID, account, owner);
+        assert_eq!(close.program_id, mtx_kit::token::TOKEN_PROGRAM_ID);
+        assert_eq!(close.data, vec![CLOSE_ACCOUNT]);
+        assert!(close.accounts[2].is_signer && !close.accounts[0].is_signer);
+        assert_eq!(close.accounts[1].pubkey, owner);
+    }
+}

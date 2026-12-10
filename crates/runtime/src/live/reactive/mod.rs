@@ -1,0 +1,16 @@
+//! Same-slot reactive round trips (`docs/rfd/0008-same-slot-reactive-execution.md`):
+//! pools discovered from the plugin's account feed, cycles searched on the
+//! state a pending swap leaves, sent to the leader producing it.
+//!
+//! - [`sightings`]: pool account writes of the discovery venues, kept on
+//!   the validator's thread at the cost of an owner comparison;
+//! - [`discovery`]: tokens paired with the settlement token on several
+//!   venues, judged by their mints and depth, watched within bounds;
+//! - [`cycle`]: the best two-pool cycle through one token, sized exactly;
+//! - [`desk`]: on a pending swap through a watched pool, the cycles its
+//!   token offers on the predicted state, and the send.
+
+pub mod cycle;
+pub mod desk;
+pub mod discovery;
+pub mod sightings;

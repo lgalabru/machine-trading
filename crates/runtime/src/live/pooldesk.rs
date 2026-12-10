@@ -65,6 +65,17 @@ pub fn validate(spec: &PoolsSpec) -> Result<(), String> {
         }
         bundle.validate()?;
     }
+    if let Some(reactive) = &spec.reactive {
+        let Some(policy) = &spec.roundtrip else {
+            return Err("reactive round trips need `roundtrip`".into());
+        };
+        if policy.settlement_mint.as_deref() != Some(&WRAPPED_SOL_MINT.to_string()) {
+            return Err(
+                "reactive round trips settle in WSOL, whose atoms price fees exactly".into(),
+            );
+        }
+        reactive.validate()?;
+    }
     Ok(())
 }
 
@@ -705,6 +716,7 @@ mod tests {
             trigger_bps: 10.0,
             predict_from_deshred: false,
             bundle: None,
+            reactive: None,
         }
     }
 

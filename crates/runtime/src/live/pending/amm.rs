@@ -265,7 +265,11 @@ impl Predictor for AmmPredictor {
 /// `swap` executed on `state`, if the program would execute it: its
 /// direction and base atoms. A swap the quote can't fill, or whose own
 /// slippage bound it breaks, would fail, and leaves the state as it was.
-fn apply(pool: &amm::Pool, state: &mut amm::State, swap: &Swap) -> Option<(amm::Direction, u64)> {
+pub(crate) fn apply(
+    pool: &amm::Pool,
+    state: &mut amm::State,
+    swap: &Swap,
+) -> Option<(amm::Direction, u64)> {
     let direction = direction(swap, pool)?;
     let mode = match swap.exact_in {
         true => amm::Mode::ExactIn,

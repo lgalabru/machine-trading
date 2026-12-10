@@ -41,6 +41,8 @@ pub struct Watch {
     pub tape: super::tape::Tape,
     /// Watched transactions as rebuilt from shreds ([`super::deshred`]).
     pub deshreds: super::deshred::Deshreds,
+    /// Pool accounts of the discovery venues ([`super::reactive::sightings`]).
+    pub sightings: super::reactive::sightings::Sightings,
 }
 
 impl Watch {
@@ -54,6 +56,7 @@ impl Watch {
             addresses: RwLock::new(addresses),
             tape: super::tape::Tape::default(),
             deshreds: super::deshred::Deshreds::default(),
+            sightings: super::reactive::sightings::Sightings::default(),
         }
     }
 
@@ -71,6 +74,14 @@ impl Watch {
         }
         addresses.insert(address);
         Ok(())
+    }
+
+    /// Stop watching one account: a discovered pool evicted.
+    pub fn remove(&self, address: &Address) {
+        self.addresses
+            .write()
+            .expect("the watch lock is never held across a panic")
+            .remove(address);
     }
 
     /// Whether `address` is watched. Anything that isn't 32 bytes isn't.
@@ -284,6 +295,12 @@ impl FeedSender {
     /// Whether a write to `address` is worth copying.
     pub fn watches(&self, address: &[u8]) -> bool {
         self.watch.has(address)
+    }
+
+    /// An account write offered to discovery: kept only if it is a pool of
+    /// a watched venue ([`super::reactive::sightings::Sightings::offer`]).
+    pub fn sight(&self, owner: &[u8], address: &[u8], slot: u64, data: &[u8]) {
+        self.watch.sightings.offer(owner, address, slot, data);
     }
 
     /// A transaction rebuilt from shreds: kept, and its slot's clock noted,

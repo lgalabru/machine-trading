@@ -1039,6 +1039,35 @@ impl Ctx {
                 };
             Some(guard)
         };
+        if let (false, Some(reactive), Some(policy)) =
+            (spec.shadow, &pools_spec.reactive, &pools_spec.roundtrip)
+        {
+            let settlement = super::roundtrip::Pair::of(policy)?.settlement;
+            let stats = Arc::downgrade(&strategy.stats);
+            let leaders = self
+                .tpu
+                .clone()
+                .map(|tpu| -> super::roundtrip::LeaderSource {
+                    Arc::new(move || tpu.leader_context())
+                });
+            super::reactive::desk::spawn(super::reactive::desk::Config {
+                name: spec.name.clone(),
+                spec: (**reactive).clone(),
+                policy: (**policy).clone(),
+                settlement,
+                sends: sends.clone(),
+                reads: state_reads.clone(),
+                keypair: strategy.keypair.clone(),
+                watch: self.shared.watch.clone(),
+                registry: self.shared.pending.clone(),
+                leaders,
+                running: Arc::new(move || {
+                    stats
+                        .upgrade()
+                        .map(|stats| lock(&stats).life.state() == StrategyState::Running)
+                }),
+            });
+        }
         bot::start_pools(bot::PoolBotSpec {
             guard,
             lookup_tables,
@@ -4378,6 +4407,7 @@ mod tests {
             trigger_bps: 10.0,
             predict_from_deshred: false,
             bundle: None,
+            reactive: None,
         }));
         spec
     }
