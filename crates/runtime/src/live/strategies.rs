@@ -1057,6 +1057,7 @@ impl Ctx {
                 settlement,
                 sends: sends.clone(),
                 reads: state_reads.clone(),
+                fresh: fresh.clone(),
                 keypair: strategy.keypair.clone(),
                 watch: self.shared.watch.clone(),
                 registry: self.shared.pending.clone(),

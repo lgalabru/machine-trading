@@ -79,6 +79,9 @@ pub struct Config {
     pub sends: Arc<dyn ChainClient>,
     /// Where it reads pools and the wallet: the node's newest bank.
     pub reads: Arc<dyn ChainClient>,
+    /// The newest slot `reads` answered from: whether the bank read already
+    /// ran a pending swap's slot.
+    pub fresh: mtx_kit::chain::FreshReads,
     pub keypair: Arc<Keypair>,
     pub watch: Arc<super::super::feed::Watch>,
     pub registry: Arc<super::super::pending::Registry>,
@@ -213,7 +216,15 @@ struct Tally {
     /// Cycles sent, and cycles not sent (bounds, admission, build).
     sent: u64,
     not_sent: u64,
+    /// The other refusals by the start of their reason, digits dropped.
+    reasons: std::collections::BTreeMap<String, u64>,
 }
+
+/// Distinct other-refusal reasons a minute's tally keeps: the rest count
+/// in `refused` alone.
+const REASONS_MAX: usize = 8;
+/// The characters of a reason kept as its key.
+const REASON_CHARS_MAX: usize = 48;
 
 impl Tally {
     fn refusal(&mut self, reason: &str) {
@@ -223,6 +234,15 @@ impl Tally {
             self.under_floor += 1;
         } else {
             self.refused += 1;
+            let key: String = reason
+                .chars()
+                .filter(|c| !c.is_ascii_digit())
+                .take(REASON_CHARS_MAX)
+                .collect();
+            if self.reasons.len() < REASONS_MAX || self.reasons.contains_key(&key) {
+                *self.reasons.entry(key).or_default() += 1;
+            }
+            assert!(self.reasons.len() <= REASONS_MAX);
         }
     }
 }
@@ -247,7 +267,8 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
         if tallied_at.elapsed() >= EVICT_EVERY {
             tracing::info!(strategy = %config.name, swaps = tally.swaps, over_budget = tally.over_budget,
                 no_cycle = tally.no_cycle, under_floor = tally.under_floor, refused = tally.refused,
-                sent = tally.sent, not_sent = tally.not_sent, "reactive desk minute");
+                sent = tally.sent, not_sent = tally.not_sent, reasons = ?tally.reasons,
+                "reactive desk minute");
             tally = Tally::default();
             tallied_at = Instant::now();
         }
@@ -288,7 +309,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
                 tally.over_budget += 1;
                 continue;
             }
-            let decision = decide(&config, &token.pools, pool, swap, seen_at).await;
+            let decision = decide(&config, &token.pools, pool, (pending.slot, swap), seen_at).await;
             if let Err(reason) = &decision {
                 tally.refusal(reason);
             }
@@ -312,6 +333,10 @@ struct Decision {
     return_min: u64,
     available: u64,
     token_account_exists: bool,
+    /// The bank the pools were read at, and whether the pending swap was
+    /// applied to it (only to a bank older than its slot).
+    bank_slot: u64,
+    applied: bool,
 }
 
 /// The best cycle `swap` through `trigger` leaves among `pools`, priced and
@@ -320,7 +345,7 @@ async fn decide(
     config: &Config,
     pools: &[Pool],
     trigger: Pubkey,
-    swap: &mtx_core::pending::Swap,
+    (slot, swap): (u64, &mtx_core::pending::Swap),
     seen_at: Instant,
 ) -> Result<Decision, String> {
     assert!(pools.len() >= 2, "a watched token has two pools");
@@ -355,8 +380,14 @@ async fn decide(
         .iter()
         .position(|p| p.address == trigger)
         .expect("found above");
-    super::super::pending::amm::apply(&pools[at], &mut states[at], swap)
-        .ok_or("the pending swap wouldn't execute on the pool's state")?;
+    // A bank at or past the swap's slot has run it, if it landed: applying
+    // it again would price its move twice. Only an older bank needs it.
+    let bank_slot = config.fresh.floor();
+    let applied = bank_slot < slot;
+    if applied {
+        super::super::pending::amm::apply(&pools[at], &mut states[at], swap)
+            .ok_or("the pending swap wouldn't execute on the pool's state")?;
+    }
     let budget = config.policy.input_atoms_max.min(available);
     let mut best: Option<(usize, usize, Cycle)> = None;
     for entry in 0..pools.len() {
@@ -424,6 +455,8 @@ async fn decide(
         return_min,
         available,
         token_account_exists,
+        bank_slot,
+        applied,
     })
 }
 
@@ -481,6 +514,7 @@ async fn act(
         input_atoms = decision.cycle.input_atoms, return_atoms = decision.cycle.return_atoms,
         return_min = decision.return_min, gross = decision.cycle.gross(),
         bid_lamports = decision.bid_lamports, available = decision.available,
+        bank_slot = decision.bank_slot, applied = decision.applied,
         feed_slot = leaders.as_ref().map(|l| l.feed_slot), current_ingress = current,
         next_ingress = next, decided_us, send_us, outcome, "reactive cycle");
     acted
