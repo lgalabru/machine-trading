@@ -3323,6 +3323,11 @@ impl Manager {
         strategy: &Strategy,
         mark: Option<f64>,
     ) -> Option<mtx_core::results::Results> {
+        // A shadow sends nothing through the risk authority: zero results
+        // from its records would read as a measurement.
+        if strategy.spec.shadow {
+            return None;
+        }
         let mint = settlement_mint(&strategy.spec)?;
         let funding = super::setup::funding_slot(&super::setup::path(&self.config.logs, name));
         strategy

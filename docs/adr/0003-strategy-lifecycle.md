@@ -90,6 +90,8 @@ wallet's USD marks. The asset is its round trip's `settlement_mint` (USDC for
 the first profile, which names none), or else its mandate's inventory
 `numeraire`. A strategy with neither keeps the USD view only.
 
+A shadow strategy has no `results`: it sends nothing through the risk
+authority, so its paper figures stay in its marks. A live strategy's
 `status` reports `results` (`mtx_core::results::Results`) beside the old
 `position`, `pnl` and `drawdown`, which stay for compatibility as **marks**.
 They come from the desk and value the whole wallet in USD, so a funding swap,
