@@ -103,6 +103,7 @@ from the risk authority's exact per-execution flows (`execution::Record`):
 | `failure_cost_lamports` | network fees of trades that failed on chain, or expired after paying |
 | `net`, `peak_net`, `drawdown` | `trading − failure costs` (SOL settlement), its running peak in execution order, and how far below it `net` stands |
 | `landed`, `failed`, `lost`, `pending`, `funding` | counts; `lost` is sent but never landed (a lost bundle auction), at no cost |
+| `funding_slot` | the slot setup last finalized in, so a client listing executions can mark an unlabeled record that finalized there as funding |
 | `holding`, `leftover` | the settlement asset held now (native and wrapped SOL together for SOL) and, apart, every other asset held, never added to trading |
 | `usd_per_unit` | a whole unit's USD price as a courtesy: SOL at the strategy's last mark, a stablecoin at par; never what results are measured in |
 | `incomplete` | a record's flows were truncated, an outcome predates classification, or the leftover list was cut: the figures are a lower bound |

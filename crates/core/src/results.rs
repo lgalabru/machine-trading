@@ -79,6 +79,11 @@ pub struct Results {
     /// Still pending an outcome.
     pub pending: u32,
     pub funding: u32,
+    /// The slot setup last finalized in, which tells a record written
+    /// before roles apart as funding: a client listing executions marks the
+    /// one that finalized there as funding too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding_slot: Option<u64>,
     /// The settlement asset held now (native and wrapped SOL together for
     /// SOL settlement), from the latest inventory snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,6 +151,7 @@ pub fn compute<'a>(
         lost: 0,
         pending: 0,
         funding: 0,
+        funding_slot,
         holding: None,
         leftover: vec![],
         incomplete: false,
