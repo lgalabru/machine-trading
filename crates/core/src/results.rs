@@ -34,7 +34,7 @@ pub const SOL_DECIMALS: u8 = 9;
 pub const LEFTOVER_MAX: usize = 16;
 
 /// A strategy's results in its settlement asset, in its smallest units.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Results {
     /// The settlement asset; SOL settlement names wrapped SOL, and counts
@@ -43,6 +43,11 @@ pub struct Results {
     /// Its decimals when known (SOL: 9), so clients can show whole units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decimals: Option<u8>,
+    /// A whole unit's price in USD, when the runtime has one (SOL at the
+    /// strategy's last mark, a stablecoin at par): a courtesy conversion,
+    /// never what the results are measured in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usd_per_unit: Option<f64>,
     /// Funding executions' net change of the settlement asset, their fees
     /// included: capital moved in, never profit.
     #[serde(with = "crate::execution::decimal")]
@@ -128,6 +133,7 @@ pub fn compute<'a>(
     let mut results = Results {
         mint: mint.to_string(),
         decimals: sol.then_some(SOL_DECIMALS),
+        usd_per_unit: None,
         capital: 0,
         trading: 0,
         failure_cost_lamports: 0,

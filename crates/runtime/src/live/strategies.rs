@@ -615,6 +615,8 @@ struct Stats {
     position: Option<f64>,
     pnl: Option<f64>,
     drawdown: Option<f64>,
+    /// Its last step's mark, in USD: what values a SOL settlement asset.
+    mark: Option<f64>,
 }
 
 impl Stats {
@@ -636,6 +638,7 @@ impl Stats {
             last_slot: None,
             position: None,
             pnl: None,
+            mark: None,
             drawdown: None,
         }
     }
@@ -3314,7 +3317,12 @@ impl Manager {
     /// What `strategy` made in its settlement asset, when it has one and
     /// the risk authority holds its executions. Refreshes the funding slot
     /// its steps read.
-    fn results(&self, name: &str, strategy: &Strategy) -> Option<mtx_core::results::Results> {
+    fn results(
+        &self,
+        name: &str,
+        strategy: &Strategy,
+        mark: Option<f64>,
+    ) -> Option<mtx_core::results::Results> {
         let mint = settlement_mint(&strategy.spec)?;
         let funding = super::setup::funding_slot(&super::setup::path(&self.config.logs, name));
         strategy
@@ -3322,7 +3330,9 @@ impl Manager {
             .store(funding.unwrap_or(0), Ordering::Release);
         let authority = self.risk.as_ref().ok()?.as_ref()?;
         let authority = authority.lock().expect("risk poisoned");
-        Some(authority.results(name, strategy.authority, &mint, funding))
+        let mut results = authority.results(name, strategy.authority, &mint, funding);
+        results.usd_per_unit = usd_per_unit(&mint, mark);
+        Some(results)
     }
 
     fn status(&self) -> Vec<StrategyStatus> {
@@ -3349,7 +3359,7 @@ impl Manager {
                     position: stats.position,
                     pnl: stats.pnl,
                     drawdown: stats.drawdown,
-                    results: self.results(name, strategy),
+                    results: self.results(name, strategy, stats.mark),
                     since_ms: Some(stats.life.since_ms()),
                     family: strategy.spec.family.clone(),
                     component: Some(strategy.component_sha256.clone()),
@@ -3762,6 +3772,7 @@ fn record_market(stats: &mut Stats, strategy: &str, market: &mtx_kit::Market) {
     stats.position = Some(market.position.size);
     stats.pnl = Some(market.pnl);
     stats.drawdown = Some(market.drawdown);
+    stats.mark = market.mark.is_finite().then_some(market.mark);
 }
 
 /// A send's fate, as the metrics label it.
@@ -3794,6 +3805,15 @@ fn drawdown_usd(mint: &str, drawdown: i128, mark: f64) -> Option<f64> {
         return (mark.is_finite() && mark > 0.0).then(|| drawn / 1e9 * mark);
     }
     STABLE_MINTS.contains(&mint).then(|| drawn / 1e6)
+}
+
+/// A whole settlement unit in USD, as a courtesy: SOL at the strategy's
+/// last mark, a stablecoin at par.
+fn usd_per_unit(mint: &str, mark: Option<f64>) -> Option<f64> {
+    if mtx_core::results::is_sol(mint) {
+        return mark.filter(|mark| mark.is_finite() && *mark > 0.0);
+    }
+    STABLE_MINTS.contains(&mint).then_some(1.0)
 }
 
 /// The asset a strategy's results are measured in: its round trip's
