@@ -31,7 +31,7 @@
 //!    [`predicted`](mtx_core::turns::Trigger::predicted).
 //!
 //! mtx's own decoders, predictor and filter are implementations of these
-//! traits ([`amm::ClmmPools`], [`pumpswap::PumpSwapPools`], [`tokens::TokenTransfers`], [`phoenix::PhoenixOrders`],
+//! traits ([`amm::ClmmPools`], [`pumpswap::PumpSwapPools`], [`damm::DammV2Pools`], [`tokens::TokenTransfers`], [`phoenix::PhoenixOrders`],
 //! [`amm::AmmPredictor`], [`DeclaredIntents`]).
 //! An operator adds their own through [`super::extensions::Extensions`]:
 //! [`decoder`](super::extensions::Extensions::decoder),
@@ -142,6 +142,7 @@
 //! ```
 
 pub mod amm;
+pub mod damm;
 pub mod phoenix;
 pub mod pumpswap;
 pub mod tokens;
@@ -565,12 +566,13 @@ fn check_label(label: &str) -> Result<(), String> {
 mod defaults {
     use std::sync::Arc;
 
-    use super::{PendingDecoder, Predictor, amm, phoenix, pumpswap, tokens};
+    use super::{PendingDecoder, Predictor, amm, damm, phoenix, pumpswap, tokens};
 
     pub fn decoders() -> Vec<Arc<dyn PendingDecoder>> {
         vec![
             Arc::new(amm::ClmmPools),
             Arc::new(pumpswap::PumpSwapPools),
+            Arc::new(damm::DammV2Pools),
             Arc::new(tokens::TokenTransfers),
             Arc::new(phoenix::PhoenixOrders),
         ]

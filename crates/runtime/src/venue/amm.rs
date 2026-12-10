@@ -347,9 +347,8 @@ pub struct Quoted {
     pub amount_out: u64,
     /// The tick arrays `swap_v2` needs, in order.
     tick_arrays: Vec<Pubkey>,
-    /// Where the swap leaves its pool, for [`State::advance`]: `None` on a
-    /// Meteora pool, whose quote doesn't say.
-    end: Option<End>,
+    /// Where the swap leaves its pool, for [`State::advance`].
+    end: End,
 }
 
 /// Where a swap leaves its pool.
@@ -359,6 +358,8 @@ enum End {
     Clmm(SwapEnd),
     /// A constant-product pool's quote, which moves its reserves.
     Reserves(pump::Quote),
+    /// A Meteora DAMM v2 quote, which moves a concentrated pool's price.
+    Damm(damm::Direction, damm::Quote),
 }
 
 /// A concentrated-liquidity pool's price, tick and active liquidity after
@@ -550,9 +551,7 @@ impl State {
     /// Whirlpool's adaptive-fee oracle are not advanced. For a prediction
     /// only (`live::predict`): a state advanced here was never observed.
     pub fn advance(&mut self, quoted: &Quoted) -> SeatResult<()> {
-        let Some(end) = quoted.end else {
-            return Err("a Meteora quote doesn't say where the pool ends".into());
-        };
+        let end = quoted.end;
         let before = self.sqrt_price_x64();
         match (&mut *self, end) {
             (Self::Whirlpool { pool, .. }, End::Clmm(end)) => {
@@ -569,6 +568,11 @@ impl State {
             }
             (Self::PumpSwap { reserves, .. }, End::Reserves(quote)) => {
                 *reserves = pump::advance(reserves, &quote).map_err(|e| e.to_string())?;
+            }
+            (Self::MeteoraDammV2 { snapshot }, End::Damm(direction, quote)) => {
+                snapshot
+                    .advance(direction, &quote)
+                    .map_err(|e| e.to_string())?;
             }
             _ => unreachable!("a quote ends the way its own pool's program does"),
         }
@@ -711,7 +715,8 @@ impl State {
                     observed.timestamp_s,
                 )
                 .map_err(|e| e.to_string())?;
-                (quote.amount_in, quote.amount_out, Vec::new(), None)
+                let end = End::Damm(meteora_direction(direction), quote);
+                (quote.amount_in, quote.amount_out, Vec::new(), end)
             }
 
             Self::Whirlpool {
@@ -738,7 +743,7 @@ impl State {
                     quote.amount_in,
                     quote.amount_out,
                     quote.tick_arrays.to_vec(),
-                    Some(End::Clmm(end)),
+                    End::Clmm(end),
                 )
             }
             Self::RaydiumClmm {
@@ -773,7 +778,7 @@ impl State {
                     quote.amount_in,
                     quote.amount_out,
                     quote.tick_arrays,
-                    Some(End::Clmm(end)),
+                    End::Clmm(end),
                 )
             }
             Self::PumpSwap {
@@ -806,7 +811,7 @@ impl State {
                     quote.amount_in,
                     quote.amount_out,
                     Vec::new(),
-                    Some(End::Reserves(quote)),
+                    End::Reserves(quote),
                 )
             }
         };
@@ -2261,6 +2266,84 @@ pub(crate) mod tests {
             u64::from_le_bytes(trade.data[16..24].try_into().unwrap()),
             sell.amount_out
         );
+    }
+
+    /// Chains holding the kit's DAMM v2 pool fixtures, one per pool.
+    pub(crate) fn damm_chains() -> Vec<(Arc<MockChainClient>, MarketRef)> {
+        let path = format!(
+            "{}/../kit/tests/fixtures/meteora-damm-v2-pools/accounts.json.gz",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(path).expect("fixture"))
+            .take(4_000_000)
+            .read_to_string(&mut json)
+            .expect("gzip");
+        let fixtures: Vec<OwnedFixture> = serde_json::from_str(&json).expect("fixture");
+        fixtures
+            .into_iter()
+            .map(|fixture| {
+                let chain = MockChainClient::new();
+                for (key, account) in &fixture.accounts {
+                    let data = base64::engine::general_purpose::STANDARD
+                        .decode(&account.data)
+                        .expect("base64");
+                    chain.set_account(
+                        key.parse().expect("key"),
+                        Account {
+                            lamports: 1_000_000_000,
+                            data,
+                            owner: account.owner.parse().expect("owner"),
+                            executable: false,
+                            rent_epoch: 0,
+                        },
+                    );
+                }
+                // The bank the accounts were read from: the clock's slot.
+                let clock = &fixture.accounts[&damm::read::CLOCK.to_string()];
+                let clock = base64::engine::general_purpose::STANDARD
+                    .decode(&clock.data)
+                    .expect("base64");
+                chain.set_slot(u64::from_le_bytes(clock[..8].try_into().expect("slot")));
+                let instrument = MarketRef {
+                    venue: "meteora".into(),
+                    kind: MarketKind::Amm,
+                    symbol: fixture.pool,
+                };
+                (Arc::new(chain), instrument)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_damm_state_advances_through_its_own_quotes() {
+        let mut advanced = 0;
+        for (chain, instrument) in damm_chains() {
+            let pool = Pool::read(&*chain, &instrument).await.expect("pool");
+            let observed = State::read(&*chain, &pool).await.expect("state");
+            let State::MeteoraDammV2 { snapshot } = &observed else {
+                panic!("a DAMM v2 state");
+            };
+            let compounding = snapshot.pool().collect_fee() == damm::CollectFee::Compounding;
+            let amount = 10u64.pow(u32::from(pool.base.asset.decimals)) / 100;
+            let Ok(sell) = observed.quote(&pool.address, Direction::BaseIn, Mode::ExactIn, amount)
+            else {
+                continue;
+            };
+            let mut state = observed.clone();
+            let result = state.advance(&sell);
+            if compounding {
+                assert!(result.is_err(), "a compounding pool isn't advanced");
+                continue;
+            }
+            result.expect("advance");
+            assert!(
+                state.sqrt_price_x64() < observed.sqrt_price_x64(),
+                "a sell lowers the price"
+            );
+            advanced += 1;
+        }
+        assert!(advanced > 0, "at least one fixture pool is concentrated");
     }
 
     pub(crate) const ORCA: (&str, Program) = ("orca-whirlpool-sol-usdc", Program::Whirlpool);

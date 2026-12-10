@@ -636,3 +636,66 @@ async fn a_pending_pumpswap_sell_is_predicted_on_its_pool() {
     );
     assert_eq!(pump::PROGRAM_ID, sell.program_id);
 }
+
+#[tokio::test]
+async fn a_pending_damm_swap_is_predicted_on_a_concentrated_pool() {
+    use mtx_kit::{protocols::meteora::damm_v2 as damm, token::associated_token_address};
+
+    let mut predicted_count = 0;
+    for (chain, instrument) in crate::venue::amm::tests::damm_chains() {
+        let pool = amm::Pool::read(&*chain, &instrument).await.expect("pool");
+        let observed = amm::State::read(&*chain, &pool).await.expect("state");
+        let amount = 10u64.pow(u32::from(pool.base.asset.decimals));
+        let mut alone = observed.clone();
+        let Ok(quoted) = alone.quote(
+            &pool.address,
+            amm::Direction::BaseIn,
+            amm::Mode::ExactIn,
+            amount,
+        ) else {
+            continue;
+        };
+        if alone.advance(&quoted).is_err() {
+            continue; // A compounding pool isn't predicted.
+        }
+        let mid = observed.mid(&pool);
+        let move_bps = (alone.mid(&pool) / mid).ln().abs() * 10_000.0;
+        let payer = Pubkey::new_unique();
+        let ata = |token: &amm::Token| {
+            associated_token_address(&payer, &token.mint, &token.token_program)
+        };
+        let mut data = vec![65, 75, 63, 76, 235, 91, 91, 136];
+        data.extend_from_slice(&amount.to_le_bytes());
+        data.extend_from_slice(&0u64.to_le_bytes());
+        data.push(0);
+        let swap = Instruction {
+            program_id: damm::PROGRAM_ID,
+            accounts: vec![
+                AccountMeta::new_readonly(damm::ix::authority(), false),
+                AccountMeta::new(pool.address, false),
+                AccountMeta::new(ata(&pool.base), false),
+                AccountMeta::new(ata(&pool.quote), false),
+                AccountMeta::new(pool.base.vault, false),
+                AccountMeta::new(pool.quote.vault, false),
+                AccountMeta::new_readonly(pool.base.mint, false),
+                AccountMeta::new_readonly(pool.quote.mint, false),
+                AccountMeta::new_readonly(payer, true),
+                AccountMeta::new_readonly(pool.base.token_program, false),
+                AccountMeta::new_readonly(pool.quote.token_program, false),
+            ],
+            data,
+        };
+        let states = vec![observed.clone()];
+        let predicted = predict(
+            std::slice::from_ref(&pool),
+            &states,
+            &[mid],
+            &[compiled(&[swap], 9, 3)],
+            move_bps * 0.9,
+        )
+        .expect("the swap moves the pool past the trigger");
+        assert_eq!((predicted.side, predicted.signature), (Side::Sell, [3; 64]));
+        predicted_count += 1;
+    }
+    assert!(predicted_count > 0, "a fixture pool is concentrated");
+}
