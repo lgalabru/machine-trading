@@ -54,6 +54,11 @@ pub const REJUDGE_AFTER: Duration = Duration::from_secs(600);
 /// Pools followed per candidate token at most, before judging: the busiest
 /// memecoins have a pool on each venue and rarely more than a few per venue.
 pub const CANDIDATE_POOLS_MAX: usize = 16;
+/// A watched token stays at least this long before a busier newcomer may
+/// take its place: the desk needs a token's pools watched for a while to
+/// see a swap through them, and a list that turns over every pass sees none.
+pub const RESIDENCY_MIN: Duration = Duration::from_secs(600);
+
 /// Where a classic mint keeps its freeze authority's `COption` tag
 /// (`spl_token::state::Mint`: mint authority 0..36, supply, decimals,
 /// initialized, then the freeze authority at 46).
@@ -140,6 +145,8 @@ fn may_close(program: Program) -> bool {
 #[derive(Debug, Clone)]
 struct Candidate {
     pools: HashMap<Pubkey, Program>,
+    /// Sightings of its pools since it was first seen: how busy it is.
+    sightings: u64,
     last_seen: Instant,
     /// When it was last judged and refused, and with how many pools.
     refused: Option<(Instant, usize)>,
@@ -151,6 +158,10 @@ pub struct WatchedToken {
     pub mint: Pubkey,
     pub pools: Vec<Pool>,
     pub last_seen: Instant,
+    /// When it joined the list.
+    pub since: Instant,
+    /// Sightings of its pools: how busy it is.
+    pub sightings: u64,
 }
 
 /// The tokens the desk acts on, shared with it.
@@ -247,6 +258,7 @@ impl Discovery {
                 .get_mut(&token)
             {
                 watched.last_seen = now;
+                watched.sightings = watched.sightings.saturating_add(1);
             }
             if self.candidates.len() >= CANDIDATES_MAX && !self.candidates.contains_key(&token) {
                 let oldest = self
@@ -259,10 +271,12 @@ impl Discovery {
             }
             let candidate = self.candidates.entry(token).or_insert_with(|| Candidate {
                 pools: HashMap::new(),
+                sightings: 0,
                 last_seen: now,
                 refused: None,
             });
             candidate.last_seen = now;
+            candidate.sightings = candidate.sightings.saturating_add(1);
             if candidate.pools.len() < CANDIDATE_POOLS_MAX {
                 candidate.pools.insert(address, program);
             }
@@ -292,7 +306,10 @@ impl Discovery {
                 None => true,
             })
             .collect();
-        due.sort_by_key(|(_, c)| std::cmp::Reverse(c.last_seen));
+        let full = list.tokens.len() >= self.spec.tokens_max as usize;
+        let displaceable = evictable(&list, now).map(|t| t.sightings);
+        due.retain(|(_, c)| !full || displaceable.is_some_and(|least| c.sightings > least));
+        due.sort_by_key(|(_, c)| std::cmp::Reverse(c.sightings));
         due.into_iter()
             .take(JUDGED_PER_PASS_MAX)
             .map(|(token, _)| *token)
@@ -389,19 +406,19 @@ impl Discovery {
         Ok(pool)
     }
 
-    /// Watch `token`'s `pools`, evicting the least recently seen token if
-    /// the list is full.
+    /// Watch `token`'s `pools`. A full list makes room only by evicting
+    /// its least busy token past [`RESIDENCY_MIN`], and only for a busier
+    /// newcomer; otherwise the newcomer waits.
     fn promote(&mut self, token: Pubkey, pools: Vec<Pool>, now: Instant) -> Result<(), String> {
         assert!(pools.len() >= 2, "a watched token has a cycle's two pools");
+        let sightings = self.candidates.get(&token).map_or(0, |c| c.sightings);
         let mut list = self.list.write().expect("watch list never poisoned");
         if list.tokens.len() >= self.spec.tokens_max as usize {
-            let oldest = list
-                .tokens
-                .values()
-                .min_by_key(|t| t.last_seen)
+            let least = evictable(&list, now)
+                .filter(|t| t.sightings < sightings)
                 .map(|t| t.mint)
-                .expect("a full list has an oldest");
-            unwatch(&mut list, self.watch.as_ref(), &oldest);
+                .ok_or("the watch list is full of busier or newer tokens")?;
+            unwatch(&mut list, self.watch.as_ref(), &least);
         }
         for pool in &pools {
             self.watch.add(pool.address)?;
@@ -413,6 +430,8 @@ impl Discovery {
                 mint: token,
                 pools,
                 last_seen: now,
+                since: now,
+                sightings,
             },
         );
         assert!(list.tokens.len() <= self.spec.tokens_max as usize);
@@ -437,6 +456,14 @@ impl Discovery {
             .retain(|_, c| now.duration_since(c.last_seen) < idle);
         stale.len()
     }
+}
+
+/// The least busy watched token that has been watched [`RESIDENCY_MIN`].
+fn evictable(list: &Watchlist, now: Instant) -> Option<&WatchedToken> {
+    list.tokens
+        .values()
+        .filter(|t| now.duration_since(t.since) >= RESIDENCY_MIN)
+        .min_by_key(|t| t.sightings)
 }
 
 fn unwatch(list: &mut Watchlist, watch: &dyn Watching, token: &Pubkey) {
@@ -646,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_list_evicts_its_least_recently_seen_token_and_candidates_stay_bounded() {
+    fn a_full_list_makes_room_only_for_a_busier_token_past_its_residency() {
         let mut discovery = Discovery::new(spec(), WSOL, Arc::new(Recorded::default()));
         let now = Instant::now();
         let pool = |seed: u8| Pool {
@@ -662,9 +689,34 @@ mod tests {
         };
         let (a, b) = (Pubkey::new_unique(), Pubkey::new_unique());
         discovery.promote(a, vec![pool(1), pool(2)], now).unwrap();
-        discovery
-            .promote(b, vec![pool(3), pool(4)], now + Duration::from_secs(1))
-            .unwrap();
+        let busy = |discovery: &mut Discovery, token: Pubkey, sightings: u64| {
+            discovery.candidates.insert(
+                token,
+                Candidate {
+                    pools: HashMap::new(),
+                    sightings,
+                    last_seen: now,
+                    refused: None,
+                },
+            );
+        };
+        busy(&mut discovery, b, 5);
+        assert!(
+            discovery
+                .promote(b, vec![pool(3), pool(4)], now + Duration::from_secs(1))
+                .is_err(),
+            "a newcomer waits while the watched token is within its residency"
+        );
+        let later = now + RESIDENCY_MIN;
+        discovery.promote(b, vec![pool(3), pool(4)], later).unwrap();
+        let c = Pubkey::new_unique();
+        busy(&mut discovery, c, 1);
+        assert!(
+            discovery
+                .promote(c, vec![pool(5), pool(6)], later + RESIDENCY_MIN)
+                .is_err(),
+            "a quieter newcomer never displaces a busier token"
+        );
         let list = discovery.list();
         let list = list.read().unwrap();
         assert_eq!(list.len(), 1, "tokens_max is one");
@@ -677,9 +729,11 @@ mod tests {
             data: vec![0; 300],
         };
         drop(list);
+        let before = discovery.candidates.len();
         discovery.absorb(&[unknown], now);
-        assert!(
-            discovery.candidates.is_empty(),
+        assert_eq!(
+            discovery.candidates.len(),
+            before,
             "not a pool of a discovery venue"
         );
     }

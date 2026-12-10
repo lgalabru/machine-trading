@@ -192,7 +192,40 @@ impl Budget {
     }
 }
 
+/// What the desk saw and did over a minute, logged as one line: the
+/// evidence of how often opportunities come and why most go.
+#[derive(Debug, Default)]
+struct Tally {
+    /// Pending swaps through watched pools.
+    swaps: u64,
+    /// Those past the per-slot bound.
+    over_budget: u64,
+    /// Refused: no cycle made money before fees.
+    no_cycle: u64,
+    /// Refused: a cycle, but under the fee and profit floor.
+    under_floor: u64,
+    /// Refused for any other reason (a read, the trigger, the policy).
+    refused: u64,
+    /// Cycles sent, and cycles not sent (bounds, admission, build).
+    sent: u64,
+    not_sent: u64,
+}
+
+impl Tally {
+    fn refusal(&mut self, reason: &str) {
+        if reason.starts_with("no cycle") {
+            self.no_cycle += 1;
+        } else if reason.starts_with("gross") {
+            self.under_floor += 1;
+        } else {
+            self.refused += 1;
+        }
+    }
+}
+
 async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
+    let mut tally = Tally::default();
+    let mut tallied_at = Instant::now();
     let mut cursor = None;
     let mut budget = Budget {
         slot: 0,
@@ -206,6 +239,13 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             None => return,
             Some(false) => continue,
             Some(true) => {}
+        }
+        if tallied_at.elapsed() >= EVICT_EVERY {
+            tracing::info!(strategy = %config.name, swaps = tally.swaps, over_budget = tally.over_budget,
+                no_cycle = tally.no_cycle, under_floor = tally.under_floor, refused = tally.refused,
+                sent = tally.sent, not_sent = tally.not_sent, "reactive desk minute");
+            tally = Tally::default();
+            tallied_at = Instant::now();
         }
         if arrived.is_err() && cursor.is_some() {
             continue;
@@ -239,11 +279,20 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             else {
                 continue;
             };
+            tally.swaps += 1;
             if !budget.candidate(pending.slot, &config.spec) {
+                tally.over_budget += 1;
                 continue;
             }
             let decision = decide(&config, &token.pools, pool, swap, seen_at).await;
-            act(&config, &mut budget, pending, token.mint, decision, seen_at).await;
+            if let Err(reason) = &decision {
+                tally.refusal(reason);
+            }
+            match act(&config, &mut budget, pending, token.mint, decision, seen_at).await {
+                Acted::Refused => {}
+                Acted::Sent => tally.sent += 1,
+                Acted::NotSent => tally.not_sent += 1,
+            }
         }
     }
 }
@@ -374,6 +423,13 @@ async fn decide(
     })
 }
 
+/// What became of a decision.
+enum Acted {
+    Refused,
+    Sent,
+    NotSent,
+}
+
 /// Send `decision` if the bounds allow, and log what happened as evidence.
 async fn act(
     config: &Config,
@@ -382,7 +438,7 @@ async fn act(
     token: Pubkey,
     decision: Result<Decision, String>,
     seen_at: Instant,
-) {
+) -> Acted {
     let trigger = solana_transaction::Signature::from(pending.signature).to_string();
     let leaders = config.leaders.as_ref().and_then(|leaders| leaders());
     let (current, next) = leaders
@@ -397,18 +453,21 @@ async fn act(
         Err(reason) => {
             tracing::debug!(strategy = %config.name, trigger, trigger_slot = pending.slot,
                 %token, %reason, "reactive candidate refused");
-            return;
+            return Acted::Refused;
         }
     };
     let decided_us = u64::try_from(seen_at.elapsed().as_micros()).unwrap_or(u64::MAX);
     let sendable = budget.send(Instant::now(), &config.spec);
-    let outcome = if sendable {
+    let (acted, outcome) = if sendable {
         match send(config, &decision).await {
-            Ok(signature) => format!("sent {signature}"),
-            Err(reason) => format!("not sent: {reason}"),
+            Ok(signature) => (Acted::Sent, format!("sent {signature}")),
+            Err(reason) => (Acted::NotSent, format!("not sent: {reason}")),
         }
     } else {
-        "not sent: the per-minute send bound".to_string()
+        (
+            Acted::NotSent,
+            "not sent: the per-minute send bound".to_string(),
+        )
     };
     let send_us = u64::try_from(seen_at.elapsed().as_micros()).unwrap_or(u64::MAX);
     tracing::info!(strategy = %config.name, counter.mtx_reactive_decisions = 1_u64,
@@ -420,6 +479,7 @@ async fn act(
         bid_lamports = decision.bid_lamports, available = decision.available,
         feed_slot = leaders.as_ref().map(|l| l.feed_slot), current_ingress = current,
         next_ingress = next, decided_us, send_us, outcome, "reactive cycle");
+    acted
 }
 
 /// Build, sign and send `decision`'s transaction through the strategy's
