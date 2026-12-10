@@ -163,7 +163,7 @@ enum Event {
         #[serde(default)]
         inventory: Option<Box<cycles::Admission>>,
         #[serde(default)]
-        roundtrip: Option<roundtrip::Run>,
+        roundtrip: Option<Box<roundtrip::Run>>,
         strategy: String,
         wallet: String,
         signature: String,
@@ -333,7 +333,7 @@ impl Authority {
             atomic: None,
             at_ms: super::roundtrip::now_ms()?,
             inventory: None,
-            roundtrip,
+            roundtrip: roundtrip.map(Box::new),
             strategy: strategy.into(),
             wallet: wallet.to_string(),
             signature: signature.to_string(),
@@ -587,7 +587,7 @@ impl State {
                 }
                 if let Some(run) = roundtrip {
                     run.validate_successor(self.roundtrip_runs.get(&wallet.to_string()))?;
-                    self.roundtrip_runs.insert(wallet.to_string(), run);
+                    self.roundtrip_runs.insert(wallet.to_string(), *run);
                 }
                 self.apply_reservation(
                     &strategy,

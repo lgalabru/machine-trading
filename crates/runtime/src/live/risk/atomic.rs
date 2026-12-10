@@ -126,7 +126,7 @@ impl Authority {
             atomic: Some(contract),
             at_ms: now_ms,
             inventory: None,
-            roundtrip: Some(run),
+            roundtrip: Some(Box::new(run)),
             strategy: strategy.into(),
             wallet: wallet.to_string(),
             signature: reservation.signature.to_string(),
@@ -215,6 +215,8 @@ mod tests {
             cost_atoms_max: 2,
             profit_atoms_min: 1,
             quote_age_ms_max: 1000,
+            settlement_mint: None,
+            intermediate_mint: None,
         }
     }
     fn proof() -> AtomicPlan {

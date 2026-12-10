@@ -1,4 +1,6 @@
-//! Host-only authorization for two-swap, USDC-settled atomic routes.
+//! Host-only authorization for two-swap atomic routes: USDC through WSOL
+//! (the first profile), or any settlement token through one intermediate
+//! token on pools that pair the two (`Policy::{settlement_mint, intermediate_mint}`).
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -36,6 +38,8 @@ const BUNDLES_REMEMBERED_MAX: usize = BUNDLES_PER_MINUTE_MAX;
 struct Quote {
     program: Program,
     pool: Pubkey,
+    /// Whether the pool lists the settlement token as its base.
+    settlement_is_base: bool,
     order: SwapOrder,
     /// What the pool quoted the order's other side at: the atoms out of an
     /// exact-input swap, the atoms in of an exact-output one.
@@ -73,8 +77,82 @@ pub struct Bundles {
     pub jito_authenticated: bool,
 }
 
+/// A route's tokens: the one it starts and ends in, and the one it holds
+/// between its two swaps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pair {
+    pub settlement: Pubkey,
+    pub intermediate: Pubkey,
+}
+
+/// At most one WSOL/USDC pool may ride along a route desk of another pair:
+/// the desk's reference for SOL's dollar price, never a leg.
+const REFERENCE_POOLS_MAX: usize = 1;
+/// A settlement token of WSOL prices fees exactly: lamports are its atoms.
+const LAMPORTS_PER_SOL: u64 = 1_000_000_000;
+
+impl Pair {
+    /// The first profile: WSOL bought with USDC and sold back.
+    pub const FIRST: Pair = Pair {
+        settlement: USDC_MINT,
+        intermediate: WRAPPED_SOL_MINT,
+    };
+
+    pub fn of(policy: &Policy) -> Result<Self, String> {
+        match (&policy.settlement_mint, &policy.intermediate_mint) {
+            (None, None) => Ok(Self::FIRST),
+            (Some(settlement), Some(intermediate)) => {
+                let pair = Self {
+                    settlement: settlement
+                        .parse()
+                        .map_err(|_| "round trip settlement mint is not an address")?,
+                    intermediate: intermediate
+                        .parse()
+                        .map_err(|_| "round trip intermediate mint is not an address")?,
+                };
+                // The risk authority's pool inventory reads WSOL and USDC.
+                pair.inventory_index()?;
+                Ok(pair)
+            }
+            _ => Err("round trip pair needs both its settlement and intermediate mint".into()),
+        }
+    }
+
+    /// Where the settlement balance sits in the risk authority's pool
+    /// inventory, `[WSOL, USDC]`.
+    fn inventory_index(&self) -> Result<usize, String> {
+        if self.settlement == WRAPPED_SOL_MINT {
+            Ok(0)
+        } else if self.settlement == USDC_MINT {
+            Ok(1)
+        } else {
+            Err("round trip settles in WSOL or USDC only".into())
+        }
+    }
+
+    /// Settlement units per SOL when exact: WSOL's atoms are lamports.
+    /// Otherwise fees convert at the priority configuration's ceiling.
+    fn exact_units_per_sol(&self) -> Option<u64> {
+        (self.settlement == WRAPPED_SOL_MINT).then_some(LAMPORTS_PER_SOL)
+    }
+
+    /// Whether `pool` lists the settlement token as base (`Some(true)`) or
+    /// quote (`Some(false)`); `None` if it doesn't pair the two tokens.
+    fn settlement_is_base(&self, pool: &Pool) -> Option<bool> {
+        let tokens = (pool.base.mint, pool.quote.mint);
+        if tokens == (self.settlement, self.intermediate) {
+            Some(true)
+        } else if tokens == (self.intermediate, self.settlement) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
 pub struct Guard {
     policy: Policy,
+    pair: Pair,
     pools: Vec<Pubkey>,
     wallet: Pubkey,
     risk: Arc<Mutex<super::risk::Authority>>,
@@ -124,17 +202,32 @@ impl Guard {
         priority: Option<Arc<super::priority::Prices>>,
     ) -> Result<Arc<Self>, String> {
         policy.validate()?;
+        let pair = Pair::of(&policy)?;
         if let Some(priority) = &priority {
-            priority.config.check_cost(policy.cost_atoms_max)?;
+            match pair.exact_units_per_sol() {
+                None => priority.config.check_cost(policy.cost_atoms_max)?,
+                Some(_) => {
+                    priority.config.validate()?;
+                    let native = priority
+                        .config
+                        .base_fee_lamports_max
+                        .checked_add(priority.config.priority_fee_lamports_max)
+                        .ok_or("priority budget overflows")?;
+                    if native > policy.cost_atoms_max {
+                        return Err("priority budget exceeds round-trip cost allowance".into());
+                    }
+                }
+            }
         }
-        validate_pools(pools)?;
+        let route_pools = validate_pools(pools, &policy)?;
         risk.lock()
             .expect("risk poisoned")
             .serialize_wallet(wallet, policy.clone())?;
         Ok(Arc::new(Self {
             priority,
             policy,
-            pools: pools.iter().map(|pool| pool.address).collect(),
+            pair,
+            pools: route_pools,
             wallet,
             risk,
             quotes: Mutex::new(VecDeque::with_capacity(QUOTES_MAX)),
@@ -144,12 +237,18 @@ impl Guard {
     }
 }
 
-/// This first profile has one settlement asset and no retained intermediate
-/// exposure. Other mint pairs and token extensions require their own profile.
-pub fn validate_pools(pools: &[Pool]) -> Result<(), String> {
+/// The pools a route of `policy`'s pair may trade, checked: two to twelve
+/// distinct Whirlpool or Raydium CLMM pools of classic SPL tokens that pair
+/// the settlement and intermediate tokens. The first profile keeps WSOL as
+/// base. A desk of another pair may carry one WSOL/USDC pool as its SOL
+/// price reference, which is never a leg.
+pub fn validate_pools(pools: &[Pool], policy: &Policy) -> Result<Vec<Pubkey>, String> {
+    let pair = Pair::of(policy)?;
     if !(2..=POOLS_MAX).contains(&pools.len()) {
         return Err("live round trip requires between two and twelve pools".into());
     }
+    let mut route = Vec::with_capacity(pools.len());
+    let mut references = 0_usize;
     for (index, pool) in pools.iter().enumerate() {
         if pools[..index]
             .iter()
@@ -160,16 +259,35 @@ pub fn validate_pools(pools: &[Pool]) -> Result<(), String> {
         if !matches!(pool.program, Program::Whirlpool | Program::RaydiumClmm) {
             return Err("live round trip pool program has no verified completion profile".into());
         }
-        if pool.base.mint != WRAPPED_SOL_MINT || pool.quote.mint != USDC_MINT {
-            return Err("live round trip requires WSOL/USDC pools in canonical order".into());
-        }
         if pool.base.token_program != TOKEN_PROGRAM_ID
             || pool.quote.token_program != TOKEN_PROGRAM_ID
         {
             return Err("live round trip supports classic SPL Token only".into());
         }
+        let side = pair.settlement_is_base(pool);
+        if pair == Pair::FIRST {
+            if side != Some(false) {
+                return Err("live round trip requires WSOL/USDC pools in canonical order".into());
+            }
+            route.push(pool.address);
+            continue;
+        }
+        match side {
+            Some(_) => route.push(pool.address),
+            None if is_sol_usdc(pool) && references < REFERENCE_POOLS_MAX => references += 1,
+            None => return Err("live round trip pool doesn't pair the route's tokens".into()),
+        }
     }
-    Ok(())
+    if route.len() < 2 {
+        return Err("live round trip requires two pools of its pair".into());
+    }
+    assert!(route.len() + references == pools.len());
+    Ok(route)
+}
+
+fn is_sol_usdc(pool: &Pool) -> bool {
+    let tokens = (pool.base.mint, pool.quote.mint);
+    tokens == (WRAPPED_SOL_MINT, USDC_MINT) || tokens == (USDC_MINT, WRAPPED_SOL_MINT)
 }
 
 impl ExecutionGuard for Guard {
@@ -179,6 +297,14 @@ impl ExecutionGuard for Guard {
             .as_ref()
             .ok_or("priority evidence unavailable")?
             .cost(compute_unit_limit)?;
+        // WSOL settles in lamports: the fee bound is its own settlement cost.
+        let cost = match self.pair.exact_units_per_sol() {
+            Some(_) => mtx_core::roundtrip::Cost {
+                settlement_units_max: cost.fee_lamports_max,
+                ..cost
+            },
+            None => cost,
+        };
         if cost.settlement_units_max > self.policy.cost_atoms_max {
             return Err("transaction cost exceeds policy ceiling".into());
         }
@@ -196,6 +322,10 @@ impl ExecutionGuard for Guard {
         if !self.pools.contains(&pool.address) || instructions.len() != 3 {
             return Err("round trip quote outside configured pools or instruction shape".into());
         }
+        let settlement_is_base = self
+            .pair
+            .settlement_is_base(pool)
+            .ok_or("round trip quote on a pool outside its pair")?;
         let quoted_atoms = match order.mode {
             Mode::ExactIn => quoted.amount_out,
             Mode::ExactOut => quoted.amount_in,
@@ -216,6 +346,7 @@ impl ExecutionGuard for Guard {
         quotes.push_back(Quote {
             program: pool.program,
             pool: pool.address,
+            settlement_is_base,
             order,
             quoted_atoms,
             instructions: instructions.to_vec(),
@@ -246,7 +377,12 @@ impl ExecutionGuard for Guard {
             bounds,
             quoted_return_atoms,
             exit_program,
-        } = validate_plan(plan, &quotes, &policy, inventory[1])?;
+        } = validate_plan(
+            plan,
+            &quotes,
+            &policy,
+            inventory[self.pair.inventory_index()?],
+        )?;
         if let (Some(cost), Some(priority)) = (cost, &self.priority) {
             // The reservation covers the worst case at the placeholder limit;
             // the bid is capped again once simulation sets the real limit.
@@ -258,7 +394,9 @@ impl ExecutionGuard for Guard {
             context.fee_lamports_max = Some(cost.fee_lamports_max);
             context.priority_fee_lamports_max = Some(priority.config.priority_fee_lamports_max);
         }
-        if let Some(priority) = &self.priority {
+        if let (Some(priority), None) = (&self.priority, self.pair.exact_units_per_sol()) {
+            // Fees convert at the configured ceiling: an entry priced above
+            // it would make the fee bound understate the fee's real cost.
             let first = quotes
                 .iter()
                 .rev()
@@ -282,11 +420,11 @@ impl ExecutionGuard for Guard {
                 quoted_units: surplus(quoted_return_atoms)?,
                 guaranteed_units: surplus(bounds.return_atoms_min)?,
             };
-            let decision = self.bundle_decision(
-                bundles,
-                surplus,
-                priority.config.native_price_settlement_units_max,
-            )?;
+            let units_per_sol = self
+                .pair
+                .exact_units_per_sol()
+                .unwrap_or(priority.config.native_price_settlement_units_max);
+            let decision = self.bundle_decision(bundles, surplus, units_per_sol)?;
             if decision.tip().is_some() {
                 // Before the threshold is raised: the swaps as decided.
                 admit_bundle(
@@ -307,7 +445,7 @@ impl ExecutionGuard for Guard {
                     return_atoms_min: raised,
                     ..bounds
                 },
-                inventory[1],
+                inventory[self.pair.inventory_index()?],
                 0,
                 0,
             )?;
@@ -388,7 +526,7 @@ fn apply_bundle(
     match decision {
         Decision::Skip => Err("no leader in reach takes bundles: not sent".into()),
         Decision::Plain => Ok(exit.return_atoms_min),
-        Decision::HarmonicBundle { tip } => {
+        Decision::HarmonicBundle { tip } | Decision::Priority { tip } => {
             let raised = raise_for_tip(authorized, exit, tip)?;
             let context = authorized
                 .submission_context
@@ -412,6 +550,7 @@ fn apply_bundle(
                     .checked_add(tip.lamports)
                     .ok_or("fee bound overflows")?,
             );
+            // Harmonic's bundle route, or the strategy's usual routes.
             context.only_route = decision.only_route();
             assert_eq!(authorized.instructions.len(), 2, "no tip instruction");
             Ok(raised)
@@ -584,11 +723,30 @@ fn route_bounds(first: &Quote, second: &Quote) -> Result<Bounds, &'static str> {
     if first.pool == second.pool {
         return Err("round trip must use distinct pools");
     }
-    if first.order.mode != Mode::ExactOut || first.order.direction != Direction::QuoteIn {
-        return Err("round trip first leg must buy exact WSOL with bounded USDC");
+    // Both venues order a pair's mints canonically, so a pair's pools agree.
+    if first.settlement_is_base != second.settlement_is_base {
+        return Err("round trip legs disagree on the pair's order");
     }
-    if second.order.mode != Mode::ExactIn || second.order.direction != Direction::BaseIn {
-        return Err("round trip second leg must sell exact WSOL for bounded USDC");
+    // The entry buys an exact intermediate amount with bounded settlement
+    // tokens; the exit sells exactly that amount for a settlement floor.
+    let (entry, exit) = if first.settlement_is_base {
+        (Direction::BaseIn, Direction::QuoteIn)
+    } else {
+        (Direction::QuoteIn, Direction::BaseIn)
+    };
+    if first.order.mode != Mode::ExactOut || first.order.direction != entry {
+        return Err(if first.settlement_is_base {
+            "round trip first leg must buy the exact intermediate with bounded settlement"
+        } else {
+            "round trip first leg must buy exact WSOL with bounded USDC"
+        });
+    }
+    if second.order.mode != Mode::ExactIn || second.order.direction != exit {
+        return Err(if second.settlement_is_base {
+            "round trip second leg must sell the exact intermediate for bounded settlement"
+        } else {
+            "round trip second leg must sell exact WSOL for bounded USDC"
+        });
     }
     if first.order.amount != second.order.amount {
         return Err("round trip must sell the entire acquired intermediate amount");
@@ -664,6 +822,7 @@ mod tests {
     fn fixture() -> (TransactionPlan, VecDeque<Quote>, Policy) {
         let quotes: VecDeque<_> = (0..2_u8)
             .map(|index| Quote {
+                settlement_is_base: false,
                 program: if index == 0 {
                     Program::Whirlpool
                 } else {
@@ -723,18 +882,23 @@ mod tests {
             cost_atoms_max: 2,
             profit_atoms_min: 1,
             quote_age_ms_max: 1000,
+            settlement_mint: None,
+            intermediate_mint: None,
         };
         (plan, quotes, policy)
     }
 
-    fn pool() -> Pool {
-        let address = Pubkey::new_unique();
-        let token = |mint| crate::venue::amm::Token {
+    fn token(mint: Pubkey) -> crate::venue::amm::Token {
+        crate::venue::amm::Token {
             mint,
             token_program: TOKEN_PROGRAM_ID,
             vault: Pubkey::new_unique(),
             asset: mtx_core::Asset::new(mint.to_string(), "T", 9).unwrap(),
-        };
+        }
+    }
+
+    fn pool() -> Pool {
+        let address = Pubkey::new_unique();
         Pool {
             address,
             instrument: mtx_core::mandate::MarketRef {
@@ -751,22 +915,22 @@ mod tests {
     #[test]
     fn bounded_universe_rejects_duplicates_wrong_assets_and_unverified_programs() {
         let mut pools: Vec<_> = (0..POOLS_MAX).map(|_| pool()).collect();
-        assert!(validate_pools(&pools).is_ok());
-        assert!(validate_pools(&pools[..1]).is_err());
+        assert!(validate_pools(&pools, &fixture().2).is_ok());
+        assert!(validate_pools(&pools[..1], &fixture().2).is_err());
         pools.push(pool());
-        assert!(validate_pools(&pools).is_err());
+        assert!(validate_pools(&pools, &fixture().2).is_err());
         pools.pop();
         pools[2].address = pools[0].address;
-        assert!(validate_pools(&pools).is_err());
+        assert!(validate_pools(&pools, &fixture().2).is_err());
         pools[2] = pool();
         pools[2].base.mint = Pubkey::new_unique();
-        assert!(validate_pools(&pools).is_err());
+        assert!(validate_pools(&pools, &fixture().2).is_err());
         pools[2] = pool();
         pools[2].program = Program::MeteoraDammV2;
-        assert!(validate_pools(&pools).is_err());
+        assert!(validate_pools(&pools, &fixture().2).is_err());
         pools[2] = pool();
         pools[2].quote.token_program = Pubkey::new_unique();
-        assert!(validate_pools(&pools).is_err());
+        assert!(validate_pools(&pools, &fixture().2).is_err());
     }
 
     #[test]
@@ -847,7 +1011,10 @@ mod tests {
         );
         let context = tipped.submission_context.unwrap();
         assert_eq!(context.bundle_tip_lamports, Some(4_000));
-        assert_eq!(context.priority_tip_lamports, None, "a Jito tip is a transfer");
+        assert_eq!(
+            context.priority_tip_lamports, None,
+            "a Jito tip is a transfer"
+        );
         let mut plain = authorized.clone();
         assert_eq!(
             apply_bundle(&mut plain, Decision::Plain, wallet, exit()),
@@ -928,7 +1095,11 @@ mod tests {
         assert_eq!(tipped.instructions[1].data, swap_data(50, 105));
         let context = tipped.submission_context.unwrap();
         assert_eq!(context.priority_tip_lamports, Some(60_000));
-        assert_eq!(context.bundle_tip_lamports, Some(60_000), "logged per compute unit");
+        assert_eq!(
+            context.bundle_tip_lamports,
+            Some(60_000),
+            "logged per compute unit"
+        );
         assert_eq!(
             context.priority_fee_lamports_max,
             Some(80_000),
@@ -1049,5 +1220,145 @@ mod tests {
         );
         // The raised minimum then keeps the floor: input + cost + floor + tip.
         assert!(30_200 - tip.settlement_units >= 10_000);
+    }
+
+    /// A WSOL-settled pair through a token that sorts after WSOL: WSOL is
+    /// the pools' base.
+    fn wsol_pair() -> (Policy, Pubkey) {
+        let intermediate = Pubkey::new_from_array([0xF0; 32]);
+        assert!(
+            intermediate > WRAPPED_SOL_MINT,
+            "the token sorts after WSOL"
+        );
+        let policy = Policy {
+            settlement_mint: Some(WRAPPED_SOL_MINT.to_string()),
+            intermediate_mint: Some(intermediate.to_string()),
+            ..fixture().2
+        };
+        (policy, intermediate)
+    }
+
+    #[test]
+    fn a_wsol_pair_trades_only_its_pools_and_keeps_one_price_reference() {
+        let (policy, intermediate) = wsol_pair();
+        let paired = |program| Pool {
+            program,
+            quote: token(intermediate),
+            ..pool()
+        };
+        let pools = [
+            paired(Program::Whirlpool),
+            paired(Program::RaydiumClmm),
+            pool(),
+        ];
+        let route = validate_pools(&pools, &policy).unwrap();
+        assert_eq!(
+            route,
+            vec![pools[0].address, pools[1].address],
+            "the SOL/USDC pool is no leg"
+        );
+        let mut two_references = pools.to_vec();
+        two_references.push(pool());
+        assert!(
+            validate_pools(&two_references, &policy).is_err(),
+            "one reference at most"
+        );
+        let mut foreign = pools.to_vec();
+        foreign[1].quote = token(Pubkey::new_unique());
+        assert!(
+            validate_pools(&foreign, &policy).is_err(),
+            "another token is refused"
+        );
+        assert!(validate_pools(&pools[..1], &policy).is_err());
+        assert!(
+            validate_pools(&[pools[0].clone(), pools[2].clone()], &policy).is_err(),
+            "two pools of the pair, not one and a reference"
+        );
+        // The first profile still refuses a pool of another pair.
+        assert!(validate_pools(&pools, &fixture().2).is_err());
+    }
+
+    #[test]
+    fn a_pair_settles_in_wsol_or_usdc_and_prices_wsol_fees_exactly() {
+        let (policy, intermediate) = wsol_pair();
+        let pair = Pair::of(&policy).unwrap();
+        assert_eq!(pair.exact_units_per_sol(), Some(LAMPORTS_PER_SOL));
+        assert_eq!(pair.inventory_index(), Ok(0));
+        assert_eq!(Pair::FIRST.exact_units_per_sol(), None);
+        assert_eq!(Pair::FIRST.inventory_index(), Ok(1));
+        let other = Policy {
+            settlement_mint: Some(intermediate.to_string()),
+            intermediate_mint: Some(WRAPPED_SOL_MINT.to_string()),
+            ..fixture().2
+        };
+        assert!(
+            Pair::of(&other).is_err(),
+            "settlement the risk inventory can't read"
+        );
+        let half = Policy {
+            intermediate_mint: None,
+            ..policy
+        };
+        assert!(Pair::of(&half).is_err());
+    }
+
+    #[test]
+    fn a_base_settled_route_buys_the_intermediate_and_sells_it_back() {
+        let (_, mut quotes, _) = fixture();
+        for quote in &mut quotes {
+            quote.settlement_is_base = true;
+        }
+        quotes[0].order.direction = Direction::BaseIn;
+        quotes[1].order.direction = Direction::QuoteIn;
+        let bounds = route_bounds(&quotes[0], &quotes[1]).unwrap();
+        assert_eq!(bounds.intermediate_atoms, quotes[0].order.amount);
+        assert_eq!(
+            bounds.return_atoms_min,
+            quotes[1].order.other_amount_threshold
+        );
+        // The quote-settled directions are refused on a base-settled pair.
+        quotes[0].order.direction = Direction::QuoteIn;
+        assert!(route_bounds(&quotes[0], &quotes[1]).is_err());
+        quotes[0].order.direction = Direction::BaseIn;
+        quotes[1].order.direction = Direction::BaseIn;
+        assert!(route_bounds(&quotes[0], &quotes[1]).is_err());
+        quotes[1].order.direction = Direction::QuoteIn;
+        quotes[1].settlement_is_base = false;
+        assert!(
+            route_bounds(&quotes[0], &quotes[1]).is_err(),
+            "legs agree on order"
+        );
+    }
+
+    #[test]
+    fn a_priority_send_pays_its_tip_as_priority_fee_over_the_usual_routes() {
+        use super::super::bundle::Decision;
+        let (plan, quotes, policy) = fixture();
+        let mut authorized = validate_plan(&plan, &quotes, &policy, 100).unwrap().plan;
+        let context = authorized.submission_context.as_mut().unwrap();
+        context.priority_fee_lamports_max = Some(20_000);
+        context.fee_lamports_max = Some(25_000);
+        let tip = mtx_core::roundtrip::Tip {
+            lamports: 60_000,
+            settlement_units: 2,
+        };
+        let raised = apply_bundle(
+            &mut authorized,
+            Decision::Priority { tip },
+            Pubkey::new_unique(),
+            exit(),
+        )
+        .unwrap();
+        assert_eq!(
+            raised, 105,
+            "a lost race reverts below the floor plus the tip"
+        );
+        assert_eq!(authorized.instructions.len(), 2, "no tip transfer");
+        assert_eq!(authorized.instructions[1].data, swap_data(50, 105));
+        let context = authorized.submission_context.unwrap();
+        assert_eq!(context.priority_tip_lamports, Some(60_000));
+        assert_eq!(context.priority_fee_lamports_max, Some(80_000));
+        assert_eq!(context.fee_lamports_max, Some(85_000));
+        assert_eq!(context.only_route, None, "the strategy's usual routes");
     }
 }

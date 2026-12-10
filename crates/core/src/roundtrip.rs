@@ -24,6 +24,14 @@ pub struct Policy {
     pub profit_atoms_min: u64,
     /// Quote validity, bounded below the ordinary recent-blockhash lifetime.
     pub quote_age_ms_max: u64,
+    /// The token the route starts and ends in, base58. With
+    /// `intermediate_mint`, it names the route's pair; both absent is the
+    /// first profile, USDC through WSOL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settlement_mint: Option<String>,
+    /// The token the route holds between its two swaps, base58.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intermediate_mint: Option<String>,
 }
 
 /// Exact amounts encoded in the two on-chain swap instructions.
@@ -104,6 +112,10 @@ pub enum NonBundleLeader {
     /// Send it untipped over the strategy's usual routes, where a lost race
     /// lands and fails for its fee.
     Plain,
+    /// Send it over the strategy's usual routes with the tip paid as
+    /// priority fee, and the exit's minimum return raised by the tip, so a
+    /// lost race reverts for its fee and a win pays the tip from profit.
+    Priority,
 }
 
 /// A tip, in both units it is checked in.
@@ -204,6 +216,18 @@ impl Policy {
             .checked_add(self.cost_atoms_max)
             .and_then(|value| value.checked_add(self.profit_atoms_min))
             .ok_or("round trip limits overflow")?;
+        match (&self.settlement_mint, &self.intermediate_mint) {
+            (None, None) => {}
+            (Some(settlement), Some(intermediate)) => {
+                if !is_address(settlement) || !is_address(intermediate) {
+                    return Err("round trip pair mints must be base58 addresses");
+                }
+                if settlement == intermediate {
+                    return Err("round trip settlement and intermediate must differ");
+                }
+            }
+            _ => return Err("round trip pair needs both its settlement and intermediate mint"),
+        }
         Ok(())
     }
 
@@ -282,6 +306,8 @@ mod tests {
             cost_atoms_max: 2,
             profit_atoms_min: 1,
             quote_age_ms_max: 100,
+            settlement_mint: None,
+            intermediate_mint: None,
         }
     }
 
@@ -512,4 +538,16 @@ pub struct RunStatus {
     pub submissions: u32,
     pub submissions_max: u32,
     pub phase: RunPhase,
+}
+
+/// Whether `text` is shaped like a base58 address: 32 to 44 characters of
+/// the base58 alphabet. Decoding is the runtime's; this is the policy's
+/// syntax check.
+fn is_address(text: &str) -> bool {
+    const ADDRESS_CHARS_MIN: usize = 32;
+    const ADDRESS_CHARS_MAX: usize = 44;
+    (ADDRESS_CHARS_MIN..=ADDRESS_CHARS_MAX).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() && !matches!(byte, b'0' | b'O' | b'I' | b'l'))
 }

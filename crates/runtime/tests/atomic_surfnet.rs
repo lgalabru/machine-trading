@@ -384,6 +384,8 @@ async fn funded_usdc_roundtrip_preserves_intermediate_and_increases_settlement()
         cost_atoms_max: 50_000,
         profit_atoms_min: 10_000,
         quote_age_ms_max: 1000,
+        settlement_mint: None,
+        intermediate_mint: None,
         submissions_max: 4,
         duration_ms_max: 60_000,
     };

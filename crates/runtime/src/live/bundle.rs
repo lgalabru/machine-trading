@@ -61,6 +61,9 @@ pub enum Decision {
     HarmonicBundle { tip: Tip },
     /// No tip; the strategy's usual routes.
     Plain,
+    /// Pay `tip` as priority fee over the strategy's usual routes, with the
+    /// exit's minimum return raised by it.
+    Priority { tip: Tip },
     /// Not sent: no leader in reach takes bundles.
     Skip,
 }
@@ -71,6 +74,7 @@ impl Decision {
             Self::Bundle { .. } => "bundle",
             Self::HarmonicBundle { .. } => "harmonic_bundle",
             Self::Plain => "plain",
+            Self::Priority { .. } => "priority",
             Self::Skip => "skipped_for_leader",
         }
     }
@@ -78,7 +82,9 @@ impl Decision {
     /// The tip it pays, if it tips.
     pub fn tip(&self) -> Option<Tip> {
         match self {
-            Self::Bundle { tip, .. } | Self::HarmonicBundle { tip } => Some(*tip),
+            Self::Bundle { tip, .. } | Self::HarmonicBundle { tip } | Self::Priority { tip } => {
+                Some(*tip)
+            }
             Self::Plain | Self::Skip => None,
         }
     }
@@ -88,7 +94,7 @@ impl Decision {
         match self {
             Self::Bundle { .. } => Some(Transport::JitoBundle),
             Self::HarmonicBundle { .. } => Some(Transport::HarmonicBundle),
-            Self::Plain | Self::Skip => None,
+            Self::Plain | Self::Priority { .. } | Self::Skip => None,
         }
     }
 }
@@ -137,6 +143,7 @@ pub fn decide(
     Ok(match bundle.otherwise {
         NonBundleLeader::Skip => Decision::Skip,
         NonBundleLeader::Plain => Decision::Plain,
+        NonBundleLeader::Priority => Decision::Priority { tip: tip()? },
     })
 }
 
@@ -479,5 +486,44 @@ mod tests {
             mtx_core::roundtrip::BUNDLE_TIP_LAMPORTS_MAX + 1,
         );
         assert!(declared_tip(&transaction(&[huge], payer)).is_err());
+    }
+
+    #[test]
+    fn a_priority_desk_tips_through_priority_fee_where_no_leader_takes_bundles() {
+        let leaders = [Some(Ingress::Native), Some(Ingress::Native)];
+        let tip = mtx_core::roundtrip::Tip {
+            lamports: 5_000,
+            settlement_units: 1,
+        };
+        let decision = decide(
+            &bundle(NonBundleLeader::Priority),
+            leaders,
+            10,
+            false,
+            || Ok(tip),
+        )
+        .unwrap();
+        assert_eq!(decision, Decision::Priority { tip });
+        assert_eq!(decision.label(), "priority");
+        assert_eq!(decision.tip(), Some(tip));
+        assert_eq!(decision.only_route(), None, "the usual routes");
+        // A tip that leaves too little profit refuses the candidate.
+        assert!(
+            decide(
+                &bundle(NonBundleLeader::Priority),
+                leaders,
+                10,
+                false,
+                || Err("too small")
+            )
+            .is_err()
+        );
+        // A Jito leader still takes the revert-protected bundle.
+        let jito = [Some(Ingress::Jito), Some(Ingress::Native)];
+        let bundled = decide(&bundle(NonBundleLeader::Priority), jito, 10, false, || {
+            Ok(tip)
+        })
+        .unwrap();
+        assert!(matches!(bundled, Decision::Bundle { .. }));
     }
 }

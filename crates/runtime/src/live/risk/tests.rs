@@ -1631,6 +1631,8 @@ fn roundtrip_policy() -> mtx_core::roundtrip::Policy {
         cost_atoms_max: 2,
         profit_atoms_min: 1,
         quote_age_ms_max: 1000,
+        settlement_mint: None,
+        intermediate_mint: None,
         submissions_max: 2,
         duration_ms_max: 300_000,
     }

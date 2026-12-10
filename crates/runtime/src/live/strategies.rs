@@ -874,7 +874,9 @@ impl Ctx {
             .map_err(|e| ControlError::new(ErrorCode::StartFailed, e))?;
         if !spec.shadow {
             match (&pools_spec.roundtrip, &pools_spec.inventory) {
-                (Some(_), None) => super::roundtrip::validate_pools(&pools).map_err(invalid)?,
+                (Some(policy), None) => {
+                    super::roundtrip::validate_pools(&pools, policy).map_err(invalid)?;
+                }
                 (None, Some(profile)) => {
                     if profile.cycle.wallet != wallet.to_bytes() {
                         return Err(invalid(
@@ -4274,6 +4276,8 @@ mod tests {
             cost_atoms_max: 10,
             profit_atoms_min: 1,
             quote_age_ms_max: 100,
+            settlement_mint: None,
+            intermediate_mint: None,
         }));
         let settlement = mtx_kit::protocols::USDC_MINT.to_string();
         spec.mandate.setup = Some(setup::Policy {
