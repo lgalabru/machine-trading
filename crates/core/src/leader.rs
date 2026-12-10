@@ -85,15 +85,18 @@ pub enum Ingress {
 }
 
 impl Ingress {
-    /// Whether a leader behind this ingress takes Jito block-engine bundles:
-    /// a Jito relayer's does. A BAM node's is assumed not to: no
-    /// one-transaction bundle sent to the block engine for a BAM leader has
-    /// been seen to land (`docs/rfd/0002-leader-aware-delivery.md`). A native
-    /// TPU, Harmonic's builder and a client nobody classified don't either.
-    pub const fn takes_jito_bundles(self) -> bool {
+    /// Whether a leader behind this ingress takes Jito block-engine bundles
+    /// from this sender. A Jito relayer's does. A BAM node's sequences Jito
+    /// bundles, but takes them only from a whitelisted block-engine access
+    /// key (or its own allowlisted Direct Bundle Ingest), so it counts only
+    /// when the sender is `authenticated` (`docs.bam.dev`, Direct Bundle
+    /// Ingest). A native TPU, Harmonic's builder and a client nobody
+    /// classified don't.
+    pub const fn takes_jito_bundles(self, authenticated: bool) -> bool {
         match self {
             Self::Jito => true,
-            Self::Bam | Self::Native | Self::Harmonic | Self::Unknown => false,
+            Self::Bam => authenticated,
+            Self::Native | Self::Harmonic | Self::Unknown => false,
         }
     }
 
@@ -441,8 +444,8 @@ mod tests {
         assert_eq!(Client::from_id(1).ingress(), Ingress::Jito);
         assert_eq!(Client::from_id(6).ingress(), Ingress::Bam);
         assert_eq!(Client::from_id(12).ingress(), Ingress::Bam);
-        // One block engine per ingress: a Jito bundle for a Jito relayer, a
-        // Harmonic bundle for Harmonic's builder, none for BAM until one lands.
+        // A Jito bundle for a Jito relayer, and for BAM only with a
+        // whitelisted block-engine key; a Harmonic bundle for Harmonic's.
         for ingress in [
             Ingress::Native,
             Ingress::Jito,
@@ -450,7 +453,11 @@ mod tests {
             Ingress::Harmonic,
             Ingress::Unknown,
         ] {
-            assert_eq!(ingress.takes_jito_bundles(), ingress == Ingress::Jito);
+            assert_eq!(ingress.takes_jito_bundles(false), ingress == Ingress::Jito);
+            assert_eq!(
+                ingress.takes_jito_bundles(true),
+                matches!(ingress, Ingress::Jito | Ingress::Bam)
+            );
             assert_eq!(
                 ingress.takes_harmonic_bundles(),
                 ingress == Ingress::Harmonic

@@ -87,6 +87,9 @@ pub struct SubmissionContext {
     /// the cap is `priority_fee_lamports_max`, which already includes it.
     /// `None`: an ordinary bid.
     pub priority_tip_lamports: Option<u64>,
+    /// The tip a bundle pays, either way it's paid: logged per compute unit
+    /// once simulation sets the limit, to compare bids across engines.
+    pub bundle_tip_lamports: Option<u64>,
 }
 
 impl SubmissionContext {

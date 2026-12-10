@@ -840,6 +840,7 @@ impl Ctx {
         }
         Ok(super::roundtrip::Bundles {
             delivery,
+            jito_authenticated: tpu.jito_bundle_authenticated(),
             leaders: Arc::new(move || tpu.leader_context()),
         })
     }

@@ -8,6 +8,8 @@ use solana_transaction::Signature;
 pub(super) struct Endpoint {
     client: reqwest::Client,
     url: reqwest::Url,
+    /// A block-engine access key, sent as `x-jito-auth`. Never rendered.
+    auth: Option<reqwest::header::HeaderValue>,
 }
 
 impl Endpoint {
@@ -25,17 +27,41 @@ impl Endpoint {
             .pool_idle_timeout(std::time::Duration::from_secs(90))
             .build()
             .map_err(|_| "cannot build submission client")?;
-        Ok(Self { client, url })
+        Ok(Self {
+            client,
+            url,
+            auth: None,
+        })
     }
 
     /// A block engine's bundle endpoint: HTTPS only. A signed, tipped
-    /// transaction travels to it, and nowhere else.
-    pub fn bundle(url: &str) -> Result<Self, String> {
+    /// transaction travels to it, and nowhere else; `auth`, a whitelisted
+    /// access key (a UUID), goes with each bundle as `x-jito-auth`.
+    pub fn bundle(url: &str, auth: Option<&str>) -> Result<Self, String> {
         let parsed = reqwest::Url::parse(url).map_err(|_| "invalid bundle endpoint")?;
         if parsed.scheme() != "https" {
             return Err("a bundle endpoint must be https".into());
         }
-        Self::new(url)
+        let auth = auth
+            .map(|key| {
+                let is_uuid = key.len() == UUID_CHARS
+                    && key.chars().enumerate().all(|(index, c)| match index {
+                        8 | 13 | 18 | 23 => c == '-',
+                        _ => c.is_ascii_hexdigit(),
+                    });
+                if !is_uuid {
+                    return Err("a block-engine access key is a UUID");
+                }
+                let mut value = reqwest::header::HeaderValue::from_str(key)
+                    .map_err(|_| "a block-engine access key is a UUID")?;
+                value.set_sensitive(true);
+                Ok(value)
+            })
+            .transpose()?;
+        Ok(Self {
+            auth,
+            ..Self::new(url)?
+        })
     }
 
     async fn warm(&self) -> Result<(), String> {
@@ -90,10 +116,11 @@ impl Endpoint {
     /// POST `body` and read a bounded reply: an acknowledgment is tiny, so
     /// provider pages and large errors are refused.
     async fn call(&self, body: &serde_json::Value) -> Result<Vec<u8>, String> {
-        let mut response = self
-            .client
-            .post(self.url.clone())
-            .json(body)
+        let mut request = self.client.post(self.url.clone()).json(body);
+        if let Some(auth) = &self.auth {
+            request = request.header("x-jito-auth", auth.clone());
+        }
+        let mut response = request
             .send()
             .await
             .map_err(|_| "submission HTTP request failed")?;
@@ -127,6 +154,8 @@ impl Endpoint {
     }
 }
 
+/// A UUID's text form: 32 hex digits and 4 hyphens.
+const UUID_CHARS: usize = 36;
 /// A transaction's wire size limit (Solana's packet data size).
 const WIRE_BYTES_MAX: usize = 1232;
 /// A signature or bundle-id acknowledgment is tiny; anything larger is a
@@ -298,8 +327,18 @@ mod tests {
         assert!(Endpoint::new("file:///secret").is_err());
         assert!(Endpoint::new("https://example.invalid/#secret").is_err());
         // A tipped transaction only travels encrypted.
-        assert!(Endpoint::bundle("http://fra.be.harmonic.example/api/v1/bundles").is_err());
-        assert!(Endpoint::bundle("https://fra.be.harmonic.example/api/v1/bundles").is_ok());
+        assert!(Endpoint::bundle("http://fra.be.harmonic.example/api/v1/bundles", None).is_err());
+        assert!(Endpoint::bundle("https://fra.be.harmonic.example/api/v1/bundles", None).is_ok());
+        let url = "https://frankfurt.block-engine.example/api/v1/bundles";
+        assert!(Endpoint::bundle(url, Some("123e4567-e89b-12d3-a456-426614174000")).is_ok());
+        for bad in [
+            "",
+            "not-a-key",
+            "123e4567e89b12d3a456426614174000xxxx",
+            "123e4567-e89b-12d3-a456-42661417400g",
+        ] {
+            assert!(Endpoint::bundle(url, Some(bad)).is_err(), "{bad}");
+        }
     }
 
     #[tokio::test]
@@ -328,5 +367,40 @@ mod tests {
         let refused = serde_json::json!({"jsonrpc":"2.0","id":1,"error":{"message":"secret"}});
         let error = bundle_acknowledgment(&serde_json::to_vec(&refused).unwrap()).unwrap_err();
         assert!(!error.contains("secret"), "provider text is never echoed");
+    }
+
+    #[tokio::test]
+    async fn a_block_engine_key_goes_with_each_bundle_and_nowhere_else() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const KEY: &str = "123e4567-e89b-12d3-a456-426614174000";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut endpoint =
+            Endpoint::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        // `bundle` refuses plain HTTP; set the key as it would.
+        endpoint.auth = Endpoint::bundle("https://engine.example/api/v1/bundles", Some(KEY))
+            .unwrap()
+            .auth;
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = vec![0; 8192];
+            let read = socket.read(&mut bytes).await.unwrap();
+            let request = String::from_utf8_lossy(&bytes[..read]).to_lowercase();
+            assert!(
+                request.contains(&format!("x-jito-auth: {KEY}")),
+                "{request}"
+            );
+            let body = r#"{"jsonrpc":"2.0","id":1,"result":"b3f1c2d4"}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        });
+        endpoint.send_bundle(&[4, 5, 6]).await.unwrap();
+        task.await.unwrap();
+        assert!(
+            !format!("{:?}", endpoint.auth).contains(KEY),
+            "the key is never rendered"
+        );
     }
 }

@@ -328,6 +328,18 @@ pub async fn send_plan(
                 .map_err(str::to_string)?,
         );
     }
+    if let Some(tip) = plan
+        .submission_context
+        .and_then(|context| context.bundle_tip_lamports)
+    {
+        // Engines rank by reward per compute unit: the tip over the limit
+        // the signed transaction carries.
+        let limit = adjusted.compute_unit_limit;
+        tracing::info!(tip_lamports = tip, compute_unit_limit = limit,
+            tip_lamports_per_cu = tip as f64 / f64::from(limit.max(1)),
+            route = ?plan.submission_context.and_then(|context| context.only_route),
+            "bundle tip per compute unit");
+    }
     let final_transaction = adjusted
         .versioned(&signer.pubkey(), blockhash)
         .map_err(|e| e.to_string())?;
@@ -672,6 +684,7 @@ mod tests {
                 broadcast_until: now + std::time::Duration::from_secs(5),
                 only_route: None,
                 priority_tip_lamports: None,
+                bundle_tip_lamports: None,
             });
             plan
         };
@@ -738,6 +751,7 @@ mod tests {
             broadcast_until: now + std::time::Duration::from_secs(5),
             only_route: None,
             priority_tip_lamports: Some(tip),
+            bundle_tip_lamports: Some(tip),
         });
         let chain = MockChainClient::new();
         chain.push_simulation(SimulationOutcome {

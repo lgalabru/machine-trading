@@ -99,6 +99,12 @@ pub struct TpuConfig {
     /// bundle loses every auction.
     #[serde(default)]
     pub jito_bundle_url: Option<String>,
+    /// A whitelisted Jito block-engine access key (a UUID), sent with each
+    /// bundle as `x-jito-auth`. With it, the block engine forwards bundles to
+    /// BAM leaders too, so a BAM leader counts as taking Jito bundles;
+    /// without it, only a Jito relayer's does. Never logged.
+    #[serde(default)]
+    pub jito_auth_uuid: Option<String>,
     #[serde(default)]
     pub priority: Option<super::priority::Config>,
     /// The default policy's route roles; without it, the RPC flags of
@@ -122,6 +128,7 @@ impl std::fmt::Debug for TpuConfig {
             .field("jito", &self.jito_submission_url.is_some())
             .field("harmonic_bundle", &self.harmonic_bundle_url.is_some())
             .field("jito_bundle", &self.jito_bundle_url.is_some())
+            .field("jito_auth", &self.jito_auth_uuid.is_some())
             .field("priority", &self.priority.is_some())
             .field("routes", &self.routes)
             .field("sender", &self.sender)
@@ -216,6 +223,9 @@ pub struct Tpu {
     /// The delivery policy: mtx's [`RoutePolicy`] or the operator's.
     sender_policy: Arc<dyn sender::TransactionSender>,
     pub(crate) priority: Option<Arc<super::priority::Prices>>,
+    /// Whether Jito bundles carry a whitelisted block-engine key, which BAM
+    /// leaders require (`TpuConfig::jito_auth_uuid`).
+    jito_bundle_authenticated: bool,
     delivery: DeliveryConfig,
     /// A permit for each send watched for its fate
     /// ([`CONFIRMS_IN_FLIGHT_MAX`]).
@@ -267,12 +277,15 @@ impl Tpu {
         let harmonic_bundle = config
             .harmonic_bundle_url
             .as_deref()
-            .map(super::submission::Endpoint::bundle)
+            .map(|url| super::submission::Endpoint::bundle(url, None))
             .transpose()?;
+        if config.jito_auth_uuid.is_some() && config.jito_bundle_url.is_none() {
+            return Err("tpu.jito_auth_uuid needs tpu.jito_bundle_url".into());
+        }
         let jito_bundle = config
             .jito_bundle_url
             .as_deref()
-            .map(super::submission::Endpoint::bundle)
+            .map(|url| super::submission::Endpoint::bundle(url, config.jito_auth_uuid.as_deref()))
             .transpose()?;
         let identity = match &config.identity {
             Some(path) => Some(super::read_keypair(path)?),
@@ -362,6 +375,7 @@ impl Tpu {
             slot,
             fanout: u8::try_from(config.fanout).expect("validated fanout"),
             configured_identity: config.identity.is_some(),
+            jito_bundle_authenticated: config.jito_auth_uuid.is_some(),
             sender,
             routes,
             sender_policy,
@@ -386,6 +400,12 @@ impl Tpu {
     /// Whether a route is configured under `transport`.
     pub fn has_route(&self, transport: Transport) -> bool {
         self.routes.has(transport)
+    }
+
+    /// Whether this runtime's Jito bundles carry a whitelisted block-engine
+    /// key, so the block engine forwards them to BAM leaders.
+    pub fn jito_bundle_authenticated(&self) -> bool {
+        self.jito_bundle_authenticated
     }
 
     /// Cached discovery evidence for policy adapters. No discovery RPC runs here.
@@ -1262,6 +1282,7 @@ mod tests {
             jito_submission_url: None,
             harmonic_bundle_url: None,
             jito_bundle_url: None,
+            jito_auth_uuid: None,
             priority: None,
             routes: None,
             sender: None,

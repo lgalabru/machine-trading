@@ -5,7 +5,8 @@
 //! whole or not at all, and only a bundle that lands pays its tip. Two
 //! engines, built differently:
 //!
-//! - **Jito's**, for a Jito leader ([`Ingress::takes_jito_bundles`]): the
+//! - **Jito's**, for a Jito leader, and a BAM leader when the runtime holds
+//!   a whitelisted block-engine key ([`Ingress::takes_jito_bundles`]): the
 //!   tip is a transfer to a Jito tip account, the transaction's last
 //!   instruction.
 //! - **Harmonic's**, for a Harmonic leader when the delivery opts in
@@ -110,17 +111,19 @@ pub fn reachable(context: Option<&LeaderContext>) -> [Option<Ingress>; 2] {
 
 /// Decide a candidate's delivery: a tip sized by `bundle` for the first
 /// reachable leader whose engine takes it (the newest slot's, then the
-/// next's), else what `bundle.otherwise` says. An unknown schedule or client
-/// counts as a leader that takes neither. `tip` sizes it; its refusal (the
-/// profit floor) refuses the candidate.
+/// next's), else what `bundle.otherwise` says. A BAM leader takes Jito
+/// bundles only from a whitelisted block-engine key (`jito_authenticated`).
+/// An unknown schedule or client counts as a leader that takes neither.
+/// `tip` sizes it; its refusal (the profit floor) refuses the candidate.
 pub fn decide(
     bundle: &BundleDelivery,
     leaders: [Option<Ingress>; 2],
     slot: u64,
+    jito_authenticated: bool,
     tip: impl FnOnce() -> Result<Tip, &'static str>,
 ) -> Result<Decision, &'static str> {
     for ingress in leaders.into_iter().flatten() {
-        if ingress.takes_jito_bundles() {
+        if ingress.takes_jito_bundles(jito_authenticated) {
             let account = TIP_ACCOUNTS[usize::try_from(slot % 8).expect("below eight")];
             return Ok(Decision::Bundle {
                 tip: tip()?,
@@ -267,7 +270,10 @@ mod tests {
             10,
             [(8, 11, Client::JitoLabs), (12, 15, Client::Agave)],
         )));
-        let decision = decide(&bundle(NonBundleLeader::Plain), leaders, 10, || Ok(TIP)).unwrap();
+        let decision = decide(&bundle(NonBundleLeader::Plain), leaders, 10, false, || {
+            Ok(TIP)
+        })
+        .unwrap();
         assert_eq!(
             decision,
             Decision::Bundle {
@@ -282,7 +288,9 @@ mod tests {
             [(8, 11, Client::HarmonicAgave), (12, 15, Client::JitoLabs)],
         )));
         assert!(matches!(
-            decide(&bundle(NonBundleLeader::Skip), leaders, 11, || Ok(TIP)),
+            decide(&bundle(NonBundleLeader::Skip), leaders, 11, false, || Ok(
+                TIP
+            )),
             Ok(Decision::Bundle { .. })
         ));
     }
@@ -300,13 +308,30 @@ mod tests {
             let never =
                 || -> Result<Tip, &'static str> { panic!("no tip is sized for {client:?}") };
             assert_eq!(
-                decide(&bundle(NonBundleLeader::Skip), leaders, 10, never),
+                decide(&bundle(NonBundleLeader::Skip), leaders, 10, false, never),
                 Ok(Decision::Skip)
             );
-            let plain = decide(&bundle(NonBundleLeader::Plain), leaders, 10, never).unwrap();
+            let plain = decide(&bundle(NonBundleLeader::Plain), leaders, 10, false, never).unwrap();
             assert_eq!(plain, Decision::Plain);
             assert_eq!(plain.only_route(), None);
         }
+    }
+
+    #[test]
+    fn a_bam_leader_takes_a_jito_bundle_only_with_a_block_engine_key() {
+        let leaders = reachable(Some(&context(
+            10,
+            [(8, 11, Client::AgaveBam), (12, 15, Client::Agave)],
+        )));
+        let skip = bundle(NonBundleLeader::Skip);
+        assert_eq!(
+            decide(&skip, leaders, 10, false, || Ok(TIP)),
+            Ok(Decision::Skip)
+        );
+        assert!(matches!(
+            decide(&skip, leaders, 10, true, || Ok(TIP)),
+            Ok(Decision::Bundle { .. })
+        ));
     }
 
     #[test]
@@ -315,16 +340,22 @@ mod tests {
             10,
             [(8, 11, Client::HarmonicAgave), (12, 15, Client::Agave)],
         )));
-        let decision = decide(&with_harmonic(NonBundleLeader::Plain), leaders, 10, || {
-            Ok(TIP)
-        })
+        let decision = decide(
+            &with_harmonic(NonBundleLeader::Plain),
+            leaders,
+            10,
+            false,
+            || Ok(TIP),
+        )
         .unwrap();
         assert_eq!(decision, Decision::HarmonicBundle { tip: TIP });
         assert_eq!(decision.only_route(), Some(Transport::HarmonicBundle));
         assert_eq!(decision.tip(), Some(TIP));
         // Not opted in: Harmonic is a leader that takes no bundle.
         assert_eq!(
-            decide(&bundle(NonBundleLeader::Skip), leaders, 10, || Ok(TIP)),
+            decide(&bundle(NonBundleLeader::Skip), leaders, 10, false, || Ok(
+                TIP
+            )),
             Ok(Decision::Skip)
         );
     }
@@ -340,6 +371,7 @@ mod tests {
                 &with_harmonic(NonBundleLeader::Skip),
                 harmonic_then_jito,
                 11,
+                false,
                 || Ok(TIP)
             ),
             Ok(Decision::HarmonicBundle { tip: TIP })
@@ -353,6 +385,7 @@ mod tests {
                 &with_harmonic(NonBundleLeader::Skip),
                 jito_then_harmonic,
                 11,
+                false,
                 || Ok(TIP)
             ),
             Ok(Decision::Bundle { .. })
@@ -367,6 +400,7 @@ mod tests {
                 &with_harmonic(NonBundleLeader::Skip),
                 bam_then_harmonic,
                 11,
+                false,
                 || Ok(TIP)
             ),
             Ok(Decision::HarmonicBundle { tip: TIP })
@@ -382,7 +416,7 @@ mod tests {
         )));
         assert_eq!(far, [None, None]);
         assert_eq!(
-            decide(&bundle(NonBundleLeader::Skip), far, 30, || Ok(TIP)),
+            decide(&bundle(NonBundleLeader::Skip), far, 30, false, || Ok(TIP)),
             Ok(Decision::Skip)
         );
     }
@@ -390,7 +424,12 @@ mod tests {
     #[test]
     fn a_tip_that_breaks_the_floor_refuses_the_candidate() {
         let leaders = [Some(Ingress::Jito), None];
-        assert!(decide(&bundle(NonBundleLeader::Plain), leaders, 1, || Err("floor")).is_err());
+        assert!(
+            decide(&bundle(NonBundleLeader::Plain), leaders, 1, false, || Err(
+                "floor"
+            ))
+            .is_err()
+        );
     }
 
     fn transaction(instructions: &[Instruction], payer: Pubkey) -> VersionedTransaction {

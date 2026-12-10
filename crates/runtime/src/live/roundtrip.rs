@@ -68,6 +68,9 @@ pub type LeaderSource =
 pub struct Bundles {
     pub delivery: mtx_core::roundtrip::BundleDelivery,
     pub leaders: LeaderSource,
+    /// Whether Jito bundles carry a whitelisted block-engine key, without
+    /// which a BAM leader takes none.
+    pub jito_authenticated: bool,
 }
 
 pub struct Guard {
@@ -325,13 +328,19 @@ impl Guard {
         let context = (bundles.leaders)();
         let slot = context.as_ref().map_or(0, |context| context.feed_slot);
         let leaders = super::bundle::reachable(context.as_ref());
-        let decision = super::bundle::decide(&bundles.delivery, leaders, slot, || {
-            bundles.delivery.tip(
-                surplus.quoted_units,
-                native_price_units_max,
-                self.policy.profit_atoms_min,
-            )
-        });
+        let decision = super::bundle::decide(
+            &bundles.delivery,
+            leaders,
+            slot,
+            bundles.jito_authenticated,
+            || {
+                bundles.delivery.tip(
+                    surplus.quoted_units,
+                    native_price_units_max,
+                    self.policy.profit_atoms_min,
+                )
+            },
+        );
         let tip_lamports = decision
             .as_ref()
             .ok()
@@ -388,6 +397,7 @@ fn apply_bundle(
             // The tip is priority fee: the bid is raised to pay it once the
             // limit is simulated, and every fee bound grows by it alone.
             context.priority_tip_lamports = Some(tip.lamports);
+            context.bundle_tip_lamports = Some(tip.lamports);
             context.priority_fee_lamports_max = Some(
                 context
                     .priority_fee_lamports_max
@@ -419,6 +429,7 @@ fn apply_bundle(
                 .as_mut()
                 .expect("validated roundtrip context");
             context.only_route = decision.only_route();
+            context.bundle_tip_lamports = Some(tip.lamports);
             assert_eq!(authorized.instructions.len(), 3, "two swaps and the tip");
             Ok(raised)
         }
@@ -550,6 +561,7 @@ fn validate_plan(
         broadcast_until: quote_started + std::time::Duration::from_millis(policy.quote_age_ms_max),
         only_route: None,
         priority_tip_lamports: None,
+        bundle_tip_lamports: None,
     });
     // Setup owns account creation. Missing ATAs must fail instead of
     // spending unreserved rent during trading. Only the two swaps remain.
@@ -833,6 +845,9 @@ mod tests {
             tipped.submission_context.unwrap().only_route,
             Some(mtx_core::delivery::Transport::JitoBundle)
         );
+        let context = tipped.submission_context.unwrap();
+        assert_eq!(context.bundle_tip_lamports, Some(4_000));
+        assert_eq!(context.priority_tip_lamports, None, "a Jito tip is a transfer");
         let mut plain = authorized.clone();
         assert_eq!(
             apply_bundle(&mut plain, Decision::Plain, wallet, exit()),
@@ -913,6 +928,7 @@ mod tests {
         assert_eq!(tipped.instructions[1].data, swap_data(50, 105));
         let context = tipped.submission_context.unwrap();
         assert_eq!(context.priority_tip_lamports, Some(60_000));
+        assert_eq!(context.bundle_tip_lamports, Some(60_000), "logged per compute unit");
         assert_eq!(
             context.priority_fee_lamports_max,
             Some(80_000),
