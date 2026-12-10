@@ -85,9 +85,11 @@ pub struct Results {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub funding_slot: Option<u64>,
     /// The settlement asset held now (native and wrapped SOL together for
-    /// SOL settlement), from the latest inventory snapshot.
+    /// SOL settlement), from the latest inventory snapshot. A u64: SOL's
+    /// whole supply in lamports fits, and status is read through a flattened
+    /// struct, which can't carry u128.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub holding: Option<u128>,
+    pub holding: Option<u64>,
     /// Other assets held now, apart from trading.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leftover: Vec<Leftover>,
@@ -233,14 +235,14 @@ fn net(sol: bool, trading: i128, failure_cost_lamports: u64) -> i128 {
 
 fn holdings(results: &mut Results, mint: &str, inventory: &InventorySnapshot) {
     let mut holding = if is_sol(mint) {
-        u128::from(inventory.native_lamports)
+        inventory.native_lamports
     } else {
         0
     };
     let mut others: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
     for token in &inventory.tokens {
         if token.mint == mint {
-            holding += u128::from(token.atoms);
+            holding = holding.saturating_add(token.atoms);
         } else if token.atoms > 0 {
             let total = others.entry(token.mint.as_str()).or_insert(0);
             *total = total.saturating_add(token.atoms);
@@ -435,6 +437,48 @@ mod tests {
         let pending = record(2, Phase::Submitted, Role::Trade, 0, &[]);
         let results = compute(WRAPPED_SOL, "s", [&theirs, &pending], None, None);
         assert_eq!((results.trading, results.pending), (0, 1));
+    }
+
+    #[test]
+    fn status_carrying_results_reads_back_through_its_flattened_state() {
+        let status = crate::control::StrategyStatus {
+            setup: None,
+            name: "s".into(),
+            state: crate::control::StrategyState::Running,
+            symbol: "SOL".into(),
+            authority: String::new(),
+            cap: 1.0,
+            max_drawdown: 1.0,
+            steps: 0,
+            skipped: 0,
+            shadow: false,
+            last_step_ms: None,
+            sends_landed: 0,
+            sends_failed: 0,
+            last_send_error: None,
+            last_slot: None,
+            position: None,
+            pnl: None,
+            drawdown: None,
+            results: Some(compute(
+                WRAPPED_SOL,
+                "s",
+                [],
+                Some(&InventorySnapshot {
+                    owner: "w".into(),
+                    slot: 1,
+                    native_lamports: u64::MAX,
+                    tokens: vec![],
+                }),
+                None,
+            )),
+            since_ms: None,
+            family: None,
+            component: None,
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        let read: crate::control::StrategyStatus = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.results.unwrap().holding, Some(u64::MAX));
     }
 
     #[test]
