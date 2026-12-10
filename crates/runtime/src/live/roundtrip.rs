@@ -618,10 +618,13 @@ fn apply_bundle(
     }
 }
 
-/// Count a bundle about to be signed against a desk's bounds: refused if
-/// the same swaps went out within [`BUNDLE_REPEAT_WITHIN`], or if
-/// [`BUNDLES_PER_MINUTE_MAX`] went out in the last minute. Refused before
-/// admission, so a refusal reserves nothing.
+/// Count a tipped attempt against a desk's bounds when it's decided, before
+/// signing, simulation and admission: refused if the same swaps were
+/// attempted within [`BUNDLE_REPEAT_WITHIN`], or if
+/// [`BUNDLES_PER_MINUTE_MAX`] were attempted in the last minute. An attempt
+/// counts whether or not it was then sent: one a simulation refuses still
+/// stops its repeats, so a refusal never reserves and never retries in a
+/// loop.
 fn admit_bundle(
     sent: &mut VecDeque<(Instant, Vec<Instruction>)>,
     swaps: &[Instruction],
@@ -632,10 +635,10 @@ fn admit_bundle(
     if sent.iter().any(|(at, same)| {
         same == swaps && now.saturating_duration_since(*at) < BUNDLE_REPEAT_WITHIN
     }) {
-        return Err("the same bundle just went out: one opportunity, one bundle".into());
+        return Err("the same swaps were just attempted: one opportunity, one attempt".into());
     }
     if sent.len() >= BUNDLES_PER_MINUTE_MAX {
-        return Err("this desk's bundle rate limit is reached".into());
+        return Err("this desk's tipped-attempt rate limit is reached".into());
     }
     sent.push_back((now, swaps.to_vec()));
     assert!(sent.len() <= BUNDLES_REMEMBERED_MAX, "a bounded memory");
