@@ -16,7 +16,7 @@ pub mod read;
 mod snapshot;
 mod state;
 
-pub use quote::{Direction, Quote, quote_exact_in};
+pub use quote::{Direction, Quote, advance, quote_exact_in};
 pub use snapshot::{AccountView, ExactOutputPlan, Limits, Observation, Plan, Snapshot};
 use solana_pubkey::Pubkey;
 pub use state::{Activation, CollectFee, Pool};

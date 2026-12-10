@@ -80,6 +80,20 @@ fn constant_product(pool: &Pool, direction: Direction, amount: u64) -> Result<u6
 fn concentrated(pool: &Pool, direction: Direction, amount: u64) -> Result<u64, Error> {
     let price = pool.sqrt_price;
     let liquidity = pool.liquidity;
+    let next = next_sqrt_price(pool, direction, amount)?;
+    let result = match direction {
+        Direction::AToB => U256::mul_u128(liquidity, price - next).shr(128),
+        Direction::BToA => U256::mul_u128(liquidity, next - price)
+            .div_round(U256::mul_u128(price, next), false)
+            .ok_or(Error::Arithmetic)?,
+    };
+    result.to_u64().ok_or(Error::Arithmetic)
+}
+/// Where a concentrated pool's price ends after `amount` net of fees goes
+/// in: the program's own rounding, which favours the pool.
+fn next_sqrt_price(pool: &Pool, direction: Direction, amount: u64) -> Result<u128, Error> {
+    let price = pool.sqrt_price;
+    let liquidity = pool.liquidity;
     let next = match direction {
         Direction::AToB => {
             let denominator = U256::mul_u128(u128::from(amount), price)
@@ -102,11 +116,30 @@ fn concentrated(pool: &Pool, direction: Direction, amount: u64) -> Result<u64, E
     if next < pool.sqrt_min || next > pool.sqrt_max {
         return Err(Error::Liquidity);
     }
-    let result = match direction {
-        Direction::AToB => U256::mul_u128(liquidity, price - next).shr(128),
-        Direction::BToA => U256::mul_u128(liquidity, next - price)
-            .div_round(U256::mul_u128(price, next), false)
-            .ok_or(Error::Arithmetic)?,
+    Ok(next)
+}
+/// `pool` once `quote`, an exact-in quote on it, has executed: a
+/// concentrated pool's price moves to where the swap ends. For predicting
+/// the next swap in the same block only: fee accrual and the dynamic fee's
+/// volatility tracker are not advanced, and a compounding pool, whose
+/// reserves the fee split also moves, is refused.
+pub fn advance(pool: &mut Pool, direction: Direction, quote: &Quote) -> Result<(), Error> {
+    if pool.collect_fee == CollectFee::Compounding {
+        return Err(Error::Unsupported);
+    }
+    let net_in = if quote.fee_on_input {
+        quote
+            .amount_in
+            .checked_sub(quote.trading_fee)
+            .ok_or(Error::Arithmetic)?
+    } else {
+        quote.amount_in
     };
-    result.to_u64().ok_or(Error::Arithmetic)
+    let next = next_sqrt_price(pool, direction, net_in)?;
+    match direction {
+        Direction::AToB => assert!(next <= pool.sqrt_price, "paying A lowers the price"),
+        Direction::BToA => assert!(next >= pool.sqrt_price, "paying B raises the price"),
+    }
+    pool.sqrt_price = next;
+    Ok(())
 }

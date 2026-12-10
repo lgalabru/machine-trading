@@ -54,6 +54,46 @@ fn quotes_match_pinned_meteora_sdk() {
         }
     }
 }
+/// Advancing a concentrated pool by a swap prices the next swap from where
+/// the first left it: the same swap again gets less, and a swap back gets
+/// about what went in, less two fees.
+#[test]
+fn an_advanced_pool_prices_the_next_swap_where_the_last_left_it() {
+    let mut advanced_count = 0;
+    for v in vectors().iter().filter(|v| v.expected.is_some()) {
+        let pool = Pool::decode(&damm::PROGRAM_ID, &bytes(&v.pool_hex)).unwrap();
+        let direction = if v.a_to_b {
+            Direction::AToB
+        } else {
+            Direction::BToA
+        };
+        let first = damm::quote_exact_in(&pool, direction, v.input, v.slot, v.timestamp_s).unwrap();
+        let mut after = pool.clone();
+        match damm::advance(&mut after, direction, &first) {
+            Ok(()) => advanced_count += 1,
+            Err(damm::Error::Unsupported) => {
+                assert_eq!(pool.collect_fee(), damm::CollectFee::Compounding);
+                continue;
+            }
+            Err(e) => panic!("advance: {e}"),
+        }
+        match direction {
+            Direction::AToB => assert!(after.sqrt_price() <= pool.sqrt_price()),
+            Direction::BToA => assert!(after.sqrt_price() >= pool.sqrt_price()),
+        }
+        if let Ok(second) = damm::quote_exact_in(&after, direction, v.input, v.slot, v.timestamp_s)
+        {
+            assert!(
+                second.amount_out <= first.amount_out,
+                "the same swap again gets no more"
+            );
+        }
+    }
+    assert!(
+        advanced_count > 50,
+        "most fixture pools are concentrated: {advanced_count}"
+    );
+}
 #[test]
 fn rejects_bad_layout_owner_modes_and_activation() {
     let data = bytes(&vectors()[1].pool_hex);

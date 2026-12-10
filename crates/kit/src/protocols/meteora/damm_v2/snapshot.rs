@@ -100,6 +100,11 @@ impl Snapshot {
             immutable_mints,
         })
     }
+    /// This snapshot once `quote` has executed on it ([`super::advance`]):
+    /// for predicting the next swap in the same block, never for a plan.
+    pub fn advance(&mut self, direction: Direction, quote: &Quote) -> Result<(), Error> {
+        super::advance(&mut self.pool, direction, quote)
+    }
     pub fn pool(&self) -> &Pool {
         &self.pool
     }
