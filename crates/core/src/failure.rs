@@ -6,8 +6,9 @@
 //! [`Failure`] is what a receipt shows; [`explain`] reads it against a
 //! catalog of the swap errors of the pool programs mtx trades, from each
 //! program's source (`raydium-io/raydium-clmm` `programs/amm/src/error.rs`,
-//! `orca-so/whirlpools` `programs/whirlpool/src/errors.rs`) or, for
-//! PumpSwap and Meteora DLMM, their IDLs (`pump-fun/pump-public-docs`
+//! `orca-so/whirlpools` `programs/whirlpool/src/errors.rs`,
+//! `MeteoraAg/damm-v2` `programs/cp-amm/src/error.rs`) or, for PumpSwap
+//! and Meteora DLMM, their IDLs (`pump-fun/pump-public-docs`
 //! `idl/pump_amm.json`, `MeteoraAg/dlmm-sdk` `idls/dlmm.json`).
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +42,7 @@ pub enum Protocol {
     #[serde(rename = "pumpswap")]
     PumpSwap,
     MeteoraDlmm,
+    MeteoraDammV2,
 }
 
 /// What kind of refusal an error is: which tells a strategy what to change.
@@ -57,6 +59,9 @@ pub enum Kind {
     Accounts,
     /// An amount overflowed: a bad input, or a fault on the sender's side.
     Arithmetic,
+    /// A mint's Token-2022 extensions: one the program refuses, or a
+    /// transfer hook whose accounts the transaction didn't carry.
+    Token,
     Other,
 }
 
@@ -76,6 +81,7 @@ pub const ORCA_WHIRLPOOL: &str = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc";
 pub const RAYDIUM_CLMM: &str = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
 pub const PUMPSWAP: &str = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA";
 pub const METEORA_DLMM: &str = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+pub const METEORA_DAMM_V2: &str = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
 
 /// The catalogued error behind `failure`; none for another program or an
 /// uncatalogued code.
@@ -85,6 +91,7 @@ pub fn explain(failure: &Failure) -> Option<Explanation> {
         RAYDIUM_CLMM => raydium(failure.code),
         PUMPSWAP => pumpswap(failure.code),
         METEORA_DLMM => dlmm(failure.code),
+        METEORA_DAMM_V2 => damm_v2(failure.code),
         _ => None,
     }
 }
@@ -428,11 +435,80 @@ fn dlmm(code: u32) -> Option<Explanation> {
             "The input doesn't buy the minimum output",
             None,
         ),
+        6069 => entry(
+            d,
+            "NotSupportMint",
+            Token,
+            "A mint has a Token-2022 extension the pair doesn't support",
+            None,
+        ),
+        6070 => entry(
+            d,
+            "UnsupportedMintExtension",
+            Token,
+            "A mint has a Token-2022 extension the program refuses",
+            None,
+        ),
         6074 => entry(
             d,
             "InsufficientRemainingAccounts",
             Accounts,
             "The transaction carried too few remaining accounts",
+            None,
+        ),
+        6077 => entry(
+            d,
+            "MissingRemainingAccountForTransferHook",
+            Token,
+            "A mint's transfer hook needs accounts the transaction didn't carry",
+            None,
+        ),
+        6078 => entry(
+            d,
+            "NoTransferHookProgram",
+            Token,
+            "The transaction carried transfer-hook accounts for a mint without a hook",
+            None,
+        ),
+        _ => None,
+    }
+}
+
+/// Meteora DAMM v2's swap errors (`programs/cp-amm/src/error.rs`, Anchor
+/// codes from 6000 in declaration order). Its logs carry no amounts mtx
+/// reads.
+fn damm_v2(code: u32) -> Option<Explanation> {
+    use Kind::*;
+    let m = Protocol::MeteoraDammV2;
+    match code {
+        6000 => entry(m, "MathOverflow", Arithmetic, "An amount overflowed", None),
+        6002 => entry(
+            m,
+            "ExceededSlippage",
+            Slippage,
+            "The swap would receive less than its minimum, after the output's transfer fee",
+            None,
+        ),
+        6003 => entry(m, "PoolDisabled", Other, "The pool is disabled", None),
+        6006 => entry(
+            m,
+            "AmountIsZero",
+            Other,
+            "An amount is zero, such as an input its transfer fee consumed",
+            None,
+        ),
+        6015 => entry(
+            m,
+            "PriceRangeViolation",
+            Liquidity,
+            "The swap would move the price out of the pool's range",
+            None,
+        ),
+        6023 => entry(
+            m,
+            "InsufficientLiquidity",
+            Liquidity,
+            "The pool lacks the liquidity to fill the swap",
             None,
         ),
         _ => None,
@@ -525,6 +601,27 @@ mod tests {
             serde_json::to_string(&Protocol::PumpSwap).unwrap(),
             "\"pumpswap\""
         );
+        let hook = Failure {
+            program: Some(METEORA_DLMM.into()),
+            ..failure(6077)
+        };
+        assert_eq!(explain(&hook).unwrap().kind, Kind::Token);
+        let damm = Failure {
+            program: Some(METEORA_DAMM_V2.into()),
+            ..failure(6002)
+        };
+        assert_eq!(
+            (
+                explain(&damm).unwrap().protocol,
+                explain(&damm).unwrap().name
+            ),
+            (Protocol::MeteoraDammV2, "ExceededSlippage")
+        );
+        assert_eq!(
+            serde_json::to_string(&Protocol::MeteoraDammV2).unwrap(),
+            "\"meteora_damm_v2\""
+        );
+        assert_eq!(serde_json::to_string(&Kind::Token).unwrap(), "\"token\"");
     }
 
     fn logs(lines: &[&str]) -> Vec<String> {

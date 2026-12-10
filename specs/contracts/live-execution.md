@@ -402,8 +402,10 @@ program error carries `failure` (`mtx_core::execution::Decoded`): the
 say), the `code`, and `logged`, the `Left`/`Right` amounts the program logged
 with its check. Codes are per program, so a code is read only with its
 program. When the catalog (`mtx_core::failure`) knows the program and code,
-the record adds `protocol` (`orca_whirlpool`, `raydium_clmm`), `name`, `kind`
-(`slippage`, `liquidity`, `accounts`, `arithmetic`, `other`), `meaning`, and,
+the record adds `protocol` (`orca_whirlpool`, `raydium_clmm`, `pumpswap`,
+`meteora_dlmm`, `meteora_damm_v2`), `name`, `kind` (`slippage`, `liquidity`,
+`accounts`, `arithmetic`, `token` for a mint's Token-2022 extensions, `other`),
+`meaning`, and,
 where the program logs them, the checked `actual` amount and its `limit` in
 integer token units. A failure the catalog doesn't know keeps its raw facts
 and claims no meaning. The journal keeps only the raw facts; the meaning is
