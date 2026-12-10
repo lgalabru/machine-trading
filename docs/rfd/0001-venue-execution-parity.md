@@ -42,6 +42,21 @@ Private operator identities and capital allocations must not enter fixtures.
 
 ## What we learned
 
+2026-12-10: Token-2022 transfer fees are quoted on Meteora DAMM v2 and DLMM:
+the fee in force at the bank's epoch, capped at its maximum, on the trader's
+input and on the pool's output, with the minimum output set on what the
+trader receives. Mainnet swaps on transfer-fee pools, quoted from the pool
+read just before them at the swap's epoch, matched to the atom (DAMM v2: 48,
+41 paying a fee; DLMM: 25 paying a fee among 146 exact). Fork swaps through
+the builders matched too (DAMM v2: 22, 14 paying a fee; DLMM: 24 on six fee
+pairs) and every swap one atom tighter was refused, which shows both
+programs check the minimum after the output's fee. No mainnet case reached
+a fee's maximum; the cap is covered by unit tests only. Hooks with a program,
+confidential transfers, non-transferable, permanent-delegate, default-frozen
+and paused mints are refused on every venue (`Mint::swap_refusal`); PumpSwap
+also refuses transfer-fee mints. Orca and Raydium CLMM still don't quote
+transfer fees.
+
 2026-12-10: Meteora DLMM has an independent kit adapter and runtime pool seat,
 from the program's IDL and observed behaviour. 96 mainnet swaps quoted from the
 pair's state read just before them matched to the atom, across bins, variable

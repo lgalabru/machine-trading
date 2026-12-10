@@ -32,9 +32,22 @@ input with integer rounding. `meteora-damm-v2` adds batched RPC snapshots.
 expired observation, unsupported layout, unknown token extension, insufficient
 real or tracked liquidity, or fee beyond the caller's limit refuses the plan.
 
-Classic SPL Token and Token-2022 metadata-only mints are supported. Mint and
-freeze authorities must satisfy caller-supplied requirements. Transfer fees,
-hooks, delegates, confidential transfers and unknown extensions are unsupported.
+Classic SPL Token and Token-2022 mints with metadata or a transfer fee are
+supported. Mint and freeze authorities must satisfy caller-supplied
+requirements. A transfer fee is quoted on both transfers, at the fee config
+in force at the snapshot's epoch (older or newer) and its maximum: the program
+swaps what arrives after the input's fee, and the minimum output is compared
+with what the trader receives after the output's fee, so a plan's minimum is
+set on that amount. Exact output on a charging mint is refused. Refused
+mints: a transfer hook with a program set (no hook is known to be a no-op, so
+none is allowed), confidential transfers, non-transferable, a permanent
+delegate, new accounts frozen by default, or paused, and any other extension not known to leave a
+transfer alone. Checked on 22 swaps through the builder on a Surfpool fork
+(14 paying a transfer fee, on the input or the output), each moving the
+trader's accounts by exactly the quote, each refused one atom tighter, and on
+48 mainnet swaps on transfer-fee pools quoted from the pool read just before
+them (41 paying a fee: 23 on the input, 18 on the output), every amount on
+both sides of both transfers matched to the atom.
 Time/market-cap fee schedules and dynamic fees are included. Concentrated
 single-range and compounding collection modes have distinct quote math.
 Exact output and partial price-limited swaps are not implemented.
@@ -57,13 +70,24 @@ bitmap extension, quotes exact input bin by bin with the base and variable
 fees, the volatility references' decay and the protocol share, and advances a
 pair through a quote; `meteora-dlmm` adds `swap2` with a minimum output and
 the walked bin arrays. It is an independent implementation from the
-program's IDL, matched to 96 mainnet swaps and 16 fork swaps to the atom (see
+program's IDL, matched to 146 mainnet swaps and 40 fork swaps to the atom (see
 the module documentation).
+
+Token-2022 transfer fees are quoted: the program swaps what arrives after
+the input's fee, its event reports the bins' output before the output's fee,
+and the minimum output is compared with what the trader receives. 25 mainnet
+swaps that paid a fee (16 on the input, 9 on the output) matched to the
+atom, and 24 fork swaps on six fee pairs moved exactly the quote, each
+refused one atom tighter. The runtime reads both
+mints with the pair and resolves the fee config at the clock's epoch.
 
 Refused before signing: a fee collection mode other than the default, a pair
 not enabled or not yet activated, a bin on the path with limit orders open
-or being filled, a mint with a Token-2022 transfer fee or transfer hook, exact
-output and price-limited swaps. A swap needs the bin arrays it walks; the
+or being filled, a mint with a transfer hook with a program set (no hook is known to be a no-op, so
+none is allowed), confidential transfers, non-transferable, a permanent
+delegate, new accounts frozen by default, or paused, exact output and
+price-limited swaps. Tokenized stocks whose mints carry a permanent delegate
+and confidential transfers are therefore refused. A swap needs the bin arrays it walks; the
 runtime reads three each side of the active one. The pending-intent registry
 decodes `swap`, `swap2` and the exact-out forms, with the same
 associated-token-account rule as DAMM v2 for direction, and the predictor

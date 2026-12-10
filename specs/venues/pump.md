@@ -90,7 +90,12 @@ module documentation:
 
 Refused before signing: mayhem-mode pools and cashback coins (the program
 refuses v2 trades on them), exact-out sells (no such instruction), and
-price-limited swaps. Not modelled: Token-2022 transfer fees and hooks.
+price-limited swaps. Token-2022 coins without a transfer fee trade like
+classic ones (37 of the 60 mainnet trades are on Token-2022 coins). A base or
+quote mint with a transfer fee in either config is refused, since how the
+program accounts for it was not established; so is a mint with a transfer hook with a program set (no hook is known to be a no-op, so
+none is allowed), confidential transfers, non-transferable, a permanent
+delegate, new accounts frozen by default, or paused.
 
 Still missing for the [validation checklist](../reference/pumpswap-validation.md):
 a fixture frozen to the program's bytes and replayed offline, the failure
