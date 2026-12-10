@@ -286,7 +286,7 @@ impl ExecutionGuard for Guard {
             }
             // An exact-quote-in PumpSwap buy may spend a few atoms under
             // its input, which full-input enforcement doesn't allow yet.
-            Program::Whirlpool | Program::PumpSwap => {
+            Program::Whirlpool | Program::PumpSwap | Program::MeteoraDlmm => {
                 return Err("inventory route requires full-input enforcement".into());
             }
         }

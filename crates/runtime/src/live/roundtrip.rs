@@ -317,6 +317,9 @@ fn fills_entirely(program: Program, swap: &Instruction) -> bool {
             .get(DAMM_MODE_BYTE)
             .is_some_and(|mode| *mode != DAMM_PARTIAL_FILL),
         Program::PumpSwap => swap.data.len() == PUMPSWAP_TRADE_BYTES,
+        // Not allowlisted for round trips yet: refused until the guard
+        // learns DLMM's `swap2`.
+        Program::MeteoraDlmm => false,
     }
 }
 

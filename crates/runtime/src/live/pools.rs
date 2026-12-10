@@ -473,6 +473,7 @@ mod tests {
             amm::Program::RaydiumClmm => clmm::VENUE,
             amm::Program::MeteoraDammV2 => "meteora",
             amm::Program::PumpSwap => mtx_kit::protocols::pumpswap::VENUE,
+            amm::Program::MeteoraDlmm => mtx_kit::protocols::meteora::dlmm::VENUE,
         };
         let pool = amm::Pool {
             instrument: MarketRef {

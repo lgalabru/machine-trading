@@ -145,7 +145,9 @@ pub(crate) fn swap_v2(
                 sqrt_price_limit_x64: 0,
             },
         ),
-        amm::State::MeteoraDammV2 { .. } | amm::State::PumpSwap { .. } => {
+        amm::State::MeteoraDammV2 { .. }
+        | amm::State::PumpSwap { .. }
+        | amm::State::MeteoraDlmm { .. } => {
             unreachable!("the fixtures are CLMMs")
         }
     }
@@ -698,4 +700,65 @@ async fn a_pending_damm_swap_is_predicted_on_a_concentrated_pool() {
         predicted_count += 1;
     }
     assert!(predicted_count > 0, "a fixture pool is concentrated");
+}
+
+#[tokio::test]
+async fn a_pending_dlmm_swap_is_predicted_on_its_pair() {
+    use mtx_kit::protocols::meteora::dlmm;
+
+    let (chain, instrument) = crate::venue::amm::tests::dlmm_chain();
+    let pool = amm::Pool::read(&*chain, &instrument).await.expect("pool");
+    let observed = amm::State::read(&*chain, &pool).await.expect("state");
+    let amm::State::MeteoraDlmm { pair, .. } = &observed else {
+        panic!("a DLMM state");
+    };
+    // A DLMM price moves only when a swap leaves the active bin: grow the
+    // sell until it does, within what the state's bin arrays hold.
+    let mut amount = 10u64.pow(u32::from(pool.base.asset.decimals)) / 1_000;
+    let mut alone = observed.clone();
+    for _ in 0..40 {
+        let quoted = observed
+            .quote(
+                &pool.address,
+                amm::Direction::BaseIn,
+                amm::Mode::ExactIn,
+                amount,
+            )
+            .expect("a sell within the state's bins");
+        alone = observed.clone();
+        alone.advance(&quoted).expect("advanced");
+        if alone.sqrt_price_x64() < observed.sqrt_price_x64() {
+            break;
+        }
+        amount *= 2;
+    }
+    let mid = observed.mid(&pool);
+    let move_bps = (alone.mid(&pool) / mid).ln().abs() * 10_000.0;
+    assert!(move_bps > 0.0, "the sell walks off the active bin");
+    let swap = dlmm::ix::swap2(
+        &Pubkey::new_unique(),
+        &pool.address,
+        pair,
+        &dlmm::ix::MintPrograms {
+            x: pool.base.token_program,
+            y: pool.quote.token_program,
+        },
+        &dlmm::ix::Swap2 {
+            swap_for_y: true,
+            amount_in: amount,
+            min_amount_out: 0,
+            bin_arrays: vec![Pubkey::new_unique()],
+            bitmap_extension: None,
+        },
+    );
+    let states = vec![observed.clone()];
+    let predicted = predict(
+        std::slice::from_ref(&pool),
+        &states,
+        &[mid],
+        &[compiled(std::slice::from_ref(&swap), 5, 4)],
+        move_bps * 0.9,
+    )
+    .expect("the swap moves the pair past the trigger");
+    assert_eq!((predicted.side, predicted.signature), (Side::Sell, [4; 64]));
 }

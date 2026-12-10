@@ -47,7 +47,11 @@ use mtx_kit::{
         TransactionSummary, token,
     },
     protocols::{
-        USDC_MINT, meteora::damm_v2 as damm, orca::whirlpool, pumpswap as pump, raydium::clmm,
+        USDC_MINT,
+        meteora::{damm_v2 as damm, dlmm},
+        orca::whirlpool,
+        pumpswap as pump,
+        raydium::clmm,
         spot::MarketFill,
     },
 };
@@ -60,7 +64,13 @@ use super::{Built, Market, Seat, SeatChain, SeatResult, Venue, not_offered, sent
 use crate::{Error, Result, reads::INTERNAL_RPC_TIMEOUT};
 
 /// The venues this module offers pools on.
-pub const VENUES: [&str; 4] = [whirlpool::VENUE, clmm::VENUE, "meteora", pump::VENUE];
+pub const VENUES: [&str; 5] = [
+    whirlpool::VENUE,
+    clmm::VENUE,
+    "meteora",
+    dlmm::VENUE,
+    pump::VENUE,
+];
 
 /// A small swap, for the top: a base unit divided by this. A thousandth of
 /// a SOL is 15 cents at $150, small enough to move no pool, and its output
@@ -94,6 +104,7 @@ pub enum Program {
     Whirlpool,
     RaydiumClmm,
     PumpSwap,
+    MeteoraDlmm,
 }
 
 impl Program {
@@ -104,6 +115,7 @@ impl Program {
             whirlpool::VENUE => Some(Self::Whirlpool),
             clmm::VENUE => Some(Self::RaydiumClmm),
             pump::VENUE => Some(Self::PumpSwap),
+            dlmm::VENUE => Some(Self::MeteoraDlmm),
             _ => None,
         }
     }
@@ -114,6 +126,7 @@ impl Program {
             Self::Whirlpool => whirlpool::PROGRAM_ID,
             Self::RaydiumClmm => clmm::PROGRAM_ID,
             Self::PumpSwap => pump::PROGRAM_ID,
+            Self::MeteoraDlmm => dlmm::PROGRAM_ID,
         }
     }
 
@@ -128,6 +141,7 @@ impl Program {
             Self::Whirlpool => whirlpool::COMPUTE_UNIT_LIMIT,
             Self::RaydiumClmm => clmm::COMPUTE_UNIT_LIMIT,
             Self::PumpSwap => pump::COMPUTE_UNIT_LIMIT,
+            Self::MeteoraDlmm => dlmm::COMPUTE_UNIT_LIMIT,
         }
     }
 }
@@ -213,6 +227,14 @@ impl Pool {
                 [
                     (pool.base_mint, pool.pool_base_token_account),
                     (pool.quote_mint, pool.pool_quote_token_account),
+                ]
+            }
+            Program::MeteoraDlmm => {
+                let pair =
+                    dlmm::LbPair::decode(&account.data).map_err(|e| venue_error(&label, e))?;
+                [
+                    (pair.token_x_mint, pair.reserve_x),
+                    (pair.token_y_mint, pair.reserve_y),
                 ]
             }
         };
@@ -352,7 +374,7 @@ pub struct Quoted {
 }
 
 /// Where a swap leaves its pool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum End {
     /// A concentrated-liquidity pool's price, tick and liquidity.
     Clmm(SwapEnd),
@@ -360,6 +382,8 @@ enum End {
     Reserves(pump::Quote),
     /// A Meteora DAMM v2 quote, which moves a concentrated pool's price.
     Damm(damm::Direction, damm::Quote),
+    /// A DLMM quote, which empties bins and moves the active one.
+    Dlmm(Box<dlmm::Quote>),
 }
 
 /// A concentrated-liquidity pool's price, tick and active liquidity after
@@ -423,6 +447,15 @@ pub enum State {
         fees: pump::FeeConfig,
         reserves: pump::Reserves,
     },
+    MeteoraDlmm {
+        pair: dlmm::LbPair,
+        bins: dlmm::Bins,
+        /// Whether the pair has a bitmap extension, which a swap then names.
+        has_extension: bool,
+        /// The bank's slot and time, which activation and fees read.
+        slot: u64,
+        timestamp_s: i64,
+    },
 }
 
 impl State {
@@ -477,6 +510,26 @@ impl State {
                     Assembly::Needs(keys) => Err(venue_error(&label, format!("unread {keys:?}"))),
                 }
             }
+            Program::MeteoraDlmm => {
+                let decoded = dlmm::LbPair::decode(&data).map_err(|e| venue_error(&label, e))?;
+                let keys = dlmm_state_keys(&pool.address, &decoded);
+                let mut accounts = Vec::with_capacity(keys.len());
+                for key in &keys {
+                    accounts.push(read_data(chain, &label, key).await?);
+                }
+                let lookup = |key: &Pubkey| {
+                    let at = keys.iter().position(|k| k == key);
+                    match at.map(|at| accounts[at].as_deref()) {
+                        Some(Some(data)) => Lookup::Data(data),
+                        Some(None) => Lookup::Absent,
+                        None => Lookup::Unread,
+                    }
+                };
+                match assemble_dlmm(&label, pool, decoded, &lookup)? {
+                    Assembly::Ready(state) => Ok(*state),
+                    Assembly::Needs(keys) => Err(venue_error(&label, format!("unread {keys:?}"))),
+                }
+            }
         }
     }
 
@@ -520,6 +573,10 @@ impl State {
                 let decoded = pump::Pool::decode(data).map_err(|e| venue_error(&label, e))?;
                 assemble_pumpswap(&label, decoded, account)
             }
+            Program::MeteoraDlmm => {
+                let decoded = dlmm::LbPair::decode(data).map_err(|e| venue_error(&label, e))?;
+                assemble_dlmm(&label, pool, decoded, account)
+            }
         }
     }
 
@@ -551,7 +608,7 @@ impl State {
     /// Whirlpool's adaptive-fee oracle are not advanced. For a prediction
     /// only (`live::predict`): a state advanced here was never observed.
     pub fn advance(&mut self, quoted: &Quoted) -> SeatResult<()> {
-        let end = quoted.end;
+        let end = quoted.end.clone();
         let before = self.sqrt_price_x64();
         match (&mut *self, end) {
             (Self::Whirlpool { pool, .. }, End::Clmm(end)) => {
@@ -568,6 +625,9 @@ impl State {
             }
             (Self::PumpSwap { reserves, .. }, End::Reserves(quote)) => {
                 *reserves = pump::advance(reserves, &quote).map_err(|e| e.to_string())?;
+            }
+            (Self::MeteoraDlmm { pair, bins, .. }, End::Dlmm(quote)) => {
+                dlmm::advance(pair, bins, &quote).map_err(|e| e.to_string())?;
             }
             (Self::MeteoraDammV2 { snapshot }, End::Damm(direction, quote)) => {
                 snapshot
@@ -592,6 +652,8 @@ impl State {
             Self::Whirlpool { pool, .. } => pool.sqrt_price_x64,
             Self::RaydiumClmm { pool, .. } => pool.sqrt_price_x64,
             Self::PumpSwap { pool, reserves, .. } => pump_sqrt_price_x64(pool, reserves),
+            // sqrt(p * 2^64) is sqrt(p) * 2^32; a Q64.64 square root wants 2^64.
+            Self::MeteoraDlmm { pair, bins, .. } => dlmm_active_price(pair, bins).isqrt() << 32,
         }
     }
 
@@ -626,6 +688,14 @@ impl State {
                 (f.lp_fee_bps + f.protocol_fee_bps + f.creator_fee_bps) as f64 / 1e4
             });
         }
+        if let Self::MeteoraDlmm {
+            pair, timestamp_s, ..
+        } = self
+        {
+            let v = dlmm::update_references(pair, *timestamp_s);
+            return dlmm::total_fee_rate(pair, v.volatility_accumulator) as f64
+                / dlmm::FEE_PRECISION as f64;
+        }
         if let Self::MeteoraDammV2 { snapshot } = self {
             return snapshot
                 .pool()
@@ -633,7 +703,9 @@ impl State {
                 .map_or(f64::NAN, |v| v as f64 / 1e9);
         }
         let millionths = match self {
-            Self::MeteoraDammV2 { .. } | Self::PumpSwap { .. } => unreachable!("handled above"),
+            Self::MeteoraDammV2 { .. } | Self::PumpSwap { .. } | Self::MeteoraDlmm { .. } => {
+                unreachable!("handled above")
+            }
             Self::Whirlpool { pool, .. } => u32::from(pool.fee_rate),
             Self::RaydiumClmm { config, .. } => config.trade_fee_rate,
         };
@@ -649,6 +721,20 @@ impl State {
             Self::PumpSwap { pool, reserves, .. } => {
                 let quote = pump::effective_quote_reserve(pool, reserves.quote_vault).unwrap_or(0);
                 (u128::from(reserves.base) * u128::from(quote)).isqrt()
+            }
+            // The active bin's liquidity in Y atoms: an indicator, as for the
+            // others, of how much the price can absorb.
+            Self::MeteoraDlmm { pair, bins, .. } => {
+                let price = dlmm_active_price(pair, bins);
+                let index = dlmm::bin_array_index(pair.active_id);
+                let bin = bins.arrays.iter().find(|a| a.index == index).and_then(|a| {
+                    let offset = i64::from(pair.active_id) - index * dlmm::BINS_PER_ARRAY as i64;
+                    a.bins.get(usize::try_from(offset).ok()?)
+                });
+                bin.map_or(0, |bin| {
+                    let x_in_y = (u128::from(bin.amount_x) * (price >> 32)) >> 32;
+                    x_in_y.saturating_add(u128::from(bin.amount_y))
+                })
             }
         }
     }
@@ -814,6 +900,33 @@ impl State {
                     End::Reserves(quote),
                 )
             }
+            Self::MeteoraDlmm {
+                pair,
+                bins,
+                slot,
+                timestamp_s,
+                ..
+            } => {
+                if sqrt_price_limit_x64 != 0 {
+                    return Err("DLMM swaps here take no price limit".into());
+                }
+                if mode == Mode::ExactOut {
+                    return Err("DLMM quotes only exact amounts in".into());
+                }
+                let direction = match direction {
+                    Direction::BaseIn => dlmm::Direction::XToY,
+                    Direction::QuoteIn => dlmm::Direction::YToX,
+                };
+                let quote =
+                    dlmm::quote_exact_in(pair, bins, direction, amount, *slot, *timestamp_s)
+                        .map_err(|e| e.to_string())?;
+                (
+                    quote.amount_in,
+                    quote.amount_out,
+                    Vec::new(),
+                    End::Dlmm(Box::new(quote)),
+                )
+            }
         };
         Ok(Quoted {
             direction,
@@ -835,7 +948,7 @@ impl State {
                 .ok()
                 .and_then(|q| q.price(pool))
         };
-        let bid = if matches!(self, Self::MeteoraDammV2 { .. }) {
+        let bid = if matches!(self, Self::MeteoraDammV2 { .. } | Self::MeteoraDlmm { .. }) {
             let quote_scale = 10u64.pow(pool.quote.asset.decimals.into());
             let quote_small = (quote_scale / TOP_SWAP_BASE_DIVISOR).max(1);
             // No quote is an unavailable side, never a zero executable price.
@@ -966,6 +1079,114 @@ fn pump_sqrt_price_x64(pool: &pump::Pool, reserves: &pump::Reserves) -> u128 {
         return 0;
     }
     ((u128::from(quote) << 64) / u128::from(reserves.base)).isqrt() << 32
+}
+
+/// Bin arrays a DLMM state reads each side of the active one: what one swap
+/// may walk ([`dlmm::SWAP_BIN_ARRAYS_MAX`] in all).
+const DLMM_BIN_ARRAYS_EACH_SIDE: i64 = 3;
+
+/// What a DLMM quote reads besides the pair: the bin arrays around the
+/// active bin, the bitmap extension (an account that may not exist), the
+/// clock and both mints (a transfer fee or hook is refused).
+fn dlmm_state_keys(address: &Pubkey, pair: &dlmm::LbPair) -> Vec<Pubkey> {
+    let mut keys: Vec<Pubkey> = dlmm::bin_arrays_around(pair, DLMM_BIN_ARRAYS_EACH_SIDE)
+        .into_iter()
+        .map(|index| dlmm::ix::bin_array_address(address, index))
+        .collect();
+    assert_eq!(keys.len(), dlmm::SWAP_BIN_ARRAYS_MAX);
+    keys.push(dlmm::ix::bitmap_extension_address(address));
+    keys.push(CLOCK_SYSVAR);
+    keys.push(pair.token_x_mint);
+    keys.push(pair.token_y_mint);
+    keys
+}
+
+/// A DLMM pair's state from its bin arrays, extension and the clock.
+fn assemble_dlmm<'a>(
+    label: &str,
+    pool: &Pool,
+    pair: dlmm::LbPair,
+    account: &dyn Fn(&Pubkey) -> Lookup<'a>,
+) -> Result<Assembly> {
+    let address = &pool.address;
+    let keys = dlmm_state_keys(address, &pair);
+    let needs = unread(&keys, account);
+    if !needs.is_empty() {
+        return Ok(Assembly::Needs(needs));
+    }
+    let indexes = dlmm::bin_arrays_around(&pair, DLMM_BIN_ARRAYS_EACH_SIDE);
+    let mut arrays = Vec::with_capacity(indexes.len());
+    for (index, key) in indexes.iter().zip(&keys) {
+        arrays.push(match account(key) {
+            Lookup::Data(data) => {
+                let array = dlmm::BinArray::decode(data).map_err(|e| venue_error(label, e))?;
+                if array.index != *index || array.lb_pair != *address {
+                    return Err(venue_error(
+                        label,
+                        format!("bin array {key} isn't the pair's {index}"),
+                    ));
+                }
+                array
+            }
+            Lookup::Absent => dlmm::BinArray::empty(*address, *index),
+            Lookup::Unread => unreachable!("every key was read"),
+        });
+    }
+    for (mint, program) in [
+        (pair.token_x_mint, pool.base.token_program),
+        (pair.token_y_mint, pool.quote.token_program),
+    ] {
+        let Lookup::Data(data) = account(&mint) else {
+            return Err(venue_error(label, format!("mint {mint} is gone")));
+        };
+        let decoded =
+            mtx_kit::token::Mint::decode(&program, data).map_err(|e| venue_error(label, e))?;
+        dlmm::check_mint(&decoded).map_err(|_| {
+            venue_error(
+                label,
+                format!("mint {mint} charges a transfer fee or calls a hook"),
+            )
+        })?;
+    }
+    let extension = dlmm::ix::bitmap_extension_address(address);
+    let has_extension = matches!(account(&extension), Lookup::Data(_));
+    let Lookup::Data(clock) = account(&CLOCK_SYSVAR) else {
+        return Err(venue_error(label, "no clock"));
+    };
+    let field = |at: usize| -> Result<[u8; 8]> {
+        clock
+            .get(at..at + 8)
+            .map(|b| b.try_into().expect("8 bytes"))
+            .ok_or_else(|| venue_error(label, "a clock too short"))
+    };
+    Ok(Assembly::Ready(Box::new(State::MeteoraDlmm {
+        pair,
+        bins: dlmm::Bins { arrays },
+        has_extension,
+        slot: u64::from_le_bytes(field(0)?),
+        timestamp_s: i64::from_le_bytes(field(32)?),
+    })))
+}
+
+/// The active bin's price, Q64.64 Y atoms per X atom: the bin's own, or
+/// `(1 + bin_step / 10_000)^id` in floating point where the bin was never
+/// initialized (its stored price is zero).
+fn dlmm_active_price(pair: &dlmm::LbPair, bins: &dlmm::Bins) -> u128 {
+    let index = dlmm::bin_array_index(pair.active_id);
+    let stored = bins
+        .arrays
+        .iter()
+        .find(|array| array.index == index)
+        .and_then(|array| {
+            let offset = i64::from(pair.active_id) - index * dlmm::BINS_PER_ARRAY as i64;
+            array.bins.get(usize::try_from(offset).ok()?)
+        })
+        .map_or(0, |bin| bin.price);
+    if stored != 0 {
+        return stored;
+    }
+    let price = (1.0 + f64::from(pair.bin_step) / 10_000.0).powi(pair.active_id);
+    (price * 2f64.powi(64)) as u128
 }
 
 async fn read_data(chain: &dyn ChainClient, label: &str, key: &Pubkey) -> Result<Option<Vec<u8>>> {
@@ -1846,6 +2067,40 @@ impl PoolSeat {
                 ));
                 Ok(out)
             }
+            State::MeteoraDlmm {
+                pair,
+                has_extension,
+                ..
+            } => {
+                if sqrt_price_limit_x64 != 0 || order.mode != Mode::ExactIn {
+                    return Err("DLMM swaps here are exact in, with no price limit".into());
+                }
+                let End::Dlmm(quote) = &quoted.end else {
+                    unreachable!("a DLMM state quotes DLMM swaps")
+                };
+                let programs = dlmm::ix::MintPrograms {
+                    x: pool.base.token_program,
+                    y: pool.quote.token_program,
+                };
+                let swap = dlmm::ix::Swap2 {
+                    swap_for_y: order.direction == Direction::BaseIn,
+                    amount_in: order.amount,
+                    min_amount_out: order.other_amount_threshold,
+                    bin_arrays: dlmm::bin_array_addresses(&pool.address, quote),
+                    bitmap_extension: has_extension
+                        .then(|| dlmm::ix::bitmap_extension_address(&pool.address)),
+                };
+                let mut out =
+                    dlmm::ix::create_token_accounts(&owner, &owner, pair, &programs).to_vec();
+                out.push(dlmm::ix::swap2(
+                    &owner,
+                    &pool.address,
+                    pair,
+                    &programs,
+                    &swap,
+                ));
+                Ok(out)
+            }
         }
     }
 }
@@ -2108,6 +2363,7 @@ pub(crate) mod tests {
                 Program::Whirlpool => "orca".into(),
                 Program::RaydiumClmm => "raydium".into(),
                 Program::PumpSwap => pump::VENUE.into(),
+                Program::MeteoraDlmm => dlmm::VENUE.into(),
             },
             kind: MarketKind::Amm,
             symbol: fixture.pool,
@@ -2181,6 +2437,117 @@ pub(crate) mod tests {
             symbol: fixture.pool,
         };
         (Arc::new(chain), instrument)
+    }
+
+    /// A chain holding the kit's DLMM pair fixture, its bank at the
+    /// clock's slot.
+    pub(crate) fn dlmm_chain() -> (Arc<MockChainClient>, MarketRef) {
+        let path = format!(
+            "{}/../kit/tests/fixtures/meteora-dlmm-pair/accounts.json.gz",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(path).expect("fixture"))
+            .take(4_000_000)
+            .read_to_string(&mut json)
+            .expect("gzip");
+        let fixture: OwnedFixture = serde_json::from_str(&json).expect("fixture");
+        let chain = MockChainClient::new();
+        for (key, account) in &fixture.accounts {
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(&account.data)
+                .expect("base64");
+            if key == &CLOCK_SYSVAR.to_string() {
+                chain.set_slot(u64::from_le_bytes(data[..8].try_into().expect("slot")));
+            }
+            chain.set_account(
+                key.parse().expect("key"),
+                Account {
+                    lamports: 1_000_000_000,
+                    data,
+                    owner: account.owner.parse().expect("owner"),
+                    executable: false,
+                    rent_epoch: 0,
+                },
+            );
+        }
+        let instrument = MarketRef {
+            venue: dlmm::VENUE.into(),
+            kind: MarketKind::Amm,
+            symbol: fixture.pool,
+        };
+        (Arc::new(chain), instrument)
+    }
+
+    #[tokio::test]
+    async fn a_dlmm_pair_quotes_advances_and_builds_its_swap() {
+        let (chain, instrument) = dlmm_chain();
+        let pool = Pool::read(&*chain, &instrument).await.expect("pool");
+        assert_eq!(pool.program, Program::MeteoraDlmm);
+        let observed = State::read(&*chain, &pool).await.expect("state");
+        let State::MeteoraDlmm { has_extension, .. } = &observed else {
+            panic!("a DLMM state");
+        };
+        assert!(*has_extension, "the fixture pair has a bitmap extension");
+        let small = 10u64.pow(u32::from(pool.base.asset.decimals)) / 1_000;
+        let sell = observed
+            .quote(
+                &pool.address,
+                Direction::BaseIn,
+                Mode::ExactIn,
+                small.max(1),
+            )
+            .expect("sell");
+        assert!(
+            observed
+                .quote(&pool.address, Direction::BaseIn, Mode::ExactOut, 1)
+                .is_err(),
+            "exact out isn't quoted"
+        );
+        let mut state = observed.clone();
+        let before = state.sqrt_price_x64();
+        state.advance(&sell).expect("advance");
+        assert!(
+            state.sqrt_price_x64() <= before,
+            "a sell never raises the price"
+        );
+        let fee = observed.fee_fraction();
+        assert!(fee > 0.0 && fee <= 0.1, "a fee fraction, not {fee}");
+        let (bid, ask) = observed.top(&pool);
+        assert!(
+            bid.expect("bid") >= ask.expect("ask"),
+            "each side pays the fee"
+        );
+        let seat = PoolSeat::new(pool.clone(), chain.clone(), Keypair::new());
+        let order = SwapOrder {
+            direction: Direction::BaseIn,
+            mode: Mode::ExactIn,
+            amount: sell.amount_in,
+            other_amount_threshold: sell.amount_out,
+        };
+        let instructions = seat
+            .swap_instructions(&observed, &order, &sell)
+            .expect("instructions");
+        assert_eq!(instructions.len(), 3);
+        let swap = &instructions[2];
+        assert_eq!(swap.program_id, dlmm::PROGRAM_ID);
+        assert_eq!(swap.data[..8], dlmm::ix::SWAP2_DISCRIMINATOR);
+        assert_eq!(
+            u64::from_le_bytes(swap.data[16..24].try_into().unwrap()),
+            sell.amount_out
+        );
+        assert_eq!(
+            swap.accounts[1].pubkey,
+            dlmm::ix::bitmap_extension_address(&pool.address)
+        );
+        let End::Dlmm(quote) = &sell.end else {
+            panic!("a DLMM quote")
+        };
+        assert_eq!(
+            swap.accounts.len(),
+            16 + quote.bin_arrays.len(),
+            "its bin arrays follow"
+        );
     }
 
     #[tokio::test]
