@@ -87,6 +87,8 @@ pub struct Config {
     pub registry: Arc<super::super::pending::Registry>,
     /// The leaders now in reach, for evidence.
     pub leaders: Option<super::super::roundtrip::LeaderSource>,
+    /// The feed's slot clocks, for each opportunity's timeline.
+    pub progress: super::super::feed::FeedProgress,
     /// Whether the strategy runs: `None` once it is gone.
     pub running: Arc<dyn Fn() -> Option<bool> + Send + Sync>,
 }
@@ -257,8 +259,13 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
         sent: VecDeque::with_capacity(SENT_REMEMBERED_MAX),
     };
     let signer = config.keypair.pubkey();
+    // Its own receiver: the pending-intent waker takes `arrival`'s permits.
+    let mut pushed = config.watch.deshreds.subscribe();
     loop {
-        let arrived = tokio::time::timeout(ARRIVAL_WAIT, config.watch.deshreds.arrival()).await;
+        let arrived = tokio::time::timeout(ARRIVAL_WAIT, pushed.changed()).await;
+        if matches!(arrived, Ok(Err(_))) {
+            return;
+        }
         match (config.running)() {
             None => return,
             Some(false) => continue,
@@ -278,6 +285,11 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
         let (read, next) = config.watch.deshreds.since(cursor);
         cursor = Some(next);
         let seen_at = Instant::now();
+        assert_eq!(
+            read.received.len(),
+            read.transactions.len(),
+            "a time per transaction"
+        );
         let pending = config.registry.decode(&read.transactions);
         let swaps: Vec<&Pending> = pending
             .iter()
@@ -309,17 +321,77 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
                 tally.over_budget += 1;
                 continue;
             }
-            let decision = decide(&config, &token.pools, pool, (pending.slot, swap), seen_at).await;
+            let received = read
+                .transactions
+                .iter()
+                .position(|t| t.signature == pending.signature)
+                .map_or(seen_at, |at| read.received[at]);
+            let mut timeline = Timeline {
+                received,
+                woke: seen_at,
+                read: None,
+                searched: None,
+                built: None,
+                sent: None,
+            };
+            let decision = decide(
+                &config,
+                &token.pools,
+                pool,
+                (pending.slot, swap),
+                &mut timeline,
+            )
+            .await;
             if let Err(reason) = &decision {
                 tally.refusal(reason);
             }
-            match act(&config, &mut budget, pending, token.mint, decision, seen_at).await {
+            match act(
+                &config,
+                &mut budget,
+                pending,
+                token.mint,
+                decision,
+                timeline,
+            )
+            .await
+            {
                 Acted::Refused => {}
                 Acted::Sent => tally.sent += 1,
                 Acted::NotSent => tally.not_sent += 1,
             }
         }
     }
+}
+
+/// A slot's length on mainnet: what a leader's window lasts when the slot's
+/// last shred hasn't arrived yet.
+pub const SLOT: Duration = Duration::from_millis(400);
+
+/// When each stage of one opportunity happened.
+#[derive(Debug, Clone, Copy)]
+struct Timeline {
+    /// The trigger reached the deshred ring.
+    received: Instant,
+    /// The desk read it.
+    woke: Instant,
+    /// The pools' states and the wallet were read.
+    read: Option<Instant>,
+    /// The prediction and route search were done.
+    searched: Option<Instant>,
+    /// The transaction was built, before it was signed and sent.
+    built: Option<Instant>,
+    /// The send returned.
+    sent: Option<Instant>,
+}
+
+/// `at` in microseconds after `origin`, negative before it.
+fn micros_after(origin: Instant, at: Option<Instant>) -> Option<i64> {
+    let at = at?;
+    Some(if at >= origin {
+        i64::try_from(at.duration_since(origin).as_micros()).unwrap_or(i64::MAX)
+    } else {
+        -i64::try_from(origin.duration_since(at).as_micros()).unwrap_or(i64::MAX)
+    })
 }
 
 /// A cycle worth sending, with its pools and the states it was sized on.
@@ -346,8 +418,9 @@ async fn decide(
     pools: &[Pool],
     trigger: Pubkey,
     (slot, swap): (u64, &mtx_core::pending::Swap),
-    seen_at: Instant,
+    timeline: &mut Timeline,
 ) -> Result<Decision, String> {
+    let seen_at = timeline.woke;
     assert!(pools.len() >= 2, "a watched token has two pools");
     let wallet = config.keypair.pubkey();
     let reads = config.reads.as_ref();
@@ -370,6 +443,7 @@ async fn decide(
         mtx_kit::chain::token::owned_amount(reads, &wallet, &config.settlement),
         reads.get_account(&token_account),
     );
+    timeline.read = Some(Instant::now());
     let available = available.map_err(|e| e.to_string())?;
     let token_account_exists = token_account.map_err(|e| e.to_string())?.is_some();
     let mut states: Vec<State> = states
@@ -409,6 +483,7 @@ async fn decide(
             }
         }
     }
+    timeline.searched = Some(Instant::now());
     let (entry, exit, cycle) = best.ok_or("no cycle makes money before fees")?;
     let floor = BASE_FEE_LAMPORTS
         .checked_add(config.policy.profit_atoms_min)
@@ -474,8 +549,9 @@ async fn act(
     pending: &Pending,
     token: Pubkey,
     decision: Result<Decision, String>,
-    seen_at: Instant,
+    mut timeline: Timeline,
 ) -> Acted {
+    let seen_at = timeline.woke;
     let trigger = solana_transaction::Signature::from(pending.signature).to_string();
     let leaders = config.leaders.as_ref().and_then(|leaders| leaders());
     let (current, next) = leaders
@@ -496,7 +572,9 @@ async fn act(
     let decided_us = u64::try_from(seen_at.elapsed().as_micros()).unwrap_or(u64::MAX);
     let sendable = budget.send(Instant::now(), &config.spec);
     let (acted, outcome) = if sendable {
-        match send(config, &decision).await {
+        let sent = send(config, &decision, &mut timeline).await;
+        timeline.sent = Some(Instant::now());
+        match sent {
             Ok(signature) => (Acted::Sent, format!("sent {signature}")),
             Err(reason) => (Acted::NotSent, format!("not sent: {reason}")),
         }
@@ -507,6 +585,25 @@ async fn act(
         )
     };
     let send_us = u64::try_from(seen_at.elapsed().as_micros()).unwrap_or(u64::MAX);
+    // The timeline from the trigger slot's first shred: its leader's window
+    // closes with the slot's last shred, or a slot after its first.
+    let clocks = config.progress.clocks();
+    let clock = clocks.get(pending.slot);
+    let origin = clock
+        .and_then(|c| c.first_shred)
+        .unwrap_or(timeline.received);
+    let window_end = clock.and_then(|c| c.completed).unwrap_or(origin + SLOT);
+    let after = |at: Option<Instant>| micros_after(origin, at);
+    let tip_slot = clocks.tip().map(|tip| tip.slot);
+    tracing::info!(strategy = %config.name, trigger_slot = pending.slot,
+        has_first_shred = clock.and_then(|c| c.first_shred).is_some(),
+        first_deshred_us = after(clock.and_then(|c| c.first_deshred)),
+        received_us = after(Some(timeline.received)), woke_us = after(Some(timeline.woke)),
+        read_us = after(timeline.read), searched_us = after(timeline.searched),
+        built_us = after(timeline.built), sent_us = after(timeline.sent),
+        window_end_us = after(Some(window_end)), slot_completed = clock.and_then(|c| c.completed).is_some(),
+        tip_slot, outcome = %if matches!(acted, Acted::Sent) { "sent" } else { "not sent" },
+        "reactive timeline");
     tracing::info!(strategy = %config.name, counter.mtx_reactive_decisions = 1_u64,
         trigger, trigger_slot = pending.slot, %token,
         entry = %decision.entry.instrument, exit = %decision.exit.instrument,
@@ -522,7 +619,11 @@ async fn act(
 
 /// Build, sign and send `decision`'s transaction through the strategy's
 /// chain. Returns its signature.
-async fn send(config: &Config, decision: &Decision) -> Result<String, String> {
+async fn send(
+    config: &Config,
+    decision: &Decision,
+    timeline: &mut Timeline,
+) -> Result<String, String> {
     let wallet = config.keypair.pubkey();
     let seat = |pool: &Pool| {
         PoolSeat::new(
@@ -612,6 +713,7 @@ async fn send(config: &Config, decision: &Decision) -> Result<String, String> {
         compute_unit_price: (price > 0).then_some(price),
         lookup_tables: Vec::new(),
     };
+    timeline.built = Some(Instant::now());
     crate::venue::send_plan(config.sends.as_ref(), &config.keypair, &plan)
         .await
         .map(|signature| signature.to_string())

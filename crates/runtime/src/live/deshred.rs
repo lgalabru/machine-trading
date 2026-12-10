@@ -29,25 +29,42 @@ pub const DESHRED_KEYS_MAX: usize = 384;
 /// packet holds fewer than this.
 pub const DESHRED_INSTRUCTIONS_MAX: usize = 256;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Deshreds {
     ring: Mutex<Ring>,
     /// Told on each push, for the one reader that wakes strategies on
     /// pending intents (`live::pending`). A permit is kept while nobody
     /// waits, so a push between two waits is never missed.
     arrived: tokio::sync::Notify,
+    /// The ring's next sequence number after each push, for any number of
+    /// readers ([`Deshreds::subscribe`]): unlike `arrived`, one reader never
+    /// takes another's wake.
+    pushed: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for Deshreds {
+    fn default() -> Self {
+        Self {
+            ring: Mutex::default(),
+            arrived: tokio::sync::Notify::new(),
+            pushed: tokio::sync::watch::Sender::new(0),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 struct Ring {
     next: u64,
-    transactions: VecDeque<DeshredTransaction>,
+    /// Each transaction with when it reached the ring.
+    transactions: VecDeque<(std::time::Instant, DeshredTransaction)>,
 }
 
 /// What a reader got since its cursor.
 #[derive(Debug, Default)]
 pub struct Read {
     pub transactions: Vec<DeshredTransaction>,
+    /// When each of `transactions` reached the ring, in the same order.
+    pub received: Vec<std::time::Instant>,
     /// Transactions it fell too far behind to see.
     pub missed: u64,
 }
@@ -69,15 +86,25 @@ impl Deshreds {
         if ring.transactions.len() == DESHRED_TRANSACTIONS_MAX {
             ring.transactions.pop_front();
         }
-        ring.transactions.push_back(transaction);
+        ring.transactions
+            .push_back((std::time::Instant::now(), transaction));
         ring.next += 1;
+        let next = ring.next;
         assert!(
             ring.transactions.len() <= DESHRED_TRANSACTIONS_MAX,
             "the ring is bounded"
         );
         drop(ring);
-        // Never blocks: the validator's thread only stores a permit.
+        // Never blocks: the validator's thread only stores a permit, and
+        // replaces the watched number.
         self.arrived.notify_one();
+        self.pushed.send_replace(next);
+    }
+
+    /// A receiver told of every push: each reader its own, so none takes
+    /// another's wake.
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.pushed.subscribe()
     }
 
     /// Until a transaction is pushed after the last return, or now if one
@@ -100,10 +127,11 @@ impl Deshreds {
         let first = ring.next - ring.transactions.len() as u64;
         let missed = first.saturating_sub(cursor);
         let skip = usize::try_from(cursor.saturating_sub(first)).unwrap_or(usize::MAX);
-        let transactions = ring.transactions.iter().skip(skip).cloned().collect();
+        let (received, transactions) = ring.transactions.iter().skip(skip).cloned().unzip();
         (
             Read {
                 transactions,
+                received,
                 missed,
             },
             ring.next,
@@ -123,6 +151,24 @@ mod tests {
             instructions: Vec::new(),
             shreds: None,
         }
+    }
+
+    #[tokio::test]
+    async fn every_subscriber_is_woken_and_each_read_carries_its_receipt_time() {
+        let ring = Deshreds::default();
+        let (mut first, mut second) = (ring.subscribe(), ring.subscribe());
+        let before = std::time::Instant::now();
+        ring.push(transaction(7));
+        first.changed().await.unwrap();
+        second.changed().await.unwrap();
+        assert_eq!(
+            *first.borrow(),
+            1,
+            "both see the push, neither takes the other's"
+        );
+        let (read, _) = ring.since(Some(0));
+        assert_eq!(read.transactions.len(), read.received.len());
+        assert!(read.received[0] >= before);
     }
 
     #[test]

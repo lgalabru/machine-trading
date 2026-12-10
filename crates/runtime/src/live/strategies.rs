@@ -1058,6 +1058,7 @@ impl Ctx {
                 sends: sends.clone(),
                 reads: state_reads.clone(),
                 fresh: fresh.clone(),
+                progress: self.shared.progress.clone(),
                 keypair: strategy.keypair.clone(),
                 watch: self.shared.watch.clone(),
                 registry: self.shared.pending.clone(),
