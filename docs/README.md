@@ -129,6 +129,7 @@ resolve its questions.
 | [0005: Competition formats](rfd/0005-competition-formats.md) | Which event should we build and what fairness rules does it require? |
 | [0006: Operator intake and routes](rfd/0006-operator-intake-and-routes.md) | Adopted in ADR 0003; open: can a non-geyser source send account writes safely? |
 | [0007: Pending intents](rfd/0007-pending-intents.md) | Adopted in ADR 0003; open: oracle decoding, and what view book and lending predictors share |
+| [0008: Same-slot reactive execution](rfd/0008-same-slot-reactive-execution.md) | Token pairs, priority delivery and run end adopted in ADR 0003; open: predicted-state execution, pool discovery, long-tail venues |
 
 ## Maintain themes, not a stream of mini-ADRs
 

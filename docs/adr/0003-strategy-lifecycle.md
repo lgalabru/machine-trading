@@ -324,6 +324,22 @@ HTTP byte preservation, redirect and oversized-response rejection, fee rounding,
 conversion bounds, stale observations and compute-margin limits. These are
 correctness tests, not evidence of profitable mainnet execution.
 
+## Round trips through a chosen pair
+
+A round-trip policy may name its settlement and intermediate mints; the guard
+then trades the pools pairing the two in either canonical order, the entry
+buying an exact intermediate amount with bounded settlement tokens and the
+exit selling exactly that amount for a settlement floor on Raydium CLMM.
+Settlement is WSOL or USDC, the two tokens the risk authority's pool inventory
+reads; WSOL settlement prices fees exactly in lamports. One WSOL/USDC pool may
+ride along a desk of another pair as its SOL price reference and is never a
+leg. `pools.bundle.otherwise: "priority"` sends where no leader takes bundles
+over the usual routes with the tip paid as priority fee and the exit's minimum
+return raised by it. `risk_end_run` ends an expired or exhausted run, so a
+wallet can take a strategy with other limits; its records and costs stay. The
+same-slot path these prepare, and what it still needs (predicted-state checks,
+pool discovery, long-tail venues), is [RFD 0008](../rfd/0008-same-slot-reactive-execution.md).
+
 ## Operator extensions: feed sources, routes and senders
 
 How early chain data arrives and how signed transactions reach a leader decide

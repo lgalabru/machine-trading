@@ -358,6 +358,13 @@ the code, a person reads the error. A code a newer runtime adds reads as
   and written to `<name>.shadow.jsonl`, and sent nowhere. Without `shadow`
   it is refused (`invalid`): nothing here sends a group to a block builder
   yet.
+- `pools.roundtrip.settlement_mint` and `intermediate_mint` (none): a
+  round trip through another pair than USDC through WSOL. Both or neither;
+  settlement is WSOL or USDC. The guard trades the pools that pair the two
+  tokens, in either canonical order; one WSOL/USDC pool may ride along as
+  the desk's SOL price reference and is never a leg. With WSOL settlement
+  the fee converts exactly (lamports are its atoms), and the component's
+  sizing is in lamports.
 - `pools.bundle` (none), with a `roundtrip` profile: send each round trip
   as a tipped, revert-protected bundle, where a leader takes one:
   `"bundle": {"tip_bps_of_profit": 5000, "tip_lamports_min": 1000, "tip_lamports_max": 200000, "otherwise": "skip", "harmonic": true}`.
@@ -390,7 +397,9 @@ the code, a person reads the error. A code a newer runtime adds reads as
   client, BAM without a block-engine key, Harmonic without `"harmonic": true`, or a slot the
   schedule doesn't place), no tip is built: `"otherwise": "skip"` (the
   default) doesn't send, `"plain"` sends it untipped over the usual
-  routes. Risk admission reserves a Jito tip with the fee, against the
+  routes, and `"priority"` sends it over the usual routes with the tip
+  paid as priority fee and the exit's minimum return raised by it, so a
+  lost race reverts for its fee (decision `priority`). Risk admission reserves a Jito tip with the fee, against the
   same budgets and `transaction_fee_lamports_max`, and settlement consumes
   it only when the transaction succeeded; a Harmonic tip is part of the
   fee, reserved and settled as one. Each decision is logged (`bundle
