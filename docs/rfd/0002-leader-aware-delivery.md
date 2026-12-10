@@ -113,16 +113,36 @@ if BAM leaders never land a bundle, `takes_jito_bundles` should drop BAM.
 2026-12-09: Over a day of one mainnet round-trip desk's sends, 6 tipped
 one-transaction bundles were admitted and none landed: 4 decided for BAM
 leaders and 2 for Jito leaders, with tips from 4,080 to 200,000 lamports.
-Every one was accepted by Jito's block engine and then expired. Six bundles
-don't measure Jito's landing rate, but four for four on BAM fits the note
-above: a BAM leader executes the BAM node's batches, not the block engine's
-bundles. `takes_jito_bundles` dropped BAM (ADR 0003); a BAM leader now gets
-no bundle until a different submission path to BAM is measured. The same
-day, 21 candidates were skipped because their leaders ran Harmonic or a native
-client. Harmonic's builder takes `sendBundle` on a public, rate-limited
-endpoint, with the tip paid as priority fee rather than a transfer
+Every one was accepted by Jito's block engine and then expired. All were sent
+without a block-engine access key. BAM's documentation
+([Direct Bundle Ingest](https://bam.dev/docs/bam/dbi/)) explains the BAM half:
+AgaveBAM and FireBAM nodes do sequence Jito bundles, ranked by reward per
+compute unit (tips and priority fees), but the block engine forwards a bundle
+to a BAM node only when it comes from a whitelisted block-engine access key,
+and BAM's own Direct Bundle Ingest (HTTP with an `x-jito-auth` key, or QUIC
+from an allowlisted keypair) is allowlisted too. An unauthenticated sender's
+bundle for a BAM leader can't reach it, which fits four for four. Six bundles
+don't measure Jito's own landing rate.
+
+So a BAM leader counts as taking Jito bundles only when the runtime holds a
+whitelisted key (`tpu.jito_auth_uuid`, sent as `x-jito-auth`;
+`Ingress::takes_jito_bundles`, ADR 0003). Without one, the default, a BAM
+leader gets no bundle. The same day, 21 candidates were skipped because their
+leaders ran Harmonic or a native client. Harmonic's builder takes
+`sendBundle` on a public, rate-limited endpoint, with the tip paid as priority
+fee rather than a transfer
 ([searcher docs](https://docs.harmonic.gg/searchers/harmonic-bundles)), so
-`pools.bundle.harmonic` sends Harmonic leaders a bundle of that shape. Open:
-whether Harmonic bundles land at a better rate, and the public tier's limits.
-The same `bundle delivery decision` and `a send's landing` lines, by
-ingress, will show it.
+`pools.bundle.harmonic` sends Harmonic leaders a bundle of that shape. Each
+tipped send now logs `bundle tip per compute unit` (`tip_lamports_per_cu` over
+the simulated limit), the quantity BAM ranks by.
+
+Open, with what would settle each:
+
+- Whether Harmonic bundles land at a better rate, and the public tier's
+  limits: `bundle delivery decision` and `a send's landing` lines by ingress.
+- Whether bundles reach BAM leaders with a whitelisted block-engine key, and
+  whether BAM's Direct Bundle Ingest lands sooner than the block engine's
+  forwarding: needs a key from Jito, then the same lines for BAM leaders. DBI
+  itself isn't implemented.
+- What tip per compute unit wins a BAM or Jito slot for a round trip of this
+  size: `tip_lamports_per_cu` against landed bundles.

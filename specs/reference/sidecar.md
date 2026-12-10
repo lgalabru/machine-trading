@@ -143,6 +143,11 @@ Beside them, what the runtime's speed depends on:
   (`pools.bundle`) take it, and every attempt of theirs takes it alone; it
   can't be named in `tpu.routes`, since an untipped bundle loses every
   auction. HTTPS only. Never probed to keep warm.
+- `tpu.jito_auth_uuid` (none): a whitelisted Jito block-engine access key (a
+  UUID), sent with each `jito_bundle` request as `x-jito-auth`. Needs
+  `tpu.jito_bundle_url`. With it, a BAM leader counts as taking Jito
+  bundles: the block engine forwards bundles to BAM nodes only from a
+  whitelisted key. Never logged.
 - `tpu.priority.compute_unit_price_floor_micro_lamports` (0): the least
   the priority fee may be, per compute unit, still capped by
   `priority_fee_lamports_max`. The cap is applied against the compute
@@ -368,8 +373,9 @@ the code, a person reads the error. A code a newer runtime adds reads as
     paid as priority fee (the price is raised over the simulated compute
     limit to pay it), and it goes over `harmonic_bundle` alone.
 
-  A `bam` leader takes neither: no bundle sent for one has been seen to
-  land. Either way the bundle lands whole or not at all, so a lost race
+  A `bam` leader takes a Jito bundle only with `tpu.jito_auth_uuid` set:
+  the block engine forwards bundles to BAM nodes only from a whitelisted
+  key. Without it, it takes none. Either way the bundle lands whole or not at all, so a lost race
   costs nothing, and only a bundle that lands pays its tip. The tip is
   `tip_bps_of_profit` of what the quoted return clears above the input
   ceiling, the fee cost and `profit_atoms_min`, converted at
@@ -380,8 +386,8 @@ the code, a person reads the error. A code a newer runtime adds reads as
   tip; a candidate whose quote can't cover that is refused. A bundle is
   sent at most three times, the same swaps at most once in two seconds,
   and at most six bundles a minute per strategy; a refusal there reserves
-  nothing. With no leader whose engine takes a bundle (a native, BAM or
-  unknown client, Harmonic without `"harmonic": true`, or a slot the
+  nothing. With no leader whose engine takes a bundle (a native or unknown
+  client, BAM without a block-engine key, Harmonic without `"harmonic": true`, or a slot the
   schedule doesn't place), no tip is built: `"otherwise": "skip"` (the
   default) doesn't send, `"plain"` sends it untipped over the usual
   routes. Risk admission reserves a Jito tip with the fee, against the
@@ -390,7 +396,10 @@ the code, a person reads the error. A code a newer runtime adds reads as
   fee, reserved and settled as one. Each decision is logged (`bundle
   delivery decision`: `bundle`, `harmonic_bundle`, `plain`,
   `skipped_for_leader` or `refused_by_tip`, with both leaders' ingress, the
-  tip, and the `quoted_surplus_units` and `guaranteed_surplus_units`), and
+  tip, and the `quoted_surplus_units` and `guaranteed_surplus_units`), each
+  tipped send's tip over its simulated compute limit (`bundle tip per
+  compute unit`: `tip_lamports`, `compute_unit_limit`,
+  `tip_lamports_per_cu`), and
   each landed send's lateness (`a send's landing`: `decided_slot`,
   `landed_slot`, `slots_late`, `landing_ingress`).
 - `add` may name the `family` the strategy is a variant of (`book-maker`,

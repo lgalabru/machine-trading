@@ -222,9 +222,13 @@ takes a bundle decides it:
   and fee bounds by the tip, and pins `harmonic_bundle`. Once simulation sets
   the compute limit, the send raises the price so the priority fee pays at
   least the tip (`tx::price_for_priority_fee`), within the grown cap.
-- A **BAM** leader is treated like one that takes no bundle. The first version
-  counted BAM with Jito; none of the bundles sent for BAM leaders landed (RFD
-  0002), so it stopped.
+- A **BAM** leader takes a Jito bundle only from a whitelisted block-engine
+  access key (`tpu.jito_auth_uuid`, sent as `x-jito-auth`): BAM nodes sequence
+  Jito bundles, but the block engine forwards them to BAM only from a
+  whitelisted key, and BAM's Direct Bundle Ingest is allowlisted too. Without
+  a key, the default, a BAM leader gets no bundle. The first version counted
+  BAM with Jito unconditionally, and none of the unauthenticated bundles sent
+  for BAM leaders landed (RFD 0002).
 
 Every attempt of a tipped send takes its engine's route alone, past the
 delivery policy, and at most `sender::BUNDLE_ATTEMPTS_MAX` (3) times: a plain
@@ -235,7 +239,8 @@ as is a seventh bundle within a minute (`BUNDLES_PER_MINUTE_MAX`), before risk
 admission, so a refusal reserves nothing. Engines police revert rates and
 rate-limit unauthenticated senders, and one opportunity used to send two.
 Every bundle's exact message is simulated before it's signed, so one that
-would revert isn't sent. For any other leader no tip is built: the candidate is
+would revert isn't sent, and its tip per compute unit over the simulated limit
+is logged (`bundle tip per compute unit`), the quantity BAM ranks by. For any other leader no tip is built: the candidate is
 skipped (the default) or sent untipped over
 the usual plan. The tip is a share of what the quoted return clears above the
 input ceiling, the fee cost and the profit floor, converted at the priority
@@ -556,7 +561,8 @@ answer from an older bank, leave other commitments alone, and that a reading
 seat quotes on its reads rather than on the chain its sends go through.
 Bundle tests (`cargo test -p mtx-runtime --features live --lib -- bundle tip
 forced_route jito_bundle harmonic priority`) derive the tip accounts from the
-tip-payment program, give a Jito leader a tipped bundle only, an opted-in
+tip-payment program, give a Jito leader a tipped bundle only, a BAM leader one
+only with a block-engine key, an opted-in
 Harmonic leader a priority-fee bundle with no transfer and a raised exit
 threshold, BAM and every other or unknown leader no tip (skip or plain), prefer
 the newest slot's leader, price a priority tip over the simulated limit within
