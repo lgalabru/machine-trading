@@ -39,6 +39,15 @@ Time/market-cap fee schedules and dynamic fees are included. Concentrated
 single-range and compounding collection modes have distinct quote math.
 Exact output and partial price-limited swaps are not implemented.
 
+Pending swaps: the runtime's `DammV2Pools` decoder reads top-level `swap` and
+`swap2` instructions before replay. Neither names its direction, so the decoder
+matches the trader's input and output accounts against the payer's associated
+token accounts for both mints and leaves out a swap from any other account. A
+partial-fill `swap2` is decoded as exact input. The AMM predictor advances a
+concentrated pool's price through each quoted swap (`damm_v2::advance`); fee
+accrual and the dynamic fee's volatility tracker are not advanced, and a
+compounding pool is not predicted.
+
 ## Holdings, fills and costs
 
 Holdings are wallet token balances, including inventory acquired elsewhere.
