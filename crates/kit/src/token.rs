@@ -102,6 +102,10 @@ impl Extension {
     }
 }
 
+/// The largest transfer fee Token-2022 accepts: the whole transfer
+/// (`MAX_FEE_BASIS_POINTS`).
+const TRANSFER_FEE_BASIS_POINTS_MAX: u16 = 10_000;
+
 /// One of a transfer-fee config's two fees: from `epoch` on, `basis_points`
 /// of each transfer, at most `maximum_fee` atoms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +145,59 @@ impl TransferFeeConfig {
     }
 }
 
+/// The Token-2022 transfer fees a swap pays, resolved at one epoch: on the
+/// trader's input transfer into the pool and on the pool's output transfer
+/// to the trader. A classic mint, or one without the extension, has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Transfers {
+    pub input: Option<TransferFee>,
+    pub output: Option<TransferFee>,
+}
+
+impl Transfers {
+    /// The fees in force at `epoch` on `input` and `output`.
+    pub fn at(input: &Mint, output: &Mint, epoch: u64) -> Self {
+        let fee = |mint: &Mint| mint.transfer_fee.map(|config| *config.at(epoch));
+        Self {
+            input: fee(input),
+            output: fee(output),
+        }
+    }
+
+    /// Whether either transfer pays a fee.
+    pub fn charges(&self) -> bool {
+        [self.input, self.output]
+            .iter()
+            .flatten()
+            .any(|fee| fee.basis_points != 0 && fee.maximum_fee != 0)
+    }
+
+    /// The same mints, traded the other way.
+    pub fn reversed(&self) -> Self {
+        Self {
+            input: self.output,
+            output: self.input,
+        }
+    }
+
+    /// What arrives in the pool when the trader sends `amount`.
+    pub fn input_received(&self, amount: u64) -> u64 {
+        received(self.input.as_ref(), amount)
+    }
+
+    /// What the trader receives when the pool sends `amount`.
+    pub fn output_received(&self, amount: u64) -> u64 {
+        received(self.output.as_ref(), amount)
+    }
+}
+
+/// `amount` less `fee`'s cut of it.
+fn received(fee: Option<&TransferFee>, amount: u64) -> u64 {
+    let cut = fee.map_or(0, |fee| fee.fee(amount));
+    assert!(cut <= amount, "a transfer fee never exceeds its transfer");
+    amount - cut
+}
+
 /// A mint's UI amount multiplier (`ScaledUiAmount`): a holder of `x` atoms
 /// is shown `x × multiplier`, as a tokenized stock shows splits and
 /// dividends. The multiplier becomes `new_multiplier` at
@@ -161,6 +218,27 @@ impl ScaledUiAmount {
             self.multiplier
         }
     }
+}
+
+/// Why a mint's swaps are refused ([`Mint::swap_refusal`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SwapRefusal {
+    /// Its transfers call a program that needs accounts and may refuse.
+    #[error("its transfers call a hook program")]
+    TransferHook,
+    /// Balances may move confidentially, out of a quote's sight.
+    #[error("it allows confidential transfers")]
+    ConfidentialTransfers,
+    #[error("it is non-transferable")]
+    NonTransferable,
+    /// An authority can move or burn any holder's tokens.
+    #[error("it has a permanent delegate")]
+    PermanentDelegate,
+    /// New token accounts start frozen: one can't be funded.
+    #[error("its new token accounts start frozen")]
+    FrozenByDefault,
+    #[error("it is paused")]
+    Paused,
 }
 
 /// A mint, as either token program keeps it.
@@ -219,10 +297,15 @@ impl Mint {
                         let bytes = value
                             .get(at..at + 18)
                             .ok_or_else(|| error("a short transfer fee config".into()))?;
+                        let basis_points = u16::from_le_bytes(bytes[16..18].try_into().expect("2"));
+                        // Token-2022 refuses a fee above the whole transfer.
+                        if basis_points > TRANSFER_FEE_BASIS_POINTS_MAX {
+                            return Err(error(format!("a transfer fee of {basis_points} bps")));
+                        }
                         Ok(TransferFee {
                             epoch: u64::from_le_bytes(bytes[0..8].try_into().expect("8")),
                             maximum_fee: u64::from_le_bytes(bytes[8..16].try_into().expect("8")),
-                            basis_points: u16::from_le_bytes(bytes[16..18].try_into().expect("2")),
+                            basis_points,
                         })
                     };
                     mint.transfer_fee = Some(TransferFeeConfig {
@@ -277,6 +360,34 @@ impl Mint {
     pub fn transfer_fee(&self, amount: u64, epoch: u64) -> u64 {
         self.transfer_fee
             .map_or(0, |config| config.at(epoch).fee(amount))
+    }
+
+    /// Why a pool swap through this mint is refused, if it is, for every
+    /// venue the kit quotes: what a quote can't model or a strategy
+    /// shouldn't hold. A transfer fee isn't refused: the venues quote it.
+    /// Unset hooks (no program) are no hook. No hook program is known to be
+    /// a no-op, so every set hook is refused.
+    pub fn swap_refusal(&self) -> Option<SwapRefusal> {
+        if self.transfer_hook.is_some() {
+            return Some(SwapRefusal::TransferHook);
+        }
+        let has = |extension| self.extensions.contains(&extension);
+        if has(Extension::ConfidentialTransferMint) {
+            return Some(SwapRefusal::ConfidentialTransfers);
+        }
+        if has(Extension::NonTransferable) {
+            return Some(SwapRefusal::NonTransferable);
+        }
+        if has(Extension::PermanentDelegate) {
+            return Some(SwapRefusal::PermanentDelegate);
+        }
+        if self.frozen_by_default {
+            return Some(SwapRefusal::FrozenByDefault);
+        }
+        if self.paused {
+            return Some(SwapRefusal::Paused);
+        }
+        None
     }
 
     /// Why the kit can't move this token, if it can't: a transfer hook
@@ -577,6 +688,84 @@ mod tests {
         let hooked = Mint::decode(&TOKEN_2022_PROGRAM_ID, &stock_like_mint(Some(program))).unwrap();
         assert_eq!(hooked.transfer_hook, Some(program));
         assert!(hooked.unsupported().unwrap().contains("hook"));
+    }
+
+    #[test]
+    fn swaps_refuse_the_extensions_no_venue_honours() {
+        let stock = Mint::decode(&TOKEN_2022_PROGRAM_ID, &stock_like_mint(None)).unwrap();
+        // Confidential transfers come first; the delegate would refuse it too.
+        assert_eq!(
+            stock.swap_refusal(),
+            Some(SwapRefusal::ConfidentialTransfers)
+        );
+        let mut delegated = stock.clone();
+        delegated
+            .extensions
+            .retain(|e| *e != Extension::ConfidentialTransferMint);
+        assert_eq!(
+            delegated.swap_refusal(),
+            Some(SwapRefusal::PermanentDelegate)
+        );
+        let program = Pubkey::new_unique();
+        let hooked = Mint::decode(&TOKEN_2022_PROGRAM_ID, &stock_like_mint(Some(program))).unwrap();
+        assert_eq!(hooked.swap_refusal(), Some(SwapRefusal::TransferHook));
+        let fee = Mint::decode(&TOKEN_2022_PROGRAM_ID, &extended_mint()).unwrap();
+        assert_eq!(fee.swap_refusal(), Some(SwapRefusal::FrozenByDefault));
+        let mut charging = fee.clone();
+        charging.frozen_by_default = false;
+        assert_eq!(charging.swap_refusal(), None, "a transfer fee is quoted");
+        let mut plain = vec![0; MINT_LEN];
+        plain[44] = 6;
+        plain[45] = 1;
+        assert_eq!(
+            Mint::decode(&TOKEN_PROGRAM_ID, &plain)
+                .unwrap()
+                .swap_refusal(),
+            None
+        );
+    }
+
+    #[test]
+    fn transfers_charge_each_side_at_the_epochs_fee() {
+        let fee = Mint::decode(&TOKEN_2022_PROGRAM_ID, &extended_mint()).unwrap();
+        let mut plain = vec![0; MINT_LEN];
+        plain[44] = 6;
+        plain[45] = 1;
+        let plain = Mint::decode(&TOKEN_PROGRAM_ID, &plain).unwrap();
+        // 0.5% capped at 1,000 before epoch 10; 1% capped at 5,000 from it.
+        let selling = Transfers::at(&fee, &plain, 9);
+        assert!(selling.charges());
+        assert_eq!(selling.input_received(10_001), 10_001 - 51);
+        assert_eq!(selling.input_received(1_000_000), 999_000, "capped");
+        assert_eq!(selling.output_received(10_001), 10_001);
+        let later = Transfers::at(&plain, &fee, 10);
+        assert_eq!(later.input_received(10_000), 10_000);
+        assert_eq!(later.output_received(10_000), 9_900);
+        assert_eq!(later.output_received(10_000_000), 9_995_000, "capped");
+        assert_eq!(later.reversed(), Transfers::at(&fee, &plain, 10));
+        assert_eq!(later.output_received(0), 0);
+        assert!(!Transfers::default().charges());
+        let free = Transfers {
+            input: Some(TransferFee {
+                epoch: 0,
+                maximum_fee: 0,
+                basis_points: 100,
+            }),
+            output: None,
+        };
+        assert!(!free.charges(), "a zero maximum charges nothing");
+        assert_eq!(free.input_received(1_000), 1_000);
+    }
+
+    #[test]
+    fn refuses_a_transfer_fee_above_the_whole_transfer() {
+        let mut data = extended_mint();
+        // The newer fee's basis points, past the 4-byte header of the
+        // first extension's value (older at 72, newer at 90).
+        let at = MINT_LEN + 1 + 83 + 4 + 90 + 16;
+        assert_eq!(u16::from_le_bytes([data[at], data[at + 1]]), 100);
+        data[at..at + 2].copy_from_slice(&10_001u16.to_le_bytes());
+        assert!(Mint::decode(&TOKEN_2022_PROGRAM_ID, &data).is_err());
     }
 
     #[test]

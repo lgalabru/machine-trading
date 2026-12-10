@@ -12,8 +12,12 @@
 //! Refused before quoting: pairs with a fee collection mode other than the
 //! default (`collect_fee_mode`), pairs not enabled or not yet activated,
 //! any bin on the swap's path holding or filling limit orders (the
-//! program's 0.12 limit orders, not modelled), and mints with a Token-2022
-//! transfer fee or hook ([`check_mint`]). Not modelled: host fees (a swap
+//! program's 0.12 limit orders, not modelled), and mints with an extension
+//! a swap can't honour ([`check_mint`]). A Token-2022 transfer fee is
+//! quoted ([`quote_exact_in`] takes the fees in force): the program swaps
+//! what arrives after the input's fee, reports the bins' output before the
+//! output's fee, and compares the minimum with what the trader receives.
+//! Not modelled: host fees (a swap
 //! built here passes no host account) and swaps past the bin arrays the
 //! caller provides. `function_type` is not refused: pairs with 0 and 2
 //! swap alike.
@@ -28,6 +32,19 @@
 //!   several bins, 72 with a variable fee, 89 with a protocol fee, 49 paying
 //!   X and 47 paying Y, and every volatility branch: 37 within the filter
 //!   period, 40 decayed, 19 reset. Eleven more are refused as above.
+//! - **Token-2022 transfer fees, against 110 more mainnet swaps** on pairs
+//!   with a transfer-fee mint (2026-12-10, `token-2022.json.gz`), quoted
+//!   the same way with the fee config at each swap's epoch: 25 paid a fee
+//!   (16 on the input, 9 on the output) and every output, fee and end bin
+//!   matched. With them the test quotes 146 swaps exactly and refuses 71
+//!   (52 for a mint's extensions, 12 for a fee collection mode, 7 for
+//!   limit-order bins). No mainnet case hit a fee's maximum; unit tests
+//!   cover the cap.
+//! - **Token-2022 swaps through the builder**: 24 `swap2`s on six
+//!   transfer-fee pairs on a Surfpool fork, both ways, moved the trader's
+//!   accounts by exactly the quote (the gross input out, the output after
+//!   its fee in), and every swap whose minimum was one atom above what the
+//!   trader receives failed.
 //! - **The builder, against the program**, on a Surfpool 1.6.1 fork of
 //!   mainnet: 16 `swap2`s on four pairs, both ways, inside the active bin and
 //!   across up to four bins, each with the quote's own output as its

@@ -54,6 +54,7 @@ use mtx_kit::{
         raydium::clmm,
         spot::MarketFill,
     },
+    token::Transfers,
 };
 use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
@@ -452,6 +453,8 @@ pub enum State {
         bins: dlmm::Bins,
         /// Whether the pair has a bitmap extension, which a swap then names.
         has_extension: bool,
+        /// The mints' Token-2022 transfer fees at the bank's epoch, X to Y.
+        transfers_x_to_y: Transfers,
         /// The bank's slot and time, which activation and fees read.
         slot: u64,
         timestamp_s: i64,
@@ -505,7 +508,7 @@ impl State {
                         None => Lookup::Unread,
                     }
                 };
-                match assemble_pumpswap(&label, decoded, &lookup)? {
+                match assemble_pumpswap(&label, pool, decoded, &lookup)? {
                     Assembly::Ready(state) => Ok(*state),
                     Assembly::Needs(keys) => Err(venue_error(&label, format!("unread {keys:?}"))),
                 }
@@ -571,7 +574,7 @@ impl State {
             }
             Program::PumpSwap => {
                 let decoded = pump::Pool::decode(data).map_err(|e| venue_error(&label, e))?;
-                assemble_pumpswap(&label, decoded, account)
+                assemble_pumpswap(&label, pool, decoded, account)
             }
             Program::MeteoraDlmm => {
                 let decoded = dlmm::LbPair::decode(data).map_err(|e| venue_error(&label, e))?;
@@ -790,19 +793,24 @@ impl State {
                     return Err("Meteora does not support partial price-limited swaps".into());
                 }
                 let observed = snapshot.observation();
-                let quote = match mode {
-                    Mode::ExactIn => damm::quote_exact_in,
-                    Mode::ExactOut => damm::quote_exact_out,
-                }(
-                    snapshot.pool(),
-                    meteora_direction(direction),
-                    amount,
-                    observed.slot,
-                    observed.timestamp_s,
-                )
-                .map_err(|e| e.to_string())?;
-                let end = End::Damm(meteora_direction(direction), quote);
-                (quote.amount_in, quote.amount_out, Vec::new(), end)
+                let side = meteora_direction(direction);
+                // What the trader sends and receives, Token-2022 transfer
+                // fees included; the end is the pool's own side.
+                let (amount_in, amount_out, quote) = match mode {
+                    Mode::ExactIn => {
+                        let swap = snapshot
+                            .swap_exact_in(side, amount, observed)
+                            .map_err(|e| e.to_string())?;
+                        (swap.amount_in, swap.amount_out, swap.quote)
+                    }
+                    Mode::ExactOut => {
+                        let quote = snapshot
+                            .quote_exact_out(side, amount, observed)
+                            .map_err(|e| e.to_string())?;
+                        (quote.amount_in, quote.amount_out, quote)
+                    }
+                };
+                (amount_in, amount_out, Vec::new(), End::Damm(side, quote))
             }
 
             Self::Whirlpool {
@@ -903,6 +911,7 @@ impl State {
             Self::MeteoraDlmm {
                 pair,
                 bins,
+                transfers_x_to_y,
                 slot,
                 timestamp_s,
                 ..
@@ -913,13 +922,20 @@ impl State {
                 if mode == Mode::ExactOut {
                     return Err("DLMM quotes only exact amounts in".into());
                 }
-                let direction = match direction {
-                    Direction::BaseIn => dlmm::Direction::XToY,
-                    Direction::QuoteIn => dlmm::Direction::YToX,
+                let (direction, transfers) = match direction {
+                    Direction::BaseIn => (dlmm::Direction::XToY, *transfers_x_to_y),
+                    Direction::QuoteIn => (dlmm::Direction::YToX, transfers_x_to_y.reversed()),
                 };
-                let quote =
-                    dlmm::quote_exact_in(pair, bins, direction, amount, *slot, *timestamp_s)
-                        .map_err(|e| e.to_string())?;
+                let quote = dlmm::quote_exact_in(
+                    pair,
+                    bins,
+                    direction,
+                    amount,
+                    &transfers,
+                    *slot,
+                    *timestamp_s,
+                )
+                .map_err(|e| e.to_string())?;
                 (
                     quote.amount_in,
                     quote.amount_out,
@@ -1009,11 +1025,12 @@ fn pump_direction(direction: Direction) -> pump::Direction {
 
 /// Accounts a PumpSwap state is read from besides its pool, in
 /// [`pump_state_keys`]'s order.
-const PUMP_STATE_KEYS: usize = 5;
+const PUMP_STATE_KEYS: usize = 6;
 
 /// What a PumpSwap quote reads besides the pool: the global config, the
 /// fee schedule, the base mint (its supply sizes the market cap a fee tier
-/// keys on) and both vaults.
+/// keys on), both vaults and the quote mint (a Token-2022 transfer fee or
+/// hook on either mint is refused).
 fn pump_state_keys(pool: &pump::Pool) -> [Pubkey; PUMP_STATE_KEYS] {
     [
         pump::ix::global_config_address(),
@@ -1021,6 +1038,7 @@ fn pump_state_keys(pool: &pump::Pool) -> [Pubkey; PUMP_STATE_KEYS] {
         pool.base_mint,
         pool.pool_base_token_account,
         pool.pool_quote_token_account,
+        pool.quote_mint,
     ]
 }
 
@@ -1042,6 +1060,7 @@ fn mint_supply(label: &str, data: &[u8]) -> Result<u64> {
 /// A PumpSwap pool's state from its config, schedule, mint and vaults.
 fn assemble_pumpswap<'a>(
     label: &str,
+    seat: &Pool,
     pool: pump::Pool,
     account: &dyn Fn(&Pubkey) -> Lookup<'a>,
 ) -> Result<Assembly> {
@@ -1055,6 +1074,19 @@ fn assemble_pumpswap<'a>(
         Lookup::Absent => Err(venue_error(label, format!("{key} is gone"))),
         Lookup::Unread => unreachable!("every key was read"),
     };
+    for (mint, program) in [
+        (&keys[2], &seat.base.token_program),
+        (&keys[5], &seat.quote.token_program),
+    ] {
+        let decoded = mtx_kit::token::Mint::decode(program, data(mint)?)
+            .map_err(|e| venue_error(label, e))?;
+        pump::check_mint(&decoded).map_err(|_| {
+            venue_error(
+                label,
+                format!("mint {mint} has a transfer fee or an extension a swap can't honour"),
+            )
+        })?;
+    }
     let global = pump::GlobalConfig::decode(data(&keys[0])?).map_err(|e| venue_error(label, e))?;
     let fees = pump::FeeConfig::decode(data(&keys[1])?).map_err(|e| venue_error(label, e))?;
     let reserves = pump::Reserves {
@@ -1087,7 +1119,9 @@ const DLMM_BIN_ARRAYS_EACH_SIDE: i64 = 3;
 
 /// What a DLMM quote reads besides the pair: the bin arrays around the
 /// active bin, the bitmap extension (an account that may not exist), the
-/// clock and both mints (a transfer fee or hook is refused).
+/// clock and both mints (whose transfer fees are quoted, and whose hooks
+/// and other extensions a swap can't honour are refused). A live host
+/// keeps each mint once in its account cache, whatever pools share it.
 fn dlmm_state_keys(address: &Pubkey, pair: &dlmm::LbPair) -> Vec<Pubkey> {
     let mut keys: Vec<Pubkey> = dlmm::bin_arrays_around(pair, DLMM_BIN_ARRAYS_EACH_SIDE)
         .into_iter()
@@ -1132,22 +1166,13 @@ fn assemble_dlmm<'a>(
             Lookup::Unread => unreachable!("every key was read"),
         });
     }
-    for (mint, program) in [
-        (pair.token_x_mint, pool.base.token_program),
-        (pair.token_y_mint, pool.quote.token_program),
-    ] {
-        let Lookup::Data(data) = account(&mint) else {
-            return Err(venue_error(label, format!("mint {mint} is gone")));
-        };
-        let decoded =
-            mtx_kit::token::Mint::decode(&program, data).map_err(|e| venue_error(label, e))?;
-        dlmm::check_mint(&decoded).map_err(|_| {
-            venue_error(
-                label,
-                format!("mint {mint} charges a transfer fee or calls a hook"),
-            )
-        })?;
-    }
+    let mint_x = read_swappable_mint(label, &pair.token_x_mint, &pool.base.token_program, account)?;
+    let mint_y = read_swappable_mint(
+        label,
+        &pair.token_y_mint,
+        &pool.quote.token_program,
+        account,
+    )?;
     let extension = dlmm::ix::bitmap_extension_address(address);
     let has_extension = matches!(account(&extension), Lookup::Data(_));
     let Lookup::Data(clock) = account(&CLOCK_SYSVAR) else {
@@ -1159,13 +1184,40 @@ fn assemble_dlmm<'a>(
             .map(|b| b.try_into().expect("8 bytes"))
             .ok_or_else(|| venue_error(label, "a clock too short"))
     };
+    let epoch = u64::from_le_bytes(field(CLOCK_EPOCH_OFFSET)?);
     Ok(Assembly::Ready(Box::new(State::MeteoraDlmm {
         pair,
         bins: dlmm::Bins { arrays },
         has_extension,
+        transfers_x_to_y: Transfers::at(&mint_x, &mint_y, epoch),
         slot: u64::from_le_bytes(field(0)?),
         timestamp_s: i64::from_le_bytes(field(32)?),
     })))
+}
+
+/// Where the clock sysvar keeps its epoch (after the slot and the epoch's
+/// start time).
+const CLOCK_EPOCH_OFFSET: usize = 16;
+
+/// `mint`'s state, refused where a swap can't honour one of its Token-2022
+/// extensions ([`mtx_kit::token::SwapRefusal`]).
+fn read_swappable_mint<'a>(
+    label: &str,
+    mint: &Pubkey,
+    program: &Pubkey,
+    account: &dyn Fn(&Pubkey) -> Lookup<'a>,
+) -> Result<mtx_kit::token::Mint> {
+    let Lookup::Data(data) = account(mint) else {
+        return Err(venue_error(label, format!("mint {mint} is gone")));
+    };
+    let decoded = mtx_kit::token::Mint::decode(program, data).map_err(|e| venue_error(label, e))?;
+    if let Some(refusal) = decoded.swap_refusal() {
+        return Err(venue_error(
+            label,
+            format!("mint {mint} is refused: {refusal}"),
+        ));
+    }
+    Ok(decoded)
 }
 
 /// The active bin's price, Q64.64 Y atoms per X atom: the bin's own, or
@@ -2632,6 +2684,148 @@ pub(crate) mod tests {
         assert_eq!(
             u64::from_le_bytes(trade.data[16..24].try_into().unwrap()),
             sell.amount_out
+        );
+    }
+
+    /// A Token-2022 mint of `decimals` with the given extensions, each a
+    /// type and its value.
+    fn token_2022_mint(decimals: u8, extensions: &[(u16, Vec<u8>)]) -> Vec<u8> {
+        let mut data = vec![0u8; 82];
+        data[44] = decimals;
+        data[45] = 1;
+        data.resize(165, 0);
+        data.push(1);
+        for (kind, value) in extensions {
+            data.extend_from_slice(&kind.to_le_bytes());
+            data.extend_from_slice(&u16::try_from(value.len()).unwrap().to_le_bytes());
+            data.extend_from_slice(value);
+        }
+        data
+    }
+
+    /// A `TransferFeeConfig` charging `basis_points`, at most `maximum`, in
+    /// both its configs.
+    fn transfer_fee_config(basis_points: u16, maximum: u64) -> (u16, Vec<u8>) {
+        let mut value = vec![0u8; 108];
+        for at in [72, 90] {
+            value[at + 8..at + 16].copy_from_slice(&maximum.to_le_bytes());
+            value[at + 16..at + 18].copy_from_slice(&basis_points.to_le_bytes());
+        }
+        (1, value)
+    }
+
+    /// Replaces `mint` on `chain` with a Token-2022 mint of the same
+    /// decimals carrying `extensions`.
+    async fn make_token_2022(
+        chain: &MockChainClient,
+        mint: &Pubkey,
+        extensions: &[(u16, Vec<u8>)],
+    ) {
+        let mut account = chain.get_account(mint).await.unwrap().expect("mint");
+        account.data = token_2022_mint(account.data[44], extensions);
+        account.owner = mtx_kit::token::TOKEN_2022_PROGRAM_ID;
+        chain.set_account(*mint, account);
+    }
+
+    #[tokio::test]
+    async fn a_dlmm_pair_quotes_its_mints_transfer_fees() {
+        let (chain, instrument) = dlmm_chain();
+        let plain = Pool::read(&*chain, &instrument).await.expect("pool");
+        // 1% on the base, capped well above the trade; 0.3% on the quote.
+        make_token_2022(
+            &chain,
+            &plain.base.mint,
+            &[transfer_fee_config(100, u64::MAX)],
+        )
+        .await;
+        make_token_2022(
+            &chain,
+            &plain.quote.mint,
+            &[transfer_fee_config(30, u64::MAX)],
+        )
+        .await;
+        let pool = Pool::read(&*chain, &instrument).await.expect("pool");
+        assert_eq!(
+            pool.base.token_program,
+            mtx_kit::token::TOKEN_2022_PROGRAM_ID
+        );
+        let observed = State::read(&*chain, &pool).await.expect("state");
+        let State::MeteoraDlmm {
+            pair,
+            bins,
+            slot,
+            timestamp_s,
+            transfers_x_to_y,
+            ..
+        } = &observed
+        else {
+            panic!("a DLMM state");
+        };
+        assert!(transfers_x_to_y.charges());
+        let amount = 10u64.pow(u32::from(pool.base.asset.decimals)) / 1_000;
+        let sell = observed
+            .quote(&pool.address, Direction::BaseIn, Mode::ExactIn, amount)
+            .expect("sell");
+        let End::Dlmm(quote) = &sell.end else {
+            panic!("a DLMM quote")
+        };
+        assert_eq!(quote.amount_in_received, amount - amount.div_ceil(100));
+        assert_eq!(
+            sell.amount_out,
+            quote.amount_out_sent - (quote.amount_out_sent * 30).div_ceil(10_000)
+        );
+        let untaxed = dlmm::quote_exact_in(
+            pair,
+            bins,
+            dlmm::Direction::XToY,
+            quote.amount_in_received,
+            &Transfers::default(),
+            *slot,
+            *timestamp_s,
+        )
+        .unwrap();
+        assert_eq!(untaxed.amount_out, quote.amount_out_sent);
+        // The other way, the quote's fee is on the input.
+        let buy = observed
+            .quote(&pool.address, Direction::QuoteIn, Mode::ExactIn, amount)
+            .expect("buy");
+        let End::Dlmm(quote) = &buy.end else {
+            panic!("a DLMM quote")
+        };
+        assert_eq!(
+            quote.amount_in_received,
+            amount - (amount * 30).div_ceil(10_000)
+        );
+        // A transfer hook is refused when the state is read.
+        let mut hook = vec![0u8; 64];
+        hook[32..].copy_from_slice(&[7; 32]);
+        make_token_2022(&chain, &pool.base.mint, &[(14, hook)]).await;
+        let refused = State::read(&*chain, &pool).await.expect_err("a hook");
+        assert!(refused.to_string().contains("hook"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_pumpswap_pool_refuses_transfer_fee_and_hooked_mints() {
+        let (chain, instrument) = pumpswap_chain();
+        let plain = Pool::read(&*chain, &instrument).await.expect("pool");
+        // A Token-2022 coin with only metadata trades as before.
+        make_token_2022(&chain, &plain.base.mint, &[(18, vec![0; 64])]).await;
+        let pool = Pool::read(&*chain, &instrument).await.expect("pool");
+        State::read(&*chain, &pool)
+            .await
+            .expect("a metadata-only coin");
+        make_token_2022(
+            &chain,
+            &pool.base.mint,
+            &[transfer_fee_config(100, u64::MAX)],
+        )
+        .await;
+        let refused = State::read(&*chain, &pool).await.expect_err("a fee coin");
+        assert!(refused.to_string().contains("transfer fee"), "{refused}");
+        make_token_2022(&chain, &pool.base.mint, &[(12, vec![0; 32])]).await;
+        assert!(
+            State::read(&*chain, &pool).await.is_err(),
+            "a permanent delegate"
         );
     }
 

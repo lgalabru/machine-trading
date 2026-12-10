@@ -16,9 +16,11 @@
 //!
 //! A pool is named by its address on the venue `pump` (`pump:amm:<pool>`,
 //! [`VENUE`]); its base is the coin, its quote what it trades against
-//! (wrapped SOL for most). Not modelled: Token-2022 transfer fees
-//! and hooks (a coin with them moves more than the quote says), the Pump
-//! bonding curves before migration, and `multi_hop_swap`.
+//! (wrapped SOL for most). Token-2022 coins trade like classic ones (37 of
+//! the 60 trades below are on Token-2022 coins); a mint with a transfer fee
+//! or an extension a swap can't honour is refused ([`check_mint`]). Not
+//! modelled: the Pump bonding curves before migration, and
+//! `multi_hop_swap`.
 //!
 //! # Exactness
 //!
@@ -78,6 +80,24 @@ pub const USDC_MINT: Pubkey =
 /// (2026-12-10, v1 and v2, SPL and Token-2022 coins) was 97,728, so half
 /// again for headroom.
 pub const COMPUTE_UNIT_LIMIT: u32 = 150_000;
+
+/// Checks a pool's mint is one a quote is exact for. A Token-2022 transfer
+/// fee is refused, in either of its configs: how the program accounts
+/// for it on each side of a trade wasn't established against mainnet
+/// trades (2026-12-10). So are the extensions no venue honours
+/// ([`crate::token::Mint::swap_refusal`]).
+pub fn check_mint(mint: &crate::token::Mint) -> Result<(), Error> {
+    if mint.swap_refusal().is_some() {
+        return Err(Error::Unsupported);
+    }
+    let charges = mint
+        .transfer_fee
+        .is_some_and(|fee| fee.older.basis_points != 0 || fee.newer.basis_points != 0);
+    if charges {
+        return Err(Error::Unsupported);
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {

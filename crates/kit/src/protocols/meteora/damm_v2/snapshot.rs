@@ -2,7 +2,7 @@ use solana_instruction::Instruction;
 use solana_pubkey::Pubkey;
 
 use super::{Direction, Error, Pool, Quote, TOKEN_DATA_BYTES_MAX, fee, ix, quote_exact_in};
-use crate::token::{self, Extension, Mint, TokenAccountInfo};
+use crate::token::{self, Extension, Mint, TokenAccountInfo, TransferFeeConfig, Transfers};
 
 /// Borrowed account data from one bank/RPC context. No hot-path RPC calls.
 #[derive(Clone, Copy)]
@@ -15,6 +15,8 @@ pub struct AccountView<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Observation {
     pub slot: u64,
+    /// Which of a mint's two transfer fees is in force.
+    pub epoch: u64,
     pub timestamp_s: u64,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +27,22 @@ pub struct Snapshot {
     pub(crate) vault_balances: [u64; 2],
     pub(crate) observed: Observation,
     immutable_mints: bool,
+    /// Each mint's Token-2022 transfer fees, A then B.
+    transfer_fees: [Option<TransferFeeConfig>; 2],
+}
+
+/// An exact-in swap as the trader sees it: the program swaps what arrives
+/// after the input's transfer fee and checks the minimum output against
+/// what the trader receives after the output's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Swap {
+    /// What the trader sends.
+    pub amount_in: u64,
+    /// What the trader receives.
+    pub amount_out: u64,
+    /// The pool's side: [`Quote::amount_in`] is what arrives, and
+    /// [`Quote::amount_out`] what leaves the vault.
+    pub quote: Quote,
 }
 /// All limits are supplied by the operator; there is no default spending authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +62,7 @@ pub struct Plan {
     snapshot: Snapshot,
     wallet: Pubkey,
     direction: Direction,
-    quote: Quote,
+    swap: Swap,
     limits: Limits,
     minimum: u64,
 }
@@ -65,6 +83,7 @@ impl Snapshot {
         let mut programs = [Pubkey::default(); 2];
         let mut balances = [0; 2];
         let mut immutable_mints = true;
+        let mut transfer_fees = [None; 2];
         for index in 0..2 {
             if mints[index].slot != pool.slot || vaults[index].slot != pool.slot {
                 return Err(Error::Observation);
@@ -74,7 +93,9 @@ impl Snapshot {
             {
                 return Err(Error::Account);
             }
-            immutable_mints &= validate_mint(mints[index])?;
+            let (immutable, transfer_fee) = validate_mint(mints[index])?;
+            immutable_mints &= immutable;
+            transfer_fees[index] = transfer_fee;
             let expected = if decoded.token_flags[index] == 0 {
                 token::TOKEN_PROGRAM_ID
             } else {
@@ -98,7 +119,60 @@ impl Snapshot {
             vault_balances: balances,
             observed,
             immutable_mints,
+            transfer_fees,
         })
+    }
+    /// The transfer fees a swap `direction` pays at `epoch`.
+    pub fn transfers(&self, direction: Direction, epoch: u64) -> Transfers {
+        let [a, b] = self
+            .transfer_fees
+            .map(|config| config.map(|config| *config.at(epoch)));
+        match direction {
+            Direction::AToB => Transfers {
+                input: a,
+                output: b,
+            },
+            Direction::BToA => Transfers {
+                input: b,
+                output: a,
+            },
+        }
+    }
+    /// The exact-in swap of `amount` the trader sends, at `now`.
+    pub fn swap_exact_in(
+        &self,
+        direction: Direction,
+        amount: u64,
+        now: Observation,
+    ) -> Result<Swap, Error> {
+        let transfers = self.transfers(direction, now.epoch);
+        let arriving = transfers.input_received(amount);
+        if arriving == 0 {
+            return Err(Error::Limit);
+        }
+        let quote = quote_exact_in(&self.pool, direction, arriving, now.slot, now.timestamp_s)?;
+        assert_eq!(
+            quote.amount_in, arriving,
+            "an exact-in quote spends all of it"
+        );
+        Ok(Swap {
+            amount_in: amount,
+            amount_out: transfers.output_received(quote.amount_out),
+            quote,
+        })
+    }
+    /// The exact-out quote of `amount_out`, refused where a transfer fee
+    /// applies: the program's exact-out path is quoted only without one.
+    pub fn quote_exact_out(
+        &self,
+        direction: Direction,
+        amount_out: u64,
+        now: Observation,
+    ) -> Result<Quote, Error> {
+        if self.transfers(direction, now.epoch).charges() {
+            return Err(Error::Unsupported);
+        }
+        super::quote_exact_out(&self.pool, direction, amount_out, now.slot, now.timestamp_s)
     }
     /// This snapshot once `quote` has executed on it ([`super::advance`]):
     /// for predicting the next swap in the same block, never for a plan.
@@ -135,7 +209,8 @@ impl Snapshot {
         {
             return Err(Error::Limit);
         }
-        let quote = quote_exact_in(&self.pool, direction, amount, now.slot, now.timestamp_s)?;
+        let swap = self.swap_exact_in(direction, amount, now)?;
+        let quote = swap.quote;
         if quote.fee_numerator > limits.fee_numerator_max {
             return Err(Error::Limit);
         }
@@ -153,21 +228,23 @@ impl Snapshot {
         {
             return Err(Error::Liquidity);
         }
+        // The program compares the minimum with what the trader receives.
         let tolerated = u64::try_from(
-            u128::from(quote.amount_out) * u128::from(10_000 - limits.slippage_bps_max) / 10_000,
+            u128::from(swap.amount_out) * u128::from(10_000 - limits.slippage_bps_max) / 10_000,
         )
         .map_err(|_| Error::Arithmetic)?;
         let minimum = tolerated.max(limits.output_min);
-        if minimum == 0 || minimum > quote.amount_out {
+        if minimum == 0 || minimum > swap.amount_out {
             return Err(Error::Limit);
         }
-        assert!(minimum <= quote.amount_out);
+        assert!(minimum <= swap.amount_out);
+        assert!(swap.amount_out <= quote.amount_out);
         assert!(amount <= limits.input_max);
         Ok(Plan {
             snapshot: self.clone(),
             wallet,
             direction,
-            quote,
+            swap,
             limits,
             minimum,
         })
@@ -188,8 +265,11 @@ impl Snapshot {
     }
 }
 impl Plan {
+    pub fn swap(&self) -> Swap {
+        self.swap
+    }
     pub fn quote(&self) -> Quote {
-        self.quote
+        self.swap.quote
     }
     pub fn minimum_output(&self) -> u64 {
         self.minimum
@@ -219,7 +299,7 @@ impl Plan {
         current.plan(
             self.wallet,
             self.direction,
-            self.quote.amount_in,
+            self.swap.amount_in,
             available_input,
             limits,
             now,
@@ -228,12 +308,16 @@ impl Plan {
             current,
             self.wallet,
             self.direction,
-            self.quote.amount_in,
+            self.swap.amount_in,
             self.minimum,
         ))
     }
 }
-fn validate_mint(account: AccountView<'_>) -> Result<bool, Error> {
+/// Whether a mint's authorities are revoked, and its transfer fees. Mints
+/// whose extensions a swap can't honour are refused
+/// ([`Mint::swap_refusal`]), as is any extension not known to leave a
+/// transfer alone.
+fn validate_mint(account: AccountView<'_>) -> Result<(bool, Option<TransferFeeConfig>), Error> {
     if account.data.len() > TOKEN_DATA_BYTES_MAX {
         return Err(Error::Account);
     }
@@ -248,15 +332,18 @@ fn validate_mint(account: AccountView<'_>) -> Result<bool, Error> {
     if account.owner == token::TOKEN_PROGRAM_ID && account.data.len() != token::MINT_LEN {
         return Err(Error::Account);
     }
+    if mint.swap_refusal().is_some() {
+        return Err(Error::Unsupported);
+    }
     if mint.extensions.iter().any(|extension| {
         !matches!(
             extension,
-            Extension::MetadataPointer | Extension::TokenMetadata
+            Extension::MetadataPointer | Extension::TokenMetadata | Extension::TransferFeeConfig
         )
     }) {
         return Err(Error::Unsupported);
     }
-    Ok(immutable)
+    Ok((immutable, mint.transfer_fee))
 }
 fn validate_token_account(
     account: AccountView<'_>,
@@ -275,7 +362,8 @@ fn validate_token_account(
         || token
             .extensions
             .iter()
-            .any(|e| *e != Extension::ImmutableOwner)
+            // A fee mint's accounts hold the fees withheld from them.
+            .any(|e| !matches!(e, Extension::ImmutableOwner | Extension::TransferFeeAmount))
     {
         return Err(Error::Unsupported);
     }
@@ -318,8 +406,7 @@ impl Snapshot {
         {
             return Err(Error::Limit);
         }
-        let quote =
-            super::quote_exact_out(&self.pool, direction, amount_out, now.slot, now.timestamp_s)?;
+        let quote = self.quote_exact_out(direction, amount_out, now)?;
         let tolerated = u64::try_from(
             (u128::from(quote.amount_in) * u128::from(10_000 + limits.slippage_bps_max))
                 .div_ceil(10_000),

@@ -2,8 +2,13 @@
 //!
 //! Layout and math are pinned to MeteoraAg/damm-v2 revision
 //! ca5cc75a691520751e0942808a2ec02602ce5380. Quotes include protocol trading
-//! fees. Only classic tokens and Token-2022 metadata-only mints are accepted;
-//! transfer fees, hooks and unknown extensions fail closed. No referral.
+//! fees. Classic tokens and Token-2022 mints with metadata or a transfer fee
+//! are accepted: [`Snapshot::swap_exact_in`] charges the fee in force at the
+//! observation's epoch on the input and the output, and a plan's minimum is
+//! set on what the trader receives, which is what the program checks.
+//! Exact output on a charging mint, the extensions
+//! [`crate::token::Mint::swap_refusal`] names and unknown extensions fail
+//! closed. No referral.
 //! Use a coherent bank snapshot, validate it, then build a bounded plan.
 //! Execute through the existing chain simulation/signing/confirmation path.
 mod exact_out;
@@ -17,7 +22,7 @@ mod snapshot;
 mod state;
 
 pub use quote::{Direction, Quote, advance, quote_exact_in};
-pub use snapshot::{AccountView, ExactOutputPlan, Limits, Observation, Plan, Snapshot};
+pub use snapshot::{AccountView, ExactOutputPlan, Limits, Observation, Plan, Snapshot, Swap};
 use solana_pubkey::Pubkey;
 pub use state::{Activation, CollectFee, Pool};
 

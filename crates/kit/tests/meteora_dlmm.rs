@@ -8,13 +8,16 @@ use std::{collections::HashMap, io::Read};
 use base64::Engine as _;
 use mtx_kit::{
     protocols::meteora::dlmm::{self, BinArray, Bins, Direction, LbPair},
-    token::Mint,
+    token::{Mint, Transfers},
 };
 use serde::Deserialize;
 use solana_pubkey::Pubkey;
 
-/// Bytes the fixture may decompress to.
+/// Bytes a fixture may decompress to.
 const FIXTURE_BYTES_MAX: u64 = 64_000_000;
+
+/// Mainnet's epochs: a fixed 432,000 slots each, with no warm-up.
+const MAINNET_SLOTS_PER_EPOCH: u64 = 432_000;
 
 #[derive(Deserialize)]
 pub struct Case {
@@ -47,14 +50,41 @@ pub struct Event {
     pub host_fee: u64,
 }
 
+/// Every case: swaps on pairs of any mints, then swaps on pairs with a
+/// Token-2022 transfer-fee mint.
 pub fn cases() -> Vec<Case> {
-    let compressed = include_bytes!("fixtures/meteora-dlmm/swaps.json.gz");
+    let mut cases = decompress(include_bytes!("fixtures/meteora-dlmm/swaps.json.gz"));
+    cases.extend(decompress(include_bytes!(
+        "fixtures/meteora-dlmm/token-2022.json.gz"
+    )));
+    cases
+}
+
+fn decompress(compressed: &[u8]) -> Vec<Case> {
     let mut json = String::new();
-    flate2::read::GzDecoder::new(&compressed[..])
+    flate2::read::GzDecoder::new(compressed)
         .take(FIXTURE_BYTES_MAX)
         .read_to_string(&mut json)
         .unwrap();
     serde_json::from_str(&json).unwrap()
+}
+
+fn mint(case: &Case, address: &Pubkey) -> Mint {
+    let account = case.accounts[&address.to_string()].as_ref().unwrap();
+    Mint::decode(&account.owner.parse().unwrap(), &data(account)).unwrap()
+}
+
+/// The transfer fees the swap paid, at the epoch of its slot.
+fn transfers(case: &Case, pair: &LbPair, direction: Direction) -> Transfers {
+    let (x, y) = (
+        mint(case, &pair.token_x_mint),
+        mint(case, &pair.token_y_mint),
+    );
+    let epoch = case.swap_slot / MAINNET_SLOTS_PER_EPOCH;
+    match direction {
+        Direction::XToY => Transfers::at(&x, &y, epoch),
+        Direction::YToX => Transfers::at(&y, &x, epoch),
+    }
 }
 
 fn data(account: &Account) -> Vec<u8> {
@@ -80,11 +110,9 @@ pub fn state(case: &Case) -> (LbPair, Bins) {
 
 /// Why a case is refused rather than quoted, if it is.
 fn refusal(case: &Case, pair: &LbPair) -> Option<&'static str> {
-    for mint in [pair.token_x_mint, pair.token_y_mint] {
-        let account = case.accounts[&mint.to_string()].as_ref().unwrap();
-        let decoded = Mint::decode(&account.owner.parse().unwrap(), &data(account)).unwrap();
-        if dlmm::check_mint(&decoded).is_err() {
-            return Some("a transfer-fee or hook mint");
+    for address in [pair.token_x_mint, pair.token_y_mint] {
+        if dlmm::check_mint(&mint(case, &address)).is_err() {
+            return Some("a refused Token-2022 mint");
         }
     }
     if pair.parameters.collect_fee_mode != 0 {
@@ -101,6 +129,9 @@ fn quotes_match_mainnet_swaps_to_the_atom() {
     // Cases by the time since the pair last moved: within its filter period
     // (references kept), before its decay period (decayed), or past it (reset).
     let mut decay = [0usize; 3];
+    // Exact cases that paid a Token-2022 transfer fee, on the input or the
+    // output, and those whose fee hit its maximum.
+    let (mut fee_in, mut fee_out, mut fee_capped, mut fee_swaps) = (0, 0, 0, 0);
     let mut refused: HashMap<&str, usize> = HashMap::new();
     for case in &cases {
         let (pair, bins) = state(case);
@@ -114,19 +145,21 @@ fn quotes_match_mainnet_swaps_to_the_atom() {
             pair.active_id, case.event.start_bin_id,
             "{at}: the snapshot is the swap's start"
         );
+        if let Some(reason) = refusal(case, &pair) {
+            *refused.entry(reason).or_default() += 1;
+            continue;
+        }
         let spent = case.event.amount_in - case.event.amount_left;
+        let charged = transfers(case, &pair, direction);
         let quote = dlmm::quote_exact_in(
             &pair,
             &bins,
             direction,
             spent,
+            &charged,
             case.swap_slot,
             case.block_time,
         );
-        if let Some(reason) = refusal(case, &pair) {
-            *refused.entry(reason).or_default() += 1;
-            continue;
-        }
         let quote = match quote {
             Ok(quote) => quote,
             Err(dlmm::Error::Unsupported) => {
@@ -137,7 +170,30 @@ fn quotes_match_mainnet_swaps_to_the_atom() {
             Err(e) => panic!("{at}: {e}"),
         };
         let protocol_fee = case.event.protocol_fee + case.event.host_fee;
-        assert_eq!(quote.amount_out, case.event.amount_out, "{at}: out");
+        // The event reports what left the bins, before the output's fee.
+        assert_eq!(quote.amount_out_sent, case.event.amount_out, "{at}: out");
+        assert_eq!(
+            quote.amount_out,
+            charged.output_received(quote.amount_out_sent)
+        );
+        let pays = |fee: Option<mtx_kit::token::TransferFee>, amount: u64| {
+            fee.map_or(0, |fee| fee.fee(amount))
+        };
+        let (cut_in, cut_out) = (
+            pays(charged.input, spent),
+            pays(charged.output, quote.amount_out_sent),
+        );
+        fee_in += usize::from(cut_in > 0);
+        fee_out += usize::from(cut_out > 0);
+        fee_swaps += usize::from(cut_in > 0 || cut_out > 0);
+        fee_capped += usize::from(
+            charged
+                .input
+                .is_some_and(|fee| cut_in > 0 && cut_in == fee.maximum_fee)
+                || charged
+                    .output
+                    .is_some_and(|fee| cut_out > 0 && cut_out == fee.maximum_fee),
+        );
         assert_eq!(
             (quote.fee, quote.protocol_fee),
             (case.event.mm_fee + protocol_fee, protocol_fee),
@@ -161,8 +217,10 @@ fn quotes_match_mainnet_swaps_to_the_atom() {
         each_way[usize::from(direction == Direction::YToX)] += 1;
     }
     println!(
-        "{exact} exact: {multi_bin} across bins, {variable_fee} with a variable fee, {protocol} with a protocol fee, {each_way:?} X-to-Y/Y-to-X, {decay:?} kept/decayed/reset references; refused {refused:?}"
+        "{exact} exact: {multi_bin} across bins, {variable_fee} with a variable fee, {protocol} with a protocol fee, {each_way:?} X-to-Y/Y-to-X, {decay:?} kept/decayed/reset references, {fee_swaps} paying a transfer fee ({fee_in} on the input, {fee_out} on the output, {fee_capped} at the maximum); refused {refused:?}"
     );
+    assert!(fee_swaps >= 20, "Token-2022 transfer-fee swaps");
+    assert!(fee_in >= 5 && fee_out >= 5, "transfer fees on both sides");
     assert!(exact >= 40, "{exact} exact cases");
     assert!(
         multi_bin >= 10 && variable_fee >= 20 && protocol >= 20,
@@ -173,11 +231,7 @@ fn quotes_match_mainnet_swaps_to_the_atom() {
         decay.iter().all(|&n| n > 0),
         "every reference branch: {decay:?}"
     );
-    for reason in [
-        "a limit-order bin",
-        "a transfer-fee or hook mint",
-        "a fee collection mode",
-    ] {
+    for reason in ["a limit-order bin", "a fee collection mode"] {
         assert!(refused.contains_key(reason), "a refused case of {reason}");
     }
 }
@@ -222,7 +276,10 @@ fn fork_swaps_move_exactly_the_quoted_amounts() {
 
 #[cfg(feature = "meteora-dlmm")]
 mod surfnet {
-    use mtx_kit::protocols::meteora::dlmm::{self, BinArray, Bins, Direction, LbPair, ix};
+    use mtx_kit::{
+        protocols::meteora::dlmm::{self, BinArray, Bins, Direction, LbPair, ix},
+        token::{Mint, Transfers},
+    };
     use solana_commitment_config::CommitmentConfig;
     use solana_compute_budget_interface::ComputeBudgetInstruction;
     use solana_keypair::Keypair;
@@ -252,8 +309,17 @@ mod surfnet {
             Self { rpc, trader }
         }
 
+        /// An account's data, none if it doesn't exist. The fork answers a
+        /// missing account and a failed read alike, so a read is tried a
+        /// few times before an account counts as missing.
         fn data(&self, key: &Pubkey) -> Option<Vec<u8>> {
-            self.rpc.get_account(key).ok().map(|a| a.data)
+            const READ_ATTEMPTS_MAX: u32 = 3;
+            (0..READ_ATTEMPTS_MAX).find_map(|attempt| {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+                self.rpc.get_account(key).ok().map(|a| a.data)
+            })
         }
 
         fn amount(&self, key: &Pubkey) -> u64 {
@@ -272,7 +338,20 @@ mod surfnet {
             }
         }
 
-        fn read(&self, address: &Pubkey) -> (LbPair, Bins, u64, i64) {
+        /// The transfer fees a swap `direction` on `pair` pays at `epoch`.
+        fn transfers(&self, pair: &LbPair, direction: Direction, epoch: u64) -> Transfers {
+            let mint = |address: &Pubkey| {
+                let account = self.rpc.get_account(address).expect("mint");
+                Mint::decode(&account.owner, &account.data).expect("mint")
+            };
+            let (x, y) = (mint(&pair.token_x_mint), mint(&pair.token_y_mint));
+            match direction {
+                Direction::XToY => Transfers::at(&x, &y, epoch),
+                Direction::YToX => Transfers::at(&y, &x, epoch),
+            }
+        }
+
+        fn read(&self, address: &Pubkey) -> (LbPair, Bins, u64, u64, i64) {
             let pair = LbPair::decode(&self.data(address).expect("pair")).expect("pair");
             let arrays = dlmm::bin_arrays_around(&pair, 3)
                 .into_iter()
@@ -285,8 +364,9 @@ mod surfnet {
                 .collect();
             let clock = self.data(&CLOCK).expect("clock");
             let slot = u64::from_le_bytes(clock[..8].try_into().unwrap());
+            let epoch = u64::from_le_bytes(clock[16..24].try_into().unwrap());
             let now = i64::from_le_bytes(clock[32..40].try_into().unwrap());
-            (pair, Bins { arrays }, slot, now)
+            (pair, Bins { arrays }, slot, epoch, now)
         }
 
         /// Gives the trader plenty of both tokens.
@@ -311,8 +391,9 @@ mod surfnet {
             direction: Direction,
             bin_bps: u64,
         ) -> String {
-            let (pair, bins, slot, now) = self.read(address);
+            let (pair, bins, slot, epoch, now) = self.read(address);
             let programs = self.programs(&pair);
+            let transfers = self.transfers(&pair, direction, epoch);
             let active = bins
                 .arrays
                 .iter()
@@ -330,7 +411,9 @@ mod surfnet {
                 Direction::XToY => ((target << 64) / bin.price.max(1)).max(1),
                 Direction::YToX => ((target * bin.price) >> 64).max(1),
             } as u64;
-            let quote = match dlmm::quote_exact_in(&pair, &bins, direction, amount_in, slot, now) {
+            let quoted =
+                dlmm::quote_exact_in(&pair, &bins, direction, amount_in, &transfers, slot, now);
+            let quote = match quoted {
                 Ok(quote) => quote,
                 Err(e) => return format!("{direction:?} {amount_in}: quote refused ({e})"),
             };
@@ -406,8 +489,10 @@ mod surfnet {
                 );
             }
             format!(
-                "{direction:?} in {amount_in} out {} fee {} protocol {} bins {} -> matched",
+                "{direction:?} in {amount_in} (pair {}) out {} (bins {}) fee {} protocol {} bins {} -> matched",
+                quote.amount_in_received,
                 quote.amount_out,
+                quote.amount_out_sent,
                 quote.fee,
                 quote.protocol_fee,
                 quote.fills.len()

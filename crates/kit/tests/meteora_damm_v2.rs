@@ -195,6 +195,7 @@ impl Fixture {
             vaults,
             Observation {
                 slot: clock_slot,
+                epoch: 0,
                 timestamp_s: 1000,
             },
         )
@@ -337,6 +338,97 @@ fn token_behavior_and_real_vault_liquidity_fail_closed() {
         )
         .is_ok()
     );
+}
+
+/// A Token-2022 transfer-fee mint: the snapshot quotes the fee in force at
+/// the epoch on the input and the output, plans the minimum on what the
+/// trader receives, and refuses exact-out quotes.
+#[test]
+fn transfer_fees_are_quoted_on_both_transfers() {
+    // The fee config: two authorities, the withheld amount, then the older
+    // and the newer fee (epoch, maximum, basis points).
+    let config = |older_bps: u16, newer_epoch: u64, newer_bps: u16, maximum: u64| {
+        let mut value = vec![0u8; 108];
+        value[80..88].copy_from_slice(&u64::MAX.to_le_bytes());
+        value[88..90].copy_from_slice(&older_bps.to_le_bytes());
+        value[90..98].copy_from_slice(&newer_epoch.to_le_bytes());
+        value[98..106].copy_from_slice(&maximum.to_le_bytes());
+        value[106..108].copy_from_slice(&newer_bps.to_le_bytes());
+        value
+    };
+    let fee_mint = |value: Vec<u8>| {
+        let mut data = vec![0u8; 82];
+        data[44] = 6;
+        data[45] = 1;
+        data.resize(165, 0);
+        data.push(1);
+        data.extend_from_slice(&[1, 0, 108, 0]);
+        data.extend_from_slice(&value);
+        data
+    };
+    let mut fixture = Fixture::new();
+    fixture.pool[482] = 1;
+    fixture.pool[483] = 1;
+    // 1% on A until epoch 10, then 2% capped at 15 atoms; 0.5% on B.
+    fixture.mints[0] = fee_mint(config(100, 10, 200, 15));
+    fixture.mints[1] = fee_mint(config(50, 0, 50, u64::MAX));
+    let snapshot = fixture.snapshot().unwrap();
+    let now = snapshot.observation();
+    assert_eq!(now.epoch, 0);
+    let swap = snapshot.swap_exact_in(Direction::AToB, 1000, now).unwrap();
+    assert_eq!((swap.amount_in, swap.quote.amount_in), (1000, 990));
+    assert_eq!(
+        swap.amount_out,
+        swap.quote.amount_out - swap.quote.amount_out.div_ceil(200)
+    );
+    let later = Observation { epoch: 10, ..now };
+    let capped = snapshot
+        .swap_exact_in(Direction::AToB, 1000, later)
+        .unwrap();
+    assert_eq!(capped.quote.amount_in, 985, "2% is 20, capped at 15");
+    let back = snapshot.swap_exact_in(Direction::BToA, 1000, now).unwrap();
+    assert_eq!(back.quote.amount_in, 995);
+    assert_eq!(
+        back.amount_out,
+        back.quote.amount_out - back.quote.amount_out.div_ceil(100)
+    );
+    let unbound = Limits {
+        require_immutable_mints: false,
+        ..limits()
+    };
+    let plan = snapshot
+        .plan(
+            Pubkey::new_unique(),
+            Direction::AToB,
+            1000,
+            1000,
+            unbound,
+            now,
+        )
+        .unwrap();
+    assert_eq!(plan.swap(), swap);
+    assert!(plan.minimum_output() <= swap.amount_out);
+    let instruction = plan.instruction(&snapshot, now, 1000).unwrap();
+    assert_eq!(
+        u64::from_le_bytes(instruction.data[8..16].try_into().unwrap()),
+        1000,
+        "the instruction sends the gross amount"
+    );
+    assert_eq!(
+        snapshot.quote_exact_out(Direction::AToB, 100, now),
+        Err(damm::Error::Unsupported)
+    );
+    // A fee of zero charges nothing, so exact-out stays available.
+    fixture.mints[0] = fee_mint(config(0, 0, 0, 0));
+    fixture.mints[1] = fee_mint(config(0, 0, 0, 0));
+    let free = fixture.snapshot().unwrap();
+    assert!(free.quote_exact_out(Direction::AToB, 100, now).is_ok());
+    // A hook, even beside a fee, is refused.
+    let mut hooked = fee_mint(config(100, 0, 100, u64::MAX));
+    hooked.extend_from_slice(&[14, 0, 64, 0]);
+    hooked.extend_from_slice(&[7; 64]);
+    fixture.mints[0] = hooked;
+    assert_eq!(fixture.snapshot(), Err(damm::Error::Unsupported));
 }
 
 /// Run against an isolated Surfpool 1.9.0 fork, never a public/mainnet endpoint:
@@ -671,4 +763,189 @@ fn exact_output_plans_bind_maximum_spend_and_reject_adverse_changes() {
                 .is_err()
         );
     }
+}
+
+/// Exact-in swaps on pools with a Token-2022 transfer-fee mint, on an
+/// isolated Surfpool fork (`MTX_METEORA_FORK_URL`), for the pools in
+/// `MTX_DAMM_FEE_POOLS` (comma-separated): each swap moves the trader's
+/// input by the gross amount and its output by what the quote says arrives
+/// after the output's fee, and the same swap with a minimum one atom above
+/// that fails.
+///
+/// ```text
+/// MTX_METEORA_FORK_URL=http://127.0.0.1:18899 MTX_DAMM_FEE_POOLS=<pool>,<pool> \
+///   cargo test -p mtx-kit --features meteora-damm-v2 --test meteora_damm_v2 \
+///   fork_transfer_fee -- --ignored --nocapture
+/// ```
+#[cfg(feature = "meteora-damm-v2")]
+#[test]
+#[ignore = "requires an isolated Surfpool fork with cheatcodes"]
+fn fork_transfer_fee_swaps_move_exactly_the_quoted_amounts() {
+    use mtx_kit::chain::RpcChainClient;
+    use solana_commitment_config::CommitmentConfig;
+    use solana_compute_budget_interface::ComputeBudgetInstruction;
+    use solana_keypair::Keypair;
+    use solana_rpc_client::rpc_client::RpcClient;
+    use solana_rpc_client_api::request::RpcRequest;
+    use solana_signer::Signer;
+    use solana_transaction::Transaction;
+    let url = std::env::var("MTX_METEORA_FORK_URL").expect("explicit local fork URL");
+    let endpoint: std::net::SocketAddr = url
+        .strip_prefix("http://")
+        .expect("local HTTP endpoint")
+        .parse()
+        .expect("literal address and port only");
+    assert!(
+        endpoint.ip().is_loopback() && endpoint.port() != 0,
+        "never fund or sign on a remote endpoint"
+    );
+    let rpc = RpcClient::new_with_timeout_and_commitment(
+        url.clone(),
+        std::time::Duration::from_secs(30),
+        CommitmentConfig::confirmed(),
+    );
+    let chain = RpcChainClient::with_timeout(&url, std::time::Duration::from_secs(30));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let trader = Keypair::new();
+    let wallet = trader.pubkey();
+    let cheat = |method: &'static str, params: serde_json::Value| {
+        let _: serde_json::Value = rpc.send(RpcRequest::Custom { method }, params).unwrap();
+    };
+    cheat(
+        "surfnet_setAccount",
+        serde_json::json!([wallet.to_string(), {"lamports": 100_000_000_000u64}]),
+    );
+    let balance = |mint: Pubkey| {
+        let program = rpc.get_account(&mint).unwrap().owner;
+        let account = mtx_kit::token::associated_token_address(&wallet, &mint, &program);
+        u64::from_le_bytes(
+            rpc.get_account(&account).unwrap().data[64..72]
+                .try_into()
+                .unwrap(),
+        )
+    };
+    // The fork's clock can run a slot ahead of a batch's context; a read
+    // that lands across that edge is refused, so it is tried again.
+    const READ_ATTEMPTS_MAX: u32 = 8;
+    let read = |address: Pubkey, pool: Option<&damm::Pool>| {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let result = match pool {
+                Some(pool) => runtime.block_on(damm::read::read_known(&chain, address, pool)),
+                None => runtime.block_on(damm::read::read(&chain, address)),
+            };
+            match result {
+                Ok(snapshot) => return snapshot,
+                Err(e) if attempt >= READ_ATTEMPTS_MAX => panic!("{address}: {e}"),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(400)),
+            }
+        }
+    };
+    let pools = std::env::var("MTX_DAMM_FEE_POOLS").expect("pools to swap on");
+    let (mut exact, mut charged) = (0, 0);
+    for address in pools.split(',') {
+        let address: Pubkey = address.trim().parse().expect("pool address");
+        let initial = read(address, None);
+        for mint in initial.pool().mints() {
+            let program = rpc.get_account(&mint).unwrap().owner;
+            cheat(
+                "surfnet_setTokenAccount",
+                serde_json::json!([wallet.to_string(), mint.to_string(), {"amount": u64::MAX / 4}, program.to_string()]),
+            );
+        }
+        for direction in [Direction::AToB, Direction::BToA] {
+            for divisor in [1_000u64, 100] {
+                let snapshot = read(address, Some(initial.pool()));
+                let now = snapshot.observation();
+                let mints = snapshot.pool().mints();
+                let vaults = snapshot.pool().vaults();
+                let vault = u64::from_le_bytes(
+                    rpc.get_account(&vaults[direction.output_index()])
+                        .unwrap()
+                        .data[64..72]
+                        .try_into()
+                        .unwrap(),
+                );
+                // Roughly 1/divisor of the output side, priced by a small quote.
+                let probe = snapshot.swap_exact_in(direction, 1_000_000, now);
+                let amount = match probe {
+                    Ok(swap) if swap.quote.amount_out > 0 => u64::try_from(
+                        u128::from(vault / divisor) * 1_000_000 / u128::from(swap.quote.amount_out),
+                    )
+                    .unwrap_or(u64::MAX)
+                    .clamp(1_000, u64::MAX / 8),
+                    _ => 1_000_000,
+                };
+                let swap = match snapshot.swap_exact_in(direction, amount, now) {
+                    Ok(swap) => swap,
+                    Err(error) => {
+                        println!("{address} {direction:?} {amount}: refused ({error})");
+                        continue;
+                    }
+                };
+                let transfers = snapshot.transfers(direction, now.epoch);
+                let limits = Limits {
+                    require_immutable_mints: false,
+                    input_max: amount,
+                    output_min: swap.amount_out,
+                    fee_numerator_max: swap.quote.fee_numerator,
+                    slippage_bps_max: 0,
+                    age_slots_max: 0,
+                    age_seconds_max: 0,
+                };
+                let before = mints.map(balance);
+                let instruction = snapshot
+                    .plan(
+                        wallet,
+                        direction,
+                        amount,
+                        before[direction.input_index()],
+                        limits,
+                        now,
+                    )
+                    .and_then(|plan| {
+                        plan.instruction(&snapshot, now, before[direction.input_index()])
+                    })
+                    .unwrap_or_else(|e| panic!("{address} {direction:?} {amount}: {e}"));
+                let send = |instruction: solana_instruction::Instruction| {
+                    let tx = Transaction::new_signed_with_payer(
+                        &[
+                            ComputeBudgetInstruction::set_compute_unit_limit(200_000),
+                            instruction,
+                        ],
+                        Some(&wallet),
+                        &[&trader],
+                        rpc.get_latest_blockhash().unwrap(),
+                    );
+                    rpc.send_and_confirm_transaction(&tx)
+                };
+                let mut tighter = instruction.clone();
+                tighter.data[16..24].copy_from_slice(&(swap.amount_out + 1).to_le_bytes());
+                assert!(
+                    send(tighter).is_err(),
+                    "{address} {direction:?} {amount}: one atom past the quote landed"
+                );
+                let signature = send(instruction)
+                    .unwrap_or_else(|e| panic!("{address} {direction:?} {amount}: {e}"));
+                let after = mints.map(balance);
+                assert_eq!(
+                    (
+                        before[direction.input_index()] - after[direction.input_index()],
+                        after[direction.output_index()] - before[direction.output_index()],
+                    ),
+                    (swap.amount_in, swap.amount_out),
+                    "{address} {direction:?} {amount}: {signature}"
+                );
+                exact += 1;
+                charged += usize::from(transfers.charges());
+                println!(
+                    "{address} {direction:?} in {} (pool {}) out {} (vault {}): exact, {signature}",
+                    swap.amount_in, swap.quote.amount_in, swap.amount_out, swap.quote.amount_out
+                );
+            }
+        }
+    }
+    println!("{exact} exact swaps, {charged} paying a transfer fee");
+    assert!(charged > 0, "no swap paid a transfer fee");
 }

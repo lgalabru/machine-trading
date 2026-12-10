@@ -26,7 +26,7 @@ use super::{
     Error,
     state::{BINS_PER_ARRAY, Bin, BinArray, LbPair, VariableParameters, bin_array_index},
 };
-use crate::protocols::wide::U256;
+use crate::{protocols::wide::U256, token::Transfers};
 
 /// Fees are in billionths (`FEE_PRECISION`).
 pub const FEE_PRECISION: u64 = 1_000_000_000;
@@ -62,8 +62,17 @@ pub struct BinFill {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Quote {
     pub direction: Direction,
+    /// What the trader sends, its transfer fee included.
     pub amount_in: u64,
+    /// What reaches the pair after the input's transfer fee: what the bins
+    /// swap.
+    pub amount_in_received: u64,
+    /// What the trader receives, after the output's transfer fee: what a
+    /// minimum output is compared with.
     pub amount_out: u64,
+    /// What leaves the bins, before the output's transfer fee (the
+    /// program's `Swap2Evt::amount_out`).
+    pub amount_out_sent: u64,
     /// All fees, the protocol's share included.
     pub fee: u64,
     pub protocol_fee: u64,
@@ -213,25 +222,27 @@ pub fn check_supported(pair: &LbPair, slot: u64, now_s: i64) -> Result<(), Error
     Ok(())
 }
 
-/// Checks a pair's mint is one a quote is exact for: no Token-2022 transfer
-/// fee (the program swaps what arrives after it, which the quote doesn't
-/// model) and no transfer hook.
+/// Checks a pair's mint is one a quote is exact for: transfer fees are
+/// quoted ([`Transfers`]); hooks, confidential transfers,
+/// non-transferable, permanent-delegate, default-frozen and paused mints
+/// are refused ([`crate::token::Mint::swap_refusal`]).
 pub fn check_mint(mint: &crate::token::Mint) -> Result<(), Error> {
-    let charges = mint
-        .transfer_fee
-        .is_some_and(|fee| fee.older.basis_points != 0 || fee.newer.basis_points != 0);
-    if charges || mint.transfer_hook.is_some() {
-        return Err(Error::Unsupported);
+    match mint.swap_refusal() {
+        Some(_) => Err(Error::Unsupported),
+        None => Ok(()),
     }
-    Ok(())
 }
 
-/// The exact-in swap of `amount_in` through `pair`'s `bins`, at `now_s`.
+/// The exact-in swap of `amount_in` through `pair`'s `bins`, at `now_s`,
+/// with the mints' `transfers` (Token-2022 transfer fees at the current
+/// epoch): the bins swap what arrives after the input's fee, and the trader
+/// receives the output less the output's fee.
 pub fn quote_exact_in(
     pair: &LbPair,
     bins: &Bins,
     direction: Direction,
     amount_in: u64,
+    transfers: &Transfers,
     slot: u64,
     now_s: i64,
 ) -> Result<Quote, Error> {
@@ -239,9 +250,13 @@ pub fn quote_exact_in(
         return Err(Error::Limit);
     }
     check_supported(pair, slot, now_s)?;
+    let received = transfers.input_received(amount_in);
+    if received == 0 {
+        return Err(Error::Limit);
+    }
     let mut v = update_references(pair, now_s);
     let mut active = pair.active_id;
-    let mut left = amount_in;
+    let mut left = received;
     let (mut total_out, mut total_fee, mut total_protocol) = (0u64, 0u64, 0u64);
     let mut fills = Vec::new();
     let mut bin_arrays: Vec<i64> = Vec::new();
@@ -299,10 +314,16 @@ pub fn quote_exact_in(
             if total_out == 0 {
                 return Err(Error::Limit);
             }
+            let amount_out = transfers.output_received(total_out);
+            if amount_out == 0 {
+                return Err(Error::Limit);
+            }
             return Ok(Quote {
                 direction,
                 amount_in,
-                amount_out: total_out,
+                amount_in_received: received,
+                amount_out,
+                amount_out_sent: total_out,
                 fee: total_fee,
                 protocol_fee: total_protocol,
                 end_bin_id: active,
@@ -462,13 +483,48 @@ mod tests {
         let mut p = pair(35);
         let address = Pubkey::new_unique();
         let mut b = bins(address, 1_000, 1_000);
-        let quote = quote_exact_in(&p, &b, Direction::XToY, 2_500, 0, 1_010).unwrap();
+        let quote = quote_exact_in(
+            &p,
+            &b,
+            Direction::XToY,
+            2_500,
+            &Transfers::default(),
+            0,
+            1_010,
+        )
+        .unwrap();
         assert_eq!(quote.fills.len(), 3, "two whole bins and part of a third");
         assert_eq!(quote.end_bin_id, 33);
         assert_eq!(quote.fills.iter().map(|f| f.amount_in).sum::<u64>(), 2_500);
+        // A 1% fee on each side: the bins swap 2_475, the trader gets 99%.
+        let fee = crate::token::TransferFee {
+            epoch: 0,
+            maximum_fee: u64::MAX,
+            basis_points: 100,
+        };
+        let charged = Transfers {
+            input: Some(fee),
+            output: Some(fee),
+        };
+        let taxed = quote_exact_in(&p, &b, Direction::XToY, 2_500, &charged, 0, 1_010).unwrap();
+        assert_eq!(taxed.amount_in_received, 2_475);
+        assert_eq!(taxed.fills.iter().map(|f| f.amount_in).sum::<u64>(), 2_475);
+        assert_eq!(
+            taxed.amount_out,
+            taxed.amount_out_sent - taxed.amount_out_sent.div_ceil(100)
+        );
         advance(&mut p, &mut b, &quote).unwrap();
         assert_eq!(p.active_id, 33);
-        let next = quote_exact_in(&p, &b, Direction::XToY, 100, 0, 1_010).unwrap();
+        let next = quote_exact_in(
+            &p,
+            &b,
+            Direction::XToY,
+            100,
+            &Transfers::default(),
+            0,
+            1_010,
+        )
+        .unwrap();
         assert_eq!(
             next.fills[0].bin_id, 33,
             "the next swap starts where this one left"
@@ -482,7 +538,7 @@ mod tests {
         let mut b = bins(address, 1_000, 1_000);
         b.arrays[0].bins[35].open_order_amount = 1;
         assert_eq!(
-            quote_exact_in(&p, &b, Direction::XToY, 10, 0, 1_010),
+            quote_exact_in(&p, &b, Direction::XToY, 10, &Transfers::default(), 0, 1_010),
             Err(Error::Unsupported),
             "a bin with limit orders"
         );
@@ -494,6 +550,7 @@ mod tests {
                 &bins(address, 1_000, 1_000),
                 Direction::XToY,
                 10,
+                &Transfers::default(),
                 0,
                 1_010
             ),
@@ -506,6 +563,7 @@ mod tests {
                 &bins(address, 1_000, 1_000),
                 Direction::XToY,
                 1_000_000,
+                &Transfers::default(),
                 0,
                 1_010
             ),
@@ -519,6 +577,7 @@ mod tests {
                 &bins(address, 1_000, 1_000),
                 Direction::XToY,
                 10,
+                &Transfers::default(),
                 99,
                 1_010
             ),

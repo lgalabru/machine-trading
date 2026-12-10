@@ -10,12 +10,17 @@ pub fn clock(data: &[u8]) -> Result<Observation, super::Error> {
         return Err(super::Error::Account);
     }
     let slot = u64::from_le_bytes(data[..8].try_into().expect("clock slot"));
+    let epoch = u64::from_le_bytes(data[16..24].try_into().expect("clock epoch"));
     let seconds = i64::from_le_bytes(data[32..40].try_into().expect("clock time"));
     let timestamp_s = u64::try_from(seconds).map_err(|_| super::Error::Observation)?;
     if slot == 0 || timestamp_s == 0 {
         return Err(super::Error::Observation);
     }
-    Ok(Observation { slot, timestamp_s })
+    Ok(Observation {
+        slot,
+        epoch,
+        timestamp_s,
+    })
 }
 /// Discovery reads the pool once, then re-reads it with mints, vaults and clock
 /// in one batch. The final batch validates the identities, so discovery races
