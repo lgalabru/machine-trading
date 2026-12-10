@@ -385,9 +385,58 @@ ride along a desk of another pair as its SOL price reference and is never a
 leg. `pools.bundle.otherwise: "priority"` sends where no leader takes bundles
 over the usual routes with the tip paid as priority fee and the exit's minimum
 return raised by it. `risk_end_run` ends a wallet's run, so a
-wallet can take a strategy with other limits; its records and costs stay. The
-same-slot path these prepare, and what it still needs (predicted-state checks,
-pool discovery, long-tail venues), is [RFD 0008](../rfd/0008-same-slot-reactive-execution.md).
+wallet can take a strategy with other limits; its records and costs stay.
+
+## Same-slot reactive round trips
+
+`pools.reactive` (WSOL settlement only) adds a host desk beside a pool
+strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
+
+1. **Discovery.** The plugin offers every account write to
+   `live::reactive::sightings`, which on the validator's thread only compares
+   the owner against the watched venues (PumpSwap, Meteora DAMM v2 and DLMM,
+   Orca Whirlpool, Raydium CLMM) and the length against their pool size, and
+   keeps a pool at most once every 25 slots in a bounded ring. Off that
+   thread, `live::reactive::discovery` decodes each pool's mints, follows the
+   tokens paired with WSOL, and judges a token with a pool able to open a
+   cycle and another able to close it: its mint must be SPL Token or
+   Token-2022 with only metadata-type extensions and no freeze authority,
+   each pool must read and quote through its venue adapter (whose refusals
+   apply), and buying the depth probe and selling it straight back must lose
+   at most `round_trip_loss_bps_max`. Passing tokens join a bounded watch
+   list (`tokens_max`, least recently seen evicted, idle ones dropped after
+   `idle_seconds_max`) and their pools the plugin's watch set, so the deshred
+   feed carries their swaps, with no strategy restart.
+2. **Reaction.** On each deshred arrival, `live::reactive::desk` decodes the
+   pending swaps through watched pools, reads the token's pools at the newest
+   bank, applies the pending swap to its pool's copy, and sizes every ordered
+   pool pair with `live::reactive::cycle` (exact quotes, golden-section
+   sizing under the policy's input ceiling and the wallet's WSOL). The entry
+   buys an exact amount (so DLMM, which quotes no exact output, only exits)
+   and the exit sells exactly that (so Orca never exits). The best cycle must
+   clear the base fee and `profit_atoms_min`; its bid is
+   `bid_bps_of_surplus` of the rest, capped at `bid_lamports_max` and the
+   policy's `cost_atoms_max`.
+3. **Send.** One transaction: the entry's token accounts created
+   idempotently, the two swaps, and the token's account closed again when
+   this transaction created it, so its rent returns in the same
+   transaction. The exit's minimum return is input + fee + bid + floor, so
+   the chain refuses a cycle the trigger didn't leave. It isn't simulated
+   (`Simulation::SkippedForPredictedState`: the bank hasn't run the
+   trigger) and keeps its planned compute limit; the risk authority admits
+   its fee as for any round trip, and the leader-aware sender takes it to
+   the leaders now producing. Bounds: `candidates_per_slot_max`,
+   `sends_per_minute_max`, and the wallet lease, one unresolved transaction
+   at a time.
+4. **Evidence.** Each cycle sent or refused by the bounds logs a
+   `reactive cycle` event: trigger signature and slot, token, both pools,
+   amounts, bid, the leaders' ingress, the time from the deshred read to the
+   decision and to the send, and the send's outcome. Whether it landed, in
+   which slot, and who took the cycle are read afterwards from the execution
+   records and the blocks.
+
+Not yet: three-hop cycles, cycles opening on DLMM, bundles on this path, and
+tokens with transfer fees.
 
 ## Operator extensions: feed sources, routes and senders
 
@@ -596,6 +645,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | SDK and component host | [`kit`](../../crates/kit/src/lib.rs), [`host`](../../crates/runtime/src/host.rs) |
 | Live control and strategy hosting | [`control`](../../crates/core/src/control.rs), [`strategies`](../../crates/runtime/src/live/strategies.rs) |
 | Pool reads on one bank | [`FreshReads`](../../crates/kit/src/chain/client.rs), [`pooldesk`](../../crates/runtime/src/live/pooldesk.rs) (`FreshComponentReads`), [`PoolSeat::reading`](../../crates/runtime/src/venue/amm.rs) |
+| Same-slot reactive round trips | [`reactive`](../../crates/core/src/reactive.rs) (spec), [`live::reactive`](../../crates/runtime/src/live/reactive/mod.rs) (`sightings`, `discovery`, `cycle`, `desk`) |
 | Pending intents | [`pending`](../../crates/core/src/pending.rs) (types), [`live::pending`](../../crates/runtime/src/live/pending/mod.rs), [`amm`](../../crates/runtime/src/live/pending/amm.rs), [`deshred`](../../crates/runtime/src/live/deshred.rs), [guide](../../specs/reference/pending-intents.md) |
 | Operator extensions | [`extensions`](../../crates/runtime/src/live/extensions.rs), [`sources`](../../crates/runtime/src/live/sources.rs), [`routes`](../../crates/runtime/src/live/routes.rs), [`sender`](../../crates/runtime/src/live/sender.rs), [`export_plugin!`](../../crates/geyser/src/lib.rs), [example](../../crates/geyser/examples/operator.rs) |
 | Durable risk and receipt storage | [`risk`](../../crates/runtime/src/live/risk/mod.rs), [`store`](../../crates/runtime/src/live/risk/store.rs) |

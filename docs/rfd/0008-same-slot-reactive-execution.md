@@ -1,6 +1,6 @@
 # RFD 0008: Same-slot reactive execution
 
-State: discussion · first parts adopted in ADR 0003 (token pairs, priority delivery, run end)
+State: discussion · adopted in ADR 0003: token pairs, priority delivery, run end, predicted-state sends, pool discovery, two-pool reactive cycles
 Authors: opus · Started: 2026-12-10
 
 ## Problem
@@ -65,7 +65,7 @@ deshred transaction ─► decoded pending swap ─► predicted pool states
    it. A lost race reverts for its fee; a win pays the tip from profit.
 3. **Run end (adopted).** `risk_end_run` ends a wallet's round-trip run
    so it can take a strategy with other limits.
-4. **Predicted-state execution (open).** Acting in the trigger's slot means
+4. **Predicted-state execution (adopted, ADR 0003).** Acting in the trigger's slot means
    quoting the exit on the state *after* the pending swap. Today the
    seat's pre-send check and simulation read the bank before it, so they
    refuse exactly the trades this path exists for. The proposal: a seat
@@ -76,14 +76,23 @@ deshred transaction ─► decoded pending swap ─► predicted pool states
    state still never reaches risk admission, settlement, marks or
    reference prices: admission bounds the fee and the input, the chain
    enforces the return.
-5. **Pool discovery (open).** Watch new pools of the venue programs from
+5. **Pool discovery (adopted, ADR 0003).** Watch new pools of the venue programs from
    the plugin's account feed: owner check only (32 bytes against a short
    list) on the validator's thread, decoding and a quality filter (mint
    program, freeze and transfer-fee extensions, depth) off it; a bounded
    watch set with eviction by depth and recency.
-6. **Venues (open).** PumpSwap, Meteora DLMM and DAMM v2 need exact quote
-   math, swap builders, decoders and predictors to join a route; DAMM v2
-   quotes and instructions exist in the kit, the others don't.
+6. **Venues (adopted).** PumpSwap, Meteora DLMM and DAMM v2 quote exactly,
+   build swaps, decode and predict (RFD 0001); Token-2022 transfer fees are
+   quoted on DAMM v2 and DLMM.
+
+What is built (2026-12-10): `pools.reactive` discovers pools from the
+account feed, judges tokens by mint and depth, keeps a bounded watch list,
+and on a deshredded swap through a watched pool sizes two-pool cycles on
+the predicted state and sends the best unsimulated, with a final minimum
+return, to the current leaders. Still open: three-hop cycles, cycles that
+open on DLMM (no exact-output quote), bundles on this path, tokens with
+transfer fees (the cycle must hold its exact amount whole), and the
+post-hoc capture of who took each cycle inside mtx.
 
 ## Open questions
 
