@@ -284,7 +284,9 @@ impl ExecutionGuard for Guard {
                     return Err("inventory Meteora mode mismatch".into());
                 }
             }
-            Program::Whirlpool => {
+            // An exact-quote-in PumpSwap buy may spend a few atoms under
+            // its input, which full-input enforcement doesn't allow yet.
+            Program::Whirlpool | Program::PumpSwap => {
                 return Err("inventory route requires full-input enforcement".into());
             }
         }

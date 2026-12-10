@@ -47,7 +47,8 @@ use mtx_kit::{
         TransactionSummary, token,
     },
     protocols::{
-        USDC_MINT, meteora::damm_v2 as damm, orca::whirlpool, raydium::clmm, spot::MarketFill,
+        USDC_MINT, meteora::damm_v2 as damm, orca::whirlpool, pumpswap as pump, raydium::clmm,
+        spot::MarketFill,
     },
 };
 use solana_keypair::Keypair;
@@ -59,7 +60,7 @@ use super::{Built, Market, Seat, SeatChain, SeatResult, Venue, not_offered, sent
 use crate::{Error, Result, reads::INTERNAL_RPC_TIMEOUT};
 
 /// The venues this module offers pools on.
-pub const VENUES: [&str; 3] = [whirlpool::VENUE, clmm::VENUE, "meteora"];
+pub const VENUES: [&str; 4] = [whirlpool::VENUE, clmm::VENUE, "meteora", pump::VENUE];
 
 /// A small swap, for the top: a base unit divided by this. A thousandth of
 /// a SOL is 15 cents at $150, small enough to move no pool, and its output
@@ -92,6 +93,7 @@ pub enum Program {
     MeteoraDammV2,
     Whirlpool,
     RaydiumClmm,
+    PumpSwap,
 }
 
 impl Program {
@@ -101,6 +103,7 @@ impl Program {
             "meteora" => Some(Self::MeteoraDammV2),
             whirlpool::VENUE => Some(Self::Whirlpool),
             clmm::VENUE => Some(Self::RaydiumClmm),
+            pump::VENUE => Some(Self::PumpSwap),
             _ => None,
         }
     }
@@ -110,6 +113,7 @@ impl Program {
             Self::MeteoraDammV2 => damm::PROGRAM_ID,
             Self::Whirlpool => whirlpool::PROGRAM_ID,
             Self::RaydiumClmm => clmm::PROGRAM_ID,
+            Self::PumpSwap => pump::PROGRAM_ID,
         }
     }
 
@@ -123,6 +127,7 @@ impl Program {
             Self::MeteoraDammV2 => 100_000,
             Self::Whirlpool => whirlpool::COMPUTE_UNIT_LIMIT,
             Self::RaydiumClmm => clmm::COMPUTE_UNIT_LIMIT,
+            Self::PumpSwap => pump::COMPUTE_UNIT_LIMIT,
         }
     }
 }
@@ -201,6 +206,13 @@ impl Pool {
                 [
                     (pool.token_mint_0, pool.token_vault_0),
                     (pool.token_mint_1, pool.token_vault_1),
+                ]
+            }
+            Program::PumpSwap => {
+                let pool = pump::Pool::decode(&account.data).map_err(|e| venue_error(&label, e))?;
+                [
+                    (pool.base_mint, pool.pool_base_token_account),
+                    (pool.quote_mint, pool.pool_quote_token_account),
                 ]
             }
         };
@@ -337,7 +349,16 @@ pub struct Quoted {
     tick_arrays: Vec<Pubkey>,
     /// Where the swap leaves its pool, for [`State::advance`]: `None` on a
     /// Meteora pool, whose quote doesn't say.
-    end: Option<SwapEnd>,
+    end: Option<End>,
+}
+
+/// Where a swap leaves its pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// A concentrated-liquidity pool's price, tick and liquidity.
+    Clmm(SwapEnd),
+    /// A constant-product pool's quote, which moves its reserves.
+    Reserves(pump::Quote),
 }
 
 /// A concentrated-liquidity pool's price, tick and active liquidity after
@@ -395,6 +416,12 @@ pub enum State {
         tick_arrays: Vec<clmm::TickArray>,
         timestamp_s: u64,
     },
+    PumpSwap {
+        pool: pump::Pool,
+        global: pump::GlobalConfig,
+        fees: pump::FeeConfig,
+        reserves: pump::Reserves,
+    },
 }
 
 impl State {
@@ -428,6 +455,26 @@ impl State {
             Program::RaydiumClmm => {
                 let decoded = clmm::Pool::decode(&data).map_err(|e| venue_error(&label, e))?;
                 read_clmm(chain, &label, &pool.address, decoded).await
+            }
+            Program::PumpSwap => {
+                let decoded = pump::Pool::decode(&data).map_err(|e| venue_error(&label, e))?;
+                let mut accounts = Vec::with_capacity(PUMP_STATE_KEYS);
+                for key in pump_state_keys(&decoded) {
+                    accounts.push(read_data(chain, &label, &key).await?);
+                }
+                let keys = pump_state_keys(&decoded);
+                let lookup = |key: &Pubkey| {
+                    let at = keys.iter().position(|k| k == key);
+                    match at.map(|at| accounts[at].as_deref()) {
+                        Some(Some(data)) => Lookup::Data(data),
+                        Some(None) => Lookup::Absent,
+                        None => Lookup::Unread,
+                    }
+                };
+                match assemble_pumpswap(&label, decoded, &lookup)? {
+                    Assembly::Ready(state) => Ok(*state),
+                    Assembly::Needs(keys) => Err(venue_error(&label, format!("unread {keys:?}"))),
+                }
             }
         }
     }
@@ -468,6 +515,10 @@ impl State {
                 let decoded = clmm::Pool::decode(data).map_err(|e| venue_error(&label, e))?;
                 assemble_clmm(&label, &pool.address, decoded, timestamp_s, account)
             }
+            Program::PumpSwap => {
+                let decoded = pump::Pool::decode(data).map_err(|e| venue_error(&label, e))?;
+                assemble_pumpswap(&label, decoded, account)
+            }
         }
     }
 
@@ -502,27 +553,30 @@ impl State {
         let Some(end) = quoted.end else {
             return Err("a Meteora quote doesn't say where the pool ends".into());
         };
-        assert!(end.sqrt_price_x64 > 0, "a quote ends at a price");
         let before = self.sqrt_price_x64();
-        match self {
-            Self::MeteoraDammV2 { .. } => {
-                unreachable!("a Meteora quote carries no end, handled above")
-            }
-            Self::Whirlpool { pool, .. } => {
+        match (&mut *self, end) {
+            (Self::Whirlpool { pool, .. }, End::Clmm(end)) => {
+                assert!(end.sqrt_price_x64 > 0, "a quote ends at a price");
                 pool.sqrt_price_x64 = end.sqrt_price_x64;
                 pool.tick_current_index = end.tick;
                 pool.liquidity = end.liquidity;
             }
-            Self::RaydiumClmm { pool, .. } => {
+            (Self::RaydiumClmm { pool, .. }, End::Clmm(end)) => {
+                assert!(end.sqrt_price_x64 > 0, "a quote ends at a price");
                 pool.sqrt_price_x64 = end.sqrt_price_x64;
                 pool.tick_current = end.tick;
                 pool.liquidity = end.liquidity;
             }
+            (Self::PumpSwap { reserves, .. }, End::Reserves(quote)) => {
+                *reserves = pump::advance(reserves, &quote).map_err(|e| e.to_string())?;
+            }
+            _ => unreachable!("a quote ends the way its own pool's program does"),
         }
+        let after = self.sqrt_price_x64();
         // Paying base pushes the price down, paying quote pushes it up.
         match quoted.direction {
-            Direction::BaseIn => assert!(end.sqrt_price_x64 <= before, "a sell lowers the price"),
-            Direction::QuoteIn => assert!(end.sqrt_price_x64 >= before, "a buy raises the price"),
+            Direction::BaseIn => assert!(after <= before, "a sell lowers the price"),
+            Direction::QuoteIn => assert!(after >= before, "a buy raises the price"),
         }
         Ok(())
     }
@@ -533,6 +587,7 @@ impl State {
             Self::MeteoraDammV2 { snapshot } => snapshot.pool().sqrt_price(),
             Self::Whirlpool { pool, .. } => pool.sqrt_price_x64,
             Self::RaydiumClmm { pool, .. } => pool.sqrt_price_x64,
+            Self::PumpSwap { pool, reserves, .. } => pump_sqrt_price_x64(pool, reserves),
         }
     }
 
@@ -547,6 +602,26 @@ impl State {
     /// count it in millionths. A Whirlpool's adaptive fee, where its
     /// oracle sets one, comes on top and isn't counted.
     pub fn fee_fraction(&self) -> f64 {
+        if let Self::PumpSwap {
+            pool,
+            global,
+            fees,
+            reserves,
+        } = self
+        {
+            let quote = pump::effective_quote_reserve(pool, reserves.quote_vault).unwrap_or(0);
+            return pump::fee_bps(
+                pool,
+                global,
+                fees,
+                reserves.base,
+                quote,
+                reserves.base_mint_supply,
+            )
+            .map_or(f64::NAN, |f| {
+                (f.lp_fee_bps + f.protocol_fee_bps + f.creator_fee_bps) as f64 / 1e4
+            });
+        }
         if let Self::MeteoraDammV2 { snapshot } = self {
             return snapshot
                 .pool()
@@ -554,7 +629,7 @@ impl State {
                 .map_or(f64::NAN, |v| v as f64 / 1e9);
         }
         let millionths = match self {
-            Self::MeteoraDammV2 { .. } => unreachable!("handled above"),
+            Self::MeteoraDammV2 { .. } | Self::PumpSwap { .. } => unreachable!("handled above"),
             Self::Whirlpool { pool, .. } => u32::from(pool.fee_rate),
             Self::RaydiumClmm { config, .. } => config.trade_fee_rate,
         };
@@ -567,6 +642,10 @@ impl State {
             Self::MeteoraDammV2 { snapshot } => snapshot.pool().liquidity(),
             Self::Whirlpool { pool, .. } => pool.liquidity,
             Self::RaydiumClmm { pool, .. } => pool.liquidity,
+            Self::PumpSwap { pool, reserves, .. } => {
+                let quote = pump::effective_quote_reserve(pool, reserves.quote_vault).unwrap_or(0);
+                (u128::from(reserves.base) * u128::from(quote)).isqrt()
+            }
         }
     }
 
@@ -659,7 +738,7 @@ impl State {
                     quote.amount_in,
                     quote.amount_out,
                     quote.tick_arrays.to_vec(),
-                    Some(end),
+                    Some(End::Clmm(end)),
                 )
             }
             Self::RaydiumClmm {
@@ -694,7 +773,40 @@ impl State {
                     quote.amount_in,
                     quote.amount_out,
                     quote.tick_arrays,
-                    Some(end),
+                    Some(End::Clmm(end)),
+                )
+            }
+            Self::PumpSwap {
+                pool,
+                global,
+                fees,
+                reserves,
+            } => {
+                if sqrt_price_limit_x64 != 0 {
+                    return Err("PumpSwap swaps take no price limit".into());
+                }
+                let quote = match (mode, direction) {
+                    (Mode::ExactIn, _) => pump::quote_exact_in(
+                        pool,
+                        global,
+                        fees,
+                        reserves,
+                        pump_direction(direction),
+                        amount,
+                    ),
+                    (Mode::ExactOut, Direction::QuoteIn) => {
+                        pump::quote_buy_exact_out(pool, global, fees, reserves, amount)
+                    }
+                    (Mode::ExactOut, Direction::BaseIn) => {
+                        return Err("PumpSwap sells only exact amounts in".into());
+                    }
+                }
+                .map_err(|e| e.to_string())?;
+                (
+                    quote.amount_in,
+                    quote.amount_out,
+                    Vec::new(),
+                    Some(End::Reserves(quote)),
                 )
             }
         };
@@ -768,6 +880,87 @@ fn clmm_mode(mode: Mode) -> clmm::SwapMode {
         Mode::ExactIn => clmm::SwapMode::ExactIn,
         Mode::ExactOut => clmm::SwapMode::ExactOut,
     }
+}
+
+fn pump_direction(direction: Direction) -> pump::Direction {
+    match direction {
+        Direction::BaseIn => pump::Direction::BaseIn,
+        Direction::QuoteIn => pump::Direction::QuoteIn,
+    }
+}
+
+/// Accounts a PumpSwap state is read from besides its pool, in
+/// [`pump_state_keys`]'s order.
+const PUMP_STATE_KEYS: usize = 5;
+
+/// What a PumpSwap quote reads besides the pool: the global config, the
+/// fee schedule, the base mint (its supply sizes the market cap a fee tier
+/// keys on) and both vaults.
+fn pump_state_keys(pool: &pump::Pool) -> [Pubkey; PUMP_STATE_KEYS] {
+    [
+        pump::ix::global_config_address(),
+        pump::ix::fee_config_address(),
+        pool.base_mint,
+        pool.pool_base_token_account,
+        pool.pool_quote_token_account,
+    ]
+}
+
+/// A token account's balance: SPL Token and Token-2022 both keep it at
+/// bytes 64..72.
+fn token_amount(label: &str, data: &[u8]) -> Result<u64> {
+    data.get(64..72)
+        .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")))
+        .ok_or_else(|| venue_error(label, "a vault too short for a token account"))
+}
+
+/// A mint's supply, at bytes 36..44 in both token programs.
+fn mint_supply(label: &str, data: &[u8]) -> Result<u64> {
+    data.get(36..44)
+        .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")))
+        .ok_or_else(|| venue_error(label, "a mint too short"))
+}
+
+/// A PumpSwap pool's state from its config, schedule, mint and vaults.
+fn assemble_pumpswap<'a>(
+    label: &str,
+    pool: pump::Pool,
+    account: &dyn Fn(&Pubkey) -> Lookup<'a>,
+) -> Result<Assembly> {
+    let keys = pump_state_keys(&pool);
+    let needs = unread(&keys, account);
+    if !needs.is_empty() {
+        return Ok(Assembly::Needs(needs));
+    }
+    let data = |key: &Pubkey| match account(key) {
+        Lookup::Data(data) => Ok(data),
+        Lookup::Absent => Err(venue_error(label, format!("{key} is gone"))),
+        Lookup::Unread => unreachable!("every key was read"),
+    };
+    let global = pump::GlobalConfig::decode(data(&keys[0])?).map_err(|e| venue_error(label, e))?;
+    let fees = pump::FeeConfig::decode(data(&keys[1])?).map_err(|e| venue_error(label, e))?;
+    let reserves = pump::Reserves {
+        base_mint_supply: mint_supply(label, data(&keys[2])?)?,
+        base: token_amount(label, data(&keys[3])?)?,
+        quote_vault: token_amount(label, data(&keys[4])?)?,
+    };
+    Ok(Assembly::Ready(Box::new(State::PumpSwap {
+        pool,
+        global,
+        fees,
+        reserves,
+    })))
+}
+
+/// A constant-product pool's square-root price, Q64.64 quote atoms per
+/// base atom: `sqrt(quote * 2^64 / base) * 2^32`, exact to the 32 bits a
+/// trigger or a mid reads.
+fn pump_sqrt_price_x64(pool: &pump::Pool, reserves: &pump::Reserves) -> u128 {
+    let quote = pump::effective_quote_reserve(pool, reserves.quote_vault).unwrap_or(0);
+    if reserves.base == 0 {
+        return 0;
+    }
+    ((u128::from(quote) << 64) / u128::from(reserves.base)).isqrt() << 32
 }
 
 async fn read_data(chain: &dyn ChainClient, label: &str, key: &Pubkey) -> Result<Option<Vec<u8>>> {
@@ -1598,6 +1791,56 @@ impl PoolSeat {
                 ));
                 Ok(out)
             }
+            State::PumpSwap {
+                pool: decoded,
+                global,
+                ..
+            } => {
+                if sqrt_price_limit_x64 != 0 {
+                    return Err("PumpSwap swaps take no price limit".into());
+                }
+                pump::ix::check_supported(decoded).map_err(|e| e.to_string())?;
+                let programs = pump::ix::MintPrograms {
+                    base: pool.base.token_program,
+                    quote: pool.quote.token_program,
+                };
+                let trade = match (order.direction, order.mode) {
+                    (Direction::BaseIn, Mode::ExactIn) => pump::ix::Trade::Sell {
+                        base_in: order.amount,
+                        min_quote_out: order.other_amount_threshold,
+                    },
+                    (Direction::QuoteIn, Mode::ExactIn) => pump::ix::Trade::BuyExactQuoteIn {
+                        quote_in: order.amount,
+                        min_base_out: order.other_amount_threshold,
+                    },
+                    (Direction::QuoteIn, Mode::ExactOut) => pump::ix::Trade::Buy {
+                        base_out: order.amount,
+                        max_quote_in: order.other_amount_threshold,
+                    },
+                    (Direction::BaseIn, Mode::ExactOut) => {
+                        return Err("PumpSwap sells only exact amounts in".into());
+                    }
+                };
+                // Any listed recipient will do; spreading trades over them
+                // by pool keeps one recipient's account from serializing
+                // every trade (the program's README asks for it).
+                let recipient =
+                    global.buyback_fee_recipients[usize::from(pool.address.to_bytes()[0]) % 8];
+                if recipient == Pubkey::default() {
+                    return Err("the global config lists no buyback fee recipient".into());
+                }
+                let mut out =
+                    pump::ix::create_token_accounts(&owner, &owner, decoded, &programs).to_vec();
+                out.push(pump::ix::trade_v2(
+                    &owner,
+                    &pool.address,
+                    decoded,
+                    &programs,
+                    &recipient,
+                    trade,
+                ));
+                Ok(out)
+            }
         }
     }
 }
@@ -1859,6 +2102,7 @@ pub(crate) mod tests {
                 Program::MeteoraDammV2 => "meteora".into(),
                 Program::Whirlpool => "orca".into(),
                 Program::RaydiumClmm => "raydium".into(),
+                Program::PumpSwap => pump::VENUE.into(),
             },
             kind: MarketKind::Amm,
             symbol: fixture.pool,
@@ -1882,6 +2126,141 @@ pub(crate) mod tests {
             chain: chain.clone(),
         };
         (chain, market)
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OwnedFixture {
+        pool: String,
+        accounts: HashMap<String, OwnedAccount>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OwnedAccount {
+        owner: String,
+        data: String,
+    }
+
+    /// A chain holding the kit's PumpSwap pool fixture: the pool, its
+    /// config, fee schedule, mints and vaults, each with its own owner.
+    pub(crate) fn pumpswap_chain() -> (Arc<MockChainClient>, MarketRef) {
+        let path = format!(
+            "{}/../kit/tests/fixtures/pumpswap-sol-pool/accounts.json.gz",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(path).expect("fixture"))
+            .take(1_000_000)
+            .read_to_string(&mut json)
+            .expect("gzip");
+        let fixture: OwnedFixture = serde_json::from_str(&json).expect("fixture");
+        let chain = MockChainClient::new();
+        let owned = |owner: Pubkey, data: Vec<u8>| Account {
+            lamports: 1_000_000_000,
+            data,
+            owner,
+            executable: false,
+            rent_epoch: 0,
+        };
+        for (key, account) in &fixture.accounts {
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(&account.data)
+                .expect("base64");
+            chain.set_account(
+                key.parse().expect("key"),
+                owned(account.owner.parse().expect("owner"), data),
+            );
+        }
+        let instrument = MarketRef {
+            venue: pump::VENUE.into(),
+            kind: MarketKind::Amm,
+            symbol: fixture.pool,
+        };
+        (Arc::new(chain), instrument)
+    }
+
+    #[tokio::test]
+    async fn a_pumpswap_pool_quotes_advances_and_builds_its_v2_trades() {
+        let (chain, instrument) = pumpswap_chain();
+        let pool = Pool::read(&*chain, &instrument).await.expect("pool");
+        assert_eq!(pool.program, Program::PumpSwap);
+        assert_eq!(pool.quote.mint, WRAPPED_SOL_MINT, "a SOL-quoted coin");
+        let observed = State::read(&*chain, &pool).await.expect("state");
+        let State::PumpSwap {
+            pool: decoded,
+            global,
+            fees,
+            reserves,
+        } = &observed
+        else {
+            panic!("a PumpSwap state");
+        };
+        // The state quotes exactly what the kit does.
+        let sell = observed
+            .quote(
+                &pool.address,
+                Direction::BaseIn,
+                Mode::ExactIn,
+                reserves.base / 1_000,
+            )
+            .expect("sell");
+        let kit = pump::quote_exact_in(
+            decoded,
+            global,
+            fees,
+            reserves,
+            pump::Direction::BaseIn,
+            reserves.base / 1_000,
+        )
+        .expect("kit");
+        assert_eq!(
+            (sell.amount_in, sell.amount_out),
+            (kit.amount_in, kit.amount_out)
+        );
+        assert!(
+            observed
+                .quote(&pool.address, Direction::BaseIn, Mode::ExactOut, 1_000)
+                .is_err(),
+            "PumpSwap has no exact-out sell"
+        );
+        // A sell lowers the price and a buy raises it, each from where the
+        // last one left the pool.
+        let mut state = observed.clone();
+        let before = state.mid(&pool);
+        state.advance(&sell).expect("advance");
+        assert!(state.mid(&pool) < before);
+        let buy = state
+            .quote(&pool.address, Direction::QuoteIn, Mode::ExactIn, SOL_ATOMS)
+            .expect("buy");
+        let lower = state.mid(&pool);
+        state.advance(&buy).expect("advance");
+        assert!(state.mid(&pool) > lower);
+        let fee = observed.fee_fraction();
+        assert!(fee > 0.0 && fee < 0.05, "a fee fraction, not {fee}");
+        let (bid, ask) = observed.top(&pool);
+        assert!(
+            bid.expect("bid") > ask.expect("ask"),
+            "each side pays the fee"
+        );
+        // Both token accounts, then the v2 trade with its threshold where
+        // a guard reads it.
+        let seat = PoolSeat::new(pool.clone(), chain.clone(), Keypair::new());
+        let order = SwapOrder {
+            direction: Direction::BaseIn,
+            mode: Mode::ExactIn,
+            amount: sell.amount_in,
+            other_amount_threshold: sell.amount_out,
+        };
+        let instructions = seat
+            .swap_instructions(&observed, &order, &sell)
+            .expect("instructions");
+        assert_eq!(instructions.len(), 3);
+        let trade = &instructions[2];
+        assert_eq!(trade.program_id, pump::PROGRAM_ID);
+        assert_eq!(trade.data[..8], pump::ix::SELL_V2_DISCRIMINATOR);
+        assert_eq!(
+            u64::from_le_bytes(trade.data[16..24].try_into().unwrap()),
+            sell.amount_out
+        );
     }
 
     pub(crate) const ORCA: (&str, Program) = ("orca-whirlpool-sol-usdc", Program::Whirlpool);

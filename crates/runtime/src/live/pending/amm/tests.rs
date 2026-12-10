@@ -145,7 +145,9 @@ pub(crate) fn swap_v2(
                 sqrt_price_limit_x64: 0,
             },
         ),
-        amm::State::MeteoraDammV2 { .. } => unreachable!("the fixtures are CLMMs"),
+        amm::State::MeteoraDammV2 { .. } | amm::State::PumpSwap { .. } => {
+            unreachable!("the fixtures are CLMMs")
+        }
     }
 }
 
@@ -552,4 +554,85 @@ async fn the_predictor_quotes_swaps_only() {
         None,
         "a liquidity change moves no price"
     );
+}
+
+#[tokio::test]
+async fn a_pending_pumpswap_sell_is_predicted_on_its_pool() {
+    use mtx_kit::protocols::pumpswap::{self as pump, ix};
+
+    let (chain, instrument) = crate::venue::amm::tests::pumpswap_chain();
+    let pool = amm::Pool::read(&*chain, &instrument).await.expect("pool");
+    let observed = amm::State::read(&*chain, &pool).await.expect("state");
+    let amm::State::PumpSwap {
+        pool: decoded,
+        reserves,
+        ..
+    } = &observed
+    else {
+        panic!("a PumpSwap state");
+    };
+    let amount = reserves.base / 100;
+    let mid = observed.mid(&pool);
+    let mut alone = observed.clone();
+    let quoted = alone
+        .quote(
+            &pool.address,
+            amm::Direction::BaseIn,
+            amm::Mode::ExactIn,
+            amount,
+        )
+        .expect("a sell");
+    alone.advance(&quoted).expect("advanced");
+    let move_bps = (alone.mid(&pool) / mid).ln().abs() * 10_000.0;
+    let sell = ix::trade_v2(
+        &Pubkey::new_unique(),
+        &pool.address,
+        decoded,
+        &ix::MintPrograms {
+            base: pool.base.token_program,
+            quote: pool.quote.token_program,
+        },
+        &Pubkey::new_unique(),
+        ix::Trade::Sell {
+            base_in: amount,
+            min_quote_out: 0,
+        },
+    );
+    let states = vec![observed.clone()];
+    let predicted = predict(
+        std::slice::from_ref(&pool),
+        &states,
+        &[mid],
+        &[compiled(std::slice::from_ref(&sell), 7, 1)],
+        move_bps * 0.9,
+    )
+    .expect("the sell moves the pool past the trigger");
+    assert_eq!((predicted.side, predicted.signature), (Side::Sell, [1; 64]));
+    assert!(predicted.move_bps < 0.0);
+    // A sell whose own bound the quote breaks would fail, and is left out.
+    let bounded = ix::trade_v2(
+        &Pubkey::new_unique(),
+        &pool.address,
+        decoded,
+        &ix::MintPrograms {
+            base: pool.base.token_program,
+            quote: pool.quote.token_program,
+        },
+        &Pubkey::new_unique(),
+        ix::Trade::Sell {
+            base_in: amount,
+            min_quote_out: quoted.amount_out + 1,
+        },
+    );
+    assert_eq!(
+        predict(
+            std::slice::from_ref(&pool),
+            &states,
+            &[mid],
+            &[compiled(&[bounded], 7, 1)],
+            move_bps * 0.9,
+        ),
+        None
+    );
+    assert_eq!(pump::PROGRAM_ID, sell.program_id);
 }

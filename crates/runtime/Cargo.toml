@@ -13,7 +13,7 @@ async-trait = "0.1"
 mtx-core.workspace = true
 # The kit's strategy types, which the host converts to and from the WIT
 # world's, and its venues, which the seats trade on.
-mtx-kit = { workspace = true, features = ["phoenix-v1", "openbook-v2", "orca-whirlpool", "raydium-clmm", "meteora-damm-v2", "propamm-venue"] }
+mtx-kit = { workspace = true, features = ["phoenix-v1", "openbook-v2", "orca-whirlpool", "raydium-clmm", "meteora-damm-v2", "pumpswap", "propamm-venue"] }
 phoenix-rise.workspace = true
 solana-keypair.workspace = true
 solana-pubkey = { workspace = true, features = ["curve25519"] }
