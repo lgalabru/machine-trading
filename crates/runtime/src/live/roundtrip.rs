@@ -745,6 +745,7 @@ fn validate_plan(
         only_route: None,
         priority_tip_lamports: None,
         bundle_tip_lamports: None,
+        simulation: mtx_kit::chain::tx::Simulation::Required,
     });
     // Setup owns account creation. Missing ATAs must fail instead of
     // spending unreserved rent during trading. Only the two swaps remain.

@@ -90,6 +90,23 @@ pub struct SubmissionContext {
     /// The tip a bundle pays, either way it's paid: logged per compute unit
     /// once simulation sets the limit, to compare bids across engines.
     pub bundle_tip_lamports: Option<u64>,
+    /// Whether the node simulates the transaction before it is signed.
+    pub simulation: Simulation,
+}
+
+/// Whether a send is simulated on the node's bank first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Simulation {
+    /// Simulated, and refused with the program's reason if it fails; the
+    /// compute limit is tightened to what the simulation used.
+    #[default]
+    Required,
+    /// Not simulated: the transaction was built on a predicted state the
+    /// bank doesn't hold yet (a swap seen before it ran), so a simulation
+    /// would refuse exactly the trade it exists for. Its final minimum
+    /// return makes the chain refuse it unless it clears its costs, and its
+    /// compute limit stays the plan's.
+    SkippedForPredictedState,
 }
 
 impl SubmissionContext {

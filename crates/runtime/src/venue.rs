@@ -290,21 +290,33 @@ pub async fn send_plan(
         .versioned(&signer.pubkey(), blockhash)
         .map_err(|e| e.to_string())?;
     let simulation_started = std::time::Instant::now();
-    let simulation = chain
-        .simulate(&unsigned, &[])
-        .await
-        .map_err(|e| e.to_string())?;
-    if let Some(error) = simulation.error {
-        return Err(format!("{error}: {}", tail(&simulation.logs)));
-    }
+    let simulates = plan
+        .submission_context
+        .is_none_or(|context| context.simulation == mtx_kit::chain::tx::Simulation::Required);
     let mut adjusted = plan.clone();
-    if plan.submission_context.is_some() {
-        let used = simulation
-            .units_consumed
-            .ok_or("simulation omitted compute consumption")?;
-        adjusted.compute_unit_limit =
-            mtx_kit::chain::tx::bounded_compute_limit(used, plan.compute_unit_limit)
-                .map_err(str::to_string)?;
+    if simulates {
+        let simulation = chain
+            .simulate(&unsigned, &[])
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(error) = simulation.error {
+            return Err(format!("{error}: {}", tail(&simulation.logs)));
+        }
+        if plan.submission_context.is_some() {
+            let used = simulation
+                .units_consumed
+                .ok_or("simulation omitted compute consumption")?;
+            adjusted.compute_unit_limit =
+                mtx_kit::chain::tx::bounded_compute_limit(used, plan.compute_unit_limit)
+                    .map_err(str::to_string)?;
+        }
+    } else {
+        // Built on a predicted state the bank doesn't hold: its final
+        // minimum return is what refuses it, on chain.
+        assert!(
+            plan.submission_context.is_some(),
+            "only a host-bounded send skips simulation"
+        );
     }
     if let (Some(price), Some(cap)) = (
         adjusted.compute_unit_price,
@@ -343,8 +355,9 @@ pub async fn send_plan(
     let final_transaction = adjusted
         .versioned(&signer.pubkey(), blockhash)
         .map_err(|e| e.to_string())?;
-    if adjusted.compute_unit_limit != plan.compute_unit_limit
-        || adjusted.compute_unit_price != plan.compute_unit_price
+    if simulates
+        && (adjusted.compute_unit_limit != plan.compute_unit_limit
+            || adjusted.compute_unit_price != plan.compute_unit_price)
     {
         // The exact message that will be signed must pass too. A changed compute
         // budget is observable to programs and must not inherit a different simulation.
@@ -685,6 +698,7 @@ mod tests {
                 only_route: None,
                 priority_tip_lamports: None,
                 bundle_tip_lamports: None,
+                simulation: mtx_kit::chain::tx::Simulation::Required,
             });
             plan
         };
@@ -752,6 +766,7 @@ mod tests {
             only_route: None,
             priority_tip_lamports: Some(tip),
             bundle_tip_lamports: Some(tip),
+            simulation: mtx_kit::chain::tx::Simulation::Required,
         });
         let chain = MockChainClient::new();
         chain.push_simulation(SimulationOutcome {
@@ -770,6 +785,47 @@ mod tests {
             priority <= u128::from(cap + tip),
             "within the cap that includes it"
         );
+    }
+
+    #[tokio::test]
+    async fn a_send_on_a_predicted_state_skips_simulation_and_keeps_its_limit() {
+        use mtx_kit::chain::{
+            mock::MockChainClient,
+            tx::{Simulation, SubmissionContext},
+        };
+        let signer = Keypair::new();
+        let transfer = solana_system_interface::instruction::transfer(
+            &signer.pubkey(),
+            &Pubkey::new_unique(),
+            1,
+        );
+        let mut plan = TransactionPlan::from_group(
+            &mtx_kit::chain::tx::InstructionGroup {
+                label: "test".into(),
+                instructions: vec![transfer],
+            },
+            200_000,
+        )
+        .with_compute_unit_price(50);
+        let now = std::time::Instant::now();
+        plan.submission_context = Some(SubmissionContext {
+            fee_lamports_max: Some(5_000 + 10),
+            priority_fee_lamports_max: Some(10),
+            quote_started: now,
+            timing: Default::default(),
+            broadcast_until: now + std::time::Duration::from_secs(5),
+            only_route: None,
+            priority_tip_lamports: None,
+            bundle_tip_lamports: None,
+            simulation: Simulation::SkippedForPredictedState,
+        });
+        let chain = MockChainClient::new();
+        let _ = send_plan(&chain, &signer, &plan).await;
+        assert!(chain.simulated().is_empty(), "nothing simulated");
+        for sent in chain.sent() {
+            let (limit, _) = budget(&sent);
+            assert_eq!(limit, Some(200_000), "the plan's limit, untightened");
+        }
     }
 
     fn spot(symbol: &str) -> MarketRef {
