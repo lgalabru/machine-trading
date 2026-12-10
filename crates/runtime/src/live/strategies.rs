@@ -2749,7 +2749,8 @@ impl Manager {
         self.persist()
             .map_err(|error| ControlError::new(ErrorCode::NotPersisted, error))?;
         let Some(bot) = inner.bot.as_mut() else {
-            if spec_has_no_live_exit(&strategy.spec, orders) {
+            // A strategy on pools rests no order, started or not.
+            if spec_has_no_live_exit(&strategy.spec, orders) || strategy.pools.is_some() {
                 return Ok(());
             }
             return Err(ControlError::new(
