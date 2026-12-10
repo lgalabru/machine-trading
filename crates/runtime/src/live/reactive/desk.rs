@@ -50,6 +50,10 @@ pub const BASE_FEE_LAMPORTS: u64 = 5_000;
 /// instructions around a cycle's two swaps: an idempotent create is about
 /// 25,000 when it creates, a close about 3,000.
 pub const OVERHEAD_COMPUTE_UNITS: u32 = 40_000;
+/// The most compute a transaction may ask for (the runtime's per-transaction
+/// limit). Each venue's own swap budget is generous, and two of them with
+/// the overhead can pass it.
+pub const COMPUTE_UNITS_MAX: u32 = 1_400_000;
 /// Pending swaps acted on per deshred read at most: a read carries a few
 /// slots' watched transactions at the busiest.
 pub const PENDING_PER_READ_MAX: usize = 64;
@@ -544,9 +548,11 @@ async fn send(config: &Config, decision: &Decision) -> Result<String, String> {
             mtx_kit::token::associated_token_address(&wallet, &token.mint, &token.token_program);
         instructions.push(close_account(token.token_program, account, wallet));
     }
-    let compute_unit_limit = decision.entry.program.compute_unit_limit()
+    let compute_unit_limit = (decision.entry.program.compute_unit_limit()
         + decision.exit.program.compute_unit_limit()
-        + OVERHEAD_COMPUTE_UNITS;
+        + OVERHEAD_COMPUTE_UNITS)
+        .min(COMPUTE_UNITS_MAX);
+    assert!(compute_unit_limit <= COMPUTE_UNITS_MAX);
     let price =
         mtx_kit::chain::tx::price_for_priority_fee(0, compute_unit_limit, decision.bid_lamports)
             .map_err(str::to_string)?;
