@@ -3847,19 +3847,27 @@ fn spec_limits(spec: &AddStrategy) -> Result<(f64, f64), String> {
         }
         let setup = spec.mandate.setup.as_ref().expect("setup checked above");
         setup.validate()?;
-        let settlement = mtx_kit::protocols::USDC_MINT.to_string();
-        let intermediate = super::roundtrip::WRAPPED_SOL_MINT.to_string();
-        if setup.funding_mint != settlement
-            || !setup
-                .targets
-                .iter()
-                .any(|target| target.mint == settlement && target.atoms >= policy.input_atoms_max)
-            || !setup
-                .targets
-                .iter()
-                .any(|target| target.mint == intermediate)
-        {
-            return Err("live round trip setup must fund its USDC ceiling and WSOL account".into());
+        // Setup buys the settlement ceiling and opens the intermediate's
+        // account; trading creates no accounts. The first profile also funds
+        // from its settlement token, as it always has.
+        let pair = super::roundtrip::Pair::of(policy)?;
+        let (settlement, intermediate) =
+            (pair.settlement.to_string(), pair.intermediate.to_string());
+        let funds_ceiling = setup
+            .targets
+            .iter()
+            .any(|target| target.mint == settlement && target.atoms >= policy.input_atoms_max);
+        let opens_intermediate = setup
+            .targets
+            .iter()
+            .any(|target| target.mint == intermediate);
+        let first_funding =
+            pair != super::roundtrip::Pair::FIRST || setup.funding_mint == settlement;
+        if !(funds_ceiling && opens_intermediate && first_funding) {
+            return Err(
+                "live round trip setup must fund its settlement ceiling and open its intermediate account"
+                    .into(),
+            );
         }
     }
     super::pooldesk::validate(pools)?;
@@ -4350,6 +4358,42 @@ mod tests {
         assert!(manager.check_add(&spec, true).is_err());
         spec.mandate.setup = None;
         assert!(manager.check_add(&spec, true).is_err());
+    }
+
+    #[test]
+    fn a_wsol_settled_round_trip_funds_wsol_from_usdc_and_opens_usdc() {
+        let wsol = super::super::roundtrip::WRAPPED_SOL_MINT.to_string();
+        let usdc = mtx_kit::protocols::USDC_MINT.to_string();
+        let wsol_spec = |targets: Vec<(String, u64)>| {
+            let mut spec = roundtrip_spec(4);
+            let pools = spec.pools.as_mut().unwrap();
+            let policy = pools.roundtrip.as_mut().unwrap();
+            policy.settlement_mint = Some(wsol.clone());
+            policy.intermediate_mint = Some(usdc.clone());
+            let ceiling = policy.input_atoms_max;
+            let setup = spec.mandate.setup.as_mut().unwrap();
+            setup.targets = targets
+                .into_iter()
+                .map(|(mint, atoms)| mtx_core::setup::Target {
+                    mint,
+                    // `u64::MAX` stands for "the ceiling".
+                    atoms: if atoms == u64::MAX { ceiling } else { atoms },
+                })
+                .collect();
+            spec
+        };
+        // Funded from USDC: the WSOL ceiling bought, the USDC account kept.
+        let spec = wsol_spec(vec![(wsol.clone(), u64::MAX), (usdc.clone(), 1)]);
+        assert_eq!(spec.mandate.setup.as_ref().unwrap().funding_mint, usdc);
+        assert!(spec_limits(&spec).is_ok(), "{:?}", spec_limits(&spec));
+        assert!(
+            spec_limits(&wsol_spec(vec![(wsol.clone(), u64::MAX)])).is_err(),
+            "no USDC account"
+        );
+        assert!(
+            spec_limits(&wsol_spec(vec![(wsol.clone(), 1), (usdc.clone(), 1)])).is_err(),
+            "ceiling unfunded"
+        );
     }
 
     #[test]
