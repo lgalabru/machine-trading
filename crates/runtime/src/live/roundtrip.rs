@@ -291,7 +291,11 @@ pub fn validate_pools(pools: &[Pool], policy: &Policy) -> Result<Vec<Pubkey>, St
 fn has_completion_profile(program: Program) -> bool {
     matches!(
         program,
-        Program::Whirlpool | Program::RaydiumClmm | Program::PumpSwap | Program::MeteoraDammV2
+        Program::Whirlpool
+            | Program::RaydiumClmm
+            | Program::PumpSwap
+            | Program::MeteoraDammV2
+            | Program::MeteoraDlmm
     )
 }
 
@@ -303,6 +307,9 @@ const DAMM_PARTIAL_FILL: u8 = 1;
 /// A PumpSwap v2 trade's data: discriminator, amount, threshold; it takes
 /// no price limit and a constant-product pool fills its amount or reverts.
 const PUMPSWAP_TRADE_BYTES: usize = 24;
+/// A DLMM `swap2`'s data as the kit builds it: discriminator, amount in,
+/// minimum out, and an empty remaining-accounts slice (its u32 length).
+const DLMM_SWAP2_BYTES: usize = 28;
 
 /// Whether `swap`, a leg's host-built swap on `program`, must fill its fixed
 /// amount entirely: a zero price limit on the CLMM `swap_v2` ABIs, a mode
@@ -317,9 +324,9 @@ fn fills_entirely(program: Program, swap: &Instruction) -> bool {
             .get(DAMM_MODE_BYTE)
             .is_some_and(|mode| *mode != DAMM_PARTIAL_FILL),
         Program::PumpSwap => swap.data.len() == PUMPSWAP_TRADE_BYTES,
-        // Not allowlisted for round trips yet: refused until the guard
-        // learns DLMM's `swap2`.
-        Program::MeteoraDlmm => false,
+        // An exact-input `swap2` with no transfer-hook accounts: the program
+        // refuses a swap its bins can't fill rather than filling part of it.
+        Program::MeteoraDlmm => swap.data.len() == DLMM_SWAP2_BYTES,
     }
 }
 
@@ -750,13 +757,18 @@ fn validate_plan(
 
 fn route_bounds(first: &Quote, second: &Quote) -> Result<Bounds, &'static str> {
     // Raydium rejects partial exact-input fills with a zero sqrt-price
-    // limit; DAMM v2 in exact-input mode and PumpSwap's sell fill their
-    // input or revert. Orca permits partial fills at its extreme price
+    // limit; DAMM v2 in exact-input mode, PumpSwap's sell and DLMM's
+    // exact-input swap fill their input or revert. Orca permits partial fills at its extreme price
     // boundary, so cannot close this profile.
     if !matches!(
         second.program,
-        Program::RaydiumClmm | Program::MeteoraDammV2 | Program::PumpSwap
+        Program::RaydiumClmm | Program::MeteoraDammV2 | Program::PumpSwap | Program::MeteoraDlmm
     ) {
+        return Err("round trip final leg requires full-input enforcement");
+    }
+    // PumpSwap's exact-quote-in buy may spend a few atoms under its input:
+    // only its sell, an exact base input, closes a route.
+    if second.program == Program::PumpSwap && second.order.direction != Direction::BaseIn {
         return Err("round trip final leg requires full-input enforcement");
     }
     if first.pool == second.pool {
@@ -1449,6 +1461,17 @@ mod tests {
             Program::PumpSwap,
             &swap_on(Program::PumpSwap, longer)
         ));
+        let mut dlmm = swap_data(50, 100)[..24].to_vec();
+        dlmm.extend_from_slice(&0_u32.to_le_bytes());
+        assert!(fills_entirely(
+            Program::MeteoraDlmm,
+            &swap_on(Program::MeteoraDlmm, dlmm.clone())
+        ));
+        dlmm.push(0);
+        assert!(
+            !fills_entirely(Program::MeteoraDlmm, &swap_on(Program::MeteoraDlmm, dlmm)),
+            "hook accounts"
+        );
         let mut limited = swap_data(50, 100);
         assert!(fills_entirely(
             Program::RaydiumClmm,
@@ -1493,5 +1516,19 @@ mod tests {
             route_bounds(&quotes[0], &quotes[1]).is_err(),
             "Orca can stop short"
         );
+        // A base-settled route exits by buying the base back: on PumpSwap that
+        // is the exact-quote-in buy, which may leave a few atoms unspent.
+        for quote in &mut quotes {
+            quote.settlement_is_base = true;
+        }
+        quotes[0].order.direction = Direction::BaseIn;
+        quotes[1].order.direction = Direction::QuoteIn;
+        quotes[1].program = Program::PumpSwap;
+        assert!(
+            route_bounds(&quotes[0], &quotes[1]).is_err(),
+            "PumpSwap's buy doesn't close"
+        );
+        quotes[1].program = Program::MeteoraDlmm;
+        assert!(route_bounds(&quotes[0], &quotes[1]).is_ok());
     }
 }

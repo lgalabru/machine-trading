@@ -365,10 +365,12 @@ the code, a person reads the error. A code a newer runtime adds reads as
   the desk's SOL price reference and is never a leg. With WSOL settlement
   the fee converts exactly (lamports are its atoms), and the component's
   sizing is in lamports.
-  Round-trip legs may run on Orca Whirlpool, Raydium CLMM, PumpSwap and
-  Meteora DAMM v2 pools of classic SPL tokens; the exit leg must enforce its
-  full input (Raydium CLMM, PumpSwap's sell, DAMM v2 exact-input mode), so an
-  Orca pool can only be an entry. A DAMM v2 partial-fill swap is refused.
+  Round-trip legs may run on Orca Whirlpool, Raydium CLMM, PumpSwap,
+  Meteora DAMM v2 and Meteora DLMM pools of classic SPL tokens; the exit leg
+  must enforce its full input (Raydium CLMM, PumpSwap's sell, DAMM v2
+  exact-input mode, DLMM's exact-input `swap2`), so an Orca pool can only be
+  an entry, and DLMM, which swaps exact input only, only an exit. A DAMM v2
+  partial-fill swap and PumpSwap's exact-quote-in buy as an exit are refused.
 - `pools.bundle` (none), with a `roundtrip` profile: send each round trip
   as a tipped, revert-protected bundle, where a leader takes one:
   `"bundle": {"tip_bps_of_profit": 5000, "tip_lamports_min": 1000, "tip_lamports_max": 200000, "otherwise": "skip", "harmonic": true}`.
