@@ -160,6 +160,14 @@ pub enum Command {
         expected_sequence: u64,
         duration_ms: u64,
     },
+    /// End a wallet's round-trip run once its window expired or its
+    /// submissions ran out, so its next admission starts a new run under
+    /// the limits its strategy brings. Requires held, reconciled state and
+    /// the exact sequence.
+    RiskEndRun {
+        wallet: String,
+        expected_sequence: u64,
+    },
     /// Shared fee budgets, reservations and holds.
     RiskStatus,
     /// Explicit fee limit migration. Requires held, reconciled state and exact sequence.
@@ -214,6 +222,7 @@ pub enum CommandKind {
     RiskStatus,
     RiskConfigure,
     RiskRenewRun,
+    RiskEndRun,
     Status,
     Markets,
     Pause,
@@ -234,6 +243,7 @@ impl Command {
             Command::RiskStatus => CommandKind::RiskStatus,
             Command::RiskConfigure { .. } => CommandKind::RiskConfigure,
             Command::RiskRenewRun { .. } => CommandKind::RiskRenewRun,
+            Command::RiskEndRun { .. } => CommandKind::RiskEndRun,
             Command::RiskHold { .. } => CommandKind::RiskHold,
             Command::Status => CommandKind::Status,
             Command::Markets => CommandKind::Markets,
@@ -266,6 +276,7 @@ impl CommandKind {
             CommandKind::RiskStatus => "risk_status",
             CommandKind::RiskConfigure => "risk_configure",
             CommandKind::RiskRenewRun => "risk_renew_run",
+            CommandKind::RiskEndRun => "risk_end_run",
             CommandKind::RiskHold => "risk_hold",
         }
     }

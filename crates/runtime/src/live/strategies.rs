@@ -2519,6 +2519,7 @@ impl Manager {
                 | Command::RiskHold { .. }
                 | Command::RiskConfigure { .. }
                 | Command::RiskRenewRun { .. }
+                | Command::RiskEndRun { .. }
                 | Command::RiskReconcileExpired { .. }
         );
         let done = match command {
@@ -2586,6 +2587,23 @@ impl Manager {
                         )
                 };
                 renew().map_err(invalid)
+            }
+            Command::RiskEndRun {
+                wallet,
+                expected_sequence,
+            } => {
+                let end = || -> Result<(), String> {
+                    let wallet = wallet.parse().map_err(|_| "invalid run wallet")?;
+                    self.risk
+                        .as_ref()
+                        .map_err(Clone::clone)?
+                        .as_ref()
+                        .ok_or("risk admission not configured")?
+                        .lock()
+                        .expect("risk authority poisoned")
+                        .end_run(expected_sequence, wallet, super::roundtrip::now_ms()?)
+                };
+                end().map_err(invalid)
             }
             Command::Pause { name, orders } => {
                 self.each(name, |m, name| {

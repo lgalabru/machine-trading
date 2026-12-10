@@ -155,6 +155,10 @@ enum Event {
         renewed_at_ms: u64,
         duration_ms: u64,
     },
+    EndRun {
+        wallet: String,
+        ended_at_ms: u64,
+    },
     Reserve {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         atomic: Option<mtx_core::roundtrip::receipt::Contract>,
@@ -648,6 +652,10 @@ impl State {
                 renewed_at_ms,
                 duration_ms,
             } => self.apply_run_renewal(&wallet, renewed_at_ms, duration_ms),
+            Event::EndRun {
+                wallet,
+                ended_at_ms,
+            } => self.apply_run_end(&wallet, ended_at_ms),
             Event::Fault => {
                 self.portfolio.latch_fault();
                 Ok(())

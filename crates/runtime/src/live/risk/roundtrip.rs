@@ -269,7 +269,64 @@ impl Authority {
         })
     }
 }
+impl Authority {
+    /// End `wallet`'s run once it can admit nothing more, so a strategy
+    /// with other limits may start a new one on the same wallet. Its
+    /// records, fees and accounting stay; only the run's window and
+    /// submission count go.
+    pub fn end_run(
+        &mut self,
+        expected_sequence: u64,
+        wallet: Pubkey,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        if self.state.sequence != expected_sequence {
+            return Err("risk sequence changed; inspect before ending a run".into());
+        }
+        if self.store.is_failed() {
+            return Err("risk storage fault".into());
+        }
+        let key = wallet.to_string();
+        let mut next = self.state.clone();
+        next.apply_run_end(&key, now_ms)?;
+        self.persist(super::Event::EndRun {
+            wallet: key,
+            ended_at_ms: now_ms,
+        })?;
+        // A seat registered under the ended run's limits must register again.
+        self.serial_wallets.remove(&wallet);
+        assert!(!self.state.roundtrip_runs.contains_key(&wallet.to_string()));
+        Ok(())
+    }
+}
+
 impl super::State {
+    pub(super) fn apply_run_end(&mut self, wallet: &str, now_ms: u64) -> Result<(), String> {
+        use mtx_core::roundtrip::RunPhase;
+        if !self.portfolio.is_held()
+            || self.portfolio.pending_count() != 0
+            || self
+                .records
+                .values()
+                .any(|record| record.fee_paid_lamports.is_none())
+        {
+            return Err("ending a run requires held risk and no pending receipts".into());
+        }
+        if self.accounting.summary().ambiguous_accounts != 0 {
+            return Err("ending a run requires reconciled accounting".into());
+        }
+        let run = self
+            .roundtrip_runs
+            .get(wallet)
+            .ok_or("wallet has no round-trip run to end")?;
+        match run.status(now_ms)?.phase {
+            RunPhase::Expired | RunPhase::SubmissionLimit => {}
+            RunPhase::WindowOpen => return Err("only an expired or exhausted run can end".into()),
+        }
+        self.roundtrip_runs.remove(wallet);
+        Ok(())
+    }
+
     pub(super) fn apply_run_renewal(
         &mut self,
         wallet: &str,
@@ -430,6 +487,80 @@ mod renewal_tests {
                 .is_err(),
             "attempts exhausted"
         );
+    }
+    #[test]
+    fn an_ended_run_lets_new_limits_start_and_keeps_its_costs() {
+        let config = super::super::tests::config();
+        let wallet = Pubkey::default();
+        let authority = Authority::open(config.clone()).unwrap();
+        let expired;
+        {
+            let mut ledger = authority.lock().unwrap();
+            ledger.serialize_wallet(wallet, policy()).unwrap();
+            let signature = super::super::Signature::from([78; 64]);
+            ledger
+                .reserve("first", &wallet, signature, [9; 32], 5, 100)
+                .unwrap();
+            expired = ledger.state.roundtrip_runs[&wallet.to_string()]
+                .expires_ms()
+                .unwrap();
+            let sequence = ledger.state.sequence;
+            assert!(ledger.end_run(sequence, wallet, expired).is_err(), "unheld");
+            ledger.hold(true).unwrap();
+            let sequence = ledger.state.sequence;
+            assert!(
+                ledger.end_run(sequence, wallet, expired).is_err(),
+                "pending"
+            );
+            ledger.reconcile(signature, 3).unwrap();
+            let sequence = ledger.state.sequence;
+            assert!(
+                ledger.end_run(sequence, wallet, expired - 1).is_err(),
+                "an open window keeps its run"
+            );
+            assert!(
+                ledger.end_run(sequence - 1, wallet, expired).is_err(),
+                "stale sequence"
+            );
+            assert!(
+                ledger
+                    .end_run(sequence, Pubkey::new_unique(), expired)
+                    .is_err(),
+                "no run"
+            );
+            assert_eq!(
+                ledger.state.sequence, sequence,
+                "rejected commands write nothing"
+            );
+            let other = Policy {
+                input_atoms_max: 50,
+                ..policy()
+            };
+            assert!(
+                ledger.serialize_wallet(wallet, other.clone()).is_err(),
+                "a live run keeps its limits"
+            );
+            ledger.end_run(sequence, wallet, expired).unwrap();
+            assert!(
+                !ledger
+                    .state
+                    .roundtrip_runs
+                    .contains_key(&wallet.to_string())
+            );
+            assert_eq!(ledger.state.portfolio.budget().committed, 3, "costs stay");
+            ledger.serialize_wallet(wallet, other).unwrap();
+        }
+        drop(authority);
+        let restored = Authority::open(config).unwrap();
+        let ledger = restored.lock().unwrap();
+        assert!(
+            !ledger
+                .state
+                .roundtrip_runs
+                .contains_key(&wallet.to_string()),
+            "the end is durable"
+        );
+        assert_eq!(ledger.state.portfolio.budget().committed, 3);
     }
     #[test]
     fn reservation_cannot_forge_a_renewal_and_legacy_runs_still_decode() {
