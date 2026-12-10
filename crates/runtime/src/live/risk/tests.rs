@@ -1871,6 +1871,11 @@ struct History {
     tip: AtomicU64,
     landed_at: Option<u64>,
     signature: Signature,
+    /// Block reads that fail before any succeeds: a history endpoint's
+    /// transient errors.
+    failures: AtomicU64,
+    /// The newest slot a block was read at: where every scan started.
+    newest_read: AtomicU64,
 }
 fn history_hash(height: u64) -> Hash {
     let mut bytes = [7; 32];
@@ -1880,6 +1885,16 @@ fn history_hash(height: u64) -> Hash {
 #[async_trait]
 impl mtx_kit::chain::expiry::Reader for History {
     async fn finalized_block(&self, slot: u64) -> Result<mtx_kit::chain::expiry::Block, String> {
+        if self
+            .failures
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        {
+            return Err("expiry evidence body failed".into());
+        }
+        self.newest_read.fetch_max(slot, Ordering::Relaxed);
         let height = slot;
         Ok(mtx_kit::chain::expiry::Block {
             blockhash: history_hash(height),
@@ -1967,6 +1982,8 @@ async fn the_runtime_proves_a_transaction_that_never_landed_expired_and_releases
         tip: AtomicU64::new(origin + 100),
         landed_at: None,
         signature: sent,
+        failures: AtomicU64::new(0),
+        newest_read: AtomicU64::new(0),
     });
     assert_eq!(history.origin, origin);
     let reader: Arc<dyn mtx_kit::chain::expiry::Reader> = history.clone();
@@ -2012,6 +2029,8 @@ async fn the_watch_never_releases_a_transaction_that_landed_or_one_it_cant_prove
             tip: AtomicU64::new(origin + 151 + expiry_watch::PROOF_DELAY_SLOTS + 1),
             landed_at: landed.then_some(origin + 40),
             signature: sent,
+            failures: AtomicU64::new(0),
+            newest_read: AtomicU64::new(0),
         });
         bank.blockhash_valid.store(0, Ordering::Relaxed);
         let pending = || authority.lock().unwrap().state.portfolio.pending_count();
@@ -2023,4 +2042,125 @@ async fn the_watch_never_releases_a_transaction_that_landed_or_one_it_cant_prove
                 .is_none()
         );
     }
+}
+
+/// A history endpoint that fails some reads, while finalized slots race
+/// ahead between tries, as they did on mainnet: every retry scans from the
+/// first try's end, so the blockhash stays in reach.
+fn flaky_history(origin: u64, sent: Signature, failures: u64) -> Arc<History> {
+    Arc::new(History {
+        origin,
+        tip: AtomicU64::new(origin + 151 + expiry_watch::PROOF_DELAY_SLOTS),
+        landed_at: None,
+        signature: sent,
+        failures: AtomicU64::new(failures),
+        newest_read: AtomicU64::new(0),
+    })
+}
+
+/// Passes while the finalized tip races ahead `per_pass` slots each time.
+async fn racing_passes(
+    watch: &Arc<expiry_watch::Watch>,
+    authority: &Arc<Mutex<Authority>>,
+    bank: &Wire,
+    history: &Arc<History>,
+    per_pass: u64,
+    rounds: usize,
+) {
+    let reader: Arc<dyn mtx_kit::chain::expiry::Reader> = history.clone();
+    for _ in 0..rounds {
+        watch.pass(authority, bank, &reader).await;
+        tokio::time::sleep(expiry_watch::CHECK_EVERY).await;
+        history.tip.fetch_add(per_pass, Ordering::Relaxed);
+        if authority.lock().unwrap().state.portfolio.pending_count() == 0 {
+            return;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_proof_is_retried_from_the_same_end_and_releases() {
+    let origin = 1_000;
+    let (authority, bank, sent, watch) = watched(history_hash(origin));
+    bank.blockhash_valid.store(0, Ordering::Relaxed);
+    let history = flaky_history(origin, sent, 1);
+    // The expiry is seen at the first pass's tip.
+    let seen = history.tip.load(Ordering::Relaxed);
+    history.tip.store(origin + 151, Ordering::Relaxed);
+    racing_passes(&watch, &authority, &bank, &history, 0, 1).await;
+    history.tip.store(seen, Ordering::Relaxed);
+    // Slots race on 250 per pass: a moving end would leave the bound.
+    racing_passes(&watch, &authority, &bank, &history, 250, 60).await;
+    let ledger = authority.lock().unwrap();
+    assert_eq!(
+        ledger.state.portfolio.pending_count(),
+        0,
+        "released on a retry"
+    );
+    assert!(
+        ledger.state.records[&sent.to_string()]
+            .expiry_proof
+            .is_some()
+    );
+    let newest = history.newest_read.load(Ordering::Relaxed);
+    assert!(
+        newest <= origin + 151 + expiry_watch::END_SPAN_SLOTS_MAX,
+        "every scan started near the expiry, not at the racing tip ({newest})"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_proof_failures_go_to_an_operator_without_leaving_the_bound() {
+    let origin = 1_000;
+    let (authority, bank, sent, watch) = watched(history_hash(origin));
+    bank.blockhash_valid.store(0, Ordering::Relaxed);
+    // More failures than attempts: every scan fails on its first read.
+    let history = flaky_history(origin, sent, 1_000);
+    history.tip.store(origin + 151, Ordering::Relaxed);
+    racing_passes(&watch, &authority, &bank, &history, 0, 1).await;
+    history.tip.store(
+        origin + 151 + expiry_watch::PROOF_DELAY_SLOTS,
+        Ordering::Relaxed,
+    );
+    racing_passes(&watch, &authority, &bank, &history, 250, 80).await;
+    let ledger = authority.lock().unwrap();
+    assert_eq!(
+        ledger.state.portfolio.pending_count(),
+        1,
+        "unproven stays pending"
+    );
+    assert!(
+        ledger.state.records[&sent.to_string()]
+            .expiry_proof
+            .is_none()
+    );
+    // Every scan failed before reading a block: none was read at all.
+    assert_eq!(history.newest_read.load(Ordering::Relaxed), 0);
+    // Five tries spent: later passes leave it to an operator.
+    let left = history.failures.load(Ordering::Relaxed);
+    assert_eq!(1_000 - left, 5, "a bounded number of tries");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_that_fell_behind_ends_its_proof_near_the_expiry() {
+    let origin = 1_000;
+    let (authority, bank, sent, watch) = watched(history_hash(origin));
+    bank.blockhash_valid.store(0, Ordering::Relaxed);
+    let history = flaky_history(origin, sent, 0);
+    history.tip.store(origin + 151, Ordering::Relaxed);
+    racing_passes(&watch, &authority, &bank, &history, 0, 1).await;
+    // The next pass sees a tip far past the scan's reach.
+    history.tip.store(origin + 151 + 2_000, Ordering::Relaxed);
+    racing_passes(&watch, &authority, &bank, &history, 0, 20).await;
+    let ledger = authority.lock().unwrap();
+    assert_eq!(
+        ledger.state.portfolio.pending_count(),
+        0,
+        "proved from an older end"
+    );
+    let newest = history.newest_read.load(Ordering::Relaxed);
+    assert!(
+        newest <= origin + 151 + expiry_watch::PROOF_DELAY_SLOTS + 16,
+        "{newest}"
+    );
 }

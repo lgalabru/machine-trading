@@ -12,12 +12,17 @@
 //!    transaction may land: wait.
 //! 2. Once it isn't, note the finalized slot. The blockhash is then at least
 //!    150 blocks old, and at most `CHECK_EVERY` older than that.
-//! 3. After [`PROOF_DELAY_SLOTS`] more finalized slots, scan from the newest
-//!    finalized block back to the blockhash's block. A complete chain without
-//!    the signature releases the reservation; the signature anywhere leaves it
-//!    to the receipt path; anything else (an incomplete chain, a blockhash out
-//!    of reach) is tried again [`PROOF_RETRY_SLOTS`] later, and after
-//!    `PROOF_ATTEMPTS_MAX` tries left to an operator, logged once.
+//! 3. After [`PROOF_DELAY_SLOTS`] more finalized slots, pick the proof's end:
+//!    the newest finalized block, unless the watch fell behind and that block
+//!    is too far from the expiry for the scan to reach the blockhash
+//!    ([`END_SPAN_SLOTS_MAX`]); then the first produced block after the delay.
+//! 4. Scan from that end back to the blockhash's block. A complete chain
+//!    without the signature releases the reservation; the signature anywhere
+//!    leaves it to the receipt path. Anything else (a history endpoint's
+//!    transient failure, an incomplete chain) is tried again from the *same*
+//!    end, after [`PROOF_RETRY_BACKOFF`]: a later end only moves the scan away
+//!    from the blockhash. After `PROOF_ATTEMPTS_MAX` tries it's left to an
+//!    operator, logged once.
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -45,13 +50,21 @@ pub(super) const PROOF_DELAY_SLOTS: u64 = 200;
 /// pending order at a time (its lease), so a few is generous.
 const WATCHED_MAX: usize = 8;
 /// Proof attempts before an operator must look: a history endpoint's
-/// transient failure (a rate limit, a timeout) shouldn't lease a wallet
-/// until someone notices.
-const PROOF_ATTEMPTS_MAX: u8 = 3;
-/// Finalized slots between attempts. The last attempt's scan, at most
-/// `150 + PROOF_DELAY_SLOTS + 2 * PROOF_RETRY_SLOTS` plus one check's slots,
-/// about 460 blocks, still fits the proof's 512-block bound.
-const PROOF_RETRY_SLOTS: u64 = 50;
+/// transient failures (a rate limit, a timeout) shouldn't lease a wallet
+/// until someone notices, and each retry costs one more scan.
+const PROOF_ATTEMPTS_MAX: u8 = 5;
+/// Time between a failed proof and the next, from the same end slot: long
+/// enough for a rate limit to clear, short enough that five tries finish in
+/// under two minutes of waiting.
+const PROOF_RETRY_BACKOFF: Duration = Duration::from_secs(15);
+/// The furthest an end slot may sit past the slot the expiry was seen at.
+/// The blockhash was at most `150` blocks plus one check's slots old when
+/// seen, so a scan from this far reaches it within the proof's 512-block
+/// bound with a margin of about 50 blocks.
+pub(super) const END_SPAN_SLOTS_MAX: u64 = 300;
+/// Slots tried after the delay when the newest is too far: skipped slots
+/// have no block, and more than a handful in a row is rare.
+const END_CANDIDATES_MAX: u64 = 16;
 /// A scan of at most 512 blocks at the watch's pace, with RPC latency.
 const PROOF_TIMEOUT: Duration = Duration::from_secs(120);
 /// The watch's pace between block reads: ten a second, within what a
@@ -63,8 +76,15 @@ pub const PROOF_PACE: Duration = Duration::from_millis(100);
 enum Stage {
     /// The blockhash was still valid when last checked.
     Valid,
-    /// Expired, first seen at this finalized slot, with the proofs tried.
-    Expired { seen_slot: u64, attempts: u8 },
+    /// Expired, first seen at this finalized slot, with the proofs tried,
+    /// the end slot every try scans from once one is chosen, and when the
+    /// next try may start.
+    Expired {
+        seen_slot: u64,
+        attempts: u8,
+        end_slot: Option<u64>,
+        retry_at: Option<Instant>,
+    },
     /// A proof is running.
     Proving,
     /// No proof could be made; an operator must look. Logged once.
@@ -119,23 +139,31 @@ impl Watch {
                 Some(Stage::Expired {
                     seen_slot,
                     attempts,
+                    end_slot,
+                    retry_at,
                 }) => {
-                    let Ok(slot) = reader.finalized_slot().await else {
+                    if retry_at.is_some_and(|at| Instant::now() < at) {
                         continue;
-                    };
-                    let due = seen_slot
-                        .saturating_add(PROOF_DELAY_SLOTS)
-                        .saturating_add(u64::from(attempts) * PROOF_RETRY_SLOTS);
-                    if slot >= due {
-                        self.prove(
-                            signature,
-                            blockhash,
-                            slot,
-                            (seen_slot, attempts),
-                            authority,
-                            reader,
-                        );
                     }
+                    let end_slot = match end_slot {
+                        Some(end_slot) => end_slot,
+                        None => match choose_end(reader.as_ref(), seen_slot).await {
+                            Ok(Some(end_slot)) => end_slot,
+                            // Not yet due, or no block to end on: next pass.
+                            Ok(None) => continue,
+                            Err(error) => {
+                                tracing::warn!(%signature, %error, "the expiry watch can't choose a proof's end");
+                                continue;
+                            }
+                        },
+                    };
+                    self.prove(
+                        signature,
+                        blockhash,
+                        (seen_slot, attempts, end_slot),
+                        authority,
+                        reader,
+                    );
                 }
                 Some(Stage::Proving | Stage::Operator) => {}
             }
@@ -184,6 +212,8 @@ impl Watch {
                         Stage::Expired {
                             seen_slot,
                             attempts: 0,
+                            end_slot: None,
+                            retry_at: None,
                         },
                     );
                 }
@@ -203,14 +233,17 @@ impl Watch {
         self: &Arc<Self>,
         signature: Signature,
         blockhash: Hash,
-        end_slot: u64,
-        (seen_slot, attempts): (u64, u8),
+        (seen_slot, attempts, end_slot): (u64, u8, u64),
         authority: &Arc<Mutex<Authority>>,
         reader: &Arc<dyn Reader>,
     ) {
         assert!(
             attempts < PROOF_ATTEMPTS_MAX,
             "a proof is tried a bounded number of times"
+        );
+        assert!(
+            end_slot > seen_slot && end_slot - seen_slot <= END_SPAN_SLOTS_MAX + END_CANDIDATES_MAX,
+            "a proof ends where its scan can reach the blockhash"
         );
         self.set(signature, Stage::Proving);
         let (watch, authority, reader) = (self.clone(), authority.clone(), reader.clone());
@@ -247,11 +280,15 @@ impl Watch {
                 }
                 Err(error) if attempts + 1 < PROOF_ATTEMPTS_MAX => {
                     tracing::warn!(%signature, end_slot, %error, attempt = attempts + 1, "a transaction's expiry proof failed; trying again");
+                    // The same end: a later one moves the scan away from
+                    // the blockhash, past its bound.
                     watch.set(
                         signature,
                         Stage::Expired {
                             seen_slot,
                             attempts: attempts + 1,
+                            end_slot: Some(end_slot),
+                            retry_at: Some(Instant::now() + PROOF_RETRY_BACKOFF),
                         },
                     );
                 }
@@ -262,4 +299,27 @@ impl Watch {
             }
         });
     }
+}
+
+/// The slot a proof scans back from, once it's due: the newest finalized
+/// block if it's within [`END_SPAN_SLOTS_MAX`] of the expiry, else the first
+/// produced block after [`PROOF_DELAY_SLOTS`]. `None` while not yet due, or if
+/// no block was found among [`END_CANDIDATES_MAX`] slots (all skipped).
+async fn choose_end(reader: &dyn Reader, seen_slot: u64) -> Result<Option<u64>, String> {
+    let newest = reader.finalized_slot().await?;
+    let due = seen_slot.saturating_add(PROOF_DELAY_SLOTS);
+    if newest < due {
+        return Ok(None);
+    }
+    if newest - seen_slot <= END_SPAN_SLOTS_MAX {
+        return Ok(Some(newest));
+    }
+    // The watch fell behind (a restart, a slow history endpoint): end on an
+    // older block, where the scan still reaches the blockhash.
+    for candidate in due..due.saturating_add(END_CANDIDATES_MAX).min(newest) {
+        if reader.finalized_block(candidate).await.is_ok() {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
 }
