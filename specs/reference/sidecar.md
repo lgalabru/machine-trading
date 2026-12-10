@@ -131,16 +131,18 @@ Beside them, what the runtime's speed depends on:
   endpoint (`https://<region>.be.harmonic.gg/api/v1/bundles`), the
   `harmonic_bundle` route. Each send goes as a one-transaction
   `sendBundle`; the builder drops it if it reverts, so a stale send costs
-  nothing. The bid is the transaction's priority fee: no tip is added.
-  The public tier is rate-limited per IP and never probed to keep warm;
-  give the route a `fallback` (Harmonic's Remote TPU is the leader's
-  advertised TPU) so a refused bundle still goes out.
+  nothing. Harmonic's bid is the transaction's priority fee: no transfer is
+  added. HTTPS only. Harmonic forwards a bundle to all its regions, so name
+  the closest one. The public tier is rate-limited per IP and never probed
+  to keep warm. A plan that names the route gives it a `fallback`
+  (Harmonic's Remote TPU is the leader's advertised TPU) so a refused
+  bundle still goes out; `pools.bundle.harmonic` uses it alone.
 - `tpu.jito_bundle_url` (none): a Jito block engine's bundle endpoint
   (`https://<region>.mainnet.block-engine.jito.wtf/api/v1/bundles`), the
   `jito_bundle` route. Only a pool desk's tipped round trips
   (`pools.bundle`) take it, and every attempt of theirs takes it alone; it
   can't be named in `tpu.routes`, since an untipped bundle loses every
-  auction. Never probed to keep warm.
+  auction. HTTPS only. Never probed to keep warm.
 - `tpu.priority.compute_unit_price_floor_micro_lamports` (0): the least
   the priority fee may be, per compute unit, still capped by
   `priority_fee_lamports_max`. The cap is applied against the compute
@@ -352,32 +354,44 @@ the code, a person reads the error. A code a newer runtime adds reads as
   it is refused (`invalid`): nothing here sends a group to a block builder
   yet.
 - `pools.bundle` (none), with a `roundtrip` profile: send each round trip
-  as a tipped Jito bundle, where a leader takes bundles:
-  `"bundle": {"tip_bps_of_profit": 5000, "tip_lamports_min": 1000, "tip_lamports_max": 200000, "otherwise": "skip"}`.
-  Needs `tpu.jito_bundle_url` and `tpu.priority`; the strategy is refused
-  without them. Before signing, the host reads the leaders the tracker
-  expects for the newest slot and the next. If either runs a client whose
-  ingress takes Jito bundles (`jito`, `bam`), it appends a system transfer
-  to one of Jito's eight tip accounts as the transaction's last instruction
-  and sends it over `jito_bundle` alone: the bundle lands whole or not at
-  all, so a lost race costs nothing, and only a bundle that lands pays its
-  tip. The tip is `tip_bps_of_profit` of what the quoted return clears
-  above the input ceiling, the fee cost and `profit_atoms_min`, converted
-  at `priority.native_price_settlement_units_max`, then clamped to
+  as a tipped, revert-protected bundle, where a leader takes one:
+  `"bundle": {"tip_bps_of_profit": 5000, "tip_lamports_min": 1000, "tip_lamports_max": 200000, "otherwise": "skip", "harmonic": true}`.
+  Needs `tpu.jito_bundle_url` and `tpu.priority`, and
+  `tpu.harmonic_bundle_url` with `"harmonic": true` (default false); the
+  strategy is refused without them. Before signing, the host reads the
+  leaders the tracker expects for the newest slot and then the next; the
+  first whose engine takes a bundle decides it:
+  - a `jito` leader: a system transfer to one of Jito's eight tip accounts
+    is the transaction's last instruction, and it goes over `jito_bundle`
+    alone;
+  - a `harmonic` leader, with `"harmonic": true`: no transfer; the tip is
+    paid as priority fee (the price is raised over the simulated compute
+    limit to pay it), and it goes over `harmonic_bundle` alone.
+
+  A `bam` leader takes neither: no bundle sent for one has been seen to
+  land. Either way the bundle lands whole or not at all, so a lost race
+  costs nothing, and only a bundle that lands pays its tip. The tip is
+  `tip_bps_of_profit` of what the quoted return clears above the input
+  ceiling, the fee cost and `profit_atoms_min`, converted at
+  `priority.native_price_settlement_units_max`, then clamped to
   `[tip_lamports_min, tip_lamports_max]` (1,000 to 10,000,000 lamports).
   The exit swap's minimum return is raised by the tip's cost before
   signing, so the bundle lands only if the trade clears its floor and the
-  tip; a candidate whose quote can't cover that is refused. With
-  neither leader taking bundles (a native or Harmonic client, an unknown
-  client, or a slot the schedule doesn't place), no tip is built:
-  `"otherwise": "skip"` (the default) doesn't send, `"plain"` sends it
-  untipped over the usual routes. Risk admission reserves the tip with the
-  fee, against the same budgets and `transaction_fee_lamports_max`, and
-  settlement consumes it only when the transaction succeeded; each decision
-  is logged (`bundle delivery decision`: `bundle`, `plain`,
-  `skipped_for_leader` or `refused_by_tip`, with both leaders' ingress
-  and the `quoted_surplus_units` and `guaranteed_surplus_units`),
-  and each landed send's lateness (`a send's landing`: `decided_slot`,
+  tip; a candidate whose quote can't cover that is refused. A bundle is
+  sent at most three times, the same swaps at most once in two seconds,
+  and at most six bundles a minute per strategy; a refusal there reserves
+  nothing. With no leader whose engine takes a bundle (a native, BAM or
+  unknown client, Harmonic without `"harmonic": true`, or a slot the
+  schedule doesn't place), no tip is built: `"otherwise": "skip"` (the
+  default) doesn't send, `"plain"` sends it untipped over the usual
+  routes. Risk admission reserves a Jito tip with the fee, against the
+  same budgets and `transaction_fee_lamports_max`, and settlement consumes
+  it only when the transaction succeeded; a Harmonic tip is part of the
+  fee, reserved and settled as one. Each decision is logged (`bundle
+  delivery decision`: `bundle`, `harmonic_bundle`, `plain`,
+  `skipped_for_leader` or `refused_by_tip`, with both leaders' ingress, the
+  tip, and the `quoted_surplus_units` and `guaranteed_surplus_units`), and
+  each landed send's lateness (`a send's landing`: `decided_slot`,
   `landed_slot`, `slots_late`, `landing_ingress`).
 - `add` may name the `family` the strategy is a variant of (`book-maker`,
   64 bytes of text at most). The runtime only carries it: `status` gives

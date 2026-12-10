@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-09
+Updated: 2026-12-10
 
 ## Scope and decision
 
@@ -203,18 +203,40 @@ are bounded, redirects refused and returned signatures checked. This is not a
 bundle auction implementation: no tip is inserted, and a Jito rejection remains
 a rejection; the ordinary proxy makes no auction promise.
 
-A pool desk may instead send its round trips as tipped Jito bundles
-(`pools.bundle`, `live::bundle`). The reason is revert protection: a round
-trip that loses the race to another searcher lands and fails for its fee over
-the TPU, while a one-transaction bundle lands whole or not at all. The guard
-decides each candidate before signing, from the leaders the tracker expects
-for the newest slot and the next. If either one's ingress takes Jito bundles
-(`Ingress::takes_jito_bundles`: Jito and BAM), it appends a system transfer to
-a Jito tip account as the last instruction, so only a bundle whose swaps both
-ran pays it, and sets `SubmissionContext::only_route` to `jito_bundle`. Every
-attempt then takes that route alone, past the delivery policy: a plain copy
-would land and fail, or pay the tip outside an auction. For any other leader
-no tip is built: the candidate is skipped (the default) or sent untipped over
+A pool desk may instead send its round trips as tipped, revert-protected
+bundles (`pools.bundle`, `live::bundle`). The reason is revert protection: a
+round trip that loses the race to another searcher lands and fails for its fee
+over the TPU, while a one-transaction bundle lands whole or not at all. The
+guard decides each candidate before signing, from the leaders the tracker
+expects for the newest slot and then the next; the first one whose block engine
+takes a bundle decides it:
+
+- A **Jito** leader (`Ingress::takes_jito_bundles`) gets a system transfer to a
+  Jito tip account as the last instruction, so only a bundle whose swaps both
+  ran pays it, and `SubmissionContext::only_route` is `jito_bundle`.
+- A **Harmonic** leader, when the delivery opts in (`pools.bundle.harmonic`,
+  `Ingress::takes_harmonic_bundles`), gets no transfer: Harmonic's auction
+  values what goes to the validator, so its tip is the priority fee
+  ([Harmonic's searcher docs](https://docs.harmonic.gg/searchers/harmonic-bundles)).
+  The guard sets `SubmissionContext::priority_tip_lamports`, grows the priority
+  and fee bounds by the tip, and pins `harmonic_bundle`. Once simulation sets
+  the compute limit, the send raises the price so the priority fee pays at
+  least the tip (`tx::price_for_priority_fee`), within the grown cap.
+- A **BAM** leader is treated like one that takes no bundle. The first version
+  counted BAM with Jito; none of the bundles sent for BAM leaders landed (RFD
+  0002), so it stopped.
+
+Every attempt of a tipped send takes its engine's route alone, past the
+delivery policy, and at most `sender::BUNDLE_ATTEMPTS_MAX` (3) times: a plain
+copy would land and fail, or pay the tip outside an auction, and an engine
+takes a resent bundle as the same one. A desk sends one bundle per
+opportunity: the same swaps within `BUNDLE_REPEAT_WITHIN` (2 s) are refused,
+as is a seventh bundle within a minute (`BUNDLES_PER_MINUTE_MAX`), before risk
+admission, so a refusal reserves nothing. Engines police revert rates and
+rate-limit unauthenticated senders, and one opportunity used to send two.
+Every bundle's exact message is simulated before it's signed, so one that
+would revert isn't sent. For any other leader no tip is built: the candidate is
+skipped (the default) or sent untipped over
 the usual plan. The tip is a share of what the quoted return clears above the
 input ceiling, the fee cost and the profit floor, converted at the priority
 configuration's native price ceiling and clamped to the configured bounds. It
@@ -227,16 +249,24 @@ up, before signing: the transaction, and so its bundle, then fails unless the
 return clears input, fees, floor and tip. The raise is written only over the
 threshold the guard matched, never lowers it, and must stay at or under the
 quoted return, else the candidate is refused.
-Risk admission reads the tip back from the signed message
+Risk admission reads a Jito tip back from the signed message
 (`bundle::declared_tip`: one transfer from the payer to a tip account, none
 through a lookup table) and reserves it with the fee against the same budgets.
 Settlement consumes it only if the transaction succeeded and the payer's
-native movement equals fee plus tip; expiry releases both. A bundle that
+native movement equals fee plus tip; expiry releases both. A Harmonic tip is
+part of the fee itself: reserved, capped by `transaction_fee_lamports_max` and
+settled as fee, so the payer's native movement is the network fee alone. A bundle that
 loses its auction never lands, so it has no receipt: the transport's expiry
 watch (`risk::expiry_watch`) proves it expired from finalized ancestry once
 its blockhash is past validity, and releases the reservation and the wallet
-lease without an operator. Without it, a lost bundle would lease its wallet
-until an operator proved it expired. That recovery now runs on its own task
+lease without an operator. A failed proof is retried from the same end slot,
+backing off in time only: a later end would move the scan away from the
+blockhash, past its 512-block reach, which is how the first version left a
+lost bundle to an operator after one transient RPC error. Without the watch, a
+lost bundle would lease its wallet until an operator proved it expired. A bundle
+an engine refuses (a 429 or another 4xx) is released the same way, minutes
+later, not at once: the engine received its bytes, and the authority releases
+a reservation only on proof that it can't land. That recovery now runs on its own task
 too: run inline on the strategies loop, its scan stalled every strategy ([contract](../../specs/contracts/live-execution.md#automatic-nonlanding-recovery)). Routed (propAMM)
 and inventory sends refuse tips: their receipt contracts allow the payer the
 network fee only. Each decision is logged with both leaders' ingress, and each
@@ -525,9 +555,13 @@ node behind the floor a bounded number of times and then fail, refuse an
 answer from an older bank, leave other commitments alone, and that a reading
 seat quotes on its reads rather than on the chain its sends go through.
 Bundle tests (`cargo test -p mtx-runtime --features live --lib -- bundle tip
-forced_route jito_bundle`) derive the tip accounts from the tip-payment program,
-give Jito and BAM leaders a tipped bundle only and every other or unknown leader
-no tip (skip or plain), refuse a tip that breaks the profit floor, size it on
+forced_route jito_bundle harmonic priority`) derive the tip accounts from the
+tip-payment program, give a Jito leader a tipped bundle only, an opted-in
+Harmonic leader a priority-fee bundle with no transfer and a raised exit
+threshold, BAM and every other or unknown leader no tip (skip or plain), prefer
+the newest slot's leader, price a priority tip over the simulated limit within
+its cap, reserve and settle it as fee on success and failure, cap a bundle's
+attempts and refuse a repeat or a desk's seventh bundle in a minute, refuse a tip that breaks the profit floor, size it on
 the quoted surplus above the floor, raise the exit's threshold by its cost on
 both swap programs (never lower it, never past the quote, never tip without
 the raise), keep every
@@ -535,10 +569,12 @@ attempt of a forced route off hedges and retries, refuse `jito_bundle` in a
 plan, and reserve a tip with its fee, consume it only on success, refuse a
 receipt whose native movement disagrees, and release it on expiry. They don't
 show that a bundle lands on mainnet or pays for itself. The expiry watch's
-tests (`cargo test -p mtx-runtime --features live --lib risk::tests::the_`)
-release a never-landed reservation only after its blockhash expired and the
-proof's age is reached, never hold the authority, and leave a landed or
-out-of-reach transaction pending.
+tests (`cargo test -p mtx-runtime --features live --lib risk::tests`) release a
+never-landed reservation only after its blockhash expired and the proof's age
+is reached, never hold the authority, leave a landed or out-of-reach
+transaction pending, retry a failed proof from the same end while finalized
+slots race ahead, end a late watch's proof near the expiry, and leave five
+failed tries to an operator.
 
 ## Trade-offs and evolution
 

@@ -109,3 +109,20 @@ BAM note above (only BAM batches execute while connected). Counting
 `bundle delivery decision` and `a send's landing` lines by ingress settles it;
 if BAM leaders never land a bundle, `takes_jito_bundles` should drop BAM.
 
+
+2026-12-09: Over a day of one mainnet round-trip desk's sends, 6 tipped
+one-transaction bundles were admitted and none landed: 4 decided for BAM
+leaders and 2 for Jito leaders, with tips from 4,080 to 200,000 lamports.
+Every one was accepted by Jito's block engine and then expired. Six bundles
+don't measure Jito's landing rate, but four for four on BAM fits the note
+above: a BAM leader executes the BAM node's batches, not the block engine's
+bundles. `takes_jito_bundles` dropped BAM (ADR 0003); a BAM leader now gets
+no bundle until a different submission path to BAM is measured. The same
+day, 21 candidates were skipped because their leaders ran Harmonic or a native
+client. Harmonic's builder takes `sendBundle` on a public, rate-limited
+endpoint, with the tip paid as priority fee rather than a transfer
+([searcher docs](https://docs.harmonic.gg/searchers/harmonic-bundles)), so
+`pools.bundle.harmonic` sends Harmonic leaders a bundle of that shape. Open:
+whether Harmonic bundles land at a better rate, and the public tier's limits.
+The same `bundle delivery decision` and `a send's landing` lines, by
+ingress, will show it.
