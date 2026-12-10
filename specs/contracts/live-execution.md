@@ -418,6 +418,11 @@ Asset deltas use signed decimal strings in integer token units. Native deltas
 include network fees. They are not a valuation or realized profit calculation.
 At most eight asset flows are returned; `flows_complete` declares truncation.
 
+A record carries `role`: absent for a trade, `"funding"` for what deployment
+setup sent to fund the wallet. Results count funding as capital, never profit
+([results in the settlement asset](../../docs/adr/0003-strategy-lifecycle.md#results-in-the-settlement-asset)).
+Records from runtimes before roles carry none.
+
 ## Market preparation observations
 
 `mtx_core::preparation` contains pure, bounded background analytics. A caller

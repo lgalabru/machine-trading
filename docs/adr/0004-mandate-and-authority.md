@@ -1,7 +1,7 @@
 # ADR 0004: Mandate and execution authority
 
 Status: accepted · Living design
-Updated: 2026-12-05
+Updated: 2026-12-10
 
 ## Context
 
@@ -34,6 +34,20 @@ refuses live startup/admission. A finalized failed transaction still consumes
 fees. Receipt uncertainty retains the reservation. The
 [strategy lifecycle](0003-strategy-lifecycle.md) owns operational recovery and
 explains why a restart cannot replenish budgets.
+
+### Which value the drawdown limit reads
+
+`max_drawdown_usd` bounds a loss, so it must read the strategy's results, not
+its wallet's price. A perp strategy's desk reports the drawdown of its marked
+account value, and the enforcer reads that. A strategy on pools that settles
+in one asset is held to it on its **net result in that asset** (trading minus
+failure costs, from exact execution flows), valued in USD at the step's mark
+for SOL and at par for USDC and USDT. Funding conversions are capital and a
+move in the settlement asset's own price is not the strategy's loss, so
+neither counts. A settlement asset the runtime has no trusted price for is not
+held to the limit from results; the mandate's other limits and the fee
+budgets still apply. The fields and their computation are in the
+[strategy lifecycle](0003-strategy-lifecycle.md#results-in-the-settlement-asset).
 
 ## Extension rules
 

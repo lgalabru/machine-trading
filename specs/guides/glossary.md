@@ -129,6 +129,22 @@ Profit and loss: what a position has made or lost. Unrealized PnL is what it
 would make if closed at the current price; realized PnL is what closed
 trades actually made.
 
+A live strategy that settles in one asset reports its PnL in that asset: its
+**trading** result (what its own landed transactions made, fees and tips
+included), minus its **failure costs** (fees of transactions that failed),
+gives its **net**. Money put in to fund it is **capital**, never profit, and
+anything it holds besides the settlement asset is **leftover inventory**,
+reported apart.
+
+### Settlement asset
+
+Also: numeraire
+
+The asset a strategy measures what it made in: wrapped SOL for a round trip
+that starts and ends in SOL, USDC for one in dollars. Its results are counted
+in that asset's units from the transactions themselves, not from a USD price
+of the whole wallet.
+
 ### Base and quote
 
 Also: base asset, quote asset, base token, quote token, pair, trading pair
@@ -765,7 +781,10 @@ liquidate it.
 Also: max_drawdown_usd
 
 The most, in USD, an account's value may fall below its running peak:
-`max_drawdown_usd`. It covers the whole account.
+`max_drawdown_usd`. It covers the whole account. For a live strategy that
+settles in one [asset](#settlement-asset), it covers the strategy's net
+result in that asset instead, so funding it or a move in that asset's price
+doesn't count as a loss.
 
 ### Sides
 

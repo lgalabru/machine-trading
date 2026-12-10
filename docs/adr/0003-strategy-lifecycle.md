@@ -83,6 +83,51 @@ recovery intent. An explicit atomic pool round trip is not generic permission
 to route arbitrary swaps. Economic receipts retain unknown classification
 instead of inventing profit, rent or costs.
 
+## Results in the settlement asset
+
+A strategy that settles in one asset is measured in that asset, not in its
+wallet's USD marks. The asset is its round trip's `settlement_mint` (USDC for
+the first profile, which names none), or else its mandate's inventory
+`numeraire`. A strategy with neither keeps the USD view only.
+
+`status` reports `results` (`mtx_core::results::Results`) beside the old
+`position`, `pnl` and `drawdown`, which stay for compatibility as **marks**.
+They come from the desk and value the whole wallet in USD, so a funding swap,
+or a move in the settlement asset's own price, shows in them. `results` comes
+from the risk authority's exact per-execution flows (`execution::Record`):
+
+| Field | What it counts |
+| --- | --- |
+| `capital` | the settlement-asset change of **funding** executions, their fees included: never profit |
+| `trading` | the settlement-asset change of landed **trade** executions; with SOL settlement it already carries their fees and tips |
+| `failure_cost_lamports` | network fees of trades that failed on chain, or expired after paying |
+| `net`, `peak_net`, `drawdown` | `trading − failure costs` (SOL settlement), its running peak in execution order, and how far below it `net` stands |
+| `landed`, `failed`, `lost`, `pending`, `funding` | counts; `lost` is sent but never landed (a lost bundle auction), at no cost |
+| `holding`, `leftover` | the settlement asset held now (native and wrapped SOL together for SOL) and, apart, every other asset held, never added to trading |
+| `incomplete` | a record's flows were truncated, an outcome predates classification, or the leftover list was cut: the figures are a lower bound |
+
+With SOL settlement, native lamports count as the settlement asset, so fees
+and tips are inside `trading` and `net`. With token settlement (USDC), fees
+are lamports and stay beside the token figures; `net` is then `trading`
+alone.
+
+**Funding.** Every reservation carries a role: `trade` or `funding`. Setup's
+guarded transport (`GuardedChain::for_funding`) marks what it sends as
+funding; the role is journaled with the reservation and copied to the
+execution record. Records written before roles existed carry no role: one
+that finalized in the slot the setup ledger last finalized in counts as
+funding, so a deployment's last conversion never reads as profit. Older
+funding conversions of the same wallet can't be told apart and would count
+as trading; `incomplete` does not flag them.
+
+**Drawdown limit.** A strategy on pools that settles in one asset is held to
+its mandate's `max_drawdown_usd` on `results.drawdown`, valued in USD at the
+step's mark for SOL and at par for USDC and USDT. Its wallet's USD marks no
+longer feed the enforcer: a funding swap or a fall in SOL is not a loss of
+the strategy's. Any other settlement asset has no price the runtime trusts,
+so the limit doesn't apply to it from results; a perp strategy keeps the
+desk's marked drawdown ([ADR 0004](0004-mandate-and-authority.md)).
+
 ## Leader observations and client behavior
 
 The shared TPU transport owns a background discovery task independent of
@@ -552,6 +597,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | Durable risk and receipt storage | [`risk`](../../crates/runtime/src/live/risk/mod.rs), [`store`](../../crates/runtime/src/live/risk/store.rs) |
 | Inventory transitions | [`inventory_cycle`](../../crates/core/src/inventory_cycle/mod.rs) |
 | Exact setup/recovery interfaces | [Execution contracts](../../specs/contracts/live-execution.md) |
+- Results in the settlement asset: [`results.rs`](../../crates/core/src/results.rs) computes them, the risk authority's [`execution.rs`](../../crates/runtime/src/live/risk/execution.rs) serves them from its records (`Authority::results`), and [`strategies.rs`](../../crates/runtime/src/live/strategies.rs) puts them in `status` and holds a pool strategy to its drawdown limit on them.
 
 ## Verification
 
@@ -601,6 +647,8 @@ is reached, never hold the authority, leave a landed or out-of-reach
 transaction pending, retry a failed proof from the same end while finalized
 slots race ahead, end a late watch's proof near the expiry, and leave five
 failed tries to an operator.
+- `cargo test -p mtx-core results`: a setup swap counts as capital, a round trip's fee and tip in SOL, a reverted send as a failure cost, a lost bundle at no cost, leftover apart from trading, and drawdown on `net`.
+- `cargo test -p mtx-runtime --features live --lib a_funding_reservation`: a funding reservation keeps its role across a reopened journal; `-- settlement`: a pool strategy's drawdown in USD, and where its settlement asset comes from.
 
 ## Trade-offs and evolution
 

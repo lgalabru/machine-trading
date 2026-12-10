@@ -272,7 +272,12 @@ these holds:
 3. **Drawdown limit.** When the mandate sets `max_drawdown_usd`, the
    account's running peak value, from the start of the term, minus its
    current value exceeds it. Account value is measured as in
-   [Account value](#account-value).
+   [Account value](#account-value). A live strategy on pools that settles
+   in one asset is measured on its net result in that asset instead (what
+   its own executions made, minus failure costs), valued in USD at the
+   asset's mark, so funding conversions and the asset's own price don't
+   count; see the runtime's
+   [results in the settlement asset](../docs/adr/0003-strategy-lifecycle.md#results-in-the-settlement-asset).
 4. **Sides.** The account has a fill, or an open order, on a side its
    allowance does not list in `sides`.
 5. **Limit prices.** The account has a sell fill below the instrument's

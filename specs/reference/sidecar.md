@@ -453,6 +453,31 @@ the code, a person reads the error. A code a newer runtime adds reads as
   decide from what the runtime has; never resend blind. The desired state
   (`control.state`) is what the runtime restores after a restart.
 
+### What a strategy made
+
+`status` gives each strategy its desk's marks, `position`, `pnl` and
+`drawdown`, in USD: they value the whole wallet, so funding and the
+settlement asset's price move them. A strategy that settles in one asset (a
+round trip's `settlement_mint`, else its mandate's inventory numeraire) also
+gets `results`, from the risk authority's exact execution flows, in that
+asset's smallest units (decimal strings for the signed amounts):
+
+```json
+"results": {"mint": "So11111111111111111111111111111111111111112", "decimals": 9,
+  "capital": "399985000", "trading": "0", "failure_cost_lamports": 0,
+  "trade_fee_lamports": 0, "net": "0", "peak_net": "0", "drawdown": "0",
+  "landed": 0, "failed": 0, "lost": 0, "pending": 0, "funding": 1,
+  "holding": 425280627, "leftover": [{"mint": "EPjF…Dt1v", "atoms": 1321301}],
+  "incomplete": false}
+```
+
+`capital` is what funding moved in; `trading` is what its own landed
+executions made (fees and tips inside it for SOL); `net` subtracts failure
+costs; `leftover` lists every other asset held, never added to trading. A
+pool strategy with SOL or stablecoin settlement is held to its drawdown limit
+on `results.drawdown`, not on the marks. The full definition is in the
+[strategy lifecycle](../../docs/adr/0003-strategy-lifecycle.md#results-in-the-settlement-asset).
+
 ## What a sidecar can't do
 
 A sidecar does not receive the strategy's signing key or bypass transaction
