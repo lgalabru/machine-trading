@@ -256,7 +256,7 @@ pub fn validate_pools(pools: &[Pool], policy: &Policy) -> Result<Vec<Pubkey>, St
         {
             return Err("live round trip requires distinct pools".into());
         }
-        if !matches!(pool.program, Program::Whirlpool | Program::RaydiumClmm) {
+        if !has_completion_profile(pool.program) {
             return Err("live round trip pool program has no verified completion profile".into());
         }
         if pool.base.token_program != TOKEN_PROGRAM_ID
@@ -283,6 +283,41 @@ pub fn validate_pools(pools: &[Pool], policy: &Policy) -> Result<Vec<Pubkey>, St
     }
     assert!(route.len() + references == pools.len());
     Ok(route)
+}
+
+/// The programs whose host-built swaps the guard can verify: each fills its
+/// fixed amount entirely or reverts, and keeps its threshold at
+/// [`THRESHOLD_BYTES`].
+fn has_completion_profile(program: Program) -> bool {
+    matches!(
+        program,
+        Program::Whirlpool | Program::RaydiumClmm | Program::PumpSwap | Program::MeteoraDammV2
+    )
+}
+
+/// Where a DAMM v2 `swap2` keeps its mode, after the discriminator and the
+/// two amounts: 0 exact input, 1 partial fill, 2 exact output.
+const DAMM_MODE_BYTE: usize = 24;
+/// The `swap2` mode that may stop short: never accepted in a round trip.
+const DAMM_PARTIAL_FILL: u8 = 1;
+/// A PumpSwap v2 trade's data: discriminator, amount, threshold; it takes
+/// no price limit and a constant-product pool fills its amount or reverts.
+const PUMPSWAP_TRADE_BYTES: usize = 24;
+
+/// Whether `swap`, a leg's host-built swap on `program`, must fill its fixed
+/// amount entirely: a zero price limit on the CLMM `swap_v2` ABIs, a mode
+/// other than partial fill on DAMM v2, a PumpSwap v2 trade.
+fn fills_entirely(program: Program, swap: &Instruction) -> bool {
+    match program {
+        // Both swap_v2 ABIs place the u128 price limit after discriminator,
+        // amount and threshold. Zero requires full execution.
+        Program::Whirlpool | Program::RaydiumClmm => swap.data.get(24..40) == Some(&[0_u8; 16][..]),
+        Program::MeteoraDammV2 => swap
+            .data
+            .get(DAMM_MODE_BYTE)
+            .is_some_and(|mode| *mode != DAMM_PARTIAL_FILL),
+        Program::PumpSwap => swap.data.len() == PUMPSWAP_TRADE_BYTES,
+    }
 }
 
 fn is_sol_usdc(pool: &Pool) -> bool {
@@ -333,11 +368,9 @@ impl ExecutionGuard for Guard {
         if !order.accepts(quoted) {
             return Err("round trip quote past its own threshold".into());
         }
-        // Both supported swap_v2 ABIs place the u128 price limit after
-        // discriminator, amount and threshold. Zero requires full execution.
         let swap = &instructions[2];
-        if swap.data.get(24..40) != Some(&[0_u8; 16][..]) {
-            return Err("round trip requires zero protocol price limit".into());
+        if swap.program_id != pool.program.id() || !fills_entirely(pool.program, swap) {
+            return Err("round trip requires a swap that fills entirely".into());
         }
         let mut quotes = self.quotes.lock().expect("round trip quotes poisoned");
         if quotes.len() == QUOTES_MAX {
@@ -632,10 +665,8 @@ fn raise_threshold(
     expected: u64,
     raised: u64,
 ) -> SeatResult {
-    if !matches!(program, Program::Whirlpool | Program::RaydiumClmm)
-        || swap.program_id != program.id()
-    {
-        return Err("raising a threshold needs a host-built swap_v2".into());
+    if !has_completion_profile(program) || swap.program_id != program.id() {
+        return Err("raising a threshold needs a host-built swap".into());
     }
     if raised < expected {
         return Err("a minimum return is never lowered".into());
@@ -715,10 +746,15 @@ fn validate_plan(
 }
 
 fn route_bounds(first: &Quote, second: &Quote) -> Result<Bounds, &'static str> {
-    // Raydium rejects partial exact-input fills with a zero sqrt-price limit.
-    // Orca permits them at its extreme price boundary, so cannot close this profile.
-    if second.program != Program::RaydiumClmm {
-        return Err("round trip final leg requires Raydium full-input enforcement");
+    // Raydium rejects partial exact-input fills with a zero sqrt-price
+    // limit; DAMM v2 in exact-input mode and PumpSwap's sell fill their
+    // input or revert. Orca permits partial fills at its extreme price
+    // boundary, so cannot close this profile.
+    if !matches!(
+        second.program,
+        Program::RaydiumClmm | Program::MeteoraDammV2 | Program::PumpSwap
+    ) {
+        return Err("round trip final leg requires full-input enforcement");
     }
     if first.pool == second.pool {
         return Err("round trip must use distinct pools");
@@ -927,7 +963,15 @@ mod tests {
         assert!(validate_pools(&pools, &fixture().2).is_err());
         pools[2] = pool();
         pools[2].program = Program::MeteoraDammV2;
-        assert!(validate_pools(&pools, &fixture().2).is_err());
+        assert!(
+            validate_pools(&pools, &fixture().2).is_ok(),
+            "DAMM v2 fills entirely"
+        );
+        pools[2].program = Program::PumpSwap;
+        assert!(
+            validate_pools(&pools, &fixture().2).is_ok(),
+            "PumpSwap fills entirely"
+        );
         pools[2] = pool();
         pools[2].quote.token_program = Pubkey::new_unique();
         assert!(validate_pools(&pools, &fixture().2).is_err());
@@ -1360,5 +1404,91 @@ mod tests {
         assert_eq!(context.priority_fee_lamports_max, Some(80_000));
         assert_eq!(context.fee_lamports_max, Some(85_000));
         assert_eq!(context.only_route, None, "the strategy's usual routes");
+    }
+
+    fn swap_on(program: Program, data: Vec<u8>) -> Instruction {
+        Instruction {
+            program_id: program.id(),
+            accounts: vec![],
+            data,
+        }
+    }
+
+    #[test]
+    fn each_leg_program_proves_it_fills_entirely() {
+        let mut damm = swap_data(50, 100)[..24].to_vec();
+        damm.push(0);
+        assert!(fills_entirely(
+            Program::MeteoraDammV2,
+            &swap_on(Program::MeteoraDammV2, damm.clone())
+        ));
+        damm[DAMM_MODE_BYTE] = 2;
+        assert!(fills_entirely(
+            Program::MeteoraDammV2,
+            &swap_on(Program::MeteoraDammV2, damm.clone())
+        ));
+        damm[DAMM_MODE_BYTE] = DAMM_PARTIAL_FILL;
+        assert!(
+            !fills_entirely(
+                Program::MeteoraDammV2,
+                &swap_on(Program::MeteoraDammV2, damm)
+            ),
+            "partial fill"
+        );
+        let pump = swap_data(50, 100)[..24].to_vec();
+        assert!(fills_entirely(
+            Program::PumpSwap,
+            &swap_on(Program::PumpSwap, pump.clone())
+        ));
+        let mut longer = pump;
+        longer.push(1);
+        assert!(!fills_entirely(
+            Program::PumpSwap,
+            &swap_on(Program::PumpSwap, longer)
+        ));
+        let mut limited = swap_data(50, 100);
+        assert!(fills_entirely(
+            Program::RaydiumClmm,
+            &swap_on(Program::RaydiumClmm, limited.clone())
+        ));
+        limited[30] = 1;
+        assert!(
+            !fills_entirely(
+                Program::RaydiumClmm,
+                &swap_on(Program::RaydiumClmm, limited)
+            ),
+            "a price limit"
+        );
+    }
+
+    #[test]
+    fn pumpswap_and_damm_close_a_route_and_take_a_raised_minimum() {
+        let (_, mut quotes, _) = fixture();
+        for exit in [Program::PumpSwap, Program::MeteoraDammV2] {
+            quotes[1].program = exit;
+            assert!(
+                route_bounds(&quotes[0], &quotes[1]).is_ok(),
+                "{exit:?} exits"
+            );
+            let data = if exit == Program::PumpSwap {
+                swap_data(50, 103)[..24].to_vec()
+            } else {
+                let mut data = swap_data(50, 103)[..24].to_vec();
+                data.push(0);
+                data
+            };
+            let mut swap = swap_on(exit, data);
+            raise_threshold(&mut swap, exit, 103, 110).unwrap();
+            assert_eq!(&swap.data[THRESHOLD_BYTES], &110_u64.to_le_bytes());
+            assert!(
+                raise_threshold(&mut swap, exit, 110, 109).is_err(),
+                "never lowered"
+            );
+        }
+        quotes[1].program = Program::Whirlpool;
+        assert!(
+            route_bounds(&quotes[0], &quotes[1]).is_err(),
+            "Orca can stop short"
+        );
     }
 }
