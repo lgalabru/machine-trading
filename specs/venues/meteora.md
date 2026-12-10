@@ -48,6 +48,27 @@ concentrated pool's price through each quoted swap (`damm_v2::advance`); fee
 accrual and the dynamic fee's volatility tracker are not advanced, and a
 compounding pool is not predicted.
 
+## DLMM pairs
+
+`meteora-dlmm:amm:<PAIR>` names a DLMM pair (`LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`)
+by its address; its base is token X and its quote token Y. The
+`meteora-dlmm-venue` kit feature decodes the pair, its bin arrays and its
+bitmap extension, quotes exact input bin by bin with the base and variable
+fees, the volatility references' decay and the protocol share, and advances a
+pair through a quote; `meteora-dlmm` adds `swap2` with a minimum output and
+the walked bin arrays. It is an independent implementation from the
+program's IDL, matched to 96 mainnet swaps and 16 fork swaps to the atom (see
+the module documentation).
+
+Refused before signing: a fee collection mode other than the default, a pair
+not enabled or not yet activated, a bin on the path with limit orders open
+or being filled, a mint with a Token-2022 transfer fee or transfer hook, exact
+output and price-limited swaps. A swap needs the bin arrays it walks; the
+runtime reads three each side of the active one. The pending-intent registry
+decodes `swap`, `swap2` and the exact-out forms, with the same
+associated-token-account rule as DAMM v2 for direction, and the predictor
+advances a pair's bins and active id through each quoted swap.
+
 ## Holdings, fills and costs
 
 Holdings are wallet token balances, including inventory acquired elsewhere.

@@ -466,7 +466,9 @@ be replaced (`live::pending`, [RFD 0007](../rfd/0007-pending-intents.md),
    increase and decrease liquidity, v1 and v2, into liquidity changes),
    `PumpSwapPools` (PumpSwap `sell`, `buy`, `buy_exact_quote_in` and
    their v2 forms into swaps), `DammV2Pools` (Meteora DAMM v2 `swap` and
-   `swap2` from the payer's associated token accounts), `TokenTransfers` (SPL Token and Token-2022 `Transfer` and
+   `swap2` from the payer's associated token accounts), `DlmmPairs`
+   (Meteora DLMM `swap`, `swap2` and their exact-out forms, likewise),
+   `TokenTransfers` (SPL Token and Token-2022 `Transfer` and
    `TransferChecked`) and `PhoenixOrders` (Phoenix v1 swaps, limit and
    post-only orders, and cancel-all, from the order packet's leading
    fields). A read decodes at most `PENDING_INTENTS_PER_READ_MAX` intents.

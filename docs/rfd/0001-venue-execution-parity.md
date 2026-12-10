@@ -42,6 +42,14 @@ Private operator identities and capital allocations must not enter fixtures.
 
 ## What we learned
 
+2026-12-10: Meteora DLMM has an independent kit adapter and runtime pool seat,
+from the program's IDL and observed behaviour. 96 mainnet swaps quoted from the
+pair's state read just before them matched to the atom, across bins, variable
+fees, every volatility branch and both directions; 16 fork swaps built by the
+adapter moved exactly the quoted amounts and left bins as predicted, with
+one-atom-tighter minimums refused. Limit-order bins, other fee collection modes
+and transfer-fee or hook mints are refused.
+
 2026-12-10: PumpSwap has a kit adapter (`mtx_kit::protocols::pumpswap`) and
 runtime pool seat. Quotes matched 60 mainnet trades to the atom from their
 own events, and 20 v2 trades built by the adapter on a Surfpool fork moved
