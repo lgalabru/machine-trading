@@ -270,8 +270,8 @@ impl Authority {
     }
 }
 impl Authority {
-    /// End `wallet`'s run once it can admit nothing more, so a strategy
-    /// with other limits may start a new one on the same wallet. Its
+    /// End `wallet`'s run, so a strategy with other limits may start a new
+    /// one on the same wallet. Its
     /// records, fees and accounting stay; only the run's window and
     /// submission count go.
     pub fn end_run(
@@ -302,7 +302,6 @@ impl Authority {
 
 impl super::State {
     pub(super) fn apply_run_end(&mut self, wallet: &str, now_ms: u64) -> Result<(), String> {
-        use mtx_core::roundtrip::RunPhase;
         if !self.portfolio.is_held()
             || self.portfolio.pending_count() != 0
             || self
@@ -315,14 +314,13 @@ impl super::State {
         if self.accounting.summary().ambiguous_accounts != 0 {
             return Err("ending a run requires reconciled accounting".into());
         }
-        let run = self
-            .roundtrip_runs
+        // An open window may end too: it forfeits what's left of the window,
+        // and the new run's limits are the operator's, as after an exhausted
+        // one. Its status still has to read, so a corrupt run can't end.
+        self.roundtrip_runs
             .get(wallet)
-            .ok_or("wallet has no round-trip run to end")?;
-        match run.status(now_ms)?.phase {
-            RunPhase::Expired | RunPhase::SubmissionLimit => {}
-            RunPhase::WindowOpen => return Err("only an expired or exhausted run can end".into()),
-        }
+            .ok_or("wallet has no round-trip run to end")?
+            .status(now_ms)?;
         self.roundtrip_runs.remove(wallet);
         Ok(())
     }
@@ -514,10 +512,6 @@ mod renewal_tests {
             );
             ledger.reconcile(signature, 3).unwrap();
             let sequence = ledger.state.sequence;
-            assert!(
-                ledger.end_run(sequence, wallet, expired - 1).is_err(),
-                "an open window keeps its run"
-            );
             assert!(
                 ledger.end_run(sequence - 1, wallet, expired).is_err(),
                 "stale sequence"

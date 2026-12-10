@@ -160,9 +160,8 @@ pub enum Command {
         expected_sequence: u64,
         duration_ms: u64,
     },
-    /// End a wallet's round-trip run once its window expired or its
-    /// submissions ran out, so its next admission starts a new run under
-    /// the limits its strategy brings. Requires held, reconciled state and
+    /// End a wallet's round-trip run, open or not, so its next admission
+    /// starts a new run under the limits its strategy brings. Requires held, reconciled state and
     /// the exact sequence.
     RiskEndRun {
         wallet: String,

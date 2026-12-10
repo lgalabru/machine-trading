@@ -63,8 +63,8 @@ deshred transaction ─► decoded pending swap ─► predicted pool states
    sends where no leader takes bundles over the usual leader-aware routes,
    the tip paid as priority fee and the exit's minimum return raised by
    it. A lost race reverts for its fee; a win pays the tip from profit.
-3. **Run end (adopted).** `risk_end_run` ends an expired or exhausted
-   round-trip run so a wallet can take a strategy with other limits.
+3. **Run end (adopted).** `risk_end_run` ends a wallet's round-trip run
+   so it can take a strategy with other limits.
 4. **Predicted-state execution (open).** Acting in the trigger's slot means
    quoting the exit on the state *after* the pending swap. Today the
    seat's pre-send check and simulation read the bank before it, so they

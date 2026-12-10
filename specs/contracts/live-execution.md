@@ -119,12 +119,12 @@ count cannot be renewed. A renewal changes only the time window; initial
 start time, policy, lifetime submission count, fees and receipt history remain.
 The authority remains held until an explicit `risk_hold { held: false }`.
 
-`risk_end_run { wallet, expected_sequence }` ends a wallet's run once its
-window expired or its submissions ran out, under the same preconditions
+`risk_end_run { wallet, expected_sequence }` ends a wallet's run, with its
+window open or not, under the same preconditions
 (held, reconciled, no pending receipts, exact sequence). It removes only the
 run: records, fees and accounting history stay. The wallet's next admission
 starts a new run under the limits its strategy registers, which may differ
-from the ended run's. A run with an open window can't be ended.
+from the ended run's. Ending an open run forfeits the rest of its window.
 
 `risk_status.monitoring.roundtrip_runs` reports each wallet's initial start,
 current deadline, lifetime submissions, maximum and window phase. An open
