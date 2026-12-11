@@ -988,6 +988,48 @@ impl State {
     }
 }
 
+/// The tick arrays a Raydium CLMM swap carries: those its quote walked,
+/// then the next loaded one past them in the swap's direction, so a pool
+/// that moved a little further since the quote doesn't run the swap out of
+/// arrays (`NotEnoughTickArrayAccount`). A swap paying the base (token 0)
+/// lowers the price, into arrays starting lower.
+fn with_next_tick_array(
+    pool: &Pubkey,
+    walked: &[Pubkey],
+    loaded: &[clmm::TickArray],
+    direction: Direction,
+) -> Vec<Pubkey> {
+    let starts: Vec<i32> = loaded
+        .iter()
+        .filter(|array| {
+            walked.contains(&clmm::ix::tick_array_address(pool, array.start_tick_index))
+        })
+        .map(|array| array.start_tick_index)
+        .collect();
+    let mut out = walked.to_vec();
+    let next = match direction {
+        Direction::BaseIn => starts.iter().min().and_then(|edge| {
+            loaded
+                .iter()
+                .map(|a| a.start_tick_index)
+                .filter(|start| start < edge)
+                .max()
+        }),
+        Direction::QuoteIn => starts.iter().max().and_then(|edge| {
+            loaded
+                .iter()
+                .map(|a| a.start_tick_index)
+                .filter(|start| start > edge)
+                .min()
+        }),
+    };
+    if let Some(start) = next {
+        out.push(clmm::ix::tick_array_address(pool, start));
+    }
+    assert!(out.len() <= walked.len() + 1, "at most one array more");
+    out
+}
+
 fn whirlpool_direction(direction: Direction) -> whirlpool::SwapDirection {
     match direction {
         Direction::BaseIn => whirlpool::SwapDirection::AToB,
@@ -2042,12 +2084,19 @@ impl PoolSeat {
             State::RaydiumClmm {
                 pool: decoded,
                 extension,
+                tick_arrays: loaded,
                 ..
             } => {
                 let programs = clmm::ix::MintPrograms {
                     token_0: pool.base.token_program,
                     token_1: pool.quote.token_program,
                 };
+                let tick_arrays = with_next_tick_array(
+                    &pool.address,
+                    &quoted.tick_arrays,
+                    loaded,
+                    order.direction,
+                );
                 let extension_address = clmm::ix::bitmap_extension_address(&pool.address);
                 let args = clmm::ix::SwapV2Args {
                     direction: clmm_direction(order.direction),
@@ -2064,7 +2113,7 @@ impl PoolSeat {
                     decoded,
                     &programs,
                     extension.is_some().then_some(&extension_address),
-                    &quoted.tick_arrays,
+                    &tick_arrays,
                     &args,
                 ));
                 Ok(out)
@@ -2370,6 +2419,58 @@ pub(crate) mod tests {
     #[derive(serde::Deserialize)]
     struct FixtureAccount {
         data: String,
+    }
+
+    /// A Raydium swap carries one loaded tick array past those its quote
+    /// walked, in its own direction, and never reorders the walked ones.
+    #[tokio::test]
+    async fn a_raydium_swap_carries_the_next_tick_array_in_its_direction() {
+        let (chain, instrument) = chain_of(RAYDIUM.0, RAYDIUM.1);
+        let pool = Pool::read(&*chain, &instrument).await.expect("pool");
+        let state = State::read(&*chain, &pool).await.expect("state");
+        let State::RaydiumClmm {
+            tick_arrays: loaded,
+            ..
+        } = &state
+        else {
+            unreachable!("a Raydium fixture")
+        };
+        for direction in [Direction::BaseIn, Direction::QuoteIn] {
+            let quoted = state
+                .quote(&pool.address, direction, Mode::ExactIn, 1_000)
+                .expect("a small swap");
+            let carried =
+                super::with_next_tick_array(&pool.address, &quoted.tick_arrays, loaded, direction);
+            assert_eq!(
+                &carried[..quoted.tick_arrays.len()],
+                quoted.tick_arrays.as_slice()
+            );
+            assert!(
+                carried.len() <= quoted.tick_arrays.len() + 1,
+                "one more at most"
+            );
+            if let Some(extra) = carried.get(quoted.tick_arrays.len()) {
+                let start_of = |address: &Pubkey| {
+                    loaded
+                        .iter()
+                        .map(|a| a.start_tick_index)
+                        .find(|start| {
+                            clmm::ix::tick_array_address(&pool.address, *start) == *address
+                        })
+                        .expect("a loaded array")
+                };
+                let walked: Vec<i32> = quoted.tick_arrays.iter().map(start_of).collect();
+                let extra = start_of(extra);
+                match direction {
+                    Direction::BaseIn => {
+                        assert!(walked.iter().all(|w| extra < *w), "lower for a sell")
+                    }
+                    Direction::QuoteIn => {
+                        assert!(walked.iter().all(|w| extra > *w), "higher for a buy")
+                    }
+                }
+            }
+        }
     }
 
     /// A chain holding one of the kit's mainnet fixtures (the pool and its
