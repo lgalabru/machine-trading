@@ -170,6 +170,10 @@ pub struct Watchlist {
     tokens: HashMap<Pubkey, WatchedToken>,
     /// Each watched pool's token.
     pools: HashMap<Pubkey, Pubkey>,
+    /// Each watched pool's state accounts (the pool and its two vaults),
+    /// with the pool they belong to: what an unmodelled instruction must
+    /// name to move a watched pool.
+    states: HashMap<Pubkey, Pubkey>,
 }
 
 impl Watchlist {
@@ -188,6 +192,30 @@ impl Watchlist {
 
     pub fn pools(&self) -> usize {
         self.pools.len()
+    }
+
+    /// The watched pool `account` is a state account of (the pool itself or
+    /// one of its vaults), if any.
+    pub fn pool_of_state(&self, account: &Pubkey) -> Option<&Pubkey> {
+        self.states.get(account)
+    }
+
+    fn insert_states(&mut self, pool: &Pool) {
+        for account in [pool.address, pool.base.vault, pool.quote.vault] {
+            self.states.insert(account, pool.address);
+        }
+        assert!(
+            self.states.len() <= 3 * self.pools.len(),
+            "three state accounts a pool at most"
+        );
+    }
+
+    fn remove_states(&mut self, pool: &Pool) {
+        for account in [pool.address, pool.base.vault, pool.quote.vault] {
+            if self.states.get(&account) == Some(&pool.address) {
+                self.states.remove(&account);
+            }
+        }
     }
 }
 
@@ -423,6 +451,7 @@ impl Discovery {
         for pool in &pools {
             self.watch.add(pool.address)?;
             list.pools.insert(pool.address, token);
+            list.insert_states(pool);
         }
         list.tokens.insert(
             token,
@@ -471,6 +500,7 @@ fn unwatch(list: &mut Watchlist, watch: &dyn Watching, token: &Pubkey) {
         for pool in &watched.pools {
             watch.remove(&pool.address);
             list.pools.remove(&pool.address);
+            list.remove_states(pool);
         }
     }
 }
@@ -553,6 +583,7 @@ mod tests {
             candidates_per_slot_max: 32,
             blockhash: Default::default(),
             unmodelled_triggers: Default::default(),
+            trigger_reliability: Default::default(),
         }
     }
 

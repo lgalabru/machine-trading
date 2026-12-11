@@ -27,7 +27,7 @@ use std::{
 use mtx_core::{
     feed::DeshredTransaction,
     pending::{Intent, Pending, Swap},
-    reactive::ReactiveSpec,
+    reactive::{ReactiveSpec, UnmodelledTriggers},
     roundtrip::{Bounds, Policy},
 };
 use mtx_kit::chain::{
@@ -135,22 +135,106 @@ impl SlotSwaps {
     }
 }
 
-/// Whether `transaction` calls a program at top level that neither decoded
-/// into one of `decoded` (its instructions' indexes) nor is harmless.
-fn has_unmodelled_legs(transaction: &DeshredTransaction, decoded: &[u8]) -> bool {
-    transaction
-        .instructions
-        .iter()
-        .enumerate()
-        .any(|(at, instruction)| {
-            let decoded_here = u8::try_from(at).is_ok_and(|at| decoded.contains(&at));
-            let program = transaction
-                .account_keys
-                .get(usize::from(instruction.program))
-                .map(|key| Pubkey::new_from_array(*key));
-            !decoded_here && program.is_none_or(|program| !HARMLESS_PROGRAMS.contains(&program))
-        })
+/// What a trigger's legs that no decoder models can do to the watched
+/// pools ([`mtx_core::reactive::UnmodelledTriggers`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Unmodelled {
+    /// Every leg decoded or harmless.
+    None,
+    /// Legs of these programs, naming no watched pool's state account.
+    Disjoint(Vec<Pubkey>),
+    /// A leg of `program` names a watched pool's state account.
+    Names { program: Pubkey, account: Pubkey },
+    /// A leg indexes keys the transaction doesn't carry (an address lookup
+    /// table the host didn't resolve): it could name anything.
+    Unresolved,
 }
+
+/// Distinct unmodelled programs kept for a trigger's evidence at most.
+const UNMODELLED_PROGRAMS_MAX: usize = 8;
+
+/// What `transaction`'s top-level instructions that neither decoded into
+/// one of `decoded` (their indexes) nor call a harmless program can touch:
+/// `is_state` says whether an account is a watched pool's state account. A
+/// program sees only the accounts its instruction names, and so do the
+/// programs it calls, so an instruction naming none can't move a pool.
+fn unmodelled_legs(
+    transaction: &DeshredTransaction,
+    decoded: &[u8],
+    is_state: impl Fn(&Pubkey) -> bool,
+) -> Unmodelled {
+    let key = |index: u8| {
+        transaction
+            .account_keys
+            .get(usize::from(index))
+            .map(|key| Pubkey::new_from_array(*key))
+    };
+    let mut programs = Vec::new();
+    for (at, instruction) in transaction.instructions.iter().enumerate() {
+        let decoded_here = u8::try_from(at).is_ok_and(|at| decoded.contains(&at));
+        if decoded_here {
+            continue;
+        }
+        let Some(program) = key(instruction.program) else {
+            return Unmodelled::Unresolved;
+        };
+        if HARMLESS_PROGRAMS.contains(&program) {
+            continue;
+        }
+        for index in &instruction.accounts {
+            let Some(account) = key(*index) else {
+                return Unmodelled::Unresolved;
+            };
+            if is_state(&account) {
+                return Unmodelled::Names { program, account };
+            }
+        }
+        if !programs.contains(&program) && programs.len() < UNMODELLED_PROGRAMS_MAX {
+            programs.push(program);
+        }
+    }
+    assert!(
+        programs.len() <= UNMODELLED_PROGRAMS_MAX,
+        "bounded evidence"
+    );
+    if programs.is_empty() {
+        Unmodelled::None
+    } else {
+        Unmodelled::Disjoint(programs)
+    }
+}
+
+/// Why a trigger's unmodelled legs leave it, under `policy`, if they do.
+fn refusal_for(policy: UnmodelledTriggers, legs: &Unmodelled) -> Option<String> {
+    match (policy, legs) {
+        (_, Unmodelled::None) | (UnmodelledTriggers::IgnoreAll, _) => None,
+        (UnmodelledTriggers::Refuse, _) => {
+            Some("the trigger calls a program no decoder models".to_string())
+        }
+        (UnmodelledTriggers::IgnoreDisjoint, Unmodelled::Disjoint(_)) => None,
+        (UnmodelledTriggers::IgnoreDisjoint, Unmodelled::Names { program, account }) => Some(
+            format!("an unmodelled instruction of {program} names a watched pool's {account}"),
+        ),
+        (UnmodelledTriggers::IgnoreDisjoint, Unmodelled::Unresolved) => {
+            Some("an unmodelled instruction's accounts aren't resolved".to_string())
+        }
+    }
+}
+
+/// A trigger's kind for its landing rate: every program its transaction
+/// calls at top level but the harmless ones.
+fn kind_of(transaction: &DeshredTransaction) -> super::reliability::Kind {
+    super::reliability::Kind::of(transaction.instructions.iter().filter_map(|instruction| {
+        transaction
+            .account_keys
+            .get(usize::from(instruction.program))
+            .map(|key| Pubkey::new_from_array(*key))
+            .filter(|program| !HARMLESS_PROGRAMS.contains(program))
+    }))
+}
+
+/// Each desk's name for its outcome asks ([`super::outcomes::Asker`]).
+static ASKERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 /// What the desk of one strategy needs.
 pub struct Config {
@@ -301,6 +385,9 @@ struct Tally {
     /// Cycles sent, and cycles not sent (bounds, admission, build).
     sent: u64,
     not_sent: u64,
+    /// Asked-about triggers reported landed, and reverted.
+    landed: u64,
+    reverted: u64,
     /// The other refusals by the start of their reason, digits dropped.
     reasons: std::collections::BTreeMap<String, u64>,
 }
@@ -343,6 +430,9 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
     };
     let signer = config.keypair.pubkey();
     let mut history = SlotSwaps::default();
+    let asker = ASKERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let reliability_spec = config.spec.trigger_reliability;
+    let mut reliability = super::reliability::Reliability::new(reliability_spec.prior_success_bps);
     // Its own receiver: the pending-intent waker takes `arrival`'s permits.
     let mut pushed = config.watch.deshreds.subscribe();
     loop {
@@ -356,7 +446,9 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             Some(true) => {}
         }
         if tallied_at.elapsed() >= EVICT_EVERY {
+            let (kinds, awaited) = reliability.sizes();
             tracing::info!(strategy = %config.name, swaps = tally.swaps, over_budget = tally.over_budget,
+                kinds, awaited, outcomes_landed = tally.landed, outcomes_reverted = tally.reverted,
                 no_cycle = tally.no_cycle, under_floor = tally.under_floor, refused = tally.refused,
                 sent = tally.sent, not_sent = tally.not_sent, reasons = ?tally.reasons,
                 "reactive desk minute");
@@ -365,6 +457,12 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
         }
         if arrived.is_err() && cursor.is_some() {
             continue;
+        }
+        let outcomes = config.watch.outcomes.take(asker);
+        tally.landed += outcomes.iter().filter(|(_, landed)| *landed).count() as u64;
+        tally.reverted += outcomes.iter().filter(|(_, landed)| !*landed).count() as u64;
+        for signature in reliability.absorb(&outcomes, Instant::now()) {
+            config.watch.outcomes.forget(&signature);
         }
         let (read, next) = config.watch.deshreds.since(cursor);
         cursor = Some(next);
@@ -397,19 +495,26 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             }
             let slot = transaction.slot;
             let decoded: Vec<u8> = intents.iter().map(|p| p.instruction).collect();
-            let unmodelled = has_unmodelled_legs(transaction, &decoded);
-            let watched = {
+            let kind = kind_of(transaction);
+            let landing_bps = reliability.estimate(kind);
+            let (watched, legs) = {
                 let list = list.read().expect("watch list never poisoned");
-                swaps.iter().find_map(|(p, swap)| {
+                let watched = swaps.iter().find_map(|(p, swap)| {
                     let pool = Pubkey::new_from_array(swap.pool);
                     list.token_of(&pool).map(|token| (*p, pool, token.clone()))
-                })
+                });
+                let legs = unmodelled_legs(transaction, &decoded, |account| {
+                    list.pool_of_state(account).is_some()
+                });
+                (watched, legs)
             };
+            let refusal = refusal_for(config.spec.unmodelled_triggers, &legs);
             // What ran ahead of it in its slot, then it: a transaction whose
-            // legs can't all be modelled may revert, so it isn't counted as
-            // having moved a pool for later triggers.
+            // unmodelled legs may move a pool, or of a kind that seldom
+            // lands, isn't counted as having moved its pools for later
+            // triggers.
             let ahead: Vec<Swap> = history.of(slot).to_vec();
-            if !unmodelled {
+            if refusal.is_none() && landing_bps >= reliability_spec.success_bps_min {
                 history.push(slot, swaps.iter().map(|(_, swap)| *swap));
             }
             let Some((pending, pool, token)) = watched else {
@@ -420,8 +525,20 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             }
             acted_on += 1;
             tally.swaps += 1;
-            if unmodelled && config.spec.unmodelled_triggers.is_refuse() {
-                tally.refusal("the trigger calls a program no decoder models");
+            // Its outcome teaches its kind's landing rate, acted on or not.
+            if config.watch.outcomes.ask(asker, transaction.signature)
+                && !reliability.wait(transaction.signature, kind, Instant::now())
+            {
+                config.watch.outcomes.forget(&transaction.signature);
+            }
+            if let Some(reason) = refusal {
+                tally.refusal(&reason);
+                continue;
+            }
+            if landing_bps < reliability_spec.success_bps_min {
+                tally.refusal(&format!(
+                    "the trigger's kind lands {landing_bps} bps, under the threshold"
+                ));
                 continue;
             }
             if !budget.candidate(slot, &config.spec) {
@@ -459,10 +576,28 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
                 },
                 &mut timeline,
             )
-            .await;
+            .await
+            .and_then(|decision| {
+                let cost = BASE_FEE_LAMPORTS + decision.bid_lamports;
+                if reliability_spec.worth(landing_bps, decision.cycle.gross(), cost) {
+                    Ok(decision)
+                } else {
+                    Err(format!(
+                        "expected value negative at the trigger's landing rate of {landing_bps} bps"
+                    ))
+                }
+            });
             if let Err(reason) = &decision {
                 tally.refusal(reason);
             }
+            let evidence = Evidence {
+                landing_bps,
+                legs_applied: own.len(),
+                ignored: match &legs {
+                    Unmodelled::Disjoint(programs) => programs.clone(),
+                    _ => Vec::new(),
+                },
+            };
             match act(
                 &config,
                 &mut budget,
@@ -470,6 +605,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
                 token.mint,
                 decision,
                 timeline,
+                evidence,
             )
             .await
             {
@@ -710,6 +846,16 @@ fn slippage_bounds(input: u64, quoted_return: u64, kept: u64, budget: u64) -> (u
     (input_max, return_min)
 }
 
+/// What a decision was made on, for its evidence.
+struct Evidence {
+    /// The trigger's kind's landing rate, in bps.
+    landing_bps: u32,
+    /// The trigger's legs on the token's pools that were applied.
+    legs_applied: usize,
+    /// Unmodelled programs its transaction calls, ignored as disjoint.
+    ignored: Vec<Pubkey>,
+}
+
 /// What became of a decision.
 enum Acted {
     Refused,
@@ -725,6 +871,7 @@ async fn act(
     token: Pubkey,
     decision: Result<Decision, String>,
     mut timeline: Timeline,
+    evidence: Evidence,
 ) -> Acted {
     let seen_at = timeline.woke;
     let trigger = solana_transaction::Signature::from(pending.signature).to_string();
@@ -791,7 +938,10 @@ async fn act(
         bid_lamports = decision.bid_lamports, available = decision.available,
         bank_slot = decision.bank_slot, applied = decision.applied,
         feed_slot = leaders.as_ref().map(|l| l.feed_slot), current_ingress = current,
-        next_ingress = next, decided_us, send_us, outcome, "reactive cycle");
+        next_ingress = next, decided_us, send_us, outcome,
+        landing_bps = evidence.landing_bps, legs_applied = evidence.legs_applied,
+        ignored_programs = ?evidence.ignored.iter().map(Pubkey::to_string).collect::<Vec<_>>(),
+        "reactive cycle");
     acted
 }
 
@@ -935,6 +1085,7 @@ mod tests {
             candidates_per_slot_max: 3,
             blockhash: Default::default(),
             unmodelled_triggers: Default::default(),
+            trigger_reliability: Default::default(),
         }
     }
 
@@ -1011,42 +1162,155 @@ mod tests {
         assert_eq!(history.of(99)[0].amount, 5, "the oldest go first");
     }
 
+    /// A trigger like the commonest on 2026-12 mainnet: compute budget, an
+    /// Orca swap on a watched pool, and two prop-AMM instructions on their
+    /// own accounts, plus a wallet-guard assertion.
+    struct Trigger {
+        keys: Vec<Pubkey>,
+    }
+
+    const COMPUTE: u8 = 0;
+    const ORCA: u8 = 1;
+    const PROP_AMM: u8 = 2;
+    const GUARD: u8 = 3;
+    const WATCHED_POOL: u8 = 4;
+    const WATCHED_VAULT: u8 = 5;
+    const PROP_POOL: u8 = 6;
+    const USER: u8 = 7;
+
+    impl Trigger {
+        fn new() -> Self {
+            let mut keys = vec![HARMLESS_PROGRAMS[0]];
+            keys.extend((0..7).map(|_| Pubkey::new_unique()));
+            Self { keys }
+        }
+
+        fn ix(program: u8, accounts: &[u8]) -> mtx_core::feed::CompiledInstruction {
+            mtx_core::feed::CompiledInstruction {
+                program,
+                accounts: accounts.to_vec(),
+                data: vec![],
+            }
+        }
+
+        fn transaction(
+            &self,
+            instructions: Vec<mtx_core::feed::CompiledInstruction>,
+        ) -> DeshredTransaction {
+            DeshredTransaction {
+                slot: 1,
+                signature: [0; 64],
+                account_keys: self.keys.iter().map(Pubkey::to_bytes).collect(),
+                instructions,
+                shreds: None,
+            }
+        }
+
+        fn is_state(&self) -> impl Fn(&Pubkey) -> bool + '_ {
+            |account| {
+                *account == self.keys[usize::from(WATCHED_POOL)]
+                    || *account == self.keys[usize::from(WATCHED_VAULT)]
+            }
+        }
+    }
+
     #[test]
-    fn a_trigger_calling_an_unknown_program_has_unmodelled_legs() {
-        use mtx_core::feed::CompiledInstruction;
-        let unknown = Pubkey::new_unique();
-        let venue = Pubkey::new_unique();
-        let keys: Vec<[u8; 32]> = [HARMLESS_PROGRAMS[0], venue, unknown, HARMLESS_PROGRAMS[2]]
-            .iter()
-            .map(Pubkey::to_bytes)
-            .collect();
-        let ix = |program: u8| CompiledInstruction {
-            program,
-            accounts: vec![],
-            data: vec![],
-        };
-        let transaction = |instructions| DeshredTransaction {
-            slot: 1,
-            signature: [0; 64],
-            account_keys: keys.clone(),
-            instructions,
-            shreds: None,
-        };
-        // Compute budget, a decoded swap, a token transfer: all modelled.
-        assert!(!has_unmodelled_legs(
-            &transaction(vec![ix(0), ix(1), ix(3)]),
-            &[1]
+    fn a_disjoint_prop_amm_leg_is_ignored_and_only_the_decoded_swap_counts() {
+        let t = Trigger::new();
+        let transaction = t.transaction(vec![
+            Trigger::ix(COMPUTE, &[]),
+            Trigger::ix(ORCA, &[WATCHED_POOL, WATCHED_VAULT, USER]),
+            Trigger::ix(PROP_AMM, &[PROP_POOL, USER]),
+            Trigger::ix(PROP_AMM, &[PROP_POOL, USER]),
+        ]);
+        // The Orca swap (instruction 1) decoded; the prop-AMM legs name only
+        // their own pool and the trader.
+        let legs = unmodelled_legs(&transaction, &[1], t.is_state());
+        assert_eq!(
+            legs,
+            Unmodelled::Disjoint(vec![t.keys[usize::from(PROP_AMM)]])
+        );
+        assert_eq!(refusal_for(UnmodelledTriggers::IgnoreDisjoint, &legs), None);
+        assert!(refusal_for(UnmodelledTriggers::Refuse, &legs).is_some());
+        // Nothing unmodelled at all, under any policy.
+        let plain = t.transaction(vec![
+            Trigger::ix(COMPUTE, &[]),
+            Trigger::ix(ORCA, &[WATCHED_POOL, WATCHED_VAULT, USER]),
+        ]);
+        let legs = unmodelled_legs(&plain, &[1], t.is_state());
+        assert_eq!(legs, Unmodelled::None);
+        assert_eq!(refusal_for(UnmodelledTriggers::Refuse, &legs), None);
+    }
+
+    #[test]
+    fn an_unmodelled_leg_naming_a_watched_vault_is_refused() {
+        let t = Trigger::new();
+        let transaction = t.transaction(vec![
+            Trigger::ix(ORCA, &[WATCHED_POOL, USER]),
+            Trigger::ix(PROP_AMM, &[PROP_POOL, WATCHED_VAULT]),
+        ]);
+        let legs = unmodelled_legs(&transaction, &[0], t.is_state());
+        assert_eq!(
+            legs,
+            Unmodelled::Names {
+                program: t.keys[usize::from(PROP_AMM)],
+                account: t.keys[usize::from(WATCHED_VAULT)]
+            }
+        );
+        let reason = refusal_for(UnmodelledTriggers::IgnoreDisjoint, &legs).expect("refused");
+        assert!(reason.contains("names a watched pool"), "{reason}");
+        assert_eq!(
+            refusal_for(UnmodelledTriggers::IgnoreAll, &legs),
+            None,
+            "unsafe mode"
+        );
+        // An undecoded instruction of a venue on its own watched pool counts
+        // the same: the desk can't see what it does.
+        let undecoded = t.transaction(vec![Trigger::ix(ORCA, &[WATCHED_POOL])]);
+        assert!(matches!(
+            unmodelled_legs(&undecoded, &[], t.is_state()),
+            Unmodelled::Names { .. }
         ));
-        // An undecoded venue instruction is a leg the desk can't see.
-        assert!(has_unmodelled_legs(
-            &transaction(vec![ix(0), ix(1), ix(3)]),
-            &[]
-        ));
-        // An unknown program beside the swap: an arbitrage's other leg.
-        assert!(has_unmodelled_legs(
-            &transaction(vec![ix(0), ix(1), ix(2)]),
-            &[1]
-        ));
+    }
+
+    #[test]
+    fn unresolved_lookup_table_accounts_are_refused() {
+        let t = Trigger::new();
+        // Index 9 is past the 8 keys carried: a lookup table not resolved.
+        let transaction = t.transaction(vec![
+            Trigger::ix(ORCA, &[WATCHED_POOL]),
+            Trigger::ix(PROP_AMM, &[PROP_POOL, 9]),
+        ]);
+        let legs = unmodelled_legs(&transaction, &[0], t.is_state());
+        assert_eq!(legs, Unmodelled::Unresolved);
+        assert!(refusal_for(UnmodelledTriggers::IgnoreDisjoint, &legs).is_some());
+        // A decoded swap may still use lookup-table accounts: only
+        // unmodelled legs are judged.
+        let decoded_only = t.transaction(vec![Trigger::ix(ORCA, &[WATCHED_POOL, 12])]);
+        assert_eq!(
+            unmodelled_legs(&decoded_only, &[0], t.is_state()),
+            Unmodelled::None
+        );
+    }
+
+    #[test]
+    fn a_wallet_guard_naming_only_the_trader_is_ignored() {
+        let t = Trigger::new();
+        let transaction = t.transaction(vec![
+            Trigger::ix(ORCA, &[WATCHED_POOL, WATCHED_VAULT, USER]),
+            Trigger::ix(GUARD, &[USER]),
+        ]);
+        let legs = unmodelled_legs(&transaction, &[0], t.is_state());
+        assert_eq!(legs, Unmodelled::Disjoint(vec![t.keys[usize::from(GUARD)]]));
+        assert_eq!(refusal_for(UnmodelledTriggers::IgnoreDisjoint, &legs), None);
+        // Its kind is its programs, harmless ones aside.
+        assert_eq!(
+            kind_of(&transaction),
+            super::super::reliability::Kind::of([
+                t.keys[usize::from(ORCA)],
+                t.keys[usize::from(GUARD)]
+            ])
+        );
     }
 
     #[test]

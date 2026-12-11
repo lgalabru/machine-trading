@@ -8,9 +8,15 @@
 //!   venues, judged by their mints and depth, watched within bounds;
 //! - [`cycle`]: the best two-pool cycle through one token, sized exactly;
 //! - [`desk`]: on a pending swap through a watched pool, the cycles its
-//!   token offers on the predicted state, and the send.
+//!   token offers on the predicted state, and the send;
+//! - [`outcomes`]: whether the triggers the desk saw landed, reported by
+//!   the host as it replays;
+//! - [`reliability`]: each kind of trigger's landing rate, which the desk
+//!   weighs triggers by.
 
 pub mod cycle;
 pub mod desk;
 pub mod discovery;
+pub mod outcomes;
+pub mod reliability;
 pub mod sightings;

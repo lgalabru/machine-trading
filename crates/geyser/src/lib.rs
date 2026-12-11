@@ -328,7 +328,14 @@ impl GeyserPlugin for MtxGeyser {
             #[cfg(feature = "agave-4-4")]
             let ReplicaTransactionInfoVersions::V0_0_4(info) = transaction;
             let meta = info.transaction_status_meta;
-            if info.is_vote || meta.status.is_err() {
+            if info.is_vote {
+                return Ok(());
+            }
+            // Whether a trigger a reactive desk saw landed: one atomic load
+            // unless a desk asked about some.
+            self.feed()?
+                .executed(info.signature.as_ref(), meta.status.is_ok());
+            if meta.status.is_err() {
                 return Ok(());
             }
             let program = Tape::program().to_bytes();

@@ -77,26 +77,110 @@ pub struct ReactiveSpec {
     pub blockhash: crate::blockhash::BlockhashLifetime,
     /// What to do with a trigger whose transaction also calls programs no
     /// decoder models (an arbitrage's other leg on a venue mtx can't
-    /// quote): such swaps are conditional on state the desk can't see, and
-    /// revert often. Refused unless accepted.
-    #[serde(default, skip_serializing_if = "UnmodelledTriggers::is_refuse")]
+    /// quote). By default such a leg is ignored when it can't touch a
+    /// watched pool: it names none of the pools' state accounts.
+    #[serde(default, skip_serializing_if = "UnmodelledTriggers::is_default")]
     pub unmodelled_triggers: UnmodelledTriggers,
+    /// How often triggers like this one have landed, and what that means
+    /// for acting on them ([`TriggerReliability`]).
+    #[serde(default, skip_serializing_if = "TriggerReliability::is_default")]
+    pub trigger_reliability: TriggerReliability,
 }
 
 /// Whether a trigger with unmodelled legs is acted on.
+///
+/// A program can change a pool only through the pool's own account, or,
+/// for a pool priced from its vaults' balances, by moving its vaults: so
+/// an instruction that names none of a watched pool's state accounts (the
+/// pool and its two vaults), even through the programs it calls, which can
+/// see only the accounts it was given, can't move that pool. Its keys must
+/// be known: one that indexes past the transaction's keys (an address
+/// lookup table the host didn't resolve) is treated as naming anything.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnmodelledTriggers {
-    /// Leave it: its swap may revert with the leg mtx can't see.
-    #[default]
+    /// Leave every trigger with an unmodelled leg.
     Refuse,
-    /// Predict its decoded swaps as if they land.
-    Accept,
+    /// Act on a trigger whose unmodelled legs name no watched pool's state
+    /// account, applying only its decoded swaps; leave the others.
+    #[default]
+    IgnoreDisjoint,
+    /// Act on every trigger, unmodelled legs ignored even when they name a
+    /// watched pool. Unsafe: a leg mtx can't see may move the pool it
+    /// trades. For experiments.
+    #[serde(alias = "accept")]
+    IgnoreAll,
 }
 
 impl UnmodelledTriggers {
-    pub fn is_refuse(&self) -> bool {
-        *self == Self::Refuse
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The least share of triggers of a kind that must land before the desk
+/// acts on one, unless configured otherwise: a trigger that reverts moves
+/// no pool, and a cycle sent on it reverts too, for its fee.
+pub const SUCCESS_BPS_MIN_DEFAULT: u32 = 5_000;
+/// What a kind of trigger never seen yet is assumed to land, in bps.
+pub const PRIOR_SUCCESS_BPS_DEFAULT: u32 = 5_000;
+
+/// What the desk requires of a trigger's kind (its transaction's set of
+/// programs) from the outcomes of the triggers of that kind it saw land or
+/// revert. A trigger of a kind landing at `p` is acted on only if `p` is at
+/// least `success_bps_min`, and if the cycle's expected value stays
+/// positive: `p * (gross - cost) - (1 - p) * cost`, a reverted cycle
+/// paying its fee and bid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TriggerReliability {
+    /// The least landing rate acted on, in bps.
+    pub success_bps_min: u32,
+    /// The landing rate assumed for a kind with no outcomes yet, in bps.
+    pub prior_success_bps: u32,
+}
+
+impl Default for TriggerReliability {
+    fn default() -> Self {
+        Self {
+            success_bps_min: SUCCESS_BPS_MIN_DEFAULT,
+            prior_success_bps: PRIOR_SUCCESS_BPS_DEFAULT,
+        }
+    }
+}
+
+impl TriggerReliability {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=BPS).contains(&self.success_bps_min) {
+            return Err(format!(
+                "reactive.trigger_reliability.success_bps_min: 1 to {BPS}"
+            ));
+        }
+        if !(1..=BPS).contains(&self.prior_success_bps) {
+            return Err(format!(
+                "reactive.trigger_reliability.prior_success_bps: 1 to {BPS}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether a cycle quoted to gross `gross` lamports over its input, for
+    /// `cost` (fee and bid), on a trigger landing at `success_bps`, is worth
+    /// sending.
+    pub fn worth(&self, success_bps: u32, gross: u64, cost: u64) -> bool {
+        assert!(success_bps <= BPS, "a rate is at most a whole");
+        if success_bps < self.success_bps_min {
+            return false;
+        }
+        let landed = u128::from(success_bps);
+        let reverted = u128::from(BPS - success_bps);
+        let gain = landed * u128::from(gross.saturating_sub(cost));
+        let loss = reverted * u128::from(cost);
+        gain > loss
     }
 }
 
@@ -139,6 +223,7 @@ impl ReactiveSpec {
             ));
         }
         self.blockhash.validate()?;
+        self.trigger_reliability.validate()?;
         for venue in &self.venues {
             if !VENUES.contains(&venue.as_str()) {
                 return Err(format!("reactive.venues: unknown venue {venue}"));
@@ -190,6 +275,7 @@ mod tests {
             candidates_per_slot_max: 32,
             blockhash: Default::default(),
             unmodelled_triggers: Default::default(),
+            trigger_reliability: Default::default(),
         }
     }
 
@@ -233,5 +319,56 @@ mod tests {
             VENUES.len(),
             "all when empty"
         );
+    }
+
+    #[test]
+    fn a_trigger_is_worth_acting_on_only_above_its_floor_and_in_expectation() {
+        let r = TriggerReliability::default();
+        assert!(
+            !r.worth(4_999, 1_000_000, 10_000),
+            "under the landing floor"
+        );
+        assert!(
+            r.worth(5_000, 1_000_000, 10_000),
+            "at the floor, expected gain"
+        );
+        // At 60%: gain 0.6 * (30,000 - 15,000) = 9,000 against a loss of
+        // 0.4 * 15,000 = 6,000: worth it. At gross 25,000: 6,000 against
+        // 6,000 is not.
+        assert!(r.worth(6_000, 30_000, 15_000));
+        assert!(!r.worth(6_000, 25_000, 15_000), "break-even isn't worth it");
+        assert!(!r.worth(BPS, 10_000, 10_000), "no gain over cost");
+        assert!(r.worth(BPS, 10_001, 10_000));
+    }
+
+    #[test]
+    fn reliability_and_policy_have_defaults_and_bounds() {
+        let parsed: ReactiveSpec = serde_json::from_value(serde_json::json!({
+            "tokens_max": 8, "pools_per_token_max": 4, "depth_probe_lamports": 100000000,
+            "round_trip_loss_bps_max": 300, "idle_seconds_max": 3600, "bid_bps_of_surplus": 500,
+            "bid_lamports_max": 100000, "sends_per_minute_max": 4, "candidates_per_slot_max": 16
+        }))
+        .expect("a spec without the new fields");
+        assert_eq!(
+            parsed.unmodelled_triggers,
+            UnmodelledTriggers::IgnoreDisjoint
+        );
+        assert_eq!(parsed.trigger_reliability, TriggerReliability::default());
+        let accept: UnmodelledTriggers = serde_json::from_str("\"accept\"").unwrap();
+        assert_eq!(
+            accept,
+            UnmodelledTriggers::IgnoreAll,
+            "the old name still reads"
+        );
+        let mut s = spec();
+        s.trigger_reliability.success_bps_min = 0;
+        assert!(s.validate().is_err());
+        s.trigger_reliability.success_bps_min = BPS + 1;
+        assert!(s.validate().is_err());
+        s.trigger_reliability = TriggerReliability {
+            success_bps_min: BPS,
+            prior_success_bps: 1,
+        };
+        assert!(s.validate().is_ok());
     }
 }

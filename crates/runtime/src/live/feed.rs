@@ -43,6 +43,9 @@ pub struct Watch {
     pub deshreds: super::deshred::Deshreds,
     /// Pool accounts of the discovery venues ([`super::reactive::sightings`]).
     pub sightings: super::reactive::sightings::Sightings,
+    /// Whether triggers reactive desks asked about landed
+    /// ([`super::reactive::outcomes`]).
+    pub outcomes: super::reactive::outcomes::Outcomes,
 }
 
 impl Watch {
@@ -57,6 +60,7 @@ impl Watch {
             tape: super::tape::Tape::default(),
             deshreds: super::deshred::Deshreds::default(),
             sightings: super::reactive::sightings::Sightings::default(),
+            outcomes: super::reactive::outcomes::Outcomes::default(),
         }
     }
 
@@ -327,6 +331,12 @@ impl FeedSender {
     /// from the account feed, so a busy tape never drops an account write.
     pub fn tape(&self) -> &super::tape::Tape {
         &self.watch.tape
+    }
+
+    /// The host executed `signature`: for the triggers reactive desks asked
+    /// about. Costs one atomic load when none are asked.
+    pub fn executed(&self, signature: &[u8], succeeded: bool) {
+        self.watch.outcomes.executed(signature, succeeded);
     }
 
     /// Hand `event` to the runtime as the geyser, without waiting. With no
