@@ -37,6 +37,18 @@ and [HumidiFi guide](https://github.com/solana-foundation/surfpool/blob/2d45b5a7
 Revalidate account layouts and binary hashes when changing fixtures. Template
 support is not a reconstruction of a maker's private pricing policy.
 
+## In reactive triggers
+
+Prop-AMM swaps appear in the trigger transactions the same-slot reactive
+desk sees (HumidiFi and ZeroFi in December 2026 samples), always as their
+own top-level instructions on their own pools. They never name a pool the
+desk watches, so the desk ignores them as disjoint legs and applies only
+the legs it decodes. mtx has no prop-AMM decoder or quote: without exact
+quote math they can't be cycle legs, and a trigger-only decoder would add
+nothing the disjoint rule doesn't already give. The programs often taken
+for prop AMMs in those triggers (`hydHwdP5…`, `ECzietWp…`) are guards that
+read an Orca pool before a swap ([RFD 0008](../../docs/rfd/0008-same-slot-reactive-execution.md)).
+
 ## Evidence required for the first task
 
 1. Pin public program binaries, account state, schema, mint decimals and clock.

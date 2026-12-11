@@ -396,9 +396,10 @@ the code, a person reads the error. A code a newer runtime adds reads as
   `candidates_per_slot_max` 1–256. `unmodelled_triggers`
   (`ignore_disjoint`): what to do with a trigger whose transaction also
   calls a program no decoder models. `ignore_disjoint` acts on it, applying
-  only its decoded swaps, when those other instructions name none of a
-  watched pool's state accounts (the pool and its vaults) and all their
-  accounts are resolved; `refuse` refuses every such trigger; `ignore_all`
+  only its decoded swaps, when those other instructions can't change a
+  watched pool (they name none of its state accounts, the pool and its
+  vaults, or name them without the program owning that pool, so they only
+  read them) and all their accounts are resolved; `refuse` refuses every such trigger; `ignore_all`
   ignores them even when they name a watched pool (unsafe, for
   experiments; `accept` is read as `ignore_all`). Turn on
   `deshred.lookup_tables` so instructions that use address lookup tables

@@ -220,4 +220,26 @@ each cycle inside mtx.
   be read from the blocks. These cycles followed 30–90 SOL single-trader
   swaps that other arbitrageurs took first. The fixes remove the invented
   opportunities; they don't make the strategy win the real ones.
+- 2026-12-11: **the unmodelled legs were guards, not prop AMMs.** The two
+  programs behind most remaining refusals, `hydHwdP54fiTbJ5QXuKDLZFLY5m8pqx15RSmWcL1yAJ`
+  (63 refusals in the sampled logs) and `ECzietWpJ5raCvNdx1xPxobXSy9WgTmdJfW2KeB81F28`
+  (24), are not venues. In the transactions inspected they run before an
+  Orca swap with one or two accounts and no inner calls: one instruction
+  reads only the clock sysvar (30 compute units), another reads only the
+  Orca pool about to be swapped (about 400 units); `ECzietWp…` reads the
+  pool and a second Orca-owned account (about 1,700 units). They assert on
+  the pool's state and the time, so the swap reverts when the pool has
+  moved. Neither program has a public label or source. Prop-AMM swaps
+  (HumidiFi `9H6tua7…`, ZeroFi `ZERor4x…`) do appear in the same blocks,
+  but as their own top-level instructions on their own pools, which the
+  disjoint rule already ignores.
+
+  The rule is now exact about what can change a pool: a leg naming a
+  watched pool's state account but not the program owning that pool only
+  reads it, since that program alone writes the pool and signs for its
+  vaults. Such guard legs are ignored, and the trigger's kind, which keeps
+  the guard program, gets its own landing rate. A leg naming the pool's
+  program as well is still refused. No prop-AMM decoder was added: their
+  legs never name a watched pool, and none of their quote math is
+  available to model them as cycle legs (see `specs/venues/propamm.md`).
 

@@ -431,12 +431,19 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    that limit, as the program executes it. A trigger whose transaction also
    calls a program no decoder models (an arbitrage's other leg on a venue
    mtx can't quote, a wallet guard) is judged by `unmodelled_triggers`.
-   By default (`ignore_disjoint`) such a leg is ignored when the accounts it
-   names include none of a watched pool's state accounts (the pool and its
-   two vaults): a program, and every program it calls, sees only the
-   accounts its instruction names, and moves a pool only through them. A
-   leg naming one, or indexing keys the host didn't resolve (an address
-   lookup table with `deshred.lookup_tables` off), refuses the trigger.
+   By default (`ignore_disjoint`) such a leg is ignored when it can't
+   change a watched pool: a program, and every program it calls, sees only
+   the accounts its instruction names, and a pool changes only through its
+   own program, which alone writes the pool account and signs for its
+   vaults. So a leg naming none of a watched pool's state accounts (the
+   pool and its two vaults) is ignored, and so is one naming a state
+   account but not the program owning that pool: it only reads it, like
+   the guards many traders put before an Orca swap to assert the pool's
+   price and the clock. A guard can make its transaction revert, which the
+   kind's landing rate below prices. A leg naming a state account together
+   with that pool's program, or indexing keys the host didn't resolve (an
+   address lookup table with `deshred.lookup_tables` off), refuses the
+   trigger.
    `refuse` refuses every unmodelled leg; `ignore_all`, for experiments,
    ignores them all.
 
