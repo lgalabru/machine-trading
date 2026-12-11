@@ -567,6 +567,18 @@ pool's write doesn't re-price the tokens bridged through it), cycles of
 four or more pools, and prop AMMs as venues.
 
 
+### Probing prop AMMs for lag
+
+Prop AMMs (HumidiFi, SolFi, Tessera, ZeroFi, GoonFi, BisonFi …) price from
+maker-controlled state with no public curve, so only their programs'
+execution quotes them exactly. A reactive desk's `prop_probe` (evidence
+only) builds each probed token's two-leg cycle, a prop-AMM leg and a
+curve-AMM leg, from a router's swap instructions as one transaction, and
+simulates it at the node's bank, both ways; the settlement account's change
+is the cycle's exact result there (`live::reactive::propprobe`). It is never
+signed or sent: trading such a leg would also need each venue's account
+template verified ([prop-AMM venue profile](../../specs/venues/propamm.md)).
+
 ### Who wrote a send's accounts before it
 
 Every send through the TPU client registers its writable accounts with

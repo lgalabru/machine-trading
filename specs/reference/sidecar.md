@@ -464,6 +464,18 @@ the code, a person reads the error. A code a newer runtime adds reads as
   it. `tokens_per_slot_max` 1–32. `send_after_slots` (0, at most 30) sends
   a cycle only once it has paid for that many slots in a row; a refused
   one logs `not sent: paid N slots, sends after M`.
+  `prop_probe` (none), evidence only: `{"router_url": "https://…/swap/v1",
+  "prop_venues": ["HumidiFi", "SolFi V2", "Tessera V", "ZeroFi"],
+  "curve_venues": ["Whirlpool", "Raydium CLMM", "Meteora DLMM"], "tokens":
+  ["<mint>"], "watched_tokens_max": 2, "input_lamports": 50000000,
+  "every_ms": 60000}`. Each pass, for each probed token, a direct prop-AMM
+  leg and a direct curve-AMM leg (the router's `dexes` labels) are compiled
+  into one transaction and simulated at the node's bank, both ways; the
+  settlement account's change is logged as a `prop probe` event
+  (`profit_lamports`, `profit_bps`, the venues, `context_slot`) and a
+  `prop probe pass` tally with refusal reasons. Never signed or sent.
+  `router_url` https only; 1–12 venues each; up to 4 pinned and 4 watched
+  tokens; `input_lamports` up to 1 SOL; `every_ms` at least 10,000.
 - `pools.bundle` (none), with a `roundtrip` profile: send each round trip
   as a tipped, revert-protected bundle, where a leader takes one:
   `"bundle": {"tip_bps_of_profit": 5000, "tip_lamports_min": 1000, "tip_lamports_max": 200000, "otherwise": "skip", "harmonic": true}`.

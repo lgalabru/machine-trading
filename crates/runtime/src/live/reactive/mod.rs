@@ -14,12 +14,15 @@
 //! - [`reliability`]: each kind of trigger's landing rate, which the desk
 //!   weighs triggers by;
 //! - [`touches`]: every write to a scanned pool, which a scanning desk
-//!   re-prices.
+//!   re-prices;
+//! - [`propprobe`]: prop-AMM cycles simulated at the node's bank, evidence
+//!   of their lag, never sent.
 
 pub mod cycle;
 pub mod desk;
 pub mod discovery;
 pub mod outcomes;
+pub mod propprobe;
 pub mod reliability;
 pub mod sightings;
 pub mod touches;

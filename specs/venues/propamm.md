@@ -73,13 +73,18 @@ that is both exact and legal is **simulating a swap instruction against the
 current bank** (the node's `simulateTransaction` with the bank's state),
 which is exact at that bank and not at the later execution.
 
-mtx has the instruction template for that only where it already builds the
-leg: BisonFi and HumidiFi through Jupiter's router. Every other venue in the
-table needs a verified account and data template first; until then mtx adds
-no quote source for them and the scanner leaves them out. An off-chain
-router quote (for example Jupiter's quote API, which simulates these
-programs) is usable as evidence that a venue lags, never as an execution
-price.
+A reactive desk's `prop_probe` (evidence only) does that for every venue a
+router can route directly: each pass, for each probed token, it asks the
+router for a direct prop-AMM leg and a direct curve-AMM leg, compiles both
+into one transaction and simulates it at the node's bank. The settlement
+account's change is the cycle's exact result at that bank, both ways (prop
+buy and curve sell, curve buy and prop sell). The router shapes the
+instructions; the node's execution is the evidence, so its quote is never
+trusted. A cycle the router can't route directly from the settlement token
+(tokenized equities trade against USDC, not SOL) isn't probed. Nothing is
+sent, and the probe is not an execution path: trading a prop-AMM leg would
+also need the program's account template verified per venue, which mtx has
+only for BisonFi and HumidiFi.
 
 ## Evidence required for the first task
 

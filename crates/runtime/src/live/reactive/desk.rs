@@ -348,6 +348,12 @@ pub async fn run(config: Config) {
     let list = discovery.list();
     let config = Arc::new(config);
     let discovering = tokio::spawn(discover(config.clone(), discovery));
+    // Evidence only: prop-AMM cycles simulated at the bank, never sent.
+    let probing = config
+        .spec
+        .prop_probe
+        .clone()
+        .map(|spec| tokio::spawn(super::propprobe::run(config.clone(), list.clone(), spec)));
     match config.spec.scan {
         None => react(config, list).await,
         Some(spec) if !spec.pending => scan(config, list, spec).await,
@@ -358,6 +364,9 @@ pub async fn run(config: Config) {
         }
     }
     discovering.abort();
+    if let Some(probing) = probing {
+        probing.abort();
+    }
 }
 
 async fn discover(config: Arc<Config>, mut discovery: Discovery) {
@@ -1820,6 +1829,7 @@ mod tests {
             bridges: Vec::new(),
             scan: None,
             evidence_only: false,
+            prop_probe: None,
         }
     }
 

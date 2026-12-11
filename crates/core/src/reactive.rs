@@ -118,6 +118,94 @@ pub struct ReactiveSpec {
     /// coming with nothing sent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub evidence_only: bool,
+    /// Probing prop AMMs for lag against the curve AMMs ([`PropProbeSpec`]):
+    /// evidence only, never a send. Off when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prop_probe: Option<PropProbeSpec>,
+}
+
+/// Probing prop AMMs (oracle- and maker-priced venues with no public curve)
+/// for lag against the curve AMMs: on a fixed pace, each probed token's
+/// cycle through a prop AMM and back through a curve AMM, both ways, is
+/// built from a router's swap instructions as one transaction and
+/// simulated against the node's bank. The settlement account's change is
+/// the cycle's exact result at that bank (the venues' programs execute
+/// themselves); it is logged, and never sent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PropProbeSpec {
+    /// The router's swap API base (`…/quote` and `…/swap-instructions`),
+    /// https only. It only shapes the instructions; the node's simulation is
+    /// the evidence.
+    pub router_url: String,
+    /// The router's labels of the prop AMMs to probe (e.g. `HumidiFi`), at
+    /// most [`PROP_VENUES_MAX`].
+    pub prop_venues: Vec<String>,
+    /// The router's labels of the curve AMMs the cycle closes through, at
+    /// most [`PROP_VENUES_MAX`].
+    pub curve_venues: Vec<String>,
+    /// Mints probed every pass (e.g. a bridge token), at most
+    /// [`PROP_TOKENS_MAX`], besides the busiest watched tokens.
+    #[serde(default)]
+    pub tokens: Vec<String>,
+    /// The busiest watched tokens probed a pass, at most [`PROP_TOKENS_MAX`].
+    #[serde(default)]
+    pub watched_tokens_max: u32,
+    /// The settlement input each cycle starts from, at most
+    /// [`PROP_INPUT_LAMPORTS_MAX`].
+    pub input_lamports: u64,
+    /// The pause between passes, at least [`PROP_EVERY_MS_MIN`].
+    pub every_ms: u64,
+}
+
+/// Venues of each kind a probe names at most: the router's dex filter takes a
+/// short list, and a dozen prop AMMs trade on mainnet in 2026-12.
+pub const PROP_VENUES_MAX: usize = 12;
+/// Tokens a pass probes at most, of each source: each costs four router
+/// calls a direction, and the public router allows about 60 a minute.
+pub const PROP_TOKENS_MAX: usize = 4;
+/// The largest probe input: 1 SOL, past which a simulation stops saying
+/// anything a small strategy can use.
+pub const PROP_INPUT_LAMPORTS_MAX: u64 = 1_000_000_000;
+/// The shortest pause between passes: 10 s keeps a pass's router calls under
+/// the public rate limit.
+pub const PROP_EVERY_MS_MIN: u64 = 10_000;
+
+impl PropProbeSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.router_url.starts_with("https://") {
+            return Err("reactive.prop_probe.router_url: https only".into());
+        }
+        if self.prop_venues.is_empty() || self.prop_venues.len() > PROP_VENUES_MAX {
+            return Err(format!(
+                "reactive.prop_probe.prop_venues: 1 to {PROP_VENUES_MAX}"
+            ));
+        }
+        if self.curve_venues.is_empty() || self.curve_venues.len() > PROP_VENUES_MAX {
+            return Err(format!(
+                "reactive.prop_probe.curve_venues: 1 to {PROP_VENUES_MAX}"
+            ));
+        }
+        if self.tokens.len() > PROP_TOKENS_MAX
+            || usize::try_from(self.watched_tokens_max).unwrap_or(usize::MAX) > PROP_TOKENS_MAX
+            || (self.tokens.is_empty() && self.watched_tokens_max == 0)
+        {
+            return Err(format!(
+                "reactive.prop_probe: 1 to {PROP_TOKENS_MAX} tokens of each source, some token"
+            ));
+        }
+        if !(1..=PROP_INPUT_LAMPORTS_MAX).contains(&self.input_lamports) {
+            return Err(format!(
+                "reactive.prop_probe.input_lamports: 1 to {PROP_INPUT_LAMPORTS_MAX}"
+            ));
+        }
+        if self.every_ms < PROP_EVERY_MS_MIN {
+            return Err(format!(
+                "reactive.prop_probe.every_ms: at least {PROP_EVERY_MS_MIN}"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Re-pricing a watched token's cycles whenever the bank writes one of its
@@ -322,6 +410,9 @@ impl ReactiveSpec {
         }
         self.blockhash.validate()?;
         self.trigger_reliability.validate()?;
+        if let Some(probe) = &self.prop_probe {
+            probe.validate()?;
+        }
         if let Some(scan) = &self.scan {
             scan.validate()?;
         }
@@ -432,6 +523,7 @@ mod tests {
             bridges: Vec::new(),
             scan: None,
             evidence_only: false,
+            prop_probe: None,
         }
     }
 
@@ -645,5 +737,35 @@ mod tests {
             prior_success_bps: 1,
         };
         assert!(s.validate().is_ok());
+    }
+    #[test]
+    fn a_prop_probe_is_bounded_and_https_only() {
+        let probe = PropProbeSpec {
+            router_url: "https://router.example/swap/v1".into(),
+            prop_venues: vec!["HumidiFi".into()],
+            curve_venues: vec!["Whirlpool".into()],
+            tokens: vec!["EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".into()],
+            watched_tokens_max: 0,
+            input_lamports: 50_000_000,
+            every_ms: PROP_EVERY_MS_MIN,
+        };
+        assert_eq!(probe.validate(), Ok(()));
+        let refused = |change: fn(&mut PropProbeSpec)| {
+            let mut probe = probe.clone();
+            change(&mut probe);
+            probe.validate().is_err()
+        };
+        assert!(refused(|p| p.router_url = "http://router.example".into()));
+        assert!(refused(|p| p.prop_venues.clear()));
+        assert!(refused(
+            |p| p.curve_venues = vec!["x".into(); PROP_VENUES_MAX + 1]
+        ));
+        assert!(refused(|p| p.tokens.clear()), "some token to probe");
+        assert!(refused(
+            |p| p.watched_tokens_max = u32::try_from(PROP_TOKENS_MAX).unwrap() + 1
+        ));
+        assert!(refused(|p| p.input_lamports = PROP_INPUT_LAMPORTS_MAX + 1));
+        assert!(refused(|p| p.input_lamports = 0));
+        assert!(refused(|p| p.every_ms = PROP_EVERY_MS_MIN - 1));
     }
 }

@@ -202,6 +202,11 @@ impl Watchlist {
         self.pools.keys()
     }
 
+    /// Every watched token.
+    pub fn tokens(&self) -> impl Iterator<Item = &WatchedToken> {
+        self.tokens.values()
+    }
+
     /// The token `pool` trades, with all its watched pools.
     pub fn token_of(&self, pool: &Pubkey) -> Option<&WatchedToken> {
         self.tokens.get(self.pools.get(pool)?)
@@ -799,6 +804,7 @@ mod tests {
             bridges: Vec::new(),
             scan: None,
             evidence_only: false,
+            prop_probe: None,
         }
     }
 

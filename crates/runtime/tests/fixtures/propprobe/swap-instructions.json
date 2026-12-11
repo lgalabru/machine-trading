@@ -1,0 +1,199 @@
+{
+ "setupInstructions": [
+  {
+   "programId": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+   "accounts": [
+    {
+     "pubkey": "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM",
+     "isSigner": true,
+     "isWritable": true
+    },
+    {
+     "pubkey": "BGDSeeSBbHKvgtUiz1oqv3rJtDJvTwc8ToDqiRiSJpYj",
+     "isSigner": false,
+     "isWritable": true
+    },
+    {
+     "pubkey": "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM",
+     "isSigner": false,
+     "isWritable": false
+    },
+    {
+     "pubkey": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+     "isSigner": false,
+     "isWritable": false
+    },
+    {
+     "pubkey": "11111111111111111111111111111111",
+     "isSigner": false,
+     "isWritable": false
+    },
+    {
+     "pubkey": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+     "isSigner": false,
+     "isWritable": false
+    }
+   ],
+   "data": "AQ=="
+  }
+ ],
+ "swapInstruction": {
+  "programId": "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+  "accounts": [
+   {
+    "pubkey": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM",
+    "isSigner": true,
+    "isWritable": false
+   },
+   {
+    "pubkey": "GbrTKK9YHgen4uJ44XsCfWNtQFHKtYsjGCAv389LZY7j",
+    "isSigner": false,
+    "isWritable": true
+   },
+   {
+    "pubkey": "BGDSeeSBbHKvgtUiz1oqv3rJtDJvTwc8ToDqiRiSJpYj",
+    "isSigner": false,
+    "isWritable": true
+   },
+   {
+    "pubkey": "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "D8cy77BBepLMngZx6ZukaTff5hCt1HrWyKk3Hnd9oitf",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "9H6tua7jkLhdm3w8BvgpTn5LZNU7g4ZynDmCiNN3q6Rp",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "8sKQHfjNhvmAw94PhfvfMcytmqW6jmxvwieYyzXCCPu",
+    "isSigner": false,
+    "isWritable": true
+   },
+   {
+    "pubkey": "H292B1VbSvD6GuUmSvUvfQstg1Acfzog796uQ7d1ccCw",
+    "isSigner": false,
+    "isWritable": true
+   },
+   {
+    "pubkey": "A3C9xwv4Hfx92M5HQpxUiibSqCa5pYhD2kTwnU5fEPq",
+    "isSigner": false,
+    "isWritable": true
+   },
+   {
+    "pubkey": "GbrTKK9YHgen4uJ44XsCfWNtQFHKtYsjGCAv389LZY7j",
+    "isSigner": false,
+    "isWritable": true
+   },
+   {
+    "pubkey": "BGDSeeSBbHKvgtUiz1oqv3rJtDJvTwc8ToDqiRiSJpYj",
+    "isSigner": false,
+    "isWritable": true
+   },
+   {
+    "pubkey": "SysvarC1ock11111111111111111111111111111111",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "Sysvar1nstructions1111111111111111111111111",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "So11111111111111111111111111111111111111112",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "Fnf3RYYN4uHEzUnCNAbeN4LrezyAbSJZ6Digr2ActVXC",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "4G8ZbQw65UVbJuuUe1QcsW7qwJLuKUCht828rnoU62Mm",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "11111111111111111111111111111111",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "J1to1yufRnoWn81KYg1XkTWzmKjnYSnmE2VY8DGUJ9Qv",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "7Qca6CS6sExGXKh3UmJ5fpapc3YFwScVpjfhmi4ScWUM",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "6iL7bcqz6tmLo821xcvgDDSvrPh7knjoMQpyZEuSxML3",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "9VF2mzXrdhxa5XtvEC4oYa1UCK4LXadhWjcD2anWQHQF",
+    "isSigner": false,
+    "isWritable": false
+   },
+   {
+    "pubkey": "JCXXibzmwASVVrjs88woojRfFYf3TP2PcLf5RuiK9Szy",
+    "isSigner": false,
+    "isWritable": true
+   }
+  ],
+  "data": "5RfLl3rjrSoBAAAAvgEAAAAAAAAAAQAAAAAAAACoEaEcAAAAAPgRoRwAAAAAn1LtQRszvnEPVdBz4YBK0WFrfJY8BSEtCS0SL/zMt3n8UZgREeBUfLP9fHFuYQ/ZAWQAAYDw+gIAAAAAS+EqAAAAAAAAAAA="
+ },
+ "addressLookupTableAddresses": [
+  "692GFYLgMz7frYYgyyi2154paupc6D4nVKySvs95eJgF"
+ ]
+}
