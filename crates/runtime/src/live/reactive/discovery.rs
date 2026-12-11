@@ -796,6 +796,7 @@ mod tests {
             trigger_reliability: Default::default(),
             bridges: Vec::new(),
             scan: None,
+            evidence_only: false,
         }
     }
 

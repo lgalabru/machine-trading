@@ -101,6 +101,11 @@ pub struct ReactiveSpec {
     /// mispricings that persist across slots. Off when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan: Option<ScanSpec>,
+    /// Decide and log every candidate, and send none: the desk then also
+    /// evaluates while its strategy is paused, so its evidence keeps
+    /// coming with nothing sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub evidence_only: bool,
 }
 
 /// Re-pricing a watched token's cycles whenever the bank writes one of its
@@ -350,6 +355,7 @@ mod tests {
             trigger_reliability: Default::default(),
             bridges: Vec::new(),
             scan: None,
+            evidence_only: false,
         }
     }
 

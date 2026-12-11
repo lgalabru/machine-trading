@@ -507,8 +507,10 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
         }
         match (config.running)() {
             None => return,
-            Some(false) => continue,
-            Some(true) => {}
+            // Paused: nothing is sent, but an evidence-only desk still
+            // decides and logs.
+            Some(false) if !config.spec.evidence_only => continue,
+            Some(_) => {}
         }
         if tallied_at.elapsed() >= EVICT_EVERY {
             let (kinds, awaited) = reliability.sizes();
@@ -923,8 +925,10 @@ async fn scan(
         config.watch.touches.changed(SCAN_WAIT).await;
         match (config.running)() {
             None => return,
-            Some(false) => continue,
-            Some(true) => {}
+            // Paused: nothing is sent, but an evidence-only desk still
+            // decides and logs.
+            Some(false) if !config.spec.evidence_only => continue,
+            Some(_) => {}
         }
         let (pools, bridges) = {
             let list = list.read().expect("watch list never poisoned");
@@ -1480,8 +1484,10 @@ async fn act(
         }
     };
     let decided_us = u64::try_from(seen_at.elapsed().as_micros()).unwrap_or(u64::MAX);
-    let sendable = budget.send(Instant::now(), &config.spec);
-    let (acted, outcome) = if sendable {
+    let sendable = !config.spec.evidence_only && budget.send(Instant::now(), &config.spec);
+    let (acted, outcome) = if config.spec.evidence_only {
+        (Acted::NotSent, "not sent: evidence only".to_string())
+    } else if sendable {
         let sent = send(config, &decision, &mut timeline).await;
         timeline.sent = Some(Instant::now());
         match sent {
@@ -1719,6 +1725,7 @@ mod tests {
             trigger_reliability: Default::default(),
             bridges: Vec::new(),
             scan: None,
+            evidence_only: false,
         }
     }
 
