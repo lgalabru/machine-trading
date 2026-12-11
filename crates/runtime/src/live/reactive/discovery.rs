@@ -5,12 +5,13 @@
 //! Sightings ([`super::sightings`]) say which pools are being written, and
 //! so traded. A pool's two mints come from its own account data, decoded
 //! here off the validator's thread; a token with enough pools is then
-//! judged once against the node: its mint must be plain (SPL Token, or
-//! Token-2022 with only harmless extensions) with no freeze authority, each pool must
-//! read and quote with the venue's own refusals (Token-2022 extensions,
-//! limit-order bins, compounding pools, mayhem coins), and buying the
-//! depth probe and selling it straight back must lose at most the spec's
-//! bound. A token that passes joins the watch list and its pools the
+//! judged once against the node: its mint must be SPL Token, or Token-2022
+//! with only harmless extensions or a transfer fee, with no freeze
+//! authority. Each pool must read and quote with the venue's own refusals
+//! (Token-2022 extensions, limit-order bins, compounding pools, mayhem
+//! coins); a transfer-fee mint is traded only on the venues that quote the
+//! fee (Meteora DAMM v2 and DLMM). Buying the depth probe and selling it
+//! straight back must lose at most the spec's bound. A token that passes joins the watch list and its pools the
 //! plugin's watch set; one unseen for `idle_seconds_max` leaves both. The
 //! list holds at most `tokens_max` tokens: a newcomer evicts the least
 //! recently seen.
@@ -131,9 +132,10 @@ pub fn venue(program: Program) -> &'static str {
     }
 }
 
-/// Whether `program` can buy an exact output, so open a cycle.
-fn opens(program: Program) -> bool {
-    !matches!(program, Program::MeteoraDlmm)
+/// Whether `program`'s quotes and swaps account for a Token-2022 transfer
+/// fee: the others would size a cycle on more than arrives.
+fn quotes_transfer_fees(program: Program) -> bool {
+    matches!(program, Program::MeteoraDammV2 | Program::MeteoraDlmm)
 }
 
 /// Whether `program` refuses a partial fill of an exact input, so it may
@@ -162,6 +164,9 @@ pub struct WatchedToken {
     pub since: Instant,
     /// Sightings of its pools: how busy it is.
     pub sightings: u64,
+    /// Whether its mint charges a Token-2022 transfer fee: only the venues
+    /// that quote one (Meteora DAMM v2 and DLMM) trade it.
+    pub transfer_fee: bool,
 }
 
 /// The tokens the desk acts on, shared with it.
@@ -314,19 +319,15 @@ impl Discovery {
     }
 
     /// The tokens worth judging now, at most [`JUDGED_PER_PASS_MAX`]: not
-    /// watched, with a pool that opens and another that may close, and not
-    /// refused recently with no new pool since.
+    /// watched, with two pools of which one may close a cycle (every venue
+    /// opens one), and not refused recently with no new pool since.
     pub fn due(&self, now: Instant) -> Vec<Pubkey> {
         let list = self.list.read().expect("watch list never poisoned");
         let mut due: Vec<(&Pubkey, &Candidate)> = self
             .candidates
             .iter()
             .filter(|(token, _)| !list.tokens.contains_key(*token))
-            .filter(|(_, c)| {
-                c.pools.len() >= 2
-                    && c.pools.values().any(|p| opens(*p))
-                    && c.pools.values().any(|p| may_close(*p))
-            })
+            .filter(|(_, c)| c.pools.len() >= 2 && c.pools.values().any(|p| may_close(*p)))
             .filter(|(_, c)| match c.refused {
                 Some((at, pools)) => {
                     c.pools.len() > pools || now.duration_since(at) >= REJUDGE_AFTER
@@ -358,8 +359,8 @@ impl Discovery {
         };
         let verdict = self.judged(chain, token, &candidate).await;
         match verdict {
-            Ok(pools) => {
-                self.promote(token, pools, now)?;
+            Ok((pools, transfer_fee)) => {
+                self.promote(token, pools, transfer_fee, now)?;
                 Ok(())
             }
             Err(reason) => {
@@ -376,13 +377,20 @@ impl Discovery {
         chain: &dyn ChainClient,
         token: Pubkey,
         candidate: &Candidate,
-    ) -> Result<Vec<Pool>, String> {
-        plain_unfreezable(chain, &token).await?;
+    ) -> Result<(Vec<Pool>, bool), String> {
+        let transfer_fee = plain_unfreezable(chain, &token).await?;
         let mut passed = Vec::new();
         let mut reasons = Vec::new();
         for (address, program) in &candidate.pools {
             if passed.len() == self.spec.pools_per_token_max as usize {
                 break;
+            }
+            if transfer_fee && !quotes_transfer_fees(*program) {
+                reasons.push(format!(
+                    "{address}: {} doesn't quote the mint's transfer fee",
+                    venue(*program)
+                ));
+                continue;
             }
             let instrument = MarketRef {
                 venue: venue(*program).into(),
@@ -394,15 +402,16 @@ impl Discovery {
                 Err(reason) => reasons.push(format!("{instrument}: {reason}")),
             }
         }
-        let opening = passed.iter().any(|p| opens(p.program));
+        // Every venue opens a cycle (with an exact input where it can't buy
+        // an exact output); one must close it.
         let closing = passed
             .iter()
             .any(|p| cycle::closes(p.program, p.base.mint == self.settlement));
-        if passed.len() >= 2 && opening && closing {
-            Ok(passed)
+        if passed.len() >= 2 && closing {
+            Ok((passed, transfer_fee))
         } else {
             Err(format!(
-                "{} of {} pools pass, opening {opening}, closing {closing}; {}",
+                "{} of {} pools pass, closing {closing}; {}",
                 passed.len(),
                 candidate.pools.len(),
                 reasons.join("; ")
@@ -437,7 +446,13 @@ impl Discovery {
     /// Watch `token`'s `pools`. A full list makes room only by evicting
     /// its least busy token past [`RESIDENCY_MIN`], and only for a busier
     /// newcomer; otherwise the newcomer waits.
-    fn promote(&mut self, token: Pubkey, pools: Vec<Pool>, now: Instant) -> Result<(), String> {
+    fn promote(
+        &mut self,
+        token: Pubkey,
+        pools: Vec<Pool>,
+        transfer_fee: bool,
+        now: Instant,
+    ) -> Result<(), String> {
         assert!(pools.len() >= 2, "a watched token has a cycle's two pools");
         let sightings = self.candidates.get(&token).map_or(0, |c| c.sightings);
         let mut list = self.list.write().expect("watch list never poisoned");
@@ -461,6 +476,7 @@ impl Discovery {
                 last_seen: now,
                 since: now,
                 sightings,
+                transfer_fee,
             },
         );
         assert!(list.tokens.len() <= self.spec.tokens_max as usize);
@@ -505,12 +521,14 @@ fn unwatch(list: &mut Watchlist, watch: &dyn Watching, token: &Pubkey) {
     }
 }
 
-/// The mint extensions a cycle's token may carry: metadata and the
-/// harmless account flags. Anything else (a transfer fee, which leaves the
-/// exit selling more than arrived; a hook; a permanent delegate; frozen or
-/// non-transferable accounts; confidential transfers; scaled amounts) is
-/// refused: the cycle buys and sells an exact amount it must hold whole.
-const HARMLESS_EXTENSIONS: [mtx_kit::token::Extension; 5] = [
+/// The mint extensions a cycle's token may carry: metadata, the harmless
+/// account flags, and a transfer fee (quoted by the venues that trade such
+/// a mint, [`quotes_transfer_fees`]). Anything else (a hook; a permanent
+/// delegate; frozen or non-transferable accounts; confidential transfers;
+/// scaled amounts; an extension this list doesn't know) is refused: the
+/// cycle must hold what it bought and sell it within the transaction.
+const ALLOWED_EXTENSIONS: [mtx_kit::token::Extension; 6] = [
+    mtx_kit::token::Extension::TransferFeeConfig,
     mtx_kit::token::Extension::MetadataPointer,
     mtx_kit::token::Extension::TokenMetadata,
     mtx_kit::token::Extension::ImmutableOwner,
@@ -518,9 +536,10 @@ const HARMLESS_EXTENSIONS: [mtx_kit::token::Extension; 5] = [
     mtx_kit::token::Extension::MemoTransfer,
 ];
 
-/// Refused unless `mint` is a plain mint: SPL Token, or Token-2022 with
-/// only [`HARMLESS_EXTENSIONS`], and no freeze authority either way.
-async fn plain_unfreezable(chain: &dyn ChainClient, mint: &Pubkey) -> Result<(), String> {
+/// Refused unless `mint` is SPL Token, or Token-2022 with only
+/// [`ALLOWED_EXTENSIONS`], and has no freeze authority either way. Returns
+/// whether it charges a transfer fee.
+async fn plain_unfreezable(chain: &dyn ChainClient, mint: &Pubkey) -> Result<bool, String> {
     let account = chain
         .get_account(mint)
         .await
@@ -531,7 +550,7 @@ async fn plain_unfreezable(chain: &dyn ChainClient, mint: &Pubkey) -> Result<(),
     if let Some(extension) = decoded
         .extensions
         .iter()
-        .find(|e| !HARMLESS_EXTENSIONS.contains(e))
+        .find(|e| !ALLOWED_EXTENSIONS.contains(e))
     {
         return Err(format!("the mint carries {extension:?}"));
     }
@@ -542,7 +561,10 @@ async fn plain_unfreezable(chain: &dyn ChainClient, mint: &Pubkey) -> Result<(),
     if tag != [0, 0, 0, 0] {
         return Err("the mint has a freeze authority".into());
     }
-    Ok(())
+    if let Some(refusal) = decoded.swap_refusal() {
+        return Err(format!("the mint is refused: {refusal}"));
+    }
+    Ok(decoded.transfer_fee.is_some())
 }
 
 #[cfg(test)]
@@ -552,7 +574,9 @@ mod tests {
     use mtx_kit::chain::ChainClient as _;
 
     use super::*;
-    use crate::venue::amm::tests::pumpswap_chain;
+    use crate::venue::amm::tests::{
+        dlmm_chain, make_token_2022, pumpswap_chain, transfer_fee_config,
+    };
 
     const WSOL: Pubkey = solana_pubkey::pubkey!("So11111111111111111111111111111111111111112");
 
@@ -721,7 +745,9 @@ mod tests {
             quote: token(WSOL),
         };
         let (a, b) = (Pubkey::new_unique(), Pubkey::new_unique());
-        discovery.promote(a, vec![pool(1), pool(2)], now).unwrap();
+        discovery
+            .promote(a, vec![pool(1), pool(2)], false, now)
+            .unwrap();
         let busy = |discovery: &mut Discovery, token: Pubkey, sightings: u64| {
             discovery.candidates.insert(
                 token,
@@ -736,17 +762,24 @@ mod tests {
         busy(&mut discovery, b, 5);
         assert!(
             discovery
-                .promote(b, vec![pool(3), pool(4)], now + Duration::from_secs(1))
+                .promote(
+                    b,
+                    vec![pool(3), pool(4)],
+                    false,
+                    now + Duration::from_secs(1)
+                )
                 .is_err(),
             "a newcomer waits while the watched token is within its residency"
         );
         let later = now + RESIDENCY_MIN;
-        discovery.promote(b, vec![pool(3), pool(4)], later).unwrap();
+        discovery
+            .promote(b, vec![pool(3), pool(4)], false, later)
+            .unwrap();
         let c = Pubkey::new_unique();
         busy(&mut discovery, c, 1);
         assert!(
             discovery
-                .promote(c, vec![pool(5), pool(6)], later + RESIDENCY_MIN)
+                .promote(c, vec![pool(5), pool(6)], false, later + RESIDENCY_MIN)
                 .is_err(),
             "a quieter newcomer never displaces a busier token"
         );
@@ -769,5 +802,108 @@ mod tests {
             before,
             "not a pool of a discovery venue"
         );
+    }
+
+    #[tokio::test]
+    async fn token_2022_mints_follow_each_venues_rules() {
+        // A metadata-only Token-2022 coin is watched like a classic one.
+        let (chain, token, sightings) = two_pools().await;
+        make_token_2022(&chain, &token, &[(18, vec![0; 64])]).await;
+        let mut discovery = Discovery::new(spec(), WSOL, Arc::new(Recorded::default()));
+        let now = Instant::now();
+        discovery.absorb(&sightings, now);
+        discovery
+            .judge(&*chain, token, now)
+            .await
+            .expect("a metadata-only mint");
+        let list = discovery.list();
+        assert!(
+            !list
+                .read()
+                .unwrap()
+                .token_of(&Pubkey::new_from_array(sightings[0].address))
+                .unwrap()
+                .transfer_fee
+        );
+        // A transfer fee: PumpSwap doesn't quote it, so neither pool passes.
+        let (chain, token, sightings) = two_pools().await;
+        make_token_2022(&chain, &token, &[transfer_fee_config(100, u64::MAX)]).await;
+        let mut discovery = Discovery::new(spec(), WSOL, Arc::new(Recorded::default()));
+        discovery.absorb(&sightings, now);
+        let refused = discovery.judge(&*chain, token, now).await.unwrap_err();
+        assert!(
+            refused.contains("doesn't quote the mint's transfer fee"),
+            "{refused}"
+        );
+        // A permanent delegate is refused at the mint.
+        let (chain, token, sightings) = two_pools().await;
+        make_token_2022(&chain, &token, &[(12, vec![0; 32])]).await;
+        let mut discovery = Discovery::new(spec(), WSOL, Arc::new(Recorded::default()));
+        discovery.absorb(&sightings, now);
+        let refused = discovery.judge(&*chain, token, now).await.unwrap_err();
+        assert!(refused.contains("PermanentDelegate"), "{refused}");
+        // A hook with a program is refused at the mint.
+        let (chain, token, sightings) = two_pools().await;
+        let mut hook = vec![0u8; 64];
+        hook[32..].copy_from_slice(&[7; 32]);
+        make_token_2022(&chain, &token, &[(14, hook)]).await;
+        let mut discovery = Discovery::new(spec(), WSOL, Arc::new(Recorded::default()));
+        discovery.absorb(&sightings, now);
+        assert!(
+            discovery.judge(&*chain, token, now).await.is_err(),
+            "a hook"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_transfer_fee_token_is_watched_on_dlmm_pairs() {
+        let (chain, instrument) = dlmm_chain();
+        let first: Pubkey = instrument.symbol.parse().unwrap();
+        let account = chain.get_account(&first).await.unwrap().unwrap();
+        let second = Pubkey::new_unique();
+        chain.set_account(second, account.clone());
+        let pair = dlmm::LbPair::decode(&account.data).unwrap();
+        // The copy's bin arrays and bitmap extension live at its own PDAs.
+        for index in dlmm::bin_arrays_around(&pair, 8) {
+            let from = dlmm::ix::bin_array_address(&first, index);
+            if let Some(array) = chain.get_account(&from).await.unwrap() {
+                let mut copy = array.clone();
+                // A bin array names its pair after the discriminator, index
+                // and version (bytes 24..56): point the copy's at the copy.
+                copy.data[24..56].copy_from_slice(&second.to_bytes());
+                chain.set_account(dlmm::ix::bin_array_address(&second, index), copy);
+            }
+        }
+        if let Some(extension) = chain
+            .get_account(&dlmm::ix::bitmap_extension_address(&first))
+            .await
+            .unwrap()
+        {
+            chain.set_account(dlmm::ix::bitmap_extension_address(&second), extension);
+        }
+        // Settle in the pair's Y token; X is the cycle's token, with a fee.
+        let (token, settlement) = (pair.token_x_mint, pair.token_y_mint);
+        make_token_2022(&chain, &token, &[transfer_fee_config(30, u64::MAX)]).await;
+        let sighting = |address: Pubkey| Sighting {
+            slot: 1,
+            program: dlmm::PROGRAM_ID.to_bytes(),
+            address: address.to_bytes(),
+            data: account.data.clone(),
+        };
+        let mut wide = spec();
+        wide.round_trip_loss_bps_max = 10_000;
+        wide.depth_probe_lamports = 1_000_000;
+        let mut discovery = Discovery::new(wide, settlement, Arc::new(Recorded::default()));
+        let now = Instant::now();
+        discovery.absorb(&[sighting(first), sighting(second)], now);
+        discovery
+            .judge(&*chain, token, now)
+            .await
+            .expect("DLMM quotes the fee");
+        let list = discovery.list();
+        let list = list.read().unwrap();
+        let watched = list.token_of(&first).expect("watched");
+        assert!(watched.transfer_fee);
+        assert_eq!(watched.pools.len(), 2);
     }
 }

@@ -40,7 +40,7 @@ use solana_signer::Signer;
 use solana_transaction::{AccountMeta, Instruction};
 
 use super::{
-    cycle::{self, Cycle, Leg},
+    cycle::{self, Cycle, Entry, Leg},
     discovery::{Discovery, Watchlist},
 };
 use crate::venue::amm::{Direction, Mode, Pool, PoolSeat, State, SwapOrder};
@@ -567,7 +567,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             };
             let decision = decide(
                 &config,
-                &token.pools,
+                &token,
                 pool,
                 Pendings {
                     slot,
@@ -670,6 +670,9 @@ struct Decision {
     return_min: u64,
     available: u64,
     token_account_exists: bool,
+    /// Whether the token charges a Token-2022 transfer fee: its account
+    /// then keeps withheld fees and can't be closed in the cycle.
+    transfer_fee: bool,
     /// The bank the pools were read at, and whether the pending swap was
     /// applied to it (only to a bank older than its slot).
     bank_slot: u64,
@@ -682,11 +685,12 @@ struct Decision {
 /// bounded, or why there is none.
 async fn decide(
     config: &Config,
-    pools: &[Pool],
+    watched: &super::discovery::WatchedToken,
     trigger: Pubkey,
     pendings: Pendings<'_>,
     timeline: &mut Timeline,
 ) -> Result<Decision, String> {
+    let pools: &[Pool] = &watched.pools;
     let slot = pendings.slot;
     assert!(!pendings.own.is_empty(), "a trigger has a swap");
     let seen_at = timeline.woke;
@@ -788,12 +792,13 @@ async fn decide(
         floor_return <= cycle.return_atoms,
         "the surplus covers the bid"
     );
-    let (input_max, return_min) = slippage_bounds(
-        cycle.input_atoms,
-        cycle.return_atoms,
-        cost + config.policy.profit_atoms_min,
-        budget,
-    );
+    let kept = cost + config.policy.profit_atoms_min;
+    let (input_max, return_min) = match cycle.entry_mode {
+        Entry::ExactOut => slippage_bounds(cycle.input_atoms, cycle.return_atoms, kept, budget),
+        // An exact input pays exactly its amount: no slack to give, and the
+        // entry's minimum output is the amount the exit sells.
+        Entry::ExactIn => (cycle.input_atoms, cycle.input_atoms + kept),
+    };
     let mut policy = config.policy.clone();
     policy.cost_atoms_max = cost;
     let quoted_ms = super::super::roundtrip::now_ms()?
@@ -819,6 +824,7 @@ async fn decide(
         return_min,
         available,
         token_account_exists,
+        transfer_fee: watched.transfer_fee,
         bank_slot,
         applied,
         ahead_applied,
@@ -931,6 +937,7 @@ async fn act(
     tracing::info!(strategy = %config.name, counter.mtx_reactive_decisions = 1_u64,
         trigger, trigger_slot = pending.slot, %token,
         entry = %decision.entry.instrument, exit = %decision.exit.instrument,
+        entry_mode = ?decision.cycle.entry_mode,
         intermediate_atoms = decision.cycle.intermediate_atoms,
         input_atoms = decision.cycle.input_atoms, input_max = decision.input_max,
         return_atoms = decision.cycle.return_atoms, ahead_applied = decision.ahead_applied,
@@ -962,15 +969,24 @@ async fn send(
     };
     let entry_settlement_is_base = decision.entry.base.mint == config.settlement;
     let exit_settlement_is_base = decision.exit.base.mint == config.settlement;
-    let entry_order = SwapOrder {
-        direction: if entry_settlement_is_base {
-            Direction::BaseIn
-        } else {
-            Direction::QuoteIn
+    let entry_direction = if entry_settlement_is_base {
+        Direction::BaseIn
+    } else {
+        Direction::QuoteIn
+    };
+    let entry_order = match decision.cycle.entry_mode {
+        Entry::ExactOut => SwapOrder {
+            direction: entry_direction,
+            mode: Mode::ExactOut,
+            amount: decision.cycle.intermediate_atoms,
+            other_amount_threshold: decision.input_max,
         },
-        mode: Mode::ExactOut,
-        amount: decision.cycle.intermediate_atoms,
-        other_amount_threshold: decision.input_max,
+        Entry::ExactIn => SwapOrder {
+            direction: entry_direction,
+            mode: Mode::ExactIn,
+            amount: decision.cycle.input_atoms,
+            other_amount_threshold: decision.cycle.intermediate_atoms,
+        },
     };
     let exit_order = SwapOrder {
         direction: if exit_settlement_is_base {
@@ -1001,7 +1017,7 @@ async fn send(
     let mut instructions: Vec<Instruction> = entry[..entry.len() - 1].to_vec();
     instructions.push(swap_of(&entry)?);
     instructions.push(swap_of(&exit)?);
-    if !decision.token_account_exists {
+    if closes_token_account(decision) {
         let token = if entry_settlement_is_base {
             &decision.entry.quote
         } else {
@@ -1047,6 +1063,24 @@ async fn send(
     crate::venue::send_plan(config.sends.as_ref(), &config.keypair, &plan)
         .await
         .map(|signature| signature.to_string())
+}
+
+/// Whether the cycle closes the intermediate token account it opened: only
+/// when the entry bought an exact amount the exit sells whole, of a mint
+/// that withholds no transfer fees in it. An exact-input entry filled
+/// better than quoted leaves the difference behind, and a fee-charging
+/// mint's account keeps withheld fees; closing either would revert the
+/// cycle, so the account stays open.
+fn closes_token_account(decision: &Decision) -> bool {
+    closes(
+        decision.token_account_exists,
+        decision.cycle.entry_mode,
+        decision.transfer_fee,
+    )
+}
+
+fn closes(token_account_exists: bool, entry: Entry, transfer_fee: bool) -> bool {
+    !token_account_exists && entry == Entry::ExactOut && !transfer_fee
 }
 
 /// `CloseAccount` of `program` (SPL Token or Token-2022, which share the
@@ -1122,6 +1156,23 @@ mod tests {
         // keeps the floor: return_min - input_max == kept.
         let (max_in, min_back) = slippage_bounds(99_999_999, 101_402_737, 55_000, 100_000_000);
         assert_eq!(min_back - max_in, 55_000);
+    }
+
+    #[test]
+    fn only_an_exact_output_entry_of_a_fee_free_mint_closes_the_account_it_opened() {
+        assert!(closes(false, Entry::ExactOut, false));
+        assert!(
+            !closes(true, Entry::ExactOut, false),
+            "an account it didn't open"
+        );
+        assert!(
+            !closes(false, Entry::ExactIn, false),
+            "an exact input may leave atoms"
+        );
+        assert!(
+            !closes(false, Entry::ExactOut, true),
+            "withheld fees stay in it"
+        );
     }
 
     #[test]

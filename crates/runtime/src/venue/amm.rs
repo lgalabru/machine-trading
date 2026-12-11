@@ -2790,7 +2790,7 @@ pub(crate) mod tests {
 
     /// A Token-2022 mint of `decimals` with the given extensions, each a
     /// type and its value.
-    fn token_2022_mint(decimals: u8, extensions: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    pub(crate) fn token_2022_mint(decimals: u8, extensions: &[(u16, Vec<u8>)]) -> Vec<u8> {
         let mut data = vec![0u8; 82];
         data[44] = decimals;
         data[45] = 1;
@@ -2806,7 +2806,7 @@ pub(crate) mod tests {
 
     /// A `TransferFeeConfig` charging `basis_points`, at most `maximum`, in
     /// both its configs.
-    fn transfer_fee_config(basis_points: u16, maximum: u64) -> (u16, Vec<u8>) {
+    pub(crate) fn transfer_fee_config(basis_points: u16, maximum: u64) -> (u16, Vec<u8>) {
         let mut value = vec![0u8; 108];
         for at in [72, 90] {
             value[at + 8..at + 16].copy_from_slice(&maximum.to_le_bytes());
@@ -2817,7 +2817,7 @@ pub(crate) mod tests {
 
     /// Replaces `mint` on `chain` with a Token-2022 mint of the same
     /// decimals carrying `extensions`.
-    async fn make_token_2022(
+    pub(crate) async fn make_token_2022(
         chain: &MockChainClient,
         mint: &Pubkey,
         extensions: &[(u16, Vec<u8>)],

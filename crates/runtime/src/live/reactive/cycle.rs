@@ -1,14 +1,22 @@
-//! The best two-pool cycle through one token: buy an exact amount of it on
-//! one pool with the settlement token, sell exactly that amount on another
-//! for the settlement token. Pure: exact quotes on the states it is given,
-//! no reads, no sends.
+//! The best two-pool cycle through one token: buy it on one pool with the
+//! settlement token, sell what was bought on another for the settlement
+//! token. Pure: exact quotes on the states it is given, no reads, no sends.
 //!
-//! The entry buys an exact intermediate amount (exact output), so the exit
-//! sells exactly what was bought and leaves nothing behind; the exit's
-//! program must fill its whole input or revert, which is why an Orca
-//! Whirlpool (partial fills at its price boundary) never closes a cycle and
-//! a PumpSwap pool closes one only by selling its base. A venue that can't
-//! quote an exact output (Meteora DLMM) can't open one: its quote refuses.
+//! An entry buys one of two ways ([`Entry`]):
+//! - an exact intermediate amount (exact output), so the exit sells
+//!   exactly what was bought and leaves nothing behind;
+//! - with an exact settlement input, where the venue can't quote an exact
+//!   output (Meteora DLMM) or refuses one (a Token-2022 mint charging a
+//!   transfer fee on Meteora DAMM v2). Its quote's output is what arrives,
+//!   net of the token's transfer fee; the entry's minimum output is that
+//!   amount and the exit sells exactly it. A fill better than quoted leaves
+//!   the difference behind in the token account.
+//!
+//! Both sizings run where both apply and the better cycle wins, the exact
+//! output on a tie. The exit's program must fill its whole input or revert,
+//! which is why an Orca Whirlpool (partial fills at its price boundary)
+//! never closes a cycle and a PumpSwap pool closes one only by selling its
+//! base.
 
 use crate::venue::amm::{Direction, Mode, Pool, Program, Quoted, State};
 
@@ -32,9 +40,20 @@ pub struct Leg<'a> {
     pub settlement_is_base: bool,
 }
 
+/// How a cycle's entry buys the intermediate token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    /// An exact intermediate amount, paying at most a settlement amount.
+    ExactOut,
+    /// An exact settlement amount, receiving at least an intermediate one.
+    ExactIn,
+}
+
 /// A sized cycle and its two quotes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cycle {
+    /// How the entry buys.
+    pub entry_mode: Entry,
     /// Intermediate atoms bought, then sold.
     pub intermediate_atoms: u64,
     /// Settlement atoms the entry pays.
@@ -104,8 +123,48 @@ fn evaluate(entry: Leg<'_>, exit: Leg<'_>, amount: u64) -> Option<Cycle> {
     assert_eq!(bought.amount_out, amount, "an exact output fills exactly");
     assert_eq!(sold.amount_in, amount, "an exact input fills exactly");
     Some(Cycle {
+        entry_mode: Entry::ExactOut,
         intermediate_atoms: amount,
         input_atoms: bought.amount_in,
+        return_atoms: sold.amount_out,
+        entry: bought,
+        exit: sold,
+    })
+}
+
+/// `input` settlement atoms paid on `entry` for the intermediate token,
+/// and all that arrives sold on `exit`.
+fn evaluate_in(entry: Leg<'_>, exit: Leg<'_>, input: u64) -> Option<Cycle> {
+    let bought = entry
+        .state
+        .quote(
+            &entry.pool.address,
+            entry_direction(entry),
+            Mode::ExactIn,
+            input,
+        )
+        .ok()?;
+    if bought.amount_out < INTERMEDIATE_ATOMS_MIN {
+        return None;
+    }
+    let sold = exit
+        .state
+        .quote(
+            &exit.pool.address,
+            exit_direction(exit),
+            Mode::ExactIn,
+            bought.amount_out,
+        )
+        .ok()?;
+    assert_eq!(bought.amount_in, input, "an exact input fills exactly");
+    assert_eq!(
+        sold.amount_in, bought.amount_out,
+        "the exit sells what arrived"
+    );
+    Some(Cycle {
+        entry_mode: Entry::ExactIn,
+        intermediate_atoms: bought.amount_out,
+        input_atoms: input,
         return_atoms: sold.amount_out,
         entry: bought,
         exit: sold,
@@ -124,7 +183,9 @@ fn score(cycle: &Option<Cycle>, input_atoms_max: u64) -> i128 {
 }
 
 /// The most profitable cycle buying on `entry` and selling on `exit` that
-/// pays at most `input_atoms_max`, if any makes money before fees.
+/// pays at most `input_atoms_max`, if any makes money before fees: the
+/// better of an exact-output and an exact-input entry where both quote,
+/// the exact output on a tie.
 pub fn best(entry: Leg<'_>, exit: Leg<'_>, input_atoms_max: u64) -> Option<Cycle> {
     assert_ne!(
         entry.pool.address, exit.pool.address,
@@ -133,6 +194,63 @@ pub fn best(entry: Leg<'_>, exit: Leg<'_>, input_atoms_max: u64) -> Option<Cycle
     if !closes(exit.pool.program, exit.settlement_is_base) || input_atoms_max == 0 {
         return None;
     }
+    let exact_out = best_exact_out(entry, exit, input_atoms_max);
+    let exact_in = best_exact_in(entry, exit, input_atoms_max);
+    match (exact_out, exact_in) {
+        (Some(out), Some(inp)) => Some(if inp.gross() > out.gross() { inp } else { out }),
+        (out, inp) => out.or(inp),
+    }
+}
+
+/// The amount in `[low, high]` that maximises `profit`, by golden-section
+/// search over at most [`SIZING_STEPS_MAX`] evaluations, with the upper edge
+/// tried too: a curve's best is often at the budget.
+fn search(
+    low: u64,
+    high: u64,
+    input_atoms_max: u64,
+    evaluate: impl Fn(u64) -> Option<Cycle>,
+) -> Option<Cycle> {
+    assert!(low <= high, "a search range");
+    let (mut low, mut high) = (low, high);
+    const INVERSE_PHI: f64 = 0.618_033_988_749_894_9;
+    let probe = |low: u64, high: u64, share: f64| {
+        let span = (high - low) as f64;
+        low + (span * share) as u64
+    };
+    let mut a = probe(low, high, 1.0 - INVERSE_PHI);
+    let mut b = probe(low, high, INVERSE_PHI);
+    let mut at_a = evaluate(a);
+    let mut at_b = evaluate(b);
+    let mut steps = 2u32;
+    while high - low > 2 && steps < SIZING_STEPS_MAX {
+        if score(&at_a, input_atoms_max) >= score(&at_b, input_atoms_max) {
+            high = b;
+            b = a;
+            at_b = at_a;
+            a = probe(low, high, 1.0 - INVERSE_PHI);
+            at_a = evaluate(a);
+        } else {
+            low = a;
+            a = b;
+            at_a = at_b;
+            b = probe(low, high, INVERSE_PHI);
+            at_b = evaluate(b);
+        }
+        steps += 1;
+    }
+    assert!(steps <= SIZING_STEPS_MAX, "sizing is bounded");
+    let candidates = [at_a, at_b, evaluate(high)];
+    candidates
+        .into_iter()
+        .filter(|c| score(c, input_atoms_max) > 0)
+        .max_by_key(|c| score(c, input_atoms_max))
+        .flatten()
+}
+
+/// The best cycle whose entry buys an exact intermediate amount, if the
+/// entry's venue quotes exact outputs.
+fn best_exact_out(entry: Leg<'_>, exit: Leg<'_>, input_atoms_max: u64) -> Option<Cycle> {
     // The largest affordable amount: what the whole budget buys.
     let affordable = entry
         .state
@@ -147,48 +265,35 @@ pub fn best(entry: Leg<'_>, exit: Leg<'_>, input_atoms_max: u64) -> Option<Cycle
     if affordable < INTERMEDIATE_ATOMS_MIN {
         return None;
     }
-    let mut low = (affordable >> RANGE_SPAN_LOG2).max(INTERMEDIATE_ATOMS_MIN);
-    let mut high = affordable;
-    const INVERSE_PHI: f64 = 0.618_033_988_749_894_9;
-    let probe = |low: u64, high: u64, share: f64| {
-        let span = (high - low) as f64;
-        low + (span * share) as u64
-    };
-    let mut a = probe(low, high, 1.0 - INVERSE_PHI);
-    let mut b = probe(low, high, INVERSE_PHI);
-    let mut at_a = evaluate(entry, exit, a);
-    let mut at_b = evaluate(entry, exit, b);
-    let mut steps = 2u32;
-    while high - low > 2 && steps < SIZING_STEPS_MAX {
-        if score(&at_a, input_atoms_max) >= score(&at_b, input_atoms_max) {
-            high = b;
-            b = a;
-            at_b = at_a;
-            a = probe(low, high, 1.0 - INVERSE_PHI);
-            at_a = evaluate(entry, exit, a);
-        } else {
-            low = a;
-            a = b;
-            at_a = at_b;
-            b = probe(low, high, INVERSE_PHI);
-            at_b = evaluate(entry, exit, b);
-        }
-        steps += 1;
-    }
-    assert!(steps <= SIZING_STEPS_MAX, "sizing is bounded");
-    // The edges are candidates too: a curve's best is often at the budget.
-    let candidates = [at_a, at_b, evaluate(entry, exit, affordable)];
-    candidates
-        .into_iter()
-        .filter(|c| score(c, input_atoms_max) > 0)
-        .max_by_key(|c| score(c, input_atoms_max))
-        .flatten()
+    // A venue that can't buy an exact output (or not of this mint) refuses
+    // its quote: no exact-output cycle there.
+    entry
+        .state
+        .quote(
+            &entry.pool.address,
+            entry_direction(entry),
+            Mode::ExactOut,
+            INTERMEDIATE_ATOMS_MIN,
+        )
+        .ok()?;
+    let low = (affordable >> RANGE_SPAN_LOG2).max(INTERMEDIATE_ATOMS_MIN);
+    search(low, affordable, input_atoms_max, |amount| {
+        evaluate(entry, exit, amount)
+    })
+}
+
+/// The best cycle whose entry pays an exact settlement amount.
+fn best_exact_in(entry: Leg<'_>, exit: Leg<'_>, input_atoms_max: u64) -> Option<Cycle> {
+    let low = (input_atoms_max >> RANGE_SPAN_LOG2).max(1);
+    search(low, input_atoms_max, input_atoms_max, |input| {
+        evaluate_in(entry, exit, input)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::venue::amm::tests::{damm_chains, pumpswap_chain};
+    use crate::venue::amm::tests::{damm_chains, dlmm_chain, pumpswap_chain};
 
     const WSOL: solana_pubkey::Pubkey =
         solana_pubkey::pubkey!("So11111111111111111111111111111111111111112");
@@ -298,5 +403,78 @@ mod tests {
             "an Orca exit may fill partly"
         );
         assert!(best(entry, exit, 1_000_000_000).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_dlmm_pair_opens_a_cycle_with_an_exact_input() {
+        let (chain, instrument) = dlmm_chain();
+        let (pool, state) = read(&*chain, &instrument).await;
+        // Settle in the quote: the base is the cycle's token.
+        let settlement_is_base = false;
+        let base_atoms = 10u64.pow(u32::from(pool.base.asset.decimals));
+        // A large sale of the base makes the copy cheap: buy there, sell here.
+        let (cheap_pool, cheap) = moved(&pool, &state, Direction::BaseIn, base_atoms * 5_000);
+        let entry = Leg {
+            pool: &cheap_pool,
+            state: &cheap,
+            settlement_is_base,
+        };
+        let exit = Leg {
+            pool: &pool,
+            state: &state,
+            settlement_is_base,
+        };
+        assert!(
+            cheap
+                .quote(&cheap_pool.address, Direction::QuoteIn, Mode::ExactOut, 16)
+                .is_err(),
+            "a DLMM pair buys no exact output"
+        );
+        let budget = 10u64.pow(u32::from(pool.quote.asset.decimals));
+        let cycle = best(entry, exit, budget).expect("a profitable cycle");
+        assert_eq!(cycle.entry_mode, Entry::ExactIn);
+        assert!(cycle.input_atoms <= budget, "never past the budget");
+        assert_eq!(cycle.entry.amount_in, cycle.input_atoms);
+        assert_eq!(
+            cycle.exit.amount_in, cycle.intermediate_atoms,
+            "the exit sells what arrived"
+        );
+        assert!(cycle.return_atoms > cycle.input_atoms, "it makes money");
+        // No grid point beats the search by more than a hair.
+        let grid_best = (1..=64u64)
+            .filter_map(|i| evaluate_in(entry, exit, budget / 64 * i))
+            .map(|c| i128::from(c.return_atoms) - i128::from(c.input_atoms))
+            .max()
+            .expect("grid");
+        let found = i128::from(cycle.gross());
+        assert!(
+            found * 1_000 >= grid_best * 999,
+            "search {found} vs grid {grid_best}"
+        );
+        assert!(best(exit, entry, budget).is_none(), "the other way loses");
+    }
+
+    #[tokio::test]
+    async fn the_better_entry_wins_and_an_exact_output_wins_a_tie() {
+        let (chain, instrument) = pumpswap_chain();
+        let (pool, state) = read(&*chain, &instrument).await;
+        let base_atoms = 10u64.pow(u32::from(pool.base.asset.decimals)) * 1_000_000;
+        let (cheap_pool, cheap) = moved(&pool, &state, Direction::BaseIn, base_atoms);
+        let entry = Leg {
+            pool: &cheap_pool,
+            state: &cheap,
+            settlement_is_base: false,
+        };
+        let exit = Leg {
+            pool: &pool,
+            state: &state,
+            settlement_is_base: false,
+        };
+        let budget = 100_000_000;
+        let out = best_exact_out(entry, exit, budget).expect("exact output");
+        let inp = best_exact_in(entry, exit, budget).expect("exact input");
+        let chosen = best(entry, exit, budget).expect("a cycle");
+        let expected = if inp.gross() > out.gross() { inp } else { out };
+        assert_eq!(chosen, expected);
     }
 }
