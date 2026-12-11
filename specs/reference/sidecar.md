@@ -393,6 +393,9 @@ the code, a person reads the error. A code a newer runtime adds reads as
   `pools_per_token_max` 2–6, `depth_probe_lamports` at least 1,000,000,
   `round_trip_loss_bps_max` 1–10,000, `idle_seconds_max` up to a day,
   `bid_bps_of_surplus` up to 10,000, `sends_per_minute_max` 1–60,
+  `bid_curve` (none) `{"threshold_lamports": 10000000, "bps_above": 3000}`:
+  the surplus above the threshold is bid at `bps_above` (the base share to
+  5,000) instead of the base share; threshold 1 to 1,000,000,000,
   `candidates_per_slot_max` 1–256. `unmodelled_triggers`
   (`ignore_disjoint`): what to do with a trigger whose transaction also
   calls a program no decoder models. `ignore_disjoint` acts on it, applying

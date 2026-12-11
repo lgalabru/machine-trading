@@ -488,7 +488,12 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    a token of its own. The best cycle must
    clear the base fee and `profit_atoms_min`; its bid is
    `bid_bps_of_surplus` of the rest, capped at `bid_lamports_max` and the
-   policy's `cost_atoms_max`.
+   policy's `cost_atoms_max`. An optional `bid_curve` makes the share
+   progressive: `bps_above` (at least the base share, at most half) of the
+   surplus above `threshold_lamports`, so a small trade's bid is unchanged
+   and a large opportunity, which draws competing bids many times larger,
+   is bid for in proportion. The bid never exceeds the surplus, so a send
+   that lands keeps at least the floor.
 3. **Send.** One transaction: the entry's token accounts created
    idempotently, the two swaps, and the token's account closed again when
    this transaction created it, the entry bought an exact amount and the
@@ -506,12 +511,21 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    + floor. A three-pool cycle's swaps follow their hops, with no close.
    A transaction past 1,232 bytes is refused before it is sent; the desk
    compiles against the round-trip policy's `lookup_tables`, which a
-   route through concentrated pools (Orca, Raydium) may need. A
+   route through concentrated pools (Orca, Raydium) may need; `mtx
+   lookup-table create|extend` makes one owned by the wallet, in batches
+   of at most 30 addresses, bounded by `--cost-lamports-max` (an operator
+   action outside risk admission, like setup's own transactions). A
    PumpSwap → DAMM v2 → PumpSwap cycle is 1,178 bytes without one.
    A Raydium CLMM leg carries one tick array past those its
    quote walked. It isn't simulated
    (`Simulation::SkippedForPredictedState`: the bank hasn't run the
-   trigger) and keeps its planned compute limit; the risk authority admits
+   trigger) and keeps its planned compute limit. That limit is each leg's
+   round-trip budget (`Program::round_trip_compute_unit_limit`: Orca
+   200k, Raydium CLMM 250k, PumpSwap 100k, DLMM 150k, DAMM v2 100k, the
+   99th percentile of mainnet arbitrage transactions through each venue)
+   plus the overhead, not each kit's worst case: leaders and BAM nodes
+   rank by priority per requested unit, and an Orca leg asking for the
+   whole 1.4M ceiling divided the bid by several times what it used; the risk authority admits
    its fee as for any round trip, and the leader-aware sender takes it to
    the leaders now producing. Bounds: `candidates_per_slot_max`,
    `sends_per_minute_max`, and the wallet lease, one unresolved transaction
