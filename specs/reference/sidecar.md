@@ -445,7 +445,9 @@ the code, a person reads the error. A code a newer runtime adds reads as
   margin a 0.01 SOL round trip reached then (`best_margin_bps`, with its
   token), so a quiet scan still shows how close it came. `evidence_only` never
   sends; `pending` (true) keeps the pending-swap reaction running beside
-  it. `tokens_per_slot_max` 1–32.
+  it. `tokens_per_slot_max` 1–32. `send_after_slots` (0, at most 30) sends
+  a cycle only once it has paid for that many slots in a row; a refused
+  one logs `not sent: paid N slots, sends after M`.
 - `pools.bundle` (none), with a `roundtrip` profile: send each round trip
   as a tipped, revert-protected bundle, where a leader takes one:
   `"bundle": {"tip_bps_of_profit": 5000, "tip_lamports_min": 1000, "tip_lamports_max": 200000, "otherwise": "skip", "harmonic": true}`.

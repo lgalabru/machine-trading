@@ -539,8 +539,14 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    `scan opportunity` event with its shape, amounts, bid, the bank slot and
    `age_slots`, how many slots a cycle through that token has kept paying,
    the scan's evidence that a mispricing persists long enough to take
-   without seeing its cause. `evidence_only` decides and logs without
-   sending; `pending: false` turns the pending-swap reaction off.
+   without seeing its cause. `send_after_slots` sends only a cycle that has
+   paid that long: a cycle seen once in a slot is mostly that block's
+   intermediate state, which a later transaction in the same block closes.
+   The scanned pool set is rewritten only when the watch list changes, so
+   the validator thread's `try_read` isn't contended on every pass.
+   `evidence_only` decides and logs without sending; `pending: false`
+   turns the pending-swap reaction off. A pending swap on a token's
+   bridged pool is one of its legs, like a swap on a settlement pool.
 
 Not yet: bundles on this path, scanning on bridge-pool writes (a bridge
 pool's write doesn't re-price the tokens bridged through it), cycles of

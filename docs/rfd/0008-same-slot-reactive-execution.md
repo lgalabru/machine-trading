@@ -327,3 +327,56 @@ Open questions, each with what would settle it:
 - **Bid.** A share of surplus never overpays a small trade but underpays a
   large one; a bid that rises with expected profit (with a cap per trade)
   is needed for the large tail. Settled by landing rates by bid.
+
+### 2026-12-11: every refusal and revert of a live scan, explained
+
+A live pool strategy with the reactive desk and the scan both sending
+ran from 11:37 to 13:22 UTC on 2026-12-11 (input at most 0.1 SOL, bid 5%
+of surplus up to 100,000 lamports, blockhash `expires_within: 2`, one
+unresolved transaction per wallet). Every refusal, not-sent and revert
+in the runtime log and execution records was traced.
+
+**Refusals and failures by layer:**
+
+| Layer | Count | Message | Cause | Verdict |
+| --- | --- | --- | --- | --- |
+| Reactive desk | all | (silent: no `reactive desk minute` since a bridge was configured) | A pending swap on a token's bridged pool reached `decide` with no leg and tripped `assert!(.., "a trigger has a swap")`; the panic ended the desk's task and the scan kept running | **Bug**, fixed: bridged pools' swaps are legs, an empty leg set is refused |
+| Scan | 457,028 | `dropped` (scan desk minute) | The scan rewrote its pool set every pass, contending the lock the validator thread's `try_read` takes for each account write | **Bug**, fixed: rewritten only when the watch list changes |
+| Scan | 63,745 | `no cycle` | No profitable cycle through the written pool; best 0.01 SOL margin −110 bp at the median minute | Correct |
+| Scan | 689 | under the floor | Positive but under the profit floor | Correct |
+| Scan, not sent | 12 | `the transaction is N bytes, past 1232: the route needs an address lookup table` | Three-pool cycles of 1,397–1,537 bytes, and no lookup table configured | Correct; needs a lookup table (an on-chain action) |
+| Scan, not sent | 3 | `risk admission: setup wallet has another unresolved transaction` | One unresolved transaction per wallet | Correct; policy (`wallet_pending_max`) |
+| Scan, not sent | 3 | `the per-minute bound` | `sends_per_minute_max` 4 | Correct |
+| Strategy step | 721 | `its pools couldn't be read: setup wallet has another unresolved transaction` | The component's step skips its pool read while a send is unresolved | Correct with one in flight |
+| Strategy step | 64 | `quote snapshot is older than its step's trigger` | The component refuses a stale quote | Correct |
+| Strategy step | 94 | `a step is skipped: the one before still runs` | Overlapping steps | Correct |
+| On chain | 7 | Meteora DLMM 6003 `ExceededAmountSlippageTolerance` | The pool moved before the send landed | Lost race / transient state |
+| On chain | 5 | PumpSwap 6004 `ExceededSlippage` (needed 0.04–0.20% more input) | Same | Lost race / transient state |
+| On chain | 4 | Orca 6038 `TickArraySequenceInvalidIndex`, uncatalogued | The pool moved an array in the swap's direction before it ran; the swap carried only the quote's three arrays | **Bug**, fixed: catalogued, and the next array rides as a supplemental tick array |
+| On chain | 1 | Orca 6037 `AmountInAboveMaximum` | The pool moved | Lost race |
+| Expired | 6 | released by the expiry watch, no fee | Not included within two blocks; five of six had BAM leaders in reach, bids of 260–28,000 lamports | Correct (the lifetime working); policy: bid and ingress |
+
+**Every revert, against its block.** For each of the 16 on-chain
+reverts, the blocks from the decision's slot to the landing slot were
+read and every transaction writing the route's pool accounts before ours
+was listed:
+
+- **Same-slot landings (8):** we landed at positions 127–331 of the
+  decision's own block, behind 3–64 successful writers of the same pools
+  (e.g. `s55Xvpk…` at 331 of 524 behind 64; `42PKS19…` at 163 of 225
+  behind 19). The scan priced a mid-block state that later transactions
+  in that block had already moved.
+- **One-slot-late landings (8):** in the landing slot, 0–4 writers came
+  before us (`2f5VrJz…` had none and still failed, because a writer at
+  position 18 of the decision's slot moved the pool after the state we
+  read).
+- Every scan send had `age_slots` 0: none of the 22 cycles sent had been
+  seen in an earlier slot. Of the 40 cycles that cleared the floor, 3
+  persisted a slot.
+
+**Conclusion.** Most reverts are a scan acting on a block's intermediate
+state, not a pricing error: no quote mismatch was found. Hence
+`send_after_slots` (sends only cycles that survived a slot). The
+remaining work is policy: lookup tables for three-pool routes, more than
+one unresolved transaction per wallet, and a bid that wins inclusion
+behind BAM leaders.
