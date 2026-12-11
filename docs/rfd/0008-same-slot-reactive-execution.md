@@ -104,7 +104,9 @@ post-hoc capture of who took each cycle inside mtx.
   timing and fee, and record its position relative to the trigger across
   Jito, Harmonic, BAM and native leaders (block positions come free with
   the full-history reads). Measure send latency against the leader's
-  remaining slot time.
+  remaining slot time. Partly answered on 2026-12-11 (see *What we
+  learned*): a reaction through shreds can't reach +1; such placements
+  were already queued.
 - **What failure cost is tolerable at our scale?** Evidence: the canary's
   fee spend per landed trade, against the 5–10%-of-gross the studied
   wallets show.
@@ -130,3 +132,46 @@ post-hoc capture of who took each cycle inside mtx.
   net in about 100 days, 1,770 trades in the last ten). Its next largest
   CLMM-only tokens made 6–16 SOL each. Most of its profit is elsewhere,
   on venues mtx doesn't yet execute.
+- 2026-12-11: **when a trigger becomes visible, and whether a shred-level
+  decoder would help.** Agave fires `notify_deshred_transaction` once per
+  *completed data set* (`core/src/completed_data_sets_service.rs`,
+  `notify_deshred_transactions_for_completed_data_set`), after the window
+  service has inserted the set's shreds and read its entries back from the
+  blockstore. A data set is one leader broadcast batch: the leader coalesces
+  entries for up to `ENTRY_COALESCE_DURATION` = 50 ms, or about two FEC sets
+  of bytes, then shreds the batch and marks its last data shred
+  `DATA_COMPLETE_SHRED` (`turbine/src/broadcast_stage/broadcast_utils.rs`,
+  `ledger/src/shred/merkle.rs`). All shreds of a batch are emitted together,
+  so the earliest any observer outside the leader can see a transaction is
+  its batch's broadcast: up to 50 ms after the leader executed it, plus
+  turbine propagation. A decoder working on individual shreds would save
+  only the spread between a batch's first shred and its completion, plus
+  the insert and service hop. Neither is exposed with timestamps, but both
+  are milliseconds against the 50 ms coalescing floor. The geyser plugin
+  interface has no shred-level notification; the earliest is the deshred
+  callback (slot status `FirstShredReceived` carries no data).
+- 2026-12-11: **measured on a mainnet node** (71 triggers of one reactive
+  strategy, timings from the slot's first shred at this node): first
+  deshred notification of the slot p10/p50/p90 = 45/81/139 ms; trigger
+  received 92/175/301 ms; sent 98/174/302 ms; receipt to send p50 4 ms. In
+  31 of 71 the node's newest slot had already moved past the trigger's.
+- 2026-12-11: **who actually took the opportunities.** For 30 sampled
+  triggers, a successful transaction touching both pools of the cycle
+  landed after the trigger in the same block in 7 cases, at +1, +24, +28,
+  +35, +73, +74 and +75 positions, in blocks of 273–1,623 transactions. In
+  the next block, only 3 of 20 had a successful both-pool transaction (at
+  6–16% into the block, priority 0.05–0.15 lamports per CU). In the
+  remaining cases nobody profited from the cycle at all, in the trigger's
+  block or the next: the strategy's own transaction was the only one
+  touching both pools, and it reverted (23 of 30 at the entry swap's maximum
+  input). Most attempted cycles were therefore **mispriced**, not lost
+  races.
+- **Conclusion (2026-12-11).** A shred-level decoder cannot meet a useful
+  bar (≥50 ms earlier at p50): visibility is bounded by the leader's 50 ms
+  batching, and a +1 placement (once in 30) implies a transaction already
+  queued at the leader when the trigger executed, not a reaction to
+  shreds. The next work is pricing accuracy, i.e. replaying each reverted
+  cycle against the pool states it actually met to find why the predicted
+  state disagreed. Before that, sending earlier will only revert earlier.
+  Sending speculatively, already queued behind likely triggers, is the
+  remaining same-block path, and it trades fees for a high revert rate.
