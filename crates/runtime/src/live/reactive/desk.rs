@@ -25,7 +25,8 @@ use std::{
 };
 
 use mtx_core::{
-    pending::{Intent, Pending},
+    feed::DeshredTransaction,
+    pending::{Intent, Pending, Swap},
     reactive::ReactiveSpec,
     roundtrip::{Bounds, Policy},
 };
@@ -54,7 +55,7 @@ pub const OVERHEAD_COMPUTE_UNITS: u32 = 40_000;
 /// limit). Each venue's own swap budget is generous, and two of them with
 /// the overhead can pass it.
 pub const COMPUTE_UNITS_MAX: u32 = 1_400_000;
-/// Pending swaps acted on per deshred read at most: a read carries a few
+/// Trigger transactions acted on per deshred read at most: a read carries a few
 /// slots' watched transactions at the busiest.
 pub const PENDING_PER_READ_MAX: usize = 64;
 /// How often discovery drains its sightings and judges candidates.
@@ -68,6 +69,88 @@ pub const ARRIVAL_WAIT: Duration = Duration::from_millis(200);
 const SENT_REMEMBERED_MAX: usize = mtx_core::reactive::SENDS_PER_MINUTE_MAX as usize;
 /// Both token programs' `CloseAccount` instruction tag.
 const CLOSE_ACCOUNT: u8 = 9;
+/// Decoded swaps on watched pools remembered per slot: what ran in a slot
+/// before a later trigger in it. The busiest watched pools see a few
+/// hundred direct swaps a slot; past this the slot's oldest are dropped.
+pub const SLOT_SWAPS_MAX: usize = 4_096;
+/// Slots whose swaps are remembered: a trigger is acted on within a slot
+/// or two of its own, and the bank read is at most a few slots behind.
+const SLOTS_REMEMBERED: usize = 4;
+/// The share of a cycle's margin over its floor, bid and fee that the
+/// entry may pay above its quote, in halves: the entry's maximum input and
+/// the exit's minimum return each give up half, so a pool that moved a
+/// little since the quote still lands a profit at the floor, never a loss.
+const SLACK_DIVISOR: u64 = 2;
+/// Programs a transaction may call around its swaps without them changing
+/// any pool: compute budget, system, both token programs, associated token
+/// accounts and both memo programs. Any other undecoded program is a leg
+/// the desk can't model.
+const HARMLESS_PROGRAMS: [Pubkey; 7] = [
+    solana_pubkey::pubkey!("ComputeBudget111111111111111111111111111111"),
+    solana_pubkey::pubkey!("11111111111111111111111111111111"),
+    solana_pubkey::pubkey!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
+    solana_pubkey::pubkey!("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"),
+    solana_pubkey::pubkey!("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"),
+    solana_pubkey::pubkey!("Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo"),
+    solana_pubkey::pubkey!("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"),
+];
+
+/// Decoded swaps on watched pools seen in the last few slots, in arrival
+/// order, for the bank that hasn't run their slot yet.
+#[derive(Default)]
+struct SlotSwaps {
+    slots: VecDeque<(u64, Vec<Swap>)>,
+}
+
+impl SlotSwaps {
+    /// The swaps seen so far in `slot`.
+    fn of(&self, slot: u64) -> &[Swap] {
+        self.slots
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map_or(&[], |(_, swaps)| swaps.as_slice())
+    }
+
+    /// `swaps` ran in `slot` after those already seen.
+    fn push(&mut self, slot: u64, swaps: impl IntoIterator<Item = Swap>) {
+        let at = match self.slots.iter().position(|(s, _)| *s == slot) {
+            Some(at) => at,
+            None => {
+                if self.slots.len() == SLOTS_REMEMBERED {
+                    self.slots.pop_front();
+                }
+                self.slots.push_back((slot, Vec::new()));
+                self.slots.len() - 1
+            }
+        };
+        let kept = &mut self.slots[at].1;
+        for swap in swaps {
+            if kept.len() == SLOT_SWAPS_MAX {
+                kept.remove(0);
+            }
+            kept.push(swap);
+        }
+        assert!(self.slots.len() <= SLOTS_REMEMBERED, "bounded slots");
+        assert!(self.slots[at].1.len() <= SLOT_SWAPS_MAX, "bounded swaps");
+    }
+}
+
+/// Whether `transaction` calls a program at top level that neither decoded
+/// into one of `decoded` (its instructions' indexes) nor is harmless.
+fn has_unmodelled_legs(transaction: &DeshredTransaction, decoded: &[u8]) -> bool {
+    transaction
+        .instructions
+        .iter()
+        .enumerate()
+        .any(|(at, instruction)| {
+            let decoded_here = u8::try_from(at).is_ok_and(|at| decoded.contains(&at));
+            let program = transaction
+                .account_keys
+                .get(usize::from(instruction.program))
+                .map(|key| Pubkey::new_from_array(*key));
+            !decoded_here && program.is_none_or(|program| !HARMLESS_PROGRAMS.contains(&program))
+        })
+}
 
 /// What the desk of one strategy needs.
 pub struct Config {
@@ -259,6 +342,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
         sent: VecDeque::with_capacity(SENT_REMEMBERED_MAX),
     };
     let signer = config.keypair.pubkey();
+    let mut history = SlotSwaps::default();
     // Its own receiver: the pending-intent waker takes `arrival`'s permits.
     let mut pushed = config.watch.deshreds.subscribe();
     loop {
@@ -291,43 +375,73 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             "a time per transaction"
         );
         let pending = config.registry.decode(&read.transactions);
-        let swaps: Vec<&Pending> = pending
-            .iter()
-            .filter(|p| matches!(p.intent, Intent::Swap(_)))
+        let mut acted_on = 0usize;
+        for (at, transaction) in read.transactions.iter().enumerate() {
             // Our own transactions come back through the feed too.
-            .filter(|p| {
-                read.transactions
-                    .iter()
-                    .find(|t| t.signature == p.signature)
-                    .is_none_or(|t| t.account_keys.first() != Some(&signer.to_bytes()))
-            })
-            .take(PENDING_PER_READ_MAX)
-            .collect();
-        for pending in swaps {
-            let Intent::Swap(swap) = &pending.intent else {
-                unreachable!("filtered to swaps")
+            if transaction.account_keys.first() == Some(&signer.to_bytes()) {
+                continue;
+            }
+            let intents: Vec<&Pending> = pending
+                .iter()
+                .filter(|p| p.signature == transaction.signature)
+                .collect();
+            let swaps: Vec<(&Pending, Swap)> = intents
+                .iter()
+                .filter_map(|p| match p.intent {
+                    Intent::Swap(swap) => Some((*p, swap)),
+                    _ => None,
+                })
+                .collect();
+            if swaps.is_empty() {
+                continue;
+            }
+            let slot = transaction.slot;
+            let decoded: Vec<u8> = intents.iter().map(|p| p.instruction).collect();
+            let unmodelled = has_unmodelled_legs(transaction, &decoded);
+            let watched = {
+                let list = list.read().expect("watch list never poisoned");
+                swaps.iter().find_map(|(p, swap)| {
+                    let pool = Pubkey::new_from_array(swap.pool);
+                    list.token_of(&pool).map(|token| (*p, pool, token.clone()))
+                })
             };
-            let pool = Pubkey::new_from_array(swap.pool);
-            let Some(token) = list
-                .read()
-                .expect("watch list never poisoned")
-                .token_of(&pool)
-                .cloned()
-            else {
+            // What ran ahead of it in its slot, then it: a transaction whose
+            // legs can't all be modelled may revert, so it isn't counted as
+            // having moved a pool for later triggers.
+            let ahead: Vec<Swap> = history.of(slot).to_vec();
+            if !unmodelled {
+                history.push(slot, swaps.iter().map(|(_, swap)| *swap));
+            }
+            let Some((pending, pool, token)) = watched else {
                 continue;
             };
+            if acted_on == PENDING_PER_READ_MAX {
+                break;
+            }
+            acted_on += 1;
             tally.swaps += 1;
-            if !budget.candidate(pending.slot, &config.spec) {
+            if unmodelled && config.spec.unmodelled_triggers.is_refuse() {
+                tally.refusal("the trigger calls a program no decoder models");
+                continue;
+            }
+            if !budget.candidate(slot, &config.spec) {
                 tally.over_budget += 1;
                 continue;
             }
-            let received = read
-                .transactions
+            let on_token = |swap: &Swap| {
+                token
+                    .pools
+                    .iter()
+                    .any(|p| p.address.to_bytes() == swap.pool)
+            };
+            let ahead: Vec<Swap> = ahead.into_iter().filter(|s| on_token(s)).collect();
+            let own: Vec<Swap> = swaps
                 .iter()
-                .position(|t| t.signature == pending.signature)
-                .map_or(seen_at, |at| read.received[at]);
+                .map(|(_, s)| *s)
+                .filter(|s| on_token(s))
+                .collect();
             let mut timeline = Timeline {
-                received,
+                received: read.received[at],
                 woke: seen_at,
                 read: None,
                 searched: None,
@@ -338,7 +452,11 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
                 &config,
                 &token.pools,
                 pool,
-                (pending.slot, swap),
+                Pendings {
+                    slot,
+                    ahead: &ahead,
+                    own: &own,
+                },
                 &mut timeline,
             )
             .await;
@@ -361,6 +479,15 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             }
         }
     }
+}
+
+/// The pending swaps a decision applies, for a bank that hasn't run `slot`:
+/// those seen earlier in it on the token's pools, then the trigger
+/// transaction's own, every leg of it.
+struct Pendings<'a> {
+    slot: u64,
+    ahead: &'a [Swap],
+    own: &'a [Swap],
 }
 
 /// A slot's length on mainnet: what a leader's window lasts when the slot's
@@ -402,6 +529,8 @@ struct Decision {
     exit_state: State,
     cycle: Cycle,
     bid_lamports: u64,
+    /// The most the entry may pay: its quote plus the slack.
+    input_max: u64,
     return_min: u64,
     available: u64,
     token_account_exists: bool,
@@ -409,6 +538,8 @@ struct Decision {
     /// applied to it (only to a bank older than its slot).
     bank_slot: u64,
     applied: bool,
+    /// Swaps seen earlier in the trigger's slot that were applied first.
+    ahead_applied: u32,
 }
 
 /// The best cycle `swap` through `trigger` leaves among `pools`, priced and
@@ -417,9 +548,11 @@ async fn decide(
     config: &Config,
     pools: &[Pool],
     trigger: Pubkey,
-    (slot, swap): (u64, &mtx_core::pending::Swap),
+    pendings: Pendings<'_>,
     timeline: &mut Timeline,
 ) -> Result<Decision, String> {
+    let slot = pendings.slot;
+    assert!(!pendings.own.is_empty(), "a trigger has a swap");
     let seen_at = timeline.woke;
     assert!(pools.len() >= 2, "a watched token has two pools");
     let wallet = config.keypair.pubkey();
@@ -450,17 +583,30 @@ async fn decide(
         .into_iter()
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
-    let at = pools
-        .iter()
-        .position(|p| p.address == trigger)
-        .expect("found above");
+    assert!(pools.iter().any(|p| p.address == trigger), "found above");
     // A bank at or past the swap's slot has run it, if it landed: applying
-    // it again would price its move twice. Only an older bank needs it.
+    // it again would price its move twice. Only an older bank needs it, and
+    // it needs what ran before it in the slot too, then every leg of the
+    // trigger's transaction, in order.
     let bank_slot = config.fresh.floor();
     let applied = bank_slot < slot;
+    let mut ahead_applied = 0u32;
     if applied {
-        super::super::pending::amm::apply(&pools[at], &mut states[at], swap)
-            .ok_or("the pending swap wouldn't execute on the pool's state")?;
+        let mut apply = |swap: &Swap| -> Option<()> {
+            let at = pools
+                .iter()
+                .position(|p| p.address.to_bytes() == swap.pool)?;
+            super::super::pending::amm::apply(&pools[at], &mut states[at], swap).map(|_| ())
+        };
+        for swap in pendings.ahead {
+            // A swap ahead that wouldn't execute fails on chain too.
+            if apply(swap).is_some() {
+                ahead_applied += 1;
+            }
+        }
+        for swap in pendings.own {
+            apply(swap).ok_or("the trigger's swap wouldn't execute on the pool's state")?;
+        }
     }
     let budget = config.policy.input_atoms_max.min(available);
     let mut best: Option<(usize, usize, Cycle)> = None;
@@ -501,10 +647,16 @@ async fn decide(
             config.policy.cost_atoms_max
         ));
     }
-    let return_min = cycle.input_atoms + cost + config.policy.profit_atoms_min;
+    let floor_return = cycle.input_atoms + cost + config.policy.profit_atoms_min;
     assert!(
-        return_min <= cycle.return_atoms,
+        floor_return <= cycle.return_atoms,
         "the surplus covers the bid"
+    );
+    let (input_max, return_min) = slippage_bounds(
+        cycle.input_atoms,
+        cycle.return_atoms,
+        cost + config.policy.profit_atoms_min,
+        budget,
     );
     let mut policy = config.policy.clone();
     policy.cost_atoms_max = cost;
@@ -512,7 +664,7 @@ async fn decide(
         .saturating_sub(u64::try_from(seen_at.elapsed().as_millis()).unwrap_or(u64::MAX));
     policy.check(
         Bounds {
-            input_atoms_max: cycle.input_atoms,
+            input_atoms_max: input_max,
             intermediate_atoms: cycle.intermediate_atoms,
             return_atoms_min: return_min,
         },
@@ -527,12 +679,35 @@ async fn decide(
         exit_state: states[exit].clone(),
         cycle,
         bid_lamports,
+        input_max,
         return_min,
         available,
         token_account_exists,
         bank_slot,
         applied,
+        ahead_applied,
     })
+}
+
+/// The entry's maximum input and the exit's minimum return for a cycle
+/// quoted to pay `input` and return `quoted_return`, keeping `kept` (fee,
+/// bid and profit floor) and never paying past `budget`. Half the margin
+/// over the floor goes to the entry's maximum input, so a pool moved a
+/// little since the quote still lands at the floor; the exit's minimum
+/// rises by the same amount, so the cycle never lands a loss.
+fn slippage_bounds(input: u64, quoted_return: u64, kept: u64, budget: u64) -> (u64, u64) {
+    let floor_return = input + kept;
+    assert!(floor_return <= quoted_return, "the quote clears the floor");
+    assert!(input <= budget, "the quote is within the budget");
+    let slack = ((quoted_return - floor_return) / SLACK_DIVISOR).min(budget - input);
+    let input_max = input + slack;
+    let return_min = input_max + kept;
+    assert!(
+        return_min <= quoted_return,
+        "the slack comes out of the margin"
+    );
+    assert!(input_max <= budget, "never past the budget");
+    (input_max, return_min)
 }
 
 /// What became of a decision.
@@ -610,7 +785,8 @@ async fn act(
         trigger, trigger_slot = pending.slot, %token,
         entry = %decision.entry.instrument, exit = %decision.exit.instrument,
         intermediate_atoms = decision.cycle.intermediate_atoms,
-        input_atoms = decision.cycle.input_atoms, return_atoms = decision.cycle.return_atoms,
+        input_atoms = decision.cycle.input_atoms, input_max = decision.input_max,
+        return_atoms = decision.cycle.return_atoms, ahead_applied = decision.ahead_applied,
         return_min = decision.return_min, gross = decision.cycle.gross(),
         bid_lamports = decision.bid_lamports, available = decision.available,
         bank_slot = decision.bank_slot, applied = decision.applied,
@@ -644,7 +820,7 @@ async fn send(
         },
         mode: Mode::ExactOut,
         amount: decision.cycle.intermediate_atoms,
-        other_amount_threshold: decision.cycle.input_atoms,
+        other_amount_threshold: decision.input_max,
     };
     let exit_order = SwapOrder {
         direction: if exit_settlement_is_base {
@@ -758,6 +934,7 @@ mod tests {
             sends_per_minute_max: 2,
             candidates_per_slot_max: 3,
             blockhash: Default::default(),
+            unmodelled_triggers: Default::default(),
         }
     }
 
@@ -780,6 +957,96 @@ mod tests {
             budget.send(now + Duration::from_secs(61), &spec),
             "the window slides"
         );
+    }
+
+    #[test]
+    fn the_slack_splits_the_margin_and_never_lands_a_loss() {
+        // 100 in, 120 back, 10 kept: a margin of 10, half of it slack.
+        assert_eq!(slippage_bounds(100, 120, 10, 1_000), (105, 115));
+        // At the floor exactly: no slack, the quote's own bounds.
+        assert_eq!(slippage_bounds(100, 110, 10, 1_000), (100, 110));
+        // The budget caps the slack.
+        assert_eq!(slippage_bounds(100, 140, 10, 102), (102, 112));
+        // Whatever the entry pays up to its maximum, the exit's minimum
+        // keeps the floor: return_min - input_max == kept.
+        let (max_in, min_back) = slippage_bounds(99_999_999, 101_402_737, 55_000, 100_000_000);
+        assert_eq!(min_back - max_in, 55_000);
+    }
+
+    #[test]
+    fn slot_swaps_are_kept_per_slot_in_order_and_bounded() {
+        let swap = |amount| Swap {
+            venue: [1; 32],
+            pool: [2; 32],
+            direction: mtx_core::pending::SwapDirection::BaseIn,
+            amount,
+            limit: 0,
+            exact_in: true,
+            price_limit: 0,
+        };
+        let mut history = SlotSwaps::default();
+        history.push(10, [swap(1), swap(2)]);
+        history.push(11, [swap(3)]);
+        history.push(10, [swap(4)]);
+        let amounts = |slot| {
+            history
+                .of(slot)
+                .iter()
+                .map(|s| s.amount)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(amounts(10), vec![1, 2, 4], "in arrival order");
+        assert_eq!(amounts(11), vec![3]);
+        assert!(history.of(12).is_empty(), "an unseen slot has none");
+        for slot in 12..12 + SLOTS_REMEMBERED as u64 {
+            history.push(slot, [swap(0)]);
+        }
+        assert!(history.of(10).is_empty(), "the oldest slot is dropped");
+        history.push(99, (0..SLOT_SWAPS_MAX as u64 + 5).map(swap));
+        assert_eq!(
+            history.of(99).len(),
+            SLOT_SWAPS_MAX,
+            "a slot's swaps are bounded"
+        );
+        assert_eq!(history.of(99)[0].amount, 5, "the oldest go first");
+    }
+
+    #[test]
+    fn a_trigger_calling_an_unknown_program_has_unmodelled_legs() {
+        use mtx_core::feed::CompiledInstruction;
+        let unknown = Pubkey::new_unique();
+        let venue = Pubkey::new_unique();
+        let keys: Vec<[u8; 32]> = [HARMLESS_PROGRAMS[0], venue, unknown, HARMLESS_PROGRAMS[2]]
+            .iter()
+            .map(Pubkey::to_bytes)
+            .collect();
+        let ix = |program: u8| CompiledInstruction {
+            program,
+            accounts: vec![],
+            data: vec![],
+        };
+        let transaction = |instructions| DeshredTransaction {
+            slot: 1,
+            signature: [0; 64],
+            account_keys: keys.clone(),
+            instructions,
+            shreds: None,
+        };
+        // Compute budget, a decoded swap, a token transfer: all modelled.
+        assert!(!has_unmodelled_legs(
+            &transaction(vec![ix(0), ix(1), ix(3)]),
+            &[1]
+        ));
+        // An undecoded venue instruction is a leg the desk can't see.
+        assert!(has_unmodelled_legs(
+            &transaction(vec![ix(0), ix(1), ix(3)]),
+            &[]
+        ));
+        // An unknown program beside the swap: an arbitrage's other leg.
+        assert!(has_unmodelled_legs(
+            &transaction(vec![ix(0), ix(1), ix(2)]),
+            &[1]
+        ));
     }
 
     #[test]

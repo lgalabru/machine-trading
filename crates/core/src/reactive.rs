@@ -75,6 +75,29 @@ pub struct ReactiveSpec {
         skip_serializing_if = "crate::blockhash::BlockhashLifetime::is_latest"
     )]
     pub blockhash: crate::blockhash::BlockhashLifetime,
+    /// What to do with a trigger whose transaction also calls programs no
+    /// decoder models (an arbitrage's other leg on a venue mtx can't
+    /// quote): such swaps are conditional on state the desk can't see, and
+    /// revert often. Refused unless accepted.
+    #[serde(default, skip_serializing_if = "UnmodelledTriggers::is_refuse")]
+    pub unmodelled_triggers: UnmodelledTriggers,
+}
+
+/// Whether a trigger with unmodelled legs is acted on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnmodelledTriggers {
+    /// Leave it: its swap may revert with the leg mtx can't see.
+    #[default]
+    Refuse,
+    /// Predict its decoded swaps as if they land.
+    Accept,
+}
+
+impl UnmodelledTriggers {
+    pub fn is_refuse(&self) -> bool {
+        *self == Self::Refuse
+    }
 }
 
 impl ReactiveSpec {
@@ -166,6 +189,7 @@ mod tests {
             sends_per_minute_max: 6,
             candidates_per_slot_max: 32,
             blockhash: Default::default(),
+            unmodelled_triggers: Default::default(),
         }
     }
 

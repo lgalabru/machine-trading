@@ -552,6 +552,7 @@ mod tests {
             sends_per_minute_max: 6,
             candidates_per_slot_max: 32,
             blockhash: Default::default(),
+            unmodelled_triggers: Default::default(),
         }
     }
 
