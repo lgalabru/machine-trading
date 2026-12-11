@@ -1088,6 +1088,7 @@ impl Ctx {
                         .upgrade()
                         .map(|stats| lock(&stats).life.state() == StrategyState::Running)
                 }),
+                lookup_tables: lookup_tables.clone(),
             });
         }
         bot::start_pools(bot::PoolBotSpec {

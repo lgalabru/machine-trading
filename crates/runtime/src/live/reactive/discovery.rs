@@ -147,6 +147,8 @@ fn may_close(program: Program) -> bool {
 #[derive(Debug, Clone)]
 struct Candidate {
     pools: HashMap<Pubkey, Program>,
+    /// Its pools paired with a bridge token, with that token.
+    bridged: HashMap<Pubkey, (Program, Pubkey)>,
     /// Sightings of its pools since it was first seen: how busy it is.
     sightings: u64,
     last_seen: Instant,
@@ -167,6 +169,9 @@ pub struct WatchedToken {
     /// Whether its mint charges a Token-2022 transfer fee: only the venues
     /// that quote one (Meteora DAMM v2 and DLMM) trade it.
     pub transfer_fee: bool,
+    /// Its pools paired with a bridge token, read once: three-pool cycles
+    /// run through them and a bridge pool.
+    pub bridged: Vec<Pool>,
 }
 
 /// The tokens the desk acts on, shared with it.
@@ -179,9 +184,17 @@ pub struct Watchlist {
     /// with the pool they belong to: what an unmodelled instruction must
     /// name to move a watched pool.
     states: HashMap<Pubkey, Pubkey>,
+    /// The bridge pools, pairing the settlement token with a bridge token,
+    /// watched for as long as the desk runs.
+    bridges: Vec<Pool>,
 }
 
 impl Watchlist {
+    /// The bridge pools three-pool cycles close or open through.
+    pub fn bridges(&self) -> &[Pool] {
+        &self.bridges
+    }
+
     /// The token `pool` trades, with all its watched pools.
     pub fn token_of(&self, pool: &Pubkey) -> Option<&WatchedToken> {
         self.tokens.get(self.pools.get(pool)?)
@@ -245,6 +258,9 @@ impl Watching for super::super::feed::Watch {
 pub struct Discovery {
     spec: ReactiveSpec,
     settlement: Pubkey,
+    /// Each bridge pool's bridge token (its mint other than the settlement
+    /// token), with the pool.
+    bridge_mints: Vec<(Pubkey, Pool)>,
     candidates: HashMap<Pubkey, Candidate>,
     list: Arc<RwLock<Watchlist>>,
     watch: Arc<dyn Watching>,
@@ -256,10 +272,48 @@ impl Discovery {
         Self {
             spec,
             settlement,
+            bridge_mints: Vec::new(),
             candidates: HashMap::new(),
             list: Arc::new(RwLock::new(Watchlist::default())),
             watch,
         }
+    }
+
+    /// Bridge through `pools`, each pairing the settlement token with a
+    /// bridge token: they join the watch set for good, and tokens paired
+    /// with their bridge tokens become candidates for three-pool cycles.
+    pub fn with_bridges(mut self, pools: Vec<Pool>) -> Result<Self, String> {
+        assert!(
+            pools.len() <= mtx_core::reactive::BRIDGES_MAX,
+            "a validated spec's bridges"
+        );
+        let mut list = self.list.write().expect("watch list never poisoned");
+        for pool in &pools {
+            let bridge = if pool.base.mint == self.settlement {
+                pool.quote.mint
+            } else if pool.quote.mint == self.settlement {
+                pool.base.mint
+            } else {
+                return Err(format!(
+                    "bridge {} doesn't pair the settlement token",
+                    pool.instrument
+                ));
+            };
+            self.watch.add(pool.address)?;
+            list.insert_states(pool);
+            self.bridge_mints.push((bridge, pool.clone()));
+        }
+        list.bridges = pools;
+        drop(list);
+        Ok(self)
+    }
+
+    /// The bridge pool trading `bridge` for the settlement token, if any.
+    fn bridge_pool(&self, bridge: &Pubkey) -> Option<&Pool> {
+        self.bridge_mints
+            .iter()
+            .find(|(mint, _)| mint == bridge)
+            .map(|(_, pool)| pool)
     }
 
     /// The watch list the desk reads.
@@ -275,13 +329,22 @@ impl Discovery {
             let Some((program, [a, b])) = mints(&sighting.program, &sighting.data) else {
                 continue;
             };
-            let token = if a == self.settlement {
-                b
+            let bridge_of = |m: &Pubkey| self.bridge_mints.iter().any(|(b, _)| b == m);
+            let (token, bridge) = if a == self.settlement {
+                (b, None)
             } else if b == self.settlement {
-                a
+                (a, None)
+            } else if bridge_of(&a) && !bridge_of(&b) {
+                (b, Some(a))
+            } else if bridge_of(&b) && !bridge_of(&a) {
+                (a, Some(b))
             } else {
                 continue;
             };
+            // A bridge token cycles through its bridge pool, not as a token.
+            if bridge_of(&token) {
+                continue;
+            }
             let address = Pubkey::new_from_array(sighting.address);
             if let Some(watched) = self
                 .list
@@ -304,16 +367,24 @@ impl Discovery {
             }
             let candidate = self.candidates.entry(token).or_insert_with(|| Candidate {
                 pools: HashMap::new(),
+                bridged: HashMap::new(),
                 sightings: 0,
                 last_seen: now,
                 refused: None,
             });
             candidate.last_seen = now;
             candidate.sightings = candidate.sightings.saturating_add(1);
-            if candidate.pools.len() < CANDIDATE_POOLS_MAX {
-                candidate.pools.insert(address, program);
+            match bridge {
+                None if candidate.pools.len() < CANDIDATE_POOLS_MAX => {
+                    candidate.pools.insert(address, program);
+                }
+                Some(bridge) if candidate.bridged.len() < CANDIDATE_POOLS_MAX => {
+                    candidate.bridged.insert(address, (program, bridge));
+                }
+                _ => {}
             }
             assert!(candidate.pools.len() <= CANDIDATE_POOLS_MAX);
+            assert!(candidate.bridged.len() <= CANDIDATE_POOLS_MAX);
         }
         assert!(self.candidates.len() <= CANDIDATES_MAX);
     }
@@ -330,7 +401,8 @@ impl Discovery {
             .filter(|(_, c)| c.pools.len() >= 2 && c.pools.values().any(|p| may_close(*p)))
             .filter(|(_, c)| match c.refused {
                 Some((at, pools)) => {
-                    c.pools.len() > pools || now.duration_since(at) >= REJUDGE_AFTER
+                    c.pools.len() + c.bridged.len() > pools
+                        || now.duration_since(at) >= REJUDGE_AFTER
                 }
                 None => true,
             })
@@ -359,13 +431,13 @@ impl Discovery {
         };
         let verdict = self.judged(chain, token, &candidate).await;
         match verdict {
-            Ok((pools, transfer_fee)) => {
-                self.promote(token, pools, transfer_fee, now)?;
+            Ok((pools, bridged, transfer_fee)) => {
+                self.promote(token, pools, bridged, transfer_fee, now)?;
                 Ok(())
             }
             Err(reason) => {
                 if let Some(c) = self.candidates.get_mut(&token) {
-                    c.refused = Some((now, candidate.pools.len()));
+                    c.refused = Some((now, candidate.pools.len() + candidate.bridged.len()));
                 }
                 Err(reason)
             }
@@ -377,7 +449,7 @@ impl Discovery {
         chain: &dyn ChainClient,
         token: Pubkey,
         candidate: &Candidate,
-    ) -> Result<(Vec<Pool>, bool), String> {
+    ) -> Result<(Vec<Pool>, Vec<Pool>, bool), String> {
         let transfer_fee = plain_unfreezable(chain, &token).await?;
         let mut passed = Vec::new();
         let mut reasons = Vec::new();
@@ -402,18 +474,40 @@ impl Discovery {
                 Err(reason) => reasons.push(format!("{instrument}: {reason}")),
             }
         }
+        let mut bridged = Vec::new();
+        for (address, (program, bridge)) in &candidate.bridged {
+            if bridged.len() == self.spec.pools_per_token_max as usize {
+                break;
+            }
+            if transfer_fee && !quotes_transfer_fees(*program) {
+                continue;
+            }
+            let instrument = MarketRef {
+                venue: venue(*program).into(),
+                kind: MarketKind::Amm,
+                symbol: address.to_string(),
+            };
+            match self.deep_bridged(chain, &instrument, bridge).await {
+                Ok(pool) => bridged.push(pool),
+                Err(reason) => reasons.push(format!("{instrument}: {reason}")),
+            }
+        }
         // Every venue opens a cycle (with an exact input where it can't buy
         // an exact output); one must close it.
         let closing = passed
             .iter()
             .any(|p| cycle::closes(p.program, p.base.mint == self.settlement));
-        if passed.len() >= 2 && closing {
-            Ok((passed, transfer_fee))
+        let two_pools = passed.len() >= 2 && closing;
+        let three_pools = self.three_pool_shape(&token, &passed, &bridged);
+        if two_pools || three_pools {
+            Ok((passed, bridged, transfer_fee))
         } else {
             Err(format!(
-                "{} of {} pools pass, closing {closing}; {}",
+                "{} of {} pools and {} of {} bridged pools pass, closing {closing}; {}",
                 passed.len(),
                 candidate.pools.len(),
+                bridged.len(),
+                candidate.bridged.len(),
                 reasons.join("; ")
             ))
         }
@@ -443,6 +537,78 @@ impl Discovery {
         Ok(pool)
     }
 
+    /// Whether `token`'s settlement pools `direct` and bridged pools
+    /// `bridged` make a three-pool cycle either way round: settlement into
+    /// the token, the token into a bridge, the bridge back (every hop after
+    /// the first filling its exact input), or the reverse.
+    fn three_pool_shape(&self, token: &Pubkey, direct: &[Pool], bridged: &[Pool]) -> bool {
+        bridged.iter().any(|b| {
+            let bridge = if b.base.mint == *token {
+                b.quote.mint
+            } else {
+                b.base.mint
+            };
+            let Some(bridge_pool) = self.bridge_pool(&bridge) else {
+                return false;
+            };
+            let forward = !direct.is_empty()
+                && cycle::fills_exact_in(b.program, b.base.mint == *token)
+                && cycle::fills_exact_in(bridge_pool.program, bridge_pool.base.mint == bridge);
+            let reverse = cycle::fills_exact_in(b.program, b.base.mint == bridge)
+                && direct
+                    .iter()
+                    .any(|p| cycle::closes(p.program, p.base.mint == self.settlement));
+            forward || reverse
+        })
+    }
+
+    /// The bridged pool `instrument` names, if it reads, quotes, and loses
+    /// at most the spec's bound buying the token with the depth probe's
+    /// worth of `bridge` (priced on its bridge pool) and selling it back.
+    async fn deep_bridged(
+        &self,
+        chain: &dyn ChainClient,
+        instrument: &MarketRef,
+        bridge: &Pubkey,
+    ) -> Result<Pool, String> {
+        let bridge_pool = self
+            .bridge_pool(bridge)
+            .ok_or("no bridge pool for its bridge token")?;
+        let bridge_state = State::read(chain, bridge_pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        let into_bridge = if bridge_pool.base.mint == self.settlement {
+            Direction::BaseIn
+        } else {
+            Direction::QuoteIn
+        };
+        let probe = bridge_state
+            .quote(
+                &bridge_pool.address,
+                into_bridge,
+                Mode::ExactIn,
+                self.spec.depth_probe_lamports,
+            )?
+            .amount_out;
+        let pool = Pool::read(chain, instrument)
+            .await
+            .map_err(|e| e.to_string())?;
+        let state = State::read(chain, &pool).await.map_err(|e| e.to_string())?;
+        let (buy, sell) = if pool.base.mint == *bridge {
+            (Direction::BaseIn, Direction::QuoteIn)
+        } else {
+            (Direction::QuoteIn, Direction::BaseIn)
+        };
+        let bought = state.quote(&pool.address, buy, Mode::ExactIn, probe)?;
+        let sold = state.quote(&pool.address, sell, Mode::ExactIn, bought.amount_out)?;
+        let loss_bps =
+            u128::from(probe.saturating_sub(sold.amount_out)) * 10_000 / u128::from(probe.max(1));
+        if loss_bps > u128::from(self.spec.round_trip_loss_bps_max) {
+            return Err(format!("the probe loses {loss_bps} bps round trip"));
+        }
+        Ok(pool)
+    }
+
     /// Watch `token`'s `pools`. A full list makes room only by evicting
     /// its least busy token past [`RESIDENCY_MIN`], and only for a busier
     /// newcomer; otherwise the newcomer waits.
@@ -450,10 +616,14 @@ impl Discovery {
         &mut self,
         token: Pubkey,
         pools: Vec<Pool>,
+        bridged: Vec<Pool>,
         transfer_fee: bool,
         now: Instant,
     ) -> Result<(), String> {
-        assert!(pools.len() >= 2, "a watched token has a cycle's two pools");
+        assert!(
+            pools.len() + bridged.len() >= 2,
+            "a watched token has a cycle's pools"
+        );
         let sightings = self.candidates.get(&token).map_or(0, |c| c.sightings);
         let mut list = self.list.write().expect("watch list never poisoned");
         if list.tokens.len() >= self.spec.tokens_max as usize {
@@ -463,7 +633,7 @@ impl Discovery {
                 .ok_or("the watch list is full of busier or newer tokens")?;
             unwatch(&mut list, self.watch.as_ref(), &least);
         }
-        for pool in &pools {
+        for pool in pools.iter().chain(&bridged) {
             self.watch.add(pool.address)?;
             list.pools.insert(pool.address, token);
             list.insert_states(pool);
@@ -477,6 +647,7 @@ impl Discovery {
                 since: now,
                 sightings,
                 transfer_fee,
+                bridged,
             },
         );
         assert!(list.tokens.len() <= self.spec.tokens_max as usize);
@@ -513,7 +684,7 @@ fn evictable(list: &Watchlist, now: Instant) -> Option<&WatchedToken> {
 
 fn unwatch(list: &mut Watchlist, watch: &dyn Watching, token: &Pubkey) {
     if let Some(watched) = list.tokens.remove(token) {
-        for pool in &watched.pools {
+        for pool in watched.pools.iter().chain(&watched.bridged) {
             watch.remove(&pool.address);
             list.pools.remove(&pool.address);
             list.remove_states(pool);
@@ -608,6 +779,7 @@ mod tests {
             blockhash: Default::default(),
             unmodelled_triggers: Default::default(),
             trigger_reliability: Default::default(),
+            bridges: Vec::new(),
         }
     }
 
@@ -746,13 +918,14 @@ mod tests {
         };
         let (a, b) = (Pubkey::new_unique(), Pubkey::new_unique());
         discovery
-            .promote(a, vec![pool(1), pool(2)], false, now)
+            .promote(a, vec![pool(1), pool(2)], vec![], false, now)
             .unwrap();
         let busy = |discovery: &mut Discovery, token: Pubkey, sightings: u64| {
             discovery.candidates.insert(
                 token,
                 Candidate {
                     pools: HashMap::new(),
+                    bridged: HashMap::new(),
                     sightings,
                     last_seen: now,
                     refused: None,
@@ -765,6 +938,7 @@ mod tests {
                 .promote(
                     b,
                     vec![pool(3), pool(4)],
+                    vec![],
                     false,
                     now + Duration::from_secs(1)
                 )
@@ -773,13 +947,19 @@ mod tests {
         );
         let later = now + RESIDENCY_MIN;
         discovery
-            .promote(b, vec![pool(3), pool(4)], false, later)
+            .promote(b, vec![pool(3), pool(4)], vec![], false, later)
             .unwrap();
         let c = Pubkey::new_unique();
         busy(&mut discovery, c, 1);
         assert!(
             discovery
-                .promote(c, vec![pool(5), pool(6)], false, later + RESIDENCY_MIN)
+                .promote(
+                    c,
+                    vec![pool(5), pool(6)],
+                    vec![],
+                    false,
+                    later + RESIDENCY_MIN
+                )
                 .is_err(),
             "a quieter newcomer never displaces a busier token"
         );

@@ -39,6 +39,10 @@ pub const SENDS_PER_MINUTE_MAX: u32 = 60;
 pub const CANDIDATES_PER_SLOT_MAX: u32 = 256;
 /// Basis points in a whole.
 pub const BPS: u32 = 10_000;
+/// Bridge pools at most: each adds a three-pool route shape per token, and
+/// a few bridges (USDC, USDT) carry nearly all long-tail liquidity that
+/// isn't paired with SOL.
+pub const BRIDGES_MAX: usize = 2;
 
 /// A pool strategy's opt-in to discovered pools and same-slot round trips.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -85,6 +89,13 @@ pub struct ReactiveSpec {
     /// for acting on them ([`TriggerReliability`]).
     #[serde(default, skip_serializing_if = "TriggerReliability::is_default")]
     pub trigger_reliability: TriggerReliability,
+    /// Pools pairing the settlement token with a bridge token (e.g.
+    /// `orca:amm:<SOL/USDC pool>`), at most [`BRIDGES_MAX`]: a watched
+    /// token's pools paired with a bridge token then join three-pool
+    /// cycles, settlement → token → bridge → settlement and the reverse.
+    /// None when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridges: Vec<String>,
 }
 
 /// Whether a trigger with unmodelled legs is acted on.
@@ -224,6 +235,17 @@ impl ReactiveSpec {
         }
         self.blockhash.validate()?;
         self.trigger_reliability.validate()?;
+        if self.bridges.len() > BRIDGES_MAX {
+            return Err(format!("reactive.bridges: at most {BRIDGES_MAX}"));
+        }
+        for bridge in &self.bridges {
+            let market: crate::mandate::MarketRef = bridge
+                .parse()
+                .map_err(|_| format!("reactive.bridges: {bridge} isn't a market"))?;
+            if market.kind != crate::mandate::MarketKind::Amm {
+                return Err(format!("reactive.bridges: {bridge} isn't a pool"));
+            }
+        }
         for venue in &self.venues {
             if !VENUES.contains(&venue.as_str()) {
                 return Err(format!("reactive.venues: unknown venue {venue}"));
@@ -276,6 +298,7 @@ mod tests {
             blockhash: Default::default(),
             unmodelled_triggers: Default::default(),
             trigger_reliability: Default::default(),
+            bridges: Vec::new(),
         }
     }
 
@@ -285,7 +308,7 @@ mod tests {
     #[test]
     fn a_spec_is_bounded_at_its_edges() {
         assert_eq!(spec().validate(), Ok(()));
-        let edges: [Edge; 8] = [
+        let edges: [Edge; 11] = [
             (|s| s.tokens_max = TOKENS_MAX, true),
             (|s| s.tokens_max = TOKENS_MAX + 1, false),
             (|s| s.pools_per_token_max = 1, false),
@@ -300,6 +323,15 @@ mod tests {
                 true,
             ),
             (|s| s.venues = vec!["uniswap".into()], false),
+            (
+                |s| s.bridges = vec!["orca:amm:pool".into(); BRIDGES_MAX],
+                true,
+            ),
+            (
+                |s| s.bridges = vec!["orca:amm:pool".into(); BRIDGES_MAX + 1],
+                false,
+            ),
+            (|s| s.bridges = vec!["orca:perp:SOL".into()], false),
         ];
         for (edit, valid) in edges {
             let mut s = spec();

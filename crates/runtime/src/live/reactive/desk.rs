@@ -40,10 +40,10 @@ use solana_signer::Signer;
 use solana_transaction::{AccountMeta, Instruction};
 
 use super::{
-    cycle::{self, Cycle, Entry, Leg},
+    cycle::{self, Chain, Cycle, Entry, Hop, Leg},
     discovery::{Discovery, Watchlist},
 };
-use crate::venue::amm::{Direction, Mode, Pool, PoolSeat, State, SwapOrder};
+use crate::venue::amm::{Direction, Mode, Pool, PoolSeat, Quoted, State, SwapOrder};
 
 /// The base fee of a one-signature transaction, in lamports.
 pub const BASE_FEE_LAMPORTS: u64 = 5_000;
@@ -73,6 +73,10 @@ const CLOSE_ACCOUNT: u8 = 9;
 /// before a later trigger in it. The busiest watched pools see a few
 /// hundred direct swaps a slot; past this the slot's oldest are dropped.
 pub const SLOT_SWAPS_MAX: usize = 4_096;
+/// Three-pool cycles sized per trigger at most: each takes up to
+/// [`cycle::SIZING_STEPS_MAX`] sizings of three quotes, and the decision
+/// must stay within a few milliseconds of the trigger.
+pub const CHAINS_PER_TRIGGER_MAX: usize = 16;
 /// Slots whose swaps are remembered: a trigger is acted on within a slot
 /// or two of its own, and the bank read is at most a few slots behind.
 const SLOTS_REMEMBERED: usize = 4;
@@ -258,6 +262,10 @@ pub struct Config {
     pub progress: super::super::feed::FeedProgress,
     /// Whether the strategy runs: `None` once it is gone.
     pub running: Arc<dyn Fn() -> Option<bool> + Send + Sync>,
+    /// The address lookup tables its transactions compile against (the
+    /// round-trip policy's): a three-pool cycle names more accounts than
+    /// fit a transaction without one.
+    pub lookup_tables: Vec<mtx_kit::chain::AddressLookupTableAccount>,
 }
 
 /// The desk running for each strategy, by name: a strategy started again
@@ -287,7 +295,32 @@ pub async fn run(config: Config) {
         tracing::error!(strategy = %config.name, %error, "reactive discovery can't watch its venues");
         return;
     }
-    let discovery = Discovery::new(config.spec.clone(), config.settlement, config.watch.clone());
+    let mut bridges = Vec::with_capacity(config.spec.bridges.len());
+    for bridge in &config.spec.bridges {
+        let pool = match bridge.parse::<mtx_core::mandate::MarketRef>() {
+            Ok(instrument) => Pool::read(config.reads.as_ref(), &instrument)
+                .await
+                .map_err(|e| e.to_string()),
+            Err(error) => Err(error),
+        };
+        match pool {
+            Ok(pool) => bridges.push(pool),
+            Err(error) => {
+                tracing::error!(strategy = %config.name, %bridge, %error, "a reactive bridge pool can't be read");
+                return;
+            }
+        }
+    }
+    let discovery =
+        match Discovery::new(config.spec.clone(), config.settlement, config.watch.clone())
+            .with_bridges(bridges)
+        {
+            Ok(discovery) => discovery,
+            Err(error) => {
+                tracing::error!(strategy = %config.name, %error, "reactive bridges refused");
+                return;
+            }
+        };
     let list = discovery.list();
     let config = Arc::new(config);
     let discovering = tokio::spawn(discover(config.clone(), discovery));
@@ -497,7 +530,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             let decoded: Vec<u8> = intents.iter().map(|p| p.instruction).collect();
             let kind = kind_of(transaction);
             let landing_bps = reliability.estimate(kind);
-            let (watched, legs) = {
+            let (watched, legs, bridges) = {
                 let list = list.read().expect("watch list never poisoned");
                 let watched = swaps.iter().find_map(|(p, swap)| {
                     let pool = Pubkey::new_from_array(swap.pool);
@@ -506,7 +539,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
                 let legs = unmodelled_legs(transaction, &decoded, |account| {
                     list.pool_of_state(account).is_some()
                 });
-                (watched, legs)
+                (watched, legs, list.bridges().to_vec())
             };
             let refusal = refusal_for(config.spec.unmodelled_triggers, &legs);
             // What ran ahead of it in its slot, then it: a transaction whose
@@ -568,6 +601,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             let decision = decide(
                 &config,
                 &token,
+                &bridges,
                 pool,
                 Pendings {
                     slot,
@@ -579,7 +613,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             .await
             .and_then(|decision| {
                 let cost = BASE_FEE_LAMPORTS + decision.bid_lamports;
-                if reliability_spec.worth(landing_bps, decision.cycle.gross(), cost) {
+                if reliability_spec.worth(landing_bps, decision.gross(), cost) {
                     Ok(decision)
                 } else {
                     Err(format!(
@@ -657,15 +691,39 @@ fn micros_after(origin: Instant, at: Option<Instant>) -> Option<i64> {
     })
 }
 
-/// A cycle worth sending, with its pools and the states it was sized on.
+/// One swap of a decided cycle: its pool, the state it was quoted on, the
+/// order sent and its quote.
+#[derive(Debug, Clone)]
+struct PlannedSwap {
+    pool: Pool,
+    state: State,
+    order: SwapOrder,
+    quoted: Quoted,
+}
+
+/// A decided cycle's shape, for its evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// Two pools, the entry buying an exact intermediate amount.
+    PairExactOut,
+    /// Two pools, the entry paying an exact settlement input.
+    PairExactIn,
+    /// Three pools through a bridge token, every hop an exact input.
+    Chain,
+}
+
+/// A cycle worth sending: its swaps in order, priced and bounded.
 struct Decision {
-    entry: Pool,
-    exit: Pool,
-    entry_state: State,
-    exit_state: State,
-    cycle: Cycle,
+    swaps: Vec<PlannedSwap>,
+    shape: Shape,
+    /// Settlement atoms the first swap pays, as quoted.
+    input_atoms: u64,
+    /// What the first swap delivers, as quoted.
+    intermediate_atoms: u64,
+    /// Settlement atoms the last swap returns, as quoted.
+    return_atoms: u64,
     bid_lamports: u64,
-    /// The most the entry may pay: its quote plus the slack.
+    /// The most the entry may pay: its quote plus any slack.
     input_max: u64,
     return_min: u64,
     available: u64,
@@ -673,6 +731,8 @@ struct Decision {
     /// Whether the token charges a Token-2022 transfer fee: its account
     /// then keeps withheld fees and can't be closed in the cycle.
     transfer_fee: bool,
+    /// The cycle's token, whose account it may open.
+    token: crate::venue::amm::Token,
     /// The bank the pools were read at, and whether the pending swap was
     /// applied to it (only to a bank older than its slot).
     bank_slot: u64,
@@ -681,33 +741,79 @@ struct Decision {
     ahead_applied: u32,
 }
 
-/// The best cycle `swap` through `trigger` leaves among `pools`, priced and
-/// bounded, or why there is none.
+impl Decision {
+    fn gross(&self) -> u64 {
+        self.return_atoms.saturating_sub(self.input_atoms)
+    }
+}
+
+/// The best route found, before pricing: a pair of pools or a chain.
+enum Found {
+    Pair(usize, usize, Box<Cycle>),
+    Chain(Vec<(usize, Direction)>, Chain),
+}
+
+impl Found {
+    #[cfg(test)]
+    fn clone_found(&self) -> Self {
+        match self {
+            Self::Pair(e, x, c) => Self::Pair(*e, *x, c.clone()),
+            Self::Chain(h, c) => Self::Chain(h.clone(), c.clone()),
+        }
+    }
+
+    fn gross(&self) -> u64 {
+        match self {
+            Self::Pair(_, _, cycle) => cycle.gross(),
+            Self::Chain(_, chain) => chain.gross(),
+        }
+    }
+}
+
+/// The best cycle `swap` through `trigger` leaves among the token's pools
+/// (two of its settlement pools, or one of them, a bridged pool and a
+/// bridge pool), priced and bounded, or why there is none.
 async fn decide(
     config: &Config,
     watched: &super::discovery::WatchedToken,
+    bridges: &[Pool],
     trigger: Pubkey,
     pendings: Pendings<'_>,
     timeline: &mut Timeline,
 ) -> Result<Decision, String> {
-    let pools: &[Pool] = &watched.pools;
+    let direct = watched.pools.len();
+    let bridged = watched.bridged.len();
+    // Every pool the decision may touch, in one list: the token's
+    // settlement pools, its bridged pools, then the bridge pools.
+    let pools: Vec<Pool> = watched
+        .pools
+        .iter()
+        .chain(&watched.bridged)
+        .chain(bridges)
+        .cloned()
+        .collect();
     let slot = pendings.slot;
     assert!(!pendings.own.is_empty(), "a trigger has a swap");
     let seen_at = timeline.woke;
-    assert!(pools.len() >= 2, "a watched token has two pools");
+    assert!(direct + bridged >= 2, "a watched token has a cycle's pools");
     let wallet = config.keypair.pubkey();
     let reads = config.reads.as_ref();
-    let token = pools
+    let trigger_at = pools[..direct + bridged]
         .iter()
-        .find(|p| p.address == trigger)
-        .map(|p| {
-            if p.base.mint == config.settlement {
-                p.quote.clone()
+        .position(|p| p.address == trigger)
+        .ok_or("the trigger isn't one of its token's pools")?;
+    let token = pools[..direct + bridged]
+        .iter()
+        .find_map(|p| {
+            if p.base.mint == watched.mint {
+                Some(p.base.clone())
+            } else if p.quote.mint == watched.mint {
+                Some(p.quote.clone())
             } else {
-                p.base.clone()
+                None
             }
         })
-        .ok_or("the trigger isn't one of its token's pools")?;
+        .expect("a watched token's pools trade it");
     let token_account =
         mtx_kit::token::associated_token_address(&wallet, &token.mint, &token.token_program);
     let states = futures_util::future::join_all(pools.iter().map(|pool| State::read(reads, pool)));
@@ -723,7 +829,6 @@ async fn decide(
         .into_iter()
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
-    assert!(pools.iter().any(|p| p.address == trigger), "found above");
     // A bank at or past the swap's slot has run it, if it landed: applying
     // it again would price its move twice. Only an older bank needs it, and
     // it needs what ran before it in the slot too, then every leg of the
@@ -749,36 +854,26 @@ async fn decide(
         }
     }
     let budget = config.policy.input_atoms_max.min(available);
-    let mut best: Option<(usize, usize, Cycle)> = None;
-    for entry in 0..pools.len() {
-        for exit in 0..pools.len() {
-            if entry == exit {
-                continue;
-            }
-            let leg = |i: usize| Leg {
-                pool: &pools[i],
-                state: &states[i],
-                settlement_is_base: pools[i].base.mint == config.settlement,
-            };
-            if let Some(found) = cycle::best(leg(entry), leg(exit), budget)
-                && best
-                    .as_ref()
-                    .is_none_or(|(_, _, b)| found.gross() > b.gross())
-            {
-                best = Some((entry, exit, found));
-            }
-        }
-    }
+    let found = search_routes(
+        config.settlement,
+        &watched.mint,
+        &pools,
+        &states,
+        direct,
+        bridged,
+        trigger_at,
+        budget,
+    );
     timeline.searched = Some(Instant::now());
-    let (entry, exit, cycle) = best.ok_or("no cycle makes money before fees")?;
+    let found = found.ok_or("no cycle makes money before fees")?;
+    let gross = found.gross();
     let floor = BASE_FEE_LAMPORTS
         .checked_add(config.policy.profit_atoms_min)
         .expect("bounded policy amounts");
-    let surplus = cycle
-        .gross()
+    let surplus = gross
         .checked_sub(floor)
         .filter(|s| *s > 0)
-        .ok_or_else(|| format!("gross {} under the floor {floor}", cycle.gross()))?;
+        .ok_or_else(|| format!("gross {gross} under the floor {floor}"))?;
     let bid_lamports = config.spec.bid(surplus);
     let cost = BASE_FEE_LAMPORTS + bid_lamports;
     if cost > config.policy.cost_atoms_max {
@@ -787,48 +882,269 @@ async fn decide(
             config.policy.cost_atoms_max
         ));
     }
-    let floor_return = cycle.input_atoms + cost + config.policy.profit_atoms_min;
-    assert!(
-        floor_return <= cycle.return_atoms,
-        "the surplus covers the bid"
-    );
     let kept = cost + config.policy.profit_atoms_min;
-    let (input_max, return_min) = match cycle.entry_mode {
-        Entry::ExactOut => slippage_bounds(cycle.input_atoms, cycle.return_atoms, kept, budget),
-        // An exact input pays exactly its amount: no slack to give, and the
-        // entry's minimum output is the amount the exit sells.
-        Entry::ExactIn => (cycle.input_atoms, cycle.input_atoms + kept),
-    };
+    let planned = plan(config.settlement, &pools, &states, found, kept, budget);
+    assert!(
+        planned.input_max + kept <= planned.return_min,
+        "the floor is kept above the most paid"
+    );
     let mut policy = config.policy.clone();
     policy.cost_atoms_max = cost;
     let quoted_ms = super::super::roundtrip::now_ms()?
         .saturating_sub(u64::try_from(seen_at.elapsed().as_millis()).unwrap_or(u64::MAX));
     policy.check(
         Bounds {
-            input_atoms_max: input_max,
-            intermediate_atoms: cycle.intermediate_atoms,
-            return_atoms_min: return_min,
+            input_atoms_max: planned.input_max,
+            intermediate_atoms: planned.intermediate_atoms,
+            return_atoms_min: planned.return_min,
         },
         available,
         quoted_ms,
         super::super::roundtrip::now_ms()?,
     )?;
     Ok(Decision {
-        entry: pools[entry].clone(),
-        exit: pools[exit].clone(),
-        entry_state: states[entry].clone(),
-        exit_state: states[exit].clone(),
-        cycle,
+        swaps: planned.swaps,
+        shape: planned.shape,
+        input_atoms: planned.input_atoms,
+        intermediate_atoms: planned.intermediate_atoms,
+        return_atoms: planned.return_atoms,
         bid_lamports,
-        input_max,
-        return_min,
+        input_max: planned.input_max,
+        return_min: planned.return_min,
         available,
         token_account_exists,
         transfer_fee: watched.transfer_fee,
+        token,
         bank_slot,
         applied,
         ahead_applied,
     })
+}
+
+/// The direction that pays `mint` into `pool`.
+fn paying(pool: &Pool, mint: &Pubkey) -> Direction {
+    if pool.base.mint == *mint {
+        Direction::BaseIn
+    } else {
+        Direction::QuoteIn
+    }
+}
+
+/// The most profitable route through the trigger's pool, before fees: an
+/// ordered pair of the token's settlement pools, one of them the trigger's (`pools[..direct]`), or a
+/// chain of one of them, one bridged pool (`pools[direct..direct +
+/// bridged]`) and the bridge pool trading that bridged pool's bridge
+/// token, either way round, at most [`CHAINS_PER_TRIGGER_MAX`] chains.
+#[allow(clippy::too_many_arguments)]
+fn search_routes(
+    settlement: Pubkey,
+    token: &Pubkey,
+    pools: &[Pool],
+    states: &[State],
+    direct: usize,
+    bridged: usize,
+    trigger_at: usize,
+    budget: u64,
+) -> Option<Found> {
+    assert_eq!(pools.len(), states.len(), "a state per pool");
+    let mut best: Option<Found> = None;
+    let mut keep = |found: Found| {
+        if best.as_ref().is_none_or(|b| found.gross() > b.gross()) {
+            best = Some(found);
+        }
+    };
+    // Only a route through the trigger's pool changed: the others were
+    // judged when their own pools last moved.
+    for entry in 0..direct {
+        for exit in 0..direct {
+            if entry == exit || (entry != trigger_at && exit != trigger_at) {
+                continue;
+            }
+            let leg = |i: usize| Leg {
+                pool: &pools[i],
+                state: &states[i],
+                settlement_is_base: pools[i].base.mint == settlement,
+            };
+            if let Some(found) = cycle::best(leg(entry), leg(exit), budget) {
+                keep(Found::Pair(entry, exit, Box::new(found)));
+            }
+        }
+    }
+    let mut chains = 0usize;
+    'chains: for b in direct..direct + bridged {
+        let bridge = if pools[b].base.mint == *token {
+            pools[b].quote.mint
+        } else {
+            pools[b].base.mint
+        };
+        let Some(r) = (direct + bridged..pools.len())
+            .find(|&i| pools[i].base.mint == bridge || pools[i].quote.mint == bridge)
+        else {
+            continue;
+        };
+        for d in 0..direct {
+            if trigger_at != d && trigger_at != b {
+                continue;
+            }
+            for route in [[d, b, r], [r, b, d]] {
+                if chains == CHAINS_PER_TRIGGER_MAX {
+                    break 'chains;
+                }
+                chains += 1;
+                // What each hop pays in: settlement, then the next hop's.
+                let pays = if route[0] == d {
+                    [settlement, *token, bridge]
+                } else {
+                    [settlement, bridge, *token]
+                };
+                let hops: Vec<(usize, Direction)> = route
+                    .iter()
+                    .zip(pays)
+                    .map(|(&i, mint)| (i, paying(&pools[i], &mint)))
+                    .collect();
+                let quoted: Vec<Hop<'_>> = hops
+                    .iter()
+                    .map(|&(i, direction)| Hop {
+                        pool: &pools[i],
+                        state: &states[i],
+                        direction,
+                    })
+                    .collect();
+                if let Some(chain) = cycle::best_chain(&quoted, budget) {
+                    keep(Found::Chain(hops, chain));
+                }
+            }
+        }
+    }
+    assert!(chains <= CHAINS_PER_TRIGGER_MAX, "chains are bounded");
+    best
+}
+
+/// A found route's swaps, orders and bounds.
+struct Planned {
+    swaps: Vec<PlannedSwap>,
+    shape: Shape,
+    input_atoms: u64,
+    intermediate_atoms: u64,
+    return_atoms: u64,
+    input_max: u64,
+    return_min: u64,
+}
+
+/// The swaps `found` sends and its bounds, keeping `kept` (fee, bid and
+/// profit floor) above what it may pay, within `budget`.
+fn plan(
+    settlement: Pubkey,
+    pools: &[Pool],
+    states: &[State],
+    found: Found,
+    kept: u64,
+    budget: u64,
+) -> Planned {
+    let swap = |i: usize, order: SwapOrder, quoted: Quoted| PlannedSwap {
+        pool: pools[i].clone(),
+        state: states[i].clone(),
+        order,
+        quoted,
+    };
+    match found {
+        Found::Pair(entry, exit, cycle) => {
+            let cycle = *cycle;
+            let into = paying(&pools[entry], &settlement);
+            let out = if pools[exit].base.mint == settlement {
+                Direction::QuoteIn
+            } else {
+                Direction::BaseIn
+            };
+            let (shape, input_max, return_min, entry_order) = match cycle.entry_mode {
+                Entry::ExactOut => {
+                    let (input_max, return_min) =
+                        slippage_bounds(cycle.input_atoms, cycle.return_atoms, kept, budget);
+                    let order = SwapOrder {
+                        direction: into,
+                        mode: Mode::ExactOut,
+                        amount: cycle.intermediate_atoms,
+                        other_amount_threshold: input_max,
+                    };
+                    (Shape::PairExactOut, input_max, return_min, order)
+                }
+                // An exact input pays exactly its amount: no slack to give,
+                // and the entry's minimum output is the amount the exit sells.
+                Entry::ExactIn => {
+                    let order = SwapOrder {
+                        direction: into,
+                        mode: Mode::ExactIn,
+                        amount: cycle.input_atoms,
+                        other_amount_threshold: cycle.intermediate_atoms,
+                    };
+                    (
+                        Shape::PairExactIn,
+                        cycle.input_atoms,
+                        cycle.input_atoms + kept,
+                        order,
+                    )
+                }
+            };
+            let exit_order = SwapOrder {
+                direction: out,
+                mode: Mode::ExactIn,
+                amount: cycle.intermediate_atoms,
+                other_amount_threshold: return_min,
+            };
+            Planned {
+                shape,
+                input_atoms: cycle.input_atoms,
+                intermediate_atoms: cycle.intermediate_atoms,
+                return_atoms: cycle.return_atoms,
+                input_max,
+                return_min,
+                swaps: vec![
+                    swap(entry, entry_order, cycle.entry),
+                    swap(exit, exit_order, cycle.exit),
+                ],
+            }
+        }
+        // Every hop sells exactly what the one before was quoted to
+        // deliver, so each but the last must deliver at least that: a
+        // per-hop minimum, which also refuses at the hop that fell short.
+        // The last keeps the floor above the input.
+        Found::Chain(hops, chain) => {
+            let input = chain.input_atoms();
+            let return_min = input + kept;
+            assert!(
+                return_min <= chain.return_atoms(),
+                "the surplus covers the floor"
+            );
+            let last = hops.len() - 1;
+            let swaps = hops
+                .iter()
+                .zip(chain.quotes.iter().cloned())
+                .enumerate()
+                .map(|(at, (&(i, direction), quoted))| {
+                    let order = SwapOrder {
+                        direction,
+                        mode: Mode::ExactIn,
+                        amount: chain.amounts[at],
+                        other_amount_threshold: if at == last {
+                            return_min
+                        } else {
+                            chain.amounts[at + 1]
+                        },
+                    };
+                    swap(i, order, quoted)
+                })
+                .collect();
+            Planned {
+                shape: Shape::Chain,
+                input_atoms: input,
+                intermediate_atoms: chain.amounts[1],
+                return_atoms: chain.return_atoms(),
+                input_max: input,
+                return_min,
+                swaps,
+            }
+        }
+    }
 }
 
 /// The entry's maximum input and the exit's minimum return for a cycle
@@ -936,12 +1252,13 @@ async fn act(
         "reactive timeline");
     tracing::info!(strategy = %config.name, counter.mtx_reactive_decisions = 1_u64,
         trigger, trigger_slot = pending.slot, %token,
-        entry = %decision.entry.instrument, exit = %decision.exit.instrument,
-        entry_mode = ?decision.cycle.entry_mode,
-        intermediate_atoms = decision.cycle.intermediate_atoms,
-        input_atoms = decision.cycle.input_atoms, input_max = decision.input_max,
-        return_atoms = decision.cycle.return_atoms, ahead_applied = decision.ahead_applied,
-        return_min = decision.return_min, gross = decision.cycle.gross(),
+        entry = %decision.swaps[0].pool.instrument,
+        exit = %decision.swaps[decision.swaps.len() - 1].pool.instrument,
+        route = %route_label(&decision), shape = ?decision.shape,
+        intermediate_atoms = decision.intermediate_atoms,
+        input_atoms = decision.input_atoms, input_max = decision.input_max,
+        return_atoms = decision.return_atoms, ahead_applied = decision.ahead_applied,
+        return_min = decision.return_min, gross = decision.gross(),
         bid_lamports = decision.bid_lamports, available = decision.available,
         bank_slot = decision.bank_slot, applied = decision.applied,
         feed_slot = leaders.as_ref().map(|l| l.feed_slot), current_ingress = current,
@@ -952,6 +1269,16 @@ async fn act(
     acted
 }
 
+/// A decision's pools in order, for its labels and evidence.
+fn route_label(decision: &Decision) -> String {
+    decision
+        .swaps
+        .iter()
+        .map(|swap| swap.pool.instrument.to_string())
+        .collect::<Vec<_>>()
+        .join(" -> ")
+}
+
 /// Build, sign and send `decision`'s transaction through the strategy's
 /// chain. Returns its signature.
 async fn send(
@@ -959,76 +1286,70 @@ async fn send(
     decision: &Decision,
     timeline: &mut Timeline,
 ) -> Result<String, String> {
-    let wallet = config.keypair.pubkey();
+    let plan = transaction(
+        decision,
+        &config.keypair,
+        config.sends.clone(),
+        config.spec.blockhash,
+        config.lookup_tables.clone(),
+        Duration::from_millis(config.policy.quote_age_ms_max),
+    )?;
+    timeline.built = Some(Instant::now());
+    crate::venue::send_plan(config.sends.as_ref(), &config.keypair, &plan)
+        .await
+        .map(|signature| signature.to_string())
+}
+
+/// `decision`'s transaction, refused if it doesn't fit one.
+fn transaction(
+    decision: &Decision,
+    keypair: &Keypair,
+    sends: Arc<dyn ChainClient>,
+    blockhash: mtx_core::blockhash::BlockhashLifetime,
+    lookup_tables: Vec<mtx_kit::chain::AddressLookupTableAccount>,
+    quote_age: Duration,
+) -> Result<TransactionPlan, String> {
+    let wallet = keypair.pubkey();
     let seat = |pool: &Pool| {
         PoolSeat::new(
             pool.clone(),
-            config.sends.clone(),
-            Keypair::try_from(config.keypair.to_bytes().as_slice()).expect("a keypair's own bytes"),
+            sends.clone(),
+            Keypair::try_from(keypair.to_bytes().as_slice()).expect("a keypair's own bytes"),
         )
     };
-    let entry_settlement_is_base = decision.entry.base.mint == config.settlement;
-    let exit_settlement_is_base = decision.exit.base.mint == config.settlement;
-    let entry_direction = if entry_settlement_is_base {
-        Direction::BaseIn
-    } else {
-        Direction::QuoteIn
-    };
-    let entry_order = match decision.cycle.entry_mode {
-        Entry::ExactOut => SwapOrder {
-            direction: entry_direction,
-            mode: Mode::ExactOut,
-            amount: decision.cycle.intermediate_atoms,
-            other_amount_threshold: decision.input_max,
-        },
-        Entry::ExactIn => SwapOrder {
-            direction: entry_direction,
-            mode: Mode::ExactIn,
-            amount: decision.cycle.input_atoms,
-            other_amount_threshold: decision.cycle.intermediate_atoms,
-        },
-    };
-    let exit_order = SwapOrder {
-        direction: if exit_settlement_is_base {
-            Direction::QuoteIn
-        } else {
-            Direction::BaseIn
-        },
-        mode: Mode::ExactIn,
-        amount: decision.cycle.intermediate_atoms,
-        other_amount_threshold: decision.return_min,
-    };
-    let entry = seat(&decision.entry).swap_instructions(
-        &decision.entry_state,
-        &entry_order,
-        &decision.cycle.entry,
-    )?;
-    let exit = seat(&decision.exit).swap_instructions(
-        &decision.exit_state,
-        &exit_order,
-        &decision.cycle.exit,
-    )?;
-    let swap_of = |built: &[Instruction]| {
-        built
-            .last()
-            .cloned()
-            .ok_or_else(|| "a swap builds its swap last".to_string())
-    };
-    let mut instructions: Vec<Instruction> = entry[..entry.len() - 1].to_vec();
-    instructions.push(swap_of(&entry)?);
-    instructions.push(swap_of(&exit)?);
+    // Each swap builds its token accounts idempotently, then the swap:
+    // the accounts first, once each, then the swaps in order.
+    let mut setup: Vec<Instruction> = Vec::new();
+    let mut swaps: Vec<Instruction> = Vec::with_capacity(decision.swaps.len());
+    for planned in &decision.swaps {
+        let built = seat(&planned.pool).swap_instructions(
+            &planned.state,
+            &planned.order,
+            &planned.quoted,
+        )?;
+        let (swap, accounts) = built
+            .split_last()
+            .ok_or_else(|| "a swap builds its swap last".to_string())?;
+        for account in accounts {
+            if !setup.contains(account) {
+                setup.push(account.clone());
+            }
+        }
+        swaps.push(swap.clone());
+    }
+    let mut instructions = setup;
+    instructions.extend(swaps);
     if closes_token_account(decision) {
-        let token = if entry_settlement_is_base {
-            &decision.entry.quote
-        } else {
-            &decision.entry.base
-        };
+        let token = &decision.token;
         let account =
             mtx_kit::token::associated_token_address(&wallet, &token.mint, &token.token_program);
         instructions.push(close_account(token.token_program, account, wallet));
     }
-    let compute_unit_limit = (decision.entry.program.compute_unit_limit()
-        + decision.exit.program.compute_unit_limit()
+    let compute_unit_limit = (decision
+        .swaps
+        .iter()
+        .map(|planned| planned.pool.program.compute_unit_limit())
+        .sum::<u32>()
         + OVERHEAD_COMPUTE_UNITS)
         .min(COMPUTE_UNITS_MAX);
     assert!(compute_unit_limit <= COMPUTE_UNITS_MAX);
@@ -1037,32 +1358,33 @@ async fn send(
             .map_err(str::to_string)?;
     let now = Instant::now();
     let plan = TransactionPlan {
-        labels: vec![format!(
-            "reactive cycle {} -> {}",
-            decision.entry.instrument, decision.exit.instrument
-        )],
+        labels: vec![format!("reactive cycle {}", route_label(decision))],
         submission_context: Some(SubmissionContext {
             fee_lamports_max: Some(BASE_FEE_LAMPORTS + decision.bid_lamports),
             priority_fee_lamports_max: Some(decision.bid_lamports),
             quote_started: now,
             timing: Default::default(),
-            broadcast_until: now + Duration::from_millis(config.policy.quote_age_ms_max),
+            broadcast_until: now + quote_age,
             only_route: None,
             priority_tip_lamports: None,
             bundle_tip_lamports: None,
             simulation: Simulation::SkippedForPredictedState,
-            blockhash: config.spec.blockhash,
+            blockhash,
             last_valid_block_height: None,
         }),
         instructions,
         compute_unit_limit,
         compute_unit_price: (price > 0).then_some(price),
-        lookup_tables: Vec::new(),
+        lookup_tables,
     };
-    timeline.built = Some(Instant::now());
-    crate::venue::send_plan(config.sends.as_ref(), &config.keypair, &plan)
-        .await
-        .map(|signature| signature.to_string())
+    let size = plan.serialized_size(&wallet);
+    if size > mtx_kit::chain::tx::MAX_TRANSACTION_SIZE {
+        return Err(format!(
+            "the transaction is {size} bytes, past {}: the route needs an address lookup table",
+            mtx_kit::chain::tx::MAX_TRANSACTION_SIZE
+        ));
+    }
+    Ok(plan)
 }
 
 /// Whether the cycle closes the intermediate token account it opened: only
@@ -1074,13 +1396,13 @@ async fn send(
 fn closes_token_account(decision: &Decision) -> bool {
     closes(
         decision.token_account_exists,
-        decision.cycle.entry_mode,
+        decision.shape,
         decision.transfer_fee,
     )
 }
 
-fn closes(token_account_exists: bool, entry: Entry, transfer_fee: bool) -> bool {
-    !token_account_exists && entry == Entry::ExactOut && !transfer_fee
+fn closes(token_account_exists: bool, shape: Shape, transfer_fee: bool) -> bool {
+    !token_account_exists && shape == Shape::PairExactOut && !transfer_fee
 }
 
 /// `CloseAccount` of `program` (SPL Token or Token-2022, which share the
@@ -1120,6 +1442,7 @@ mod tests {
             blockhash: Default::default(),
             unmodelled_triggers: Default::default(),
             trigger_reliability: Default::default(),
+            bridges: Vec::new(),
         }
     }
 
@@ -1160,17 +1483,21 @@ mod tests {
 
     #[test]
     fn only_an_exact_output_entry_of_a_fee_free_mint_closes_the_account_it_opened() {
-        assert!(closes(false, Entry::ExactOut, false));
+        assert!(closes(false, Shape::PairExactOut, false));
         assert!(
-            !closes(true, Entry::ExactOut, false),
+            !closes(true, Shape::PairExactOut, false),
             "an account it didn't open"
         );
         assert!(
-            !closes(false, Entry::ExactIn, false),
+            !closes(false, Shape::PairExactIn, false),
             "an exact input may leave atoms"
         );
         assert!(
-            !closes(false, Entry::ExactOut, true),
+            !closes(false, Shape::Chain, false),
+            "a chain may leave atoms"
+        );
+        assert!(
+            !closes(false, Shape::PairExactOut, true),
             "withheld fees stay in it"
         );
     }
@@ -1372,5 +1699,180 @@ mod tests {
         assert_eq!(close.data, vec![CLOSE_ACCOUNT]);
         assert!(close.accounts[2].is_signer && !close.accounts[0].is_signer);
         assert_eq!(close.accounts[1].pubkey, owner);
+    }
+
+    /// A token pool `direct` (token/WSOL, the PumpSwap fixture), a bridged
+    /// pool (token/bridge, a DAMM v2 fixture) and a bridge pool
+    /// (bridge/WSOL, the PumpSwap fixture again), with mints relabelled:
+    /// quotes don't read mints. The bridged pool's orientation is the one
+    /// whose prices leave a profitable loop, as a trigger would.
+    async fn triangle() -> (Vec<Pool>, Vec<State>, Pubkey, Pubkey) {
+        let (chain, instrument) = crate::venue::amm::tests::pumpswap_chain();
+        let pump = Pool::read(&*chain, &instrument).await.expect("pool");
+        let pump_state = State::read(&*chain, &pump).await.expect("state");
+        let wsol = pump.quote.mint;
+        let token = pump.base.mint;
+        let bridge = Pubkey::new_unique();
+        let relabel = |pool: &Pool, base: Pubkey, quote: Pubkey| {
+            let mut copy = pool.clone();
+            copy.address = Pubkey::new_unique();
+            copy.base.mint = base;
+            copy.quote.mint = quote;
+            copy
+        };
+        let direct = relabel(&pump, token, wsol);
+        let bridge_pool = relabel(&pump, bridge, wsol);
+        for (damm_chain, damm_instrument) in crate::venue::amm::tests::damm_chains() {
+            let damm = Pool::read(&*damm_chain, &damm_instrument)
+                .await
+                .expect("pool");
+            let damm_state = State::read(&*damm_chain, &damm).await.expect("state");
+            for (base, quote) in [(token, bridge), (bridge, token)] {
+                let bridged = relabel(&damm, base, quote);
+                let pools = vec![direct.clone(), bridged, bridge_pool.clone()];
+                let states = vec![pump_state.clone(), damm_state.clone(), pump_state.clone()];
+                if search_routes(wsol, &token, &pools, &states, 1, 1, 1, 100_000_000).is_some() {
+                    return (pools, states, wsol, token);
+                }
+            }
+        }
+        panic!("no fixture orientation leaves a profitable loop")
+    }
+
+    #[tokio::test]
+    async fn a_bridged_move_is_cycled_through_three_pools_with_a_minimum_per_hop() {
+        let (pools, states, wsol, token) = triangle().await;
+        let budget = 100_000_000;
+        let started = Instant::now();
+        let found = search_routes(wsol, &token, &pools, &states, 1, 1, 1, budget)
+            .expect("a three-pool cycle");
+        let searched = started.elapsed();
+        let Found::Chain(hops, chain) = &found else {
+            panic!("a chain, not a pair (one settlement pool)")
+        };
+        let order: Vec<usize> = hops.iter().map(|(i, _)| *i).collect();
+        assert!(order == [0, 1, 2] || order == [2, 1, 0], "{order:?}");
+        // The first hop pays WSOL in, the last pays WSOL out: both pools
+        // quote WSOL.
+        assert_eq!(hops[0].1, Direction::QuoteIn, "WSOL into the first pool");
+        assert_eq!(
+            hops[2].1,
+            Direction::BaseIn,
+            "the last pool's base out to WSOL"
+        );
+        assert!(chain.input_atoms() <= budget);
+        assert!(chain.gross() > 0);
+        // Bounds: every hop but the last delivers at least what the next
+        // sells; the last keeps the floor above the input.
+        let kept = 10_000;
+        let planned = plan(wsol, &pools, &states, found.clone_found(), kept, budget);
+        assert_eq!(planned.shape, Shape::Chain);
+        assert_eq!(planned.swaps.len(), 3);
+        for (at, swap) in planned.swaps.iter().enumerate() {
+            assert_eq!(swap.order.mode, Mode::ExactIn);
+            assert_eq!(swap.order.amount, chain.amounts[at]);
+        }
+        assert_eq!(
+            planned.swaps[0].order.other_amount_threshold,
+            chain.amounts[1]
+        );
+        assert_eq!(
+            planned.swaps[1].order.other_amount_threshold,
+            chain.amounts[2]
+        );
+        assert_eq!(
+            planned.swaps[2].order.other_amount_threshold,
+            chain.input_atoms() + kept
+        );
+        assert_eq!(planned.input_max, chain.input_atoms(), "an exact input");
+        // The search stays well inside the decision's budget.
+        assert!(searched < Duration::from_millis(250), "{searched:?}");
+        eprintln!("three-pool search: {searched:?}");
+        // A trigger on neither the token's settlement pool nor its bridged
+        // pool sizes no chain.
+        assert!(search_routes(wsol, &token, &pools, &states, 1, 1, 2, budget).is_none());
+    }
+
+    #[tokio::test]
+    async fn chains_per_trigger_are_bounded() {
+        let (pools, states, wsol, token) = triangle().await;
+        // Many settlement pools and bridged pools: at most the bound sized.
+        let mut many_pools = Vec::new();
+        let mut many_states = Vec::new();
+        for source in [0, 1] {
+            for _ in 0..6 {
+                let mut copy = pools[source].clone();
+                copy.address = Pubkey::new_unique();
+                many_pools.push(copy);
+                many_states.push(states[source].clone());
+            }
+        }
+        many_pools.push(pools[2].clone());
+        many_states.push(states[2].clone());
+        let started = Instant::now();
+        let found = search_routes(
+            wsol,
+            &token,
+            &many_pools,
+            &many_states,
+            6,
+            6,
+            6,
+            100_000_000,
+        );
+        eprintln!("bounded search over 6+6 pools: {:?}", started.elapsed());
+        assert!(found.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_three_pool_transaction_fits_or_is_refused_for_want_of_a_lookup_table() {
+        let (pools, states, wsol, token) = triangle().await;
+        let found = search_routes(wsol, &token, &pools, &states, 1, 1, 1, 100_000_000)
+            .expect("a three-pool cycle");
+        let planned = plan(wsol, &pools, &states, found, 10_000, 100_000_000);
+        let decision = Decision {
+            swaps: planned.swaps,
+            shape: planned.shape,
+            input_atoms: planned.input_atoms,
+            intermediate_atoms: planned.intermediate_atoms,
+            return_atoms: planned.return_atoms,
+            bid_lamports: 1_000,
+            input_max: planned.input_max,
+            return_min: planned.return_min,
+            available: 1_000_000_000,
+            token_account_exists: false,
+            transfer_fee: false,
+            token: pools[0].base.clone(),
+            bank_slot: 0,
+            applied: false,
+            ahead_applied: 0,
+        };
+        let keypair = Keypair::new();
+        let chain: Arc<dyn ChainClient> = Arc::new(mtx_kit::chain::mock::MockChainClient::new());
+        match transaction(
+            &decision,
+            &keypair,
+            chain,
+            Default::default(),
+            Vec::new(),
+            Duration::from_secs(1),
+        ) {
+            Ok(plan) => {
+                let size = plan.serialized_size(&keypair.pubkey());
+                eprintln!("three-pool transaction without a lookup table: {size} bytes");
+                assert!(size <= mtx_kit::chain::tx::MAX_TRANSACTION_SIZE);
+                assert_eq!(
+                    plan.instructions
+                        .iter()
+                        .filter(|i| pools.iter().any(|p| p.program.id() == i.program_id))
+                        .count(),
+                    3
+                );
+            }
+            Err(reason) => {
+                eprintln!("three-pool transaction refused: {reason}");
+                assert!(reason.contains("lookup table"), "{reason}");
+            }
+        }
     }
 }

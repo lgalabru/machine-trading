@@ -93,11 +93,103 @@ fn exit_direction(leg: Leg<'_>) -> Direction {
 /// cycle's exit pays, so it can close a cycle. A PumpSwap pool fills an
 /// exact input entirely only selling its base.
 pub fn closes(program: Program, settlement_is_base: bool) -> bool {
+    fills_exact_in(program, !settlement_is_base)
+}
+
+/// Whether a pool of `program` fills an exact input entirely or reverts,
+/// selling its base when `sells_base`: what every hop after the first must
+/// do, because the next hop's amount is fixed when the transaction is
+/// built. An Orca Whirlpool may stop at its price boundary; a PumpSwap
+/// pool fills an exact input entirely only selling its base.
+pub fn fills_exact_in(program: Program, sells_base: bool) -> bool {
     match program {
         Program::RaydiumClmm | Program::MeteoraDammV2 | Program::MeteoraDlmm => true,
-        Program::PumpSwap => !settlement_is_base,
+        Program::PumpSwap => sells_base,
         Program::Whirlpool => false,
     }
+}
+
+/// Hops a chained cycle takes at most: settlement, a token, a bridge
+/// token, settlement. A fourth hop wouldn't fit a transaction.
+pub const HOPS_MAX: usize = 3;
+
+/// One swap of a chained cycle: `direction` on `pool` at `state`.
+#[derive(Clone, Copy)]
+pub struct Hop<'a> {
+    pub pool: &'a Pool,
+    pub state: &'a State,
+    pub direction: Direction,
+}
+
+/// A sized chain of exact-input swaps from the settlement token back to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chain {
+    /// What each hop pays in, then what the last returns: one more than
+    /// the hops.
+    pub amounts: Vec<u64>,
+    /// Each hop's quote.
+    pub quotes: Vec<Quoted>,
+}
+
+impl Chain {
+    pub fn input_atoms(&self) -> u64 {
+        self.amounts[0]
+    }
+
+    pub fn return_atoms(&self) -> u64 {
+        *self.amounts.last().expect("a chain has amounts")
+    }
+
+    /// What the chain makes before fees, in settlement atoms.
+    pub fn gross(&self) -> u64 {
+        self.return_atoms().saturating_sub(self.input_atoms())
+    }
+}
+
+/// `input` settlement atoms paid into `hops` in turn, each hop selling all
+/// that the one before delivered.
+fn evaluate_chain(hops: &[Hop<'_>], input: u64) -> Option<Chain> {
+    assert!((2..=HOPS_MAX).contains(&hops.len()), "a chain's length");
+    let mut amounts = Vec::with_capacity(hops.len() + 1);
+    let mut quotes = Vec::with_capacity(hops.len());
+    amounts.push(input);
+    for hop in hops {
+        let paid = *amounts.last().expect("pushed above");
+        let quoted = hop
+            .state
+            .quote(&hop.pool.address, hop.direction, Mode::ExactIn, paid)
+            .ok()?;
+        assert_eq!(quoted.amount_in, paid, "an exact input fills exactly");
+        if quoted.amount_out < INTERMEDIATE_ATOMS_MIN {
+            return None;
+        }
+        amounts.push(quoted.amount_out);
+        quotes.push(quoted);
+    }
+    Some(Chain { amounts, quotes })
+}
+
+/// The most profitable chain through `hops` that pays at most
+/// `input_atoms_max`, if any makes money before fees. Every hop after the
+/// first must fill its exact input entirely ([`fills_exact_in`]).
+pub fn best_chain(hops: &[Hop<'_>], input_atoms_max: u64) -> Option<Chain> {
+    assert!((2..=HOPS_MAX).contains(&hops.len()), "a chain's length");
+    if input_atoms_max == 0 {
+        return None;
+    }
+    let fills = hops[1..]
+        .iter()
+        .all(|hop| fills_exact_in(hop.pool.program, hop.direction == Direction::BaseIn));
+    if !fills {
+        return None;
+    }
+    let low = (input_atoms_max >> RANGE_SPAN_LOG2).max(1);
+    search(
+        low,
+        input_atoms_max,
+        |input| evaluate_chain(hops, input),
+        |chain| i128::from(chain.return_atoms()) - i128::from(chain.input_atoms()),
+    )
 }
 
 /// `amount` intermediate atoms bought on `entry` and sold on `exit`.
@@ -171,14 +263,13 @@ fn evaluate_in(entry: Leg<'_>, exit: Leg<'_>, input: u64) -> Option<Cycle> {
     })
 }
 
-/// The signed profit of a cycle, or the worst value for one that can't run
-/// or costs more than `input_atoms_max`.
-fn score(cycle: &Option<Cycle>, input_atoms_max: u64) -> i128 {
-    match cycle {
-        Some(c) if c.input_atoms <= input_atoms_max => {
-            i128::from(c.return_atoms) - i128::from(c.input_atoms)
-        }
-        _ => i128::MIN,
+/// The signed profit of a cycle, or the worst value for one that costs
+/// more than `input_atoms_max`.
+fn profit(cycle: &Cycle, input_atoms_max: u64) -> i128 {
+    if cycle.input_atoms <= input_atoms_max {
+        i128::from(cycle.return_atoms) - i128::from(cycle.input_atoms)
+    } else {
+        i128::MIN
     }
 }
 
@@ -202,16 +293,18 @@ pub fn best(entry: Leg<'_>, exit: Leg<'_>, input_atoms_max: u64) -> Option<Cycle
     }
 }
 
-/// The amount in `[low, high]` that maximises `profit`, by golden-section
-/// search over at most [`SIZING_STEPS_MAX`] evaluations, with the upper edge
-/// tried too: a curve's best is often at the budget.
-fn search(
+/// The amount in `[low, high]` that maximises `profit` of what `evaluate`
+/// returns, by golden-section search over at most [`SIZING_STEPS_MAX`]
+/// evaluations, with the upper edge tried too: a curve's best is often at
+/// the budget. Only a positive profit is returned.
+fn search<T>(
     low: u64,
     high: u64,
-    input_atoms_max: u64,
-    evaluate: impl Fn(u64) -> Option<Cycle>,
-) -> Option<Cycle> {
+    evaluate: impl Fn(u64) -> Option<T>,
+    profit: impl Fn(&T) -> i128,
+) -> Option<T> {
     assert!(low <= high, "a search range");
+    let score = |found: &Option<T>| found.as_ref().map_or(i128::MIN, &profit);
     let (mut low, mut high) = (low, high);
     const INVERSE_PHI: f64 = 0.618_033_988_749_894_9;
     let probe = |low: u64, high: u64, share: f64| {
@@ -224,7 +317,7 @@ fn search(
     let mut at_b = evaluate(b);
     let mut steps = 2u32;
     while high - low > 2 && steps < SIZING_STEPS_MAX {
-        if score(&at_a, input_atoms_max) >= score(&at_b, input_atoms_max) {
+        if score(&at_a) >= score(&at_b) {
             high = b;
             b = a;
             at_b = at_a;
@@ -240,12 +333,11 @@ fn search(
         steps += 1;
     }
     assert!(steps <= SIZING_STEPS_MAX, "sizing is bounded");
-    let candidates = [at_a, at_b, evaluate(high)];
-    candidates
+    [at_a, at_b, evaluate(high)]
         .into_iter()
-        .filter(|c| score(c, input_atoms_max) > 0)
-        .max_by_key(|c| score(c, input_atoms_max))
         .flatten()
+        .filter(|found| profit(found) > 0)
+        .max_by_key(|found| profit(found))
 }
 
 /// The best cycle whose entry buys an exact intermediate amount, if the
@@ -277,17 +369,23 @@ fn best_exact_out(entry: Leg<'_>, exit: Leg<'_>, input_atoms_max: u64) -> Option
         )
         .ok()?;
     let low = (affordable >> RANGE_SPAN_LOG2).max(INTERMEDIATE_ATOMS_MIN);
-    search(low, affordable, input_atoms_max, |amount| {
-        evaluate(entry, exit, amount)
-    })
+    search(
+        low,
+        affordable,
+        |amount| evaluate(entry, exit, amount),
+        |cycle| profit(cycle, input_atoms_max),
+    )
 }
 
 /// The best cycle whose entry pays an exact settlement amount.
 fn best_exact_in(entry: Leg<'_>, exit: Leg<'_>, input_atoms_max: u64) -> Option<Cycle> {
     let low = (input_atoms_max >> RANGE_SPAN_LOG2).max(1);
-    search(low, input_atoms_max, input_atoms_max, |input| {
-        evaluate_in(entry, exit, input)
-    })
+    search(
+        low,
+        input_atoms_max,
+        |input| evaluate_in(entry, exit, input),
+        |cycle| profit(cycle, input_atoms_max),
+    )
 }
 
 #[cfg(test)]
