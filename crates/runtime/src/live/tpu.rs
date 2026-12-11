@@ -205,6 +205,12 @@ impl SlotEvents {
     }
 }
 
+/// Lookup tables a send's rival watch reads at most: v0 messages rarely
+/// load from more than two.
+const LOOKUP_TABLES_MAX: usize = 4;
+/// Lookup tables kept once read at most: the few a node's strategies use.
+const LOOKUP_TABLES_CACHED_MAX: usize = 64;
+
 /// The channel slot events cross from the feed to the leader tracker.
 pub fn slot_events() -> (SlotEvents, mpsc::Receiver<SlotEvent>) {
     let (sender, receiver) = mpsc::channel(SLOT_EVENTS_MAX);
@@ -230,6 +236,12 @@ pub struct Tpu {
     /// A permit for each send watched for its fate
     /// ([`CONFIRMS_IN_FLIGHT_MAX`]).
     confirms: Arc<tokio::sync::Semaphore>,
+    /// Where each send's rivals are recorded ([`super::rivals`]), when the
+    /// host reports executed transactions.
+    rivals: Option<Arc<super::rivals::Rivals>>,
+    /// Lookup tables already read, for a send's writable accounts: Zoom-like
+    /// strategies reuse one or two.
+    tables: std::sync::Mutex<std::collections::HashMap<Pubkey, Arc<Vec<Pubkey>>>>,
     /// Holds the connection workers and the leader tracker; they stop
     /// with the token.
     _client: Client,
@@ -381,9 +393,17 @@ impl Tpu {
             sender_policy,
             delivery: config.delivery,
             confirms: Arc::new(tokio::sync::Semaphore::new(CONFIRMS_IN_FLIGHT_MAX)),
+            rivals: None,
+            tables: std::sync::Mutex::new(std::collections::HashMap::new()),
             _client: client,
             cancel,
         })
+    }
+
+    /// Record each send's rivals in `rivals` ([`super::rivals`]).
+    pub fn with_rivals(mut self, rivals: Arc<super::rivals::Rivals>) -> Self {
+        self.rivals = Some(rivals);
+        self
     }
 
     /// Hand `transaction` to the connection workers, without waiting for a
@@ -768,6 +788,7 @@ impl ChainClient for TpuChainClient {
         let followup = pending.initial().await.map_err(ChainError::Rpc)?;
         let signature = pending.wire.signature();
         let sent_at = Instant::now();
+        let watched_rivals = pending.watch_rivals(decided_slot).await;
         let (strategy, events) = (self.strategy.clone(), self.events.clone());
         tokio::spawn(async move {
             let _permit = permit;
@@ -782,6 +803,9 @@ impl ChainClient for TpuChainClient {
                 Fate::Unknown(error) => (false, None, Some(error)),
             };
             pending.log_lateness(decided_slot, slot, landed);
+            if watched_rivals {
+                pending.report_rivals();
+            }
             events.emit(mtx_core::events::Event::Fate {
                 strategy,
                 signature: signature.to_string(),
@@ -939,6 +963,89 @@ impl Pending {
             succeeded, landing_ingress = ?ingress, only_route = ?self.only_route(),
             histogram.mtx_send_slots_late = landed_slot.saturating_sub(decided_slot),
             "a send's landing");
+    }
+
+    /// Register this send's writable accounts for rivals, from its decision
+    /// slot: its static writable keys past the payer, and the writable keys
+    /// it loads from lookup tables. Bounded by [`LOOKUP_TABLES_MAX`] reads;
+    /// false when rivals aren't recorded or the watch is full.
+    async fn watch_rivals(&self, decided_slot: Option<u64>) -> bool {
+        let (Some(rivals), Some(from_slot)) = (&self.tpu.rivals, decided_slot) else {
+            return false;
+        };
+        let message = &self.wire.transaction().message;
+        let statics = message.static_account_keys();
+        let mut accounts: Vec<[u8; 32]> = statics
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(index, _)| {
+                message.is_maybe_writable_with_reserved_addresses(
+                    *index,
+                    None::<&std::collections::HashSet<Pubkey>>,
+                )
+            })
+            .map(|(_, key)| key.to_bytes())
+            .collect();
+        for lookup in message
+            .address_table_lookups()
+            .unwrap_or_default()
+            .iter()
+            .take(LOOKUP_TABLES_MAX)
+        {
+            let Some(addresses) = self.table(&lookup.account_key).await else {
+                continue;
+            };
+            accounts.extend(
+                lookup
+                    .writable_indexes
+                    .iter()
+                    .filter_map(|index| addresses.get(usize::from(*index)))
+                    .map(Pubkey::to_bytes),
+            );
+        }
+        rivals.watch(self.wire.signature().into(), &accounts, from_slot)
+    }
+
+    /// A lookup table's addresses, read once per table.
+    async fn table(&self, key: &Pubkey) -> Option<Arc<Vec<Pubkey>>> {
+        if let Some(addresses) = self.tpu.tables.lock().expect("never poisoned").get(key) {
+            return Some(addresses.clone());
+        }
+        let table = mtx_kit::chain::lookup::lookup_table(self.rpc.as_ref(), key)
+            .await
+            .ok()?;
+        let addresses = Arc::new(table.addresses);
+        let mut tables = self.tpu.tables.lock().expect("never poisoned");
+        if tables.len() < LOOKUP_TABLES_CACHED_MAX {
+            tables.insert(*key, addresses.clone());
+        }
+        Some(addresses)
+    }
+
+    /// What wrote this send's accounts before it ran: logged, and kept in
+    /// its delivery evidence.
+    fn report_rivals(&self) {
+        let Some(rivals) = &self.tpu.rivals else {
+            return;
+        };
+        let Some(seen) = rivals.take(&self.wire.signature().into()) else {
+            return;
+        };
+        let first = seen.rivals.first();
+        tracing::info!(strategy = %self.strategy, signature = %self.wire.signature(),
+            rivals = seen.rivals.len(), more = seen.more,
+            ours_slot = seen.ours.map(|(slot, _)| slot), ours_index = seen.ours.map(|(_, index)| index),
+            first_signer = first.map(|rival| rival.signer.as_str()),
+            first_slot = first.map(|rival| rival.slot), first_index = first.map(|rival| rival.index),
+            first_priority_micro_lamports_per_cu = first.map(|rival| rival.priority_micro_lamports_per_cu),
+            first_tip_lamports = first.map(|rival| rival.tip_lamports),
+            "who wrote a send's accounts before it");
+        self.trace(Trace::Rivals {
+            ours: seen.ours,
+            rivals: seen.rivals,
+            more: seen.more,
+        });
     }
 
     /// The route every attempt of this send takes, when its context forces one.

@@ -49,6 +49,8 @@ pub struct Watch {
     /// Whether triggers reactive desks asked about landed
     /// ([`super::reactive::outcomes`]).
     pub outcomes: super::reactive::outcomes::Outcomes,
+    /// Who wrote a send's accounts before it ran ([`super::rivals`]).
+    pub rivals: Arc<super::rivals::Rivals>,
 }
 
 impl Watch {
@@ -65,6 +67,7 @@ impl Watch {
             sightings: super::reactive::sightings::Sightings::default(),
             touches: super::reactive::touches::Touches::default(),
             outcomes: super::reactive::outcomes::Outcomes::default(),
+            rivals: Arc::new(super::rivals::Rivals::default()),
         }
     }
 
@@ -342,6 +345,17 @@ impl FeedSender {
     /// about. Costs one atomic load when none are asked.
     pub fn executed(&self, signature: &[u8], succeeded: bool) {
         self.watch.outcomes.executed(signature, succeeded);
+    }
+
+    /// Whether any send is watched for rivals: the host builds an
+    /// [`super::rivals::Executed`] only then.
+    pub fn rivals_watched(&self) -> bool {
+        self.watch.rivals.watched() > 0
+    }
+
+    /// The host executed a transaction: for sends watched for rivals.
+    pub fn rival(&self, executed: &super::rivals::Executed<'_>) {
+        self.watch.rivals.executed(executed);
     }
 
     /// Hand `event` to the runtime as the geyser, without waiting. With no

@@ -36,6 +36,7 @@ pub mod reactive;
 pub mod reference;
 pub mod retry;
 pub mod risk;
+pub mod rivals;
 pub mod roundtrip;
 pub mod routes;
 pub mod sender;

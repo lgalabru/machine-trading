@@ -333,8 +333,61 @@ impl GeyserPlugin for MtxGeyser {
             }
             // Whether a trigger a reactive desk saw landed: one atomic load
             // unless a desk asked about some.
-            self.feed()?
-                .executed(info.signature.as_ref(), meta.status.is_ok());
+            let feed = self.feed()?;
+            feed.executed(info.signature.as_ref(), meta.status.is_ok());
+            if feed.rivals_watched() {
+                // Who wrote a watched send's accounts before it ran: built
+                // only while a send is watched (a few seconds per send).
+                let message = &info.transaction.message;
+                let statics = message.static_account_keys();
+                let loaded = &meta.loaded_addresses;
+                let mut writable: Vec<&[u8]> = statics
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| message.is_maybe_writable(*index, None))
+                    .map(|(_, key)| key.as_ref())
+                    .collect();
+                writable.extend(loaded.writable.iter().map(|key| key.as_ref()));
+                let keys: Vec<_> = statics
+                    .iter()
+                    .chain(loaded.writable.iter())
+                    .chain(loaded.readonly.iter())
+                    .collect();
+                let pre = &meta.pre_balances[..];
+                let post = &meta.post_balances[..];
+                let tip_lamports = keys
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, key)| {
+                        mtx_runtime::live::bundle::TIP_ACCOUNTS
+                            .iter()
+                            .any(|tip| tip.as_ref() == key.as_ref())
+                    })
+                    .map(|(index, _)| {
+                        post.get(index)
+                            .zip(pre.get(index))
+                            .map_or(0, |(post, pre)| post.saturating_sub(*pre))
+                    })
+                    .sum();
+                let signer_delta_lamports =
+                    post.first().zip(pre.first()).map_or(0, |(post, pre)| {
+                        i64::try_from(*post).unwrap_or(i64::MAX)
+                            - i64::try_from(*pre).unwrap_or(i64::MAX)
+                    });
+                feed.rival(&mtx_runtime::live::rivals::Executed {
+                    slot,
+                    index: u32::try_from(info.index).unwrap_or(u32::MAX),
+                    signature: info.signature.as_ref(),
+                    succeeded: meta.status.is_ok(),
+                    signer: statics.first().map_or(&[][..], |key| key.as_ref()),
+                    writable: &writable,
+                    fee_lamports: meta.fee,
+                    tip_lamports,
+                    compute_units: meta.compute_units_consumed.unwrap_or(0),
+                    signatures: u64::from(message.header().num_required_signatures),
+                    signer_delta_lamports,
+                });
+            }
             if meta.status.is_err() {
                 return Ok(());
             }

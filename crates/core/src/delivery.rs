@@ -101,4 +101,38 @@ pub enum Trace {
         diagnostic: Option<String>,
         elapsed_us: u64,
     },
+    /// The successful transactions that wrote this send's writable accounts
+    /// after its decision and before it ran, as the host executed them.
+    /// Evidence only: rivals executed before the send was registered are
+    /// missed.
+    Rivals {
+        /// The send's own slot and index in its block, when it ran.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ours: Option<(u64, u32)>,
+        rivals: Vec<Rival>,
+        /// Rivals beyond the kept bound, counted only.
+        more: u32,
+    },
+}
+
+/// One transaction that wrote a send's accounts before it ([`Trace::Rivals`]).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Rival {
+    pub slot: u64,
+    /// Its index in its block.
+    pub index: u32,
+    pub signature: String,
+    pub signer: String,
+    /// Fee paid, base and priority.
+    pub fee_lamports: u64,
+    /// Lamports moved to a Jito tip account.
+    pub tip_lamports: u64,
+    pub compute_units: u64,
+    /// Priority per consumed compute unit, in micro-lamports.
+    pub priority_micro_lamports_per_cu: u64,
+    /// The signer's lamport change with fees and tips added back: positive
+    /// when it came out ahead in SOL. Token gains are not counted.
+    pub signer_gain_lamports: i64,
+    /// How many of the send's writable accounts it wrote.
+    pub accounts_shared: u32,
 }

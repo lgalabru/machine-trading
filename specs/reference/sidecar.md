@@ -43,7 +43,8 @@ Without `events`, there is no event socket.
 ### Transaction delivery trace
 
 `delivery` events correlate by strategy and transaction signature. `trace.stage`
-is `prepared`, `attempt_started`, `attempt_finished`, or `observation_summary`.
+is `prepared`, `attempt_started`, `attempt_finished`, `observation_summary`, or
+`rivals`.
 Preparation includes the exact signed packet as base64, recent blockhash,
 explicit compute budget settings, leader fanout and whether an identity was
 configured. A configured identity does not prove that it has stake.
@@ -54,6 +55,18 @@ executed it. Cancellation can leave a started attempt without a finished event.
 The summary distinguishes missing receipts from RPC errors and timeouts.
 An invalid blockhash does not establish that the transaction never executed.
 Existing `fate` and durable execution records remain the outcome authorities.
+
+A send's `rivals` stage, once its fate is known, lists the successful
+transactions that wrote any of its writable accounts (static writable keys
+past the payer, and writable keys loaded from its lookup tables) from its
+decision slot until it ran: each with slot, index in block, signature,
+signer, fee, Jito tip, compute units, priority per consumed unit in
+micro-lamports, the signer's lamport change with fees and tips added back,
+and how many accounts it shared. `ours` is the send's own slot and index when
+the host ran it. The host records at most 64 rivals per send (more are only
+counted) and watches at most 32 sends. It's evidence, not a trading input:
+a rival executed before the send was registered, a few milliseconds after its
+broadcast, is missed, and a contended lock drops one.
 
 Emitting a trace adds no RPC calls. Background leader discovery is separate. A packet is bounded to 1,232 bytes and delivery to
 sixteen attempts. Initial queue refusal can add one RPC fallback within attempt

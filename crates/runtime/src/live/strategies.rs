@@ -303,7 +303,7 @@ pub fn spawn(config: ControlConfig, inputs: Inputs) -> Result<std::thread::JoinH
                             tracing::error!(%error, "the node's RPC is not answering; starting TPU delivery anyway");
                         }
                         match super::tpu::Tpu::start_with(tpu, &config.rpc_url, events, delivery).await {
-                            Ok(tpu) => Some(Arc::new(tpu)),
+                            Ok(tpu) => Some(Arc::new(tpu.with_rivals(shared.watch.rivals.clone()))),
                             Err(error) => {
                                 // Shadow work continues; live sends refuse missing transport.
                                 tracing::error!(%error, "the TPU client did not start; live sends are refused");

@@ -566,6 +566,19 @@ Not yet: bundles on this path, scanning on bridge-pool writes (a bridge
 pool's write doesn't re-price the tokens bridged through it), cycles of
 four or more pools, and prop AMMs as venues.
 
+
+### Who wrote a send's accounts before it
+
+Every send through the TPU client registers its writable accounts with
+`live::rivals` after its broadcast. The plugin reports each executed
+transaction (`notify_transaction`, which carries the transaction's index in
+its block) while any send is watched, and the successful ones writing a
+watched account before the send ran are kept, bounded per send. When the
+send's fate is known, the runtime logs `who wrote a send's accounts before
+it` and adds a `rivals` stage to its delivery evidence. This answers who beat
+a reverted or expired send, at what position and bid, without reading blocks
+afterwards. See the [sidecar reference](../../specs/reference/sidecar.md#transaction-delivery-trace).
+
 ## Operator extensions: feed sources, routes and senders
 
 How early chain data arrives and how signed transactions reach a leader decide
