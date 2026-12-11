@@ -92,8 +92,11 @@ the predicted state and sends the best unsimulated, with a final minimum
 return, to the current leaders. Since 2026-12-11 a cycle may open on any
 venue (an exact-input entry where the venue buys no exact output, as on
 DLMM), and Token-2022 tokens with a transfer fee are watched on the venues
-that quote it (DAMM v2 and DLMM). Still open: three-hop cycles, bundles on
-this path, and the post-hoc capture of who took each cycle inside mtx.
+that quote it (DAMM v2 and DLMM). Still open: three-hop cycles (three
+concentrated-pool swaps name about 35–40 accounts, past the 1,232-byte
+transaction limit without an address lookup table, which the desk doesn't
+have), bundles on this path, and the post-hoc capture of who took each
+cycle inside mtx.
 
 ## Open questions
 
