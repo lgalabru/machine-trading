@@ -414,3 +414,24 @@ Still open: whether BAM nodes give plain QUIC sends the same treatment as
 Direct Bundle Ingest submissions at equal reward per unit, and whether a
 leg exceeding its budget fails on compute often enough to matter (each
 such failure is a cheap revert counted in failure costs).
+
+### 2026-12-11: who wrote a send's accounts, and prop-AMM probes
+
+Two evidence tools went live (mtx `67a28817`, `823595dd`, `2beea060`,
+`e92a6ff5`):
+
+- **Rivals.** Every TPU send now records the successful transactions that
+  wrote its writable accounts between its decision slot and its own
+  execution, from the host's transaction notifications (index in block,
+  fee, Jito tip, priority per consumed unit, the signer's SOL change). A
+  reverted or expired send's delivery evidence names who moved its pools
+  first, without reading blocks afterwards.
+- **Prop-AMM probe.** Prop AMMs have no public curve, so only their
+  programs quote them. `reactive.prop_probe` simulates each probed token's
+  two-leg cycle (prop AMM one way, curve AMM the other) at the node's bank,
+  both ways, and logs the settlement account's change. First evidence,
+  0.05 SOL cycles through SOL/USDC between 19:32 and 19:47 UTC: 17 cycles,
+  none profitable; BisonFi against Orca or DLMM came out at −1 to −4 bp,
+  one HumidiFi cycle at −102 bp. Prop AMMs had no direct route to the
+  memecoins the desk watched. Tokenized equities trade against USDC there,
+  so a SOL-settled probe can't reach them directly.
