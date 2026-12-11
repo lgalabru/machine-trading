@@ -173,6 +173,9 @@ impl Authority {
         if expired {
             return Err("round trip run duration exhausted".into());
         }
+        if previous.is_some_and(|run| run.submissions >= run.policy.submissions_max) {
+            return Err("round trip run submission limit reached".into());
+        }
         let submissions = previous
             .map_or(0, |run| run.submissions)
             .checked_add(1)
@@ -296,6 +299,17 @@ impl Authority {
             return Err("risk storage fault".into());
         }
         let key = wallet.to_string();
+        if !self.state.roundtrip_runs.contains_key(&key) && self.serial_wallets.contains_key(&wallet)
+        {
+            // A strategy registered its limits but sent nothing yet: there is
+            // no run to end, only the registration, which a strategy re-added
+            // with other limits would otherwise collide with until a restart.
+            self.state.run_end_allowed()?;
+            self.serial_wallets.remove(&wallet);
+            self.ended_wallets.insert(wallet);
+            assert!(self.ended_wallets.len() <= super::SCOPES_MAX);
+            return Ok(());
+        }
         let mut next = self.state.clone();
         next.apply_run_end(&key, now_ms)?;
         self.persist(super::Event::EndRun {
@@ -314,7 +328,9 @@ impl Authority {
 }
 
 impl super::State {
-    pub(super) fn apply_run_end(&mut self, wallet: &str, now_ms: u64) -> Result<(), String> {
+    /// Whether a run, or a registration without one, may end now: held,
+    /// nothing pending and accounting reconciled.
+    pub(super) fn run_end_allowed(&self) -> Result<(), String> {
         if !self.portfolio.is_held()
             || self.portfolio.pending_count() != 0
             || self
@@ -327,6 +343,11 @@ impl super::State {
         if self.accounting.summary().ambiguous_accounts != 0 {
             return Err("ending a run requires reconciled accounting".into());
         }
+        Ok(())
+    }
+
+    pub(super) fn apply_run_end(&mut self, wallet: &str, now_ms: u64) -> Result<(), String> {
+        self.run_end_allowed()?;
         // An open window may end too: it forfeits what's left of the window,
         // and the new run's limits are the operator's, as after an exhausted
         // one. Its status still has to read, so a corrupt run can't end.
@@ -520,17 +541,53 @@ mod renewal_tests {
             ledger.reconcile(signature, 1).unwrap();
         }
         let past = super::super::Signature::from([99; 64]);
+        let refusal = ledger
+            .reserve("first", &wallet, past, [9; 32], 1, 100)
+            .expect_err("a send past the submission limit is refused");
         assert!(
-            ledger
-                .reserve("first", &wallet, past, [9; 32], 1, 100)
-                .is_err(),
-            "a send past the submission limit is refused"
+            refusal.contains("submission limit reached"),
+            "the refusal names the limit, not a corrupt run: {refusal}"
         );
         assert_eq!(
             ledger.state.roundtrip_runs[&wallet.to_string()].submissions,
             policy().submissions_max,
             "a refused send isn't counted"
         );
+    }
+
+    #[test]
+    fn a_registration_without_a_run_ends_so_other_limits_can_register() {
+        let config = super::super::tests::config();
+        let wallet = Pubkey::default();
+        let authority = Authority::open(config).unwrap();
+        let mut ledger = authority.lock().unwrap();
+        ledger.serialize_wallet(wallet, policy()).unwrap();
+        let other = Policy {
+            submissions_max: policy().submissions_max + 1,
+            ..policy()
+        };
+        assert!(
+            ledger.serialize_wallet(wallet, other.clone()).is_err(),
+            "a registration keeps its limits"
+        );
+        let sequence = ledger.state.sequence;
+        assert!(ledger.end_run(sequence, wallet, 0).is_err(), "unheld");
+        ledger.hold(true).unwrap();
+        let sequence = ledger.state.sequence;
+        assert!(
+            ledger.end_run(sequence, Pubkey::new_unique(), 0).is_err(),
+            "neither a run nor a registration"
+        );
+        ledger.end_run(sequence, wallet, 0).unwrap();
+        assert_eq!(ledger.state.sequence, sequence, "nothing durable changed");
+        let signature = super::super::Signature::from([77; 64]);
+        assert!(
+            ledger
+                .reserve("first", &wallet, signature, [9; 32], 1, 100)
+                .is_err(),
+            "an ended registration sends nothing until it registers again"
+        );
+        ledger.serialize_wallet(wallet, other).unwrap();
     }
 
     #[test]
