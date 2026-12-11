@@ -122,9 +122,12 @@ The authority remains held until an explicit `risk_hold { held: false }`.
 `risk_end_run { wallet, expected_sequence }` ends a wallet's run, with its
 window open or not, under the same preconditions
 (held, reconciled, no pending receipts, exact sequence). It removes only the
-run: records, fees and accounting history stay. The wallet's next admission
-starts a new run under the limits its strategy registers, which may differ
-from the ended run's. Ending an open run forfeits the rest of its window.
+run: records, fees and accounting history stay. Until a strategy starts again on the
+wallet, every admission for it is refused ("the wallet's round-trip run was
+ended"); the next admission after that starts a new run under the limits
+that strategy registers, which may differ from the ended run's. A
+strategy still running from before the end must be restarted (`upgrade`, or
+removed and added) to send again. Ending an open run forfeits the rest of its window.
 
 `risk_status.monitoring.roundtrip_runs` reports each wallet's initial start,
 current deadline, lifetime submissions, maximum and window phase. An open

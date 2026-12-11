@@ -397,6 +397,9 @@ leg. `pools.bundle.otherwise: "priority"` sends where no leader takes bundles
 over the usual routes with the tip paid as priority fee and the exit's minimum
 return raised by it. `risk_end_run` ends a wallet's run, so a
 wallet can take a strategy with other limits; its records and costs stay.
+Until a strategy starts again on the wallet (registering its limits), every
+send from it is refused, the reactive desk's and the scan's included, so no
+send goes out without a run bounding its window and submissions.
 
 ## Same-slot reactive round trips
 
