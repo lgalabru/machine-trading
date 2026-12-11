@@ -49,6 +49,38 @@ nothing the disjoint rule doesn't already give. The programs often taken
 for prop AMMs in those triggers (`hydHwdP5…`, `ECzietWp…`) are guards that
 read an Orca pool before a swap ([RFD 0008](../../docs/rfd/0008-same-slot-reactive-execution.md)).
 
+## Quoting the oracle-priced venues (2026-12-11)
+
+A scanner can only see a prop AMM lag if it can price it at the bank it
+reads. Measured on mainnet on 2026-12-11, the venues quoting tokenized
+equities and memecoins next to the curve AMMs were:
+
+| Venue | Program | Pool account | Quote source available to mtx |
+| --- | --- | --- | --- |
+| BisonFi | `BiSoNHVpsVZW2F7rx2eQ59yQwKxzU5NvBcmKshCSUypi` | 2,048 bytes | simulation of a Jupiter RouteV2 leg (`propamm::router`) |
+| HumidiFi | `9H6tua7jkLhdm3w8BvgpTn5LZNU7g4ZynDmCiNN3q6Rp` | schema 8/9 | simulation of a Jupiter RouteV2 leg (`propamm::router`) |
+| GoonFi V2 | `goonuddtQRrWqqn5nFyczVKaie28f3kDkHWkHtURSLE` | 2,048 bytes | none |
+| Denali | `DNL1tgEj3nJovHw9jtyCCQD3arssCJzkmpDizknwzey4` | 517 bytes | none |
+| Scorch | `ojh19ojaKduoJZuaJADhcVGp4xt1TcdAvZmpVsCorch` | 658 bytes | none |
+| Archer | `Archer8kgiavM61GyusMzaaS2ft5sALtNsD1HxkUPMhy` | 272 bytes | none |
+| ZeroFi, Tessera, SolFi | (seen in routed cycles) | — | none |
+
+Their prices come from maker-controlled state with no public curve, so
+reading the pool account doesn't give a quote: reconstructing a maker's
+pricing from its bytes isn't reliable, and isn't what these programs publish.
+The exact quote is the program's own execution, so the only quote source
+that is both exact and legal is **simulating a swap instruction against the
+current bank** (the node's `simulateTransaction` with the bank's state),
+which is exact at that bank and not at the later execution.
+
+mtx has the instruction template for that only where it already builds the
+leg: BisonFi and HumidiFi through Jupiter's router. Every other venue in the
+table needs a verified account and data template first; until then mtx adds
+no quote source for them and the scanner leaves them out. An off-chain
+router quote (for example Jupiter's quote API, which simulates these
+programs) is usable as evidence that a venue lags, never as an execution
+price.
+
 ## Evidence required for the first task
 
 1. Pin public program binaries, account state, schema, mint decimals and clock.
