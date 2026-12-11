@@ -305,6 +305,13 @@ Open questions, each with what would settle it:
 - **Do persistent mispricings occur on the watched set often enough?**
   Settled by `scan opportunity` events with `age_slots` > 0 per hour, each
   checked against the blocks for whether someone else took it first.
+  First evidence (2026-12-11, two hours, evidence-only, a watch set of a
+  few dozen long-tail WSOL tokens): 46,875 pool writes re-priced, 20
+  cycles cleared the floor, none persisted to the next scan, and the
+  largest were traded by others in the next slot with priority fees far
+  above a share-of-surplus bid. On that set, no; the open question moves
+  to the venues and paths it doesn't cover (prop AMMs, four or more pools,
+  tokenized assets).
 - **How far to search.** Cycles of 4 to 5 pools need a graph search in
   log-price space, then exact re-pricing of the candidates, within a slot.
   Settled by the share of found profit that needs more than three pools.
