@@ -39,6 +39,13 @@ pub const SENDS_PER_MINUTE_MAX: u32 = 60;
 pub const CANDIDATES_PER_SLOT_MAX: u32 = 256;
 /// Basis points in a whole.
 pub const BPS: u32 = 10_000;
+/// The steepest share a bid curve may pay above its threshold: half the
+/// surplus, so a send that lands always keeps at least as much as it bids.
+pub const BID_CURVE_BPS_MAX: u32 = 5_000;
+/// The highest threshold a bid curve may start at: 1 SOL of surplus is
+/// already far past any opportunity a single round trip of these sizes
+/// sees.
+pub const BID_CURVE_THRESHOLD_LAMPORTS_MAX: u64 = 1_000_000_000;
 /// Bridge pools at most: each adds a three-pool route shape per token, and
 /// a few bridges (USDC, USDT) carry nearly all long-tail liquidity that
 /// isn't paired with SOL.
@@ -67,6 +74,11 @@ pub struct ReactiveSpec {
     pub bid_bps_of_surplus: u32,
     /// The most one send's priority fee may be.
     pub bid_lamports_max: u64,
+    /// A steeper share for the surplus above a threshold ([`BidCurve`]):
+    /// large opportunities draw competing bids many times a small one's,
+    /// and a flat share loses them. Flat when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bid_curve: Option<BidCurve>,
     /// Sends a minute at most.
     pub sends_per_minute_max: u32,
     /// Cycles evaluated a slot at most.
@@ -295,6 +307,9 @@ impl ReactiveSpec {
         if self.bid_bps_of_surplus > BPS {
             return Err(format!("reactive.bid_bps_of_surplus: at most {BPS}"));
         }
+        if let Some(curve) = &self.bid_curve {
+            curve.validate(self.bid_bps_of_surplus)?;
+        }
         if !(1..=SENDS_PER_MINUTE_MAX).contains(&self.sends_per_minute_max) {
             return Err(format!(
                 "reactive.sends_per_minute_max: 1 to {SENDS_PER_MINUTE_MAX}"
@@ -339,15 +354,55 @@ impl ReactiveSpec {
     }
 
     /// The priority fee a cycle whose quoted surplus over the floor is
-    /// `surplus` pays: its share, capped.
+    /// `surplus` pays: its share (steeper above the curve's threshold, if
+    /// any), capped.
     pub fn bid(&self, surplus: u64) -> u64 {
-        let share = u128::from(surplus) * u128::from(self.bid_bps_of_surplus) / u128::from(BPS);
+        let portion = |amount: u64, bps: u32| -> u128 {
+            u128::from(amount) * u128::from(bps) / u128::from(BPS)
+        };
+        let share = match self.bid_curve {
+            Some(curve) if surplus > curve.threshold_lamports => {
+                portion(curve.threshold_lamports, self.bid_bps_of_surplus)
+                    + portion(surplus - curve.threshold_lamports, curve.bps_above)
+            }
+            _ => portion(surplus, self.bid_bps_of_surplus),
+        };
         let share = u64::try_from(share).expect("a share of a u64 fits a u64");
         assert!(
             share <= surplus,
             "a bid never exceeds the surplus it shares"
         );
         share.min(self.bid_lamports_max)
+    }
+}
+
+/// How the bid's share grows with the surplus: [`ReactiveSpec::bid_bps_of_surplus`]
+/// of the surplus up to `threshold_lamports`, and `bps_above` of the part
+/// above it. Progressive like a tax schedule, so a larger surplus never
+/// pays a smaller bid, and a small trade's bid doesn't change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BidCurve {
+    /// The surplus the steeper share starts at, in lamports.
+    pub threshold_lamports: u64,
+    /// The share of the surplus above the threshold, in bps, at least the
+    /// base share and at most [`BID_CURVE_BPS_MAX`].
+    pub bps_above: u32,
+}
+
+impl BidCurve {
+    fn validate(&self, base_bps: u32) -> Result<(), String> {
+        if !(1..=BID_CURVE_THRESHOLD_LAMPORTS_MAX).contains(&self.threshold_lamports) {
+            return Err(format!(
+                "reactive.bid_curve.threshold_lamports: 1 to {BID_CURVE_THRESHOLD_LAMPORTS_MAX}"
+            ));
+        }
+        if !(base_bps..=BID_CURVE_BPS_MAX).contains(&self.bps_above) {
+            return Err(format!(
+                "reactive.bid_curve.bps_above: {base_bps} (the base share) to {BID_CURVE_BPS_MAX}"
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -368,6 +423,7 @@ mod tests {
             idle_seconds_max: 3_600,
             bid_bps_of_surplus: 500,
             bid_lamports_max: 200_000,
+            bid_curve: None,
             sends_per_minute_max: 6,
             candidates_per_slot_max: 32,
             blockhash: Default::default(),
@@ -454,6 +510,76 @@ mod tests {
             let mut s = spec();
             edit(&mut s);
             assert_eq!(s.validate().is_ok(), valid, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_bid_curve_steepens_above_its_threshold_and_never_shrinks() {
+        let mut s = spec();
+        s.bid_lamports_max = 3_000_000;
+        s.bid_curve = Some(BidCurve {
+            threshold_lamports: 10_000_000,
+            bps_above: 3_000,
+        });
+        assert!(s.validate().is_ok());
+        // Small trades pay exactly what the flat share paid.
+        assert_eq!(s.bid(1_000_000), 50_000);
+        assert_eq!(s.bid(10_000_000), 500_000);
+        // Above the threshold, 30% of the excess on top of 5% of the rest.
+        assert_eq!(s.bid(12_000_000), 500_000 + 600_000);
+        assert_eq!(s.bid(1_000_000_000), 3_000_000, "capped");
+        let mut previous = 0;
+        for surplus in (0..40_000_000).step_by(250_000) {
+            let bid = s.bid(surplus);
+            assert!(bid >= previous, "a larger surplus never bids less");
+            assert!(bid <= surplus, "a bid never exceeds its surplus");
+            previous = bid;
+        }
+    }
+
+    #[test]
+    fn a_bid_curve_is_bounded() {
+        let edges: [(BidCurve, bool); 5] = [
+            (
+                BidCurve {
+                    threshold_lamports: 1,
+                    bps_above: 500,
+                },
+                true,
+            ),
+            (
+                BidCurve {
+                    threshold_lamports: 0,
+                    bps_above: 3_000,
+                },
+                false,
+            ),
+            (
+                BidCurve {
+                    threshold_lamports: 10,
+                    bps_above: 499,
+                },
+                false,
+            ),
+            (
+                BidCurve {
+                    threshold_lamports: 10,
+                    bps_above: BID_CURVE_BPS_MAX + 1,
+                },
+                false,
+            ),
+            (
+                BidCurve {
+                    threshold_lamports: BID_CURVE_THRESHOLD_LAMPORTS_MAX + 1,
+                    bps_above: 500,
+                },
+                false,
+            ),
+        ];
+        for (curve, valid) in edges {
+            let mut s = spec();
+            s.bid_curve = Some(curve);
+            assert_eq!(s.validate().is_ok(), valid, "{curve:?}");
         }
     }
 

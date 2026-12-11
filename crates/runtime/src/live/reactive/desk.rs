@@ -1722,7 +1722,7 @@ fn transaction(
     let compute_unit_limit = (decision
         .swaps
         .iter()
-        .map(|planned| planned.pool.program.compute_unit_limit())
+        .map(|planned| planned.pool.program.round_trip_compute_unit_limit())
         .sum::<u32>()
         + OVERHEAD_COMPUTE_UNITS)
         .min(COMPUTE_UNITS_MAX);
@@ -1811,6 +1811,7 @@ mod tests {
             idle_seconds_max: 3_600,
             bid_bps_of_surplus: 500,
             bid_lamports_max: 200_000,
+            bid_curve: None,
             sends_per_minute_max: 2,
             candidates_per_slot_max: 3,
             blockhash: Default::default(),

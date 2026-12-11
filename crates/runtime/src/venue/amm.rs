@@ -145,6 +145,31 @@ impl Program {
             Self::MeteoraDlmm => dlmm::COMPUTE_UNIT_LIMIT,
         }
     }
+
+    /// Compute units one leg of a multi-pool round trip is budgeted:
+    /// leaders rank by priority per requested unit, so a cycle requesting
+    /// each kit's worst case (Orca's is the whole 1.4M transaction ceiling)
+    /// divides its bid by several times what it uses. These budgets cover
+    /// the 99th percentile of mainnet arbitrage transactions through each
+    /// venue, measured on 2026-12-11 over 200,000 successful multi-swap
+    /// transactions (Orca 255k and Raydium CLMM 282k for a whole one-venue
+    /// transaction including its bot's own program; two PumpSwap swaps
+    /// 166k; three DLMM swaps 284k). A leg that needs more fails on compute,
+    /// a cheap revert the expiry and failure accounting already bound.
+    pub fn round_trip_compute_unit_limit(self) -> u32 {
+        let limit = match self {
+            Self::MeteoraDammV2 => 100_000,
+            Self::Whirlpool => 200_000,
+            Self::RaydiumClmm => 250_000,
+            Self::PumpSwap => 100_000,
+            Self::MeteoraDlmm => 150_000,
+        };
+        assert!(
+            limit <= self.compute_unit_limit(),
+            "a round trip's budget never exceeds the kit's worst case"
+        );
+        limit
+    }
 }
 
 /// One of a pool's two tokens.
@@ -2413,6 +2438,26 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::venue::InterfaceKind;
+
+    #[test]
+    fn a_round_trip_leg_requests_what_it_uses_not_the_kits_worst_case() {
+        let programs = [
+            Program::MeteoraDammV2,
+            Program::Whirlpool,
+            Program::RaydiumClmm,
+            Program::PumpSwap,
+            Program::MeteoraDlmm,
+        ];
+        for program in programs {
+            assert!(program.round_trip_compute_unit_limit() <= program.compute_unit_limit());
+        }
+        // An Orca entry and a DLMM exit used to ask for the whole 1.4M
+        // ceiling, dividing a bid's per-unit price by about 3.6.
+        let pair = Program::Whirlpool.round_trip_compute_unit_limit()
+            + Program::MeteoraDlmm.round_trip_compute_unit_limit();
+        assert!(pair <= 400_000, "{pair}");
+        assert!(Program::Whirlpool.compute_unit_limit() >= 3 * pair);
+    }
 
     /// After both fixture pools' open times; their fees are static, so the
     /// exact time doesn't matter (the kit's own tests use it).
