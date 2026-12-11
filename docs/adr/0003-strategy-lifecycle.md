@@ -520,8 +520,28 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    which slot, and who took the cycle are read afterwards from the execution
    records and the blocks.
 
-Not yet: three-hop cycles, cycles opening on DLMM, bundles on this path, and
-tokens with transfer fees.
+5. **Scanning** (`reactive.scan`, off by default). Pending swaps miss the
+   mispricings no single trigger opened: a pool left behind by a market
+   that moved elsewhere, a stale bin, a thin pool repriced by one large
+   trade minutes ago. With `scan` the plugin also offers every account
+   write to `live::reactive::touches`, which keeps, for the watched tokens'
+   pools only (at most 512), each pool's newest written slot; the lookup is
+   one hash probe under a `try_read`, and a busy lock drops the write and
+   counts it rather than block replay. The scan wakes on a write, groups
+   the writes by token (each token's newest written pool, oldest first, at
+   most `tokens_per_slot_max` a pass, a write the bank read hasn't reached
+   deferred up to 4 slots), and prices every cycle through the written
+   pool on the bank's own state with the same route search, sizing, bounds
+   and send as a reaction, nothing predicted. Each profitable cycle logs a
+   `scan opportunity` event with its shape, amounts, bid, the bank slot and
+   `age_slots`, how many slots a cycle through that token has kept paying,
+   the scan's evidence that a mispricing persists long enough to take
+   without seeing its cause. `evidence_only` decides and logs without
+   sending; `pending: false` turns the pending-swap reaction off.
+
+Not yet: bundles on this path, scanning on bridge-pool writes (a bridge
+pool's write doesn't re-price the tokens bridged through it), cycles of
+four or more pools, and prop AMMs as venues.
 
 ## Operator extensions: feed sources, routes and senders
 

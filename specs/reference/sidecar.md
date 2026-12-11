@@ -432,6 +432,13 @@ the code, a person reads the error. A code a newer runtime adds reads as
   decision logs a `reactive cycle` event, with `entry_mode`, `landing_bps`,
   `legs_applied`, `ignored_programs`, `input_max` and
   `ahead_applied` (earlier swaps in the trigger's slot applied first).
+  `scan` (none): `{"evidence_only": true, "pending": true, "tokens_per_slot_max": 16}`
+  also re-prices a watched token's cycles each time the bank writes one of
+  its pools, on the bank's state, and logs a `scan opportunity` event per
+  profitable cycle with `age_slots` (how long cycles through that token
+  have kept paying) and a `scan desk minute` tally. `evidence_only` never
+  sends; `pending` (true) keeps the pending-swap reaction running beside
+  it. `tokens_per_slot_max` 1–32.
 - `pools.bundle` (none), with a `roundtrip` profile: send each round trip
   as a tipped, revert-protected bundle, where a leader takes one:
   `"bundle": {"tip_bps_of_profit": 5000, "tip_lamports_min": 1000, "tip_lamports_max": 200000, "otherwise": "skip", "harmonic": true}`.

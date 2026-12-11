@@ -1,6 +1,6 @@
 # RFD 0008: Same-slot reactive execution
 
-State: discussion · adopted in ADR 0003: token pairs, priority delivery, run end, predicted-state sends, pool discovery, two-pool reactive cycles, whole-transaction prediction
+State: discussion · adopted in ADR 0003: token pairs, priority delivery, run end, predicted-state sends, pool discovery, two-pool reactive cycles, whole-transaction prediction, scanning (evidence-only first)
 Authors: opus · Started: 2026-12-10
 
 ## Problem
@@ -243,3 +243,40 @@ each cycle inside mtx.
   legs never name a watched pool, and none of their quote math is
   available to model them as cycle legs (see `specs/venues/propamm.md`).
 
+### 2026-12-11: scanning for mispricings that persist
+
+The study wallets differ. One is paid by reacting within the trigger's
+block, which needs knowing the trigger before it executes. The other is
+paid by a few large mispricings that last across slots: in about 100 days
+its 50 best trades out-earned its whole book, almost none of them in
+blocks where the first wallet traded, most were 4 to 7 swaps or went
+through prop AMMs, and the largest was a mispriced concentrated pool. It
+lands about 45 positions after the moving transaction and fails about 96%
+of the time on its own profit check. That kind of opportunity can be
+found by scanning state, not by seeing triggers early.
+
+`reactive.scan` (ADR 0003, *Same-slot reactive round trips*, step 5)
+re-prices a watched token's cycles whenever the bank writes one of its
+pools, on the bank's own state, and logs how long each token's cycle keeps
+paying (`age_slots`). It starts evidence-only.
+
+Open questions, each with what would settle it:
+
+- **Do persistent mispricings occur on the watched set often enough?**
+  Settled by `scan opportunity` events with `age_slots` > 0 per hour, each
+  checked against the blocks for whether someone else took it first.
+- **How far to search.** Cycles of 4 to 5 pools need a graph search in
+  log-price space, then exact re-pricing of the candidates, within a slot.
+  Settled by the share of found profit that needs more than three pools.
+- **Prop AMMs as venues.** Their quotes come from oracle or quote accounts
+  rather than reserves; a conservative quote with a minimum output may be
+  enough to trade the lagging quotes. Settled by quote parity against
+  their swaps on mainnet.
+- **Size.** The largest mispricings repay large inputs only when depth
+  allows. Flash loans (lending protocols' same-transaction loans) could
+  supply size without held inventory, at the cost of accounts, compute and
+  a fee; settled by fitting a loan, a 3-pool cycle and the repay in one
+  transaction under the size and compute limits.
+- **Bid.** A share of surplus never overpays a small trade but underpays a
+  large one; a bid that rises with expected profit (with a cap per trade)
+  is needed for the large tail. Settled by landing rates by bid.
