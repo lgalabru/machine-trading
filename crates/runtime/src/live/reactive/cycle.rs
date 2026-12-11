@@ -263,6 +263,21 @@ fn evaluate_in(entry: Leg<'_>, exit: Leg<'_>, input: u64) -> Option<Cycle> {
     })
 }
 
+/// A round trip of exactly `probe` settlement atoms, buying on `entry` and
+/// selling on `exit`: what it returns over its input, in bps, negative for
+/// a loss. A scan's measure of how close a pair is to paying when no cycle
+/// does. `None` when either leg doesn't quote or the exit can't close.
+pub fn margin_bps(entry: Leg<'_>, exit: Leg<'_>, probe: u64) -> Option<i64> {
+    assert!(probe > 0, "a probe pays something");
+    if !closes(exit.pool.program, exit.settlement_is_base) {
+        return None;
+    }
+    let cycle = evaluate_in(entry, exit, probe)?;
+    let gain = i128::from(cycle.return_atoms) - i128::from(cycle.input_atoms);
+    let bps = gain * 10_000 / i128::from(probe);
+    Some(i64::try_from(bps).expect("a probe's margin in bps fits"))
+}
+
 /// The signed profit of a cycle, or the worst value for one that costs
 /// more than `input_atoms_max`.
 fn profit(cycle: &Cycle, input_atoms_max: u64) -> i128 {
@@ -456,6 +471,10 @@ mod tests {
         // The other way round loses: no cycle.
         assert!(best(exit, entry, budget).is_none());
         assert!(best(entry, exit, 0).is_none(), "no budget, no cycle");
+        // A probe measures both: a gain one way, a loss the other.
+        let gain = margin_bps(entry, exit, 10_000_000).expect("quotes");
+        let loss = margin_bps(exit, entry, 10_000_000).expect("quotes");
+        assert!(gain > 0 && loss < 0, "gain {gain} bps, loss {loss} bps");
     }
 
     #[tokio::test]

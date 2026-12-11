@@ -819,6 +819,9 @@ const SCAN_DEFERRED_MAX: usize = 1_024;
 /// A deferred write older than this many slots is dropped: its pool has
 /// been written again, or the moment has passed.
 const SCAN_DEFERRED_SLOTS_MAX: u64 = 4;
+/// The round trip a scan prices when no cycle pays, to log how close the
+/// best pair came: 0.01 SOL, small enough that impact barely moves it.
+const SCAN_PROBE_LAMPORTS: u64 = 10_000_000;
 /// Opportunities tracked for persistence at once, at most.
 const PERSISTENT_MAX: usize = 1_024;
 /// A tracked opportunity unseen this many slots is forgotten.
@@ -857,6 +860,50 @@ impl Persistence {
     fn forget_before(&mut self, slot: u64) {
         self.seen.retain(|_, (_, last)| *last >= slot);
     }
+}
+
+/// The best probe margin through `pool` among `token`'s settlement pools,
+/// on the bank's state, with how many ordered pairs were priced: the
+/// near miss a scan logs when no cycle pays.
+async fn near_miss(
+    config: &Config,
+    token: &super::discovery::WatchedToken,
+    pool: Pubkey,
+) -> (u32, Option<i64>) {
+    let reads = config.reads.as_ref();
+    let states =
+        futures_util::future::join_all(token.pools.iter().map(|p| State::read(reads, p))).await;
+    let Some(changed) = token.pools.iter().position(|p| p.address == pool) else {
+        return (0, None);
+    };
+    let leg = |i: usize| -> Option<Leg<'_>> {
+        Some(Leg {
+            pool: &token.pools[i],
+            state: states[i].as_ref().ok()?,
+            settlement_is_base: token.pools[i].base.mint == config.settlement,
+        })
+    };
+    let mut priced = 0u32;
+    let mut best: Option<i64> = None;
+    for other in 0..token.pools.len() {
+        if other == changed {
+            continue;
+        }
+        for (entry, exit) in [(changed, other), (other, changed)] {
+            let (Some(entry), Some(exit)) = (leg(entry), leg(exit)) else {
+                continue;
+            };
+            priced += 1;
+            if let Some(bps) = cycle::margin_bps(entry, exit, SCAN_PROBE_LAMPORTS) {
+                best = Some(best.map_or(bps, |b| b.max(bps)));
+            }
+        }
+    }
+    assert!(
+        priced as usize <= 2 * token.pools.len(),
+        "two orders a pair"
+    );
+    (priced, best)
 }
 
 /// The scanned writes worth re-pricing now: per token, its newest written
@@ -921,6 +968,8 @@ async fn scan(
     let mut persistent = 0u64;
     let mut persistence = Persistence::default();
     let mut deferred = Vec::new();
+    let mut priced = 0u64;
+    let mut best_margin: Option<(i64, Pubkey)> = None;
     loop {
         config.watch.touches.changed(SCAN_WAIT).await;
         let running = match (config.running)() {
@@ -944,8 +993,12 @@ async fn scan(
             tracing::warn!(strategy = %config.name, %error, "the scan can't cover every watched pool");
         }
         if tallied_at.elapsed() >= EVICT_EVERY {
+            let (best_margin_bps, best_margin_token) = match best_margin {
+                Some((bps, token)) => (Some(bps), Some(token.to_string())),
+                None => (None, None),
+            };
             tracing::info!(strategy = %config.name, scanned = tally.swaps, found = found_per_minute,
-                persistent, no_cycle = tally.no_cycle, under_floor = tally.under_floor,
+                persistent, priced, best_margin_bps, best_margin_token, no_cycle = tally.no_cycle, under_floor = tally.under_floor,
                 refused = tally.refused, sent = tally.sent, not_sent = tally.not_sent,
                 dropped = config.watch.touches.dropped(), reasons = ?tally.reasons,
                 evidence_only = spec.evidence_only, "scan desk minute");
@@ -953,6 +1006,8 @@ async fn scan(
             tallied_at = Instant::now();
             found_per_minute = 0;
             persistent = 0;
+            priced = 0;
+            best_margin = None;
         }
         let writes = config.watch.touches.take();
         let bank_slot = config.fresh.floor();
@@ -1006,6 +1061,15 @@ async fn scan(
                 Ok(decision) => decision,
                 Err(reason) => {
                     persistence.closed(&token.mint);
+                    if reason.starts_with("no cycle") {
+                        let (pairs, margin) = near_miss(&config, &token, pool).await;
+                        priced += u64::from(pairs);
+                        if let Some(bps) = margin
+                            && best_margin.is_none_or(|(best, _)| bps > best)
+                        {
+                            best_margin = Some((bps, token.mint));
+                        }
+                    }
                     tally.refusal(&reason);
                     continue;
                 }
