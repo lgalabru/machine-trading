@@ -62,8 +62,8 @@ pub mod state;
 
 pub use error::{ProgramFailure, WhirlpoolError};
 pub use quote::{
-    SWAP_TICK_ARRAYS_MAX, SwapDirection, SwapMode, SwapQuote, SwapRequest, quote,
-    tick_array_addresses, tick_array_start_indexes,
+    SWAP_TICK_ARRAYS_MAX, SwapDirection, SwapMode, SwapQuote, SwapRequest,
+    next_tick_array_start_index, quote, tick_array_addresses, tick_array_start_indexes,
 };
 use solana_pubkey::Pubkey;
 pub use state::{Oracle, TICK_ARRAY_SIZE, TickArray, TickArrayLayout, Whirlpool};

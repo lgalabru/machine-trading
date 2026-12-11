@@ -88,7 +88,45 @@ pub fn swap_v2(
     tick_arrays: &[Pubkey; SWAP_TICK_ARRAYS_MAX],
     args: &SwapV2Args,
 ) -> Instruction {
+    swap_v2_with_supplemental(
+        owner,
+        pool_address,
+        pool,
+        mint_programs,
+        tick_arrays,
+        &[],
+        args,
+    )
+}
+
+/// Supplemental tick arrays a swap may carry at most
+/// (`remaining_accounts_utils.rs`, `MAX_SUPPLEMENTAL_TICK_ARRAYS_LEN`).
+pub const SUPPLEMENTAL_TICK_ARRAYS_MAX: usize = 3;
+
+/// `RemainingAccountsInfo`'s `AccountsType::SupplementalTickArrays`: its
+/// variant index in `remaining_accounts_utils.rs` (after the six transfer
+/// hook kinds).
+const ACCOUNTS_TYPE_SUPPLEMENTAL_TICK_ARRAYS: u8 = 6;
+
+/// [`swap_v2`] carrying `supplemental` tick arrays too, as remaining
+/// accounts. The program merges them with the three static arrays and picks
+/// the ones its swap needs from the price at execution
+/// (`sparse_swap.rs`), so an array past the quote's covers a price that
+/// moved before the swap ran.
+pub fn swap_v2_with_supplemental(
+    owner: &Pubkey,
+    pool_address: &Pubkey,
+    pool: &Whirlpool,
+    mint_programs: &MintPrograms,
+    tick_arrays: &[Pubkey; SWAP_TICK_ARRAYS_MAX],
+    supplemental: &[Pubkey],
+    args: &SwapV2Args,
+) -> Instruction {
     assert!(args.amount > 0, "the program refuses a zero amount");
+    assert!(
+        supplemental.len() <= SUPPLEMENTAL_TICK_ARRAYS_MAX,
+        "the program refuses more supplemental tick arrays"
+    );
     let owner_account_a =
         associated_token_address(owner, &pool.token_mint_a, &mint_programs.token_a);
     let owner_account_b =
@@ -110,15 +148,30 @@ pub fn swap_v2(
         AccountMeta::new(tick_arrays[2], false),
         AccountMeta::new(oracle_address(pool_address), false),
     ];
-    let mut data = Vec::with_capacity(8 + 8 + 8 + 16 + 1 + 1 + 1);
+    let mut accounts = accounts;
+    accounts.extend(
+        supplemental
+            .iter()
+            .map(|array| AccountMeta::new(*array, false)),
+    );
+    let mut data = Vec::with_capacity(8 + 8 + 8 + 16 + 1 + 1 + 1 + 4 + 2);
     data.extend_from_slice(&SWAP_V2_DISCRIMINATOR);
     data.extend_from_slice(&args.amount.to_le_bytes());
     data.extend_from_slice(&args.other_amount_threshold.to_le_bytes());
     data.extend_from_slice(&args.sqrt_price_limit_x64.to_le_bytes());
     data.push(u8::from(args.mode == SwapMode::ExactIn));
     data.push(u8::from(args.direction == SwapDirection::AToB));
-    // `remaining_accounts_info: Option<RemainingAccountsInfo>`: None.
-    data.push(0);
+    // `remaining_accounts_info: Option<RemainingAccountsInfo>`: None, or one
+    // slice (a borsh `Vec` of `{accounts_type: u8, length: u8}`) naming the
+    // supplemental arrays.
+    if supplemental.is_empty() {
+        data.push(0);
+    } else {
+        data.push(1);
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.push(ACCOUNTS_TYPE_SUPPLEMENTAL_TICK_ARRAYS);
+        data.push(u8::try_from(supplemental.len()).expect("bounded above"));
+    }
     Instruction {
         program_id: PROGRAM_ID,
         accounts,
@@ -153,6 +206,51 @@ mod tests {
         assert_eq!(
             u64::from_be_bytes(SWAP_V2_DISCRIMINATOR),
             0x2b04ed0b1ac91e62
+        );
+    }
+
+    #[test]
+    fn supplemental_tick_arrays_ride_as_remaining_accounts() {
+        let pool = super::super::quote::tests::pool(1, 0, 0);
+        let (owner, address) = (Pubkey::new_unique(), Pubkey::new_unique());
+        let arrays = [Pubkey::new_unique(); SWAP_TICK_ARRAYS_MAX];
+        let args = SwapV2Args {
+            direction: SwapDirection::AToB,
+            mode: SwapMode::ExactIn,
+            amount: 1,
+            other_amount_threshold: 0,
+            sqrt_price_limit_x64: 0,
+        };
+        let plain = swap_v2(
+            &owner,
+            &address,
+            &pool,
+            &MintPrograms::default(),
+            &arrays,
+            &args,
+        );
+        assert_eq!(*plain.data.last().unwrap(), 0, "no remaining accounts info");
+        let extra = Pubkey::new_unique();
+        let with = swap_v2_with_supplemental(
+            &owner,
+            &address,
+            &pool,
+            &MintPrograms::default(),
+            &arrays,
+            &[extra],
+            &args,
+        );
+        assert_eq!(with.accounts.len(), plain.accounts.len() + 1);
+        assert_eq!(with.accounts.last().unwrap().pubkey, extra);
+        assert!(
+            with.accounts.last().unwrap().is_writable,
+            "tick arrays are writable"
+        );
+        // Some(RemainingAccountsInfo { slices: vec![{SupplementalTickArrays, 1}] })
+        let tail = &with.data[plain.data.len() - 1..];
+        assert_eq!(
+            tail,
+            &[1, 1, 0, 0, 0, ACCOUNTS_TYPE_SUPPLEMENTAL_TICK_ARRAYS, 1]
         );
     }
 

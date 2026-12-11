@@ -114,6 +114,21 @@ pub fn tick_array_start_indexes(pool: &Whirlpool, direction: SwapDirection) -> V
         .collect()
 }
 
+/// The start of the tick array one past [`tick_array_start_indexes`]'s
+/// last in `direction`, if valid: the array a swap reaches when the price
+/// moves one array further before it runs, which the program then requires
+/// (`sparse_swap.rs`, `get_start_tick_indexes`).
+pub fn next_tick_array_start_index(pool: &Whirlpool, direction: SwapDirection) -> Option<i32> {
+    let starts = tick_array_start_indexes(pool, direction);
+    let last = *starts.last()?;
+    let ticks_in_array = pool.ticks_in_array();
+    let next = match direction {
+        SwapDirection::AToB => last.checked_sub(ticks_in_array)?,
+        SwapDirection::BToA => last.checked_add(ticks_in_array)?,
+    };
+    is_valid_start_tick(next, pool.tick_spacing).then_some(next)
+}
+
 /// The addresses of [`tick_array_start_indexes`].
 pub fn tick_array_addresses(
     pool_address: &Pubkey,
@@ -526,13 +541,17 @@ fn tick_offset(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const TS_8: u16 = 8;
     const TS_128: u16 = 128;
 
-    fn pool(tick_spacing: u16, liquidity: u128, tick: i32) -> Whirlpool {
+    pub(in crate::protocols::orca::whirlpool) fn pool(
+        tick_spacing: u16,
+        liquidity: u128,
+        tick: i32,
+    ) -> Whirlpool {
         Whirlpool {
             whirlpools_config: Pubkey::default(),
             tick_spacing,
@@ -719,6 +738,20 @@ mod tests {
         );
         assert_eq!(starts_64(-443635, SwapDirection::AToB), vec![-444928]);
         assert_eq!(starts_64(5567, SwapDirection::BToA), vec![0, 5632, 11264]);
+    }
+
+    #[test]
+    fn the_next_array_is_one_past_the_three_in_the_swaps_direction() {
+        let next = |tick, direction| next_tick_array_start_index(&pool(1, 0, tick), direction);
+        assert_eq!(next(0, SwapDirection::AToB), Some(-264));
+        assert_eq!(next(86, SwapDirection::BToA), Some(264));
+        assert_eq!(next(87, SwapDirection::BToA), Some(352), "a shifted start");
+        assert_eq!(
+            next(-443608, SwapDirection::AToB),
+            None,
+            "nothing past the tick range's end"
+        );
+        assert_eq!(next(443600, SwapDirection::BToA), None);
     }
 
     #[test]

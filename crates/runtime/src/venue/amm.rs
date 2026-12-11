@@ -2068,15 +2068,25 @@ impl PoolSeat {
                     other_amount_threshold: order.other_amount_threshold,
                     sqrt_price_limit_x64,
                 };
+                // The array past the quote's in its direction: when the price
+                // moves an array further before the swap runs, the program
+                // requires it, and a swap without it fails 6038.
+                let supplemental: Vec<Pubkey> =
+                    whirlpool::next_tick_array_start_index(decoded, args.direction)
+                        .map(|start| whirlpool::ix::tick_array_address(&pool.address, start))
+                        .filter(|array| !tick_arrays.contains(array))
+                        .into_iter()
+                        .collect();
                 let mut out =
                     whirlpool::ix::create_token_accounts(&owner, &owner, decoded, &programs)
                         .to_vec();
-                out.push(whirlpool::ix::swap_v2(
+                out.push(whirlpool::ix::swap_v2_with_supplemental(
                     &owner,
                     &pool.address,
                     decoded,
                     &programs,
                     &tick_arrays,
+                    &supplemental,
                     &args,
                 ));
                 Ok(out)
