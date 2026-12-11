@@ -41,6 +41,9 @@ Serialized ledgers require `validate` before use.
 - `pending_max`: maximum unresolved reservations, from 1 through 4096.
 - `wallets`: explicit payer public keys mapped to fee budgets in lamports.
 - `strategies`: explicit runtime strategy names mapped to fee budgets.
+- `wallet_pending_max` (optional): payer public keys mapped to how many
+  unresolved transactions each may have at once, 1 through 8 and at most
+  `pending_max`. A wallet absent from it has one.
 
 No field has a production allocation default. Missing configuration or a
 missing scope refuses live strategy startup. Shadow strategies remain usable.
@@ -98,6 +101,13 @@ receipts retain wallet flows, and inventory profiles account for tracked lots.
 Unclassified movement is not automatically identified as rent, tips or profit.
 These records do not establish complete portfolio valuation. Live pool hosting
 requires one explicit round-trip or inventory profile and funded setup.
+
+With a wallet's pending bound above one, a round-trip send is admitted only
+while the wallet has fewer unresolved transactions than its bound and its
+finalized settlement-mint holding covers the policy's `input_atoms_max` for the
+new send plus every unresolved one. Inventory reads for that wallet answer net
+of those reservations. With the default bound of one, a send and an inventory
+read both wait for the wallet's previous transaction to resolve.
 
 All strategies sharing a payer must use one authority and state file. The
 process lock prevents concurrent writers to that ledger; it does not coordinate

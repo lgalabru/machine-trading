@@ -1,7 +1,7 @@
 # ADR 0004: Mandate and execution authority
 
 Status: accepted · Living design
-Updated: 2026-12-10
+Updated: 2026-12-11
 
 ## Context
 
@@ -34,6 +34,23 @@ refuses live startup/admission. A finalized failed transaction still consumes
 fees. Receipt uncertainty retains the reservation. The
 [strategy lifecycle](0003-strategy-lifecycle.md) owns operational recovery and
 explains why a restart cannot replenish budgets.
+
+### How many sends a wallet may have unresolved
+
+A wallet's fee reservation is also its lease. By default a wallet has one
+unresolved transaction at a time: the next send waits for the previous one's
+finalized receipt or expiry proof. An operator may raise that, per wallet, with
+`wallet_pending_max` (1 through `WALLET_PENDING_MAX`, 8, and never above
+`pending_max`). Overlapping sends stay safe because each unresolved send of a
+round-trip wallet holds its policy's whole input in the settlement mint, at
+worst: a new send is admitted only if the finalized holding covers its own
+input on top of every unresolved one's, and the inventory a strategy quotes
+from is reported net of them, so two sends never count the same tokens. Each
+transaction keeps its own fee reservation, blockhash and receipt or expiry
+proof, and settles independently, in any order. Inventory-cycle wallets keep
+one: their receipts settle a cost basis in order. Setup still requires a wallet
+with nothing unresolved. Changing the bound is a fee migration (hold,
+`risk_configure`, release), like any other change to the configuration.
 
 ### Which value the drawdown limit reads
 

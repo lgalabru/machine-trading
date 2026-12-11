@@ -63,6 +63,17 @@ eligible holds, not an assignment that overrides all other causes. A stopped
 or trapped strategy cannot be made healthy by relabeling it. The
 [control contract](../../specs/reference/sidecar.md#acting) defines exact replies.
 
+A strategy with a deployment setup policy starts under a setup hold, which
+only verified inventory lifts. After a restart (a plugin reload included), a
+strategy that was restored with its setup already done is re-verified by the
+runtime itself: every few slots it reads the setup status on fresh finalized
+inventory, and when the policy is still satisfied it lifts only the setup
+hold, so an operator pause it had before the restart still holds it. Inventory
+that no longer satisfies the policy (funding required), or that can't be shown
+fresh within `RESTORE_SETUP_SLOTS_MAX` (750 slots, about five minutes), leaves
+it held with the reason, for an operator's `setup`. A strategy restored in the
+middle of setup is never resumed this way.
+
 Each permitted action passes host admission. For funded execution, intent and
 shared budget reservations are durable before transmission. Supported exits
 remain subject to their explicitly reserved capabilities, balances and faults.
