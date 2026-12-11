@@ -746,6 +746,8 @@ fn validate_plan(
         priority_tip_lamports: None,
         bundle_tip_lamports: None,
         simulation: mtx_kit::chain::tx::Simulation::Required,
+        blockhash: policy.blockhash,
+        last_valid_block_height: None,
     });
     // Setup owns account creation. Missing ATAs must fail instead of
     // spending unreserved rent during trading. Only the two swaps remain.
@@ -939,6 +941,7 @@ mod tests {
             quote_age_ms_max: 1000,
             settlement_mint: None,
             intermediate_mint: None,
+            blockhash: Default::default(),
         };
         (plan, quotes, policy)
     }

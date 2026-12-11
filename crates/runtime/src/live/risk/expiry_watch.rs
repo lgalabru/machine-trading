@@ -10,12 +10,17 @@
 //! 1. At most every [`CHECK_EVERY`], ask the finalized bank whether a pending
 //!    reservation's recent blockhash is still valid. While it is, the
 //!    transaction may land: wait.
-//! 2. Once it isn't, note the finalized slot. The blockhash is then at least
-//!    150 blocks old, and at most `CHECK_EVERY` older than that.
-//! 3. After [`PROOF_DELAY_SLOTS`] more finalized slots, pick the proof's end:
-//!    the newest finalized block, unless the watch fell behind and that block
-//!    is too far from the expiry for the scan to reach the blockhash
-//!    ([`END_SPAN_SLOTS_MAX`]); then the first produced block after the delay.
+//! 2. Once it isn't, note the finalized slot. The finalized bank is then at
+//!    least 151 blocks above the blockhash's, and at most `CHECK_EVERY` more:
+//!    every block that could include the transaction is finalized.
+//! 3. Pick the proof's end. When the reservation recorded its last valid
+//!    height (`mtx_core::blockhash`), it is the newest finalized block once
+//!    the history endpoint's newest is at or past that height. Otherwise,
+//!    after [`PROOF_DELAY_SLOTS`] more finalized slots (the history endpoint
+//!    may trail the node), the newest finalized block, unless the watch fell
+//!    behind and that block is too far from the expiry for the scan to reach
+//!    the blockhash ([`END_SPAN_SLOTS_MAX`]); then the first produced block
+//!    after the delay.
 //! 4. Scan from that end back to the blockhash's block. A complete chain
 //!    without the signature releases the reservation; the signature anywhere
 //!    leaves it to the receipt path. Anything else (a history endpoint's
@@ -39,13 +44,18 @@ use super::Authority;
 /// How often a pending reservation's blockhash is checked: one cheap RPC
 /// call each, and a few seconds is small against the 60 s a blockhash lives.
 pub(super) const CHECK_EVERY: Duration = Duration::from_secs(2);
-/// Finalized slots between seeing a blockhash expire and proving it: the
-/// proof needs 300 blocks from the blockhash's own (`EXPIRY_AGE_MIN` in
-/// `mtx_kit::chain::expiry`), and it was at least 150 old when seen. 200
-/// slots cover the 150 blocks left even if a quarter of the slots are skipped,
-/// and the scan, at most `150 + 200 +` one check's slots, stays under its
-/// 512-block bound.
-pub(super) const PROOF_DELAY_SLOTS: u64 = 200;
+/// Finalized slots between seeing a blockhash expire and proving it, when
+/// the reservation didn't record its last valid height: the proof needs its
+/// end 151 blocks above the blockhash's (`EXPIRY_AGE_MIN` in
+/// `mtx_kit::chain::expiry`), which the node's finalized bank already is
+/// when it calls the blockhash expired; the history endpoint a proof reads
+/// may trail the node by a few slots, and 32 cover a typical lag. The scan,
+/// at most `151 + 32 +` one check's slots, stays under its 512-block bound.
+pub(super) const PROOF_DELAY_SLOTS: u64 = 32;
+/// The most blocks a proof's end may sit past the last valid height when it
+/// was recorded: the scan, `151` plus this, stays under its 512-block bound
+/// with a margin.
+const END_PAST_LAST_VALID_MAX: u64 = 300;
 /// The most reservations one strategy's watch follows: a wallet holds one
 /// pending order at a time (its lease), so a few is generous.
 const WATCHED_MAX: usize = 8;
@@ -116,21 +126,25 @@ impl Watch {
             }
             *passed = Some(Instant::now());
         }
-        let pending: Vec<(Signature, Hash)> = {
+        let pending: Vec<(Signature, Hash, Option<u64>)> = {
             let authority = authority.lock().expect("risk authority poisoned");
             authority
                 .pending()
                 .into_iter()
                 .filter_map(|signature| {
-                    authority
-                        .unresolved_blockhash(&signature)
-                        .map(|blockhash| (signature, blockhash))
+                    authority.unresolved_blockhash(&signature).map(|blockhash| {
+                        (
+                            signature,
+                            blockhash,
+                            authority.unresolved_last_valid(&signature),
+                        )
+                    })
                 })
                 .take(WATCHED_MAX)
                 .collect()
         };
         self.forget_resolved(&pending);
-        for (signature, blockhash) in pending {
+        for (signature, blockhash, last_valid) in pending {
             let stage = self.stage(&signature);
             match stage {
                 None | Some(Stage::Valid) => {
@@ -147,7 +161,7 @@ impl Watch {
                     }
                     let end_slot = match end_slot {
                         Some(end_slot) => end_slot,
-                        None => match choose_end(reader.as_ref(), seen_slot).await {
+                        None => match choose_end(reader.as_ref(), seen_slot, last_valid).await {
                             Ok(Some(end_slot)) => end_slot,
                             // Not yet due, or no block to end on: next pass.
                             Ok(None) => continue,
@@ -188,11 +202,11 @@ impl Watch {
     }
 
     /// Drop what settled, expired or retired since the last pass.
-    fn forget_resolved(&self, pending: &[(Signature, Hash)]) {
+    fn forget_resolved(&self, pending: &[(Signature, Hash, Option<u64>)]) {
         self.stages
             .lock()
             .expect("expiry watch poisoned")
-            .retain(|signature, _| pending.iter().any(|(kept, _)| kept == signature));
+            .retain(|signature, _| pending.iter().any(|(kept, _, _)| kept == signature));
     }
 
     async fn check(
@@ -242,8 +256,8 @@ impl Watch {
             "a proof is tried a bounded number of times"
         );
         assert!(
-            end_slot > seen_slot && end_slot - seen_slot <= END_SPAN_SLOTS_MAX + END_CANDIDATES_MAX,
-            "a proof ends where its scan can reach the blockhash"
+            end_slot >= seen_slot,
+            "a proof ends at or after the slot its expiry was seen at"
         );
         self.set(signature, Stage::Proving);
         let (watch, authority, reader) = (self.clone(), authority.clone(), reader.clone());
@@ -301,12 +315,31 @@ impl Watch {
     }
 }
 
-/// The slot a proof scans back from, once it's due: the newest finalized
-/// block if it's within [`END_SPAN_SLOTS_MAX`] of the expiry, else the first
-/// produced block after [`PROOF_DELAY_SLOTS`]. `None` while not yet due, or if
-/// no block was found among [`END_CANDIDATES_MAX`] slots (all skipped).
-async fn choose_end(reader: &dyn Reader, seen_slot: u64) -> Result<Option<u64>, String> {
+/// The slot a proof scans back from, once it's due. With the recorded last
+/// valid height, the newest finalized block once it is at or past that
+/// height and within [`END_PAST_LAST_VALID_MAX`] of it. Otherwise the newest
+/// finalized block if it's within [`END_SPAN_SLOTS_MAX`] of the expiry, else
+/// the first produced block after [`PROOF_DELAY_SLOTS`]. `None` while not yet
+/// due, or if no block was found among [`END_CANDIDATES_MAX`] slots (all
+/// skipped).
+async fn choose_end(
+    reader: &dyn Reader,
+    seen_slot: u64,
+    last_valid: Option<u64>,
+) -> Result<Option<u64>, String> {
     let newest = reader.finalized_slot().await?;
+    if let Some(last_valid) = last_valid {
+        let height = reader.finalized_block(newest).await?.block_height;
+        if height < last_valid {
+            // The history endpoint hasn't finalized every block that could
+            // include it yet.
+            return Ok(None);
+        }
+        if height - last_valid <= END_PAST_LAST_VALID_MAX {
+            return Ok(Some(newest));
+        }
+        // Fell far behind: the slot-based choice below still reaches it.
+    }
     let due = seen_slot.saturating_add(PROOF_DELAY_SLOTS);
     if newest < due {
         return Ok(None);

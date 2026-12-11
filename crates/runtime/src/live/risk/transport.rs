@@ -44,6 +44,10 @@ pub struct GuardedChain {
     pub(super) evidence: Option<super::evidence::Cache>,
     /// Proves its unlanded transactions expired, when given a history reader.
     expiry: Option<Expiry>,
+    /// The blockhashes the validator produced, by height: what a send with a
+    /// lifetime other than the newest is signed on, and how its expiry is
+    /// known (`mtx_core::blockhash`).
+    blockhashes: Option<Arc<super::super::blockhash::LatestBlockhash>>,
 }
 
 /// A history reader and the watch it serves ([`super::expiry_watch`]).
@@ -75,7 +79,29 @@ impl GuardedChain {
             wallet,
             evidence: None,
             expiry: None,
+            blockhashes: None,
         }
+    }
+
+    /// Sign sends asking a lifetime other than the newest on `blockhashes`,
+    /// and admit those blockhashes ([`ChainClient::blockhash_for`]).
+    pub fn with_blockhashes(
+        mut self,
+        blockhashes: Arc<super::super::blockhash::LatestBlockhash>,
+    ) -> Self {
+        self.blockhashes = Some(blockhashes);
+        self
+    }
+
+    /// A rooted blockhash the ring holds that a transaction can still use,
+    /// with its last valid height: what admission accepts besides the quoted
+    /// ones. The fee doesn't depend on the blockhash (Agave prices it from
+    /// the bank's fee structure, `check_transactions.rs`), so the quoted base
+    /// fee prices it.
+    fn ring_blockhash(&self, hash: &solana_transaction::Hash) -> Option<u64> {
+        let blockhashes = self.blockhashes.as_ref()?;
+        let (_, last_valid) = blockhashes.rooted_block(hash)?;
+        (last_valid > blockhashes.tip_height()?).then_some(last_valid)
     }
 
     /// The same transport for deployment setup: what it sends funds the
@@ -108,6 +134,7 @@ impl GuardedChain {
             evidence: None,
             // The trading transport's watch already covers the wallet's records.
             expiry: None,
+            blockhashes: self.blockhashes.clone(),
             purpose: super::exits::Purpose::HostExit,
             role: mtx_core::execution::Role::Trade,
         })
@@ -242,14 +269,23 @@ impl GuardedChain {
         // A tip is a cost like the fee: reserved with it, against the same
         // budgets, and refused where its accounting has no profile.
         let tip = super::super::bundle::declared_tip(transaction).map_err(refused)?;
+        let hash = *transaction.message.recent_blockhash();
+        let ring_last_valid = self.ring_blockhash(&hash);
         let identity = super::TransactionIdentity {
             purpose: self.purpose,
             role: self.role,
             digest,
-            blockhash: Some(*transaction.message.recent_blockhash()),
+            blockhash: Some(hash),
+            last_valid_block_height: ring_last_valid,
         };
         if self.evidence.is_some() {
             let snapshot = self.cached_snapshot()?;
+            let identity = super::TransactionIdentity {
+                last_valid_block_height: identity
+                    .last_valid_block_height
+                    .or_else(|| snapshot.last_valid(hash)),
+                ..identity
+            };
             let mut authority = self.authority.lock().expect("risk authority poisoned");
             let paid = authority
                 .state
@@ -258,7 +294,8 @@ impl GuardedChain {
                 .expect("configured risk wallet")
                 .budget()
                 .committed;
-            let (fee, balance) = snapshot.admission(transaction, paid)?;
+            let (fee, balance) =
+                snapshot.admission(transaction, paid, ring_last_valid.is_some())?;
             check_quote_fee(fee, fee_lamports_max)?;
             self.reserve(
                 &mut authority,
@@ -627,6 +664,43 @@ impl ChainClient for GuardedChain {
         }
         self.reader.get_latest_blockhash().await
     }
+    async fn blockhash_for(
+        &self,
+        lifetime: mtx_core::blockhash::BlockhashLifetime,
+    ) -> Result<mtx_kit::chain::ChosenBlockhash, ChainError> {
+        if lifetime.is_latest() {
+            let hash = self.get_latest_blockhash().await?;
+            let last_valid_block_height = self
+                .evidence
+                .as_ref()
+                .and_then(|_| self.cached_snapshot().ok())
+                .and_then(|snapshot| snapshot.last_valid(hash));
+            return Ok(mtx_kit::chain::ChosenBlockhash {
+                hash,
+                last_valid_block_height,
+            });
+        }
+        let blockhashes = self
+            .blockhashes
+            .as_ref()
+            .ok_or_else(|| refused("a blockhash lifetime needs the runtime's blockhash ring"))?;
+        let chosen = blockhashes.choose(lifetime).ok_or_else(|| {
+            // Signing on the newest instead would let a time-sensitive send
+            // land late: refuse, and say why.
+            refused("no rooted blockhash gives this lifetime yet")
+        })?;
+        if chosen.younger_than_asked {
+            tracing::info!(
+                height = chosen.height,
+                last_valid = chosen.last_valid_block_height,
+                "the blockhash for a lifetime isn't held; a younger one is used, lasting longer"
+            );
+        }
+        Ok(mtx_kit::chain::ChosenBlockhash {
+            hash: chosen.hash,
+            last_valid_block_height: Some(chosen.last_valid_block_height),
+        })
+    }
     async fn simulate(
         &self,
         transaction: &VersionedTransaction,
@@ -653,7 +727,12 @@ impl ChainClient for GuardedChain {
                 .expect("configured risk wallet")
                 .budget()
                 .committed;
-            return snapshot.admission(transaction, paid).map(|(fee, _)| fee);
+            let ring = self
+                .ring_blockhash(transaction.message.recent_blockhash())
+                .is_some();
+            return snapshot
+                .admission(transaction, paid, ring)
+                .map(|(fee, _)| fee);
         }
         self.reader.transaction_fee(transaction).await
     }

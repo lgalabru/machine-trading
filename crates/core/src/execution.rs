@@ -71,6 +71,11 @@ pub struct Record {
     pub updated_ms: Option<u64>,
     pub slot: Option<u64>,
     pub fee_lamports: Option<u64>,
+    /// The last block height that can include it: past it, it can't land
+    /// (`crate::blockhash`). Absent when the runtime didn't know it, and on
+    /// older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_valid_block_height: Option<u64>,
     pub error: Option<String>,
     /// Why it failed, decoded from the receipt; absent for older records and
     /// failures the receipt didn't explain.

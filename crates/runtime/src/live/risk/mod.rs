@@ -89,6 +89,10 @@ struct Record {
     digest: [u8; 32],
     #[serde(default)]
     blockhash: Option<Hash>,
+    /// The last block height that can include it (`mtx_core::blockhash`).
+    /// Written only when known, so journals without it stay readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_valid_block_height: Option<u64>,
     #[serde(default)]
     purpose: exits::Purpose,
     #[serde(default, skip_serializing_if = "Role::is_trade")]
@@ -179,6 +183,8 @@ enum Event {
         digest: [u8; 32],
         #[serde(default)]
         blockhash: Option<Hash>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_valid_block_height: Option<u64>,
         #[serde(default)]
         purpose: exits::Purpose,
         /// Funding (deployment setup) or a trade; written only for funding,
@@ -352,6 +358,7 @@ impl Authority {
             signature: signature.to_string(),
             digest: identity.digest,
             blockhash: identity.blockhash,
+            last_valid_block_height: identity.last_valid_block_height,
             purpose: identity.purpose,
             role: identity.role,
             fee,
@@ -560,6 +567,7 @@ impl State {
                 signature,
                 digest,
                 blockhash,
+                last_valid_block_height,
                 purpose,
                 role,
                 fee,
@@ -611,6 +619,7 @@ impl State {
                     TransactionIdentity {
                         digest,
                         blockhash,
+                        last_valid_block_height,
                         purpose,
                         role,
                     },
@@ -755,6 +764,7 @@ impl State {
                 settlement_digest: None,
                 digest: identity.digest,
                 blockhash: identity.blockhash,
+                last_valid_block_height: identity.last_valid_block_height,
                 purpose: identity.purpose,
                 role: identity.role,
                 wallet: wallet.to_string(),
@@ -976,6 +986,10 @@ struct TransactionIdentity {
     role: Role,
     digest: [u8; 32],
     blockhash: Option<Hash>,
+    /// The last block height that can include it, when known: from the
+    /// runtime's blockhash ring, or one past what RPC reported for a quoted
+    /// blockhash (`mtx_core::blockhash`).
+    last_valid_block_height: Option<u64>,
 }
 impl From<[u8; 32]> for TransactionIdentity {
     fn from(digest: [u8; 32]) -> Self {
@@ -984,6 +998,7 @@ impl From<[u8; 32]> for TransactionIdentity {
             role: Role::Trade,
             digest,
             blockhash: None,
+            last_valid_block_height: None,
         }
     }
 }

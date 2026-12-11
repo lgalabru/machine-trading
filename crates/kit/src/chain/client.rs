@@ -149,6 +149,14 @@ pub struct AccountSnapshot {
 pub const SNAPSHOT_ACCOUNTS_MAX: usize = 100;
 
 /// The node operations this crate depends on.
+/// A recent blockhash chosen for a lifetime, and the last block height that
+/// can include a transaction signed on it, when the chooser knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChosenBlockhash {
+    pub hash: Hash,
+    pub last_valid_block_height: Option<u64>,
+}
+
 #[async_trait]
 pub trait ChainClient: Send + Sync {
     /// Fetches one account. `Ok(None)` if it does not exist.
@@ -192,6 +200,30 @@ pub trait ChainClient: Send + Sync {
 
     /// A recent blockhash for building transactions.
     async fn get_latest_blockhash(&self) -> Result<Hash, ChainError>;
+
+    /// The recent blockhash that gives a transaction `lifetime`
+    /// (`mtx_core::blockhash`). Readers that only know the newest blockhash
+    /// serve [`BlockhashLifetime::Latest`] and refuse the others: signing on
+    /// the newest instead would let a time-sensitive send land late.
+    ///
+    /// [`BlockhashLifetime::Latest`]: mtx_core::blockhash::BlockhashLifetime::Latest
+    async fn blockhash_for(
+        &self,
+        lifetime: mtx_core::blockhash::BlockhashLifetime,
+    ) -> Result<ChosenBlockhash, ChainError> {
+        match lifetime {
+            mtx_core::blockhash::BlockhashLifetime::Latest => {
+                let hash = self.get_latest_blockhash().await?;
+                Ok(ChosenBlockhash {
+                    hash,
+                    last_valid_block_height: None,
+                })
+            }
+            _ => Err(ChainError::NotSubmitted(
+                "this client can't choose a blockhash by lifetime".into(),
+            )),
+        }
+    }
 
     /// A blockhash and its explicit last-valid height when the reader supplies it.
     /// Legacy readers report no expiry; inventory execution must refuse that case.

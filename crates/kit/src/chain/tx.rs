@@ -92,6 +92,14 @@ pub struct SubmissionContext {
     pub bundle_tip_lamports: Option<u64>,
     /// Whether the node simulates the transaction before it is signed.
     pub simulation: Simulation,
+    /// Which recent blockhash it is signed on, and so how long it may land
+    /// (`mtx_core::blockhash`): a time-sensitive send expires within a few
+    /// blocks rather than landing late.
+    pub blockhash: mtx_core::blockhash::BlockhashLifetime,
+    /// The last block height that can include the signed transaction, once
+    /// its blockhash is chosen and the chooser knows it: senders stop
+    /// retrying past it.
+    pub last_valid_block_height: Option<u64>,
 }
 
 /// Whether a send is simulated on the node's bank first.

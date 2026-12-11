@@ -36,6 +36,7 @@
 //! | [`events`] | What a live runtime pushes to a sidecar as it happens |
 
 pub mod asset;
+pub mod blockhash;
 pub mod control;
 pub mod delivery;
 mod error;

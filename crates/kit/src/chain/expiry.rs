@@ -8,9 +8,14 @@ use solana_transaction::{Hash, Signature};
 
 /// Two recent-blockhash windows plus room for an operator-selected end block.
 pub const BLOCKS_MAX: usize = 512;
-/// Solana accepts recent blockhash ages through 150, inclusive. We require
-/// twice that age, conservatively exceeding the processing window.
-const EXPIRY_AGE_MIN: u64 = 300;
+/// The fewest blocks a proof's end must sit above the blockhash's: the
+/// blocks at heights `h + 1` through `h + 151` are every block that can
+/// include a transaction signed on the blockhash of the block at height `h`
+/// (`mtx_core::blockhash::last_valid_block_height`, from Agave's
+/// `BlockhashQueue::is_hash_index_valid` with `MAX_PROCESSING_AGE`, and the
+/// processing bank's newest entry being its parent's). A scan that covers
+/// them all without the signature proves it can never land.
+const EXPIRY_AGE_MIN: u64 = mtx_core::blockhash::PROCESSING_AGE_BLOCKS + 1;
 /// Signature-only blocks fit comfortably below this bound, including large blocks.
 const RESPONSE_BYTES_MAX: usize = 4 * 1024 * 1024;
 const SIGNATURES_MAX: usize = 32_768;
@@ -282,6 +287,19 @@ mod tests {
         assert_eq!(proof, roundtrip);
     }
     #[tokio::test]
+    async fn the_end_just_past_the_last_valid_height_proves_absence() {
+        // Block 249's blockhash: blocks 250 to 400 may include it; an end at
+        // height 400 (slot 800) covers them all.
+        let proof = prove(&Chain { corrupt: 0 }, Signature::default(), hash(249), 800)
+            .await
+            .unwrap();
+        assert_eq!(proof.end_height - proof.origin_height, 151);
+        assert_eq!(
+            mtx_core::blockhash::last_valid_block_height(proof.origin_height),
+            proof.end_height
+        );
+    }
+    #[tokio::test]
     async fn incomplete_inconsistent_or_landed_evidence_never_releases() {
         for corrupt in 1..=5 {
             assert!(
@@ -290,8 +308,10 @@ mod tests {
                     .is_err()
             );
         }
+        // The end, at height 400, is only 150 blocks above the blockhash of
+        // block 250: block 401 could still include its transaction.
         assert!(
-            prove(&Chain { corrupt: 0 }, Signature::default(), hash(101), 800)
+            prove(&Chain { corrupt: 0 }, Signature::default(), hash(250), 800)
                 .await
                 .is_err()
         );

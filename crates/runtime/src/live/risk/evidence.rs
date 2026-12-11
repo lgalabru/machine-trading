@@ -58,14 +58,37 @@ impl Snapshot {
         }
         Ok(())
     }
+    /// The last block height that can include a transaction signed on a
+    /// quoted `hash`, by the processing rule (`mtx_core::blockhash`): RPC
+    /// reports one block fewer, computed on a frozen bank.
+    pub fn last_valid(&self, hash: Hash) -> Option<u64> {
+        let reported = if hash == self.blockhash {
+            self.last_valid_block_height
+        } else {
+            self.previous
+                .iter()
+                .flatten()
+                .find(|quote| quote.blockhash == hash)
+                .and_then(|quote| quote.last_valid_block_height)
+        };
+        reported
+            .filter(|height| *height > 0)
+            .map(|height| height + 1)
+    }
+
+    /// The fee and the balance left for `transaction`. Its blockhash must be
+    /// one quoted here, or `ring_known`: a rooted blockhash the runtime's own
+    /// ring holds and still valid, priced at the quoted base fee (the fee
+    /// doesn't depend on the blockhash).
     pub fn admission(
         &self,
         transaction: &VersionedTransaction,
         paid: u64,
+        ring_known: bool,
     ) -> Result<(u64, u64), ChainError> {
         self.fresh(Instant::now())?;
         let hash = *transaction.message.recent_blockhash();
-        let base = if hash == self.blockhash {
+        let base = if hash == self.blockhash || ring_known {
             self.base_fee_lamports
         } else {
             self.previous
@@ -245,10 +268,10 @@ mod tests {
             )),
         };
         assert_eq!(
-            snapshot.admission(&transaction, 5010).unwrap(),
+            snapshot.admission(&transaction, 5010, false).unwrap(),
             (5000, 5000)
         );
-        assert!(snapshot.admission(&transaction, 9).is_err());
+        assert!(snapshot.admission(&transaction, 9, false).is_err());
         assert!(snapshot.fresh(now + FRESH_FOR).is_err());
         assert!(
             snapshot
@@ -257,6 +280,27 @@ mod tests {
         );
         let mut changed = transaction;
         changed.message.set_recent_blockhash(Hash::new_unique());
-        assert!(snapshot.admission(&changed, 10).is_err());
+        assert!(snapshot.admission(&changed, 10, false).is_err());
+        // A rooted blockhash from the runtime's ring is priced at the quoted
+        // base fee: the fee doesn't depend on the blockhash.
+        assert_eq!(
+            snapshot.admission(&changed, 10, true).unwrap(),
+            (5000, 10000)
+        );
+    }
+
+    #[test]
+    fn a_quoted_blockhash_is_valid_one_block_past_what_rpc_reports() {
+        let snapshot = Snapshot {
+            blockhash: Hash::new_from_array([1; 32]),
+            last_valid_block_height: Some(1_150),
+            base_fee_lamports: 5000,
+            balance_lamports: 0,
+            paid_lamports: 0,
+            observed: Instant::now(),
+            previous: [None; QUOTES_MAX],
+        };
+        assert_eq!(snapshot.last_valid(snapshot.blockhash), Some(1_151));
+        assert_eq!(snapshot.last_valid(Hash::new_unique()), None);
     }
 }

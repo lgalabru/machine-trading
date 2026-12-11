@@ -51,6 +51,15 @@ impl Authority {
         self.state.expiry_candidate(&signature.to_string()).ok()
     }
 
+    /// The last block height that can include an unresolved reservation's
+    /// transaction, when it was recorded (`mtx_core::blockhash`).
+    pub(super) fn unresolved_last_valid(&self, signature: &Signature) -> Option<u64> {
+        self.state
+            .records
+            .get(&signature.to_string())
+            .and_then(|record| record.last_valid_block_height)
+    }
+
     /// Release a reservation the runtime proved can no longer land. The proof
     /// is the same complete finalized-ancestry scan an operator's recovery
     /// uses, so the authority needn't be held: nothing else can be concluded
@@ -159,6 +168,7 @@ mod tests {
                         blockhash: Some(blockhash),
                         purpose: super::super::exits::Purpose::Orders,
                         role: mtx_core::execution::Role::Trade,
+                        last_valid_block_height: None,
                     },
                     7,
                     100,
@@ -276,6 +286,7 @@ mod tests {
                             blockhash: Some(hash(100)),
                             purpose: super::super::exits::Purpose::Orders,
                             role: mtx_core::execution::Role::Trade,
+                            last_valid_block_height: None,
                         },
                         7,
                         100,
@@ -328,6 +339,7 @@ mod tests {
                     blockhash: Some(blockhash),
                     purpose: super::super::exits::Purpose::Orders,
                     role: mtx_core::execution::Role::Trade,
+                    last_valid_block_height: None,
                 },
                 2,
                 5,

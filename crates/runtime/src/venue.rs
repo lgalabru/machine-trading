@@ -282,14 +282,24 @@ pub async fn send_plan(
         "{}: a transaction with nothing to send",
         plan.label()
     );
-    let blockhash = chain
-        .get_latest_blockhash()
+    let lifetime = plan
+        .submission_context
+        .map_or(mtx_core::blockhash::BlockhashLifetime::Latest, |context| {
+            context.blockhash
+        });
+    let chosen = chain
+        .blockhash_for(lifetime)
         .await
         .map_err(|e| e.to_string())?;
     let unsigned = plan
-        .versioned(&signer.pubkey(), blockhash)
+        .versioned(&signer.pubkey(), chosen.hash)
         .map_err(|e| e.to_string())?;
     let simulation_started = std::time::Instant::now();
+    let mut plan = plan.clone();
+    if let Some(context) = plan.submission_context.as_mut() {
+        context.last_valid_block_height = chosen.last_valid_block_height;
+    }
+    let plan = &plan;
     let simulates = plan
         .submission_context
         .is_none_or(|context| context.simulation == mtx_kit::chain::tx::Simulation::Required);
@@ -353,7 +363,7 @@ pub async fn send_plan(
             "bundle tip per compute unit");
     }
     let final_transaction = adjusted
-        .versioned(&signer.pubkey(), blockhash)
+        .versioned(&signer.pubkey(), chosen.hash)
         .map_err(|e| e.to_string())?;
     if simulates
         && (adjusted.compute_unit_limit != plan.compute_unit_limit
@@ -699,6 +709,8 @@ mod tests {
                 priority_tip_lamports: None,
                 bundle_tip_lamports: None,
                 simulation: mtx_kit::chain::tx::Simulation::Required,
+                blockhash: mtx_core::blockhash::BlockhashLifetime::Latest,
+                last_valid_block_height: None,
             });
             plan
         };
@@ -767,6 +779,8 @@ mod tests {
             priority_tip_lamports: Some(tip),
             bundle_tip_lamports: Some(tip),
             simulation: mtx_kit::chain::tx::Simulation::Required,
+            blockhash: mtx_core::blockhash::BlockhashLifetime::Latest,
+            last_valid_block_height: None,
         });
         let chain = MockChainClient::new();
         chain.push_simulation(SimulationOutcome {
@@ -818,6 +832,8 @@ mod tests {
             priority_tip_lamports: None,
             bundle_tip_lamports: None,
             simulation: Simulation::SkippedForPredictedState,
+            blockhash: mtx_core::blockhash::BlockhashLifetime::Latest,
+            last_valid_block_height: None,
         });
         let chain = MockChainClient::new();
         let _ = send_plan(&chain, &signer, &plan).await;

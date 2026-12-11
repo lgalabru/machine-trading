@@ -579,9 +579,21 @@ pub struct TpuChainClient {
     strategy: String,
     /// Where a send's fate is told, once the watcher knows it.
     events: super::events::Events,
+    /// The blockhashes the validator produced: a send stops being retried
+    /// once the newest block is past its last valid height.
+    blockhashes: Option<Arc<super::blockhash::LatestBlockhash>>,
 }
 
 impl TpuChainClient {
+    /// Stop retrying each send once the newest block in `blockhashes` is
+    /// past the send's last valid height ([`SubmissionContext::last_valid_block_height`]).
+    ///
+    /// [`SubmissionContext::last_valid_block_height`]: mtx_kit::chain::tx::SubmissionContext::last_valid_block_height
+    pub fn with_blockhashes(mut self, blockhashes: Arc<super::blockhash::LatestBlockhash>) -> Self {
+        self.blockhashes = Some(blockhashes);
+        self
+    }
+
     /// `strategy`'s chain: its name labels the sends' metrics and fates.
     pub fn new(
         rpc: RpcChainClient,
@@ -594,6 +606,7 @@ impl TpuChainClient {
             tpu,
             strategy: strategy.to_string(),
             events,
+            blockhashes: None,
         }
     }
 
@@ -610,6 +623,11 @@ impl TpuChainClient {
                 "quote expired before transport".into(),
             ));
         }
+        if past_last_valid(self.blockhashes.as_deref(), context) {
+            return Err(ChainError::NotSubmitted(
+                "its blockhash expired before transport".into(),
+            ));
+        }
         let bytes = prepare(transaction).map_err(ChainError::Rpc)?;
         let wire = SignedWire::new(transaction.clone(), bytes).map_err(ChainError::Rpc)?;
         let pending = Arc::new_cyclic(|me| Pending {
@@ -621,6 +639,7 @@ impl TpuChainClient {
             wire,
             created: tokio::time::Instant::now(),
             context,
+            blockhashes: self.blockhashes.clone(),
             initial_attempts: AtomicU16::new(0),
             observed_levels: AtomicU16::new(0),
         });
@@ -846,6 +865,20 @@ pub(super) fn rpc_send_diagnostic(error: solana_rpc_client_api::client_error::Er
     }
 }
 
+/// Whether the newest block told is already at or past the send's last
+/// valid height: the next block can't include it, so no broadcast helps.
+fn past_last_valid(
+    blockhashes: Option<&super::blockhash::LatestBlockhash>,
+    context: Option<mtx_kit::chain::tx::SubmissionContext>,
+) -> bool {
+    let Some(last_valid) = context.and_then(|context| context.last_valid_block_height) else {
+        return false;
+    };
+    blockhashes
+        .and_then(super::blockhash::LatestBlockhash::tip_height)
+        .is_some_and(|tip| tip >= last_valid)
+}
+
 struct Pending {
     /// Itself, for the [`Outgoing`] handles a sender gets.
     me: std::sync::Weak<Pending>,
@@ -856,6 +889,9 @@ struct Pending {
     wire: SignedWire,
     created: tokio::time::Instant,
     context: Option<mtx_kit::chain::tx::SubmissionContext>,
+    /// What says the newest block's height: past the send's last valid one,
+    /// nothing more is broadcast.
+    blockhashes: Option<Arc<super::blockhash::LatestBlockhash>>,
     /// Attempts the broadcast used or claimed: mtx's retries number on from
     /// here.
     initial_attempts: AtomicU16,
@@ -961,6 +997,9 @@ impl Delivery for Pending {
         self.initial_attempts.load(Ordering::Relaxed)
     }
     fn broadcast_remaining(&self) -> Duration {
+        if past_last_valid(self.blockhashes.as_deref(), self.context) {
+            return Duration::ZERO;
+        }
         let configured = Duration::from_millis(u64::from(self.tpu.delivery.broadcast_ms_max))
             .saturating_sub(self.created.elapsed());
         self.context.map_or(configured, |context| {
@@ -972,7 +1011,9 @@ impl Delivery for Pending {
         })
     }
     fn broadcast_age(&self) -> Duration {
-        if self.context.is_some_and(|value| value.is_expired()) {
+        if self.context.is_some_and(|value| value.is_expired())
+            || past_last_valid(self.blockhashes.as_deref(), self.context)
+        {
             return Duration::MAX;
         }
         self.created.elapsed()
@@ -1087,6 +1128,45 @@ impl Delivery for Pending {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_send_is_not_broadcast_once_the_newest_block_passes_its_last_valid_height() {
+        let blockhashes = super::super::blockhash::LatestBlockhash::default();
+        let now = std::time::Instant::now();
+        let context = |last_valid: Option<u64>| mtx_kit::chain::tx::SubmissionContext {
+            fee_lamports_max: None,
+            priority_fee_lamports_max: None,
+            quote_started: now,
+            timing: Default::default(),
+            broadcast_until: now + Duration::from_secs(5),
+            only_route: None,
+            priority_tip_lamports: None,
+            bundle_tip_lamports: None,
+            simulation: mtx_kit::chain::tx::Simulation::Required,
+            blockhash: mtx_core::blockhash::BlockhashLifetime::ExpiresWithin { blocks: 2 },
+            last_valid_block_height: last_valid,
+        };
+        // No height known yet: broadcast as before.
+        assert!(!past_last_valid(
+            Some(&blockhashes),
+            Some(context(Some(1_002)))
+        ));
+        blockhashes.produced(2_000, solana_transaction::Hash::new_unique(), Some(1_001));
+        // The next block, 1,002, may still include it.
+        assert!(!past_last_valid(
+            Some(&blockhashes),
+            Some(context(Some(1_002)))
+        ));
+        blockhashes.produced(2_001, solana_transaction::Hash::new_unique(), Some(1_002));
+        // The next block is 1,003: past it.
+        assert!(past_last_valid(
+            Some(&blockhashes),
+            Some(context(Some(1_002)))
+        ));
+        // Without a recorded height, or a ring, time alone bounds it.
+        assert!(!past_last_valid(Some(&blockhashes), Some(context(None))));
+        assert!(!past_last_valid(None, Some(context(Some(1_002)))));
+    }
+
     use super::*;
 
     fn transaction(data_bytes: usize) -> VersionedTransaction {

@@ -459,6 +459,10 @@ fn run(
             FeedEvent::Slot { slot, status, .. } => {
                 events.applied();
                 events.applied_slot(slot);
+                // Rooted blocks are what a blockhash lifetime picks from.
+                if status == mtx_core::feed::SlotStatus::Rooted {
+                    slots.blockhash.rooted(slot);
+                }
                 // Strategies step on the newest slot the node has a bank
                 // for (`feed::banked`).
                 if feed::banked(status) {
@@ -475,11 +479,14 @@ fn run(
                 (slot, Status::Slot(status))
             }
             FeedEvent::Block {
-                slot, blockhash, ..
+                slot,
+                blockhash,
+                block_height,
+                ..
             } => {
                 events.applied();
                 match blockhash.parse() {
-                    Ok(hash) => slots.blockhash.produced(slot, hash),
+                    Ok(hash) => slots.blockhash.produced(slot, hash, block_height),
                     Err(error) => tracing::warn!(slot, %error, "a block's hash doesn't read"),
                 }
                 continue;

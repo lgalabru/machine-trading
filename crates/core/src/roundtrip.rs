@@ -32,6 +32,13 @@ pub struct Policy {
     /// The token the route holds between its two swaps, base58.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intermediate_mint: Option<String>,
+    /// Which recent blockhash a round trip is signed on (`crate::blockhash`).
+    /// Latest when absent.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::blockhash::BlockhashLifetime::is_latest"
+    )]
+    pub blockhash: crate::blockhash::BlockhashLifetime,
 }
 
 /// Exact amounts encoded in the two on-chain swap instructions.
@@ -196,6 +203,9 @@ impl Policy {
         if self.lookup_tables.len() > 4 {
             return Err("round trip lookup tables exceed the four-table bound");
         }
+        if self.blockhash.validate().is_err() {
+            return Err("round trip blockhash lifetime is out of bounds");
+        }
         // The durable admission journal holds at most 4096 active records;
         // a bounded run must also end within one day, including recovery.
         if self.submissions_max == 0
@@ -308,6 +318,7 @@ mod tests {
             quote_age_ms_max: 100,
             settlement_mint: None,
             intermediate_mint: None,
+            blockhash: Default::default(),
         }
     }
 

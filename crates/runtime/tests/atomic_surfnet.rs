@@ -388,6 +388,7 @@ async fn funded_usdc_roundtrip_preserves_intermediate_and_increases_settlement()
         intermediate_mint: None,
         submissions_max: 4,
         duration_ms_max: 60_000,
+        blockhash: Default::default(),
     };
     let guard = roundtrip::Guard::new(
         policy,

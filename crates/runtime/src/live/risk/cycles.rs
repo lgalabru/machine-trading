@@ -174,6 +174,7 @@ impl Authority {
             signature: signature.to_string(),
             digest: identity.digest,
             blockhash: identity.blockhash,
+            last_valid_block_height: identity.last_valid_block_height,
             purpose: identity.purpose,
             role: identity.role,
             fee,
@@ -396,6 +397,7 @@ mod tests {
             blockhash: Some(Hash::new_from_array([5; 32])),
             purpose: super::super::exits::Purpose::Orders,
             role: mtx_core::execution::Role::Trade,
+            last_valid_block_height: None,
         }
     }
     fn configured() -> super::super::Config {

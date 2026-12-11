@@ -168,6 +168,7 @@ impl State {
             updated_ms: (at_ms != 0).then_some(at_ms),
             slot: None,
             fee_lamports: reserved.fee_paid_lamports,
+            last_valid_block_height: reserved.last_valid_block_height,
             error: None,
             failure: None,
             flows: vec![],
@@ -273,6 +274,7 @@ mod tests {
             failure: None,
             flows: vec![],
             flows_complete: false,
+            last_valid_block_height: None,
         }
     }
     #[test]

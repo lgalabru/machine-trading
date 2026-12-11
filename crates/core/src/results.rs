@@ -298,6 +298,7 @@ mod tests {
                 })
                 .collect(),
             flows_complete: true,
+            last_valid_block_height: None,
         }
     }
     fn wsol() -> Asset {

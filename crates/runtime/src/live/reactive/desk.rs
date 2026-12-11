@@ -709,6 +709,8 @@ async fn send(
             priority_tip_lamports: None,
             bundle_tip_lamports: None,
             simulation: Simulation::SkippedForPredictedState,
+            blockhash: config.spec.blockhash,
+            last_valid_block_height: None,
         }),
         instructions,
         compute_unit_limit,
@@ -755,6 +757,7 @@ mod tests {
             bid_lamports_max: 200_000,
             sends_per_minute_max: 2,
             candidates_per_slot_max: 3,
+            blockhash: Default::default(),
         }
     }
 

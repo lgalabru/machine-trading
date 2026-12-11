@@ -137,6 +137,7 @@ impl Authority {
             fee: reservation.fee_lamports,
             balance_lamports: reservation.balance_lamports,
             tip_lamports: 0,
+            last_valid_block_height: reservation.identity.last_valid_block_height,
         })?;
         self.staged_atomic.remove(&wallet);
         Ok(())
@@ -218,6 +219,7 @@ mod tests {
             quote_age_ms_max: 1000,
             settlement_mint: None,
             intermediate_mint: None,
+            blockhash: Default::default(),
         }
     }
     fn proof() -> AtomicPlan {
@@ -305,6 +307,7 @@ mod tests {
                     role: mtx_core::execution::Role::Trade,
                     digest: [7; 32],
                     blockhash: Some(*transaction.message.recent_blockhash()),
+                    last_valid_block_height: None,
                 },
                 fee_lamports: 5,
                 balance_lamports: 100,

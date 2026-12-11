@@ -218,6 +218,7 @@ mod tests {
             intermediate_mint: None,
             submissions_max: 2,
             duration_ms_max: 100,
+            blockhash: Default::default(),
         };
         let authority = Authority::open(config).unwrap();
         let mut ledger = authority.lock().unwrap();
@@ -392,6 +393,7 @@ mod renewal_tests {
             intermediate_mint: None,
             submissions_max: 2,
             duration_ms_max: 100,
+            blockhash: Default::default(),
         }
     }
     #[test]

@@ -820,6 +820,54 @@ async fn warmed_admission_and_blockhash_perform_no_network_reads() {
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
 }
 
+#[tokio::test]
+async fn a_lifetime_signs_on_a_rooted_ring_blockhash_and_records_its_expiry() {
+    let (_wire, mut guard, key, _) = setup_wire(false);
+    guard.evidence = Some(Arc::new(Mutex::new(None)));
+    guard.refresh_evidence().await.unwrap();
+    let lifetime = mtx_core::blockhash::BlockhashLifetime::ExpiresWithin { blocks: 2 };
+    // Without the runtime's ring, a lifetime is refused, never signed on
+    // the newest blockhash instead.
+    assert!(guard.blockhash_for(lifetime).await.is_err());
+    let ring = Arc::new(super::super::blockhash::LatestBlockhash::default());
+    let tip: u64 = 1_000;
+    for height in 700..=tip {
+        let mut bytes = [9; 32];
+        bytes[..8].copy_from_slice(&height.to_le_bytes());
+        ring.produced(height + 50, Hash::new_from_array(bytes), Some(height));
+        if height <= tip - 32 {
+            ring.rooted(height + 50);
+        }
+    }
+    let guard = guard.with_blockhashes(ring);
+    let chosen = guard.blockhash_for(lifetime).await.unwrap();
+    assert_eq!(chosen.last_valid_block_height, Some(tip + 2));
+    let transaction: VersionedTransaction =
+        Transaction::new_signed_with_payer(&[], Some(&key.pubkey()), &[&key], chosen.hash).into();
+    // Admitted though no quote named it: priced at the quoted base fee.
+    let signature = guard.send(&transaction).await.unwrap();
+    let recorded = guard
+        .authority
+        .lock()
+        .unwrap()
+        .unresolved_last_valid(&signature);
+    assert_eq!(
+        recorded,
+        Some(tip + 2),
+        "its expiry is recorded with the reservation"
+    );
+    // The newest blockhash's expiry is one block past what RPC reported.
+    let latest = guard
+        .blockhash_for(mtx_core::blockhash::BlockhashLifetime::Latest)
+        .await
+        .unwrap();
+    let reported = guard.cached_snapshot().unwrap().last_valid_block_height;
+    assert_eq!(
+        latest.last_valid_block_height,
+        reported.map(|height| height + 1)
+    );
+}
+
 /// Includes signature verification, cached checks, reservation and durable sync.
 /// Select a real disk explicitly with TMPDIR; /tmp may be memory-backed.
 #[tokio::test]
@@ -1004,6 +1052,7 @@ fn retiring_settled_records_preserves_totals_and_unknowns() {
             role: mtx_core::execution::Role::Trade,
             digest: [0; 32],
             blockhash: Some(Hash::new_unique()),
+            last_valid_block_height: None,
         };
         ledger
             .reserve("first", &Pubkey::default(), known, identity, 3, 100)
@@ -1151,6 +1200,7 @@ fn exit_identity() -> TransactionIdentity {
         role: mtx_core::execution::Role::Trade,
         digest: [9; 32],
         blockhash: None,
+        last_valid_block_height: None,
     }
 }
 fn exit_config() -> Config {
@@ -1375,6 +1425,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
                 fee: 0,
                 balance_lamports: 100,
                 tip_lamports: 0,
+                last_valid_block_height: None,
             })
             .unwrap();
     }
@@ -1406,6 +1457,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
             fee: 3,
             balance_lamports: 100,
             tip_lamports: 0,
+            last_valid_block_height: None,
         })
         .unwrap();
     assert_eq!(state.records.len(), RECORDS_MAX);
@@ -1678,6 +1730,7 @@ fn roundtrip_policy() -> mtx_core::roundtrip::Policy {
         intermediate_mint: None,
         submissions_max: 2,
         duration_ms_max: 300_000,
+        blockhash: Default::default(),
     }
 }
 
@@ -2004,6 +2057,20 @@ fn watched(
     Signature,
     Arc<expiry_watch::Watch>,
 ) {
+    watched_until(blockhash, None)
+}
+
+/// As [`watched`], the reservation recording `last_valid` as the last block
+/// height that can include it.
+fn watched_until(
+    blockhash: Hash,
+    last_valid: Option<u64>,
+) -> (
+    Arc<Mutex<Authority>>,
+    Arc<Wire>,
+    Signature,
+    Arc<expiry_watch::Watch>,
+) {
     let config = config();
     let authority = Authority::open(config.clone()).unwrap();
     let sent = signature();
@@ -2019,6 +2086,7 @@ fn watched(
                 blockhash: Some(blockhash),
                 purpose: exits::Purpose::Orders,
                 role: mtx_core::execution::Role::Trade,
+                last_valid_block_height: last_valid,
             },
             7,
             100,
@@ -2079,7 +2147,11 @@ async fn the_runtime_proves_a_transaction_that_never_landed_expired_and_releases
     bank.blockhash_valid.store(0, Ordering::Relaxed);
     history.tip.store(origin + 151, Ordering::Relaxed);
     passes(&watch, &authority, &bank, &reader, || pending() == 0).await;
-    assert_eq!(pending(), 1, "no proof before 300 blocks of age");
+    assert_eq!(
+        pending(),
+        1,
+        "without a recorded height, no proof before the delay for a trailing history endpoint"
+    );
     history.tip.store(
         origin + 151 + expiry_watch::PROOF_DELAY_SLOTS,
         Ordering::Relaxed,
@@ -2095,6 +2167,44 @@ async fn the_runtime_proves_a_transaction_that_never_landed_expired_and_releases
     );
     assert_eq!(record.fee_paid_lamports, Some(0));
     assert!(!ledger.state.portfolio.is_held(), "the watch never holds");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_recorded_last_valid_height_releases_as_soon_as_it_is_finalized() {
+    let origin = 1_000;
+    let last_valid = mtx_core::blockhash::last_valid_block_height(origin);
+    let (authority, bank, sent, watch) = watched_until(history_hash(origin), Some(last_valid));
+    assert_eq!(
+        authority.lock().unwrap().unresolved_last_valid(&sent),
+        Some(last_valid)
+    );
+    let history = Arc::new(History {
+        origin,
+        // The node's bank calls it expired, but the history endpoint trails:
+        // block `last_valid` isn't finalized there yet.
+        tip: AtomicU64::new(last_valid - 1),
+        landed_at: None,
+        signature: sent,
+        failures: AtomicU64::new(0),
+        newest_read: AtomicU64::new(0),
+    });
+    let reader: Arc<dyn mtx_kit::chain::expiry::Reader> = history.clone();
+    let pending = || authority.lock().unwrap().state.portfolio.pending_count();
+    bank.blockhash_valid.store(0, Ordering::Relaxed);
+    passes(&watch, &authority, &bank, &reader, || pending() == 0).await;
+    assert_eq!(pending(), 1, "block {last_valid} could still include it");
+    // At the last valid height: every block that could include it is
+    // finalized, with no delay on top.
+    history.tip.store(last_valid, Ordering::Relaxed);
+    passes(&watch, &authority, &bank, &reader, || pending() == 0).await;
+    let ledger = authority.lock().unwrap();
+    assert_eq!(ledger.state.portfolio.pending_count(), 0);
+    let proof = ledger.state.records[&sent.to_string()]
+        .expiry_proof
+        .clone()
+        .expect("released by proof");
+    assert_eq!(proof.end_height, last_valid);
+    assert_eq!(proof.origin_height, origin);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2263,6 +2373,7 @@ fn a_funding_reservation_is_recorded_as_funding_and_survives_reopening() {
             role,
             digest: [0; 32],
             blockhash: Some(Hash::new_unique()),
+            last_valid_block_height: None,
         };
         ledger
             .reserve(

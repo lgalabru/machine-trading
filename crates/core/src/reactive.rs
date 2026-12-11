@@ -67,6 +67,14 @@ pub struct ReactiveSpec {
     pub sends_per_minute_max: u32,
     /// Cycles evaluated a slot at most.
     pub candidates_per_slot_max: u32,
+    /// Which recent blockhash a cycle is signed on (`crate::blockhash`):
+    /// `expires_within` makes a send that missed its slot expire within a
+    /// few blocks instead of landing late on a moved pool. Latest when absent.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::blockhash::BlockhashLifetime::is_latest"
+    )]
+    pub blockhash: crate::blockhash::BlockhashLifetime,
 }
 
 impl ReactiveSpec {
@@ -107,6 +115,7 @@ impl ReactiveSpec {
                 "reactive.candidates_per_slot_max: 1 to {CANDIDATES_PER_SLOT_MAX}"
             ));
         }
+        self.blockhash.validate()?;
         for venue in &self.venues {
             if !VENUES.contains(&venue.as_str()) {
                 return Err(format!("reactive.venues: unknown venue {venue}"));
@@ -156,6 +165,7 @@ mod tests {
             bid_lamports_max: 200_000,
             sends_per_minute_max: 6,
             candidates_per_slot_max: 32,
+            blockhash: Default::default(),
         }
     }
 

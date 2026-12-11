@@ -1392,12 +1392,15 @@ impl Ctx {
         let reader: Arc<dyn mtx_kit::chain::ChainClient> =
             Arc::new(rpc().with_receipt_endpoint(self.config.receipt_rpc_url.as_deref()));
         let transport: Arc<dyn mtx_kit::chain::ChainClient> = match &self.tpu {
-            Some(tpu) => Arc::new(super::tpu::TpuChainClient::new(
-                rpc(),
-                tpu.clone(),
-                &spec.name,
-                self.shared.events.clone(),
-            )),
+            Some(tpu) => Arc::new(
+                super::tpu::TpuChainClient::new(
+                    rpc(),
+                    tpu.clone(),
+                    &spec.name,
+                    self.shared.events.clone(),
+                )
+                .with_blockhashes(self.shared.blockhash.clone()),
+            ),
             None => reader.clone(),
         };
         // The same history endpoint an operator's recovery reads, at the
@@ -1414,7 +1417,8 @@ impl Ctx {
         )?;
         Ok(
             super::risk::GuardedChain::new(reader, transport, authority, spec.name.clone(), wallet)
-                .with_expiry_reader(Arc::new(expiry)),
+                .with_expiry_reader(Arc::new(expiry))
+                .with_blockhashes(self.shared.blockhash.clone()),
         )
     }
 
@@ -4458,6 +4462,7 @@ mod tests {
             quote_age_ms_max: 100,
             settlement_mint: None,
             intermediate_mint: None,
+            blockhash: Default::default(),
         }));
         let settlement = mtx_kit::protocols::USDC_MINT.to_string();
         spec.mandate.setup = Some(setup::Policy {
