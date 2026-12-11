@@ -529,6 +529,12 @@ macro_rules! export_plugin {
     };
 }
 
+/// No reserved addresses: a rival's writable keys are its maybe-writable
+/// static keys, as its message declares them.
+fn no_reserved<A>(_keys: &[A]) -> Option<&'static std::collections::HashSet<A>> {
+    None
+}
+
 // mtx's own plugin registers nothing: the defaults only.
 #[cfg(all(feature = "plugin", not(feature = "operator-example")))]
 export_plugin!(|_, _| Ok(()));
@@ -613,10 +619,4 @@ mod tests {
         );
         assert_eq!(slot_status(&HostSlotStatus::Rooted), SlotStatus::Rooted);
     }
-}
-
-/// No reserved addresses: a rival's writable keys are its maybe-writable
-/// static keys, as its message declares them.
-fn no_reserved<A>(_keys: &[A]) -> Option<&'static std::collections::HashSet<A>> {
-    None
 }

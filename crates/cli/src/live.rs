@@ -196,6 +196,10 @@ pub fn run(socket: &Path, command: LiveCommand, json: bool) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&risk)?);
             Ok(())
         }
+        Reply::RouterSent { sent } => {
+            println!("{}", serde_json::to_string_pretty(&sent)?);
+            Ok(())
+        }
         Reply::Markets { markets } => {
             if json {
                 println!("{}", serde_json::to_string_pretty(&markets)?);

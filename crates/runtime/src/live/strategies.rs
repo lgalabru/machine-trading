@@ -127,6 +127,10 @@ pub struct ControlConfig {
     /// (`live::lending`): none by default.
     #[serde(default)]
     pub lending: Option<super::lending::LendingConfig>,
+    /// Swaps an external router builds, for the strategies its policy
+    /// names (`mtx_core::router`, `live::router`): none by default.
+    #[serde(default)]
+    pub router: Option<mtx_core::router::RouterConfig>,
 }
 
 /// Four: a step is a fraction of a millisecond of one core, and four let
@@ -1407,6 +1411,12 @@ impl Ctx {
             !spec.shadow,
             "shadow execution must use its journal transport"
         );
+        self.guard_for(&spec.name, wallet)
+    }
+
+    /// A guarded chain sending as strategy `name` from `wallet`, under the
+    /// shared risk authority: the strategy must be scoped to the wallet.
+    fn guard_for(&self, name: &str, wallet: Pubkey) -> Result<super::risk::GuardedChain, String> {
         let rpc = || RpcChainClient::new(self.config.rpc_url.clone());
         if self.config.tpu.is_some() && self.tpu.is_none() {
             return Err("configured TPU delivery is unavailable".into());
@@ -1421,7 +1431,7 @@ impl Ctx {
         authority
             .lock()
             .expect("risk authority poisoned")
-            .check_scope(&spec.name, wallet)?;
+            .check_scope(name, wallet)?;
         let reader: Arc<dyn mtx_kit::chain::ChainClient> =
             Arc::new(rpc().with_receipt_endpoint(self.config.receipt_rpc_url.as_deref()));
         let transport: Arc<dyn mtx_kit::chain::ChainClient> = match &self.tpu {
@@ -1429,7 +1439,7 @@ impl Ctx {
                 super::tpu::TpuChainClient::new(
                     rpc(),
                     tpu.clone(),
-                    &spec.name,
+                    name,
                     self.shared.events.clone(),
                 )
                 .with_blockhashes(self.shared.blockhash.clone()),
@@ -1449,7 +1459,7 @@ impl Ctx {
             super::risk::expiry_watch::PROOF_PACE,
         )?;
         Ok(
-            super::risk::GuardedChain::new(reader, transport, authority, spec.name.clone(), wallet)
+            super::risk::GuardedChain::new(reader, transport, authority, name.to_string(), wallet)
                 .with_expiry_reader(Arc::new(expiry))
                 .with_blockhashes(self.shared.blockhash.clone()),
         )
@@ -2210,12 +2220,99 @@ impl Manager {
                         self.spawn_reconcile_expired(signature, end_slot, expected_sequence, reply);
                         continue;
                     }
+                    // A route is a router round trip, a simulation and a
+                    // send: off this loop too.
+                    if let Command::RouterSwap(swap) = command {
+                        self.spawn_router_swap(*swap, reply);
+                        continue;
+                    }
                     let answer = self.handle(command).await;
                     // A client that hung up doesn't need the answer.
                     let _ = reply.send(answer);
                 }
             }
         }
+    }
+
+    /// Answer `router_swap` on a task of its own: the router's requests,
+    /// the simulation and the send must not stall the strategies' steps.
+    fn spawn_router_swap(&self, swap: mtx_core::router::RouterSwap, reply: oneshot::Sender<Reply>) {
+        let prepared = self.prepare_router_swap(&swap);
+        tokio::spawn(async move {
+            let sent = match prepared {
+                Ok((url, policy, signer, reader, guarded)) => {
+                    super::router::swap(&url, &*reader, &guarded, &signer, &policy, &swap).await
+                }
+                Err(error) => Err(error),
+            };
+            match &sent {
+                Ok(sent) => tracing::info!(
+                    counter.mtx_router_swaps = 1_u64,
+                    strategy = %swap.strategy,
+                    signature = %sent.signature,
+                    input_mint = %swap.input_mint,
+                    output_mint = %swap.output_mint,
+                    amount_in = swap.amount_in,
+                    quoted_out = sent.quoted_out,
+                    min_out = sent.min_out,
+                    venues = ?sent.venues,
+                    "a router swap was sent"
+                ),
+                Err(error) => tracing::warn!(
+                    counter.mtx_router_swaps_refused = 1_u64,
+                    strategy = %swap.strategy,
+                    error = %error,
+                    "a router swap was refused"
+                ),
+            }
+            let answer = match sent {
+                Ok(sent) => Reply::RouterSent { sent },
+                Err(error) => Reply::Error {
+                    error: invalid(error),
+                },
+            };
+            // A client that hung up doesn't need the answer.
+            let _ = reply.send(answer);
+        });
+    }
+
+    /// What a router swap needs, checked before anything is requested: the
+    /// router, the strategy's policy, its key and a guarded chain for its
+    /// wallet in the risk configuration.
+    #[allow(clippy::type_complexity)]
+    fn prepare_router_swap(
+        &self,
+        swap: &mtx_core::router::RouterSwap,
+    ) -> Result<
+        (
+            String,
+            mtx_core::router::RouterPolicy,
+            solana_keypair::Keypair,
+            Arc<dyn mtx_kit::chain::ChainClient>,
+            super::risk::GuardedChain,
+        ),
+        String,
+    > {
+        let router = self
+            .config
+            .router
+            .as_ref()
+            .ok_or("control.router isn't configured")?;
+        let policy = router
+            .strategies
+            .get(&swap.strategy)
+            .ok_or_else(|| format!("{} has no router policy", swap.strategy))?
+            .clone();
+        policy.validate()?;
+        policy.admits(swap)?;
+        let signer = super::read_keypair(&swap.keypair)?;
+        let wallet = solana_signer::Signer::pubkey(&signer);
+        let guarded = self.ctx().guard_for(&swap.strategy, wallet)?;
+        let reader: Arc<dyn mtx_kit::chain::ChainClient> = Arc::new(
+            RpcChainClient::new(self.config.rpc_url.clone())
+                .with_receipt_endpoint(self.config.receipt_rpc_url.as_deref()),
+        );
+        Ok((router.url.clone(), policy, signer, reader, guarded))
     }
 
     /// Answer `risk_reconcile_expired` on a task of its own: its proof reads
@@ -2506,6 +2603,7 @@ impl Manager {
         let error = match reply {
             Reply::Error { error } => Some(error.clone()),
             Reply::Ok { .. }
+            | Reply::RouterSent { .. }
             | Reply::Markets { .. }
             | Reply::Risk { .. }
             | Reply::Executions { .. } => None,
@@ -2609,6 +2707,9 @@ impl Manager {
             | Command::Status
             | Command::Markets
             | Command::RiskStatus => Ok(()),
+            Command::RouterSwap(_) => {
+                unreachable!("the strategies loop answers router swaps on their own task")
+            }
             Command::RiskHold { held } => self
                 .risk
                 .as_ref()

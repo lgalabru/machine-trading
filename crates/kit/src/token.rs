@@ -368,26 +368,34 @@ impl Mint {
     /// Unset hooks (no program) are no hook. No hook program is known to be
     /// a no-op, so every set hook is refused.
     pub fn swap_refusal(&self) -> Option<SwapRefusal> {
-        if self.transfer_hook.is_some() {
-            return Some(SwapRefusal::TransferHook);
-        }
+        self.swap_refusals().first().copied()
+    }
+
+    /// Every reason a swap would refuse this mint, in the order
+    /// [`Self::swap_refusal`] reports the first: a caller that accepts some
+    /// of them (an operator's opt-in) still sees the rest.
+    pub fn swap_refusals(&self) -> Vec<SwapRefusal> {
         let has = |extension| self.extensions.contains(&extension);
-        if has(Extension::ConfidentialTransferMint) {
-            return Some(SwapRefusal::ConfidentialTransfers);
-        }
-        if has(Extension::NonTransferable) {
-            return Some(SwapRefusal::NonTransferable);
-        }
-        if has(Extension::PermanentDelegate) {
-            return Some(SwapRefusal::PermanentDelegate);
-        }
-        if self.frozen_by_default {
-            return Some(SwapRefusal::FrozenByDefault);
-        }
-        if self.paused {
-            return Some(SwapRefusal::Paused);
-        }
-        None
+        [
+            (self.transfer_hook.is_some(), SwapRefusal::TransferHook),
+            (
+                has(Extension::ConfidentialTransferMint),
+                SwapRefusal::ConfidentialTransfers,
+            ),
+            (
+                has(Extension::NonTransferable),
+                SwapRefusal::NonTransferable,
+            ),
+            (
+                has(Extension::PermanentDelegate),
+                SwapRefusal::PermanentDelegate,
+            ),
+            (self.frozen_by_default, SwapRefusal::FrozenByDefault),
+            (self.paused, SwapRefusal::Paused),
+        ]
+        .into_iter()
+        .filter_map(|(present, refusal)| present.then_some(refusal))
+        .collect()
     }
 
     /// Why the kit can't move this token, if it can't: a transfer hook

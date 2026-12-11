@@ -585,6 +585,36 @@ pool strategy with SOL or stablecoin settlement is held to its drawdown limit
 on `results.drawdown`, not on the marks. The full definition is in the
 [strategy lifecycle](../../docs/adr/0003-strategy-lifecycle.md#results-in-the-settlement-asset).
 
+## Router swaps
+
+`control.router` lets named strategies swap through an external router
+([strategy lifecycle](../../docs/adr/0003-strategy-lifecycle.md#external-router-swaps)):
+
+```json
+"router": {
+  "url": "https://lite-api.jup.ag/swap/v1",
+  "strategies": {
+    "<strategy>": {
+      "mints": ["<USDC mint>", "<token mint>"],
+      "input_atoms_max": { "<USDC mint>": 300000000, "<token mint>": 5000000 },
+      "slippage_bps_max": 50,
+      "accept_mint_extensions": { "<token mint>": ["permanent_delegate", "confidential_transfers"] }
+    }
+  }
+}
+```
+
+A sidecar asks for one swap with `{"command": "router_swap", "strategy":
+"<strategy>", "keypair": "<path>", "input_mint": "…", "output_mint": "…",
+"amount_in": <atoms>, "slippage_bps": <bps>, "min_out": <atoms, optional>}`.
+The keypair's key must be a wallet in `control.risk`, scoped to the strategy.
+The reply is `{"reply": "router_sent", "sent": {"signature", "quoted_out",
+"min_out", "venues"}}` once sent; read the outcome from `executions`. A swap
+outside the policy, a mint behaviour it doesn't accept, a quote that isn't
+for what was asked or whose minimum is under `min_out`, or a route running
+any program but the router's and the token programs is refused before
+anything is signed.
+
 ## What a sidecar can't do
 
 A sidecar does not receive the strategy's signing key or bypass transaction

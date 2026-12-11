@@ -591,6 +591,48 @@ it` and adds a `rivals` stage to its delivery evidence. This answers who beat
 a reverted or expired send, at what position and bid, without reading blocks
 afterwards. See the [sidecar reference](../../specs/reference/sidecar.md#transaction-delivery-trace).
 
+## External router swaps
+
+Some venues have no exact quote in mtx: oracle-priced prop AMMs, and the
+routes a router stitches across them. A strategy that trades through them
+asks the runtime for a router swap (`router_swap`, `live::router`) instead of
+building the swap itself.
+
+- **Policy, not the caller, decides.** `control.router` names the router's
+  endpoint and, per strategy, the mints it may pay or receive, the most it may
+  pay of each, the most slippage it may ask for, and any Token-2022
+  behaviours it accepts per mint (`mtx_core::router::RouterPolicy`). A
+  command can only ask for what its strategy's policy allows.
+- **Risky mints are an explicit opt-in.** A permanent delegate or
+  confidential transfers make a mint risky to hold but leave its transfers
+  working, so an operator may accept them per mint and per strategy
+  (`accept_mint_extensions`). A hook program, a non-transferable, paused or
+  frozen-by-default mint stops transfers and is refused whatever the policy
+  says.
+- **The router is trusted for the route only.** The runtime checks that the
+  quote is for the asked mints, amount and slippage, that its minimum is
+  within its quote and at least the caller's `min_out`, and that the
+  returned instructions run only the router's program (the swap) and the
+  token, associated-token and system programs (setup and cleanup), with no
+  signer but the wallet. The router's compute-budget instructions are
+  dropped; the plan sets its own. Its lookup tables are read from the node.
+- **Same admission and accounting as every send.** The transaction goes
+  through the strategy's guarded chain (`GuardedChain`), so the shared risk
+  authority reserves its fee and records its execution and flows; the
+  wallet must be configured and scoped to the strategy. It is simulated
+  before it is signed. The router's program enforces the minimum on chain:
+  a route that would pay less reverts.
+- **Off the strategies' loop.** The router's requests (bounded by a 5 s
+  timeout, three 429 retries a second apart and a 256 KiB response), the
+  simulation and the send run on their own task, so a slow router never
+  stalls a step. The command answers once the transaction is sent, not
+  landed; its outcome is in `executions`.
+
+Verification: `cargo test -p mtx-core router` (policy bounds, the command's
+wire form) and `cargo test -p mtx-runtime --features live --lib router`
+(quote checks, instruction allowlist and signer refusal, mint opt-ins that
+never excuse a behaviour that stops transfers).
+
 ## Operator extensions: feed sources, routes and senders
 
 How early chain data arrives and how signed transactions reach a leader decide

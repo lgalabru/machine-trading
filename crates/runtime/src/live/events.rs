@@ -185,7 +185,12 @@ fn serve(
             strategies,
         },
         Ok(Reply::Error { error }) => return Err(error.to_string()),
-        Ok(Reply::Markets { .. } | Reply::Risk { .. } | Reply::Executions { .. }) => {
+        Ok(
+            Reply::Markets { .. }
+            | Reply::Risk { .. }
+            | Reply::Executions { .. }
+            | Reply::RouterSent { .. },
+        ) => {
             unreachable!("status is answered with the strategies")
         }
         Err(_) => return Err("the runtime dropped the status".into()),

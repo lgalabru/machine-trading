@@ -212,6 +212,10 @@ pub enum Command {
     Remove { name: String },
     /// The kill switch: pause everything and cancel every order.
     Kill,
+    /// Swap through the configured external router, as a strategy its
+    /// policy allows (`crate::router`), through the same risk admission as
+    /// every send. Answers [`Reply::RouterSent`] once sent, not landed.
+    RouterSwap(Box<crate::router::RouterSwap>),
 }
 
 /// Which command a [`Command`] is, without its arguments: what the event
@@ -236,6 +240,7 @@ pub enum CommandKind {
     Upgrade,
     Remove,
     Kill,
+    RouterSwap,
 }
 
 impl Command {
@@ -258,6 +263,7 @@ impl Command {
             Command::Upgrade { .. } => CommandKind::Upgrade,
             Command::Remove { .. } => CommandKind::Remove,
             Command::Kill => CommandKind::Kill,
+            Command::RouterSwap(_) => CommandKind::RouterSwap,
         }
     }
 }
@@ -282,6 +288,7 @@ impl CommandKind {
             CommandKind::RiskRenewRun => "risk_renew_run",
             CommandKind::RiskEndRun => "risk_end_run",
             CommandKind::RiskHold => "risk_hold",
+            CommandKind::RouterSwap => "router_swap",
         }
     }
 
@@ -448,6 +455,10 @@ pub enum Reply {
     Ok {
         feed: FeedStatus,
         strategies: Vec<StrategyStatus>,
+    },
+    /// A router swap sent: its signature and the route's bounds.
+    RouterSent {
+        sent: crate::router::RouterSent,
     },
     /// The watched markets, for `markets`.
     Markets {
