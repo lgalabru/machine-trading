@@ -242,6 +242,46 @@ each cycle inside mtx.
   program as well is still refused. No prop-AMM decoder was added: their
   legs never name a watched pool, and none of their quote math is
   available to model them as cycle legs (see `specs/venues/propamm.md`).
+- 2026-12-11: **two hours live with disjoint legs and trigger landing
+  rates** (02:44–04:44 UTC, a fresh round-trip policy: input ≤0.1 SOL, profit
+  floor 50,000 lamports, bid 5% capped at 100,000, blockhash expiring in 2
+  blocks, 4 sends a minute).
+
+  | Measure | Count |
+  | --- | --- |
+  | Swaps through watched pools | 61,235 |
+  | Their outcomes reported by the host: landed / reverted | 20,868 / 39,910 |
+  | Refused: the trigger's kind lands under 50% | 38,540 |
+  | Refused: an unmodelled leg names a watched pool / unresolved accounts | 1,025 / 77 |
+  | Refused: the trigger's swap wouldn't execute on the pool's state | 1,594 |
+  | No cycle / under the floor | 19,102 / 16 |
+  | Cycles sent | 7 |
+  | Expired unlanded (no fee) / landed and reverted | 4 / 3 |
+
+  Two thirds of the swaps through watched pools are failing bot attempts;
+  priced as moves, they were the invented opportunities of the earlier runs.
+  The 7 cycles sent were on kinds landing 74–98%, every one PumpSwap or
+  Orca into DLMM, quoted at 0.2–2.0 million lamports gross. The three that
+  landed reverted because another arbitrageur took the same cycle first,
+  checked against the blocks:
+
+  - Trigger at position 13 of its block; a competitor directly behind it at
+    14 paid a 34.2 million-lamport priority fee; this cycle landed at 137
+    and its PumpSwap entry needed 0.34% more input than its maximum.
+  - Trigger at 247 of 263; the same competitor took the cycle at position
+    35 of the next block; this cycle landed at 167 of it, and its DLMM exit
+    returned under its minimum.
+  - Trigger at 188; two other arbitrageurs took the cycle at 222–233 of the
+    same block; this cycle landed a block later, its entry 4.7% over.
+
+  So the cycles now priced were real: someone profited from each, and the
+  winners paid fees up to 300 times this policy's cap. Net for the run was
+  −203,656 lamports, all failure fees.
+
+  One gap found: the reactive path's reservations carry no round-trip run,
+  so the policy's submissions and window don't bound it (only the per-minute
+  bound, the fee budgets and the mandate do); ending the wallet's run left
+  the strategy able to send, and it was paused by its operator instead.
 
 ### 2026-12-11: scanning for mispricings that persist
 
