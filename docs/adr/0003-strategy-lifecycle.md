@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-10
+Updated: 2026-12-11
 
 ## Scope and decision
 
@@ -312,8 +312,8 @@ part of the fee itself: reserved, capped by `transaction_fee_lamports_max` and
 settled as fee, so the payer's native movement is the network fee alone. A bundle that
 loses its auction never lands, so it has no receipt: the transport's expiry
 watch (`risk::expiry_watch`) proves it expired from finalized ancestry once
-its blockhash is past validity, and releases the reservation and the wallet
-lease without an operator. A failed proof is retried from the same end slot,
+its blockhash is past validity ([Blockhash lifetimes](#blockhash-lifetimes)),
+and releases the reservation and the wallet lease without an operator. A failed proof is retried from the same end slot,
 backing off in time only: a later end would move the scan away from the
 blockhash, past its 512-block reach, which is how the first version left a
 lost bundle to an operator after one transient RPC error. Without the watch, a
@@ -644,6 +644,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | --- | --- |
 | SDK and component host | [`kit`](../../crates/kit/src/lib.rs), [`host`](../../crates/runtime/src/host.rs) |
 | Live control and strategy hosting | [`control`](../../crates/core/src/control.rs), [`strategies`](../../crates/runtime/src/live/strategies.rs) |
+| Blockhash lifetimes | [`blockhash`](../../crates/core/src/blockhash.rs) (rule, lifetime), [`live::blockhash`](../../crates/runtime/src/live/blockhash.rs) (ring), [`ChainClient::blockhash_for`](../../crates/kit/src/chain/client.rs), [`GuardedChain`](../../crates/runtime/src/live/risk/transport.rs), [`expiry`](../../crates/kit/src/chain/expiry.rs), [`expiry_watch`](../../crates/runtime/src/live/risk/expiry_watch.rs) |
 | Pool reads on one bank | [`FreshReads`](../../crates/kit/src/chain/client.rs), [`pooldesk`](../../crates/runtime/src/live/pooldesk.rs) (`FreshComponentReads`), [`PoolSeat::reading`](../../crates/runtime/src/venue/amm.rs) |
 | Same-slot reactive round trips | [`reactive`](../../crates/core/src/reactive.rs) (spec), [`live::reactive`](../../crates/runtime/src/live/reactive/mod.rs) (`sightings`, `discovery`, `cycle`, `desk`) |
 | Pending intents | [`pending`](../../crates/core/src/pending.rs) (types), [`live::pending`](../../crates/runtime/src/live/pending/mod.rs), [`amm`](../../crates/runtime/src/live/pending/amm.rs), [`deshred`](../../crates/runtime/src/live/deshred.rs), [guide](../../specs/reference/pending-intents.md) |
@@ -699,8 +700,20 @@ tests (`cargo test -p mtx-runtime --features live --lib risk::tests`) release a
 never-landed reservation only after its blockhash expired and the proof's age
 is reached, never hold the authority, leave a landed or out-of-reach
 transaction pending, retry a failed proof from the same end while finalized
-slots race ahead, end a late watch's proof near the expiry, and leave five
-failed tries to an operator.
+slots race ahead, end a late watch's proof near the expiry, leave five
+failed tries to an operator, and release a reservation with a recorded last
+valid height as soon as the history endpoint finalizes that height.
+Blockhash lifetime tests: `cargo test -p mtx-core --lib blockhash` (the
+processing rule and each lifetime's target height for 2, 5 and 150 blocks),
+`cargo test -p mtx-kit --all-features expiry` (a proof ending exactly at the
+last valid height proves absence, one block short doesn't), `cargo test -p
+mtx-runtime --all-features --lib -- live::blockhash a_lifetime_signs
+a_send_is_not_broadcast` (ring selection, rooted only, younger never older on a
+gap, admission of a ring blockhash with its recorded expiry, the sender
+stopping past it), and `cargo test -p mtx-grader --test blockhash_lifetime` (on
+a surfnet, a near-expiry blockhash lands in time and is refused as
+`BlockhashNotFound` after; a surfnet keeps 150 blockhashes, one fewer than
+Agave accepts, so this checks expiry, not Agave's exact boundary).
 - `cargo test -p mtx-core results`: a setup swap counts as capital, a round trip's fee and tip in SOL, a reverted send as a failure cost, a lost bundle at no cost, leftover apart from trading, and drawdown on `net`.
 - `cargo test -p mtx-runtime --features live --lib a_funding_reservation`: a funding reservation keeps its role across a reopened journal; `-- settlement`: a pool strategy's drawdown in USD, and where its settlement asset comes from.
 

@@ -371,6 +371,18 @@ the code, a person reads the error. A code a newer runtime adds reads as
   exact-input mode, DLMM's exact-input `swap2`), so an Orca pool can only be
   an entry, and DLMM, which swaps exact input only, only an exit. A DAMM v2
   partial-fill swap and PumpSwap's exact-quote-in buy as an exit are refused.
+- `pools.roundtrip.blockhash` and `pools.reactive.blockhash` (`latest`):
+  which recent blockhash a round trip or a reactive cycle is signed on, and
+  so how long it may land
+  ([ADR 0003](../../docs/adr/0003-strategy-lifecycle.md#blockhash-lifetimes)):
+  `{"kind": "latest"}`, about 150 blocks; `{"kind": "expires_within",
+  "blocks": 2}`, landable only in the next 2 to 150 blocks after the newest
+  the runtime has seen; or `{"kind": "expires_by", "block_height": N}`. A
+  lifetime other than `latest` picks a rooted block from the runtime's
+  ring of produced blocks (the plugin's block notifications), refuses the
+  send when none fits rather than signing on the newest, and records the
+  transaction's `last_valid_block_height`; the TPU sender stops broadcasting
+  past it.
 - `pools.reactive` (none), with a `roundtrip` profile settling in WSOL:
   discover pools pairing WSOL with long-tail tokens and send same-slot round
   trips through them (`docs/adr/0003-strategy-lifecycle.md`, *Same-slot

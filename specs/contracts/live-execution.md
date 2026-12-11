@@ -342,21 +342,30 @@ strategy's guarded transport therefore runs an expiry watch
 
 1. While the finalized bank still accepts a pending reservation's recent
    blockhash, the transaction may land and nothing is concluded.
-2. Once it doesn't, the watch notes the finalized slot, then waits 200 more
-   finalized slots.
-3. It scans the finalized chain from the newest finalized block back to the
-   blockhash's block through the configured history endpoint, the same proof
-   an operator's recovery makes. A complete chain without the signature
-   releases the reservation and records `expiry_proof`; the execution becomes
-   `expired`. The signature in any block leaves it to the receipt. Anything
-   else (an incomplete chain, an endpoint failure, a blockhash past the scan's
-   512 blocks, as after a long downtime) is tried again 50 slots later, and
-   after three tries left pending for an operator, logged once. Block reads
-   are paced at ten a second, for a shared history endpoint.
+2. Once it doesn't, the watch notes the finalized slot and picks the proof's
+   end. A reservation that recorded its `last_valid_block_height` (see
+   [Durable execution observations](#durable-execution-observations)) ends on
+   the history endpoint's newest finalized block once that block is at or
+   past the height: every block that could include the transaction is then
+   finalized. Without the height, the watch waits 32 finalized slots, for a
+   history endpoint trailing the node, and ends on the newest finalized
+   block (or, after a long stall, the first produced block after the wait).
+3. It scans the finalized chain from that end back to the blockhash's block
+   through the configured history endpoint, the same proof an operator's
+   recovery makes. A complete chain without the signature releases the
+   reservation and records `expiry_proof`; the execution becomes `expired`.
+   The signature in any block leaves it to the receipt. Anything else (an
+   incomplete chain, an endpoint failure, a blockhash past the scan's 512
+   blocks, as after a long downtime) is tried again from the same end after
+   15 seconds, and after five tries left pending for an operator, logged
+   once. Block reads are paced at ten a second, for a shared history
+   endpoint.
 
 The watch needs no hold: only a complete proof releases anything. A wallet
-whose transaction never landed is therefore blocked for about 150 blocks of
-blockhash validity, 200 slots, and the scan: roughly four minutes.
+whose transaction never landed is blocked for the rest of its blockhash's
+validity (up to about 150 blocks, or a few with a short
+[blockhash lifetime](../../docs/adr/0003-strategy-lifecycle.md#blockhash-lifetimes)),
+the history endpoint's finalization lag, and the scan of about 151 blocks.
 
 ### Explicit nonlanding recovery
 
@@ -366,9 +375,12 @@ supplies finalized signature-only blocks; callers cannot supply their own proof.
 Any gap, inconsistent ancestry, observed signature, insufficient age, unsupported
 reservation or concurrent sequence change returns an error without releasing the
 reservation. The proof scans back from `end_slot` to the blockhash's block, at
-most 512 blocks and at least 300: choose an `end_slot` that many blocks after
-the transaction was signed, not the current tip, for a transaction older than
-that. The operation has a 180-second deadline and runs on its own task, so
+most 512 blocks and at least 151: a transaction signed on the blockhash of the
+block at height `h` can land only in blocks `h + 1` through `h + 151`
+(`mtx_core::blockhash::last_valid_block_height`), so an `end_slot` at or past
+the reservation's `last_valid_block_height` covers every block that could
+include it. For a transaction older than 512 blocks, choose an `end_slot`
+between those bounds, not the current tip. The operation has a 180-second deadline and runs on its own task, so
 strategies keep stepping meanwhile; it answers with `risk_status` on success.
 Clients should allow a slightly longer response timeout and inspect
 `risk_status` after disconnects. A connection over the control socket's
@@ -392,7 +404,13 @@ this is a recovery feed, not an exhaustive transport-attempt audit log.
 A reservation is `admitted`. Transport acceptance is `submitted`, never proof
 of landing. An uncertain transport result is `unconfirmed`. Finalized receipts
 produce `finalized` or `finalized_failed`, with slot, network fee and bounded
-error text. `expired` requires the existing finalized nonlanding proof.
+error text. `last_valid_block_height`, when present, is the last block height
+that can include the transaction (`mtx_core::blockhash`): taken from the
+runtime's blockhash ring for a send with a
+[blockhash lifetime](../../docs/adr/0003-strategy-lifecycle.md#blockhash-lifetimes),
+or one past RPC's `lastValidBlockHeight` for a quoted blockhash (RPC reports
+the frozen bank's view, one block short of what the processing bank accepts).
+Past it the transaction can't land. `expired` requires the existing finalized nonlanding proof.
 `settled_unclassified` preserves older fee-only evidence without inventing
 success. Missing historical timestamps stay absent.
 
