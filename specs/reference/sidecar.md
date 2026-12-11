@@ -415,7 +415,10 @@ the code, a person reads the error. A code a newer runtime adds reads as
   which quote the fee. A cycle may open on any venue: with an exact output
   where the venue buys one, otherwise (DLMM, or DAMM v2 on a transfer-fee
   mint) with an exact WSOL input. `evidence_only` (false): decide and log every candidate and send none;
-  the desk then also evaluates while its strategy is paused. `bridges` (none, at most 2): pools
+  the desk then also evaluates while its strategy is paused, and the whole
+  strategy sends nothing: its component's orders are refused before
+  signing ("evidence only: the strategy sends nothing"), so it can run to
+  collect evidence with no risk admission at all. `bridges` (none, at most 2): pools
   pairing WSOL with a bridge token, such as `"orca:amm:<SOL/USDC pool>"`;
   a watched token's pools paired with a bridge token then join three-pool
   cycles, WSOL → token → bridge → WSOL and the reverse, every hop an exact
