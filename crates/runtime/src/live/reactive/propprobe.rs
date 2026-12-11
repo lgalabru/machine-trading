@@ -36,6 +36,11 @@ const RESPONSE_BYTES_MAX: usize = 256 * 1024;
 /// The sell leg sells slightly less than the buy is quoted to return, so a
 /// buy that returns a little less at the bank still covers it: 2 bp.
 const SELL_MARGIN_BPS: u64 = 2;
+/// The slippage a leg's router minimum allows, in bps: with none, a leg
+/// that returns a hair less at the bank than the router quoted fails on the
+/// router's own minimum, and the probe learns nothing. The result is read
+/// from the settlement balance, so the minimum only has to let it run.
+const LEG_SLIPPAGE_BPS: u32 = 100;
 /// Instructions taken from one leg at most: a router leg is a few setup
 /// instructions and one swap.
 const LEG_INSTRUCTIONS_MAX: usize = 8;
@@ -291,7 +296,7 @@ async fn quote(
     venues: &[String],
 ) -> Result<Value, String> {
     let url = format!(
-        "{base}/quote?inputMint={input}&outputMint={output}&amount={amount}&slippageBps=0&onlyDirectRoutes=true&dexes={}",
+        "{base}/quote?inputMint={input}&outputMint={output}&amount={amount}&slippageBps={LEG_SLIPPAGE_BPS}&onlyDirectRoutes=true&dexes={}",
         venues.join(",").replace(' ', "%20")
     );
     let value = get_json(http.get(url)).await?;
@@ -392,6 +397,10 @@ async fn get_json(request: reqwest::RequestBuilder) -> Result<Value, String> {
         .map_err(|_| "the router didn't answer".to_string())?;
     if response.status().as_u16() == 429 {
         return Err("the router's rate limit".into());
+    }
+    // The router answers 400 for a pair it has no route for.
+    if response.status().as_u16() == 400 {
+        return Err("no direct route through those venues".into());
     }
     if !response.status().is_success() {
         return Err(format!(
