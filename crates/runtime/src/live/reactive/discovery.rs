@@ -237,8 +237,9 @@ impl Watchlist {
             self.states
                 .insert(account, (pool.address, pool.program.id()));
         }
+        // Bridge pools' states are kept too, before and outside `pools`.
         assert!(
-            self.states.len() <= 3 * self.pools.len(),
+            self.states.len() <= 3 * (self.pools.len() + mtx_core::reactive::BRIDGES_MAX),
             "three state accounts a pool at most"
         );
     }
@@ -835,6 +836,19 @@ mod tests {
         let mut one = spec();
         one.venues = vec!["meteora-dlmm".into()];
         assert_eq!(programs(&one)[0].bytes_min, dlmm::LB_PAIR_BYTES);
+    }
+
+    #[tokio::test]
+    async fn a_bridge_pool_is_accepted_before_any_token_is_watched() {
+        let (chain, instrument) = pumpswap_chain();
+        let pool = Pool::read(&*chain, &instrument).await.expect("pool");
+        let discovery = Discovery::new(spec(), WSOL, Arc::new(Recorded::default()))
+            .with_bridges(vec![pool.clone()])
+            .expect("a pool pairing the settlement token bridges");
+        let list = discovery.list();
+        let list = list.read().unwrap();
+        assert_eq!(list.bridges().len(), 1);
+        assert_eq!(list.writer_of_state(&pool.address), Some(pool.program.id()));
     }
 
     #[tokio::test]
