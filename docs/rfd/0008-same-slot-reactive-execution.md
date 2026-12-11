@@ -380,3 +380,37 @@ state, not a pricing error: no quote mismatch was found. Hence
 remaining work is policy: lookup tables for three-pool routes, more than
 one unresolved transaction per wallet, and a bid that wins inclusion
 behind BAM leaders.
+
+### 2026-12-11: what a bid buys behind BAM leaders, and lookup tables
+
+Five of six reactive or scan sends that expired without landing on
+2026-12-11 had BAM leaders, with bids of 260–28,000 lamports. A BAM
+validator's gossip TPU is its BAM node (RFD 0002), so a QUIC send to the
+leader's advertised TPU does reach the node that sequences its block; it
+isn't dropped. BAM ranks by reward per compute unit (tips plus priority
+fees, [bam.dev DBI](https://bam.dev/docs/bam/dbi/)), and each cycle asked
+for each kit's worst-case compute: an Orca leg alone requested the whole
+1,400,000-unit ceiling. A 28,000-lamport bid over 1.4M requested units is
+0.02 lamports a unit, ranked behind anything bidding for what it uses.
+
+Changes:
+
+- **Round-trip compute budgets** (`Program::round_trip_compute_unit_limit`):
+  each leg requests the 99th percentile of mainnet arbitrage transactions
+  through its venue, measured over 200,000 successful multi-swap
+  transactions (Orca 200k, Raydium CLMM 250k, PumpSwap 100k, DLMM 150k,
+  DAMM v2 100k), plus the 40k overhead. An Orca and DLMM cycle asks for
+  390k instead of 1.4M, so the same bid ranks about 3.6 times higher.
+- **A progressive bid** (`reactive.bid_curve`): the surplus above a
+  threshold is bid at a steeper share. Winners of contested cycles paid
+  17–34M lamports in priority fees; a flat 5% capped at 100,000 can't
+  compete for large ones, while a steeper share on small ones loses money
+  (RFD 0013's evidence on a studied bot that bid 61–66% on small trades).
+- **Address lookup tables:** three-pool routes of 1,397–1,537 bytes were
+  refused before sending. `mtx lookup-table create|extend` makes a table
+  owned by the wallet, bounded by its own cost limit.
+
+Still open: whether BAM nodes give plain QUIC sends the same treatment as
+Direct Bundle Ingest submissions at equal reward per unit, and whether a
+leg exceeding its budget fails on compute often enough to matter (each
+such failure is a cheap revert counted in failure costs).

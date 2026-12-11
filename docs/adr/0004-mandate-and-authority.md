@@ -35,6 +35,12 @@ fees. Receipt uncertainty retains the reservation. The
 [strategy lifecycle](0003-strategy-lifecycle.md) owns operational recovery and
 explains why a restart cannot replenish budgets.
 
+Raising `transaction_fee_lamports_max` (for example so a large opportunity
+can bid in proportion) also needs `exit_reserve.fee_lamports` to cover the
+reserved exit slots at the new ceiling: the migration is refused otherwise
+("exit fee reserve must cover reserved slots at the transaction ceiling"),
+because an exit must still fit after ordinary sends have used the rest.
+
 ### How many sends a wallet may have unresolved
 
 A wallet's fee reservation is also its lease. By default a wallet has one
