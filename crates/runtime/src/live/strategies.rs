@@ -4661,6 +4661,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&directory).unwrap();
         let config = mtx_core::risk::FeeRiskConfig {
+            wallet_pending_max: Default::default(),
             exit_reserve: None,
             state: directory.join("risk.json"),
             portfolio_fee_lamports: 10,
@@ -5298,6 +5299,7 @@ mod tests {
         let mut manager = running(&[("synthetic", true)]);
         manager.strategies.get_mut("synthetic").unwrap().spec.shadow = false;
         let config = mtx_core::risk::FeeRiskConfig {
+            wallet_pending_max: Default::default(),
             state: manager.config.state.with_file_name("risk.json"),
             portfolio_fee_lamports: 10,
             transaction_fee_lamports_max: 1,
@@ -5320,6 +5322,7 @@ mod tests {
     async fn live_breach_hold_survives_without_a_lifecycle_save() {
         let manager = running(&[("synthetic", true)]);
         let config = mtx_core::risk::FeeRiskConfig {
+            wallet_pending_max: Default::default(),
             state: manager.config.state.with_file_name("breach-risk.json"),
             portfolio_fee_lamports: 10,
             transaction_fee_lamports_max: 1,

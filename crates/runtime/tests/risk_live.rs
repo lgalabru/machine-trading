@@ -240,6 +240,7 @@ async fn guarded_tpu_submission_uses_the_same_durable_authority() {
 
 fn fee_config(validator: &Validator, payer: &Keypair, fee: u64) -> FeeRiskConfig {
     FeeRiskConfig {
+        wallet_pending_max: Default::default(),
         state: validator.directory.join("risk.json"),
         portfolio_fee_lamports: fee,
         transaction_fee_lamports_max: fee,

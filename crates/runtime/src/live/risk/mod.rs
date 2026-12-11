@@ -73,6 +73,15 @@ fn validate_config(config: &Config) -> Result<(), String> {
             .parse::<Pubkey>()
             .map_err(|_| "invalid risk wallet")?;
     }
+    for (wallet, bound) in &config.wallet_pending_max {
+        if !config.wallets.contains_key(wallet) {
+            return Err("a pending bound names a wallet without a fee scope".into());
+        }
+        if *bound == 0 || *bound > mtx_core::risk::WALLET_PENDING_MAX || *bound > config.pending_max
+        {
+            return Err("a wallet's pending bound must be within 1..=8 and the authority's".into());
+        }
+    }
     exits::validate(config)?;
     Ok(())
 }
@@ -334,9 +343,14 @@ impl Authority {
         if self.serial_wallets.contains_key(wallet)
             || self.state.roundtrip_runs.contains_key(&wallet.to_string())
         {
-            // The durable fee reservation is also an exclusive wallet lease.
-            // Every transport shares this lock; unknown outcomes keep the lease.
-            self.check_setup_pending(&wallet.to_string(), None)?;
+            // The durable fee reservation is also the wallet's lease, shared
+            // by every transport through this lock: up to its pending bound,
+            // each one holding its worst-case input, and unknown outcomes keep
+            // theirs.
+            let unresolved = self.check_trading_pending(&wallet.to_string())?;
+            if unresolved > 0 {
+                self.check_concurrent_input(*wallet, unresolved)?;
+            }
         }
         let identity = identity.into();
         self.state.preflight(

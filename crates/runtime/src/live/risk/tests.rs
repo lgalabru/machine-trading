@@ -18,6 +18,7 @@ pub(super) fn config() -> Config {
     ));
     std::fs::create_dir_all(&directory).unwrap();
     Config {
+        wallet_pending_max: Default::default(),
         state: directory.join("ledger.json"),
         portfolio_fee_lamports: 10,
         transaction_fee_lamports_max: 10,
@@ -2417,4 +2418,189 @@ fn a_funding_reservation_is_recorded_as_funding_and_survives_reopening() {
     );
     assert_eq!((results.funding, results.pending), (1, 1));
     assert_eq!((results.trading, results.capital), (0, 0));
+}
+
+mod overlapping_sends {
+    //! A wallet with a pending bound above one: each unresolved send holds
+    //! its round trip's whole input, so overlapping sends never count the
+    //! same tokens, and each settles on its own.
+    use mtx_core::risk::accounting::{InventorySnapshot, TokenHolding};
+    use mtx_kit::{
+        protocols::USDC_MINT,
+        token::{TOKEN_PROGRAM_ID, associated_token_address},
+    };
+
+    use super::*;
+
+    const INPUT: u64 = 100;
+
+    fn policy() -> mtx_core::roundtrip::Policy {
+        mtx_core::roundtrip::Policy {
+            lookup_tables: vec![],
+            submissions_max: 10,
+            duration_ms_max: 60_000,
+            input_atoms_max: INPUT,
+            cost_atoms_max: 2,
+            profit_atoms_min: 1,
+            quote_age_ms_max: 1000,
+            settlement_mint: None,
+            intermediate_mint: None,
+            blockhash: Default::default(),
+        }
+    }
+
+    fn overlapping(bound: u32) -> Config {
+        let mut config = config();
+        config.portfolio_fee_lamports = 100;
+        config.wallets = [(Pubkey::default().to_string(), 100)].into();
+        config.strategies = [("first".into(), 100)].into();
+        config.wallet_pending_max = [(Pubkey::default().to_string(), bound)].into();
+        config
+    }
+
+    fn holdings(authority: &mut Authority, usdc: u64) {
+        let wallet = Pubkey::default();
+        let tokens = [super::super::super::roundtrip::WRAPPED_SOL_MINT, USDC_MINT]
+            .map(|mint| TokenHolding {
+                account: associated_token_address(&wallet, &mint, &TOKEN_PROGRAM_ID).to_string(),
+                mint: mint.to_string(),
+                atoms: if mint == USDC_MINT { usdc } else { 1_000 },
+                frozen: false,
+                native_backing_and_rent_lamports: 0,
+            })
+            .to_vec();
+        authority.record_inventory(
+            wallet,
+            Ok(InventorySnapshot {
+                owner: wallet.to_string(),
+                slot: 10,
+                native_lamports: 1_000,
+                tokens,
+            }),
+        );
+    }
+
+    fn send(authority: &mut Authority, digest: u8) -> Result<Signature, String> {
+        let sent = signature();
+        authority.reserve("first", &Pubkey::default(), sent, [digest; 32], 5, 1_000)?;
+        Ok(sent)
+    }
+
+    fn now() -> u64 {
+        super::super::super::roundtrip::now_ms().unwrap()
+    }
+
+    #[test]
+    fn overlapping_sends_reserve_their_input_up_to_the_bound() {
+        let authority = Authority::open(overlapping(2)).unwrap();
+        let mut ledger = authority.lock().unwrap();
+        ledger
+            .serialize_wallet(Pubkey::default(), policy())
+            .unwrap();
+        holdings(&mut ledger, 250);
+        send(&mut ledger, 1).unwrap();
+        // The first send's whole input is no longer available to quote.
+        assert_eq!(
+            ledger.pool_inventory(Pubkey::default(), now()).unwrap()[1],
+            150
+        );
+        assert_eq!(
+            ledger
+                .inventory_balance(Pubkey::default(), USDC_MINT, now())
+                .unwrap(),
+            150
+        );
+        send(&mut ledger, 2).unwrap();
+        assert_eq!(
+            ledger.pool_inventory(Pubkey::default(), now()).unwrap()[1],
+            50
+        );
+        let refused = send(&mut ledger, 3).unwrap_err();
+        assert!(refused.contains("its bound is 2"), "{refused}");
+        assert_eq!(ledger.state.portfolio.pending_count(), 2);
+    }
+
+    #[test]
+    fn a_send_whose_input_overlaps_anothers_is_refused() {
+        let authority = Authority::open(overlapping(2)).unwrap();
+        let mut ledger = authority.lock().unwrap();
+        ledger
+            .serialize_wallet(Pubkey::default(), policy())
+            .unwrap();
+        holdings(&mut ledger, 150);
+        send(&mut ledger, 1).unwrap();
+        // Two sends need 200; the wallet holds 150.
+        let refused = send(&mut ledger, 2).unwrap_err();
+        assert!(refused.contains("need 200 input atoms"), "{refused}");
+        assert_eq!(ledger.state.portfolio.pending_count(), 1);
+    }
+
+    #[test]
+    fn one_is_the_default_and_keeps_the_old_refusal() {
+        let mut config = overlapping(1);
+        config.wallet_pending_max.clear();
+        let authority = Authority::open(config).unwrap();
+        let mut ledger = authority.lock().unwrap();
+        ledger
+            .serialize_wallet(Pubkey::default(), policy())
+            .unwrap();
+        holdings(&mut ledger, 1_000);
+        send(&mut ledger, 1).unwrap();
+        assert_eq!(
+            send(&mut ledger, 2).unwrap_err(),
+            "setup wallet has another unresolved transaction"
+        );
+        assert!(ledger.pool_inventory(Pubkey::default(), now()).is_err());
+    }
+
+    #[test]
+    fn overlapping_sends_settle_out_of_order_and_survive_a_restart() {
+        let config = overlapping(3);
+        let authority = Authority::open(config.clone()).unwrap();
+        let (first, second, third) = {
+            let mut ledger = authority.lock().unwrap();
+            ledger
+                .serialize_wallet(Pubkey::default(), policy())
+                .unwrap();
+            holdings(&mut ledger, 1_000);
+            (
+                send(&mut ledger, 1).unwrap(),
+                send(&mut ledger, 2).unwrap(),
+                send(&mut ledger, 3).unwrap(),
+            )
+        };
+        drop(authority);
+        // All three come back unresolved, each still holding its input.
+        let authority = Authority::open(config).unwrap();
+        let mut ledger = authority.lock().unwrap();
+        holdings(&mut ledger, 1_000);
+        assert_eq!(ledger.state.portfolio.pending_count(), 3);
+        assert_eq!(
+            ledger.pool_inventory(Pubkey::default(), now()).unwrap()[1],
+            700
+        );
+        ledger.reconcile(third, 4).unwrap();
+        ledger.reconcile(first, 5).unwrap();
+        assert_eq!(
+            ledger.pool_inventory(Pubkey::default(), now()).unwrap()[1],
+            900
+        );
+        ledger.reconcile(second, 3).unwrap();
+        assert_eq!(ledger.state.portfolio.pending_count(), 0);
+        assert_eq!(ledger.state.portfolio.budget().committed, 12);
+        assert_eq!(
+            ledger.pool_inventory(Pubkey::default(), now()).unwrap()[1],
+            1_000
+        );
+    }
+
+    #[test]
+    fn a_bound_must_name_a_funded_wallet_within_its_limit() {
+        let mut config = overlapping(9);
+        assert!(validate_config(&config).is_err());
+        config.wallet_pending_max = [(Pubkey::new_unique().to_string(), 2)].into();
+        assert!(validate_config(&config).is_err());
+        config.wallet_pending_max = [(Pubkey::default().to_string(), 2)].into();
+        validate_config(&config).unwrap();
+    }
 }

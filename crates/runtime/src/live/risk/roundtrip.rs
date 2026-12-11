@@ -108,6 +108,13 @@ impl Run {
     }
 }
 
+impl Run {
+    /// The limits the run was admitted under.
+    pub(super) fn policy(&self) -> &Policy {
+        &self.policy
+    }
+}
+
 impl Authority {
     pub fn serialize_wallet(&mut self, wallet: Pubkey, policy: Policy) -> Result<(), String> {
         policy.validate()?;

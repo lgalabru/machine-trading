@@ -12,6 +12,11 @@ use serde::{Deserialize, Serialize};
 /// Maximum outstanding reservations, bounding memory and admission work.
 /// 4,096 covers bursts while refusing an indefinitely stalled transport.
 pub const PENDING_MAX: u32 = 4_096;
+/// The most unresolved transactions one wallet may have at once, whatever its
+/// configuration. Each holds its worst-case input until a receipt or an
+/// expiry proof settles it; a handful covers a desk sending a few times a
+/// slot while lost sends take seconds to resolve.
+pub const WALLET_PENDING_MAX: u32 = 8;
 
 /// Private judgment over a caller-defined immutable snapshot.
 ///
@@ -37,6 +42,11 @@ pub struct FeeRiskConfig {
     pub exit_reserve: Option<ExitReserve>,
     pub wallets: std::collections::BTreeMap<String, u64>,
     pub strategies: std::collections::BTreeMap<String, u64>,
+    /// How many unresolved transactions a wallet may have at once, by
+    /// wallet: 1..=[`WALLET_PENDING_MAX`]. A wallet absent here has one,
+    /// so each send waits for the previous one's receipt or expiry.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub wallet_pending_max: std::collections::BTreeMap<String, u32>,
 }
 
 /// Headroom ordinary orders cannot consume. The same floor applies to each

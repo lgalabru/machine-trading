@@ -48,6 +48,7 @@ async fn deployment_acquires_exact_inventory_once_and_survives_restart() {
         .unwrap();
     let _: serde_json::Value = client.rpc().send(RpcRequest::Custom { method: "surfnet_setTokenAccount" }, serde_json::json!([owner.to_string(),USDC_MINT.to_string(),{"amount":100_000_000u64},TOKEN_PROGRAM_ID.to_string()])).await.unwrap();
     let authority = Authority::open(FeeRiskConfig {
+        wallet_pending_max: Default::default(),
         state: directory.join("risk.json"),
         portfolio_fee_lamports: 1_000_000,
         transaction_fee_lamports_max: 100_000,

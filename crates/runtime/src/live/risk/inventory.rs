@@ -67,7 +67,7 @@ impl Authority {
             token::{TOKEN_PROGRAM_ID, associated_token_address},
         };
         let key = wallet.to_string();
-        self.check_setup_pending(&key, None)?;
+        self.check_reading_pending(&key)?;
         let status = self
             .inventory_status
             .get(&key)
@@ -99,6 +99,13 @@ impl Authority {
             }
             amounts[index] = token.atoms;
         }
+        if let Some((reserved_mint, reserved)) = self.reserved_input(wallet)? {
+            for (index, mint) in mints.iter().enumerate() {
+                if *mint == reserved_mint {
+                    amounts[index] = amounts[index].saturating_sub(reserved);
+                }
+            }
+        }
         Ok(amounts)
     }
 
@@ -110,8 +117,19 @@ impl Authority {
         mint: Pubkey,
         now_ms: u64,
     ) -> Result<u64, String> {
+        self.check_reading_pending(&wallet.to_string())?;
+        let amount = self.observed_balance(wallet, mint, now_ms)?;
+        match self.reserved_input(wallet)? {
+            Some((reserved_mint, reserved)) if reserved_mint == mint => {
+                Ok(amount.saturating_sub(reserved))
+            }
+            _ => Ok(amount),
+        }
+    }
+
+    /// A mint's finalized holding, before what unresolved sends may spend.
+    fn observed_balance(&self, wallet: Pubkey, mint: Pubkey, now_ms: u64) -> Result<u64, String> {
         let key = wallet.to_string();
-        self.check_setup_pending(&key, None)?;
         let status = self
             .inventory_status
             .get(&key)
@@ -169,6 +187,111 @@ impl Authority {
             || self.state.strategies[strategy].is_held()
         {
             return Err("setup is held by risk authority".into());
+        }
+        Ok(())
+    }
+
+    /// How many unresolved transactions `wallet` may have at once. An
+    /// inventory-cycle wallet keeps one: its receipts settle a cost basis in
+    /// order.
+    fn wallet_pending_bound(&self, wallet: &str) -> usize {
+        if self.state.cycles.contains_key(wallet) {
+            return 1;
+        }
+        let bound = self
+            .state
+            .config
+            .wallet_pending_max
+            .get(wallet)
+            .copied()
+            .unwrap_or(1);
+        assert!((1..=mtx_core::risk::WALLET_PENDING_MAX).contains(&bound));
+        bound as usize
+    }
+
+    fn unresolved_count(&self, wallet: &str) -> usize {
+        self.state
+            .records
+            .values()
+            .filter(|record| record.wallet == wallet && record.fee_paid_lamports.is_none())
+            .count()
+    }
+
+    /// Trading sends may overlap up to the wallet's pending bound: the count
+    /// already unresolved, or why one more can't start.
+    pub fn check_trading_pending(&self, wallet: &str) -> Result<usize, String> {
+        let unresolved = self.unresolved_count(wallet);
+        let bound = self.wallet_pending_bound(wallet);
+        if unresolved < bound {
+            return Ok(unresolved);
+        }
+        if bound == 1 {
+            return Err("setup wallet has another unresolved transaction".into());
+        }
+        Err(format!(
+            "wallet has {unresolved} unresolved transactions, its bound is {bound}"
+        ))
+    }
+
+    /// A read of what a wallet can spend. With one send allowed, it waits
+    /// for that send to resolve, as it always has; with more, it answers
+    /// net of what the unresolved ones may still spend.
+    fn check_reading_pending(&self, wallet: &str) -> Result<(), String> {
+        if self.wallet_pending_bound(wallet) == 1 && self.unresolved_count(wallet) > 0 {
+            return Err("setup wallet has another unresolved transaction".into());
+        }
+        Ok(())
+    }
+
+    /// What every unresolved send of a round-trip wallet may still spend,
+    /// at worst: its policy's whole input each, in the settlement mint.
+    fn reserved_input(&self, wallet: Pubkey) -> Result<Option<(Pubkey, u64)>, String> {
+        let unresolved = self.unresolved_count(&wallet.to_string());
+        if unresolved == 0 {
+            return Ok(None);
+        }
+        let Some(policy) = self.roundtrip_policy(wallet) else {
+            return Ok(None);
+        };
+        let reserved = policy
+            .input_atoms_max
+            .checked_mul(unresolved as u64)
+            .ok_or("reserved input overflow")?;
+        Ok(Some((settlement_mint(policy)?, reserved)))
+    }
+
+    /// The wallet's round-trip limits: registered by its strategy, or kept
+    /// with its run across a restart.
+    fn roundtrip_policy(&self, wallet: Pubkey) -> Option<&mtx_core::roundtrip::Policy> {
+        self.serial_wallets.get(&wallet).or_else(|| {
+            self.state
+                .roundtrip_runs
+                .get(&wallet.to_string())
+                .map(super::roundtrip::Run::policy)
+        })
+    }
+
+    /// A send that overlaps `unresolved` others must find its own worst-case
+    /// input on top of theirs, so two sends never count the same tokens.
+    pub(super) fn check_concurrent_input(
+        &self,
+        wallet: Pubkey,
+        unresolved: usize,
+    ) -> Result<(), String> {
+        assert!(unresolved > 0);
+        let policy = self
+            .roundtrip_policy(wallet)
+            .ok_or("overlapping sends need a round trip's input bound")?;
+        let mint = settlement_mint(policy)?;
+        let needed = policy
+            .input_atoms_max
+            .checked_mul(unresolved as u64 + 1)
+            .ok_or("reserved input overflow")?;
+        let observed = self.observed_balance(wallet, mint, super::super::roundtrip::now_ms()?)?;
+        if observed < needed {
+            return Err(format!(
+                "overlapping sends need {needed} input atoms, the wallet holds {observed}"
+            ));
         }
         Ok(())
     }
@@ -661,5 +784,16 @@ mod cycle_tests {
                 .inventory_admission(wallet, "first", &transaction, [4; 32], 100, now)
                 .is_err()
         );
+    }
+}
+
+/// The token a round trip starts and ends in: its pair's settlement mint,
+/// or USDC for the first profile.
+fn settlement_mint(policy: &mtx_core::roundtrip::Policy) -> Result<Pubkey, String> {
+    match &policy.settlement_mint {
+        Some(mint) => mint
+            .parse()
+            .map_err(|_| "round trip settlement mint is not an address".into()),
+        None => Ok(mtx_kit::protocols::USDC_MINT),
     }
 }

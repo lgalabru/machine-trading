@@ -126,6 +126,7 @@ fn unload(rpc: &RpcClient, name: &str) {
 /// can cover 50 maximum-fee sends, including two reserved host exits.
 fn risk_config(dir: &Path, wallet: solana_pubkey::Pubkey) -> mtx_core::risk::FeeRiskConfig {
     mtx_core::risk::FeeRiskConfig {
+        wallet_pending_max: Default::default(),
         state: dir.join("risk.json"),
         portfolio_fee_lamports: 100_000_000,
         transaction_fee_lamports_max: 1_000_000,

@@ -362,4 +362,88 @@ mod tests {
         );
         assert_eq!(authority.status().unwrap().portfolio.reserved_lamports, 0);
     }
+
+    #[test]
+    fn one_overlapping_send_expires_while_another_lands() {
+        use mtx_core::risk::accounting::{InventorySnapshot, TokenHolding};
+        use mtx_kit::{
+            protocols::USDC_MINT,
+            token::{TOKEN_PROGRAM_ID, associated_token_address},
+        };
+        let wallet = solana_pubkey::Pubkey::default();
+        let mut config = config();
+        config.portfolio_fee_lamports = 100;
+        config.wallets = [(wallet.to_string(), 100)].into();
+        config.strategies = [("first".into(), 100)].into();
+        config.wallet_pending_max = [(wallet.to_string(), 2)].into();
+        let authority = Authority::open(config).unwrap();
+        let mut authority = authority.lock().unwrap();
+        authority
+            .serialize_wallet(
+                wallet,
+                mtx_core::roundtrip::Policy {
+                    lookup_tables: vec![],
+                    submissions_max: 10,
+                    duration_ms_max: 60_000,
+                    input_atoms_max: 100,
+                    cost_atoms_max: 2,
+                    profit_atoms_min: 1,
+                    quote_age_ms_max: 1000,
+                    settlement_mint: None,
+                    intermediate_mint: None,
+                    blockhash: Default::default(),
+                },
+            )
+            .unwrap();
+        let tokens = [super::super::super::roundtrip::WRAPPED_SOL_MINT, USDC_MINT]
+            .map(|mint| TokenHolding {
+                account: associated_token_address(&wallet, &mint, &TOKEN_PROGRAM_ID).to_string(),
+                mint: mint.to_string(),
+                atoms: 500,
+                frozen: false,
+                native_backing_and_rent_lamports: 0,
+            })
+            .to_vec();
+        authority.record_inventory(
+            wallet,
+            Ok(InventorySnapshot {
+                owner: wallet.to_string(),
+                slot: 10,
+                native_lamports: 1_000,
+                tokens,
+            }),
+        );
+        let blockhash = Hash::new_from_array([9; 32]);
+        let [lost, landed] = [Signature::from([1; 64]), Signature::from([2; 64])];
+        for (signature, digest) in [(lost, 1), (landed, 2)] {
+            authority
+                .reserve(
+                    "first",
+                    &wallet,
+                    signature,
+                    TransactionIdentity {
+                        digest: [digest; 32],
+                        blockhash: Some(blockhash),
+                        purpose: super::super::exits::Purpose::Orders,
+                        role: mtx_core::execution::Role::Trade,
+                        last_valid_block_height: None,
+                    },
+                    7,
+                    1_000,
+                )
+                .unwrap();
+        }
+        assert_eq!(authority.state.portfolio.pending_count(), 2);
+        authority.expire_proven(proof(lost, blockhash)).unwrap();
+        assert_eq!(authority.state.portfolio.pending_count(), 1);
+        authority.reconcile(landed, 5).unwrap();
+        assert_eq!(authority.state.portfolio.pending_count(), 0);
+        // Only the landed send paid; the lost one released its whole fee.
+        assert_eq!(authority.state.portfolio.budget().committed, 5);
+        assert_eq!(
+            authority.state.records[&lost.to_string()].fee_paid_lamports,
+            Some(0)
+        );
+        authority.state.validate(&authority.state.config).unwrap();
+    }
 }

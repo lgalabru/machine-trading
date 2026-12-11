@@ -345,6 +345,7 @@ async fn funded_usdc_roundtrip_preserves_intermediate_and_increases_settlement()
     let directory = std::env::temp_dir().join(format!("roundtrip-fork-{}", trader.pubkey()));
     std::fs::create_dir_all(&directory).unwrap();
     let authority = risk::Authority::open(mtx_core::risk::FeeRiskConfig {
+        wallet_pending_max: Default::default(),
         state: directory.join("risk.json"),
         portfolio_fee_lamports: 1_000_000,
         transaction_fee_lamports_max: 100_000,
