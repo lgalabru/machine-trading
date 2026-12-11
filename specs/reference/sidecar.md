@@ -413,7 +413,13 @@ the code, a person reads the error. A code a newer runtime adds reads as
   authority; a transfer-fee mint only on Meteora DAMM v2 and DLMM pools,
   which quote the fee. A cycle may open on any venue: with an exact output
   where the venue buys one, otherwise (DLMM, or DAMM v2 on a transfer-fee
-  mint) with an exact WSOL input. Its
+  mint) with an exact WSOL input. `bridges` (none, at most 2): pools
+  pairing WSOL with a bridge token, such as `"orca:amm:<SOL/USDC pool>"`;
+  a watched token's pools paired with a bridge token then join three-pool
+  cycles, WSOL → token → bridge → WSOL and the reverse, every hop an exact
+  input with a minimum output per hop. A transaction past 1,232 bytes is
+  refused; the desk compiles against `pools.roundtrip.lookup_tables`,
+  which routes through Orca or Raydium pools may need. Its
   sends skip simulation. For an exact-output entry the maximum input is its
   quote plus half the margin over fee, bid and floor, and the exit's
   minimum return keeps the floor above that, so the chain refuses a cycle

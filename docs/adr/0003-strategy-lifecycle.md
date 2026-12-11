@@ -458,7 +458,24 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    mint); both sizings run where both quote and the better wins, the exact
    output on a tie. An exact-input entry's quote is what arrives, net of
    the mint's transfer fee. The exit sells exactly what the entry bought
-   (so Orca never exits). The best cycle must
+   (so Orca never exits). Only pairs through the trigger's pool are sized:
+   the others were judged when their own pools last moved.
+
+   With `bridges` (pools pairing WSOL with a bridge token such as USDC),
+   discovery also follows a token's pools paired with a bridge token, and
+   a token with one WSOL pool and one bridged pool is watched. The desk
+   then sizes three-pool cycles through the trigger's pool, WSOL → token →
+   bridge → WSOL and the reverse (`live::reactive::cycle::best_chain`), at
+   most `CHAINS_PER_TRIGGER_MAX` (16) a trigger. Every hop pays an exact
+   input; each hop after the first must fill its whole input
+   (`fills_exact_in`), because the next hop's amount is fixed when the
+   transaction is built. Each hop but the last carries a minimum output
+   equal to what the next sells, so a hop that falls short refuses there;
+   the last keeps the floor above the input. Measured on fixtures in a
+   release build, a decision over one WSOL pool and one bridged pool
+   searches in 0.84 ms, and over six of each in 4.8 ms. The bridge pools
+   join the watch set for as long as the desk runs; a bridge token is never
+   a token of its own. The best cycle must
    clear the base fee and `profit_atoms_min`; its bid is
    `bid_bps_of_surplus` of the rest, capped at `bid_lamports_max` and the
    policy's `cost_atoms_max`.
@@ -476,7 +493,12 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    lands at the floor and the chain refuses anything worse. An exact-input
    entry pays exactly its quote's input, its minimum output is the amount
    the exit sells, and the exit's minimum return is that input + fee + bid
-   + floor. A Raydium CLMM leg carries one tick array past those its
+   + floor. A three-pool cycle's swaps follow their hops, with no close.
+   A transaction past 1,232 bytes is refused before it is sent; the desk
+   compiles against the round-trip policy's `lookup_tables`, which a
+   route through concentrated pools (Orca, Raydium) may need. A
+   PumpSwap → DAMM v2 → PumpSwap cycle is 1,178 bytes without one.
+   A Raydium CLMM leg carries one tick array past those its
    quote walked. It isn't simulated
    (`Simulation::SkippedForPredictedState`: the bank hasn't run the
    trigger) and keeps its planned compute limit; the risk authority admits
