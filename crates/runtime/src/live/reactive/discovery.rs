@@ -181,9 +181,10 @@ pub struct Watchlist {
     /// Each watched pool's token.
     pools: HashMap<Pubkey, Pubkey>,
     /// Each watched pool's state accounts (the pool and its two vaults),
-    /// with the pool they belong to: what an unmodelled instruction must
-    /// name to move a watched pool.
-    states: HashMap<Pubkey, Pubkey>,
+    /// with the pool they belong to and the program that owns it: what an
+    /// unmodelled instruction must name, with that program, to move a
+    /// watched pool.
+    states: HashMap<Pubkey, (Pubkey, Pubkey)>,
     /// The bridge pools, pairing the settlement token with a bridge token,
     /// watched for as long as the desk runs.
     bridges: Vec<Pool>,
@@ -215,12 +216,20 @@ impl Watchlist {
     /// The watched pool `account` is a state account of (the pool itself or
     /// one of its vaults), if any.
     pub fn pool_of_state(&self, account: &Pubkey) -> Option<&Pubkey> {
-        self.states.get(account)
+        self.states.get(account).map(|(pool, _)| pool)
+    }
+
+    /// The program that owns the watched pool `account` is a state account
+    /// of, if any: the only program that can change that pool's state,
+    /// since its vaults move only under the pool's own authority.
+    pub fn writer_of_state(&self, account: &Pubkey) -> Option<Pubkey> {
+        self.states.get(account).map(|(_, program)| *program)
     }
 
     fn insert_states(&mut self, pool: &Pool) {
         for account in [pool.address, pool.base.vault, pool.quote.vault] {
-            self.states.insert(account, pool.address);
+            self.states
+                .insert(account, (pool.address, pool.program.id()));
         }
         assert!(
             self.states.len() <= 3 * self.pools.len(),
@@ -230,7 +239,7 @@ impl Watchlist {
 
     fn remove_states(&mut self, pool: &Pool) {
         for account in [pool.address, pool.base.vault, pool.quote.vault] {
-            if self.states.get(&account) == Some(&pool.address) {
+            if self.states.get(&account).map(|(owner, _)| owner) == Some(&pool.address) {
                 self.states.remove(&account);
             }
         }

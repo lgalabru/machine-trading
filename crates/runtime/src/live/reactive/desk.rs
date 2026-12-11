@@ -145,9 +145,13 @@ impl SlotSwaps {
 enum Unmodelled {
     /// Every leg decoded or harmless.
     None,
-    /// Legs of these programs, naming no watched pool's state account.
+    /// Legs of these programs, none of which can change a watched pool:
+    /// they name no watched pool's state account, or name one only to read
+    /// it (a guard: they don't name the program that owns the pool, the
+    /// only one that can change it).
     Disjoint(Vec<Pubkey>),
-    /// A leg of `program` names a watched pool's state account.
+    /// A leg of `program` names a watched pool's state account together
+    /// with the program that owns that pool, so it may change it.
     Names { program: Pubkey, account: Pubkey },
     /// A leg indexes keys the transaction doesn't carry (an address lookup
     /// table the host didn't resolve): it could name anything.
@@ -159,13 +163,23 @@ const UNMODELLED_PROGRAMS_MAX: usize = 8;
 
 /// What `transaction`'s top-level instructions that neither decoded into
 /// one of `decoded` (their indexes) nor call a harmless program can touch:
-/// `is_state` says whether an account is a watched pool's state account. A
-/// program sees only the accounts its instruction names, and so do the
-/// programs it calls, so an instruction naming none can't move a pool.
+/// `writer_of` gives, for a watched pool's state account, the program that
+/// owns that pool.
+///
+/// A program sees only the accounts its instruction names, and so do the
+/// programs it calls, so an instruction naming no watched state account
+/// can't move a pool. One that names a pool's state account can change it
+/// only through the pool's own program: a pool account is written only by
+/// its owner, and its vaults move only under the pool's authority, which
+/// only that program signs for (mints with a permanent delegate, which
+/// could move a vault otherwise, are refused by every venue). So an
+/// instruction naming a watched state account but not that pool's program
+/// only reads it: a guard that may make its transaction revert, but can't
+/// move the pool. The landing rate of the trigger's kind prices that risk.
 fn unmodelled_legs(
     transaction: &DeshredTransaction,
     decoded: &[u8],
-    is_state: impl Fn(&Pubkey) -> bool,
+    writer_of: impl Fn(&Pubkey) -> Option<Pubkey>,
 ) -> Unmodelled {
     let key = |index: u8| {
         transaction
@@ -185,12 +199,22 @@ fn unmodelled_legs(
         if HARMLESS_PROGRAMS.contains(&program) {
             continue;
         }
+        let mut named = Vec::with_capacity(instruction.accounts.len());
         for index in &instruction.accounts {
             let Some(account) = key(*index) else {
                 return Unmodelled::Unresolved;
             };
-            if is_state(&account) {
-                return Unmodelled::Names { program, account };
+            named.push(account);
+        }
+        for account in &named {
+            let Some(writer) = writer_of(account) else {
+                continue;
+            };
+            if program == writer || named.contains(&writer) {
+                return Unmodelled::Names {
+                    program,
+                    account: *account,
+                };
             }
         }
         if !programs.contains(&program) && programs.len() < UNMODELLED_PROGRAMS_MAX {
@@ -537,7 +561,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
                     list.token_of(&pool).map(|token| (*p, pool, token.clone()))
                 });
                 let legs = unmodelled_legs(transaction, &decoded, |account| {
-                    list.pool_of_state(account).is_some()
+                    list.writer_of_state(account)
                 });
                 (watched, legs, list.bridges().to_vec())
             };
@@ -1584,10 +1608,12 @@ mod tests {
             }
         }
 
-        fn is_state(&self) -> impl Fn(&Pubkey) -> bool + '_ {
+        /// The watched pool and its vault belong to the Orca program.
+        fn writer_of(&self) -> impl Fn(&Pubkey) -> Option<Pubkey> + '_ {
             |account| {
-                *account == self.keys[usize::from(WATCHED_POOL)]
-                    || *account == self.keys[usize::from(WATCHED_VAULT)]
+                let watched = *account == self.keys[usize::from(WATCHED_POOL)]
+                    || *account == self.keys[usize::from(WATCHED_VAULT)];
+                watched.then(|| self.keys[usize::from(ORCA)])
             }
         }
     }
@@ -1603,7 +1629,7 @@ mod tests {
         ]);
         // The Orca swap (instruction 1) decoded; the prop-AMM legs name only
         // their own pool and the trader.
-        let legs = unmodelled_legs(&transaction, &[1], t.is_state());
+        let legs = unmodelled_legs(&transaction, &[1], t.writer_of());
         assert_eq!(
             legs,
             Unmodelled::Disjoint(vec![t.keys[usize::from(PROP_AMM)]])
@@ -1615,19 +1641,21 @@ mod tests {
             Trigger::ix(COMPUTE, &[]),
             Trigger::ix(ORCA, &[WATCHED_POOL, WATCHED_VAULT, USER]),
         ]);
-        let legs = unmodelled_legs(&plain, &[1], t.is_state());
+        let legs = unmodelled_legs(&plain, &[1], t.writer_of());
         assert_eq!(legs, Unmodelled::None);
         assert_eq!(refusal_for(UnmodelledTriggers::Refuse, &legs), None);
     }
 
     #[test]
-    fn an_unmodelled_leg_naming_a_watched_vault_is_refused() {
+    fn an_unmodelled_leg_that_can_call_the_pools_program_is_refused() {
         let t = Trigger::new();
+        // Naming the vault with the Orca program, it could move the pool
+        // through a call the desk can't see.
         let transaction = t.transaction(vec![
             Trigger::ix(ORCA, &[WATCHED_POOL, USER]),
-            Trigger::ix(PROP_AMM, &[PROP_POOL, WATCHED_VAULT]),
+            Trigger::ix(PROP_AMM, &[PROP_POOL, WATCHED_VAULT, ORCA]),
         ]);
-        let legs = unmodelled_legs(&transaction, &[0], t.is_state());
+        let legs = unmodelled_legs(&transaction, &[0], t.writer_of());
         assert_eq!(
             legs,
             Unmodelled::Names {
@@ -1646,7 +1674,7 @@ mod tests {
         // the same: the desk can't see what it does.
         let undecoded = t.transaction(vec![Trigger::ix(ORCA, &[WATCHED_POOL])]);
         assert!(matches!(
-            unmodelled_legs(&undecoded, &[], t.is_state()),
+            unmodelled_legs(&undecoded, &[], t.writer_of()),
             Unmodelled::Names { .. }
         ));
     }
@@ -1659,15 +1687,51 @@ mod tests {
             Trigger::ix(ORCA, &[WATCHED_POOL]),
             Trigger::ix(PROP_AMM, &[PROP_POOL, 9]),
         ]);
-        let legs = unmodelled_legs(&transaction, &[0], t.is_state());
+        let legs = unmodelled_legs(&transaction, &[0], t.writer_of());
         assert_eq!(legs, Unmodelled::Unresolved);
         assert!(refusal_for(UnmodelledTriggers::IgnoreDisjoint, &legs).is_some());
         // A decoded swap may still use lookup-table accounts: only
         // unmodelled legs are judged.
         let decoded_only = t.transaction(vec![Trigger::ix(ORCA, &[WATCHED_POOL, 12])]);
         assert_eq!(
-            unmodelled_legs(&decoded_only, &[0], t.is_state()),
+            unmodelled_legs(&decoded_only, &[0], t.writer_of()),
             Unmodelled::None
+        );
+    }
+
+    /// The commonest refused trigger on 2026-12 mainnet: a guard program
+    /// reading the clock, then reading the Orca pool it is about to swap
+    /// through, before the swap. It names the pool but not the Orca
+    /// program, so it can only make the transaction revert.
+    #[test]
+    fn a_guard_reading_a_watched_pool_without_its_program_is_ignored() {
+        let t = Trigger::new();
+        let clock = PROP_POOL; // any account but a watched one
+        let transaction = t.transaction(vec![
+            Trigger::ix(GUARD, &[clock]),
+            Trigger::ix(GUARD, &[WATCHED_POOL]),
+            Trigger::ix(ORCA, &[WATCHED_POOL, WATCHED_VAULT, USER]),
+        ]);
+        let legs = unmodelled_legs(&transaction, &[2], t.writer_of());
+        assert_eq!(legs, Unmodelled::Disjoint(vec![t.keys[usize::from(GUARD)]]));
+        assert_eq!(refusal_for(UnmodelledTriggers::IgnoreDisjoint, &legs), None);
+        // Reading the vault the same way, still only a read.
+        let vault = t.transaction(vec![
+            Trigger::ix(PROP_AMM, &[PROP_POOL, WATCHED_VAULT]),
+            Trigger::ix(ORCA, &[WATCHED_POOL, WATCHED_VAULT, USER]),
+        ]);
+        assert_eq!(
+            unmodelled_legs(&vault, &[1], t.writer_of()),
+            Unmodelled::Disjoint(vec![t.keys[usize::from(PROP_AMM)]])
+        );
+        // Its kind keeps the guard, so its landing rate is learnt apart
+        // from unguarded swaps.
+        assert_eq!(
+            kind_of(&transaction),
+            super::super::reliability::Kind::of([
+                t.keys[usize::from(GUARD)],
+                t.keys[usize::from(ORCA)]
+            ])
         );
     }
 
@@ -1678,7 +1742,7 @@ mod tests {
             Trigger::ix(ORCA, &[WATCHED_POOL, WATCHED_VAULT, USER]),
             Trigger::ix(GUARD, &[USER]),
         ]);
-        let legs = unmodelled_legs(&transaction, &[0], t.is_state());
+        let legs = unmodelled_legs(&transaction, &[0], t.writer_of());
         assert_eq!(legs, Unmodelled::Disjoint(vec![t.keys[usize::from(GUARD)]]));
         assert_eq!(refusal_for(UnmodelledTriggers::IgnoreDisjoint, &legs), None);
         // Its kind is its programs, harmless ones aside.

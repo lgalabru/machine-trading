@@ -104,16 +104,21 @@ pub struct ReactiveSpec {
 /// for a pool priced from its vaults' balances, by moving its vaults: so
 /// an instruction that names none of a watched pool's state accounts (the
 /// pool and its two vaults), even through the programs it calls, which can
-/// see only the accounts it was given, can't move that pool. Its keys must
-/// be known: one that indexes past the transaction's keys (an address
-/// lookup table the host didn't resolve) is treated as naming anything.
+/// see only the accounts it was given, can't move that pool. Nor can one
+/// that names a state account but not the program owning the pool: only
+/// that program writes the pool and signs for its vaults, so such an
+/// instruction (a guard asserting on the pool's state, say) only reads it.
+/// Its keys must be known: one that indexes past the transaction's keys
+/// (an address lookup table the host didn't resolve) is treated as naming
+/// anything.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnmodelledTriggers {
     /// Leave every trigger with an unmodelled leg.
     Refuse,
-    /// Act on a trigger whose unmodelled legs name no watched pool's state
-    /// account, applying only its decoded swaps; leave the others.
+    /// Act on a trigger whose unmodelled legs can't change a watched pool
+    /// (they name none of its state accounts, or name them without the
+    /// pool's program), applying only its decoded swaps; leave the others.
     #[default]
     IgnoreDisjoint,
     /// Act on every trigger, unmodelled legs ignored even when they name a
