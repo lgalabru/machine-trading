@@ -409,11 +409,14 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    Orca Whirlpool, Raydium CLMM) and the length against their pool size, and
    keeps a pool at most once every 25 slots in a bounded ring. Off that
    thread, `live::reactive::discovery` decodes each pool's mints, follows the
-   tokens paired with WSOL, and judges a token with a pool able to open a
-   cycle and another able to close it: its mint must be SPL Token or
-   Token-2022 with only metadata-type extensions and no freeze authority,
-   each pool must read and quote through its venue adapter (whose refusals
-   apply), and buying the depth probe and selling it straight back must lose
+   tokens paired with WSOL, and judges a token with two pools of which one
+   can close a cycle (every venue can open one): its mint must be SPL Token
+   or Token-2022 with only metadata-type extensions or a transfer fee, and
+   no freeze authority; a transfer-fee mint is traded only on the venues
+   that quote the fee (Meteora DAMM v2 and DLMM). Each pool must read and
+   quote through its venue adapter (whose refusals apply: hooks, permanent
+   delegates, frozen-by-default, paused, confidential and non-transferable
+   mints), and buying the depth probe and selling it straight back must lose
    at most `round_trip_loss_bps_max`. Passing tokens join a bounded watch
    list (`tokens_max`, least recently seen evicted, idle ones dropped after
    `idle_seconds_max`) and their pools the plugin's watch set, so the deshred
@@ -450,19 +453,30 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    remembered as having moved their pools for later triggers. It then sizes every ordered
    pool pair with `live::reactive::cycle` (exact quotes, golden-section
    sizing under the policy's input ceiling and the wallet's WSOL). The entry
-   buys an exact amount (so DLMM, which quotes no exact output, only exits)
-   and the exit sells exactly that (so Orca never exits). The best cycle must
+   buys either an exact amount, or with an exact WSOL input where its venue
+   quotes no exact output (DLMM) or refuses one (DAMM v2 on a transfer-fee
+   mint); both sizings run where both quote and the better wins, the exact
+   output on a tie. An exact-input entry's quote is what arrives, net of
+   the mint's transfer fee. The exit sells exactly what the entry bought
+   (so Orca never exits). The best cycle must
    clear the base fee and `profit_atoms_min`; its bid is
    `bid_bps_of_surplus` of the rest, capped at `bid_lamports_max` and the
    policy's `cost_atoms_max`.
 3. **Send.** One transaction: the entry's token accounts created
    idempotently, the two swaps, and the token's account closed again when
-   this transaction created it, so its rent returns in the same
-   transaction. Half the margin over fee, bid and floor is slack: the
-   entry's maximum input is its quote plus the slack, and the exit's
-   minimum return is that maximum + fee + bid + floor, so a pool moved a
-   little since the quote still lands at the floor and the chain refuses
-   anything worse. A Raydium CLMM leg carries one tick array past those its
+   this transaction created it, the entry bought an exact amount and the
+   mint withholds no transfer fee, so its rent returns in the same
+   transaction. (An exact-input entry filled better than quoted leaves
+   atoms behind, and a fee mint's account keeps withheld fees; closing
+   either would revert, so the account stays open and its rent and any
+   leftover stay in the wallet.) For an exact-output entry, half the
+   margin over fee, bid and floor is slack: the entry's maximum input is
+   its quote plus the slack, and the exit's minimum return is that maximum
+   + fee + bid + floor, so a pool moved a little since the quote still
+   lands at the floor and the chain refuses anything worse. An exact-input
+   entry pays exactly its quote's input, its minimum output is the amount
+   the exit sells, and the exit's minimum return is that input + fee + bid
+   + floor. A Raydium CLMM leg carries one tick array past those its
    quote walked. It isn't simulated
    (`Simulation::SkippedForPredictedState`: the bank hasn't run the
    trigger) and keeps its planned compute limit; the risk authority admits

@@ -408,11 +408,21 @@ the code, a person reads the error. A code a newer runtime adds reads as
   rate, learned from the outcomes the host reports, is under
   `success_bps_min` are refused, and a cycle is sent only while its
   expected value at that rate is positive. Needs the plugin's `deshred`
-  feed. Its
-  sends skip simulation; the entry's maximum input is its quote plus half
-  the margin over fee, bid and floor, and the exit's minimum return keeps
-  the floor above that, so the chain refuses a cycle that would lose. Each
-  decision logs a `reactive cycle` event, with `landing_bps`,
+  feed. Discovery watches SPL Token mints and Token-2022 mints carrying
+  only metadata-type extensions or a transfer fee, with no freeze
+  authority; a transfer-fee mint only on Meteora DAMM v2 and DLMM pools,
+  which quote the fee. A cycle may open on any venue: with an exact output
+  where the venue buys one, otherwise (DLMM, or DAMM v2 on a transfer-fee
+  mint) with an exact WSOL input. Its
+  sends skip simulation. For an exact-output entry the maximum input is its
+  quote plus half the margin over fee, bid and floor, and the exit's
+  minimum return keeps the floor above that, so the chain refuses a cycle
+  that would lose; an exact-input entry pays exactly its input, its minimum
+  output is what the exit sells, and the exit's minimum return is that
+  input plus fee, bid and floor. The token account a cycle opens is closed
+  in the same transaction only after an exact-output entry of a fee-free
+  mint. Each
+  decision logs a `reactive cycle` event, with `entry_mode`, `landing_bps`,
   `legs_applied`, `ignored_programs`, `input_max` and
   `ahead_applied` (earlier swaps in the trigger's slot applied first).
 - `pools.bundle` (none), with a `roundtrip` profile: send each round trip

@@ -89,10 +89,11 @@ What is built (2026-12-10): `pools.reactive` discovers pools from the
 account feed, judges tokens by mint and depth, keeps a bounded watch list,
 and on a deshredded swap through a watched pool sizes two-pool cycles on
 the predicted state and sends the best unsimulated, with a final minimum
-return, to the current leaders. Still open: three-hop cycles, cycles that
-open on DLMM (no exact-output quote), bundles on this path, tokens with
-transfer fees (the cycle must hold its exact amount whole), and the
-post-hoc capture of who took each cycle inside mtx.
+return, to the current leaders. Since 2026-12-11 a cycle may open on any
+venue (an exact-input entry where the venue buys no exact output, as on
+DLMM), and Token-2022 tokens with a transfer fee are watched on the venues
+that quote it (DAMM v2 and DLMM). Still open: three-hop cycles, bundles on
+this path, and the post-hoc capture of who took each cycle inside mtx.
 
 ## Open questions
 
@@ -120,8 +121,9 @@ post-hoc capture of who took each cycle inside mtx.
   sends transactions that revert; the bound is the fee budget and the
   run's submission limit, both enforced by the risk authority.
 - Long-tail tokens carry token-program risks (freeze authority, transfer
-  fees, Token-2022 extensions). The first profile accepts classic SPL
-  tokens only.
+  fees, Token-2022 extensions). Discovery refuses freeze authorities and
+  the risky extensions; transfer-fee mints trade only where the venue
+  quotes the fee.
 - Same-slot sending competes on latency the node may not have; the
   measurement above decides whether the path is worth more work.
 
