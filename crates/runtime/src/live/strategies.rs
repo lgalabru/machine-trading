@@ -164,6 +164,10 @@ const FEED_METRICS_EVERY_SLOTS: u64 = 10;
 /// How often held strategies wait to ask whether the node has caught up,
 /// in slots: a few seconds, so a starting node isn't asked every slot.
 const HEALTH_EVERY_SLOTS: u64 = 10;
+/// How long a restored strategy waits for fresh wallet inventory to show its
+/// setup still holds, before it stays held for an operator: about five
+/// minutes of slots, many finalized inventory refreshes.
+const RESTORE_SETUP_SLOTS_MAX: u64 = 750;
 
 /// How long the node may take to say whether it has caught up.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -600,6 +604,9 @@ struct Inner {
 struct Stats {
     setup_generation: u64,
     setup_running: bool,
+    /// Restored with its setup complete: the slot until which the runtime
+    /// re-verifies it on fresh inventory and lifts its setup hold itself.
+    reverify_setup_until: Option<u64>,
     setup_result: Option<mtx_core::setup::Status>,
     /// Who holds it and whether it stopped: its state is derived.
     life: Lifecycle,
@@ -626,6 +633,7 @@ impl Stats {
         Self {
             setup_generation: 0,
             setup_running: false,
+            reverify_setup_until: None,
             setup_result: None,
             life: Lifecycle::added(false, now_ms()),
             steps: 0,
@@ -716,10 +724,12 @@ impl Ctx {
             wake,
             funding_slot: Arc::new(AtomicU64::new(0)),
         };
+        let is_restored = restored.is_some();
         let (kept_hash, kept_holds) = match restored {
             Some(restored) => (Some(restored.component_sha256), restored.holds),
             None => (None, BTreeMap::new()),
         };
+        let reverify = is_restored && !kept_holds.contains_key(&Hold::Setup);
         let started = match kept_hash {
             Some(hash) if hash != component_sha256 => Err((
                 StopCause::Changed,
@@ -740,8 +750,15 @@ impl Ctx {
             true => Lifecycle::added(spec.run, now),
             false => Lifecycle::restored(kept_holds, now),
         };
+        // Restored with its setup done, it is re-verified on fresh inventory
+        // and resumes by itself ([`Manager::reverify_restored_setups`]);
+        // restored mid-setup, or new, it waits for an operator's `setup`.
         if spec.mandate.setup.is_some() && !spec.shadow {
-            life.hold(Hold::Setup, "deployment inventory must be verified", now);
+            let why = match reverify {
+                true => "verifying deployment inventory after a restart",
+                false => "deployment inventory must be verified",
+            };
+            life.hold(Hold::Setup, why, now);
         }
         match started {
             Ok(bot) => {
@@ -749,6 +766,9 @@ impl Ctx {
                 let mut stats = lock(&strategy.stats);
                 stats.due = slot;
                 stats.life = life;
+                if reverify && spec.mandate.setup.is_some() && !spec.shadow {
+                    stats.reverify_setup_until = Some(slot.saturating_add(RESTORE_SETUP_SLOTS_MAX));
+                }
             }
             Err((cause, why)) => {
                 // Kept, stopped, so the desired state still holds it: the
@@ -2144,6 +2164,9 @@ impl Manager {
                             tracing::error!(%error, "the desired state can't be written");
                         }
                     }
+                    if slot.is_multiple_of(HEALTH_EVERY_SLOTS) {
+                        self.reverify_restored_setups();
+                    }
                     if self.unsaved.swap(false, Ordering::Relaxed)
                         && let Err(error) = self.persist()
                     {
@@ -3119,6 +3142,34 @@ impl Manager {
 
     fn get(&self, name: &str) -> Result<&Strategy, ControlError> {
         self.strategies.get(name).ok_or_else(|| unknown(name))
+    }
+
+    /// Re-verify each strategy restored with its setup done: ready on fresh
+    /// inventory, its setup hold lifts and only the holds it had before the
+    /// restart remain; otherwise it stays held, saying why.
+    fn reverify_restored_setups(&self) {
+        let mut changed = false;
+        for (name, strategy) in &self.strategies {
+            let Some(until) = lock(&strategy.stats).reverify_setup_until else {
+                continue;
+            };
+            let status = self.setup_status(strategy);
+            let mut verdict = judge_restored_setup(status.as_ref(), self.slot, until);
+            if matches!(verdict, RestoredSetup::Resume)
+                && let Err(error) = self.activate_inventory(strategy)
+            {
+                verdict = RestoredSetup::Hold(format!(
+                    "its inventory couldn't be activated after a restart: {}",
+                    error.error
+                ));
+            }
+            changed |=
+                apply_restored_setup(&self.shared.events, name, strategy, verdict, self.slot);
+        }
+        if changed && let Err(error) = self.persist() {
+            self.unsaved.store(true, Ordering::Relaxed);
+            tracing::error!(%error, "the desired state can't be written");
+        }
     }
 
     /// Advance setup outside the slot loop, lifting only its own hold when ready.
@@ -4224,6 +4275,77 @@ async fn wait_for_rpc(
         tokio::time::sleep(poll).await;
     }
     Err(format!("no answer within {} s", within.as_secs()))
+}
+
+/// What a restored strategy's setup status says about resuming it.
+#[derive(Debug, PartialEq, Eq)]
+enum RestoredSetup {
+    /// Its setup still holds: lift the setup hold.
+    Resume,
+    /// It no longer holds, or couldn't be shown to in time: stay held.
+    Hold(String),
+    /// Inventory isn't fresh yet: ask again.
+    Wait,
+}
+
+fn judge_restored_setup(
+    status: Option<&mtx_core::setup::Status>,
+    slot: u64,
+    until: u64,
+) -> RestoredSetup {
+    use mtx_core::setup::Status;
+    let expired = slot > until;
+    match status {
+        None => RestoredSetup::Resume,
+        Some(Status::Ready { .. }) => RestoredSetup::Resume,
+        Some(Status::FundingRequired { .. }) => RestoredSetup::Hold(
+            "after a restart its inventory no longer satisfies its setup: funding required".into(),
+        ),
+        Some(Status::Blocked { why }) if expired => RestoredSetup::Hold(format!(
+            "its setup couldn't be verified after a restart: {why}"
+        )),
+        Some(Status::Checking | Status::Reconciling { .. }) if expired => RestoredSetup::Hold(
+            "its setup couldn't be verified after a restart: still reconciling".into(),
+        ),
+        Some(_) => RestoredSetup::Wait,
+    }
+}
+
+/// Act on `verdict` for a restored strategy: whether its state changed.
+fn apply_restored_setup(
+    events: &super::events::Events,
+    name: &str,
+    strategy: &Strategy,
+    verdict: RestoredSetup,
+    slot: u64,
+) -> bool {
+    let mut stats = lock(&strategy.stats);
+    assert!(
+        stats.reverify_setup_until.is_some(),
+        "only a restored setup is re-verified"
+    );
+    let now = now_ms();
+    let changed = match verdict {
+        RestoredSetup::Wait => return false,
+        RestoredSetup::Resume => {
+            tracing::info!(
+                name,
+                "a restored strategy's setup still holds; its setup hold lifts"
+            );
+            stats.life.lift(Hold::Setup, now)
+        }
+        RestoredSetup::Hold(why) => {
+            tracing::warn!(name, %why, "a restored strategy stays held on its setup");
+            stats.life.hold(Hold::Setup, &why, now)
+        }
+    };
+    stats.reverify_setup_until = None;
+    assert!(stats.reverify_setup_until.is_none());
+    tell(events, name, &stats.life, changed);
+    if stats.life.is_running() {
+        stats.due = slot;
+    }
+    true
 }
 
 #[cfg(test)]
@@ -5458,5 +5580,131 @@ mod tests {
         // A tip behind the step (a fork switch) is no lead, never a wrap.
         let behind = ShredTip { slot: 90, at: now };
         assert_eq!(slot_arrival(100, None, Some(behind), now).tip_lead_slots, 0);
+    }
+
+    fn restored(name: &str, operator_paused: bool) -> Strategy {
+        let strategy = idle(name, true);
+        {
+            let mut stats = lock(&strategy.stats);
+            stats.life = Lifecycle::added(true, 1);
+            if operator_paused {
+                stats.life.hold(Hold::Operator, "paused", 1);
+            }
+            stats.life.hold(
+                Hold::Setup,
+                "verifying deployment inventory after a restart",
+                1,
+            );
+            stats.reverify_setup_until = Some(100);
+        }
+        strategy
+    }
+
+    #[test]
+    fn a_restored_setup_resumes_only_on_fresh_proof() {
+        use mtx_core::setup::Status;
+        let ready = Status::Ready {
+            slot: 5,
+            observed_ms: 1,
+        };
+        let funding = Status::FundingRequired {
+            deficits: vec![],
+            native_deficit_lamports: 1,
+        };
+        let stale = Status::Blocked {
+            why: "setup needs fresh finalized wallet inventory".into(),
+        };
+        assert_eq!(
+            judge_restored_setup(Some(&ready), 10, 100),
+            RestoredSetup::Resume
+        );
+        assert!(matches!(
+            judge_restored_setup(Some(&funding), 10, 100),
+            RestoredSetup::Hold(why) if why.contains("funding required")
+        ));
+        // Stale inventory is waited out until the deadline, then held.
+        assert_eq!(
+            judge_restored_setup(Some(&stale), 100, 100),
+            RestoredSetup::Wait
+        );
+        assert!(matches!(
+            judge_restored_setup(Some(&stale), 101, 100),
+            RestoredSetup::Hold(why) if why.contains("fresh finalized wallet inventory")
+        ));
+        assert_eq!(
+            judge_restored_setup(Some(&Status::Checking), 50, 100),
+            RestoredSetup::Wait
+        );
+    }
+
+    #[test]
+    fn a_restored_strategy_whose_setup_holds_runs_again() {
+        let manager = manager();
+        let strategy = restored("restored-ready", false);
+        assert!(apply_restored_setup(
+            &manager.shared.events,
+            "restored-ready",
+            &strategy,
+            RestoredSetup::Resume,
+            42,
+        ));
+        let stats = lock(&strategy.stats);
+        assert!(stats.life.is_running());
+        assert_eq!(stats.due, 42);
+        assert!(stats.reverify_setup_until.is_none());
+    }
+
+    #[test]
+    fn a_restored_strategy_whose_inventory_changed_stays_held() {
+        let manager = manager();
+        let strategy = restored("restored-short", false);
+        let why = "after a restart its inventory no longer satisfies its setup: funding required";
+        assert!(apply_restored_setup(
+            &manager.shared.events,
+            "restored-short",
+            &strategy,
+            RestoredSetup::Hold(why.into()),
+            42,
+        ));
+        let stats = lock(&strategy.stats);
+        assert!(stats.life.is_held_by(Hold::Setup));
+        assert!(!stats.life.is_running());
+        assert!(
+            stats.reverify_setup_until.is_none(),
+            "an operator decides from here"
+        );
+    }
+
+    #[test]
+    fn an_operator_pause_survives_a_restored_setup() {
+        let manager = manager();
+        let strategy = restored("restored-paused", true);
+        apply_restored_setup(
+            &manager.shared.events,
+            "restored-paused",
+            &strategy,
+            RestoredSetup::Resume,
+            42,
+        );
+        let stats = lock(&strategy.stats);
+        assert!(!stats.life.is_held_by(Hold::Setup));
+        assert!(stats.life.is_held_by(Hold::Operator));
+        assert!(!stats.life.is_running());
+    }
+
+    #[test]
+    fn waiting_changes_nothing() {
+        let manager = manager();
+        let strategy = restored("restored-waiting", false);
+        assert!(!apply_restored_setup(
+            &manager.shared.events,
+            "restored-waiting",
+            &strategy,
+            RestoredSetup::Wait,
+            42,
+        ));
+        let stats = lock(&strategy.stats);
+        assert!(stats.life.is_held_by(Hold::Setup));
+        assert_eq!(stats.reverify_setup_until, Some(100));
     }
 }
