@@ -923,13 +923,16 @@ async fn scan(
     let mut deferred = Vec::new();
     loop {
         config.watch.touches.changed(SCAN_WAIT).await;
-        match (config.running)() {
+        let running = match (config.running)() {
             None => return,
-            // Paused: nothing is sent, but an evidence-only desk still
-            // decides and logs.
-            Some(false) if !config.spec.evidence_only => continue,
-            Some(_) => {}
-        }
+            // Paused: nothing is sent, but an evidence-only desk or scan
+            // still decides and logs.
+            Some(false) if !config.spec.evidence_only && !spec.evidence_only => continue,
+            Some(running) => running,
+        };
+        // A scan sends only while its strategy runs and neither it nor its
+        // desk is evidence-only.
+        let sends = running && !spec.evidence_only && !config.spec.evidence_only;
         let (pools, bridges) = {
             let list = list.read().expect("watch list never poisoned");
             (
@@ -1013,7 +1016,7 @@ async fn scan(
                 persistent += 1;
             }
             let decided_us = u64::try_from(timeline.woke.elapsed().as_micros()).unwrap_or(u64::MAX);
-            let outcome = if spec.evidence_only {
+            let outcome = if !sends {
                 "evidence only".to_string()
             } else if budget.send(Instant::now(), &config.spec) {
                 match send(&config, &decision, &mut timeline).await {
