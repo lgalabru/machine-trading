@@ -393,13 +393,27 @@ the code, a person reads the error. A code a newer runtime adds reads as
   `pools_per_token_max` 2–6, `depth_probe_lamports` at least 1,000,000,
   `round_trip_loss_bps_max` 1–10,000, `idle_seconds_max` up to a day,
   `bid_bps_of_surplus` up to 10,000, `sends_per_minute_max` 1–60,
-  `candidates_per_slot_max` 1–256. `unmodelled_triggers` (`refuse`):
-  whether a trigger whose transaction also calls a program no decoder
-  models is acted on (`accept`). Needs the plugin's `deshred` feed. Its
+  `candidates_per_slot_max` 1–256. `unmodelled_triggers`
+  (`ignore_disjoint`): what to do with a trigger whose transaction also
+  calls a program no decoder models. `ignore_disjoint` acts on it, applying
+  only its decoded swaps, when those other instructions name none of a
+  watched pool's state accounts (the pool and its vaults) and all their
+  accounts are resolved; `refuse` refuses every such trigger; `ignore_all`
+  ignores them even when they name a watched pool (unsafe, for
+  experiments; `accept` is read as `ignore_all`). Turn on
+  `deshred.lookup_tables` so instructions that use address lookup tables
+  can be judged; without it they are refused. `trigger_reliability`
+  (`{"success_bps_min": 5000, "prior_success_bps": 5000}`, each 1–10,000):
+  triggers of a kind (their transaction's set of programs) whose landing
+  rate, learned from the outcomes the host reports, is under
+  `success_bps_min` are refused, and a cycle is sent only while its
+  expected value at that rate is positive. Needs the plugin's `deshred`
+  feed. Its
   sends skip simulation; the entry's maximum input is its quote plus half
   the margin over fee, bid and floor, and the exit's minimum return keeps
   the floor above that, so the chain refuses a cycle that would lose. Each
-  decision logs a `reactive cycle` event, with `input_max` and
+  decision logs a `reactive cycle` event, with `landing_bps`,
+  `legs_applied`, `ignored_programs`, `input_max` and
   `ahead_applied` (earlier swaps in the trigger's slot applied first).
 - `pools.bundle` (none), with a `roundtrip` profile: send each round trip
   as a tipped, revert-protected bundle, where a leader takes one:

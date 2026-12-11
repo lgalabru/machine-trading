@@ -426,9 +426,28 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    in order. Each concentrated-pool swap is predicted with its own price
    limit, so a leg naming a huge amount and a limit moves its pool only to
    that limit, as the program executes it. A trigger whose transaction also
-   calls a program no decoder models is refused unless
-   `unmodelled_triggers` accepts it, and its swaps aren't remembered for
-   later triggers. It then sizes every ordered
+   calls a program no decoder models (an arbitrage's other leg on a venue
+   mtx can't quote, a wallet guard) is judged by `unmodelled_triggers`.
+   By default (`ignore_disjoint`) such a leg is ignored when the accounts it
+   names include none of a watched pool's state accounts (the pool and its
+   two vaults): a program, and every program it calls, sees only the
+   accounts its instruction names, and moves a pool only through them. A
+   leg naming one, or indexing keys the host didn't resolve (an address
+   lookup table with `deshred.lookup_tables` off), refuses the trigger.
+   `refuse` refuses every unmodelled leg; `ignore_all`, for experiments,
+   ignores them all.
+
+   Each trigger also has a **kind**: the set of programs its transaction
+   calls, harmless ones aside. The host reports, as it replays, whether each
+   trigger the desk saw on a watched pool landed (`live::reactive::outcomes`,
+   one atomic load per executed transaction unless asked), and
+   `live::reactive::reliability` keeps each kind's decayed landing rate,
+   starting from `trigger_reliability.prior_success_bps`. A trigger whose
+   kind lands under `success_bps_min` is refused; otherwise a cycle is sent
+   only if its expected value stays positive, `p * (gross - cost) - (1 - p)
+   * cost` for a landing rate `p`, a reverted cycle paying its fee and bid.
+   Refused triggers, and those of kinds under the threshold, aren't
+   remembered as having moved their pools for later triggers. It then sizes every ordered
    pool pair with `live::reactive::cycle` (exact quotes, golden-section
    sizing under the policy's input ceiling and the wallet's WSOL). The entry
    buys an exact amount (so DLMM, which quotes no exact output, only exits)
@@ -669,7 +688,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | Live control and strategy hosting | [`control`](../../crates/core/src/control.rs), [`strategies`](../../crates/runtime/src/live/strategies.rs) |
 | Blockhash lifetimes | [`blockhash`](../../crates/core/src/blockhash.rs) (rule, lifetime), [`live::blockhash`](../../crates/runtime/src/live/blockhash.rs) (ring), [`ChainClient::blockhash_for`](../../crates/kit/src/chain/client.rs), [`GuardedChain`](../../crates/runtime/src/live/risk/transport.rs), [`expiry`](../../crates/kit/src/chain/expiry.rs), [`expiry_watch`](../../crates/runtime/src/live/risk/expiry_watch.rs) |
 | Pool reads on one bank | [`FreshReads`](../../crates/kit/src/chain/client.rs), [`pooldesk`](../../crates/runtime/src/live/pooldesk.rs) (`FreshComponentReads`), [`PoolSeat::reading`](../../crates/runtime/src/venue/amm.rs) |
-| Same-slot reactive round trips | [`reactive`](../../crates/core/src/reactive.rs) (spec), [`live::reactive`](../../crates/runtime/src/live/reactive/mod.rs) (`sightings`, `discovery`, `cycle`, `desk`) |
+| Same-slot reactive round trips | [`reactive`](../../crates/core/src/reactive.rs) (spec), [`live::reactive`](../../crates/runtime/src/live/reactive/mod.rs) (`sightings`, `discovery`, `cycle`, `desk`, `outcomes`, `reliability`) |
 | Pending intents | [`pending`](../../crates/core/src/pending.rs) (types), [`live::pending`](../../crates/runtime/src/live/pending/mod.rs), [`amm`](../../crates/runtime/src/live/pending/amm.rs), [`deshred`](../../crates/runtime/src/live/deshred.rs), [guide](../../specs/reference/pending-intents.md) |
 | Operator extensions | [`extensions`](../../crates/runtime/src/live/extensions.rs), [`sources`](../../crates/runtime/src/live/sources.rs), [`routes`](../../crates/runtime/src/live/routes.rs), [`sender`](../../crates/runtime/src/live/sender.rs), [`export_plugin!`](../../crates/geyser/src/lib.rs), [example](../../crates/geyser/examples/operator.rs) |
 | Durable risk and receipt storage | [`risk`](../../crates/runtime/src/live/risk/mod.rs), [`store`](../../crates/runtime/src/live/risk/store.rs) |
