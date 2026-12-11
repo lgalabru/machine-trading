@@ -344,7 +344,10 @@ impl GeyserPlugin for MtxGeyser {
                 let mut writable: Vec<&[u8]> = statics
                     .iter()
                     .enumerate()
-                    .filter(|(index, _)| message.is_maybe_writable(*index, None))
+                    .filter(|(index, _)| {
+                        message
+                            .is_maybe_writable_with_reserved_addresses(*index, no_reserved(statics))
+                    })
                     .map(|(_, key)| key.as_ref())
                     .collect();
                 writable.extend(loaded.writable.iter().map(|key| key.as_ref()));
@@ -610,4 +613,10 @@ mod tests {
         );
         assert_eq!(slot_status(&HostSlotStatus::Rooted), SlotStatus::Rooted);
     }
+}
+
+/// No reserved addresses: a rival's writable keys are its maybe-writable
+/// static keys, as its message declares them.
+fn no_reserved<A>(_keys: &[A]) -> Option<&'static std::collections::HashSet<A>> {
+    None
 }
