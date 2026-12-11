@@ -271,6 +271,16 @@ fn orca(code: u32) -> Option<Explanation> {
             "The swap would cost more than its maximum",
             None,
         ),
+        // `swap_tick_sequence.rs`: the swap walked past the last array its
+        // sequence holds, often because the price moved before it ran and
+        // the program's required arrays shifted.
+        6038 => entry(
+            o,
+            "TickArraySequenceInvalidIndex",
+            Accounts,
+            "The swap ran past the tick arrays the transaction carried",
+            None,
+        ),
         6039 => entry(
             o,
             "AmountCalcOverflow",
@@ -657,6 +667,23 @@ mod tests {
             )
         );
         assert_eq!(explained.actual_is_left, Some(true));
+    }
+
+    #[test]
+    fn a_whirlpool_swap_past_its_tick_arrays_is_an_accounts_failure() {
+        // Seen on mainnet as `custom program error: 0x1796` from an Orca leg
+        // whose pool moved a tick array before the swap ran.
+        let explained = explain(&Failure {
+            instruction: 4,
+            program: Some(ORCA_WHIRLPOOL.into()),
+            code: 0x1796,
+            logged: None,
+        })
+        .unwrap();
+        assert_eq!(
+            (explained.name, explained.kind),
+            ("TickArraySequenceInvalidIndex", Kind::Accounts)
+        );
     }
 
     #[test]
