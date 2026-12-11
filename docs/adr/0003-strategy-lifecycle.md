@@ -419,8 +419,16 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    `idle_seconds_max`) and their pools the plugin's watch set, so the deshred
    feed carries their swaps, with no strategy restart.
 2. **Reaction.** On each deshred arrival, `live::reactive::desk` decodes the
-   pending swaps through watched pools, reads the token's pools at the newest
-   bank, applies the pending swap to its pool's copy, and sizes every ordered
+   pending swaps through watched pools and decides once per *transaction*:
+   it reads the token's pools at the newest bank and, when that bank hasn't
+   run the trigger's slot, applies first the swaps it already saw earlier in
+   the slot on those pools, then every swap leg of the trigger transaction,
+   in order. Each concentrated-pool swap is predicted with its own price
+   limit, so a leg naming a huge amount and a limit moves its pool only to
+   that limit, as the program executes it. A trigger whose transaction also
+   calls a program no decoder models is refused unless
+   `unmodelled_triggers` accepts it, and its swaps aren't remembered for
+   later triggers. It then sizes every ordered
    pool pair with `live::reactive::cycle` (exact quotes, golden-section
    sizing under the policy's input ceiling and the wallet's WSOL). The entry
    buys an exact amount (so DLMM, which quotes no exact output, only exits)
@@ -431,8 +439,12 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
 3. **Send.** One transaction: the entry's token accounts created
    idempotently, the two swaps, and the token's account closed again when
    this transaction created it, so its rent returns in the same
-   transaction. The exit's minimum return is input + fee + bid + floor, so
-   the chain refuses a cycle the trigger didn't leave. It isn't simulated
+   transaction. Half the margin over fee, bid and floor is slack: the
+   entry's maximum input is its quote plus the slack, and the exit's
+   minimum return is that maximum + fee + bid + floor, so a pool moved a
+   little since the quote still lands at the floor and the chain refuses
+   anything worse. A Raydium CLMM leg carries one tick array past those its
+   quote walked. It isn't simulated
    (`Simulation::SkippedForPredictedState`: the bank hasn't run the
    trigger) and keeps its planned compute limit; the risk authority admits
    its fee as for any round trip, and the leader-aware sender takes it to

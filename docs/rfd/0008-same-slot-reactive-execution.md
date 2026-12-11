@@ -1,6 +1,6 @@
 # RFD 0008: Same-slot reactive execution
 
-State: discussion · adopted in ADR 0003: token pairs, priority delivery, run end, predicted-state sends, pool discovery, two-pool reactive cycles
+State: discussion · adopted in ADR 0003: token pairs, priority delivery, run end, predicted-state sends, pool discovery, two-pool reactive cycles, whole-transaction prediction
 Authors: opus · Started: 2026-12-10
 
 ## Problem
@@ -175,3 +175,43 @@ post-hoc capture of who took each cycle inside mtx.
   state disagreed. Before that, sending earlier will only revert earlier.
   Sending speculatively, already queued behind likely triggers, is the
   remaining same-block path, and it trades fees for a high revert rate.
+- 2026-12-11: **why the reverted cycles were mispriced.** All 40 cycles one
+  reactive strategy sent or let expire (37 landed and reverted, 3 expired)
+  were replayed against the blocks around them: each trigger transaction,
+  every successful transaction touching either pool between the trigger
+  and the strategy's own, and the reverting instruction's logged amounts.
+
+  | Primary cause | Cycles |
+  | --- | --- |
+  | The trigger was a concentrated-pool swap with a huge amount, a threshold of 1 and a price limit; it filled 0.5–5.5% of its amount, but was predicted in full | 12 |
+  | The trigger itself reverted on chain | 9 |
+  | The trigger transaction was a two-leg arbitrage across the cycle's pools; only one leg was applied | 3 |
+  | Lost to other swaps on the pools between the trigger and the strategy's transaction (some earlier in the trigger's slot) | 15 |
+  | The Raydium leg carried too few tick arrays (`NotEnoughTickArrayAccount`) | 1 |
+
+  All 21 cycles of the first two causes, and two more, had triggers that
+  also called programs no decoder models (an arbitrage's other leg on a
+  venue mtx can't quote). No disagreement between mtx's quote math and a
+  program was found. Where the reverting instruction logs the input it
+  needed (PumpSwap entries), it exceeded the quoted maximum by 0.09–0.98%.
+- 2026-12-11: **fixes, and what the same cycles become.**
+  - The pending swap carries the instruction's price limit, and the
+    predictor stops there as the program does.
+  - The desk decides once per transaction, applying every leg and the
+    slot's earlier swaps on those pools.
+  - It refuses triggers with unmodelled legs by default
+    (`unmodelled_triggers`).
+  - It gives the entry half the margin as slack, with the exit's minimum
+    raised to keep the floor.
+  - A Raydium leg carries the next tick array.
+
+  Replayed with the fixes: 23 of the 40 triggers are refused for
+  unmodelled legs, and the 3 two-leg arbitrages leave no cycle once both
+  legs apply (not verified numerically). Of the 8 PumpSwap-entry losses,
+  7 would now pass the entry, since their overshoot (90k–982k atoms) is
+  under the new slack (248k–1.2M). Whether the exit then returns its raised
+  minimum, after the 6–20 competing swaps those exit pools saw first, can't
+  be read from the blocks. These cycles followed 30–90 SOL single-trader
+  swaps that other arbitrageurs took first. The fixes remove the invented
+  opportunities; they don't make the strategy win the real ones.
+

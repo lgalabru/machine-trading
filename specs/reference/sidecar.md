@@ -393,9 +393,14 @@ the code, a person reads the error. A code a newer runtime adds reads as
   `pools_per_token_max` 2–6, `depth_probe_lamports` at least 1,000,000,
   `round_trip_loss_bps_max` 1–10,000, `idle_seconds_max` up to a day,
   `bid_bps_of_surplus` up to 10,000, `sends_per_minute_max` 1–60,
-  `candidates_per_slot_max` 1–256. Needs the plugin's `deshred` feed. Its
-  sends skip simulation and are refused on chain by the exit's minimum
-  return; each decision logs a `reactive cycle` event.
+  `candidates_per_slot_max` 1–256. `unmodelled_triggers` (`refuse`):
+  whether a trigger whose transaction also calls a program no decoder
+  models is acted on (`accept`). Needs the plugin's `deshred` feed. Its
+  sends skip simulation; the entry's maximum input is its quote plus half
+  the margin over fee, bid and floor, and the exit's minimum return keeps
+  the floor above that, so the chain refuses a cycle that would lose. Each
+  decision logs a `reactive cycle` event, with `input_max` and
+  `ahead_applied` (earlier swaps in the trigger's slot applied first).
 - `pools.bundle` (none), with a `roundtrip` profile: send each round trip
   as a tipped, revert-protected bundle, where a leader takes one:
   `"bundle": {"tip_bps_of_profit": 5000, "tip_lamports_min": 1000, "tip_lamports_max": 200000, "otherwise": "skip", "harmonic": true}`.
