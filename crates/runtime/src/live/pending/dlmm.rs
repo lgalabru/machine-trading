@@ -88,6 +88,7 @@ impl PendingDecoder for DlmmPairs {
             amount,
             limit,
             exact_in,
+            price_limit: 0,
         }))
     }
 }

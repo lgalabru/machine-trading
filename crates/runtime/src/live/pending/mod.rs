@@ -96,6 +96,7 @@
 //!             amount,
 //!             limit: 0,
 //!             exact_in: true,
+//!             price_limit: 0,
 //!         }))
 //!     }
 //! }

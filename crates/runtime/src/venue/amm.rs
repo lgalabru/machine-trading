@@ -775,8 +775,8 @@ impl State {
     }
 
     /// [`State::quote`] with a price limit, `0` for none; the swap may then
-    /// stop short of `amount`.
-    fn quote_limited(
+    /// stop short of `amount`. Only a concentrated pool takes a limit.
+    pub fn quote_limited(
         &self,
         address: &Pubkey,
         direction: Direction,

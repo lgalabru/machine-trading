@@ -1991,6 +1991,7 @@ mod tests {
                 amount: 5,
                 limit: 6,
                 exact_in: false,
+                price_limit: 0,
             }),
         }
     }

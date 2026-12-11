@@ -183,6 +183,8 @@ fn pending(p: wit::PendingIntent) -> Option<mtx_core::pending::Pending> {
             amount: s.amount,
             limit: s.limit,
             exact_in: s.exact_in,
+            // WIT 0.5 carries no price limit: a component's intent has none.
+            price_limit: 0,
         }),
         wit::IntentKind::BookOrder(o) => core::Intent::BookOrder(core::BookOrder {
             venue: address(&o.venue)?,

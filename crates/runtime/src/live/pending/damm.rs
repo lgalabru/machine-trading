@@ -93,6 +93,7 @@ impl PendingDecoder for DammV2Pools {
             amount,
             limit,
             exact_in,
+            price_limit: 0,
         }))
     }
 }

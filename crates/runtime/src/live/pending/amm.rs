@@ -143,6 +143,7 @@ fn decode_swap(
     let words = data.get(8..SWAP_DATA_LEN)?;
     let amount = u64::from_le_bytes(words[..8].try_into().ok()?);
     let limit = u64::from_le_bytes(words[8..16].try_into().ok()?);
+    let price_limit = u128::from_le_bytes(words[16..32].try_into().ok()?);
     let exact_in = match words[32] {
         0 => false,
         1 => true,
@@ -173,6 +174,7 @@ fn decode_swap(
         amount,
         limit,
         exact_in,
+        price_limit,
     })
 }
 
@@ -263,7 +265,9 @@ impl Predictor for AmmPredictor {
 }
 
 /// `swap` executed on `state`, if the program would execute it: its
-/// direction and base atoms. A swap the quote can't fill, or whose own
+/// direction and base atoms. A swap with a price limit fills up to it and
+/// no further, as the program does. A swap the quote can't fill, whose
+/// price limit lies on the wrong side of the pool's price, or whose own
 /// slippage bound it breaks, would fail, and leaves the state as it was.
 pub(crate) fn apply(
     pool: &amm::Pool,
@@ -275,9 +279,20 @@ pub(crate) fn apply(
         true => amm::Mode::ExactIn,
         false => amm::Mode::ExactOut,
     };
-    let quoted = state
-        .quote(&pool.address, direction, mode, swap.amount)
-        .ok()?;
+    // A price limit stops the program's swap there: a swap that names one
+    // fills only what the curve gives up to it, however large its amount.
+    let quoted = if swap.price_limit == 0 {
+        state.quote(&pool.address, direction, mode, swap.amount)
+    } else {
+        state.quote_limited(
+            &pool.address,
+            direction,
+            mode,
+            swap.amount,
+            swap.price_limit,
+        )
+    }
+    .ok()?;
     let is_within_bound = match mode {
         amm::Mode::ExactIn => quoted.amount_out >= swap.limit,
         amm::Mode::ExactOut => quoted.amount_in <= swap.limit,

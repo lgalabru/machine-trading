@@ -70,6 +70,7 @@ impl PendingDecoder for PumpSwapPools {
             amount,
             limit,
             exact_in,
+            price_limit: 0,
         }))
     }
 }

@@ -225,6 +225,7 @@ fn a_prediction_naming_a_transaction_it_was_not_given_is_dropped() {
             amount: 1,
             limit: 0,
             exact_in: true,
+            price_limit: 0,
         }),
     }];
     let observed = Observed::Pools(PoolsView {
@@ -273,6 +274,7 @@ fn mtx_wakes_on_a_declared_kind_touching_a_declared_account() {
             amount: 1,
             limit: 0,
             exact_in: true,
+            price_limit: 0,
         }),
     };
     assert!(DeclaredIntents.wakes(&spec, &swap(pool.to_bytes())));

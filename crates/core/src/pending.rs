@@ -63,6 +63,12 @@ pub struct Swap {
     /// out): the swap fails past it.
     pub limit: u64,
     pub exact_in: bool,
+    /// A concentrated pool's square-root price limit (Q64.64) as the
+    /// instruction gives it: the program stops the swap there and fills
+    /// the rest of `amount` no further. `0` for none, and for venues
+    /// without one. A swap with a huge `amount`, a trivial `limit` and a
+    /// price limit moves the pool to that price, not by that amount.
+    pub price_limit: u128,
 }
 
 /// Which way a swap goes, as its instruction says it.
@@ -290,6 +296,7 @@ mod tests {
             amount: 1,
             limit: 0,
             exact_in: true,
+            price_limit: 0,
         });
         assert!(swap.touches(&pool) && swap.touches(&vault) && !swap.touches(&other));
         let transfer = Intent::TokenTransfer(TokenTransfer {

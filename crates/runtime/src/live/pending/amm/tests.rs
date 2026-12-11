@@ -102,6 +102,19 @@ pub(crate) fn swap_v2(
     amount: u64,
     threshold: u64,
 ) -> Instruction {
+    swap_v2_limited(pool, state, direction, mode, amount, threshold, 0)
+}
+
+/// [`swap_v2`] stopping at `sqrt_price_limit_x64`, `0` for none.
+pub(crate) fn swap_v2_limited(
+    pool: &amm::Pool,
+    state: &amm::State,
+    direction: amm::Direction,
+    mode: amm::Mode,
+    amount: u64,
+    threshold: u64,
+    sqrt_price_limit_x64: u128,
+) -> Instruction {
     let owner = Pubkey::new_unique();
     match state {
         amm::State::Whirlpool { pool: decoded, .. } => whirlpool::ix::swap_v2(
@@ -121,7 +134,7 @@ pub(crate) fn swap_v2(
                 },
                 amount,
                 other_amount_threshold: threshold,
-                sqrt_price_limit_x64: 0,
+                sqrt_price_limit_x64,
             },
         ),
         amm::State::RaydiumClmm { pool: decoded, .. } => clmm::ix::swap_v2(
@@ -142,7 +155,7 @@ pub(crate) fn swap_v2(
                 },
                 amount,
                 other_amount_threshold: threshold,
-                sqrt_price_limit_x64: 0,
+                sqrt_price_limit_x64,
             },
         ),
         amm::State::MeteoraDammV2 { .. }
@@ -415,6 +428,55 @@ async fn a_swap_its_own_slippage_bound_would_fail_is_left_out() {
         ),
         None
     );
+}
+
+/// A swap naming a huge amount, a trivial bound and a price limit (how an
+/// arbitrageur moves a pool to a reference price) fills only to the limit:
+/// predicting the whole amount would invent a move hundreds of times
+/// larger, as mainnet triggers showed (fills of 0.5–5.5% of the amount).
+#[tokio::test]
+async fn a_price_limited_swap_moves_the_pool_only_to_its_limit() {
+    for fixture_of in [ORCA, RAYDIUM] {
+        let (pool, observed) = fixture(fixture_of).await;
+        let before = observed.sqrt_price_x64();
+        // Down a quarter of a percent in price: an eighth in sqrt terms.
+        let target = before - before / 800;
+        let huge = u64::MAX / 4;
+        let limited = swap_v2_limited(
+            &pool,
+            &observed,
+            amm::Direction::BaseIn,
+            amm::Mode::ExactIn,
+            huge,
+            1,
+            target,
+        );
+        let decoded = swaps(&compiled(&[limited], 10, 1));
+        assert_eq!(decoded.len(), 1, "one swap");
+        assert_eq!(decoded[0].price_limit, target, "the limit is decoded");
+        let mut state = observed.clone();
+        let (_, base_atoms) = apply(&pool, &mut state, &decoded[0]).expect("it executes");
+        assert_eq!(state.sqrt_price_x64(), target, "it stops at its limit");
+        assert!(base_atoms < huge / 1_000, "it fills a sliver of its amount");
+        // Without the limit the same amount can't fill: the old prediction
+        // either failed or moved the pool far past where the program stops.
+        let mut unlimited = decoded[0];
+        unlimited.price_limit = 0;
+        let mut copy = observed.clone();
+        assert!(
+            apply(&pool, &mut copy, &unlimited).is_none_or(|_| copy.sqrt_price_x64() < target),
+            "an unlimited fill overshoots the limit"
+        );
+        // A limit on the wrong side of the price fails the swap: no move.
+        let mut wrong = decoded[0];
+        wrong.price_limit = before + before / 800;
+        let mut copy = observed.clone();
+        assert!(
+            apply(&pool, &mut copy, &wrong).is_none(),
+            "the program refuses it"
+        );
+        assert_eq!(copy.sqrt_price_x64(), before, "and the state stays");
+    }
 }
 
 #[test]
