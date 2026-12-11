@@ -46,6 +46,8 @@ mod compact;
 mod gates;
 #[cfg(all(feature = "host", unix))]
 mod live;
+#[cfg(feature = "host")]
+mod lookup_table;
 #[cfg(feature = "generate")]
 mod market_cal;
 #[cfg(feature = "generate")]
@@ -195,6 +197,12 @@ enum Command {
     #[cfg(feature = "host")]
     #[command(subcommand)]
     Wallet(wallet::Command),
+    /// Create or extend an address lookup table owned by a wallet, so its
+    /// routes fit a v0 transaction. Signs and spends: bounded by
+    /// `--cost-lamports-max`.
+    #[cfg(feature = "host")]
+    #[command(subcommand)]
+    LookupTable(lookup_table::Command),
     /// Control a live runtime while it runs: add, pause, resume and remove
     /// strategies, change a mandate, or stop everything (`docs/rfd/0004`).
     #[cfg(all(feature = "host", unix))]
@@ -2094,6 +2102,10 @@ async fn run() -> Result<()> {
             String::new()
         }
         #[cfg(feature = "host")]
+        #[cfg(feature = "host")]
+        Command::LookupTable(command) => {
+            serde_json::to_string_pretty(&lookup_table::run(command).await?)?
+        }
         Command::Wallet(command) => {
             let (report, shortfall) = wallet::run(command).await?;
             let output = serde_json::to_string_pretty(&report)?;
