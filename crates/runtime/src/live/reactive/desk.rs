@@ -1279,6 +1279,7 @@ async fn act(
         entry = %decision.swaps[0].pool.instrument,
         exit = %decision.swaps[decision.swaps.len() - 1].pool.instrument,
         route = %route_label(&decision), shape = ?decision.shape,
+        transfer_fee = decision.transfer_fee,
         intermediate_atoms = decision.intermediate_atoms,
         input_atoms = decision.input_atoms, input_max = decision.input_max,
         return_atoms = decision.return_atoms, ahead_applied = decision.ahead_applied,
