@@ -440,7 +440,10 @@ the code, a person reads the error. A code a newer runtime adds reads as
   also re-prices a watched token's cycles each time the bank writes one of
   its pools, on the bank's state, and logs a `scan opportunity` event per
   profitable cycle with `age_slots` (how long cycles through that token
-  have kept paying) and a `scan desk minute` tally. `evidence_only` never
+  have kept paying) and a `scan desk minute` tally: writes scanned, cycles
+  found and persistent, pairs `priced` when none paid, and the best
+  margin a 0.01 SOL round trip reached then (`best_margin_bps`, with its
+  token), so a quiet scan still shows how close it came. `evidence_only` never
   sends; `pending` (true) keeps the pending-swap reaction running beside
   it. `tokens_per_slot_max` 1–32.
 - `pools.bundle` (none), with a `roundtrip` profile: send each round trip
