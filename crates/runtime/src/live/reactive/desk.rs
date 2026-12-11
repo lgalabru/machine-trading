@@ -348,7 +348,15 @@ pub async fn run(config: Config) {
     let list = discovery.list();
     let config = Arc::new(config);
     let discovering = tokio::spawn(discover(config.clone(), discovery));
-    react(config, list).await;
+    match config.spec.scan {
+        None => react(config, list).await,
+        Some(spec) if !spec.pending => scan(config, list, spec).await,
+        Some(spec) => {
+            let scanning = tokio::spawn(scan(config.clone(), list.clone(), spec));
+            react(config, list).await;
+            scanning.abort();
+        }
+    }
     discovering.abort();
 }
 
@@ -631,6 +639,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
                     slot,
                     ahead: &ahead,
                     own: &own,
+                    scanning: false,
                 },
                 &mut timeline,
             )
@@ -682,6 +691,9 @@ struct Pendings<'a> {
     slot: u64,
     ahead: &'a [Swap],
     own: &'a [Swap],
+    /// A scan of a pool the bank wrote in `slot`: nothing to predict, and
+    /// the bank read must already have run `slot`.
+    scanning: bool,
 }
 
 /// A slot's length on mainnet: what a leader's window lasts when the slot's
@@ -797,6 +809,234 @@ impl Found {
 /// The best cycle `swap` through `trigger` leaves among the token's pools
 /// (two of its settlement pools, or one of them, a bridged pool and a
 /// bridge pool), priced and bounded, or why there is none.
+/// How long a scan waits for a write before re-checking its strategy.
+const SCAN_WAIT: Duration = Duration::from_millis(400);
+/// Writes deferred for a bank read that hasn't run their slot yet, at most:
+/// a few slots of every scanned pool.
+const SCAN_DEFERRED_MAX: usize = 1_024;
+/// A deferred write older than this many slots is dropped: its pool has
+/// been written again, or the moment has passed.
+const SCAN_DEFERRED_SLOTS_MAX: u64 = 4;
+/// Opportunities tracked for persistence at once, at most.
+const PERSISTENT_MAX: usize = 1_024;
+/// A tracked opportunity unseen this many slots is forgotten.
+const PERSISTENT_SLOTS_MAX: u64 = 150;
+
+/// For each token, when a profitable cycle through it was first and last
+/// seen: how long a mispricing persists, the scan's central evidence.
+#[derive(Debug, Default)]
+struct Persistence {
+    seen: std::collections::HashMap<Pubkey, (u64, u64)>,
+}
+
+impl Persistence {
+    /// Note a profitable cycle through `token` in `slot`; its age in slots.
+    fn seen(&mut self, token: Pubkey, slot: u64) -> u64 {
+        if self.seen.len() >= PERSISTENT_MAX && !self.seen.contains_key(&token) {
+            self.forget_before(slot.saturating_sub(PERSISTENT_SLOTS_MAX));
+            if self.seen.len() >= PERSISTENT_MAX {
+                return 0;
+            }
+        }
+        let entry = self.seen.entry(token).or_insert((slot, slot));
+        if slot > entry.1.saturating_add(PERSISTENT_SLOTS_MAX) {
+            *entry = (slot, slot);
+        }
+        entry.1 = entry.1.max(slot);
+        assert!(entry.0 <= entry.1, "first seen before last");
+        entry.1 - entry.0
+    }
+
+    /// A token whose cycle stopped paying: its next one starts afresh.
+    fn closed(&mut self, token: &Pubkey) {
+        self.seen.remove(token);
+    }
+
+    fn forget_before(&mut self, slot: u64) {
+        self.seen.retain(|_, (_, last)| *last >= slot);
+    }
+}
+
+/// The scanned writes worth re-pricing now: per token, its newest written
+/// pool, oldest first, at most `limit`, those the bank read hasn't reached
+/// deferred.
+fn scan_batch(
+    writes: Vec<([u8; 32], u64)>,
+    token_of: impl Fn(&Pubkey) -> Option<Pubkey>,
+    bank_slot: u64,
+    limit: usize,
+    deferred: &mut Vec<([u8; 32], u64)>,
+) -> Vec<(Pubkey, u64)> {
+    let mut newest: std::collections::HashMap<Pubkey, (Pubkey, u64)> = Default::default();
+    let tip = writes
+        .iter()
+        .map(|(_, slot)| *slot)
+        .max()
+        .unwrap_or(bank_slot);
+    let mut waiting = Vec::new();
+    for (address, slot) in writes.into_iter().chain(std::mem::take(deferred)) {
+        if slot.saturating_add(SCAN_DEFERRED_SLOTS_MAX) < tip.max(bank_slot) {
+            continue;
+        }
+        if slot > bank_slot {
+            waiting.push((address, slot));
+            continue;
+        }
+        let pool = Pubkey::new_from_array(address);
+        let Some(token) = token_of(&pool) else {
+            continue;
+        };
+        let entry = newest.entry(token).or_insert((pool, slot));
+        if slot > entry.1 {
+            *entry = (pool, slot);
+        }
+    }
+    waiting.truncate(SCAN_DEFERRED_MAX);
+    *deferred = waiting;
+    let mut batch: Vec<(Pubkey, u64)> = newest.into_values().collect();
+    batch.sort_by_key(|(_, slot)| *slot);
+    batch.truncate(limit);
+    assert!(batch.len() <= limit, "a scan's batch is bounded");
+    batch
+}
+
+/// The scan: each time the bank writes a watched token's pool, the best
+/// cycle through that pool on the bank's own state, logged as evidence and,
+/// unless the spec keeps it evidence-only, sent.
+async fn scan(
+    config: Arc<Config>,
+    list: Arc<RwLock<Watchlist>>,
+    spec: mtx_core::reactive::ScanSpec,
+) {
+    let mut budget = Budget {
+        slot: 0,
+        candidates: 0,
+        sent: VecDeque::with_capacity(SENT_REMEMBERED_MAX),
+    };
+    let mut tally = Tally::default();
+    let mut tallied_at = Instant::now();
+    let mut found_per_minute = 0u64;
+    let mut persistent = 0u64;
+    let mut persistence = Persistence::default();
+    let mut deferred = Vec::new();
+    loop {
+        config.watch.touches.changed(SCAN_WAIT).await;
+        match (config.running)() {
+            None => return,
+            Some(false) => continue,
+            Some(true) => {}
+        }
+        let (pools, bridges) = {
+            let list = list.read().expect("watch list never poisoned");
+            (
+                list.token_pools().map(|p| p.to_bytes()).collect::<Vec<_>>(),
+                list.bridges().to_vec(),
+            )
+        };
+        if let Err(error) = config.watch.touches.scan(pools) {
+            tracing::warn!(strategy = %config.name, %error, "the scan can't cover every watched pool");
+        }
+        if tallied_at.elapsed() >= EVICT_EVERY {
+            tracing::info!(strategy = %config.name, scanned = tally.swaps, found = found_per_minute,
+                persistent, no_cycle = tally.no_cycle, under_floor = tally.under_floor,
+                refused = tally.refused, sent = tally.sent, not_sent = tally.not_sent,
+                dropped = config.watch.touches.dropped(), reasons = ?tally.reasons,
+                evidence_only = spec.evidence_only, "scan desk minute");
+            tally = Tally::default();
+            tallied_at = Instant::now();
+            found_per_minute = 0;
+            persistent = 0;
+        }
+        let writes = config.watch.touches.take();
+        let bank_slot = config.fresh.floor();
+        let batch = {
+            let list = list.read().expect("watch list never poisoned");
+            scan_batch(
+                writes,
+                |pool| list.token_of(pool).map(|token| token.mint),
+                bank_slot,
+                spec.tokens_per_slot_max as usize,
+                &mut deferred,
+            )
+        };
+        for (pool, slot) in batch {
+            let Some(token) = list
+                .read()
+                .expect("watch list never poisoned")
+                .token_of(&pool)
+                .cloned()
+            else {
+                continue;
+            };
+            if token.pools.len() < 2 && token.bridged.is_empty() {
+                continue;
+            }
+            tally.swaps += 1;
+            let now = Instant::now();
+            let mut timeline = Timeline {
+                received: now,
+                woke: now,
+                read: None,
+                searched: None,
+                built: None,
+                sent: None,
+            };
+            let decision = decide(
+                &config,
+                &token,
+                &bridges,
+                pool,
+                Pendings {
+                    slot,
+                    ahead: &[],
+                    own: &[],
+                    scanning: true,
+                },
+                &mut timeline,
+            )
+            .await;
+            let decision = match decision {
+                Ok(decision) => decision,
+                Err(reason) => {
+                    persistence.closed(&token.mint);
+                    tally.refusal(&reason);
+                    continue;
+                }
+            };
+            found_per_minute += 1;
+            let age_slots = persistence.seen(token.mint, slot);
+            if age_slots > 0 {
+                persistent += 1;
+            }
+            let decided_us = u64::try_from(timeline.woke.elapsed().as_micros()).unwrap_or(u64::MAX);
+            let outcome = if spec.evidence_only {
+                "evidence only".to_string()
+            } else if budget.send(Instant::now(), &config.spec) {
+                match send(&config, &decision, &mut timeline).await {
+                    Ok(signature) => {
+                        tally.sent += 1;
+                        format!("sent {signature}")
+                    }
+                    Err(reason) => {
+                        tally.not_sent += 1;
+                        format!("not sent: {reason}")
+                    }
+                }
+            } else {
+                tally.not_sent += 1;
+                "not sent: the per-minute bound".to_string()
+            };
+            tracing::info!(strategy = %config.name, token = %token.mint, %pool, slot,
+                bank_slot = decision.bank_slot, shape = ?decision.shape,
+                input_atoms = decision.input_atoms, return_atoms = decision.return_atoms,
+                gross = decision.gross(), bid_lamports = decision.bid_lamports,
+                input_max = decision.input_max, return_min = decision.return_min,
+                available = decision.available, age_slots, decided_us, outcome,
+                "scan opportunity");
+        }
+    }
+}
+
 async fn decide(
     config: &Config,
     watched: &super::discovery::WatchedToken,
@@ -817,7 +1057,14 @@ async fn decide(
         .cloned()
         .collect();
     let slot = pendings.slot;
-    assert!(!pendings.own.is_empty(), "a trigger has a swap");
+    assert!(
+        pendings.scanning || !pendings.own.is_empty(),
+        "a trigger has a swap"
+    );
+    assert!(
+        !pendings.scanning || pendings.own.is_empty() && pendings.ahead.is_empty(),
+        "a scan predicts nothing"
+    );
     let seen_at = timeline.woke;
     assert!(direct + bridged >= 2, "a watched token has a cycle's pools");
     let wallet = config.keypair.pubkey();
@@ -858,6 +1105,9 @@ async fn decide(
     // it needs what ran before it in the slot too, then every leg of the
     // trigger's transaction, in order.
     let bank_slot = config.fresh.floor();
+    if pendings.scanning && bank_slot < slot {
+        return Err("the bank read hasn't run the scanned write's slot".into());
+    }
     let applied = bank_slot < slot;
     let mut ahead_applied = 0u32;
     if applied {
@@ -1468,6 +1718,7 @@ mod tests {
             unmodelled_triggers: Default::default(),
             trigger_reliability: Default::default(),
             bridges: Vec::new(),
+            scan: None,
         }
     }
 
@@ -1856,6 +2107,65 @@ mod tests {
         // A trigger on neither the token's settlement pool nor its bridged
         // pool sizes no chain.
         assert!(search_routes(wsol, &token, &pools, &states, 1, 1, 2, budget).is_none());
+    }
+
+    #[test]
+    fn a_scan_batch_keeps_each_tokens_newest_write_defers_the_unread_and_is_bounded() {
+        let pool = |n: u8| [n; 32];
+        let token = |pool: &Pubkey| Some(Pubkey::new_from_array([pool.to_bytes()[0] / 10; 32]));
+        let mut deferred = Vec::new();
+        // Pools 10 and 11 trade token 1, 20 trades token 2; the bank has run slot 100.
+        let writes = vec![
+            (pool(10), 99),
+            (pool(11), 100),
+            (pool(20), 101),
+            (pool(30), 98),
+        ];
+        let batch = scan_batch(writes, token, 100, 8, &mut deferred);
+        assert_eq!(
+            batch,
+            vec![
+                (Pubkey::new_from_array(pool(30)), 98),
+                (Pubkey::new_from_array(pool(11)), 100)
+            ],
+            "token 1's newest pool, token 3's, oldest first"
+        );
+        assert_eq!(deferred, vec![(pool(20), 101)], "the unread slot waits");
+        let batch = scan_batch(Vec::new(), token, 101, 8, &mut deferred);
+        assert_eq!(batch, vec![(Pubkey::new_from_array(pool(20)), 101)]);
+        assert!(deferred.is_empty());
+        // Stale deferred writes are dropped; the batch is bounded.
+        let mut deferred = vec![(pool(40), 90)];
+        let writes: Vec<_> = (0..20u8).map(|n| ([n * 10 + 1; 32], 100)).collect();
+        let batch = scan_batch(writes, |p: &Pubkey| Some(*p), 100, 5, &mut deferred);
+        assert_eq!(batch.len(), 5);
+        assert!(
+            deferred.is_empty(),
+            "a write {SCAN_DEFERRED_SLOTS_MAX}+ slots stale is dropped"
+        );
+    }
+
+    #[test]
+    fn persistence_measures_how_long_a_tokens_cycle_keeps_paying() {
+        let mut persistence = Persistence::default();
+        let token = Pubkey::new_unique();
+        assert_eq!(persistence.seen(token, 100), 0);
+        assert_eq!(persistence.seen(token, 103), 3);
+        persistence.closed(&token);
+        assert_eq!(
+            persistence.seen(token, 104),
+            0,
+            "a closed cycle starts afresh"
+        );
+        assert_eq!(
+            persistence.seen(token, 104 + PERSISTENT_SLOTS_MAX + 1),
+            0,
+            "a long gap starts afresh"
+        );
+        for n in 0..PERSISTENT_MAX {
+            persistence.seen(Pubkey::new_from_array([(n % 251) as u8; 32]), 1_000);
+        }
+        assert!(persistence.seen.len() <= PERSISTENT_MAX, "bounded");
     }
 
     #[tokio::test]

@@ -96,6 +96,48 @@ pub struct ReactiveSpec {
     /// None when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bridges: Vec<String>,
+    /// Scanning ([`ScanSpec`]): besides reacting to pending swaps, re-price
+    /// a watched token's cycles each time one of its pools is written, for
+    /// mispricings that persist across slots. Off when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<ScanSpec>,
+}
+
+/// Re-pricing a watched token's cycles whenever the bank writes one of its
+/// pools, on the bank's own state (nothing predicted): the persistent
+/// mispricings a reaction to pending swaps never sees because no single
+/// trigger opened them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScanSpec {
+    /// Decide and log each opportunity, but never send: evidence before
+    /// funds.
+    pub evidence_only: bool,
+    /// Whether the desk still reacts to pending swaps alongside the scan.
+    #[serde(default = "default_true")]
+    pub pending: bool,
+    /// Tokens re-priced a slot at most, at most [`SCAN_TOKENS_PER_SLOT_MAX`].
+    pub tokens_per_slot_max: u32,
+}
+
+/// Tokens re-priced a slot at most: each costs a read of its pools (a few
+/// accounts each) and a bounded route search, about 4 ms together; 32 keep
+/// a slot's scan well inside its 400 ms.
+pub const SCAN_TOKENS_PER_SLOT_MAX: u32 = 32;
+
+fn default_true() -> bool {
+    true
+}
+
+impl ScanSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=SCAN_TOKENS_PER_SLOT_MAX).contains(&self.tokens_per_slot_max) {
+            return Err(format!(
+                "reactive.scan.tokens_per_slot_max: 1 to {SCAN_TOKENS_PER_SLOT_MAX}"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Whether a trigger with unmodelled legs is acted on.
@@ -240,6 +282,9 @@ impl ReactiveSpec {
         }
         self.blockhash.validate()?;
         self.trigger_reliability.validate()?;
+        if let Some(scan) = &self.scan {
+            scan.validate()?;
+        }
         if self.bridges.len() > BRIDGES_MAX {
             return Err(format!("reactive.bridges: at most {BRIDGES_MAX}"));
         }
@@ -304,11 +349,36 @@ mod tests {
             unmodelled_triggers: Default::default(),
             trigger_reliability: Default::default(),
             bridges: Vec::new(),
+            scan: None,
         }
     }
 
     /// An edit to a valid spec, and whether the result is still valid.
     type Edge = (fn(&mut ReactiveSpec), bool);
+
+    #[test]
+    fn a_scan_is_bounded_and_reacts_to_pending_swaps_by_default() {
+        let parsed: ScanSpec = serde_json::from_value(
+            serde_json::json!({"evidence_only": true, "tokens_per_slot_max": 8}),
+        )
+        .expect("a scan spec parses");
+        assert!(parsed.pending, "pending reactions stay on unless asked");
+        let mut spec = spec();
+        spec.scan = Some(parsed);
+        assert_eq!(spec.validate(), Ok(()));
+        for (n, ok) in [
+            (0, false),
+            (1, true),
+            (SCAN_TOKENS_PER_SLOT_MAX, true),
+            (SCAN_TOKENS_PER_SLOT_MAX + 1, false),
+        ] {
+            spec.scan = Some(ScanSpec {
+                tokens_per_slot_max: n,
+                ..parsed
+            });
+            assert_eq!(spec.validate().is_ok(), ok, "tokens_per_slot_max {n}");
+        }
+    }
 
     #[test]
     fn a_spec_is_bounded_at_its_edges() {

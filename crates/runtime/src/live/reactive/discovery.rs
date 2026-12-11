@@ -196,6 +196,12 @@ impl Watchlist {
         &self.bridges
     }
 
+    /// Every watched token's pools: what a scanning desk re-prices when the
+    /// bank writes them.
+    pub fn token_pools(&self) -> impl Iterator<Item = &Pubkey> {
+        self.pools.keys()
+    }
+
     /// The token `pool` trades, with all its watched pools.
     pub fn token_of(&self, pool: &Pubkey) -> Option<&WatchedToken> {
         self.tokens.get(self.pools.get(pool)?)
@@ -789,6 +795,7 @@ mod tests {
             unmodelled_triggers: Default::default(),
             trigger_reliability: Default::default(),
             bridges: Vec::new(),
+            scan: None,
         }
     }
 

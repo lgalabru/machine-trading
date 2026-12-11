@@ -12,7 +12,9 @@
 //! - [`outcomes`]: whether the triggers the desk saw landed, reported by
 //!   the host as it replays;
 //! - [`reliability`]: each kind of trigger's landing rate, which the desk
-//!   weighs triggers by.
+//!   weighs triggers by;
+//! - [`touches`]: every write to a scanned pool, which a scanning desk
+//!   re-prices.
 
 pub mod cycle;
 pub mod desk;
@@ -20,3 +22,4 @@ pub mod discovery;
 pub mod outcomes;
 pub mod reliability;
 pub mod sightings;
+pub mod touches;

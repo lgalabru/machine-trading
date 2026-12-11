@@ -43,6 +43,9 @@ pub struct Watch {
     pub deshreds: super::deshred::Deshreds,
     /// Pool accounts of the discovery venues ([`super::reactive::sightings`]).
     pub sightings: super::reactive::sightings::Sightings,
+    /// Every write to a pool a scanning desk re-prices
+    /// ([`super::reactive::touches`]).
+    pub touches: super::reactive::touches::Touches,
     /// Whether triggers reactive desks asked about landed
     /// ([`super::reactive::outcomes`]).
     pub outcomes: super::reactive::outcomes::Outcomes,
@@ -60,6 +63,7 @@ impl Watch {
             tape: super::tape::Tape::default(),
             deshreds: super::deshred::Deshreds::default(),
             sightings: super::reactive::sightings::Sightings::default(),
+            touches: super::reactive::touches::Touches::default(),
             outcomes: super::reactive::outcomes::Outcomes::default(),
         }
     }
@@ -305,6 +309,7 @@ impl FeedSender {
     /// a watched venue ([`super::reactive::sightings::Sightings::offer`]).
     pub fn sight(&self, owner: &[u8], address: &[u8], slot: u64, data: &[u8]) {
         self.watch.sightings.offer(owner, address, slot, data);
+        self.watch.touches.offer(address, slot);
     }
 
     /// A transaction rebuilt from shreds: kept, and its slot's clock noted,
