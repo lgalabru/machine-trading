@@ -138,6 +138,7 @@ impl Authority {
             return Err("round trip wallet already has different limits".into());
         }
         self.serial_wallets.insert(wallet, policy);
+        self.ended_wallets.remove(&wallet);
         assert!(self.serial_wallets.len() <= super::SCOPES_MAX);
         Ok(())
     }
@@ -301,8 +302,12 @@ impl Authority {
             wallet: key,
             ended_at_ms: now_ms,
         })?;
-        // A seat registered under the ended run's limits must register again.
+        // A seat registered under the ended run's limits must register again,
+        // and until it does its wallet sends nothing: a send without a run
+        // would escape the run's window and submission limit.
         self.serial_wallets.remove(&wallet);
+        self.ended_wallets.insert(wallet);
+        assert!(self.ended_wallets.len() <= super::SCOPES_MAX);
         assert!(!self.state.roundtrip_runs.contains_key(&wallet.to_string()));
         Ok(())
     }
@@ -496,6 +501,39 @@ mod renewal_tests {
         );
     }
     #[test]
+    fn every_send_counts_against_the_run_and_one_past_its_limit_is_refused() {
+        let config = super::super::tests::config();
+        let wallet = Pubkey::default();
+        let authority = Authority::open(config).unwrap();
+        let mut ledger = authority.lock().unwrap();
+        ledger.serialize_wallet(wallet, policy()).unwrap();
+        for n in 0..policy().submissions_max {
+            let signature = super::super::Signature::from([90 + n as u8; 64]);
+            ledger
+                .reserve("first", &wallet, signature, [9; 32], 1, 100)
+                .unwrap();
+            assert_eq!(
+                ledger.state.roundtrip_runs[&wallet.to_string()].submissions,
+                n + 1,
+                "each send is a submission of the run"
+            );
+            ledger.reconcile(signature, 1).unwrap();
+        }
+        let past = super::super::Signature::from([99; 64]);
+        assert!(
+            ledger
+                .reserve("first", &wallet, past, [9; 32], 1, 100)
+                .is_err(),
+            "a send past the submission limit is refused"
+        );
+        assert_eq!(
+            ledger.state.roundtrip_runs[&wallet.to_string()].submissions,
+            policy().submissions_max,
+            "a refused send isn't counted"
+        );
+    }
+
+    #[test]
     fn an_ended_run_lets_new_limits_start_and_keeps_its_costs() {
         let config = super::super::tests::config();
         let wallet = Pubkey::default();
@@ -551,6 +589,21 @@ mod renewal_tests {
                     .contains_key(&wallet.to_string())
             );
             assert_eq!(ledger.state.portfolio.budget().committed, 3, "costs stay");
+            let after = super::super::Signature::from([79; 64]);
+            assert!(
+                ledger
+                    .reserve("first", &wallet, after, [9; 32], 1, 100)
+                    .is_err(),
+                "an ended run's seat sends nothing until it registers again"
+            );
+            ledger.hold(false).unwrap();
+            assert!(
+                ledger
+                    .reserve("first", &wallet, after, [9; 32], 1, 100)
+                    .is_err(),
+                "released or not"
+            );
+            ledger.hold(true).unwrap();
             ledger.serialize_wallet(wallet, other).unwrap();
         }
         drop(authority);

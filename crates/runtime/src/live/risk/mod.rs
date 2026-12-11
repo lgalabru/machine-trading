@@ -245,6 +245,10 @@ pub struct Authority {
     staged_inventory: BTreeMap<Pubkey, (String, InventoryPlan)>,
     pub balances: Option<mtx_kit::chain::inventory::service::Service>,
     serial_wallets: BTreeMap<Pubkey, mtx_core::roundtrip::Policy>,
+    /// Wallets whose round-trip run an operator ended since their seat
+    /// registered: their sends are refused until a seat registers again,
+    /// so none goes out without a run bounding it.
+    ended_wallets: std::collections::BTreeSet<Pubkey>,
     state: State,
     store: store::Store,
     inventory_status: BTreeMap<String, mtx_core::risk::accounting::InventoryStatus>,
@@ -289,6 +293,7 @@ impl Authority {
             inventory_status: BTreeMap::new(),
             balances: None,
             serial_wallets: BTreeMap::new(),
+            ended_wallets: Default::default(),
             receipt_cursor: 0,
             retirement_cursor: 0,
             monitoring: mtx_core::risk::FeeRiskMonitoring {
@@ -339,6 +344,12 @@ impl Authority {
         let fee = fee.checked_add(tip).ok_or("fee and tip overflow")?;
         if self.state.cycles.contains_key(&wallet.to_string()) {
             return Err("inventory wallet requires inventory admission".into());
+        }
+        if self.ended_wallets.contains(wallet) {
+            return Err(
+                "the wallet's round-trip run was ended; its strategy must start again to open a new run"
+                    .into(),
+            );
         }
         if self.serial_wallets.contains_key(wallet)
             || self.state.roundtrip_runs.contains_key(&wallet.to_string())
