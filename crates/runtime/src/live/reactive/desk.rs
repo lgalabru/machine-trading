@@ -612,18 +612,19 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
                 tally.over_budget += 1;
                 continue;
             }
-            let on_token = |swap: &Swap| {
-                token
-                    .pools
-                    .iter()
-                    .any(|p| p.address.to_bytes() == swap.pool)
-            };
-            let ahead: Vec<Swap> = ahead.into_iter().filter(|s| on_token(s)).collect();
+            let ahead: Vec<Swap> = ahead.into_iter().filter(|s| on_token(&token, s)).collect();
             let own: Vec<Swap> = swaps
                 .iter()
                 .map(|(_, s)| *s)
-                .filter(|s| on_token(s))
+                .filter(|s| on_token(&token, s))
                 .collect();
+            // The watch list maps a token's bridged pools to it too, so a
+            // trigger found through one always keeps a leg; refuse rather
+            // than decide on nothing if that ever stops holding.
+            if own.is_empty() {
+                tally.refusal("the trigger moves none of its token's pools");
+                continue;
+            }
             let mut timeline = Timeline {
                 received: read.received[at],
                 woke: seen_at,
@@ -684,6 +685,16 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             }
         }
     }
+}
+
+/// Whether `swap` moves one of `token`'s pools: a settlement pool or a
+/// bridged pool, every pool a decision on it may trade through.
+fn on_token(token: &super::discovery::WatchedToken, swap: &Swap) -> bool {
+    token
+        .pools
+        .iter()
+        .chain(&token.bridged)
+        .any(|pool| pool.address.to_bytes() == swap.pool)
 }
 
 /// The pending swaps a decision applies, for a bank that hasn't run `slot`:
@@ -970,6 +981,7 @@ async fn scan(
     let mut deferred = Vec::new();
     let mut priced = 0u64;
     let mut best_margin: Option<(i64, Pubkey)> = None;
+    let mut scanned = std::collections::HashSet::new();
     loop {
         config.watch.touches.changed(SCAN_WAIT).await;
         let running = match (config.running)() {
@@ -985,12 +997,20 @@ async fn scan(
         let (pools, bridges) = {
             let list = list.read().expect("watch list never poisoned");
             (
-                list.token_pools().map(|p| p.to_bytes()).collect::<Vec<_>>(),
+                list.token_pools()
+                    .map(|p| p.to_bytes())
+                    .collect::<std::collections::HashSet<_>>(),
                 list.bridges().to_vec(),
             )
         };
-        if let Err(error) = config.watch.touches.scan(pools) {
-            tracing::warn!(strategy = %config.name, %error, "the scan can't cover every watched pool");
+        // Rewriting the scanned set takes the lock every account write on
+        // the validator's thread tries, which then drops the write: only
+        // rewrite it when the watch list changed it.
+        if pools != scanned {
+            if let Err(error) = config.watch.touches.scan(pools.iter().copied()) {
+                tracing::warn!(strategy = %config.name, %error, "the scan can't cover every watched pool");
+            }
+            scanned = pools;
         }
         if tallied_at.elapsed() >= EVICT_EVERY {
             let (best_margin_bps, best_margin_token) = match best_margin {
@@ -1082,6 +1102,12 @@ async fn scan(
             let decided_us = u64::try_from(timeline.woke.elapsed().as_micros()).unwrap_or(u64::MAX);
             let outcome = if !sends {
                 "evidence only".to_string()
+            } else if age_slots < u64::from(spec.send_after_slots) {
+                tally.not_sent += 1;
+                format!(
+                    "not sent: paid {age_slots} slots, sends after {}",
+                    spec.send_after_slots
+                )
             } else if budget.send(Instant::now(), &config.spec) {
                 match send(&config, &decision, &mut timeline).await {
                     Ok(signature) => {
@@ -1794,6 +1820,60 @@ mod tests {
             scan: None,
             evidence_only: false,
         }
+    }
+
+    #[test]
+    fn a_swap_on_a_bridged_pool_is_its_tokens_own_leg() {
+        // Live, a trigger on a token's bridged pool (the token against a
+        // bridge token) mapped to the token but kept no leg, and the empty
+        // prediction tripped `decide`'s assertion, ending the desk.
+        use mtx_core::mandate::{MarketKind, MarketRef};
+        let wsol = Pubkey::new_unique();
+        let usdc = Pubkey::new_unique();
+        let mint = Pubkey::new_unique();
+        let side = |mint: Pubkey| crate::venue::amm::Token {
+            mint,
+            token_program: mtx_kit::token::TOKEN_PROGRAM_ID,
+            vault: Pubkey::new_unique(),
+            asset: mtx_core::Asset::new(mint.to_string(), "T".to_string(), 6).unwrap(),
+        };
+        let pool = |quote: Pubkey| Pool {
+            instrument: MarketRef {
+                venue: "pump".into(),
+                kind: MarketKind::Amm,
+                symbol: String::new(),
+            },
+            address: Pubkey::new_unique(),
+            program: crate::venue::amm::Program::PumpSwap,
+            base: side(mint),
+            quote: side(quote),
+        };
+        let (direct, bridged) = (pool(wsol), pool(usdc));
+        let now = Instant::now();
+        let token = super::super::discovery::WatchedToken {
+            mint,
+            pools: vec![direct.clone()],
+            last_seen: now,
+            since: now,
+            sightings: 1,
+            transfer_fee: false,
+            bridged: vec![bridged.clone()],
+        };
+        let swap_on = |address: Pubkey| Swap {
+            venue: [0; 32],
+            pool: address.to_bytes(),
+            direction: mtx_core::pending::SwapDirection::BaseIn,
+            amount: 1,
+            limit: 0,
+            exact_in: true,
+            price_limit: 0,
+        };
+        assert!(on_token(&token, &swap_on(direct.address)));
+        assert!(
+            on_token(&token, &swap_on(bridged.address)),
+            "a bridged pool's swap is a leg the decision applies"
+        );
+        assert!(!on_token(&token, &swap_on(Pubkey::new_unique())));
     }
 
     #[test]

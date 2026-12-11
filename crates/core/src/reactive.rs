@@ -123,6 +123,21 @@ pub struct ScanSpec {
     pub pending: bool,
     /// Tokens re-priced a slot at most, at most [`SCAN_TOKENS_PER_SLOT_MAX`].
     pub tokens_per_slot_max: u32,
+    /// Send a cycle only once it has paid for this many slots in a row, at
+    /// most [`SCAN_SEND_AFTER_SLOTS_MAX`]; 0 sends on first sight. A cycle
+    /// seen in one slot is often a block's intermediate state that a later
+    /// transaction in the same block already closes; one that survives a
+    /// slot is the persistent mispricing a scan is for.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub send_after_slots: u32,
+}
+
+/// The most slots a scan may wait for a cycle to persist: about 12 s, past
+/// which a mispricing that still pays is rare and the wait only loses it.
+pub const SCAN_SEND_AFTER_SLOTS_MAX: u32 = 30;
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// Tokens re-priced a slot at most: each costs a read of its pools (a few
@@ -139,6 +154,11 @@ impl ScanSpec {
         if !(1..=SCAN_TOKENS_PER_SLOT_MAX).contains(&self.tokens_per_slot_max) {
             return Err(format!(
                 "reactive.scan.tokens_per_slot_max: 1 to {SCAN_TOKENS_PER_SLOT_MAX}"
+            ));
+        }
+        if self.send_after_slots > SCAN_SEND_AFTER_SLOTS_MAX {
+            return Err(format!(
+                "reactive.scan.send_after_slots: at most {SCAN_SEND_AFTER_SLOTS_MAX}"
             ));
         }
         Ok(())
@@ -383,6 +403,22 @@ mod tests {
                 ..parsed
             });
             assert_eq!(spec.validate().is_ok(), ok, "tokens_per_slot_max {n}");
+        }
+        assert_eq!(
+            parsed.send_after_slots, 0,
+            "sends on first sight unless asked"
+        );
+        for (n, ok) in [
+            (0, true),
+            (1, true),
+            (SCAN_SEND_AFTER_SLOTS_MAX, true),
+            (SCAN_SEND_AFTER_SLOTS_MAX + 1, false),
+        ] {
+            spec.scan = Some(ScanSpec {
+                send_after_slots: n,
+                ..parsed
+            });
+            assert_eq!(spec.validate().is_ok(), ok, "send_after_slots {n}");
         }
     }
 
