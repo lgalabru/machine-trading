@@ -62,6 +62,32 @@ struct Validated {
     exit_program: Program,
 }
 
+/// A pool strategy's seats while its reactive desk is evidence-only: every
+/// order its component places is refused before signing, so an
+/// evidence-only strategy sends nothing at all, the component's round
+/// trips included, while the desk and its scan still decide and log.
+pub struct EvidenceOnly;
+
+/// Why an evidence-only strategy's order isn't sent.
+pub const EVIDENCE_ONLY: &str = "evidence only: the strategy sends nothing";
+
+impl crate::venue::amm::ExecutionGuard for EvidenceOnly {
+    fn observed(
+        &self,
+        _pool: &crate::venue::amm::Pool,
+        _order: crate::venue::amm::SwapOrder,
+        _quoted: &crate::venue::amm::Quoted,
+        _instructions: &[solana_transaction::Instruction],
+        _started: Instant,
+    ) -> SeatResult {
+        Ok(())
+    }
+
+    fn authorize(&self, _plan: &TransactionPlan) -> SeatResult<TransactionPlan> {
+        Err(EVIDENCE_ONLY.into())
+    }
+}
+
 /// The leaders the TPU's tracker expects now, read when a send is decided.
 pub type LeaderSource =
     Arc<dyn Fn() -> Option<mtx_core::leader::LeaderContext> + Send + Sync + 'static>;
@@ -854,6 +880,25 @@ pub fn now_ms() -> Result<u64, String> {
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "clock before epoch")?;
     u64::try_from(duration.as_millis()).map_err(|_| "clock overflow".into())
+}
+
+#[cfg(test)]
+mod evidence_only_tests {
+    use super::*;
+    use crate::venue::amm::ExecutionGuard;
+
+    #[test]
+    fn an_evidence_only_strategy_authorizes_no_order() {
+        let plan = TransactionPlan {
+            submission_context: None,
+            labels: vec![],
+            instructions: vec![],
+            compute_unit_limit: 500_000,
+            compute_unit_price: None,
+            lookup_tables: vec![],
+        };
+        assert_eq!(EvidenceOnly.authorize(&plan).unwrap_err(), EVIDENCE_ONLY);
+    }
 }
 
 #[cfg(test)]

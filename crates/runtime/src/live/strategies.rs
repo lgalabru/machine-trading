@@ -1057,7 +1057,19 @@ impl Ctx {
                     )?,
                     _ => return Err("live pools require exactly one execution profile".into()),
                 };
-            Some(guard)
+            // An evidence-only reactive desk makes the whole strategy
+            // evidence-only: its component's orders are refused too.
+            let evidence_only = pools_spec
+                .reactive
+                .as_ref()
+                .is_some_and(|reactive| reactive.evidence_only);
+            if evidence_only {
+                tracing::info!(strategy = %spec.name, "evidence only: the strategy's orders are refused before signing");
+                Some(Arc::new(super::roundtrip::EvidenceOnly)
+                    as Arc<dyn crate::venue::amm::ExecutionGuard>)
+            } else {
+                Some(guard)
+            }
         };
         if let (false, Some(reactive), Some(policy)) =
             (spec.shadow, &pools_spec.reactive, &pools_spec.roundtrip)
