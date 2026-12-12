@@ -80,6 +80,40 @@ remain subject to their explicitly reserved capabilities, balances and faults.
 Pause or kill cannot recall an already-submitted transaction. Cancellation,
 flattening and removal must not be treated as interchangeable outcomes.
 
+### Committed definitions and apply
+
+The runtime's desired state (`control.state`) is what it restores after a
+restart, but it is the runtime's record, written by whoever sent commands
+last: a strategy edited by hand on one node and never written down
+anywhere else is one disk away from lost, and two operators' intents can
+silently drift. A **definition** (`mtx_core::reconcile::Definition`) is the
+operator's record instead: the `add`, the component's SHA-256, and the fee
+budget its operator approved, in a file they keep under version control.
+
+**Apply** (`mtx_core::reconcile::plan`, `mtx live apply`) is a pure
+comparison of definitions with what the runtime answers to `spec`, which
+picks per strategy the least disruptive command: `add`, `upgrade` (same
+spec, new build, state kept), `mandate` (only the mandate changed), or a
+`remove` and `add` that ends the strategy, sent only when its operator
+allows it. The rules that keep apply safe to run at any time, at every
+sidecar start:
+
+- **It never decides whether a strategy runs.** `run` is excluded from the
+  comparison. The holds of [Running, holding and stopping](#running-holding-and-stopping)
+  are the operator's and the enforcer's, and an apply that resumed what a
+  breach paused would undo the mandate.
+- **It never writes a fee budget.** Budgets are a capital decision
+  (`docs/adr/0004-mandate-and-authority.md`): a definition's budget is
+  checked against the runtime's and a difference reported.
+- **It leaves undefined strategies alone.** One added by hand keeps running.
+- **It runs only the bytes it names.** The component at the definition's
+  path must hash to its `component_sha256` before anything is sent, and the
+  runtime reports the hash of what it loaded (`status.component`, `spec`).
+
+Building components belongs to the operator's CI: a definition names a
+build by its hash, so the same file reviews the same code on every host.
+The control contract is in the [sidecar reference](../../specs/reference/sidecar.md#committed-definitions).
+
 ## Confirmation, accounting and recovery
 
 A transport acknowledgement is not finality; a timeout is not nonlanding.
@@ -866,6 +900,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | --- | --- |
 | SDK and component host | [`kit`](../../crates/kit/src/lib.rs), [`host`](../../crates/runtime/src/host.rs) |
 | Live control and strategy hosting | [`control`](../../crates/core/src/control.rs), [`strategies`](../../crates/runtime/src/live/strategies.rs) |
+| Committed definitions and apply | [`reconcile`](../../crates/core/src/reconcile.rs) (plan), [`apply`](../../crates/cli/src/apply.rs) (`mtx live apply`), `spec` in [`strategies`](../../crates/runtime/src/live/strategies.rs) |
 | Blockhash lifetimes | [`blockhash`](../../crates/core/src/blockhash.rs) (rule, lifetime), [`live::blockhash`](../../crates/runtime/src/live/blockhash.rs) (ring), [`ChainClient::blockhash_for`](../../crates/kit/src/chain/client.rs), [`GuardedChain`](../../crates/runtime/src/live/risk/transport.rs), [`expiry`](../../crates/kit/src/chain/expiry.rs), [`expiry_watch`](../../crates/runtime/src/live/risk/expiry_watch.rs) |
 | Pool reads on one bank | [`FreshReads`](../../crates/kit/src/chain/client.rs), [`pooldesk`](../../crates/runtime/src/live/pooldesk.rs) (`FreshComponentReads`), [`PoolSeat::reading`](../../crates/runtime/src/venue/amm.rs) |
 | Same-slot reactive round trips | [`reactive`](../../crates/core/src/reactive.rs) (spec), [`live::reactive`](../../crates/runtime/src/live/reactive/mod.rs) (`sightings`, `discovery`, `cycle`, `desk`, `outcomes`, `reliability`) |
