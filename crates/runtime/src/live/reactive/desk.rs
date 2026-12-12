@@ -290,6 +290,9 @@ pub struct Config {
     /// round-trip policy's): a three-pool cycle names more accounts than
     /// fit a transaction without one.
     pub lookup_tables: Vec<mtx_kit::chain::AddressLookupTableAccount>,
+    /// Where tipped bundles go, when the spec asks for them: the leaders in
+    /// reach, and whether BAM leaders take our Jito bundles.
+    pub bundles: Option<super::super::roundtrip::Bundles>,
 }
 
 /// The desk running for each strategy, by name: a strategy started again
@@ -819,6 +822,8 @@ struct Decision {
     applied: bool,
     /// Swaps seen earlier in the trigger's slot that were applied first.
     ahead_applied: u32,
+    /// How it travels: plain, or a tipped bundle to the leader in reach.
+    route: super::super::bundle::Decision,
 }
 
 impl Decision {
@@ -1306,7 +1311,16 @@ async fn decide(
             config.policy.cost_atoms_max
         ));
     }
-    let kept = cost + config.policy.profit_atoms_min;
+    let route = route(
+        config.bundles.as_ref(),
+        config.policy.profit_atoms_min,
+        gross,
+        cost,
+    )?;
+    // A tip is paid from the cycle's return: the exit's minimum rises by it,
+    // so a cycle that can't pay it reverts, and a bundle reverting pays nothing.
+    let tip_units = route.tip().map_or(0, |tip| tip.settlement_units);
+    let kept = cost + config.policy.profit_atoms_min + tip_units;
     let planned = plan(config.settlement, &pools, &states, found, kept, budget);
     assert!(
         planned.input_max + kept <= planned.return_min,
@@ -1342,7 +1356,55 @@ async fn decide(
         bank_slot,
         applied,
         ahead_applied,
+        route,
     })
+}
+
+/// Lamports in a whole SOL: a WSOL settlement's units per SOL, the native
+/// price a tip converts at.
+const LAMPORTS_PER_SOL: u64 = 1_000_000_000;
+
+/// How a cycle grossing `gross` at `cost` travels: plain without bundles,
+/// else a tipped bundle to the first leader in reach whose engine takes one,
+/// sized by the spec's share of what the cycle keeps above its floor.
+fn route(
+    bundles: Option<&super::super::roundtrip::Bundles>,
+    profit_atoms_min: u64,
+    gross: u64,
+    cost: u64,
+) -> Result<super::super::bundle::Decision, String> {
+    use super::super::bundle::{self, Decision};
+    let Some(bundles) = bundles else {
+        return Ok(Decision::Plain);
+    };
+    let context = (bundles.leaders)();
+    let slot = context.as_ref().map_or(0, |context| context.feed_slot);
+    let leaders = bundle::reachable(context.as_ref());
+    let surplus = gross
+        .checked_sub(cost)
+        .ok_or("the cycle doesn't cover its cost")?;
+    let decision = bundle::decide(
+        &bundles.delivery,
+        leaders,
+        slot,
+        bundles.jito_authenticated,
+        || {
+            bundles
+                .delivery
+                .tip(surplus, LAMPORTS_PER_SOL, profit_atoms_min)
+        },
+    )
+    .map_err(str::to_string)?;
+    if decision == Decision::Skip {
+        return Err("no leader in reach takes bundles".into());
+    }
+    if let Some(tip) = decision.tip() {
+        assert!(
+            tip.settlement_units + profit_atoms_min <= surplus,
+            "a tip keeps the floor"
+        );
+    }
+    Ok(decision)
 }
 
 /// The direction that pays `mint` into `pool`.
@@ -1777,6 +1839,20 @@ fn transaction(
             mtx_kit::token::associated_token_address(&wallet, &token.mint, &token.token_program);
         instructions.push(close_account(token.token_program, account, wallet));
     }
+    // A Jito tip is a transfer, last: it runs only once the swaps have.
+    if let super::super::bundle::Decision::Bundle { tip, account } = decision.route {
+        instructions.push(super::super::bundle::tip_instruction(
+            wallet,
+            account,
+            tip.lamports,
+        ));
+    }
+    // Harmonic's, and a priority tip, is the priority fee: bounded with it.
+    let priority_tip = match decision.route {
+        super::super::bundle::Decision::HarmonicBundle { tip }
+        | super::super::bundle::Decision::Priority { tip } => Some(tip.lamports),
+        _ => None,
+    };
     let legs: u32 = decision
         .swaps
         .iter()
@@ -1799,14 +1875,16 @@ fn transaction(
     let plan = TransactionPlan {
         labels: vec![format!("reactive cycle {}", route_label(decision))],
         submission_context: Some(SubmissionContext {
-            fee_lamports_max: Some(BASE_FEE_LAMPORTS + decision.bid_lamports),
-            priority_fee_lamports_max: Some(decision.bid_lamports),
+            fee_lamports_max: Some(
+                BASE_FEE_LAMPORTS + decision.bid_lamports + priority_tip.unwrap_or(0),
+            ),
+            priority_fee_lamports_max: Some(decision.bid_lamports + priority_tip.unwrap_or(0)),
             quote_started: now,
             timing: Default::default(),
             broadcast_until: now + quote_age,
-            only_route: None,
-            priority_tip_lamports: None,
-            bundle_tip_lamports: None,
+            only_route: decision.route.only_route(),
+            priority_tip_lamports: priority_tip,
+            bundle_tip_lamports: decision.route.tip().map(|tip| tip.lamports),
             simulation: Simulation::SkippedForPredictedState,
             blockhash,
             last_valid_block_height: None,
@@ -1878,6 +1956,7 @@ mod tests {
             bid_lamports_max: 200_000,
             bid_curve: None,
             compute_budget_bps: None,
+            bundle: None,
             sends_per_minute_max: 2,
             candidates_per_slot_max: 3,
             blockhash: Default::default(),
@@ -2443,6 +2522,7 @@ mod tests {
             bank_slot: 0,
             applied: false,
             ahead_applied: 0,
+            route: crate::live::bundle::Decision::Plain,
         };
         let keypair = Keypair::new();
         let chain: Arc<dyn ChainClient> = Arc::new(mtx_kit::chain::mock::MockChainClient::new());
@@ -2472,5 +2552,105 @@ mod tests {
                 assert!(reason.contains("lookup table"), "{reason}");
             }
         }
+    }
+
+    fn bundles(
+        client: mtx_core::leader::Client,
+        otherwise: mtx_core::roundtrip::NonBundleLeader,
+    ) -> crate::live::roundtrip::Bundles {
+        use mtx_core::leader::{ClientObservation, LeaderContext, LeaderWindow};
+        let context = LeaderContext {
+            schedule_observed_ms: 1,
+            feed_slot: 100,
+            leaders: vec![LeaderWindow {
+                first_slot: 100,
+                last_slot: 103,
+                identity: "synthetic".into(),
+                client: Some(ClientObservation {
+                    client,
+                    reported_client: None,
+                    version: None,
+                    feature_set: None,
+                    observed_ms: 1,
+                }),
+            }],
+        };
+        crate::live::roundtrip::Bundles {
+            delivery: mtx_core::roundtrip::BundleDelivery {
+                tip_bps_of_profit: 4_000,
+                tip_lamports_min: 1_000,
+                tip_lamports_max: 5_000_000,
+                otherwise,
+                harmonic: true,
+            },
+            leaders: Arc::new(move || Some(context.clone())),
+            jito_authenticated: false,
+        }
+    }
+
+    #[test]
+    fn a_cycle_bundles_for_the_leader_in_reach_and_its_tip_keeps_the_floor() {
+        use crate::live::bundle::Decision;
+        use mtx_core::{leader::Client, roundtrip::NonBundleLeader};
+        let (gross, cost, floor) = (1_000_000, 10_000, 50_000);
+        assert_eq!(
+            route(None, floor, gross, cost).unwrap(),
+            Decision::Plain,
+            "no bundles: plain"
+        );
+        let jito = route(
+            Some(&bundles(Client::JitoLabs, NonBundleLeader::Plain)),
+            floor,
+            gross,
+            cost,
+        )
+        .unwrap();
+        let Decision::Bundle { tip, .. } = jito else {
+            panic!("a Jito leader takes a bundle: {jito:?}")
+        };
+        // 40% of what the cycle keeps above its floor.
+        assert_eq!(tip.lamports, (gross - cost - floor) * 4 / 10);
+        assert_eq!(
+            jito.only_route(),
+            Some(mtx_core::delivery::Transport::JitoBundle)
+        );
+        let harmonic = route(
+            Some(&bundles(Client::HarmonicAgave, NonBundleLeader::Plain)),
+            floor,
+            gross,
+            cost,
+        )
+        .unwrap();
+        assert!(
+            matches!(harmonic, Decision::HarmonicBundle { .. }),
+            "{harmonic:?}"
+        );
+        let native = Some(&bundles(Client::Agave, NonBundleLeader::Plain));
+        assert_eq!(
+            route(native, floor, gross, cost).unwrap(),
+            Decision::Plain,
+            "otherwise plain"
+        );
+        let skip = Some(&bundles(Client::Agave, NonBundleLeader::Skip));
+        assert!(
+            route(skip, floor, gross, cost).is_err(),
+            "otherwise skip: not sent"
+        );
+        let bam = Some(&bundles(Client::AgaveBam, NonBundleLeader::Plain));
+        assert_eq!(
+            route(bam, floor, gross, cost).unwrap(),
+            Decision::Plain,
+            "BAM takes no bundle without a whitelisted key"
+        );
+        assert!(
+            route(
+                Some(&bundles(Client::JitoLabs, NonBundleLeader::Plain)),
+                floor,
+                cost + floor - 1,
+                cost
+            )
+            .is_err(),
+            "under the floor: refused"
+        );
     }
 }
