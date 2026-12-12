@@ -99,6 +99,21 @@ impl Decision {
     }
 }
 
+/// The blockhash `decision`'s transaction is signed on: `delivery`'s own
+/// for a bundle when it names one, else `plain`, the strategy's.
+pub fn blockhash(
+    decision: &Decision,
+    delivery: &BundleDelivery,
+    plain: mtx_core::blockhash::BlockhashLifetime,
+) -> mtx_core::blockhash::BlockhashLifetime {
+    match decision {
+        Decision::Bundle { .. } | Decision::HarmonicBundle { .. } => {
+            delivery.blockhash.unwrap_or(plain)
+        }
+        Decision::Plain | Decision::Priority { .. } | Decision::Skip => plain,
+    }
+}
+
 /// The leaders a bundle could land with: the one producing the newest slot
 /// the feed saw, and the next slot's. A bundle that misses the first may
 /// still land in the second; past that the quote is stale and the bundle
@@ -246,6 +261,7 @@ mod tests {
             tip_lamports_max: 100_000,
             otherwise,
             harmonic: false,
+            blockhash: None,
         }
     }
 
@@ -254,6 +270,49 @@ mod tests {
             harmonic: true,
             ..bundle(otherwise)
         }
+    }
+
+    #[test]
+    fn a_bundle_signs_on_its_own_blockhash_and_a_plain_send_on_the_strategy_s() {
+        use mtx_core::blockhash::BlockhashLifetime;
+        let plain = BlockhashLifetime::ExpiresWithin { blocks: 2 };
+        let long = BlockhashLifetime::ExpiresWithin { blocks: 20 };
+        let delivery = BundleDelivery {
+            blockhash: Some(long),
+            ..bundle(NonBundleLeader::Plain)
+        };
+        let bundled = Decision::Bundle {
+            tip: TIP,
+            account: TIP_ACCOUNTS[0],
+        };
+        assert_eq!(blockhash(&bundled, &delivery, plain), long);
+        assert_eq!(
+            blockhash(&Decision::HarmonicBundle { tip: TIP }, &delivery, plain),
+            long
+        );
+        for unbundled in [
+            Decision::Plain,
+            Decision::Priority { tip: TIP },
+            Decision::Skip,
+        ] {
+            assert_eq!(
+                blockhash(&unbundled, &delivery, plain),
+                plain,
+                "{unbundled:?}"
+            );
+        }
+        // Unset, a bundle keeps the strategy's.
+        assert_eq!(
+            blockhash(&bundled, &bundle(NonBundleLeader::Plain), plain),
+            plain
+        );
+        // Validated like the strategy's own.
+        let short = BundleDelivery {
+            blockhash: Some(BlockhashLifetime::ExpiresWithin { blocks: 1 }),
+            ..bundle(NonBundleLeader::Plain)
+        };
+        assert!(short.validate().is_err());
+        assert!(delivery.validate().is_ok());
     }
 
     const TIP: Tip = Tip {
