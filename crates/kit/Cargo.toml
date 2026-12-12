@@ -8,6 +8,10 @@ edition = "2024"
 version = "0.1.0"
 license = "MIT"
 
+# Kani (`cargo kani`) sets `cfg(kani)` for its proofs (src/strategy/proofs.rs).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
 [features]
 default = ["phoenix"]
 # The chain: the Solana client, transactions and tokens, lending, and the

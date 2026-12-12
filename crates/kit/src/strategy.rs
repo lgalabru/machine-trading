@@ -2473,6 +2473,9 @@ pub fn step_offline<S: Strategy>(strategy: &mut S, market: &Market) -> BotResult
     Ok(orders.into_intents())
 }
 
+#[cfg(kani)]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use super::*;
