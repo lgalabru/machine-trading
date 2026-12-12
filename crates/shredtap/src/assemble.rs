@@ -89,6 +89,31 @@ impl Assembler {
     }
 }
 
+impl Assembler {
+    /// The data of `index` and its neighbours that have arrived, joined: up
+    /// to `around` shreds each side, stopping at the first gap. A
+    /// transaction crossing a shred boundary is readable from it as soon as
+    /// the shreds it spans are in, before its batch completes.
+    pub fn window(&self, slot: u64, index: u32, around: u32) -> Option<Vec<u8>> {
+        let slot = self.slots.get(&slot)?;
+        slot.shreds.get(&index)?;
+        let mut first = index;
+        while first > index.saturating_sub(around) && slot.shreds.contains_key(&(first - 1)) {
+            first -= 1;
+        }
+        let mut last = index;
+        while last < index.saturating_add(around) && slot.shreds.contains_key(&(last + 1)) {
+            last += 1;
+        }
+        assert!(last - first <= 2 * around, "a window is bounded");
+        let mut bytes = Vec::new();
+        for i in first..=last {
+            bytes.extend_from_slice(&slot.shreds[&i].1);
+        }
+        Some(bytes)
+    }
+}
+
 /// The sets of `slot` whose shreds have all arrived and weren't handed out.
 fn complete_sets(slot: &Slot) -> Vec<(u32, u32)> {
     let mut sets = Vec::new();

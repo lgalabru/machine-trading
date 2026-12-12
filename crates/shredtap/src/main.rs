@@ -13,7 +13,7 @@
 
 use std::io::{Read, Write};
 
-use mtx_shredtap::{assemble::Assembler, recover::Recovery, shred};
+use mtx_shredtap::{assemble::Assembler, recover::Recovery, scan, shred};
 
 fn main() {
     if let Err(error) = run(std::env::args().skip(1).collect()) {
@@ -32,6 +32,9 @@ const DUMP_SECONDS_MAX: u64 = 120;
 const DUMP_BYTES_MAX: u64 = 2 << 30;
 /// Programs a selection may name at most.
 const PROGRAMS_MAX: usize = 16;
+/// Shreds each side of an arriving one that an early search joins: a
+/// transaction is at most a 4 KB v1, about 4 shreds of data.
+const WINDOW_SHREDS: u32 = 4;
 /// A dump record's header: arrival nanoseconds (8) and payload length (2).
 const RECORD_HEADER_BYTES: usize = 10;
 
@@ -50,6 +53,8 @@ struct Args {
     programs: Vec<[u8; 32]>,
     input: String,
     out: String,
+    /// Where to write the transactions found inside single shreds, if asked.
+    early: String,
 }
 
 const USAGE: &str = "usage: mtx-shredtap measure|dump|replay (see the source's header)";
@@ -70,6 +75,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         programs: Vec::new(),
         input: String::new(),
         out: String::new(),
+        early: String::new(),
     };
     while let Some(flag) = it.next() {
         let value = it.next().ok_or(format!("{flag} needs a value"))?;
@@ -80,6 +86,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--program" => parsed.programs.push(base58_32(value)?),
             "--input" => parsed.input = value.clone(),
             "--out" => parsed.out = value.clone(),
+            "--early" => parsed.early = value.clone(),
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -140,6 +147,9 @@ fn hex(bytes: &[u8]) -> String {
 /// Datagrams in, the selected transactions' timings out, and the counts
 /// that say where a capture's transactions went.
 struct Analysis<W: Write> {
+    /// Single-shred finds: the watched programs, the output, and the
+    /// signatures already written (cleared past a bound: a repeat is harmless).
+    early: Option<(scan::Keys, W, std::collections::HashSet<[u8; 64]>)>,
     recovery: Recovery,
     assembler: Assembler,
     programs: Vec<[u8; 32]>,
@@ -150,13 +160,25 @@ struct Analysis<W: Write> {
 }
 
 impl<W: Write> Analysis<W> {
-    fn new(programs: Vec<[u8; 32]>, mut out: W) -> Result<Self, String> {
+    fn new(programs: Vec<[u8; 32]>, mut out: W, early: Option<W>) -> Result<Self, String> {
+        let early = match early {
+            Some(mut early) => {
+                writeln!(early, "signature\tslot\tfound_ns").map_err(|e| e.to_string())?;
+                Some((
+                    scan::Keys::new(&programs),
+                    early,
+                    std::collections::HashSet::new(),
+                ))
+            }
+            None => None,
+        };
         writeln!(
             out,
             "signature\tslot\treadable_ns\tset_complete_ns\tslot_first_ns\tuses_lookup_tables"
         )
         .map_err(|e| e.to_string())?;
         Ok(Self {
+            early,
             recovery: Recovery::default(),
             assembler: Assembler::default(),
             programs,
@@ -178,7 +200,14 @@ impl<W: Write> Analysis<W> {
             };
             self.data_shreds += 1;
             let data = &packet[parsed.data_start..parsed.data_end];
-            for decoded in self.assembler.push(parsed, data, arrived_ns) {
+            let decoded_now = self.assembler.push(parsed, data, arrived_ns);
+            if let Some(window) = self
+                .assembler
+                .window(parsed.slot, parsed.index, WINDOW_SHREDS)
+            {
+                self.find_early(&window, parsed.slot, arrived_ns)?;
+            }
+            for decoded in decoded_now {
                 let calls = |key: &[u8; 32]| self.programs.contains(key);
                 if !decoded.transaction.keys.iter().any(calls) {
                     continue;
@@ -200,15 +229,49 @@ impl<W: Write> Analysis<W> {
         Ok(())
     }
 
+    /// Transactions whole inside the arrived shreds around one that just
+    /// came, as it comes.
+    fn find_early(&mut self, data: &[u8], slot: u64, arrived_ns: u64) -> Result<(), String> {
+        /// Signatures remembered before the set is cleared: minutes of DEX
+        /// transactions.
+        const SEEN_MAX: usize = 1 << 20;
+        let Some((keys, out, seen)) = self.early.as_mut() else {
+            return Ok(());
+        };
+        for hit in keys.hits(data) {
+            for transaction in scan::locate(data, hit) {
+                if seen.len() == SEEN_MAX {
+                    seen.clear();
+                }
+                if seen.insert(transaction.signature) {
+                    writeln!(
+                        out,
+                        "{}\t{}\t{}",
+                        hex(&transaction.signature),
+                        slot,
+                        arrived_ns
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn finish(mut self) -> Result<(), String> {
         self.out.flush().map_err(|e| e.to_string())?;
+        if let Some((_, early, seen)) = self.early.as_mut() {
+            early.flush().map_err(|e| e.to_string())?;
+            eprintln!("found inside single shreds: {}", seen.len());
+        }
         let a = &self.assembler;
         eprintln!(
-            "packets {}, data shreds {} ({} rebuilt, {} rebuilds failed), sets complete {}, sets malformed {}, transactions decoded {}, written {}",
+            "packets {}, data shreds {} ({} rebuilt, {} rebuilds failed, {} rebuilt inconsistent), sets complete {}, sets malformed {}, transactions decoded {}, written {}",
             self.packets,
             self.data_shreds,
             self.recovery.rebuilt,
             self.recovery.failed,
+            self.recovery.inconsistent,
             a.sets_complete,
             a.malformed,
             a.transactions,
@@ -225,13 +288,18 @@ fn run(args: Vec<String>) -> Result<(), String> {
             std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?,
         ))
     };
+    let early = if args.early.is_empty() {
+        None
+    } else {
+        Some(create(&args.early)?)
+    };
     match args.mode {
         Mode::Replay => replay(
             &args.input,
-            Analysis::new(args.programs.clone(), create(&args.out)?)?,
+            Analysis::new(args.programs.clone(), create(&args.out)?, early)?,
         ),
         Mode::Measure => {
-            let mut analysis = Analysis::new(args.programs.clone(), create(&args.out)?)?;
+            let mut analysis = Analysis::new(args.programs.clone(), create(&args.out)?, early)?;
             capture_for(&args, |payload, at| analysis.datagram(payload, at))?;
             analysis.finish()
         }

@@ -108,6 +108,8 @@ pub struct Recovery {
     pub rebuilt: u64,
     /// Rebuilds the shards didn't allow (inconsistent lengths or counts).
     pub failed: u64,
+    /// Rebuilt shreds whose headers didn't match their place: dropped.
+    pub inconsistent: u64,
 }
 
 impl Recovery {
@@ -184,15 +186,23 @@ impl Recovery {
             self.failed += 1;
             return Vec::new();
         }
-        let rebuilt: Vec<Vec<u8>> = missing
-            .into_iter()
-            .filter_map(|p| shards[p].take())
-            .map(|bytes| {
-                let mut packet = vec![0u8; SIGNATURE_BYTES];
-                packet.extend_from_slice(&bytes);
-                packet
-            })
-            .collect();
+        let mut rebuilt = Vec::with_capacity(missing.len());
+        for p in missing {
+            let Some(bytes) = shards[p].take() else {
+                continue;
+            };
+            let mut packet = vec![0u8; SIGNATURE_BYTES];
+            packet.extend_from_slice(&bytes);
+            // A rebuilt shred names the slot and index it was rebuilt for, or
+            // the shards weren't one batch's: it is dropped, not trusted.
+            let expected_index = u64::from(key.1) + p as u64;
+            match crate::shred::parse(&packet) {
+                Ok(shred) if shred.slot == key.0 && u64::from(shred.index) == expected_index => {
+                    rebuilt.push(packet);
+                }
+                _ => self.inconsistent += 1,
+            }
+        }
         self.rebuilt += rebuilt.len() as u64;
         rebuilt
     }
@@ -289,5 +299,75 @@ mod tests {
             recovery.push(&batch(100 + slot, 0, 2, 2).1[0]);
         }
         assert_eq!(recovery.batches.len(), BATCHES_MAX);
+    }
+}
+
+/// Real shreds: hide received data shreds, rebuild them, compare.
+#[cfg(test)]
+mod captured {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs a capture: MTX_SHREDTAP_DUMP=<dump file>"]
+    fn rebuilt_shreds_match_the_ones_that_arrived() {
+        let path = std::env::var("MTX_SHREDTAP_DUMP").expect("a dump");
+        let bytes = std::fs::read(path).unwrap();
+        let mut batches: HashMap<(u64, u32), Vec<Vec<u8>>> = HashMap::new();
+        let mut at = 0;
+        while at + 10 <= bytes.len() {
+            let len = usize::from(u16::from_le_bytes([bytes[at + 8], bytes[at + 9]]));
+            let packet = bytes[at + 10..at + 10 + len].to_vec();
+            at += 10 + len;
+            if let Some(shard) = shard(&packet) {
+                batches
+                    .entry((shard.slot, shard.fec_set_index))
+                    .or_default()
+                    .push(packet);
+            }
+        }
+        let (mut checked, mut mismatched) = (0, 0);
+        for packets in batches.values() {
+            let shards: Vec<Shard<'_>> = packets.iter().filter_map(|p| shard(p)).collect();
+            let Some((data, _)) = shards.iter().find_map(|s| s.counts) else {
+                continue;
+            };
+            let datas: BTreeMap<usize, &[u8]> = shards
+                .iter()
+                .filter(|s| s.counts.is_none())
+                .map(|s| (s.position, s.bytes))
+                .collect();
+            let held: std::collections::BTreeSet<usize> =
+                shards.iter().map(|s| s.position).collect();
+            let Some(&hidden) = datas.keys().next() else {
+                continue;
+            };
+            if held.len() <= data {
+                continue;
+            }
+            // Hide one data shred that arrived; feed everything else.
+            let mut recovery = Recovery::default();
+            let mut rebuilt = Vec::new();
+            for packet in packets {
+                let s = shard(packet).unwrap();
+                if s.counts.is_none() && s.position == hidden {
+                    continue;
+                }
+                rebuilt.extend(recovery.push(packet));
+            }
+            for packet in rebuilt.into_iter().filter(|p| {
+                let parsed = crate::shred::parse(p).unwrap();
+                datas.contains_key(&((parsed.index - shards[0].fec_set_index) as usize))
+            }) {
+                let parsed = crate::shred::parse(&packet).unwrap();
+                let position = (parsed.index - shards[0].fec_set_index) as usize;
+                checked += 1;
+                if &packet[SIGNATURE_BYTES..] != datas[&position] {
+                    mismatched += 1;
+                }
+            }
+        }
+        eprintln!("checked {checked}, mismatched {mismatched}");
+        assert!(checked > 0);
+        assert_eq!(mismatched, 0);
     }
 }

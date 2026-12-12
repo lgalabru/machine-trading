@@ -2,11 +2,18 @@
 //!
 //! A data set is a bincode `Vec<Entry>`: a `u64` count, then per entry a
 //! `u64` hash count, a 32-byte hash and a `Vec<VersionedTransaction>` (a
-//! `u64` count, then each transaction in its wire format). A transaction's
-//! wire format: short-vec signatures, then its message (legacy, or v0 when
-//! the first byte has its top bit set): 3 header bytes, short-vec account
-//! keys, the recent blockhash, short-vec instructions and, for v0, short-vec
-//! address table lookups.
+//! `u64` count, then each transaction in its wire format).
+//!
+//! A transaction's first byte says its format. Under 0x80 it is a legacy or
+//! v0 transaction: that byte counts its signatures, which come first, then
+//! its message (v0 when the message's first byte has its top bit set): 3
+//! header bytes, short-vec account keys, the recent blockhash, short-vec
+//! instructions and, for v0, short-vec address table lookups. 0x81 is a v1
+//! transaction (SIMD-0385, `solana-message` `v1`): its message first, then
+//! one signature for each the header requires. A v1 message: 3 header
+//! bytes, a `u32` config mask, the lifetime blockhash, `u8` instruction and
+//! address counts, the addresses, a value for each config bit set, 4-byte
+//! instruction headers, then each instruction's accounts and data.
 
 /// Entries one data set may hold: a leader batch is a few hundred at most.
 pub const ENTRIES_MAX: u64 = 1 << 16;
@@ -107,7 +114,28 @@ pub fn transactions(bytes: &[u8]) -> Result<Vec<Transaction>, Malformed> {
     Ok(found)
 }
 
+/// The one transaction starting at `start` in `bytes`, its end relative to
+/// `bytes`: for reading a transaction found inside a shred, without its
+/// data set's earlier bytes.
+pub fn transaction_at(bytes: &[u8], start: usize) -> Result<Transaction, Malformed> {
+    let mut reader = Reader { bytes, at: start };
+    transaction(&mut reader)
+}
+
+/// The v1 transaction's first byte.
+const V1_PREFIX: u8 = 0x81;
+/// A v1 config mask's known bits: priority fee (bits 0-1, together), compute
+/// unit limit, loaded accounts data size and heap size.
+const V1_CONFIG_BITS: u32 = 0b1_1111;
+
 fn transaction(reader: &mut Reader<'_>) -> Result<Transaction, Malformed> {
+    let first = *reader.bytes.get(reader.at).ok_or(Malformed::Truncated)?;
+    if first == V1_PREFIX {
+        return transaction_v1(reader);
+    }
+    if first & 0x80 != 0 {
+        return Err(Malformed::Count);
+    }
     let signatures = reader.short_vec_len()?;
     if signatures == 0 {
         return Err(Malformed::Count);
@@ -146,6 +174,44 @@ fn transaction(reader: &mut Reader<'_>) -> Result<Transaction, Malformed> {
         signature,
         keys,
         uses_lookup_tables,
+        end: reader.at,
+    })
+}
+
+fn transaction_v1(reader: &mut Reader<'_>) -> Result<Transaction, Malformed> {
+    reader.u8()?; // version
+    let required_signatures = usize::from(reader.u8()?);
+    reader.take(2)?; // the rest of the header
+    let mask = u32::from_le_bytes(reader.take(4)?.try_into().expect("4 bytes"));
+    if mask & !V1_CONFIG_BITS != 0 || (mask & 0b11 != 0 && mask & 0b11 != 0b11) {
+        return Err(Malformed::Count);
+    }
+    reader.take(32)?; // lifetime blockhash
+    let instructions = usize::from(reader.u8()?);
+    let addresses = usize::from(reader.u8()?);
+    let keys = reader
+        .take(addresses * 32)?
+        .chunks_exact(32)
+        .map(|key| key.try_into().expect("32 bytes"))
+        .collect();
+    // The priority fee is 8 bytes; each other value is 4.
+    let config_bytes = if mask & 0b11 != 0 { 8 } else { 0 } + 4 * (mask >> 2).count_ones() as usize;
+    reader.take(config_bytes)?;
+    let headers = reader.take(instructions * 4)?;
+    for header in headers.chunks_exact(4) {
+        let accounts = usize::from(header[1]);
+        let data = usize::from(u16::from_le_bytes([header[2], header[3]]));
+        reader.take(accounts + data)?;
+    }
+    if required_signatures == 0 {
+        return Err(Malformed::Count);
+    }
+    let signature: [u8; 64] = reader.take(64)?.try_into().expect("64 bytes");
+    reader.take((required_signatures - 1) * 64)?;
+    Ok(Transaction {
+        signature,
+        keys,
+        uses_lookup_tables: false,
         end: reader.at,
     })
 }
@@ -217,6 +283,55 @@ pub(crate) mod tests {
         assert!(!found[0].uses_lookup_tables && found[1].uses_lookup_tables);
         assert_eq!(found[1].end, bytes.len(), "the last ends with the set");
         assert_eq!(found[0].end + second.len(), found[1].end);
+    }
+
+    /// A v1 transaction signed `tag`: one signer, a compute unit limit and a
+    /// priority fee configured, `keys` and one instruction.
+    pub(crate) fn transaction_v1_bytes(tag: u8, keys: &[[u8; 32]]) -> Vec<u8> {
+        let mut out = vec![0x81, 1, 0, 1];
+        out.extend(0b111u32.to_le_bytes());
+        out.extend([9u8; 32]);
+        out.extend([1u8, keys.len() as u8]);
+        for key in keys {
+            out.extend(key);
+        }
+        out.extend(5_000u64.to_le_bytes());
+        out.extend(200_000u32.to_le_bytes());
+        out.extend([0u8, 2, 3, 0]); // program 0, 2 accounts, 3 data bytes
+        out.extend([0u8, 1, 7, 7, 7]);
+        out.extend([tag; 64]);
+        out
+    }
+
+    #[test]
+    fn a_v1_transaction_reads_between_older_ones() {
+        let v1 = transaction_v1_bytes(3, &[[8; 32], [9; 32]]);
+        let bytes = data_set(&[
+            transaction_bytes(1, &[[4; 32]], false),
+            v1.clone(),
+            transaction_bytes(2, &[[5; 32]], true),
+        ]);
+        let found = transactions(&bytes).unwrap();
+        assert_eq!(found.len(), 3);
+        assert_eq!(
+            found[1].signature, [3; 64],
+            "a v1 signature comes after its message"
+        );
+        assert_eq!(found[1].keys, vec![[8; 32], [9; 32]]);
+        assert!(!found[1].uses_lookup_tables);
+        assert_eq!(found[2].signature, [2; 64]);
+        let mut unknown = v1.clone();
+        unknown[4] = 0b10_0000;
+        assert!(
+            transactions(&data_set(&[unknown])).is_err(),
+            "an unknown config bit"
+        );
+        let mut half_fee = v1;
+        half_fee[4] = 0b01;
+        assert!(
+            transactions(&data_set(&[half_fee])).is_err(),
+            "half a priority fee"
+        );
     }
 
     #[test]
