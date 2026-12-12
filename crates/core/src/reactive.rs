@@ -16,9 +16,11 @@ use serde::{Deserialize, Serialize};
 
 /// Tokens watched at once at most. Each brings up to
 /// [`POOLS_PER_TOKEN_MAX`] pools to the plugin's watch set and to every
-/// trigger's state reads; 64 tokens of 6 pools is 384 addresses, well
-/// under the plugin watch set's 16,384.
-pub const TOKENS_MAX: u32 = 64;
+/// trigger's state reads; 256 tokens of 6 pools is 1,536 addresses, well
+/// under the plugin watch set's 16,384. A scanner needs the breadth: the
+/// small cross-listed cycles it takes are spread over a hundred or more
+/// tokens a day, and 64 at once left most of them unwatched.
+pub const TOKENS_MAX: u32 = 256;
 /// Pools of one token searched at most: a trigger reads every pool of its
 /// token, and the studied wallets' routes use two to four venues.
 pub const POOLS_PER_TOKEN_MAX: u32 = 6;
