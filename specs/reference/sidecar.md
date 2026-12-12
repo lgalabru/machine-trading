@@ -510,6 +510,13 @@ the code, a person reads the error. A code a newer runtime adds reads as
   ceiling, the fee cost and `profit_atoms_min`, converted at
   `priority.native_price_settlement_units_max`, then clamped to
   `[tip_lamports_min, tip_lamports_max]` (1,000 to 10,000,000 lamports).
+  `blockhash` (none: the strategy's own) is the blockhash lifetime a
+  bundled cycle is signed on, in the strategy `blockhash` shape, e.g.
+  `{"kind": "expires_within", "blocks": 20}`. A block engine refuses a
+  bundle whose blockhash expires before the next leader that takes it,
+  often several slots away, and a late bundle that reverts costs nothing,
+  so a bundle can live longer than a plain send; plain and priority sends
+  keep the strategy's.
   The exit swap's minimum return is raised by the tip's cost before
   signing, so the bundle lands only if the trade clears its floor and the
   tip; a candidate whose quote can't cover that is refused. A bundle is

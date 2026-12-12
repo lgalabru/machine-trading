@@ -1775,11 +1775,21 @@ async fn send(
     decision: &Decision,
     timeline: &mut Timeline,
 ) -> Result<String, String> {
+    let blockhash = config
+        .bundles
+        .as_ref()
+        .map_or(config.spec.blockhash, |bundles| {
+            super::super::bundle::blockhash(
+                &decision.route,
+                &bundles.delivery,
+                config.spec.blockhash,
+            )
+        });
     let plan = transaction(
         decision,
         &config.keypair,
         config.sends.clone(),
-        config.spec.blockhash,
+        blockhash,
         config.lookup_tables.clone(),
         Duration::from_millis(config.policy.quote_age_ms_max),
         config
@@ -2582,6 +2592,7 @@ mod tests {
                 tip_lamports_max: 5_000_000,
                 otherwise,
                 harmonic: true,
+                blockhash: None,
             },
             leaders: Arc::new(move || Some(context.clone())),
             jito_authenticated: false,
