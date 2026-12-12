@@ -1746,6 +1746,38 @@ impl Ledger {
         }
     }
 
+    /// How much more may be bought or sold before the position could pass
+    /// the cap, counting every resting order as filled.
+    fn room(&self, side: Side) -> f64 {
+        let (buy, sell) =
+            mtx_core::mandate::position_room(self.cap, self.position, self.bids, self.asks);
+        match side {
+            Side::Bid => buy,
+            Side::Ask => sell,
+        }
+    }
+
+    /// An order of `size` on `side`, cut to the cap's room and then, for a
+    /// reduce-only line, to what can't grow the position. Pure arithmetic,
+    /// and the only place the planner sizes an order: the Kani proofs in
+    /// `strategy/proofs.rs` check it.
+    fn fit(&self, side: Side, size: f64, reduce_only: bool) -> Fit {
+        let room = self.room(side);
+        let cut_to_cap = size > room;
+        let capped = if cut_to_cap { room } else { size };
+        let reduce_room = self.reduce_room(side);
+        let cut_to_flat = reduce_only && capped > reduce_room;
+        Fit {
+            size: if cut_to_flat { reduce_room } else { capped },
+            requested: size,
+            room,
+            capped,
+            reduce_room,
+            cut_to_cap,
+            cut_to_flat,
+        }
+    }
+
     /// An order that takes, counted as filled.
     fn took(&mut self, side: Side, size: f64) {
         self.position += signed(side, size);
@@ -1753,6 +1785,48 @@ impl Ledger {
             Side::Bid => self.bought += size,
             Side::Ask => self.sold += size,
         }
+    }
+}
+
+/// What [`Ledger::fit`] made of an order's size.
+#[derive(Debug, Clone, Copy)]
+struct Fit {
+    /// The size to send: nothing is sent unless it is above zero.
+    size: f64,
+    /// The size asked, the cap's room, and the size cut to it.
+    requested: f64,
+    room: f64,
+    capped: f64,
+    /// What a reduce-only order may trade before it grows the position.
+    reduce_room: f64,
+    cut_to_cap: bool,
+    cut_to_flat: bool,
+}
+
+impl Fit {
+    fn note_cap(&self, what: &str, notes: &mut Vec<String>) {
+        if self.cut_to_cap {
+            notes.push(format!(
+                "{what} of {} cut to {}, to stay within the cap",
+                self.requested, self.room
+            ));
+        }
+    }
+
+    fn note_flat(&self, what: &str, notes: &mut Vec<String>) {
+        if self.cut_to_flat {
+            notes.push(format!(
+                "reduce-only {what} of {} cut to {}, so as not to grow the position",
+                self.capped, self.reduce_room
+            ));
+        }
+    }
+
+    /// The size to send, with a note for each cut.
+    fn noted(self, what: &str, notes: &mut Vec<String>) -> f64 {
+        self.note_cap(what, notes);
+        self.note_flat(what, notes);
+        self.size
     }
 }
 
@@ -1778,13 +1852,6 @@ fn plan_lines<'a>(
     // The atomic group being planned, and what to go back to if it is
     // refused.
     let mut open: Option<OpenGroup> = None;
-    let room = |l: &Ledger, side: Side| {
-        let (buy, sell) = mtx_core::mandate::position_room(l.cap, l.position, l.bids, l.asks);
-        match side {
-            Side::Bid => buy,
-            Side::Ask => sell,
-        }
-    };
     for (line, (intent, options)) in lines.into_iter().enumerate() {
         let group = options.tx.and_then(|tx| tx.atomic);
         if open.as_ref().map(|o| o.id) != group {
@@ -1841,18 +1908,7 @@ fn plan_lines<'a>(
                     tx: options.tx,
                 })
             };
-            let reduce =
-                |size: f64, l: &Ledger, side: Side, what: &str, notes: &mut Vec<String>| {
-                    let room = l.reduce_room(side);
-                    if options.reduce_only && size > room {
-                        notes.push(format!(
-                    "reduce-only {what} of {size} cut to {room}, so as not to grow the position"
-                ));
-                        room
-                    } else {
-                        size
-                    }
-                };
+            let reduce_only = options.reduce_only;
             if let Some(what) = not_a_number(intent) {
                 notes.push(format!(
                     "{what} with an amount or a price that isn't a number: not sent"
@@ -1930,16 +1986,16 @@ fn plan_lines<'a>(
                     // Resting orders could fill too: trade only what keeps the
                     // position within the cap if they do.
                     let side = if missing > 0.0 { Side::Bid } else { Side::Ask };
-                    let room = room(l, side);
-                    if missing.abs() > room {
+                    let fit = l.fit(side, missing.abs(), reduce_only);
+                    if fit.cut_to_cap {
                         notes.push(format!(
-                        "target {target} would leave the position past the cap if the resting orders filled: trading {room} of {}",
+                        "target {target} would leave the position past the cap if the resting orders filled: trading {} of {}",
+                        fit.room,
                         missing.abs()
                     ));
-                        missing = missing.signum() * room;
                     }
-                    missing =
-                        missing.signum() * reduce(missing.abs(), l, side, "target", &mut notes);
+                    fit.note_flat("target", &mut notes);
+                    missing = missing.signum() * fit.size;
                     let mut orders = 0;
                     while missing.abs() >= execution.min_trade {
                         if orders == MAX_TARGET_ORDERS {
@@ -1950,9 +2006,7 @@ fn plan_lines<'a>(
                             break;
                         }
                         orders += 1;
-                        let size =
-                            (missing.abs() / execution.min_trade).floor() * execution.min_trade;
-                        let size = size.min(execution.slice);
+                        let size = target_slice(missing.abs(), &execution);
                         let side = if missing > 0.0 { Side::Bid } else { Side::Ask };
                         let limit = match side {
                             Side::Bid => mark * (1.0 + execution.slippage_bps / 10_000.0),
@@ -1968,8 +2022,9 @@ fn plan_lines<'a>(
                     }
                 }
                 &Intent::Market { side, size, limit } => {
-                    let size = cut(size, room(l, side), "market order", &mut notes);
-                    let size = reduce(size, l, side, "market order", &mut notes);
+                    let size = l
+                        .fit(side, size, reduce_only)
+                        .noted("market order", &mut notes);
                     if size > 0.0 {
                         push(Action::Book(crate::BookAction::Market {
                             side,
@@ -2017,8 +2072,7 @@ fn plan_lines<'a>(
                             break 'line;
                         }
                     };
-                    let size = cut(base, room(l, side), "swap", &mut notes);
-                    let size = reduce(size, l, side, "swap", &mut notes);
+                    let size = l.fit(side, base, reduce_only).noted("swap", &mut notes);
                     if size > 0.0 {
                         push(Action::Pool(crate::PoolAction::Swap {
                             side,
@@ -2034,8 +2088,9 @@ fn plan_lines<'a>(
                     }
                 }
                 &Intent::Limit { side, price, size } => {
-                    let size = cut(size, room(l, side), "resting order", &mut notes);
-                    let size = reduce(size, l, side, "resting order", &mut notes);
+                    let size = l
+                        .fit(side, size, reduce_only)
+                        .noted("resting order", &mut notes);
                     if size > 0.0 {
                         match options.time_in_force {
                             TimeInForce::Ioc => {
@@ -2074,10 +2129,14 @@ fn plan_lines<'a>(
                     };
                     push(Action::Book(crate::BookAction::CancelAll));
                     (l.bids, l.asks) = (0.0, 0.0);
-                    let bid_size = cut(size, room(l, Side::Bid), "bid", &mut notes);
-                    let ask_size = cut(size, room(l, Side::Ask), "ask", &mut notes);
-                    let bid_size = reduce(bid_size, l, Side::Bid, "bid", &mut notes);
-                    let ask_size = reduce(ask_size, l, Side::Ask, "ask", &mut notes);
+                    let bid_fit = l.fit(Side::Bid, size, reduce_only);
+                    let ask_fit = l.fit(Side::Ask, size, reduce_only);
+                    // The notes in the order the planner always wrote them.
+                    bid_fit.note_cap("bid", &mut notes);
+                    ask_fit.note_cap("ask", &mut notes);
+                    bid_fit.note_flat("bid", &mut notes);
+                    ask_fit.note_flat("ask", &mut notes);
+                    let (bid_size, ask_size) = (bid_fit.size, ask_fit.size);
                     if bid_size > 0.0 {
                         push(rest(Side::Bid, bid, bid_size));
                         l.bids += bid_size;
@@ -2379,15 +2438,11 @@ fn signed(side: Side, size: f64) -> f64 {
     }
 }
 
-fn cut(size: f64, room: f64, what: &str, notes: &mut Vec<String>) -> f64 {
-    if size > room {
-        notes.push(format!(
-            "{what} of {size} cut to {room}, to stay within the cap"
-        ));
-        room
-    } else {
-        size
-    }
+/// The next market order a target sends with `missing_abs` left to trade:
+/// whole `min_trade`s, at most a `slice`.
+fn target_slice(missing_abs: f64, execution: &Execution) -> f64 {
+    let size = (missing_abs / execution.min_trade).floor() * execution.min_trade;
+    size.min(execution.slice)
 }
 
 fn round_cents(usd: f64) -> f64 {
