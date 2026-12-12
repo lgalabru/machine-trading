@@ -96,6 +96,7 @@ pub mod token;
 pub mod trees;
 #[cfg(feature = "venue")]
 pub mod venue;
+pub mod verify;
 
 #[cfg(feature = "component")]
 pub mod component;
