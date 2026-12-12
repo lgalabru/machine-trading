@@ -1,0 +1,14 @@
+[package]
+name = "mtx-shredtap"
+description = "Transactions from turbine shreds as they reach the network card, before the validator replays them (docs/rfd)."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+libc.workspace = true
+
+[[bin]]
+name = "mtx-shredtap"
+path = "src/main.rs"
