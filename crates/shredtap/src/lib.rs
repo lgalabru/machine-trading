@@ -12,5 +12,6 @@
 
 pub mod assemble;
 pub mod recover;
+pub mod scan;
 pub mod shred;
 pub mod wire;
