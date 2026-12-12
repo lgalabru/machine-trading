@@ -1093,7 +1093,15 @@ impl Ctx {
                 policy: (**policy).clone(),
                 settlement,
                 sends: sends.clone(),
-                reads: state_reads.clone(),
+                // Pools, vaults and arrays from the feed's cache, not an
+                // RPC round trip per account at every trigger.
+                reads: Arc::new(super::cached_reads::CachedReads::new(
+                    self.shared.cache.clone(),
+                    self.shared.watch.clone(),
+                    self.shared.progress.clone(),
+                    state_reads.clone(),
+                    fresh.clone(),
+                )),
                 fresh: fresh.clone(),
                 progress: self.shared.progress.clone(),
                 keypair: strategy.keypair.clone(),

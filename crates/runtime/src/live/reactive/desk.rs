@@ -298,6 +298,12 @@ static DESKS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, tokio::task::AbortHandle>>,
 > = std::sync::LazyLock::new(Default::default);
 
+/// Reads of a bridge pool at a desk's start: a minute at one a second,
+/// longer than a node takes to answer again after a plugin reload.
+const BRIDGE_READ_ATTEMPTS_MAX: u32 = 60;
+/// The wait between those reads.
+const BRIDGE_READ_RETRY_WAIT: Duration = Duration::from_secs(1);
+
 /// Start `config`'s desk, stopping the one its strategy had before.
 pub fn spawn(config: Config) {
     let name = config.name.clone();
@@ -321,19 +327,35 @@ pub async fn run(config: Config) {
     }
     let mut bridges = Vec::with_capacity(config.spec.bridges.len());
     for bridge in &config.spec.bridges {
-        let pool = match bridge.parse::<mtx_core::mandate::MarketRef>() {
-            Ok(instrument) => Pool::read(config.reads.as_ref(), &instrument)
-                .await
-                .map_err(|e| e.to_string()),
-            Err(error) => Err(error),
-        };
-        match pool {
-            Ok(pool) => bridges.push(pool),
+        let instrument = match bridge.parse::<mtx_core::mandate::MarketRef>() {
+            Ok(instrument) => instrument,
             Err(error) => {
-                tracing::error!(strategy = %config.name, %bridge, %error, "a reactive bridge pool can't be read");
+                tracing::error!(strategy = %config.name, %bridge, %error, "a reactive bridge pool is no market");
                 return;
             }
-        }
+        };
+        // The node may not answer yet at a reload: a read that fails is
+        // tried again, for a bounded while, rather than leave the desk dead.
+        let mut attempts = 0u32;
+        let pool = loop {
+            attempts += 1;
+            match Pool::read(config.reads.as_ref(), &instrument).await {
+                Ok(pool) => break pool,
+                Err(error) if attempts < BRIDGE_READ_ATTEMPTS_MAX => {
+                    tracing::warn!(strategy = %config.name, %bridge, %error, attempts, "a reactive bridge pool can't be read yet");
+                    tokio::time::sleep(BRIDGE_READ_RETRY_WAIT).await;
+                }
+                Err(error) => {
+                    tracing::error!(strategy = %config.name, %bridge, %error, attempts, "a reactive bridge pool can't be read");
+                    return;
+                }
+            }
+        };
+        assert!(
+            attempts <= BRIDGE_READ_ATTEMPTS_MAX,
+            "bridge reads are bounded"
+        );
+        bridges.push(pool);
     }
     let discovery =
         match Discovery::new(config.spec.clone(), config.settlement, config.watch.clone())
@@ -1193,14 +1215,36 @@ async fn decide(
         .expect("a watched token's pools trade it");
     let token_account =
         mtx_kit::token::associated_token_address(&wallet, &token.mint, &token.token_program);
+    // What a cycle spends: its swaps pay from the wallet's associated account
+    // for the settlement token, one read the cache serves, where a scan of
+    // every account the wallet holds of it would be an RPC call per trigger.
+    let settlement_program = pools[..direct]
+        .iter()
+        .find_map(|p| {
+            if p.base.mint == config.settlement {
+                Some(p.base.token_program)
+            } else if p.quote.mint == config.settlement {
+                Some(p.quote.token_program)
+            } else {
+                None
+            }
+        })
+        .ok_or("no settlement pool among the token's pools")?;
+    let settlement_account =
+        mtx_kit::token::associated_token_address(&wallet, &config.settlement, &settlement_program);
     let states = futures_util::future::join_all(pools.iter().map(|pool| State::read(reads, pool)));
-    let (states, available, token_account) = tokio::join!(
+    let (states, settlement, token_account) = tokio::join!(
         states,
-        mtx_kit::chain::token::owned_amount(reads, &wallet, &config.settlement),
+        reads.get_account(&settlement_account),
         reads.get_account(&token_account),
     );
     timeline.read = Some(Instant::now());
-    let available = available.map_err(|e| e.to_string())?;
+    let available = match settlement.map_err(|e| e.to_string())? {
+        Some(account) => {
+            mtx_kit::chain::token::token_balance(&account).map_err(|e| e.to_string())?
+        }
+        None => 0,
+    };
     let token_account_exists = token_account.map_err(|e| e.to_string())?.is_some();
     let mut states: Vec<State> = states
         .into_iter()
