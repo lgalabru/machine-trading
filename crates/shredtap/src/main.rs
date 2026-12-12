@@ -582,19 +582,8 @@ mod capture {
                 if address.sll_pkttype == libc::PACKET_OUTGOING {
                     return Ok(None);
                 }
-                let mut arrived_ns = None;
-                let mut header = libc::CMSG_FIRSTHDR(&message);
-                while !header.is_null() {
-                    if (*header).cmsg_level == libc::SOL_SOCKET
-                        && (*header).cmsg_type == libc::SCM_TIMESTAMPNS
-                    {
-                        let at: libc::timespec =
-                            std::ptr::read_unaligned(libc::CMSG_DATA(header).cast());
-                        arrived_ns = Some(at.tv_sec as u64 * 1_000_000_000 + at.tv_nsec as u64);
-                    }
-                    header = libc::CMSG_NXTHDR(&message, header);
-                }
-                let arrived_ns = arrived_ns.ok_or("a packet without its kernel timestamp")?;
+                let arrived_ns =
+                    timestamp_ns(&message).ok_or("a packet without its kernel timestamp")?;
                 let packet = &buffer[..received as usize];
                 // IPv4 header length, then the 8-byte UDP header.
                 let header_bytes = usize::from(packet.first().ok_or("an empty packet")? & 0x0F) * 4;
@@ -603,6 +592,30 @@ mod capture {
                     .ok_or("a packet shorter than its headers")?;
                 Ok(Some((payload, arrived_ns)))
             }
+        }
+    }
+
+    /// The kernel's arrival time in a received message's control data, in
+    /// nanoseconds since the epoch.
+    ///
+    /// # Safety
+    /// `message` must be a header a receive filled, its control buffer alive.
+    pub unsafe fn timestamp_ns(message: &libc::msghdr) -> Option<u64> {
+        // SAFETY: the caller's contract; the walk stays within
+        // `msg_controllen`, as the CMSG macros guarantee.
+        unsafe {
+            let mut header = libc::CMSG_FIRSTHDR(message);
+            while !header.is_null() {
+                if (*header).cmsg_level == libc::SOL_SOCKET
+                    && (*header).cmsg_type == libc::SCM_TIMESTAMPNS
+                {
+                    let at: libc::timespec =
+                        std::ptr::read_unaligned(libc::CMSG_DATA(header).cast());
+                    return Some(at.tv_sec as u64 * 1_000_000_000 + at.tv_nsec as u64);
+                }
+                header = libc::CMSG_NXTHDR(message, header);
+            }
+            None
         }
     }
 
@@ -660,7 +673,9 @@ impl Tap {
 
     /// One captured datagram. The runtime times what it receives itself, so
     /// the kernel's arrival time isn't passed on.
-    fn datagram(&mut self, payload: &[u8]) {
+    /// Returns how many transactions it sent.
+    fn datagram(&mut self, payload: &[u8]) -> u64 {
+        let sent_before = self.counts.early + self.counts.batch;
         self.counts.packets += 1;
         let rebuilt = self.recovery.push(payload);
         let as_came = shred::parse(payload).is_ok().then(|| payload.to_vec());
@@ -705,6 +720,7 @@ impl Tap {
                 }
             }
         }
+        self.counts.early + self.counts.batch - sent_before
     }
 
     fn send(&mut self, slot: u64, transaction: &mtx_shredtap::wire::Transaction) {
@@ -761,14 +777,77 @@ impl Tap {
     }
 }
 
+/// Microsecond samples over a reporting window, summarised as p50, p90 and
+/// max: bounded, so a busy minute can't grow it.
+#[derive(Debug, Default)]
+struct Latency {
+    samples: Vec<u32>,
+}
+
+impl Latency {
+    /// Samples kept a window: a few minutes of shreds at mainnet's rate.
+    const SAMPLES_MAX: usize = 1 << 20;
+
+    fn record(&mut self, nanos: u64) {
+        if self.samples.len() < Self::SAMPLES_MAX {
+            self.samples
+                .push(u32::try_from(nanos / 1_000).unwrap_or(u32::MAX));
+        }
+    }
+
+    /// `p50/p90/max us (n)`, and the window starts again.
+    fn take(&mut self) -> String {
+        let mut samples = std::mem::take(&mut self.samples);
+        if samples.is_empty() {
+            return "none".into();
+        }
+        samples.sort_unstable();
+        let at = |q: usize| samples[(samples.len() - 1) * q / 100];
+        format!("{}/{}/{} us (n {})", at(50), at(90), at(100), samples.len())
+    }
+}
+
+fn now_ns() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
+        })
+}
+
 fn serve(args: &Args) -> Result<(), String> {
     let mut tap = Tap::new(args)?;
     let mut reported = std::time::Instant::now();
-    capture_for(args, |payload, _arrived_ns| {
-        tap.datagram(payload);
+    // Kernel arrival to our receive, for every packet and for the packets
+    // that completed a transaction sent; receive to sent; and the sum.
+    let (mut queue_all, mut queue, mut work, mut total) = (
+        Latency::default(),
+        Latency::default(),
+        Latency::default(),
+        Latency::default(),
+    );
+    capture_for(args, |payload, arrived_ns| {
+        let received_ns = now_ns();
+        let started = std::time::Instant::now();
+        let sent = tap.datagram(payload);
+        let queued = received_ns.saturating_sub(arrived_ns);
+        queue_all.record(queued);
+        if sent > 0 {
+            let worked = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            queue.record(queued);
+            work.record(worked);
+            total.record(queued + worked);
+        }
         if reported.elapsed() >= std::time::Duration::from_secs(60) {
             reported = std::time::Instant::now();
             eprintln!("mtx-shredtap: {:?}", tap.counts);
+            eprintln!(
+                "mtx-shredtap latency p50/p90/max: recvmsg queue {} | sending packets: queue {}, work {}, total {}",
+                queue_all.take(),
+                queue.take(),
+                work.take(),
+                total.take()
+            );
         }
         Ok(())
     })
