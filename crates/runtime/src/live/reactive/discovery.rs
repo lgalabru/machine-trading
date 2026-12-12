@@ -796,6 +796,7 @@ mod tests {
             bid_bps_of_surplus: 500,
             bid_lamports_max: 200_000,
             bid_curve: None,
+            compute_budget_bps: None,
             sends_per_minute_max: 6,
             candidates_per_slot_max: 32,
             blockhash: Default::default(),
