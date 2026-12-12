@@ -2102,10 +2102,10 @@ async fn run() -> Result<()> {
             String::new()
         }
         #[cfg(feature = "host")]
-        #[cfg(feature = "host")]
         Command::LookupTable(command) => {
             serde_json::to_string_pretty(&lookup_table::run(command).await?)?
         }
+        #[cfg(feature = "host")]
         Command::Wallet(command) => {
             let (report, shortfall) = wallet::run(command).await?;
             let output = serde_json::to_string_pretty(&report)?;
