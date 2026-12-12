@@ -1081,7 +1081,7 @@ function setCrumbs(state = {}) {
   if (!index) return;
   const sep = `<span class="crumb-sep">›</span>`;
   const rs = releaseOrder(index.releases || []);
-  const verLabel = (r) => r.published ? `v${publicVersion(r.label).replace(/^v/, "")}` : r.label;
+  const verLabel = (r) => r.published ? `v${r.label.replace(/^v/, "")}` : r.label;
   const here = rs.find((r) => r.label === index.release) || { label: index.release || index.name || "bench", published: index.published };
   // Switching release keeps the task, and the session, when there is one: a
   // trial is one release's, so its session opens as the task's variant.
@@ -1128,8 +1128,8 @@ function div(html = "", className, parent = app) { const d = document.createElem
 const statItem = (k, v, d) => `<div class="rs"><div class="rs-k">${esc(k)}</div><div class="rs-v">${v}</div>${d ? `<div class="rs-d">${d}</div>` : ""}</div>`;
 const card = (k, v, d, big) => `<div class="card"><div class="k">${esc(k)}</div><div class="v ${big ? "big" : ""}">${v}</div>${d ? `<div class="d">${d}</div>` : ""}</div>`;
 // BEGIN RELEASE LABEL HELPERS
-// 17.0.0 was published under the wrong version; preserve its immutable URLs.
-function publicVersion(version) { return version === "17.0.0" ? "0.17.0" : version; }
+// Release 0.17.0 was first published as 17.0.0: an address under that name opens 0.17.0.
+function renamedReleaseHash(hash) { return hash.replace(/^#\/@17\.0\.0(?=[/?]|$)/, "#/@0.17.0"); }
 // END RELEASE LABEL HELPERS
 
 // BEGIN RUN ISSUE HELPERS
@@ -1262,6 +1262,8 @@ const picks = () => { const { q } = parseHash(); return { run: q.has("run") ? +q
 let shownPage = null, shownPanel = null;
 async function route() {
   hideTip();
+  const renamed = renamedReleaseHash(location.hash);
+  if (renamed !== location.hash) { location.replace(renamed); return; }
   const { rel, parts, q } = parseHash();
   try {
     if (!index || rel !== release) { release = rel; heroPickReset(); currentTask = null; shownPage = null; await loadIndex(); }
@@ -1584,7 +1586,7 @@ const TILE_COLORS = ["#FF375F", "#0A84FF", "#E5B800", "#22B648", "#FF9F0A", "#BF
 function renderSide() {
   const tiles = index.tasks.map((t, i) => {
     const c = t.counts;
-    const foot = [t.version ? `v${esc(publicVersion(t.version))}` : null, `${c.success} graded`, c.error ? `${c.error} failed` : null, c.pending ? `${c.pending} running` : null, c.queued ? `${c.queued} queued` : null].filter(Boolean).join(" · ");
+    const foot = [t.version ? `v${esc(t.version)}` : null, `${c.success} graded`, c.error ? `${c.error} failed` : null, c.pending ? `${c.pending} running` : null, c.queued ? `${c.queued} queued` : null].filter(Boolean).join(" · ");
     return `<a class="tile c${i % 7} ${!onCompare && t.name === currentTask ? "on" : ""}" href="${taskHref(t.name)}" title="${esc(t.name)}">
       <span class="row"><span class="tbadge">${esc(taskBadge(t.short))}</span><span class="title">${esc(taskTitle(t.short))}</span></span>
       <span class="desc">${esc(t.description || t.name)}</span>
@@ -2118,12 +2120,12 @@ async function renderVariant(host, task, people, name, startAt) {
 // the change, and the skill over every release published.
 async function renderCompare(a, b) {
   const releases = releaseOrder((await api("/api/releases")).releases);
-  const label = (r) => publicVersion(r.label);
+  const label = (r) => r.label;
   const byLabel = new Map(releases.map((r) => [r.label, r]));
   const ra = byLabel.get(a), rb = byLabel.get(b);
   setCrumbs({ extra: `Compare ${a} with ${b}` });
   app.innerHTML = ""; delete app.dataset.task;
-  const pickers = (side, current) => releases.map((r) => `<a class="${r.label === current ? "on" : ""}" href="#/compare/${encodeURIComponent(side === "a" ? r.label : a)}...${encodeURIComponent(side === "b" ? r.label : b)}">${esc(publicVersion(r.label))}</a>`).join("");
+  const pickers = (side, current) => releases.map((r) => `<a class="${r.label === current ? "on" : ""}" href="#/compare/${encodeURIComponent(side === "a" ? r.label : a)}...${encodeURIComponent(side === "b" ? r.label : b)}">${esc(r.label)}</a>`).join("");
   div(`<h1>${esc(a)} <small>vs</small> ${esc(b)}</h1>
     <div class="cmp-pick"><span class="k">From</span><div class="seg">${pickers("b", b)}</div><span class="k">to</span><div class="seg">${pickers("a", a)}</div>
     <a class="btn" href="#/compare/${encodeURIComponent(b)}...${encodeURIComponent(a)}">swap</a></div>

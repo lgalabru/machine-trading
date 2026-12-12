@@ -65,8 +65,11 @@ console.log('Viewer interruption disclosure checks passed');
 
 const versionHelpers = source.split('// BEGIN RELEASE LABEL HELPERS')[1]?.split('// END RELEASE LABEL HELPERS')[0];
 assert.ok(versionHelpers);
-vm.runInContext(`${versionHelpers}\nglobalThis.publicVersion = publicVersion;`, context);
-assert.equal(context.publicVersion('17.0.0'), '0.17.0');
-assert.equal(context.publicVersion('0.14.0'), '0.14.0');
-assert.equal(context.publicVersion('local-batch'), 'local-batch');
+vm.runInContext(`${versionHelpers}\nglobalThis.renamedReleaseHash = renamedReleaseHash;`, context);
+assert.equal(context.renamedReleaseHash('#/@17.0.0/task/a?run=1'), '#/@0.17.0/task/a?run=1');
+assert.equal(context.renamedReleaseHash('#/@17.0.0'), '#/@0.17.0');
+assert.equal(context.renamedReleaseHash('#/@17.0.0?run=1'), '#/@0.17.0?run=1');
+assert.equal(context.renamedReleaseHash('#/@17.0.0.1/'), '#/@17.0.0.1/');
+assert.equal(context.renamedReleaseHash('#/@0.14.0/'), '#/@0.14.0/');
+assert.equal(context.renamedReleaseHash('#/'), '#/');
 console.log('Viewer release label checks passed');

@@ -115,10 +115,10 @@ class ConversionTests(unittest.TestCase):
              patch.object(dataset, "download", return_value=b"wheel"), \
              patch.object(dataset, "check_wheel") as verify:
             api = Mock()
-            actual = dataset.publish(api, "example/machine-trading", "0.17.0", "example", "17.0.0")
+            actual = dataset.publish(api, "example/machine-trading", "0.17.1", "example", "0.17.0")
         self.assertEqual(actual, existing)
-        upstream.assert_called_once_with("example/machine-trading", "17.0.0")
-        lookup.assert_called_once_with(api, "example/machine-trading", "0.17.0")
+        upstream.assert_called_once_with("example/machine-trading", "0.17.0")
+        lookup.assert_called_once_with(api, "example/machine-trading", "0.17.1")
         verify.assert_called_once_with(b"wheel", "digest")
 
     def test_package_patch_and_benchmark_score_remain_distinct(self):

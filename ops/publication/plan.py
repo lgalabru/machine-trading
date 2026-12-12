@@ -41,11 +41,10 @@ class Plan:
             if VERSION.fullmatch(getattr(plan, field)) is None:
                 raise ValueError(f'Invalid {field}')
         if plan.benchmark_version != plan.source_version:
-            if (plan.benchmark_version, plan.source_version) != ('0.17.0', '17.0.0'):
-                raise ValueError('New releases must use the same benchmark and source version')
+            raise ValueError('A release must use the same benchmark and source version')
         if SLUG.fullmatch(plan.slug) is None:
             raise ValueError('Invalid package slug')
-        if not re.fullmatch(re.escape(plan.slug) + r'/[a-z0-9-]+', plan.leaderboard):
+        if not re.fullmatch(re.escape(plan.slug) + r'/[a-z0-9.-]+', plan.leaderboard):
             raise ValueError('Leaderboard must belong to the planned dataset')
         return plan
 

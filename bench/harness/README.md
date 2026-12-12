@@ -173,7 +173,7 @@ On a worker with sufficient capacity, use six trial slots and three model slots
 per job, with at most 24 graders across all jobs on that worker:
 
 ```sh
-just bench "amazon-ergo gemini-neon" 5 6 17.0.0 1 1 "" 3 1 24
+just bench "amazon-ergo gemini-neon" 5 6 0.17.0 1 1 "" 3 1 24
 ```
 
 The final arguments are `effort`, `agents`, `cached`, and `grading_slots`.

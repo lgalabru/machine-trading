@@ -576,11 +576,11 @@ For local publication, install those CLI versions and run with explicit
   --manifest bench/results/0.14.0/release.json
 ```
 
-When a public package label differs from immutable source provenance, pass
+When a package's version differs from the Harbor version it documents, pass
 `--source-version` explicitly. For the 0.17.1 documentation package over the 0.17.0 benchmark:
 
 ```sh
-"$(uv tool dir)/prime/bin/python" ops/prime/publish.py dataset 0.17.1 --source-version 17.0.0
+"$(uv tool dir)/prime/bin/python" ops/prime/publish.py dataset 0.17.1 --source-version 0.17.0
 ```
 
 The workflow accepts the same `source-version` input. The package uses the public
@@ -590,8 +590,8 @@ Import the completed 0.17.0 benchmark into the 0.17.1 documentation package:
 
 ```sh
 "$(uv tool dir)/prime/bin/python" ops/prime/publish.py results 0.17.0 \
-  --source-version 17.0.0 --environment-version 0.17.1 \
-  --manifest bench/results/17.0.0/release.json
+  --environment-version 0.17.1 \
+  --manifest bench/results/0.17.0/release.json
 ```
 
 Prime's average score is the mean of the original trial rewards. Current

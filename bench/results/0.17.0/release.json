@@ -2,7 +2,7 @@
   "format": 2,
   "ran_at": "2026-12-02T23:25:27.500745",
   "scores": {
-    "label": "17.0.0",
+    "label": "0.17.0",
     "published": true,
     "tasks": {
       "backrun-sol": {
@@ -161,7 +161,7 @@
         },
         "name": "solana-foundation/backrun-sol-usdc",
         "short": "backrun-sol-usdc",
-        "version": "17.0.0"
+        "version": "0.17.0"
       },
       "backrun-thin": {
         "headline": "headline",
@@ -319,7 +319,7 @@
         },
         "name": "solana-foundation/backrun-thin-pools",
         "short": "backrun-thin-pools",
-        "version": "17.0.0"
+        "version": "0.17.0"
       },
       "flash-crash": {
         "headline": "headline",
@@ -477,7 +477,7 @@
         },
         "name": "solana-foundation/flash-crash-nvda",
         "short": "flash-crash-nvda",
-        "version": "17.0.0"
+        "version": "0.17.0"
       },
       "funding-carry": {
         "headline": "headline",
@@ -635,7 +635,7 @@
         },
         "name": "solana-foundation/funding-carry-sol",
         "short": "funding-carry-sol",
-        "version": "17.0.0"
+        "version": "0.17.0"
       },
       "liquidation-flash": {
         "headline": "headline",
@@ -793,7 +793,7 @@
         },
         "name": "solana-foundation/liquidation-flash",
         "short": "liquidation-flash",
-        "version": "17.0.0"
+        "version": "0.17.0"
       },
       "market-making": {
         "headline": "headline",
@@ -951,7 +951,7 @@
         },
         "name": "solana-foundation/market-making-cbrs",
         "short": "market-making-cbrs",
-        "version": "17.0.0"
+        "version": "0.17.0"
       },
       "weekend-gap": {
         "headline": "headline",
@@ -1109,7 +1109,7 @@
         },
         "name": "solana-foundation/weekend-gap-spcx",
         "short": "weekend-gap-spcx",
-        "version": "17.0.0"
+        "version": "0.17.0"
       }
     },
     "trials": 525
@@ -1182,7 +1182,7 @@
     }
   },
   "trials": 525,
-  "version": "17.0.0",
+  "version": "0.17.0",
   "version_mismatch": [],
   "versions": {
     "backrun-sol-usdc": {
