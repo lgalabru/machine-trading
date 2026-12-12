@@ -18,9 +18,15 @@ use std::{
 
 use mtx_core::feed::Address;
 
-/// Pools scanned at once at most: every watched token's pools (64 tokens of
+/// Pools scanned at once at most: every watched token's pools (256 tokens of
 /// at most 6 pools, `mtx_core::reactive`) and the bridge pools, with room.
-pub const SCANNED_MAX: usize = 512;
+pub const SCANNED_MAX: usize = 2_048;
+const _: () = assert!(
+    (mtx_core::reactive::TOKENS_MAX * mtx_core::reactive::POOLS_PER_TOKEN_MAX) as usize
+        + mtx_core::reactive::BRIDGES_MAX
+        <= SCANNED_MAX,
+    "every watched token's pools and the bridges fit the scan"
+);
 
 /// The scanned pools, and each one's newest unread write.
 #[derive(Debug, Default)]
