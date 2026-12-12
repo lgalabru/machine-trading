@@ -1122,6 +1122,11 @@ impl Ctx {
                 }),
                 lookup_tables: lookup_tables.clone(),
                 bundles,
+                watchlist: Some(
+                    self.config
+                        .logs
+                        .join(format!("{}.watchlist.json", spec.name)),
+                ),
             });
         }
         bot::start_pools(bot::PoolBotSpec {

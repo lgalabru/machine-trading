@@ -258,6 +258,61 @@ impl Watchlist {
     }
 }
 
+/// The watch list as kept on disk between runs: each token's pools by
+/// instrument, nothing judged. A restart hands them back to discovery as
+/// candidates ([`Discovery::restore`]), judged again against the node
+/// before any is watched, so a list saved hours ago can't put a pool that
+/// no longer qualifies in front of the desk.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedWatchlist {
+    pub tokens: Vec<SavedToken>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedToken {
+    pub mint: String,
+    /// How busy it was: a restored token keeps its place against newcomers.
+    pub sightings: u64,
+    /// Its settlement pools, as instruments (`pump:amm:<pool>`).
+    pub pools: Vec<String>,
+    /// Its bridged pools, as instruments, each with its bridge token.
+    pub bridged: Vec<(String, String)>,
+}
+
+impl Watchlist {
+    /// The list to keep on disk.
+    pub fn saved(&self) -> SavedWatchlist {
+        let instrument = |pool: &Pool| pool.instrument.to_string();
+        let mut tokens: Vec<SavedToken> = self
+            .tokens
+            .values()
+            .map(|token| SavedToken {
+                mint: token.mint.to_string(),
+                sightings: token.sightings,
+                pools: token.pools.iter().map(instrument).collect(),
+                bridged: token
+                    .bridged
+                    .iter()
+                    .map(|pool| {
+                        let bridge = if pool.base.mint == token.mint {
+                            pool.quote.mint
+                        } else {
+                            pool.base.mint
+                        };
+                        (instrument(pool), bridge.to_string())
+                    })
+                    .collect(),
+            })
+            .collect();
+        // Busiest first, so a file cut short by a smaller `tokens_max` keeps
+        // the tokens most worth watching.
+        tokens.sort_by(|a, b| b.sightings.cmp(&a.sightings).then(a.mint.cmp(&b.mint)));
+        SavedWatchlist { tokens }
+    }
+}
+
 /// Where watch-set changes go: the plugin's watch set in the runtime, a
 /// record in tests.
 pub trait Watching: Send + Sync {
@@ -327,6 +382,60 @@ impl Discovery {
         list.bridges = pools;
         drop(list);
         Ok(self)
+    }
+
+    /// Take a saved list back as candidates, at most `tokens_max` of them,
+    /// each with the sightings it had: discovery judges them again, as it
+    /// would any candidate, before the desk sees one. An entry this runtime
+    /// can't read (a venue it doesn't know, a malformed key) is skipped.
+    /// Returns how many tokens were taken.
+    pub fn restore(&mut self, saved: &SavedWatchlist, now: Instant) -> usize {
+        let parse = |instrument: &str| -> Option<(Pubkey, Program)> {
+            let instrument: MarketRef = instrument.parse().ok()?;
+            let program = Program::of_venue(&instrument.venue)?;
+            Some((instrument.symbol.parse().ok()?, program))
+        };
+        let mut taken = 0;
+        for token in saved.tokens.iter().take(self.spec.tokens_max as usize) {
+            let Ok(mint) = token.mint.parse::<Pubkey>() else {
+                continue;
+            };
+            let pools: HashMap<Pubkey, Program> = token
+                .pools
+                .iter()
+                .filter_map(|pool| parse(pool))
+                .take(CANDIDATE_POOLS_MAX)
+                .collect();
+            let bridged: HashMap<Pubkey, (Program, Pubkey)> = token
+                .bridged
+                .iter()
+                .filter_map(|(pool, bridge)| {
+                    let (address, program) = parse(pool)?;
+                    Some((address, (program, bridge.parse().ok()?)))
+                })
+                .take(CANDIDATE_POOLS_MAX)
+                .collect();
+            if pools.len() + bridged.len() < 2 || self.candidates.len() >= CANDIDATES_MAX {
+                continue;
+            }
+            self.candidates.insert(
+                mint,
+                Candidate {
+                    pools,
+                    bridged,
+                    sightings: token.sightings,
+                    last_seen: now,
+                    refused: None,
+                },
+            );
+            taken += 1;
+        }
+        assert!(
+            taken <= self.spec.tokens_max as usize,
+            "restores are bounded"
+        );
+        assert!(self.candidates.len() <= CANDIDATES_MAX);
+        taken
     }
 
     /// The bridge pool trading `bridge` for the settlement token, if any.
@@ -858,6 +967,72 @@ mod tests {
         let list = list.read().unwrap();
         assert_eq!(list.bridges().len(), 1);
         assert_eq!(list.writer_of_state(&pool.address), Some(pool.program.id()));
+    }
+
+    #[tokio::test]
+    async fn a_saved_list_comes_back_as_candidates_judged_again() {
+        let (chain, token, sightings) = two_pools().await;
+        let mut first = Discovery::new(spec(), WSOL, Arc::new(Recorded::default()));
+        let now = Instant::now();
+        first.absorb(&sightings, now);
+        first.judge(&*chain, token, now).await.expect("judged deep");
+        let saved = first.list().read().unwrap().saved();
+        assert_eq!(saved.tokens.len(), 1);
+        assert_eq!(saved.tokens[0].pools.len(), 2);
+        assert_eq!(saved.tokens[0].sightings, 2);
+        // Through its file form, as a restart reads it.
+        let text = serde_json::to_string(&saved).unwrap();
+        let saved: SavedWatchlist = serde_json::from_str(&text).unwrap();
+
+        let mut second = Discovery::new(spec(), WSOL, Arc::new(Recorded::default()));
+        assert_eq!(second.restore(&saved, now), 1);
+        assert!(
+            second.list().read().unwrap().is_empty(),
+            "nothing watched unjudged"
+        );
+        assert_eq!(second.due(now), vec![token]);
+        second
+            .judge(&*chain, token, now)
+            .await
+            .expect("judged again");
+        assert_eq!(second.list().read().unwrap().pools(), 2);
+    }
+
+    #[test]
+    fn a_saved_entry_this_runtime_cannot_read_is_skipped() {
+        let mut discovery = Discovery::new(spec(), WSOL, Arc::new(Recorded::default()));
+        let pool = |venue: &str| format!("{venue}:amm:{}", Pubkey::new_unique());
+        let token = |mint: String, pools: Vec<String>| SavedToken {
+            mint,
+            sightings: 1,
+            pools,
+            bridged: vec![],
+        };
+        let saved = SavedWatchlist {
+            tokens: vec![
+                token("not a key".into(), vec![pool("pump"), pool("pump")]),
+                token(
+                    Pubkey::new_unique().to_string(),
+                    vec![pool("pump"), pool("nowhere")],
+                ),
+                token(Pubkey::new_unique().to_string(), vec![pool("pump")]),
+            ],
+        };
+        assert_eq!(discovery.restore(&saved, Instant::now()), 0);
+        // At most `tokens_max` (1 here), busiest first as saved.
+        let two = SavedWatchlist {
+            tokens: vec![
+                token(
+                    Pubkey::new_unique().to_string(),
+                    vec![pool("pump"), pool("pump")],
+                ),
+                token(
+                    Pubkey::new_unique().to_string(),
+                    vec![pool("pump"), pool("pump")],
+                ),
+            ],
+        };
+        assert_eq!(discovery.restore(&two, Instant::now()), 1);
     }
 
     #[tokio::test]
