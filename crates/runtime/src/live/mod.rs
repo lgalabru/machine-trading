@@ -18,6 +18,7 @@
 pub mod blockhash;
 pub mod bot;
 pub mod bundle;
+pub mod cached_reads;
 pub mod delivery;
 pub mod deshred;
 pub mod events;
@@ -461,6 +462,9 @@ fn run(
             FeedEvent::Slot { slot, status, .. } => {
                 events.applied();
                 events.applied_slot(slot);
+                if status == mtx_core::feed::SlotStatus::Processed {
+                    events.slot_processed(slot);
+                }
                 // Rooted blocks are what a blockhash lifetime picks from.
                 if status == mtx_core::feed::SlotStatus::Rooted {
                     slots.blockhash.rooted(slot);

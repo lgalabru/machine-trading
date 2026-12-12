@@ -1,0 +1,445 @@
+//! Account reads from the runtime's own cache, read through to the node.
+//!
+//! A reactive desk reads a token's pools, vaults and tick or bin arrays at
+//! every trigger. Over the node's RPC that is several sequential HTTP round
+//! trips, about 1.7 ms a decision measured on mainnet in December 2026,
+//! for accounts the plugin already sees written. [`CachedReads`] answers
+//! from the feed's [`AccountCache`] instead, and reads an account the cache
+//! doesn't hold through to the node once, keeps the answer at the slot the
+//! node read it at, and watches the account so the feed keeps it current.
+//!
+//! The cache holds every write up to the newest processed slot, and the writes
+//! of the slot replaying now as they arrive. Only the first are served: an
+//! account written in a slot not yet processed is read through, so a read is
+//! the state at the processed slot, a slot the node's processed bank has
+//! reached too. A read raises the shared [`FreshReads`] floor to that slot,
+//! as an RPC read does with its context slot; raising it past what the node
+//! can answer would make every later RPC read wait and fail.
+
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+
+use async_trait::async_trait;
+use mtx_kit::chain::{
+    ChainClient, ChainError, ChosenBlockhash, FreshReads, SimulationOutcome, TransactionSummary,
+    client::AccountSnapshot, tx::SubmissionContext,
+};
+use solana_account::Account;
+use solana_pubkey::Pubkey;
+use solana_rpc_client_api::filter::RpcFilterType;
+use solana_transaction::{Hash, Signature, versioned::VersionedTransaction};
+
+use super::feed::{AccountCache, FeedProgress, Watch};
+
+/// Accounts this client added to the watch set at most: a desk's watched
+/// tokens (256 of up to 6 pools) each need a few more accounts than their
+/// pools (vaults, arrays, configs), so 4,096 covers them with room. Past
+/// it, the oldest added is unwatched first; it is read through again if
+/// asked.
+pub const ADOPTED_MAX: usize = 4_096;
+
+/// A [`ChainClient`] that reads accounts from the runtime's cache and
+/// everything else from `inner`.
+pub struct CachedReads {
+    cache: Arc<Mutex<AccountCache>>,
+    watch: Arc<Watch>,
+    progress: FeedProgress,
+    inner: Arc<dyn ChainClient>,
+    fresh: FreshReads,
+    /// The addresses this client added to the watch set, oldest first.
+    adopted: Mutex<VecDeque<[u8; 32]>>,
+}
+
+impl CachedReads {
+    pub fn new(
+        cache: Arc<Mutex<AccountCache>>,
+        watch: Arc<Watch>,
+        progress: FeedProgress,
+        inner: Arc<dyn ChainClient>,
+        fresh: FreshReads,
+    ) -> Self {
+        Self {
+            cache,
+            watch,
+            progress,
+            inner,
+            fresh,
+            adopted: Mutex::new(VecDeque::with_capacity(ADOPTED_MAX)),
+        }
+    }
+
+    /// `keys` from the cache, `None` for each it doesn't hold, holds closed
+    /// or holds from a slot not yet processed, with the processed slot they stand
+    /// at. Served only while
+    /// the feed is caught up: a dropped event or a backlog leaves the cache
+    /// behind the node, and then everything is read through.
+    fn cached(&self, keys: &[Pubkey]) -> (Vec<Option<Account>>, u64) {
+        let caught_up = self.progress.dropped() == 0 && self.progress.slots_behind() == 0;
+        let processed = self.progress.newest_processed_slot();
+        if !caught_up || processed == 0 || processed < self.fresh.floor() {
+            return (vec![None; keys.len()], 0);
+        }
+        // Poisoned: the feed's thread panicked holding it; read through.
+        let Ok(cache) = self.cache.lock() else {
+            return (vec![None; keys.len()], 0);
+        };
+        let held: Vec<_> = keys
+            .iter()
+            .map(|key| cache.account(&key.to_bytes()))
+            .collect();
+        drop(cache);
+        let accounts = held
+            .into_iter()
+            .map(|held| {
+                // A closed account is written with no lamports: absent, as
+                // the node would answer, so read through to be sure. One
+                // written in a slot still replaying is past the processed state.
+                let held = held.filter(|held| held.lamports > 0 && held.slot <= processed)?;
+                Some(Account {
+                    lamports: held.lamports,
+                    data: held.data.as_ref().clone(),
+                    owner: Pubkey::new_from_array(held.owner),
+                    executable: false,
+                    rent_epoch: u64::MAX,
+                })
+            })
+            .collect();
+        (accounts, processed)
+    }
+
+    /// Keep what the node answered for `keys` at `slot`, and watch them so
+    /// the feed keeps them current. A full watch set leaves an account
+    /// unwatched: it is read through each time, which is slower, not wrong.
+    fn adopt(&self, keys: &[Pubkey], snapshot: &AccountSnapshot) {
+        assert_eq!(keys.len(), snapshot.accounts.len(), "one answer a key");
+        let Ok(mut adopted) = self.adopted.lock() else {
+            return;
+        };
+        let Ok(mut cache) = self.cache.lock() else {
+            return;
+        };
+        for (key, account) in keys.iter().zip(&snapshot.accounts) {
+            let address = key.to_bytes();
+            let Some(account) = account else {
+                continue;
+            };
+            if self.watch.add(address).is_err() {
+                continue;
+            }
+            if !adopted.contains(&address) {
+                if adopted.len() == ADOPTED_MAX {
+                    let oldest = adopted.pop_front().expect("a full queue has an oldest");
+                    self.watch.remove(&oldest);
+                }
+                adopted.push_back(address);
+            }
+            // At the slot the node read it at: a write the feed tells of
+            // from that slot on replaces it, an older one doesn't.
+            cache.apply(mtx_core::feed::AccountWrite {
+                slot: snapshot.slot,
+                address,
+                owner: account.owner.to_bytes(),
+                lamports: account.lamports,
+                data: account.data.clone(),
+                write_version: 0,
+            });
+        }
+        assert!(adopted.len() <= ADOPTED_MAX, "adoptions are bounded");
+    }
+
+    async fn read(&self, keys: &[Pubkey]) -> Result<Vec<Option<Account>>, ChainError> {
+        let (mut accounts, newest) = self.cached(keys);
+        let missing: Vec<usize> = (0..keys.len()).filter(|i| accounts[*i].is_none()).collect();
+        if missing.is_empty() {
+            self.fresh.observed(newest);
+            return Ok(accounts);
+        }
+        let asked: Vec<Pubkey> = missing.iter().map(|i| keys[*i]).collect();
+        let snapshot = self.inner.account_snapshot(&asked).await?;
+        assert_eq!(
+            snapshot.accounts.len(),
+            asked.len(),
+            "one answer a key asked"
+        );
+        self.adopt(&asked, &snapshot);
+        for (at, account) in missing.into_iter().zip(snapshot.accounts) {
+            accounts[at] = account;
+        }
+        self.fresh.observed(newest.max(snapshot.slot));
+        Ok(accounts)
+    }
+}
+
+#[async_trait]
+impl ChainClient for CachedReads {
+    async fn get_account(&self, pubkey: &Pubkey) -> Result<Option<Account>, ChainError> {
+        let mut accounts = self.read(std::slice::from_ref(pubkey)).await?;
+        Ok(accounts.pop().flatten())
+    }
+
+    async fn get_multiple_accounts(
+        &self,
+        pubkeys: &[Pubkey],
+    ) -> Result<Vec<Option<Account>>, ChainError> {
+        self.read(pubkeys).await
+    }
+
+    async fn account_snapshot(&self, keys: &[Pubkey]) -> Result<AccountSnapshot, ChainError> {
+        // A coherent snapshot is the node's to give: the cache is per account.
+        self.inner.account_snapshot(keys).await
+    }
+
+    async fn get_program_accounts(
+        &self,
+        program: &Pubkey,
+        filters: Vec<RpcFilterType>,
+    ) -> Result<Vec<(Pubkey, Account)>, ChainError> {
+        self.inner.get_program_accounts(program, filters).await
+    }
+
+    async fn get_token_accounts_by_owner(
+        &self,
+        owner: &Pubkey,
+        mint: &Pubkey,
+    ) -> Result<Vec<(Pubkey, Account)>, ChainError> {
+        self.inner.get_token_accounts_by_owner(owner, mint).await
+    }
+
+    async fn get_balance(&self, pubkey: &Pubkey) -> Result<u64, ChainError> {
+        self.inner.get_balance(pubkey).await
+    }
+
+    async fn get_slot(&self) -> Result<u64, ChainError> {
+        self.inner.get_slot().await
+    }
+
+    async fn get_latest_blockhash(&self) -> Result<Hash, ChainError> {
+        self.inner.get_latest_blockhash().await
+    }
+
+    async fn blockhash_for(
+        &self,
+        lifetime: mtx_core::blockhash::BlockhashLifetime,
+    ) -> Result<ChosenBlockhash, ChainError> {
+        self.inner.blockhash_for(lifetime).await
+    }
+
+    async fn latest_blockhash_context(&self) -> Result<(Hash, Option<u64>), ChainError> {
+        self.inner.latest_blockhash_context().await
+    }
+
+    async fn finalized_blockhash_valid(&self, blockhash: &Hash) -> Result<bool, ChainError> {
+        self.inner.finalized_blockhash_valid(blockhash).await
+    }
+
+    async fn simulate(
+        &self,
+        transaction: &VersionedTransaction,
+        watch: &[Pubkey],
+    ) -> Result<SimulationOutcome, ChainError> {
+        self.inner.simulate(transaction, watch).await
+    }
+
+    async fn send_and_confirm(
+        &self,
+        transaction: &VersionedTransaction,
+    ) -> Result<Signature, ChainError> {
+        self.inner.send_and_confirm(transaction).await
+    }
+
+    async fn send_with_context(
+        &self,
+        transaction: &VersionedTransaction,
+        context: Option<SubmissionContext>,
+    ) -> Result<Signature, ChainError> {
+        self.inner.send_with_context(transaction, context).await
+    }
+
+    async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
+        self.inner.send(transaction).await
+    }
+
+    async fn transaction_fee(&self, transaction: &VersionedTransaction) -> Result<u64, ChainError> {
+        self.inner.transaction_fee(transaction).await
+    }
+
+    async fn finalized_transaction(
+        &self,
+        signature: &Signature,
+    ) -> Result<Option<TransactionSummary>, ChainError> {
+        self.inner.finalized_transaction(signature).await
+    }
+
+    async fn get_transaction(
+        &self,
+        signature: &Signature,
+    ) -> Result<Option<TransactionSummary>, ChainError> {
+        self.inner.get_transaction(signature).await
+    }
+
+    async fn signatures_for_address(
+        &self,
+        address: &Pubkey,
+        after_slot: u64,
+    ) -> Result<Vec<(Signature, u64)>, ChainError> {
+        self.inner.signatures_for_address(address, after_slot).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mtx_kit::chain::mock::MockChainClient;
+
+    use super::*;
+    use crate::live::feed::{FeedReceiver, channel};
+
+    fn account(lamports: u64, byte: u8) -> Account {
+        Account {
+            lamports,
+            data: vec![byte; 8],
+            owner: Pubkey::new_from_array([7; 32]),
+            executable: false,
+            rent_epoch: u64::MAX,
+        }
+    }
+
+    struct Fixture {
+        reads: CachedReads,
+        node: Arc<MockChainClient>,
+        cache: Arc<Mutex<AccountCache>>,
+        watch: Arc<Watch>,
+        receiver: FeedReceiver,
+        fresh: FreshReads,
+    }
+
+    fn fixture() -> Fixture {
+        let watch = Arc::new(Watch::new([]));
+        let (_sender, receiver) = channel(watch.clone());
+        let cache = Arc::new(Mutex::new(AccountCache::default()));
+        let node = Arc::new(MockChainClient::new());
+        let fresh = FreshReads::new();
+        let reads = CachedReads::new(
+            cache.clone(),
+            watch.clone(),
+            receiver.progress(),
+            node.clone(),
+            fresh.clone(),
+        );
+        Fixture {
+            reads,
+            node,
+            cache,
+            watch,
+            receiver,
+            fresh,
+        }
+    }
+
+    fn write(cache: &Mutex<AccountCache>, key: Pubkey, slot: u64, lamports: u64, byte: u8) {
+        cache.lock().unwrap().apply(mtx_core::feed::AccountWrite {
+            slot,
+            address: key.to_bytes(),
+            owner: [7; 32],
+            lamports,
+            data: vec![byte; 8],
+            write_version: 1,
+        });
+    }
+
+    #[tokio::test]
+    async fn a_cached_account_is_served_without_the_node_and_raises_the_floor() {
+        let f = fixture();
+        let key = Pubkey::new_unique();
+        f.receiver.slot_processed(100);
+        write(&f.cache, key, 100, 5, 1);
+        // The node holds something else: a cached read never asks it.
+        f.node.set_account(key, account(9, 9)).set_slot(101);
+        let got = f.reads.get_account(&key).await.unwrap().unwrap();
+        assert_eq!((got.lamports, got.data[0]), (5, 1));
+        assert_eq!(
+            f.fresh.floor(),
+            100,
+            "a cached read stands at the processed slot"
+        );
+        // A write of a slot still replaying is past the processed state: read
+        // through, and the floor never passes what the node answered.
+        write(&f.cache, key, 101, 5, 2);
+        let got = f.reads.get_account(&key).await.unwrap().unwrap();
+        assert_eq!(got.data[0], 9, "read through");
+        assert_eq!(f.fresh.floor(), 101);
+    }
+
+    #[tokio::test]
+    async fn a_miss_reads_through_once_then_is_kept_and_watched() {
+        let f = fixture();
+        let key = Pubkey::new_unique();
+        f.receiver.slot_processed(100);
+        f.node.set_slot(103).set_account(key, account(9, 2));
+        let first = f.reads.get_account(&key).await.unwrap().unwrap();
+        assert_eq!(first.data[0], 2);
+        assert!(
+            f.watch.has(&key.to_bytes()),
+            "a read-through account is watched"
+        );
+        assert_eq!(f.fresh.floor(), 103);
+        // Now cached at the node's slot: the node changing doesn't show
+        // until the feed tells of a write.
+        f.node.set_account(key, account(9, 3));
+        f.receiver.slot_processed(103);
+        assert_eq!(f.reads.get_account(&key).await.unwrap().unwrap().data[0], 2);
+        write(&f.cache, key, 104, 9, 4);
+        f.receiver.slot_processed(104);
+        assert_eq!(f.reads.get_account(&key).await.unwrap().unwrap().data[0], 4);
+    }
+
+    #[tokio::test]
+    async fn closed_absent_and_behind_the_floor_read_through() {
+        let f = fixture();
+        let (closed, absent) = (Pubkey::new_unique(), Pubkey::new_unique());
+        f.receiver.slot_processed(100);
+        write(&f.cache, closed, 100, 0, 1);
+        f.node.set_slot(100);
+        let got = f
+            .reads
+            .get_multiple_accounts(&[closed, absent])
+            .await
+            .unwrap();
+        assert!(
+            got.iter().all(Option::is_none),
+            "a closed account is absent, as on the node"
+        );
+        // A floor past the processed slot: the cache is behind what was already
+        // read, so everything reads through.
+        let held = Pubkey::new_unique();
+        write(&f.cache, held, 100, 5, 1);
+        f.node.set_account(held, account(6, 6));
+        f.fresh.observed(150);
+        f.node.set_slot(150);
+        assert_eq!(
+            f.reads.get_account(&held).await.unwrap().unwrap().data[0],
+            6
+        );
+    }
+
+    #[tokio::test]
+    async fn adoptions_are_bounded_and_the_oldest_is_unwatched() {
+        let f = fixture();
+        f.receiver.slot_processed(1);
+        f.node.set_slot(1);
+        let keys: Vec<Pubkey> = (0..=ADOPTED_MAX).map(|_| Pubkey::new_unique()).collect();
+        for key in &keys {
+            f.node.set_account(*key, account(1, 1));
+        }
+        for chunk in keys.chunks(mtx_kit::chain::client::SNAPSHOT_ACCOUNTS_MAX) {
+            f.reads.get_multiple_accounts(chunk).await.unwrap();
+        }
+        assert!(
+            !f.watch.has(&keys[0].to_bytes()),
+            "the oldest adoption left"
+        );
+        assert!(f.watch.has(&keys[ADOPTED_MAX].to_bytes()));
+        assert_eq!(f.reads.adopted.lock().unwrap().len(), ADOPTED_MAX);
+    }
+}
