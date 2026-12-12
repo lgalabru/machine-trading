@@ -184,6 +184,10 @@ pub enum Command {
     /// The markets the runtime watches (`control.watch`), as a survey
     /// reads them.
     Markets,
+    /// The spec `name` was added with, as the runtime keeps it: what a
+    /// declarative apply ([`crate::reconcile`]) compares a committed
+    /// definition against.
+    Spec { name: String },
     /// Advance installation by at most one bounded acquisition or reconciliation.
     Setup { name: String },
     /// Stop stepping `name`, or every strategy.
@@ -233,6 +237,7 @@ pub enum CommandKind {
     RiskEndRun,
     Status,
     Markets,
+    Spec,
     Pause,
     Resume,
     Mandate,
@@ -256,6 +261,7 @@ impl Command {
             Command::RiskHold { .. } => CommandKind::RiskHold,
             Command::Status => CommandKind::Status,
             Command::Markets => CommandKind::Markets,
+            Command::Spec { .. } => CommandKind::Spec,
             Command::Pause { .. } => CommandKind::Pause,
             Command::Resume { .. } => CommandKind::Resume,
             Command::Mandate { .. } => CommandKind::Mandate,
@@ -276,6 +282,7 @@ impl CommandKind {
             CommandKind::Setup => "setup",
             CommandKind::Status => "status",
             CommandKind::Markets => "markets",
+            CommandKind::Spec => "spec",
             CommandKind::Pause => "pause",
             CommandKind::Resume => "resume",
             CommandKind::Mandate => "mandate",
@@ -298,6 +305,7 @@ impl CommandKind {
             self,
             CommandKind::Status
                 | CommandKind::Markets
+                | CommandKind::Spec
                 | CommandKind::RiskStatus
                 | CommandKind::Executions
         )
@@ -463,6 +471,12 @@ pub enum Reply {
     /// The watched markets, for `markets`.
     Markets {
         markets: Vec<crate::market::MarketInfo>,
+    },
+    /// A strategy's spec, for `spec`: as added, with `run` saying whether
+    /// the operator holds it, and the SHA-256 of the component it runs.
+    Spec {
+        strategy: Box<AddStrategy>,
+        component_sha256: String,
     },
     /// Refused or incomplete. A hold may already be in force when an exit
     /// fails. With [`ErrorCode::NotPersisted`], a change may be in memory but

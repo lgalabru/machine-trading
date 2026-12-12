@@ -48,6 +48,7 @@ fn ask(socket: &Path, command: Command) -> Vec<StrategyStatus> {
         Reply::Ok { strategies, .. } => strategies,
         Reply::Error { error } => panic!("{command:?} refused: {error}"),
         Reply::Markets { .. }
+        | Reply::Spec { .. }
         | Reply::Risk { .. }
         | Reply::Executions { .. }
         | Reply::RouterSent { .. } => {
