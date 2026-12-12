@@ -29,6 +29,8 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod acp;
 #[cfg(feature = "generate")]
 mod anchors;
+#[cfg(all(feature = "host", unix))]
+mod apply;
 #[cfg(feature = "host")]
 mod author;
 #[cfg(feature = "generate")]

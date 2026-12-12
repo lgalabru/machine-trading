@@ -384,6 +384,56 @@ fn an_upgrade_is_the_line_the_contract_says() {
 }
 
 #[test]
+fn a_spec_is_asked_by_name_and_changes_nothing() {
+    use mtx_core::control::Command;
+    let line = r#"{"command":"spec","name":"mm-sol"}"#;
+    let command: Command = serde_json::from_str(line).unwrap();
+    assert_eq!(
+        command,
+        Command::Spec {
+            name: "mm-sol".into()
+        }
+    );
+    assert_eq!(serde_json::to_string(&command).unwrap(), line);
+    assert_eq!(command.kind(), CommandKind::Spec);
+    assert!(
+        !CommandKind::Spec.changes(),
+        "a read rewrites no desired state"
+    );
+    let reply: Reply = serde_json::from_value(serde_json::json!({
+        "reply": "spec",
+        "strategy": {
+            "name": "mm-sol",
+            "component": "/home/sol/mtx/new.wasm",
+            "mandate": {
+                "version": "v0.3.0",
+                "universe": [{"instrument": "phoenix:perp:SOL", "max_position": 1.0}],
+                "limits": {"max_drawdown_usd": 5.0}
+            },
+            "keypair": "/home/sol/mtx/key.json",
+            "symbol": "SOL",
+            "slots_per_step": 2
+        },
+        "component_sha256": "ab12"
+    }))
+    .unwrap();
+    let Reply::Spec {
+        strategy,
+        component_sha256,
+    } = &reply
+    else {
+        panic!("a spec reply");
+    };
+    assert_eq!(
+        (strategy.name.as_str(), component_sha256.as_str()),
+        ("mm-sol", "ab12")
+    );
+    assert!(!strategy.run, "an add without run is held");
+    let again: Reply = serde_json::from_str(&serde_json::to_string(&reply).unwrap()).unwrap();
+    assert_eq!(again, reply);
+}
+
+#[test]
 fn every_reply_is_the_line_the_contract_says() {
     let replies = [
         (

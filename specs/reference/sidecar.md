@@ -9,7 +9,7 @@ here is on the node; a sidecar runs on the same machine.
 
 | | What | Where |
 | --- | --- | --- |
-| **Commands** | add, upgrade, pause, resume, mandate, remove, kill, status: one JSON line each way, as many commands as a connection likes, refusals with a code | the control socket, `control.socket`; `mtx_core::control` |
+| **Commands** | add, upgrade, pause, resume, mandate, remove, kill, status, spec: one JSON line each way, as many commands as a connection likes, refusals with a code | the control socket, `control.socket`; `mtx_core::control` |
 | **Events** | everything that happens, pushed as it happens: a hello, then slots, steps, paper fills and markouts, trades, pauses, commands | the event socket, `control.events`; `mtx_core::events` |
 | **Journals** | each strategy's steps, shadow sends and paper fills, in full | `<control.logs>/<name>.{steps,shadow,fills}.jsonl`; `crates/runtime/src/live/journal.rs` |
 | **Telemetry** | logs, traces and metrics | OTLP to `telemetry.otlp_endpoint`, a JSON log at `telemetry.log`; `ops/grafana` |
@@ -575,6 +575,46 @@ the code, a person reads the error. A code a newer runtime adds reads as
 - An answer can be lost (the sidecar dies mid-command). Read `status` and
   decide from what the runtime has; never resend blind. The desired state
   (`control.state`) is what the runtime restores after a restart.
+- `{"command":"spec","name":…}` answers `{"reply":"spec","strategy":…,
+  "component_sha256":…}`: the `add` the strategy runs under, as the
+  desired state keeps it (`run` false while its operator holds it, a
+  replaced mandate in place), and the SHA-256 of its component. It changes
+  nothing.
+
+### Committed definitions
+
+An operator who keeps strategies under version control writes one
+definition per strategy, `<name>.strategy.json`:
+
+```json
+{
+  "strategy": { "name": "…", "component": "/var/lib/mtx/components/<sha256>.wasm", "mandate": {…}, "keypair": "…", "symbol": "SOL", "slots_per_step": 1, "run": true, "pools": {…} },
+  "component_sha256": "<sha256 of the component>",
+  "fee_budget_lamports": 20000000
+}
+```
+
+`strategy` is exactly an `add`. `mtx live apply <files or directories>`
+(`mtx_core::reconcile`, `crates/cli/src/apply.rs`) checks each component
+against its hash, asks the runtime for every strategy's `spec`, and sends
+the least disruptive commands that bring it to the definitions:
+
+| The runtime has | Apply sends |
+| --- | --- |
+| no strategy of that name | `add` |
+| the same spec, another build | `upgrade` |
+| the same spec and build but its mandate | `mandate` |
+| a spec that differs otherwise (pools, key, market, shadow…) | `remove` then `add`, only with `--replace`: it ends the strategy and forgets its state |
+| a strategy with no definition | nothing: removing it is the operator's act |
+
+`run` is compared nowhere: a strategy its operator or the enforcer paused
+stays paused, and a definition's `run` applies when it is added.
+`fee_budget_lamports` is compared with the runtime's fee budget and a
+difference reported, never written: a budget changes through
+`risk_configure`, a capital decision of its own. `--dry-run` prints the
+plan and sends nothing. A sidecar links the same planner
+(`mtx_core::reconcile::plan`) and applies it on its own, for instance when
+it starts.
 
 ### What a strategy made
 

@@ -2627,6 +2627,7 @@ impl Manager {
             Reply::Ok { .. }
             | Reply::RouterSent { .. }
             | Reply::Markets { .. }
+            | Reply::Spec { .. }
             | Reply::Risk { .. }
             | Reply::Executions { .. } => None,
         };
@@ -2705,6 +2706,9 @@ impl Manager {
                 },
             };
         }
+        if let Command::Spec { name } = &command {
+            return self.spec(name);
+        }
         if matches!(command, Command::Markets) {
             return Reply::Markets {
                 markets: self
@@ -2728,6 +2732,7 @@ impl Manager {
             Command::Executions { .. }
             | Command::Status
             | Command::Markets
+            | Command::Spec { .. }
             | Command::RiskStatus => Ok(()),
             Command::RouterSwap(_) => {
                 unreachable!("the strategies loop answers router swaps on their own task")
@@ -3604,6 +3609,34 @@ impl Manager {
     /// Write the desired state: each strategy's spec, its component's
     /// hash, and whether it runs. Written beside the file and renamed over
     /// it, so a crash leaves the old state or the new, never half of one.
+    /// `name`'s spec as the desired state keeps it: `run` false when its
+    /// operator holds it, as [`Self::persist`] writes it.
+    fn spec(&self, name: &str) -> Reply {
+        if let Some(strategy) = self.strategies.get(name) {
+            let life = lock(&strategy.stats).life.clone();
+            return Reply::Spec {
+                strategy: Box::new(AddStrategy {
+                    run: !life.is_held_by(Hold::Operator),
+                    ..strategy.spec.clone()
+                }),
+                component_sha256: strategy.component_sha256.clone(),
+            };
+        }
+        if let Some((stored, _)) = self
+            .held
+            .iter()
+            .find(|(stored, _)| stored.spec.name == name)
+        {
+            return Reply::Spec {
+                strategy: Box::new(stored.spec.clone()),
+                component_sha256: stored.component_sha256.clone(),
+            };
+        }
+        Reply::Error {
+            error: ControlError::new(ErrorCode::UnknownStrategy, format!("no strategy {name}")),
+        }
+    }
+
     fn persist(&self) -> Result<(), String> {
         assert!(
             self.strategies.len() + self.held.len() <= STRATEGIES_MAX,
@@ -5347,6 +5380,32 @@ mod tests {
         incoming.authority = existing.authority;
         lock(&existing.stats).life.lift(Hold::Setup, 1);
         assert!(manager.check_setup_wallet(&incoming).is_ok());
+    }
+
+    #[tokio::test]
+    async fn spec_answers_what_was_added_with_the_operator_s_pause_as_run() {
+        let mut manager = running(&[("a", true), ("c", false)]);
+        for (name, runs) in [("a", true), ("c", false)] {
+            let Reply::Spec {
+                strategy,
+                component_sha256,
+            } = manager.handle(Command::Spec { name: name.into() }).await
+            else {
+                panic!("spec answers a spec");
+            };
+            assert_eq!(strategy.name, name);
+            assert_eq!(strategy.run, runs, "{name}");
+            assert_eq!(component_sha256, manager.strategies[name].component_sha256);
+        }
+        let Reply::Error { error } = manager
+            .handle(Command::Spec {
+                name: "nobody".into(),
+            })
+            .await
+        else {
+            panic!("an unknown name is refused");
+        };
+        assert_eq!(error.code, ErrorCode::UnknownStrategy);
     }
 
     #[tokio::test]
