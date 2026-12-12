@@ -2590,8 +2590,9 @@ mod tests {
 
     #[test]
     fn a_cycle_bundles_for_the_leader_in_reach_and_its_tip_keeps_the_floor() {
-        use crate::live::bundle::Decision;
         use mtx_core::{leader::Client, roundtrip::NonBundleLeader};
+
+        use crate::live::bundle::Decision;
         let (gross, cost, floor) = (1_000_000, 10_000, 50_000);
         assert_eq!(
             route(None, floor, gross, cost).unwrap(),
