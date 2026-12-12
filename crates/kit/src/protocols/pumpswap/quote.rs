@@ -80,10 +80,40 @@ pub fn real_quote_reserve(pool: &Pool, quote_vault: u64) -> Result<u64, Error> {
         .ok_or(Error::Arithmetic)
 }
 
+/// Pools whose answer a thread remembers: `find_program_address` hashes and
+/// checks the curve for up to 255 seeds (microseconds), and sizing one cycle
+/// asks it of the same two pools about eighty times. 64 covers a desk's
+/// watched pools per pass; a collision only recomputes.
+const PUMP_POOL_MEMO_SLOTS: usize = 64;
+
+thread_local! {
+    static PUMP_POOL_MEMO: std::cell::RefCell<[Option<(Pubkey, Pubkey, bool)>; PUMP_POOL_MEMO_SLOTS]> =
+        const { std::cell::RefCell::new([None; PUMP_POOL_MEMO_SLOTS]) };
+}
+
 /// Whether `pool` is one Pump's migration created: its creator is the base
 /// mint's `pool-authority` PDA of the Pump program. Such pools pay the
-/// tiered schedule.
+/// tiered schedule. The answer depends only on the base mint and the
+/// creator, so it is remembered per thread.
 pub fn is_pump_pool(pool: &Pool) -> bool {
+    let key = pool.base_mint.as_ref();
+    // A mint address is a hash or a point: its first bytes are uniform.
+    let slot = usize::from(u16::from_le_bytes([key[0], key[1]])) % PUMP_POOL_MEMO_SLOTS;
+    let remembered = PUMP_POOL_MEMO.with_borrow(|memo| {
+        memo[slot]
+            .filter(|(mint, creator, _)| *mint == pool.base_mint && *creator == pool.creator)
+            .map(|(_, _, pump)| pump)
+    });
+    if let Some(pump) = remembered {
+        debug_assert_eq!(pump, derive_is_pump_pool(pool), "a remembered answer holds");
+        return pump;
+    }
+    let pump = derive_is_pump_pool(pool);
+    PUMP_POOL_MEMO.with_borrow_mut(|memo| memo[slot] = Some((pool.base_mint, pool.creator, pump)));
+    pump
+}
+
+fn derive_is_pump_pool(pool: &Pool) -> bool {
     Pubkey::find_program_address(
         &[b"pool-authority", pool.base_mint.as_ref()],
         &PUMP_PROGRAM_ID,
@@ -465,6 +495,32 @@ mod tests {
             !is_pump_pool(&migrated),
             "any other creator pays the flat fees"
         );
+    }
+
+    #[test]
+    fn the_remembered_answer_matches_the_derivation_through_collisions() {
+        // More pools than memo slots, asked twice each and interleaved:
+        // collisions and evictions recompute, never answer for another pool.
+        let pools: Vec<Pool> = (0..4 * PUMP_POOL_MEMO_SLOTS)
+            .map(|n| {
+                let mut p = pool(Pubkey::default());
+                p.base_mint = Pubkey::new_unique();
+                if n % 3 == 0 {
+                    p.creator = derive_pump_authority(&p.base_mint);
+                }
+                p
+            })
+            .collect();
+        for _ in 0..2 {
+            for p in &pools {
+                assert_eq!(is_pump_pool(p), derive_is_pump_pool(p));
+            }
+        }
+        assert!(pools.iter().filter(|p| is_pump_pool(p)).count() > PUMP_POOL_MEMO_SLOTS);
+    }
+
+    fn derive_pump_authority(mint: &Pubkey) -> Pubkey {
+        Pubkey::find_program_address(&[b"pool-authority", mint.as_ref()], &PUMP_PROGRAM_ID).0
     }
 
     #[test]
