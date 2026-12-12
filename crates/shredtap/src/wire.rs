@@ -19,6 +19,8 @@
 pub const ENTRIES_MAX: u64 = 1 << 16;
 /// Transactions one entry may hold: an entry of a full block's worth.
 pub const TRANSACTIONS_PER_ENTRY_MAX: u64 = 1 << 16;
+/// Instructions preallocated for at most: a packet holds fewer.
+const INSTRUCTIONS_MAX: usize = 256;
 
 /// One transaction of a data set: its first signature, its static account
 /// keys, and where its bytes end in the data set.
@@ -30,8 +32,23 @@ pub struct Transaction {
     pub keys: Vec<[u8; 32]>,
     /// Whether it loads keys from address lookup tables.
     pub uses_lookup_tables: bool,
+    /// Its instructions, by index into its keys (loaded keys after the
+    /// written ones).
+    pub instructions: Vec<Instruction>,
+    /// The bytes its signatures sign, in the bytes it was read from.
+    pub message: std::ops::Range<usize>,
+    /// Its first byte, in the bytes it was read from.
+    pub start: usize,
     /// The byte after its last, in the data set's bytes.
     pub end: usize,
+}
+
+/// One instruction: its program and accounts by key index, and its data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Instruction {
+    pub program: u8,
+    pub accounts: Vec<u8>,
+    pub data: Vec<u8>,
 }
 
 /// Why a data set's bytes don't read.
@@ -129,6 +146,13 @@ const V1_PREFIX: u8 = 0x81;
 const V1_CONFIG_BITS: u32 = 0b1_1111;
 
 fn transaction(reader: &mut Reader<'_>) -> Result<Transaction, Malformed> {
+    let start = reader.at;
+    let mut found = transaction_from(reader)?;
+    found.start = start;
+    Ok(found)
+}
+
+fn transaction_from(reader: &mut Reader<'_>) -> Result<Transaction, Malformed> {
     let first = *reader.bytes.get(reader.at).ok_or(Malformed::Truncated)?;
     if first == V1_PREFIX {
         return transaction_v1(reader);
@@ -142,6 +166,7 @@ fn transaction(reader: &mut Reader<'_>) -> Result<Transaction, Malformed> {
     }
     let signature: [u8; 64] = reader.take(64)?.try_into().expect("64 bytes");
     reader.take((signatures - 1) * 64)?;
+    let message_start = reader.at;
     let first = reader.u8()?;
     let versioned = first & 0x80 != 0;
     // v0's prefix byte is followed by the 3 header bytes; legacy's first
@@ -154,11 +179,19 @@ fn transaction(reader: &mut Reader<'_>) -> Result<Transaction, Malformed> {
         .map(|key| key.try_into().expect("32 bytes"))
         .collect();
     reader.take(32)?; // recent blockhash
-    let instructions = reader.short_vec_len()?;
-    for _ in 0..instructions {
-        reader.u8()?; // program id index
-        reader.skip_short_vec(1)?; // account indexes
-        reader.skip_short_vec(1)?; // data
+    let count = reader.short_vec_len()?;
+    let mut instructions = Vec::with_capacity(count.min(INSTRUCTIONS_MAX));
+    for _ in 0..count {
+        let program = reader.u8()?;
+        let accounts = reader.short_vec_len()?;
+        let accounts = reader.take(accounts)?.to_vec();
+        let data = reader.short_vec_len()?;
+        let data = reader.take(data)?.to_vec();
+        instructions.push(Instruction {
+            program,
+            accounts,
+            data,
+        });
     }
     let mut uses_lookup_tables = false;
     if versioned {
@@ -174,11 +207,15 @@ fn transaction(reader: &mut Reader<'_>) -> Result<Transaction, Malformed> {
         signature,
         keys,
         uses_lookup_tables,
+        instructions,
+        message: message_start..reader.at,
+        start: 0,
         end: reader.at,
     })
 }
 
 fn transaction_v1(reader: &mut Reader<'_>) -> Result<Transaction, Malformed> {
+    let message_start = reader.at;
     reader.u8()?; // version
     let required_signatures = usize::from(reader.u8()?);
     reader.take(2)?; // the rest of the header
@@ -198,20 +235,29 @@ fn transaction_v1(reader: &mut Reader<'_>) -> Result<Transaction, Malformed> {
     let config_bytes = if mask & 0b11 != 0 { 8 } else { 0 } + 4 * (mask >> 2).count_ones() as usize;
     reader.take(config_bytes)?;
     let headers = reader.take(instructions * 4)?;
+    let mut parsed = Vec::with_capacity(instructions);
     for header in headers.chunks_exact(4) {
         let accounts = usize::from(header[1]);
         let data = usize::from(u16::from_le_bytes([header[2], header[3]]));
-        reader.take(accounts + data)?;
+        parsed.push(Instruction {
+            program: header[0],
+            accounts: reader.take(accounts)?.to_vec(),
+            data: reader.take(data)?.to_vec(),
+        });
     }
     if required_signatures == 0 {
         return Err(Malformed::Count);
     }
+    let message = message_start..reader.at;
     let signature: [u8; 64] = reader.take(64)?.try_into().expect("64 bytes");
     reader.take((required_signatures - 1) * 64)?;
     Ok(Transaction {
         signature,
         keys,
         uses_lookup_tables: false,
+        instructions: parsed,
+        message,
+        start: 0,
         end: reader.at,
     })
 }

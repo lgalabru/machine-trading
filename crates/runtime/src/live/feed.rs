@@ -711,7 +711,14 @@ mod tests {
     fn deshredded(slot: u64, keys: Vec<Address>) -> mtx_core::feed::DeshredTransaction {
         mtx_core::feed::DeshredTransaction {
             slot,
-            signature: [7; 64],
+            // Each its own: a repeat is dropped.
+            signature: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let mut signature = [0u8; 64];
+                let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                signature[..8].copy_from_slice(&n.to_le_bytes());
+                signature
+            },
             account_keys: keys,
             instructions: Vec::new(),
             shreds: Some((0, 32)),

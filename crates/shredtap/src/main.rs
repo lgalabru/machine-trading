@@ -5,7 +5,12 @@
 //! mtx-shredtap measure --interface I --port P --seconds S --program B58... --out OUT.tsv
 //! mtx-shredtap dump    --interface I --port P --seconds S --out SHREDS.bin
 //! mtx-shredtap replay  --input SHREDS.bin --program B58... --out OUT.tsv
+//! mtx-shredtap serve   --interface I --port P --program B58... --socket PATH
 //! ```
+//!
+//! `serve` runs until stopped: every transaction calling a given program,
+//! signature checked, goes once to the runtime's socket
+//! (`mtx_runtime::live::shredtap`), as early as its shreds allow.
 //!
 //! `measure` analyses live; `dump` saves raw datagrams with their kernel
 //! arrival times so `replay` can analyse them again, anywhere, without
@@ -43,6 +48,7 @@ enum Mode {
     Measure,
     Dump,
     Replay,
+    Serve,
 }
 
 struct Args {
@@ -55,6 +61,8 @@ struct Args {
     out: String,
     /// Where to write the transactions found inside single shreds, if asked.
     early: String,
+    /// The runtime's socket, for `serve`.
+    socket: String,
 }
 
 const USAGE: &str = "usage: mtx-shredtap measure|dump|replay (see the source's header)";
@@ -65,6 +73,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         Some("measure") => Mode::Measure,
         Some("dump") => Mode::Dump,
         Some("replay") => Mode::Replay,
+        Some("serve") => Mode::Serve,
         _ => return Err(USAGE.into()),
     };
     let mut parsed = Args {
@@ -76,6 +85,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         input: String::new(),
         out: String::new(),
         early: String::new(),
+        socket: String::new(),
     };
     while let Some(flag) = it.next() {
         let value = it.next().ok_or(format!("{flag} needs a value"))?;
@@ -87,10 +97,20 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--input" => parsed.input = value.clone(),
             "--out" => parsed.out = value.clone(),
             "--early" => parsed.early = value.clone(),
+            "--socket" => parsed.socket = value.clone(),
             other => return Err(format!("unknown flag {other}")),
         }
     }
-    if parsed.out.is_empty() {
+    if mode == Mode::Serve {
+        if parsed.socket.is_empty() || parsed.interface.is_empty() || parsed.port == 0 {
+            return Err("serve needs --interface, --port and --socket".into());
+        }
+        if parsed.programs.is_empty() || parsed.programs.len() > PROGRAMS_MAX {
+            return Err(format!("--program: 1 to {PROGRAMS_MAX}"));
+        }
+        return Ok(parsed);
+    }
+    if parsed.out.is_empty() && !(mode == Mode::Replay && !parsed.socket.is_empty()) {
         return Err("--out is required".into());
     }
     if mode != Mode::Dump && (parsed.programs.is_empty() || parsed.programs.len() > PROGRAMS_MAX) {
@@ -240,6 +260,9 @@ impl<W: Write> Analysis<W> {
         };
         for hit in keys.hits(data) {
             for transaction in scan::locate(data, hit) {
+                if !scan::verified(data, &transaction) {
+                    continue;
+                }
                 if seen.len() == SEEN_MAX {
                     seen.clear();
                 }
@@ -293,6 +316,33 @@ fn run(args: Vec<String>) -> Result<(), String> {
     } else {
         Some(create(&args.early)?)
     };
+    if args.mode == Mode::Serve {
+        return serve(&args);
+    }
+    // A dump through the live tap, into a socket: the serve path, offline.
+    if args.mode == Mode::Replay && !args.socket.is_empty() {
+        let mut tap = Tap::new(&args)?;
+        let mut reader = std::io::BufReader::new(
+            std::fs::File::open(&args.input).map_err(|e| format!("{}: {e}", args.input))?,
+        );
+        let mut header = [0u8; RECORD_HEADER_BYTES];
+        let mut payload = vec![0u8; shred::SHRED_BYTES_MAX];
+        loop {
+            match reader.read_exact(&mut header) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(e.to_string()),
+            }
+            let len = usize::from(u16::from_le_bytes([header[8], header[9]]));
+            let payload = payload
+                .get_mut(..len)
+                .ok_or("a record longer than a packet")?;
+            reader.read_exact(payload).map_err(|e| e.to_string())?;
+            tap.datagram(payload);
+        }
+        eprintln!("mtx-shredtap: {:?}", tap.counts);
+        return Ok(());
+    }
     match args.mode {
         Mode::Replay => replay(
             &args.input,
@@ -303,6 +353,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             capture_for(&args, |payload, at| analysis.datagram(payload, at))?;
             analysis.finish()
         }
+        Mode::Serve => unreachable!("served above"),
         Mode::Dump => {
             let mut out = create(&args.out)?;
             let mut written = 0u64;
@@ -365,9 +416,11 @@ fn capture_for(
     mut each: impl FnMut(&[u8], u64) -> Result<(), String>,
 ) -> Result<(), String> {
     let socket = capture::Socket::open(&args.interface, args.port)?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(args.seconds);
+    // `serve` has no end: zero seconds runs until the process is stopped.
+    let deadline = (args.seconds > 0)
+        .then(|| std::time::Instant::now() + std::time::Duration::from_secs(args.seconds));
     let mut buffer = [0u8; 2048];
-    while std::time::Instant::now() < deadline {
+    while deadline.is_none_or(|deadline| std::time::Instant::now() < deadline) {
         if let Some((payload, arrived_ns)) = socket.receive(&mut buffer)? {
             each(payload, arrived_ns)?;
         }
@@ -577,6 +630,148 @@ mod capture {
             op(RET_K, 0, 0, 0),               // drop
         ]
     }
+}
+
+/// The live tap: shreds in, each transaction calling a watched program out
+/// to the runtime once, signature checked, by whichever path reads it first.
+struct Tap {
+    recovery: Recovery,
+    assembler: Assembler,
+    keys: scan::Keys,
+    programs: Vec<[u8; 32]>,
+    seen: std::collections::HashSet<[u8; 64]>,
+    socket: std::os::unix::net::UnixDatagram,
+    path: String,
+    counts: TapCounts,
+}
+
+#[derive(Debug, Default)]
+struct TapCounts {
+    packets: u64,
+    early: u64,
+    batch: u64,
+    unverified: u64,
+    send_failed: u64,
+}
+
+impl Tap {
+    /// Signatures remembered to send each once: minutes of DEX transactions.
+    const SEEN_MAX: usize = 1 << 20;
+
+    /// One captured datagram. The runtime times what it receives itself, so
+    /// the kernel's arrival time isn't passed on.
+    fn datagram(&mut self, payload: &[u8]) {
+        self.counts.packets += 1;
+        let rebuilt = self.recovery.push(payload);
+        let as_came = shred::parse(payload).is_ok().then(|| payload.to_vec());
+        for packet in as_came.into_iter().chain(rebuilt) {
+            let Ok(parsed) = shred::parse(&packet) else {
+                continue;
+            };
+            let data = &packet[parsed.data_start..parsed.data_end];
+            let decoded = self.assembler.push(parsed, data, 0);
+            if let Some(window) = self
+                .assembler
+                .window(parsed.slot, parsed.index, WINDOW_SHREDS)
+            {
+                for hit in self.keys.hits(&window) {
+                    for transaction in scan::locate(&window, hit) {
+                        if self.seen.contains(&transaction.signature) {
+                            continue;
+                        }
+                        if scan::verified(&window, &transaction) {
+                            self.counts.early += 1;
+                            self.send(parsed.slot, &transaction);
+                        } else {
+                            self.counts.unverified += 1;
+                        }
+                    }
+                }
+            }
+            for found in decoded {
+                let watched = found
+                    .transaction
+                    .keys
+                    .iter()
+                    .any(|k| self.programs.contains(k));
+                if !watched || self.seen.contains(&found.transaction.signature) {
+                    continue;
+                }
+                if scan::verified_at(&found.raw, found.transaction.start, &found.transaction) {
+                    self.counts.batch += 1;
+                    self.send(found.slot, &found.transaction);
+                } else {
+                    self.counts.unverified += 1;
+                }
+            }
+        }
+    }
+
+    fn send(&mut self, slot: u64, transaction: &mtx_shredtap::wire::Transaction) {
+        if self.seen.len() == Self::SEEN_MAX {
+            self.seen.clear();
+        }
+        self.seen.insert(transaction.signature);
+        let message = mtx_core::feed::DeshredTransaction {
+            slot,
+            signature: transaction.signature,
+            account_keys: transaction.keys.clone(),
+            instructions: transaction
+                .instructions
+                .iter()
+                .map(|i| mtx_core::feed::CompiledInstruction {
+                    program: i.program,
+                    accounts: i.accounts.clone(),
+                    data: i.data.clone(),
+                })
+                .collect(),
+            shreds: None,
+        };
+        let Some(bytes) = mtx_core::feed::datagram::encode(&message) else {
+            self.counts.send_failed += 1;
+            return;
+        };
+        // The runtime may be reloading: a datagram it misses costs an early
+        // signal, and the validator's own copy still comes.
+        if self.socket.send_to(&bytes, &self.path).is_err() {
+            self.counts.send_failed += 1;
+        }
+    }
+}
+
+impl Tap {
+    fn new(args: &Args) -> Result<Self, String> {
+        Ok(Tap {
+            recovery: Recovery::default(),
+            assembler: Assembler::default(),
+            keys: scan::Keys::new(&args.programs),
+            programs: args.programs.clone(),
+            seen: std::collections::HashSet::new(),
+            socket: {
+                // Never block the capture on a slow runtime: a full queue
+                // costs one datagram, counted, and the validator's copy comes.
+                let socket =
+                    std::os::unix::net::UnixDatagram::unbound().map_err(|e| e.to_string())?;
+                socket.set_nonblocking(true).map_err(|e| e.to_string())?;
+                socket
+            },
+            path: args.socket.clone(),
+            counts: TapCounts::default(),
+        })
+    }
+}
+
+fn serve(args: &Args) -> Result<(), String> {
+    let mut tap = Tap::new(args)?;
+    let mut reported = std::time::Instant::now();
+    capture_for(args, |payload, _arrived_ns| {
+        tap.datagram(payload);
+        if reported.elapsed() >= std::time::Duration::from_secs(60) {
+            reported = std::time::Instant::now();
+            eprintln!("mtx-shredtap: {:?}", tap.counts);
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

@@ -95,3 +95,146 @@ impl SlotStatus {
         }
     }
 }
+
+/// A [`DeshredTransaction`] as one datagram, for a process outside the
+/// validator that reads shreds itself (`mtx-shredtap`) to hand the runtime:
+/// a 4-byte tag and a version, the slot and signature, the keys, then the
+/// instructions, every length little-endian. Bounded so one datagram is at
+/// most [`DESHRED_DATAGRAM_BYTES_MAX`].
+pub mod datagram {
+    use super::{Address, CompiledInstruction, DeshredTransaction};
+
+    /// The first bytes of every datagram: "MTXD".
+    pub const TAG: [u8; 4] = *b"MTXD";
+    /// The encoding's version.
+    pub const VERSION: u8 = 1;
+    /// Keys one transaction may carry: Solana's 128 locks plus 256 loaded.
+    pub const KEYS_MAX: usize = 384;
+    /// Instructions one transaction may carry: a 4 KB transaction holds
+    /// fewer.
+    pub const INSTRUCTIONS_MAX: usize = 256;
+    /// A datagram's size at most: keys and instruction data of the largest
+    /// transaction, with room.
+    pub const DESHRED_DATAGRAM_BYTES_MAX: usize = 32 * 1024;
+
+    /// The datagram for `transaction`, or `None` past the bounds.
+    pub fn encode(transaction: &DeshredTransaction) -> Option<Vec<u8>> {
+        if transaction.account_keys.len() > KEYS_MAX
+            || transaction.instructions.len() > INSTRUCTIONS_MAX
+        {
+            return None;
+        }
+        let mut out = Vec::with_capacity(512);
+        out.extend_from_slice(&TAG);
+        out.push(VERSION);
+        out.extend_from_slice(&transaction.slot.to_le_bytes());
+        out.extend_from_slice(&transaction.signature);
+        out.extend_from_slice(&(transaction.account_keys.len() as u16).to_le_bytes());
+        for key in &transaction.account_keys {
+            out.extend_from_slice(key);
+        }
+        out.extend_from_slice(&(transaction.instructions.len() as u16).to_le_bytes());
+        for instruction in &transaction.instructions {
+            let accounts = u16::try_from(instruction.accounts.len()).ok()?;
+            let data = u16::try_from(instruction.data.len()).ok()?;
+            out.push(instruction.program);
+            out.extend_from_slice(&accounts.to_le_bytes());
+            out.extend_from_slice(&instruction.accounts);
+            out.extend_from_slice(&data.to_le_bytes());
+            out.extend_from_slice(&instruction.data);
+        }
+        (out.len() <= DESHRED_DATAGRAM_BYTES_MAX).then_some(out)
+    }
+
+    /// The transaction in `bytes`, or why not. Every index is checked against
+    /// the keys, so a reader never indexes past them.
+    pub fn decode(bytes: &[u8]) -> Result<DeshredTransaction, &'static str> {
+        let mut at = 0usize;
+        let mut take = |n: usize| -> Result<&[u8], &'static str> {
+            let end = at.checked_add(n).ok_or("a length overflows")?;
+            let taken = bytes.get(at..end).ok_or("truncated")?;
+            at = end;
+            Ok(taken)
+        };
+        if bytes.len() > DESHRED_DATAGRAM_BYTES_MAX || take(4)? != TAG || take(1)?[0] != VERSION {
+            return Err("not a deshred datagram of this version");
+        }
+        let slot = u64::from_le_bytes(take(8)?.try_into().expect("8 bytes"));
+        let signature: [u8; 64] = take(64)?.try_into().expect("64 bytes");
+        let keys = usize::from(u16::from_le_bytes(take(2)?.try_into().expect("2 bytes")));
+        if keys == 0 || keys > KEYS_MAX {
+            return Err("key count out of bounds");
+        }
+        let account_keys: Vec<Address> = take(keys * 32)?
+            .chunks_exact(32)
+            .map(|key| key.try_into().expect("32 bytes"))
+            .collect();
+        let count = usize::from(u16::from_le_bytes(take(2)?.try_into().expect("2 bytes")));
+        if count > INSTRUCTIONS_MAX {
+            return Err("instruction count out of bounds");
+        }
+        let mut instructions = Vec::with_capacity(count);
+        for _ in 0..count {
+            let program = take(1)?[0];
+            let accounts = usize::from(u16::from_le_bytes(take(2)?.try_into().expect("2 bytes")));
+            let accounts = take(accounts)?.to_vec();
+            let data = usize::from(u16::from_le_bytes(take(2)?.try_into().expect("2 bytes")));
+            let data = take(data)?.to_vec();
+            if usize::from(program) >= keys || accounts.iter().any(|a| usize::from(*a) >= keys) {
+                return Err("an index past the keys");
+            }
+            instructions.push(CompiledInstruction {
+                program,
+                accounts,
+                data,
+            });
+        }
+        if at != bytes.len() {
+            return Err("bytes after the transaction");
+        }
+        Ok(DeshredTransaction {
+            slot,
+            signature,
+            account_keys,
+            instructions,
+            shreds: None,
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_transaction_round_trips_and_bad_datagrams_are_refused() {
+            let transaction = DeshredTransaction {
+                slot: 480_000_000,
+                signature: [7; 64],
+                account_keys: vec![[1; 32], [2; 32], [3; 32]],
+                instructions: vec![CompiledInstruction {
+                    program: 2,
+                    accounts: vec![0, 1],
+                    data: vec![9; 300],
+                }],
+                shreds: None,
+            };
+            let bytes = encode(&transaction).unwrap();
+            assert_eq!(decode(&bytes).unwrap(), transaction);
+            for cut in 0..bytes.len() {
+                assert!(decode(&bytes[..cut]).is_err(), "cut at {cut}");
+            }
+            let mut past = transaction.clone();
+            past.instructions[0].accounts = vec![3];
+            assert_eq!(
+                decode(&encode(&past).unwrap()),
+                Err("an index past the keys")
+            );
+            let mut trailing = bytes.clone();
+            trailing.push(0);
+            assert!(decode(&trailing).is_err());
+            let mut tag = bytes;
+            tag[0] = b'X';
+            assert!(decode(&tag).is_err());
+        }
+    }
+}

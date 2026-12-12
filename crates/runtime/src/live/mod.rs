@@ -45,6 +45,7 @@ pub mod sender;
 pub mod session;
 pub mod setup;
 pub mod shadow;
+pub mod shredtap;
 pub mod sources;
 pub mod stopping;
 pub mod strategies;
@@ -122,6 +123,10 @@ pub struct Config {
     /// `--geyser-plugin-always-enabled`), not only a plugin reload.
     #[serde(default)]
     pub deshred: Option<DeshredConfig>,
+    /// Transactions a process reading shreds itself sends
+    /// ([`shredtap`]), ahead of the validator's own deshred feed.
+    #[serde(default)]
+    pub shredtap: Option<shredtap::ShredtapConfig>,
 }
 
 /// The deshred feed's options.
@@ -962,6 +967,7 @@ mod tests {
             control: None,
             telemetry: None,
             deshred: None,
+            shredtap: None,
         };
         assert!(config.readers().unwrap_err().contains("at most"));
     }
