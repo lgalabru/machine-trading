@@ -402,7 +402,7 @@ the code, a person reads the error. A code a newer runtime adds reads as
   reactive round trips*):
   `"reactive": {"venues": [], "tokens_max": 16, "pools_per_token_max": 4, "depth_probe_lamports": 100000000, "round_trip_loss_bps_max": 300, "idle_seconds_max": 3600, "bid_bps_of_surplus": 500, "bid_lamports_max": 200000, "sends_per_minute_max": 6, "candidates_per_slot_max": 32}`.
   `venues` names `pump`, `meteora` (DAMM v2), `meteora-dlmm`, `orca`,
-  `raydium`, all five when empty. Bounds: `tokens_max` 1–64,
+  `raydium`, all five when empty. Bounds: `tokens_max` 1–256,
   `pools_per_token_max` 2–6, `depth_probe_lamports` at least 1,000,000,
   `round_trip_loss_bps_max` 1–10,000, `idle_seconds_max` up to a day,
   `bid_bps_of_surplus` up to 10,000, `sends_per_minute_max` 1–60,
