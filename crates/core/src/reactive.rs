@@ -92,6 +92,13 @@ pub struct ReactiveSpec {
     /// venue, heavier than a two-swap cycle. All of it when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_budget_bps: Option<u32>,
+    /// Send cycles as tipped, revert-protected bundles where the leader in
+    /// reach takes them (`crate::roundtrip::BundleDelivery`): a cycle that
+    /// loses its race lands nowhere and pays nothing, so the tip, paid only
+    /// on a win, can be a large share of the surplus. Plain sends when
+    /// absent. Settling in WSOL only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<crate::roundtrip::BundleDelivery>,
     /// Sends a minute at most.
     pub sends_per_minute_max: u32,
     /// Cycles evaluated a slot at most.
@@ -411,6 +418,11 @@ impl ReactiveSpec {
         if let Some(curve) = &self.bid_curve {
             curve.validate(self.bid_bps_of_surplus)?;
         }
+        if let Some(bundle) = &self.bundle {
+            bundle
+                .validate()
+                .map_err(|e| format!("reactive.bundle: {e}"))?;
+        }
         if let Some(share) = self.compute_budget_bps
             && !(COMPUTE_BUDGET_BPS_MIN..=BPS).contains(&share)
         {
@@ -536,6 +548,7 @@ mod tests {
             bid_lamports_max: 200_000,
             bid_curve: None,
             compute_budget_bps: None,
+            bundle: None,
             sends_per_minute_max: 6,
             candidates_per_slot_max: 32,
             blockhash: Default::default(),

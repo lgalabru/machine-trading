@@ -412,6 +412,14 @@ the code, a person reads the error. A code a newer runtime adds reads as
   `compute_budget_bps` (none: 10,000) 2,000–10,000: the share of each
   venue's round-trip compute budget a cycle requests, overhead aside, so its
   bid buys priority per unit it uses rather than per unit of the worst case,
+  `bundle` (none) `{"tip_bps_of_profit": 4000, "tip_lamports_min": 1000,
+  "tip_lamports_max": 2500000, "otherwise": "plain", "harmonic": true}`
+  (the `pools.bundle` shape): send each cycle as a tipped, revert-protected
+  bundle to the first leader in reach whose engine takes one (Jito; BAM
+  with a whitelisted block-engine key; Harmonic when `harmonic`), the tip a
+  share of what the cycle keeps above its profit floor, paid only if it
+  lands; `otherwise` says what a cycle does when no such leader is in reach
+  (`skip`, `plain`, `priority`). WSOL settlement only,
   `candidates_per_slot_max` 1–256. `unmodelled_triggers`
   (`ignore_disjoint`): what to do with a trigger whose transaction also
   calls a program no decoder models. `ignore_disjoint` acts on it, applying

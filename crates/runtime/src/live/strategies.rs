@@ -1087,6 +1087,13 @@ impl Ctx {
                 .map(|tpu| -> super::roundtrip::LeaderSource {
                     Arc::new(move || tpu.leader_context())
                 });
+            let bundles = reactive
+                .bundle
+                .map(|delivery| self.bundles(delivery))
+                .transpose()?;
+            if bundles.is_some() && settlement.to_string() != mtx_core::results::WRAPPED_SOL {
+                return Err("reactive bundles tip in SOL: they need a WSOL settlement".into());
+            }
             super::reactive::desk::spawn(super::reactive::desk::Config {
                 name: spec.name.clone(),
                 spec: (**reactive).clone(),
@@ -1114,6 +1121,7 @@ impl Ctx {
                         .map(|stats| lock(&stats).life.state() == StrategyState::Running)
                 }),
                 lookup_tables: lookup_tables.clone(),
+                bundles,
             });
         }
         bot::start_pools(bot::PoolBotSpec {
