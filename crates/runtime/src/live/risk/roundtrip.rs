@@ -299,7 +299,8 @@ impl Authority {
             return Err("risk storage fault".into());
         }
         let key = wallet.to_string();
-        if !self.state.roundtrip_runs.contains_key(&key) && self.serial_wallets.contains_key(&wallet)
+        if !self.state.roundtrip_runs.contains_key(&key)
+            && self.serial_wallets.contains_key(&wallet)
         {
             // A strategy registered its limits but sent nothing yet: there is
             // no run to end, only the registration, which a strategy re-added
