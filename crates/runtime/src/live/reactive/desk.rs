@@ -41,7 +41,7 @@ use solana_transaction::{AccountMeta, Instruction};
 
 use super::{
     cycle::{self, Chain, Cycle, Entry, Hop, Leg},
-    discovery::{Discovery, Watchlist},
+    discovery::{Discovery, SavedWatchlist, Watchlist},
 };
 use crate::venue::amm::{Direction, Mode, Pool, PoolSeat, Quoted, State, SwapOrder};
 
@@ -60,8 +60,12 @@ pub const COMPUTE_UNITS_MAX: u32 = 1_400_000;
 pub const PENDING_PER_READ_MAX: usize = 64;
 /// How often discovery drains its sightings and judges candidates.
 pub const DISCOVERY_PASS: Duration = Duration::from_millis(500);
-/// How often idle tokens are evicted.
+/// How often idle tokens are evicted, and the watch list saved.
 pub const EVICT_EVERY: Duration = Duration::from_secs(60);
+/// A saved watch list's size at most: 256 tokens of eight pools each, an
+/// instrument under 60 bytes, take about 150 KiB; past this the file isn't
+/// one the desk wrote, and is ignored.
+pub const WATCHLIST_BYTES_MAX: u64 = 1024 * 1024;
 /// The longest the desk waits for a deshred arrival before looking at its
 /// strategy's state again.
 pub const ARRIVAL_WAIT: Duration = Duration::from_millis(200);
@@ -293,6 +297,8 @@ pub struct Config {
     /// Where tipped bundles go, when the spec asks for them: the leaders in
     /// reach, and whether BAM leaders take our Jito bundles.
     pub bundles: Option<super::super::roundtrip::Bundles>,
+    /// Where the watch list is kept between runs, if anywhere.
+    pub watchlist: Option<std::path::PathBuf>,
 }
 
 /// The desk running for each strategy, by name: a strategy started again
@@ -370,6 +376,19 @@ pub async fn run(config: Config) {
                 return;
             }
         };
+    let mut discovery = discovery;
+    if let Some(path) = &config.watchlist {
+        match load_watchlist(path) {
+            Ok(Some(saved)) => {
+                let restored = discovery.restore(&saved, Instant::now());
+                tracing::info!(strategy = %config.name, restored, "reactive watch list restored as candidates");
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(strategy = %config.name, %error, "a saved reactive watch list was ignored");
+            }
+        }
+    }
     let list = discovery.list();
     let config = Arc::new(config);
     let discovering = tokio::spawn(discover(config.clone(), discovery));
@@ -424,8 +443,54 @@ async fn discover(config: Arc<Config>, mut discovery: Discovery) {
             let list = list.read().expect("watch list never poisoned");
             tracing::info!(strategy = %config.name, evicted, tokens = list.len(), pools = list.pools(),
                 sightings_dropped = config.watch.sightings.dropped(), "reactive watch list");
+            // An empty list is a desk just started: keep the file it may
+            // still restore from.
+            if let Some(path) = &config.watchlist
+                && !list.is_empty()
+                && let Err(error) = save_watchlist(path, &list.saved())
+            {
+                tracing::warn!(strategy = %config.name, %error, "the reactive watch list wasn't saved");
+            }
         }
     }
+}
+
+/// The watch list saved at `path`, if there is one: `None` when no file is
+/// there, an error when one is but isn't a list this desk wrote.
+fn load_watchlist(path: &std::path::Path) -> Result<Option<SavedWatchlist>, String> {
+    use std::io::Read as _;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let mut bytes = Vec::new();
+    file.take(WATCHLIST_BYTES_MAX + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if bytes.len() as u64 > WATCHLIST_BYTES_MAX {
+        return Err(format!(
+            "{} is past {WATCHLIST_BYTES_MAX} bytes",
+            path.display()
+        ));
+    }
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Write `saved` to `path` whole or not at all: a sibling file renamed over
+/// it, so a crash mid-write leaves the previous list.
+fn save_watchlist(path: &std::path::Path, saved: &SavedWatchlist) -> Result<(), String> {
+    let bytes = serde_json::to_vec(saved).map_err(|error| error.to_string())?;
+    assert!(
+        bytes.len() as u64 <= WATCHLIST_BYTES_MAX,
+        "a list within tokens_max fits the bound"
+    );
+    let partial = path.with_extension("json.partial");
+    std::fs::write(&partial, &bytes)
+        .and_then(|()| std::fs::rename(&partial, path))
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The per-slot and per-minute bounds on the desk's work.
@@ -1965,6 +2030,30 @@ fn close_account(program: Pubkey, account: Pubkey, owner: Pubkey) -> Instruction
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_watchlist_reads_back_and_a_bad_file_is_refused() {
+        let dir = std::env::temp_dir().join(format!("mtx-watchlist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("zoom.watchlist.json");
+        assert_eq!(load_watchlist(&path), Ok(None), "no file yet");
+        let saved = SavedWatchlist {
+            tokens: vec![super::super::discovery::SavedToken {
+                mint: Pubkey::new_unique().to_string(),
+                sightings: 7,
+                pools: vec![format!("pump:amm:{}", Pubkey::new_unique())],
+                bridged: vec![],
+            }],
+        };
+        save_watchlist(&path, &saved).unwrap();
+        assert_eq!(load_watchlist(&path), Ok(Some(saved)));
+        assert!(!path.with_extension("json.partial").exists());
+        std::fs::write(&path, b"{not json").unwrap();
+        assert!(load_watchlist(&path).is_err());
+        std::fs::write(&path, vec![b' '; WATCHLIST_BYTES_MAX as usize + 1]).unwrap();
+        assert!(load_watchlist(&path).unwrap_err().contains("past"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn spec() -> ReactiveSpec {
         ReactiveSpec {

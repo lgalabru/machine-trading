@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-11
+Updated: 2026-12-12
 
 ## Scope and decision
 
@@ -445,7 +445,12 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    at most `round_trip_loss_bps_max`. Passing tokens join a bounded watch
    list (`tokens_max`, least recently seen evicted, idle ones dropped after
    `idle_seconds_max`) and their pools the plugin's watch set, so the deshred
-   feed carries their swaps, with no strategy restart.
+   feed carries their swaps, with no strategy restart. The list is saved
+   each minute to `<logs>/<name>.watchlist.json` (each token's pools by
+   instrument and its sightings, busiest first). A desk that starts again
+   (a reload, an upgrade, the strategy added again) takes it back as
+   candidates, judged again before any is watched. A restart therefore costs
+   seconds of discovery, not the hours a list takes to grow from sightings.
 2. **Reaction.** On each deshred arrival, `live::reactive::desk` decodes the
    pending swaps through watched pools and decides once per *transaction*:
    it reads the token's pools at the newest bank and, when that bank hasn't
