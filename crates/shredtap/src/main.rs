@@ -13,7 +13,7 @@
 
 use std::io::{Read, Write};
 
-use mtx_shredtap::{assemble::Assembler, shred};
+use mtx_shredtap::{assemble::Assembler, recover::Recovery, shred};
 
 fn main() {
     if let Err(error) = run(std::env::args().skip(1).collect()) {
@@ -140,6 +140,7 @@ fn hex(bytes: &[u8]) -> String {
 /// Datagrams in, the selected transactions' timings out, and the counts
 /// that say where a capture's transactions went.
 struct Analysis<W: Write> {
+    recovery: Recovery,
     assembler: Assembler,
     programs: Vec<[u8; 32]>,
     out: W,
@@ -156,6 +157,7 @@ impl<W: Write> Analysis<W> {
         )
         .map_err(|e| e.to_string())?;
         Ok(Self {
+            recovery: Recovery::default(),
             assembler: Assembler::default(),
             programs,
             out,
@@ -167,35 +169,33 @@ impl<W: Write> Analysis<W> {
 
     fn datagram(&mut self, payload: &[u8], arrived_ns: u64) -> Result<(), String> {
         self.packets += 1;
-        let Ok(parsed) = shred::parse(payload) else {
-            return Ok(());
-        };
-        self.data_shreds += 1;
-        for decoded in self.assembler.push(
-            parsed,
-            &payload[parsed.data_start..parsed.data_end],
-            arrived_ns,
-        ) {
-            if !decoded
-                .transaction
-                .keys
-                .iter()
-                .any(|key| self.programs.contains(key))
-            {
+        // A data shred as it came, then any its batch's parity let us rebuild.
+        let rebuilt = self.recovery.push(payload);
+        let as_came = shred::parse(payload).is_ok().then(|| payload.to_vec());
+        for packet in as_came.into_iter().chain(rebuilt) {
+            let Ok(parsed) = shred::parse(&packet) else {
                 continue;
+            };
+            self.data_shreds += 1;
+            let data = &packet[parsed.data_start..parsed.data_end];
+            for decoded in self.assembler.push(parsed, data, arrived_ns) {
+                let calls = |key: &[u8; 32]| self.programs.contains(key);
+                if !decoded.transaction.keys.iter().any(calls) {
+                    continue;
+                }
+                self.written += 1;
+                writeln!(
+                    self.out,
+                    "{}\t{}\t{}\t{}\t{}\t{}",
+                    hex(&decoded.transaction.signature),
+                    decoded.slot,
+                    decoded.readable_ns,
+                    decoded.set_complete_ns,
+                    decoded.slot_first_ns,
+                    decoded.transaction.uses_lookup_tables
+                )
+                .map_err(|e| e.to_string())?;
             }
-            self.written += 1;
-            writeln!(
-                self.out,
-                "{}\t{}\t{}\t{}\t{}\t{}",
-                hex(&decoded.transaction.signature),
-                decoded.slot,
-                decoded.readable_ns,
-                decoded.set_complete_ns,
-                decoded.slot_first_ns,
-                decoded.transaction.uses_lookup_tables
-            )
-            .map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -204,9 +204,11 @@ impl<W: Write> Analysis<W> {
         self.out.flush().map_err(|e| e.to_string())?;
         let a = &self.assembler;
         eprintln!(
-            "packets {}, data shreds {}, sets complete {}, sets malformed {}, transactions decoded {}, written {}",
+            "packets {}, data shreds {} ({} rebuilt, {} rebuilds failed), sets complete {}, sets malformed {}, transactions decoded {}, written {}",
             self.packets,
             self.data_shreds,
+            self.recovery.rebuilt,
+            self.recovery.failed,
             a.sets_complete,
             a.malformed,
             a.transactions,
