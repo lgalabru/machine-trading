@@ -2710,6 +2710,7 @@ mod tests {
                 "codex-acp",
                 "grade",
                 "live",
+                "lookup-table",
                 "prediction",
                 "rescore",
                 "scenario",
