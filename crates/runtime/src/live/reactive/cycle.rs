@@ -594,4 +594,82 @@ mod tests {
         let expected = if inp.gross() > out.gross() { inp } else { out };
         assert_eq!(chosen, expected);
     }
+
+    /// Times one cycle's sizing per venue, on the fixtures above. Run with
+    /// `cargo test --release -p mtx-runtime --features live --lib
+    /// cycle_sizing_cost -- --ignored --nocapture`: debug timings mean nothing.
+    #[tokio::test]
+    #[ignore = "a benchmark: run it in release"]
+    async fn cycle_sizing_cost() {
+        const ROUNDS: u32 = 2_000;
+        let (chain, instrument) = pumpswap_chain();
+        let (pump, pump_state) = read(&*chain, &instrument).await;
+        let pump_atoms = 10u64.pow(u32::from(pump.base.asset.decimals)) * 1_000_000;
+        let (pump_cheap, pump_cheap_state) =
+            moved(&pump, &pump_state, Direction::BaseIn, pump_atoms);
+        let (chain, instrument) = dlmm_chain();
+        let (dlmm, dlmm_state) = read(&*chain, &instrument).await;
+        let dlmm_atoms = 10u64.pow(u32::from(dlmm.base.asset.decimals)) * 5_000;
+        let (dlmm_cheap, dlmm_cheap_state) =
+            moved(&dlmm, &dlmm_state, Direction::BaseIn, dlmm_atoms);
+        let dlmm_budget = 10u64.pow(u32::from(dlmm.quote.asset.decimals));
+        let cases = [
+            (
+                "pumpswap",
+                &pump_cheap,
+                &pump_cheap_state,
+                &pump,
+                &pump_state,
+                100_000_000u64,
+            ),
+            (
+                "meteora-dlmm",
+                &dlmm_cheap,
+                &dlmm_cheap_state,
+                &dlmm,
+                &dlmm_state,
+                dlmm_budget,
+            ),
+        ];
+        for (venue, entry_pool, entry_state, exit_pool, exit_state, budget) in cases {
+            let entry = Leg {
+                pool: entry_pool,
+                state: entry_state,
+                settlement_is_base: false,
+            };
+            let exit = Leg {
+                pool: exit_pool,
+                state: exit_state,
+                settlement_is_base: false,
+            };
+            let quotes = std::cell::Cell::new(0u32);
+            let counted = |amount: u64| {
+                quotes.set(quotes.get() + 1);
+                evaluate(entry, exit, amount)
+            };
+            let _ = search(1, budget, counted, |c| profit(c, budget));
+            let started = std::time::Instant::now();
+            let mut found = 0u64;
+            for _ in 0..ROUNDS {
+                found += std::hint::black_box(best(entry, exit, budget)).map_or(0, |c| c.gross());
+            }
+            let per = started.elapsed() / ROUNDS;
+            assert!(found > 0, "{venue}: a profitable cycle to size");
+            let started = std::time::Instant::now();
+            for _ in 0..ROUNDS {
+                std::hint::black_box(entry.state.quote(
+                    &entry.pool.address,
+                    Direction::QuoteIn,
+                    Mode::ExactIn,
+                    budget / 2,
+                ))
+                .ok();
+            }
+            let quote = started.elapsed() / ROUNDS;
+            println!(
+                "{venue}: one cycle sized in {per:?} ({} evaluations a search), one quote {quote:?}",
+                quotes.get()
+            );
+        }
+    }
 }
