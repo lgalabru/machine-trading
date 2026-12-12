@@ -41,6 +41,10 @@ pub const SENDS_PER_MINUTE_MAX: u32 = 60;
 pub const CANDIDATES_PER_SLOT_MAX: u32 = 256;
 /// Basis points in a whole.
 pub const BPS: u32 = 10_000;
+/// The least share of the venues' compute budgets a cycle may request:
+/// two-swap cycles on mainnet used up to about a quarter of them (December
+/// 2026), so a tenth would fail on compute before price.
+pub const COMPUTE_BUDGET_BPS_MIN: u32 = 2_000;
 /// The steepest share a bid curve may pay above its threshold: half the
 /// surplus, so a send that lands always keeps at least as much as it bids.
 pub const BID_CURVE_BPS_MAX: u32 = 5_000;
@@ -81,6 +85,13 @@ pub struct ReactiveSpec {
     /// and a flat share loses them. Flat when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bid_curve: Option<BidCurve>,
+    /// The share, in bps, of each venue's round-trip compute budget a cycle
+    /// requests, the overhead aside. Leaders rank by priority per requested
+    /// unit, so a limit far above what a cycle uses divides its bid; the
+    /// default budgets are the 99th percentile of all arbitrage through each
+    /// venue, heavier than a two-swap cycle. All of it when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute_budget_bps: Option<u32>,
     /// Sends a minute at most.
     pub sends_per_minute_max: u32,
     /// Cycles evaluated a slot at most.
@@ -400,6 +411,13 @@ impl ReactiveSpec {
         if let Some(curve) = &self.bid_curve {
             curve.validate(self.bid_bps_of_surplus)?;
         }
+        if let Some(share) = self.compute_budget_bps
+            && !(COMPUTE_BUDGET_BPS_MIN..=BPS).contains(&share)
+        {
+            return Err(format!(
+                "reactive.compute_budget_bps: {COMPUTE_BUDGET_BPS_MIN} to {BPS}"
+            ));
+        }
         if !(1..=SENDS_PER_MINUTE_MAX).contains(&self.sends_per_minute_max) {
             return Err(format!(
                 "reactive.sends_per_minute_max: 1 to {SENDS_PER_MINUTE_MAX}"
@@ -517,6 +535,7 @@ mod tests {
             bid_bps_of_surplus: 500,
             bid_lamports_max: 200_000,
             bid_curve: None,
+            compute_budget_bps: None,
             sends_per_minute_max: 6,
             candidates_per_slot_max: 32,
             blockhash: Default::default(),
@@ -575,9 +594,19 @@ mod tests {
     #[test]
     fn a_spec_is_bounded_at_its_edges() {
         assert_eq!(spec().validate(), Ok(()));
-        let edges: [Edge; 11] = [
+        let edges: [Edge; 15] = [
             (|s| s.tokens_max = TOKENS_MAX, true),
             (|s| s.tokens_max = TOKENS_MAX + 1, false),
+            (
+                |s| s.compute_budget_bps = Some(COMPUTE_BUDGET_BPS_MIN),
+                true,
+            ),
+            (|s| s.compute_budget_bps = Some(BPS), true),
+            (
+                |s| s.compute_budget_bps = Some(COMPUTE_BUDGET_BPS_MIN - 1),
+                false,
+            ),
+            (|s| s.compute_budget_bps = Some(BPS + 1), false),
             (|s| s.pools_per_token_max = 1, false),
             (
                 |s| s.depth_probe_lamports = DEPTH_PROBE_LAMPORTS_MIN - 1,

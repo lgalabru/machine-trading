@@ -1720,6 +1720,10 @@ async fn send(
         config.spec.blockhash,
         config.lookup_tables.clone(),
         Duration::from_millis(config.policy.quote_age_ms_max),
+        config
+            .spec
+            .compute_budget_bps
+            .unwrap_or(mtx_core::reactive::BPS),
     )?;
     timeline.built = Some(Instant::now());
     crate::venue::send_plan(config.sends.as_ref(), &config.keypair, &plan)
@@ -1735,6 +1739,7 @@ fn transaction(
     blockhash: mtx_core::blockhash::BlockhashLifetime,
     lookup_tables: Vec<mtx_kit::chain::AddressLookupTableAccount>,
     quote_age: Duration,
+    compute_budget_bps: u32,
 ) -> Result<TransactionPlan, String> {
     let wallet = keypair.pubkey();
     let seat = |pool: &Pool| {
@@ -1772,13 +1777,20 @@ fn transaction(
             mtx_kit::token::associated_token_address(&wallet, &token.mint, &token.token_program);
         instructions.push(close_account(token.token_program, account, wallet));
     }
-    let compute_unit_limit = (decision
+    let legs: u32 = decision
         .swaps
         .iter()
         .map(|planned| planned.pool.program.round_trip_compute_unit_limit())
-        .sum::<u32>()
-        + OVERHEAD_COMPUTE_UNITS)
-        .min(COMPUTE_UNITS_MAX);
+        .sum();
+    assert!(
+        compute_budget_bps <= mtx_core::reactive::BPS,
+        "a validated share"
+    );
+    let legs = u32::try_from(
+        u64::from(legs) * u64::from(compute_budget_bps) / u64::from(mtx_core::reactive::BPS),
+    )
+    .expect("a share of a u32 fits a u32");
+    let compute_unit_limit = (legs + OVERHEAD_COMPUTE_UNITS).min(COMPUTE_UNITS_MAX);
     assert!(compute_unit_limit <= COMPUTE_UNITS_MAX);
     let price =
         mtx_kit::chain::tx::price_for_priority_fee(0, compute_unit_limit, decision.bid_lamports)
@@ -1865,6 +1877,7 @@ mod tests {
             bid_bps_of_surplus: 500,
             bid_lamports_max: 200_000,
             bid_curve: None,
+            compute_budget_bps: None,
             sends_per_minute_max: 2,
             candidates_per_slot_max: 3,
             blockhash: Default::default(),
@@ -2440,6 +2453,7 @@ mod tests {
             Default::default(),
             Vec::new(),
             Duration::from_secs(1),
+            mtx_core::reactive::BPS,
         ) {
             Ok(plan) => {
                 let size = plan.serialized_size(&keypair.pubkey());

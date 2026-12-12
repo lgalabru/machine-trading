@@ -409,6 +409,9 @@ the code, a person reads the error. A code a newer runtime adds reads as
   `bid_curve` (none) `{"threshold_lamports": 10000000, "bps_above": 3000}`:
   the surplus above the threshold is bid at `bps_above` (the base share to
   5,000) instead of the base share; threshold 1 to 1,000,000,000,
+  `compute_budget_bps` (none: 10,000) 2,000–10,000: the share of each
+  venue's round-trip compute budget a cycle requests, overhead aside, so its
+  bid buys priority per unit it uses rather than per unit of the worst case,
   `candidates_per_slot_max` 1–256. `unmodelled_triggers`
   (`ignore_disjoint`): what to do with a trigger whose transaction also
   calls a program no decoder models. `ignore_disjoint` acts on it, applying
