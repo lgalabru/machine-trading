@@ -1165,7 +1165,7 @@ async fn scan(
                 gross = decision.gross(), bid_lamports = decision.bid_lamports,
                 input_max = decision.input_max, return_min = decision.return_min,
                 available = decision.available, age_slots, decided_us, outcome,
-                "scan opportunity");
+                mids = %leg_mids(&decision), "scan opportunity");
         }
     }
 }
@@ -1756,6 +1756,18 @@ async fn act(
         ignored_programs = ?evidence.ignored.iter().map(Pubkey::to_string).collect::<Vec<_>>(),
         "reactive cycle");
     acted
+}
+
+/// Each leg's pool price as the decision read it, quote per base, in
+/// order: what an operator compares with the chain when a cycle looks too
+/// good to be true.
+fn leg_mids(decision: &Decision) -> String {
+    decision
+        .swaps
+        .iter()
+        .map(|swap| format!("{:.6e}", swap.state.mid(&swap.pool)))
+        .collect::<Vec<_>>()
+        .join(" -> ")
 }
 
 /// A decision's pools in order, for its labels and evidence.
