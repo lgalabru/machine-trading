@@ -148,8 +148,9 @@ fn default_step_deadline_ms() -> u64 {
 }
 
 /// A step's deadline unless the configuration says otherwise: most of a
-/// 400 ms slot, leaving the rest to plan, sign and send.
-const DEFAULT_STEP_DEADLINE_MS: u64 = 250;
+/// mainnet slot (about 210 ms, measured December 2026), leaving the rest to
+/// plan, sign and send. Past a slot, the next step would be skipped.
+const DEFAULT_STEP_DEADLINE_MS: u64 = 150;
 
 /// The most strategies one runtime runs.
 pub const STRATEGIES_MAX: usize = 32;

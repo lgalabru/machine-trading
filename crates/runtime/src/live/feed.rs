@@ -136,8 +136,8 @@ pub fn banked(status: mtx_core::feed::SlotStatus) -> bool {
     )
 }
 
-/// Slots whose times are kept: a few minutes of 400 ms slots, more than a
-/// step ever looks back.
+/// Slots whose times are kept: about two minutes of ~210 ms slots, more
+/// than a step ever looks back.
 pub const SLOT_CLOCKS_MAX: usize = 512;
 
 /// When the validator told the plugin of each recent slot's stages (its
