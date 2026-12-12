@@ -8,6 +8,9 @@ publish = false
 
 [dependencies]
 libc.workspace = true
+# The Reed-Solomon codec Agave's ledger rebuilds shreds with, its SIMD
+# Galois-field arithmetic included; MIT, as mtx.
+reed-solomon-erasure = { version = "6", features = ["simd-accel"] }
 
 [[bin]]
 name = "mtx-shredtap"
