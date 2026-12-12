@@ -88,6 +88,28 @@ reconcile reservations. Unknown outcomes retain them until supported evidence
 establishes a terminal outcome. Duplicate receipts are idempotent; conflicting
 or corrupted evidence stops recovery rather than silently resetting accounting.
 
+### Blockhash lifetimes
+
+The recent blockhash a transaction is signed on decides, to the block, how
+long it may land. Agave accepts a transaction while its blockhash is at most
+150 entries behind the processing bank's newest, and a bank registers its own
+blockhash after its transactions, so a transaction signed on the blockhash of
+the block at height `h` can land in blocks `h + 1` through `h + 151`
+(`mtx_core::blockhash::last_valid_block_height`). RPC's
+`lastValidBlockHeight` reports `h + 150`, one short; mtx uses the processing
+rule because it is the bound past which a transaction provably can't land.
+
+A strategy chooses a lifetime (`BlockhashLifetime`): the newest blockhash
+(`latest`, about a minute), one that leaves exactly `blocks` blocks after the
+newest the runtime has seen (`expires_within`, 2 to 150), or a fixed last
+height (`expires_by`). A time-sensitive send, such as a reactive cycle, uses
+`expires_within` so a send that missed its slot expires instead of landing
+late on a moved pool. The runtime keeps the validator's recent blockhashes
+with their exact heights from the plugin's block notifications
+(`live::blockhash`), picking only rooted blocks for an older lifetime, and
+falls back to RPC when its newest is stale. The recorded last valid height is
+what the expiry watch and `risk_reconcile_expired` prove nonlanding against.
+
 Checkpoints preserve cumulative budgets. Renewing a time window does not renew
 money authority. Supported inventory profiles persist lot transitions and
 recovery intent. An explicit atomic pool round trip is not generic permission
