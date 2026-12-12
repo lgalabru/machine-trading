@@ -19,6 +19,9 @@ pub const SLOTS_MAX: usize = 32;
 pub struct Decoded {
     pub slot: u64,
     pub transaction: wire::Transaction,
+    /// Its bytes, as its signature signs them: `transaction`'s ranges index
+    /// the data set, `raw` starts at `transaction.start`.
+    pub raw: Vec<u8>,
     /// When every shred through the one holding its last byte had arrived.
     pub readable_ns: u64,
     /// When its whole data set had arrived: what a validator waits for.
@@ -161,6 +164,7 @@ fn read_set(slot_number: u64, slot: &Slot, start: u32, end: u32) -> Option<Vec<D
                 );
                 Decoded {
                     slot: slot_number,
+                    raw: bytes[transaction.start..transaction.end].to_vec(),
                     transaction,
                     readable_ns,
                     set_complete_ns,

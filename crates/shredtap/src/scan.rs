@@ -150,6 +150,35 @@ pub fn locate(data: &[u8], hit: usize) -> Vec<Transaction> {
     found
 }
 
+/// Whether `transaction`, read from `bytes`, carries its fee payer's valid
+/// signature over its message: what makes a candidate found inside shreds a
+/// transaction someone signed, not bytes that happened to parse.
+pub fn verified(bytes: &[u8], transaction: &Transaction) -> bool {
+    verified_at(bytes, 0, transaction)
+}
+
+/// [`verified`] for `bytes` that start at `offset` of what `transaction`
+/// was read from: a transaction's own bytes, kept apart from its data set.
+pub fn verified_at(bytes: &[u8], offset: usize, transaction: &Transaction) -> bool {
+    let Some(payer) = transaction.keys.first() else {
+        return false;
+    };
+    let (Some(start), Some(end)) = (
+        transaction.message.start.checked_sub(offset),
+        transaction.message.end.checked_sub(offset),
+    ) else {
+        return false;
+    };
+    let Some(message) = bytes.get(start..end) else {
+        return false;
+    };
+    let Ok(key) = ed25519_dalek::VerifyingKey::from_bytes(payer) else {
+        return false;
+    };
+    let signature = ed25519_dalek::Signature::from_bytes(&transaction.signature);
+    key.verify_strict(message, &signature).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

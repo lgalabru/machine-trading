@@ -7,7 +7,11 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# Proves a transaction found inside shreds real before anything acts on it.
+ed25519-dalek = "2"
 libc.workspace = true
+# The datagram the runtime reads (`mtx_core::feed::datagram`).
+mtx-core.workspace = true
 # The Reed-Solomon codec Agave's ledger rebuilds shreds with, its SIMD
 # Galois-field arithmetic included; MIT, as mtx.
 reed-solomon-erasure = { version = "6", features = ["simd-accel"] }
