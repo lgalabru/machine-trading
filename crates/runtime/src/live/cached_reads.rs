@@ -85,9 +85,19 @@ impl CachedReads {
         let Ok(cache) = self.cache.lock() else {
             return (vec![None; keys.len()], 0);
         };
+        // Only a watched account is kept current: one no longer watched (a
+        // discovered pool evicted, an adoption past the bound) keeps its last
+        // write in the cache, frozen, and serving it would price a live pool
+        // at a stale state for as long as the runtime runs. Read it through.
         let held: Vec<_> = keys
             .iter()
-            .map(|key| cache.account(&key.to_bytes()))
+            .map(|key| {
+                let address = key.to_bytes();
+                self.watch
+                    .has(&address)
+                    .then(|| cache.account(&address))
+                    .flatten()
+            })
             .collect();
         drop(cache);
         let accounts = held
@@ -349,9 +359,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_account_no_longer_watched_is_read_through_not_served_frozen() {
+        let f = fixture();
+        let key = Pubkey::new_unique();
+        f.watch.add(key.to_bytes()).unwrap();
+        f.receiver.slot_processed(100);
+        write(&f.cache, key, 100, 5, 1);
+        f.node.set_account(key, account(9, 9)).set_slot(100);
+        assert_eq!(f.reads.get_account(&key).await.unwrap().unwrap().data[0], 1);
+        // Unwatched, the feed stops telling of its writes: the cache's copy
+        // is the last it saw, however old.
+        f.watch.remove(&key.to_bytes());
+        let got = f.reads.get_account(&key).await.unwrap().unwrap();
+        assert_eq!(got.data[0], 9, "read through to the node");
+        assert!(f.watch.has(&key.to_bytes()), "and watched again");
+    }
+
+    #[tokio::test]
     async fn a_cached_account_is_served_without_the_node_and_raises_the_floor() {
         let f = fixture();
         let key = Pubkey::new_unique();
+        f.watch.add(key.to_bytes()).unwrap();
         f.receiver.slot_processed(100);
         write(&f.cache, key, 100, 5, 1);
         // The node holds something else: a cached read never asks it.
