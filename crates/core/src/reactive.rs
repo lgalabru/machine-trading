@@ -244,7 +244,7 @@ fn is_zero(value: &u32) -> bool {
 
 /// Tokens re-priced a slot at most: each costs a read of its pools (a few
 /// accounts each) and a bounded route search, about 4 ms together; 32 keep
-/// a slot's scan well inside its 400 ms.
+/// a slot's scan to about 130 ms, inside a ~210 ms slot.
 pub const SCAN_TOKENS_PER_SLOT_MAX: u32 = 32;
 
 fn default_true() -> bool {

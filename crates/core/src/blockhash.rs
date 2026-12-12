@@ -43,7 +43,7 @@ pub const fn last_valid_block_height(blockhash_height: u64) -> u64 {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BlockhashLifetime {
-    /// The newest blockhash: about 150 blocks (a minute) to land.
+    /// The newest blockhash: about 150 blocks (about 30 s) to land.
     #[default]
     Latest,
     /// A blockhash old enough that the transaction can land only in the

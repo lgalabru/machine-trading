@@ -215,7 +215,7 @@ on the same host, a sidecar reads its own delay off it) and an `event`.
 | `fate` | what became of a transaction a live strategy sent without waiting (over the TPU) | strategy, signature, landed, slot, the chain's error, microseconds from the send |
 | `delivery` | one stage of a live send's delivery: prepared, an attempt started or finished, first observed, the observation summary | strategy, signature, and the stage's `trace`; an attempt's `transport` is `tpu`, `rpc`, `independent_rpc`, `jito`, or `{"operator": n}` for the operator's route at index `n` (`docs/rfd/0006`) |
 | `paper_fill` | a shadow strategy's order filled on paper | model (`through`, `touch`), side, price, size, maker or taker, edge at the mid, paper position |
-| `markout` | a paper fill, 3, 25 and 150 slots on | model, fill slot, horizon, bps (positive: the market went its way) |
+| `markout` | a paper fill, 5, 48 and 285 slots on (about 1, 10 and 60 s) | model, fill slot, horizon, bps (positive: the market went its way) |
 | `trade` | a trade on a market a strategy runs on, as the validator ran it | symbol, slot, taker's side, price, size |
 | `paused` | the enforcer paused a strategy | strategy, `mandate` or `feed`, why |
 | `command` | a command that changes something was done or refused | the command (an enum), and the refusal (`code`, `error`) if it was |
