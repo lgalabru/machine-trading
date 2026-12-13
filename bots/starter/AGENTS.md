@@ -22,10 +22,19 @@ change the strategy, every line you touch says what it does and why:
 
 Sizes are in the market's lots and prices in its ticks (`Size`, `Price`):
 exact whole numbers, never floats. Size orders and thresholds from the cap
-(`market.limits.cap`, in lots), never in whole units of the asset: a rule like
-"trade only when the change is at least 1 unit" never trades BTC. Convert a
-parameter written in units or dollars once, in `init`, with the session's
-scale (`session.scale.lots(..)`, `session.scale.ticks(..)`).
+(`perp.cap`, in lots), never in whole units of the asset: a rule like "trade
+only when the change is at least 1 unit" never trades BTC. Convert a
+parameter written in units or dollars once, in `start`, and keep it in the
+strategy's struct: `session.units(..)` for a size, `session.at_price(..)` for
+a price.
+
+## State
+
+The strategy's struct is its state: the host keeps it between steps, and
+what `step` leaves in it is what the next step sees. It is `Copy`, a plain
+value with no heap: keep windows in fixed arrays (`mtx_kit::features`), not
+`Vec`s. What it reads of a venue comes from what it watches (`type Watch`,
+a `Perp` for the main market), not from the step's `Now`.
 
 ## A trained model
 

@@ -10,50 +10,42 @@ const STRATEGY = `//! Buys a dip, sells the rebound.
 //! from where the session started, buy half the cap once it is down
 //! DIP_BPS, and sell when it has come halfway back.
 
-use mtx_kit::{log, prelude::*};
+use mtx_kit::prelude::*;
 
 /// How far the mark must fall from the start, in basis points, to buy.
 const DIP_BPS: u16 = 100;
 
-/// Where the session started and the lowest mark since, in ticks.
-#[derive(Clone, Copy)]
-struct Seen {
-    start: Ticks,
-    low: Ticks,
+/// The strategy: where the session started and the lowest mark since.
+#[derive(Clone, Copy, Default)]
+struct Dip {
+    start: Price,
+    low: Price,
 }
-
-impl Invariant for Seen {
-    fn holds(&self) -> bool {
-        self.low <= self.start
-    }
-}
-
-#[derive(Default)]
-struct Dip;
 
 impl Strategy for Dip {
-    type State = Seen;
-    type Feeds = ();
+    // What it watches: the session's main market, a perp.
+    type Watch = Perp;
 
-    fn init(&self, session: &Session) -> (Seen, ()) {
-        log(&format!("started: {} for {} steps, cap {} lots", session.symbol, session.steps, session.limits.cap.get()));
-        (Seen { start: session.start_mark, low: session.start_mark }, ())
+    fn start(&mut self, session: &Session) {
+        log(&format!("started: {} for {} steps, cap {}", session.symbol, session.steps, session.scale.show(session.limits.cap)));
+        self.start = session.start_mark;
+        self.low = session.start_mark;
     }
 
-    fn decide(&self, seen: &Seen, market: &Market, _: &(), sheet: &mut Sheet) -> Seen {
-        let mark = market.prices.mark;
-        let seen = Seen { low: seen.low.min(mark), ..*seen };
-        let holding = market.account.position;
-        let halfway = Ticks::new((seen.low.get() + seen.start.get()) / 2).unwrap_or(seen.start);
-        if holding == SignedLots::ZERO && mark <= seen.start.down_by_ceil(Bps::of(DIP_BPS)) {
-            log(&format!("mark {} ticks, the dip: buying", mark.get()));
-            // A refusal (no room under the cap) is a step with nothing to do.
-            let _ = sheet.target(SignedLots::long(market.limits.cap.div_floor(2)), Pace::default());
-        } else if holding > SignedLots::ZERO && mark >= halfway {
-            log(&format!("back to {} ticks: selling", mark.get()));
-            let _ = sheet.target(SignedLots::ZERO, Pace::default());
+    fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+        self.low = self.low.min(perp.mark);
+        let halfway = Price::new((self.low.get() + self.start.get()) / 2).unwrap_or(self.start);
+        if perp.flat() && perp.mark.below(self.start, bps(DIP_BPS)) {
+            log(&format!("mark {}, the dip: buying", perp.show_price(perp.mark)));
+            orders.target(perp.cap.half());
+        } else if perp.long() && perp.mark >= halfway {
+            log(&format!("back to {}: selling", perp.show_price(perp.mark)));
+            orders.target(Position::FLAT);
         }
-        seen
+    }
+
+    fn holds(&self) -> bool {
+        self.low <= self.start
     }
 }
 
@@ -160,8 +152,8 @@ export function mock(deliver) {
       const change = (mark / start - 1) * 100;
       const printed = [], intents = [], sent = [];
       let target = null;
-      if (pos === 0 && change <= -dipPct) { printed.push(`mark ${Math.round(mark * 100)} ticks, the dip: buying`); target = cap / 2; }
-      else if (pos > 0 && mark >= low + 0.5 * (start - low)) { printed.push(`back to ${Math.round(mark * 100)} ticks: selling`); target = 0; }
+      if (pos === 0 && change <= -dipPct) { printed.push(`mark $${mark.toFixed(2)}, the dip: buying`); target = cap / 2; }
+      else if (pos > 0 && mark >= low + 0.5 * (start - low)) { printed.push(`back to $${mark.toFixed(2)}: selling`); target = 0; }
       if (target !== null) {
         intents.push({ kind: "target", position: target, slice: 10, maxPerStep: null, slippageBps: 200 });
         let missing = target - pos;

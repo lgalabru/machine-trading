@@ -19,6 +19,8 @@
 
 mod model;
 
+use std::sync::OnceLock;
+
 use mtx_kit::prelude::*;
 
 use crate::model::{Inputs, Mlp};
@@ -37,92 +39,78 @@ const PREDICTION_AT_CAP: f64 = 0.5;
 /// step.
 const REBALANCE_SHARE_MIN: f64 = 0.2;
 
-/// The strategy: the network, built once from the embedded weights. It
-/// reads only those bytes: no file, clock or network. `None` if they don't
-/// fit the network, which every step then reports.
+/// The network, built once from the embedded weights: it reads only those
+/// bytes, no file, clock or network. It lives beside the strategy, not in
+/// it: a strategy is a plain value the host copies each step, and the
+/// network is fixed data it only reads. `None` if the weights don't fit it.
+fn model() -> Option<&'static Mlp> {
+    static MODEL: OnceLock<Option<Mlp>> = OnceLock::new();
+    MODEL
+        .get_or_init(|| match Mlp::from_safetensors(WEIGHTS) {
+            Ok(model) => Some(model),
+            Err(why) => {
+                log(&format!("the network didn't load: {why}"));
+                None
+            }
+        })
+        .as_ref()
+}
+
+/// The strategy: the rolling state its features need. `None` until the
+/// session starts, or if the features can't be built.
+#[derive(Clone, Copy, Default)]
 struct CandleMlp {
-    model: Option<Mlp>,
-}
-
-impl Default for CandleMlp {
-    fn default() -> Self {
-        let model = Mlp::from_safetensors(WEIGHTS);
-        if let Err(why) = &model {
-            log(&format!("the network didn't load: {why}"));
-        }
-        CandleMlp { model: model.ok() }
-    }
-}
-
-/// The rolling state the features need, and the session's units to read
-/// the mark in.
-#[derive(Clone, Copy)]
-struct Reading {
     inputs: Option<Inputs>,
-    scale: Scale,
 }
-
-impl Invariant for Reading {}
 
 impl Strategy for CandleMlp {
-    type State = Reading;
-    type Feeds = ();
+    type Watch = Perp;
 
-    fn init(&self, session: &Session) -> (Reading, ()) {
-        let inputs = Inputs::new();
-        if let Err(why) = &inputs {
-            log(&format!("the features can't be built: {why}"));
+    fn start(&mut self, session: &Session) {
+        match Inputs::new() {
+            Ok(inputs) => self.inputs = Some(inputs),
+            Err(why) => log(&format!("the features can't be built: {why}")),
         }
-        println!("loaded the network for {}", session.symbol);
-        let reading = Reading {
-            inputs: inputs.ok(),
-            scale: session.scale,
-        };
-        (reading, ())
+        if model().is_some() {
+            println!("loaded the network for {}", session.symbol);
+        }
     }
 
-    fn decide(&self, reading: &Reading, market: &Market, _: &(), sheet: &mut Sheet) -> Reading {
-        let (Some(model), Some(mut inputs)) = (&self.model, reading.inputs) else {
+    fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+        let (Some(model), Some(inputs)) = (model(), self.inputs.as_mut()) else {
             log("no network or no features: holding");
-            return *reading;
+            return;
         };
         // Feed the mark first: this step's features include this step.
-        let mark = reading.scale.price(market.prices.mark);
+        let mark = perp.scale.price(perp.mark);
         if let Err(why) = inputs.push(mark) {
             log(&format!("the mark {mark} wasn't taken: {why}"));
-            return *reading;
+            return;
         }
-        let next = Reading {
-            inputs: Some(inputs),
-            ..*reading
-        };
         // While the window fills there is no prediction: stay as we are.
         let Some(features) = inputs.features() else {
-            return next;
+            return;
         };
         match model.predict(&features) {
-            Ok(prediction) => rebalance(prediction, market, sheet),
+            Ok(prediction) => rebalance(prediction, perp, orders),
             Err(why) => log(&format!("no prediction: {why}")),
         }
-        next
     }
 }
 
 /// Hold a share of the cap in proportion to `prediction`, when the change
 /// is worth a trade.
-fn rebalance(prediction: f64, market: &Market, sheet: &mut Sheet) {
+fn rebalance(prediction: f64, perp: &Perp, orders: &mut Orders) {
     // The share of the cap to hold: long when a rise is predicted.
     let share = (prediction / PREDICTION_AT_CAP).clamp(-1.0, 1.0);
-    let cap = market.limits.cap.get() as f64;
+    let cap = perp.cap.get() as f64;
     // Within the cap by the clamp; rounded to whole lots.
     let target = (cap * share).round() as i64;
-    let held = market.account.position.get();
+    let held = perp.position.get();
     // Sized from the cap, so it works on a market of any unit size.
     if (target - held).unsigned_abs() as f64 >= cap * REBALANCE_SHARE_MIN {
         println!("predicted {prediction:.3}: target {target} lots");
-        let target = Position::new(target).expect("a share of the cap is in range");
-        // Refused only when already there or the cap leaves no room.
-        let _ = sheet.target(target, Pace::default());
+        orders.target(Position::new(target).expect("a share of the cap is in range"));
     }
 }
 

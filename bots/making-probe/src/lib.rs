@@ -21,7 +21,7 @@
 use mtx_kit::prelude::*;
 
 /// How far from the reservation price each side sits.
-const HALF_SPREAD: Bps = Bps::of(10);
+const HALF_SPREAD: Bps = bps(10);
 /// How far the quotes shift per unit held, in basis points.
 const SKEW_BPS_PER_UNIT: i128 = 1;
 /// Each side's size, in base units.
@@ -33,92 +33,82 @@ const ONE_SIDED_TURN_UNITS: f64 = 5.0;
 const EVERY: u64 = 10;
 /// How far past the oracle a take may fill, and past the best ask a
 /// crossing bid goes.
-const TAKE_SLIPPAGE: Bps = Bps::of(100);
-const CROSS: Bps = Bps::of(50);
+const TAKE_SLIPPAGE: Bps = pct(1);
+const CROSS: Bps = bps(50);
 
-#[derive(Default)]
-pub struct Probe;
-
-/// The session's sizes in its lots, fixed at the start.
-#[derive(Clone, Copy)]
-pub struct Sizes {
+/// The probe's sizes in the session's lots, fixed at the start.
+#[derive(Clone, Copy, Default)]
+pub struct Probe {
     size: Size,
     one_sided_turn: Size,
+    /// Lots in one base unit, for the skew per unit held.
     lots_per_unit: u64,
 }
 
-impl Invariant for Sizes {
+impl Strategy for Probe {
+    type Watch = Perp;
+
+    fn start(&mut self, session: &Session) {
+        self.size = session.units(SIZE_UNITS);
+        self.one_sided_turn = session.units(ONE_SIDED_TURN_UNITS);
+        self.lots_per_unit = session.units(1.0).get();
+    }
+
+    fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+        let take_step = now.step % EVERY == EVERY - 1;
+        if cfg!(feature = "taker") && take_step {
+            self.take(perp, orders);
+        }
+        if cfg!(feature = "crosser")
+            && take_step
+            && !perp.resting_asks.is_zero()
+            && let Some(ask) = perp.best_ask
+        {
+            orders.cancel_all();
+            orders.bid(ask.up_by_floor(CROSS), self.size);
+            return;
+        }
+        let reservation = self.reservation(perp);
+        let bid = reservation.down_by_ceil(HALF_SPREAD);
+        let ask = reservation.up_by_floor(HALF_SPREAD);
+        if cfg!(feature = "one-sided") {
+            orders.cancel_all();
+            if perp.position < Position::long(self.one_sided_turn) {
+                orders.on(perp.venue).post_only().bid(bid, self.size);
+            } else {
+                orders.on(perp.venue).post_only().ask(ask, self.size);
+            }
+        } else {
+            // A side with no room under the cap is quoted on the other alone.
+            orders.quote(bid, ask, self.size);
+        }
+    }
+
     fn holds(&self) -> bool {
         self.lots_per_unit > 0 && !self.size.is_zero()
     }
 }
 
-impl Strategy for Probe {
-    type State = Sizes;
-    type Feeds = ();
-
-    fn init(&self, session: &Session) -> (Sizes, ()) {
-        let lots = |units| {
-            session
-                .scale
-                .lots(units, Rounding::Nearest)
-                .expect("a probe's size is in range")
-        };
-        let sizes = Sizes {
-            size: lots(SIZE_UNITS),
-            one_sided_turn: lots(ONE_SIDED_TURN_UNITS),
-            lots_per_unit: lots(1.0).get(),
-        };
-        (sizes, ())
-    }
-
-    fn decide(&self, sizes: &Sizes, market: &Market, _: &(), sheet: &mut Sheet) -> Sizes {
-        let held = market.account.position;
-        let oracle = market.prices.oracle;
-        let take_step = market.clock.step % EVERY == EVERY - 1;
-        if cfg!(feature = "taker") && take_step {
-            // Refused by the cap or the grader: that refusal is what this probes.
-            let _ = if held >= Position::ZERO {
-                sheet.buy(sizes.size, oracle.up_by_floor(TAKE_SLIPPAGE))
-            } else {
-                sheet.sell(sizes.size, oracle.down_by_ceil(TAKE_SLIPPAGE))
-            };
-        }
-        if cfg!(feature = "crosser")
-            && take_step
-            && !market.account.resting_asks.is_zero()
-            && let Some(ask) = market.prices.best_ask
-        {
-            let _ = sheet.cancel_all();
-            let _ = sheet.bid(ask.up_by_floor(CROSS), sizes.size);
-            return *sizes;
-        }
-        let reservation = reservation(oracle, held, sizes.lots_per_unit);
-        let bid = reservation.down_by_ceil(HALF_SPREAD);
-        let ask = reservation.up_by_floor(HALF_SPREAD);
-        if cfg!(feature = "one-sided") {
-            let _ = sheet.cancel_all();
-            let draft = sheet.on(VenueId::OWN).post_only();
-            let _ = if held < Position::long(sizes.one_sided_turn) {
-                draft.bid(bid, sizes.size)
-            } else {
-                draft.ask(ask, sizes.size)
-            };
+impl Probe {
+    /// A take the way that adds to the position (a buy when flat): the
+    /// grader refuses it, which is what this probes.
+    fn take(&self, perp: &Perp, orders: &mut Orders) {
+        if perp.position >= Position::FLAT {
+            orders.buy(self.size, perp.oracle.up_by_floor(TAKE_SLIPPAGE));
         } else {
-            // A side with no room under the cap is quoted on the other alone.
-            let _ = sheet.quote(bid, ask, sizes.size);
+            orders.sell(self.size, perp.oracle.down_by_ceil(TAKE_SLIPPAGE));
         }
-        *sizes
     }
-}
 
-/// The oracle shifted against what is held: down a basis point per unit
-/// long, up per unit short.
-fn reservation(oracle: Price, held: Position, lots_per_unit: u64) -> Price {
-    let shift = oracle.get() as i128 * SKEW_BPS_PER_UNIT * held.get() as i128
-        / (10_000 * lots_per_unit as i128);
-    let price = (oracle.get() as i128 - shift).max(1);
-    Price::new(price.min(Price::MAX.get() as i128) as u64).expect("clamped into range")
+    /// The oracle shifted against what is held: down a basis point per unit
+    /// long, up per unit short.
+    fn reservation(&self, perp: &Perp) -> Price {
+        let oracle = perp.oracle.get() as i128;
+        let held = perp.position.get() as i128;
+        let shift = oracle * SKEW_BPS_PER_UNIT * held / (10_000 * self.lots_per_unit as i128);
+        let price = (oracle - shift).clamp(1, Price::MAX.get() as i128);
+        Price::new(price as u64).expect("clamped into range")
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

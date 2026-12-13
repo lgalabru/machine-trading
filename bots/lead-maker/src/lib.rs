@@ -24,14 +24,11 @@
 
 use mtx_kit::{
     making::{
-        Guard, GuardConfig, Lead, Mid, Momentum, PPM_WHOLE, Pull, Requote, Sizing, TouchConfig,
-        View, lead_call, place, quotes, taker_flow, touch_targets, venue_mid,
+        Guard, GuardConfig, Lead, Mid, Momentum, PPM_WHOLE, Pull, Requote, Sizing, Tape,
+        TouchConfig, View, lead_call, place, quotes, touch_targets, venue_mid,
     },
     prelude::*,
 };
-
-/// The quote's size, as a share of the position cap.
-const QUOTE_PARTS_OF_CAP: u64 = 2;
 
 /// The momentum window, in steps (2 slots each: about 2.4 s).
 const MOMENTUM_STEPS: usize = 3;
@@ -64,50 +61,41 @@ pub const LEAD_PPM: i64 = 100;
 /// 1.2 s, past the half second Phoenix takes to follow.
 pub const LEAD_HOLD_SLOTS: u64 = 3;
 
-/// The strategy.
-#[derive(Default)]
-pub struct LeadMaker;
+mtx_kit::watches! {
+    /// The main market, its trades since the last step, and the reference
+    /// exchange's book.
+    pub struct Watched, sources WatchedSources {
+        perp: Perp,
+        tape: Tape,
+        reference: Venue,
+    }
+}
 
-/// What it carries from step to step.
+/// The strategy: its quoting, the takers' guard, the reference's recent
+/// mids and the pull its moves call for, and the pulls at the last step
+/// (to log only a change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Watching {
+pub struct LeadMaker {
     sizing: Sizing,
     momentum: Momentum,
     requote: Requote,
     flow: Guard,
-    /// The reference, if the session has it, its recent mids, and the pull
-    /// its moves call for.
-    reference: Option<VenueId>,
+    /// Whether the session has the reference: without it, its watch reads
+    /// the main market, which isn't a reference.
+    has_reference: bool,
     lead: Lead,
     leading: Guard,
-    /// The pulls at the last step, to log only a change.
     pulled: Option<(Pull, Pull)>,
 }
 
-impl Invariant for Watching {
-    fn holds(&self) -> bool {
-        self.sizing.size <= self.sizing.cap
-    }
-}
-
-impl Watching {
-    /// Quoting half the cap a side, minding at least `volume_min` of taker
-    /// volume, and watching `reference` if the session has it.
-    pub fn new(cap: Size, volume_min: Size, reference: Option<VenueId>) -> Self {
-        Watching {
-            sizing: Sizing {
-                size: cap.div_floor(QUOTE_PARTS_OF_CAP),
-                cap,
-                size_min: SIZE_MIN,
-            },
+impl Default for LeadMaker {
+    fn default() -> Self {
+        LeadMaker {
+            sizing: sizing(Size::ZERO),
             momentum: Momentum::new(MOMENTUM_STEPS),
             requote: Requote::new(REQUOTE_SLOTS),
-            flow: Guard::new(GuardConfig {
-                threshold_ppm: FLOW_THRESHOLD_PPM,
-                volume_min,
-                hold_slots: FLOW_HOLD_SLOTS,
-            }),
-            reference,
+            flow: flow_guard(Size::MAX),
+            has_reference: false,
             lead: Lead::new(LEAD_WINDOW_SLOTS),
             // Any call from the lead pulls: the guard only holds it.
             leading: Guard::new(GuardConfig {
@@ -120,72 +108,114 @@ impl Watching {
     }
 }
 
-impl Strategy for LeadMaker {
-    type State = Watching;
-    type Feeds = ();
+/// Quoting half the cap a side.
+fn sizing(cap: Size) -> Sizing {
+    Sizing {
+        size: cap.half(),
+        cap,
+        size_min: SIZE_MIN,
+    }
+}
 
-    fn init(&self, session: &Session) -> (Watching, ()) {
-        let reference = session.venue(REFERENCE);
-        let watching = Watching::new(
-            session.limits.cap,
-            session
-                .scale
-                .lots(FLOW_VOLUME_MIN_UNITS, Rounding::Nearest)
-                .unwrap_or(Size::MAX),
-            reference,
-        );
+/// The takers' guard, pulling on at least `volume_min` of their volume.
+fn flow_guard(volume_min: Size) -> Guard {
+    Guard::new(GuardConfig {
+        threshold_ppm: FLOW_THRESHOLD_PPM,
+        volume_min,
+        hold_slots: FLOW_HOLD_SLOTS,
+    })
+}
+
+impl Strategy for LeadMaker {
+    type Watch = Watched;
+
+    fn watch(&self, session: &Session) -> WatchedSources {
+        WatchedSources {
+            perp: session.main(),
+            tape: session.main(),
+            reference: session.venue(REFERENCE).unwrap_or(session.main()),
+        }
+    }
+
+    fn start(&mut self, session: &Session) {
+        self.sizing = sizing(session.limits.cap);
+        self.flow = flow_guard(session.units(FLOW_VOLUME_MIN_UNITS));
+        self.has_reference = session.venue(REFERENCE).is_some();
         log(&format!(
-            "quoting off the book, minding the takers and {REFERENCE} ({}): cap {} lots, pull on \
+            "quoting off the book, minding the takers and {REFERENCE} ({}): cap {}, pull on \
              a {LEAD_PPM} ppm move over {LEAD_WINDOW_SLOTS} slots, for {LEAD_HOLD_SLOTS}",
-            if reference.is_some() {
+            if self.has_reference {
                 "in the session"
             } else {
                 "not in the session"
             },
-            watching.sizing.cap.get(),
+            session.scale.show(self.sizing.cap),
         ));
-        (watching, ())
     }
 
-    fn decide(&self, watching: &Watching, market: &Market, _: &(), sheet: &mut Sheet) -> Watching {
-        let mut next = *watching;
-        let prices = market.prices;
-        let (Some(best_bid), Some(best_ask)) = (prices.best_bid, prices.best_ask) else {
-            return next;
+    fn step(&mut self, now: &Now, watched: &Watched, orders: &mut Orders) {
+        let Ok(perp) = &watched.perp.value else {
+            return;
+        };
+        // Quote only off a book with both sides, not crossed.
+        let (Some(best_bid), Some(best_ask)) = (perp.best_bid, perp.best_ask) else {
+            return;
         };
         let Some(mid) = Mid::of(best_bid, best_ask).filter(|_| best_ask > best_bid) else {
-            return next;
+            return;
         };
-        let held = market.account.position;
-        let slot = market.clock.slot;
         let view = View {
             best_bid,
             best_ask,
-            oracle: prices.oracle,
-            held,
-            cap: next.sizing.cap,
-            momentum_ppm: next.momentum.push(mid),
+            oracle: perp.oracle,
+            held: perp.position,
+            cap: self.sizing.cap,
+            momentum_ppm: self.momentum.push(mid),
         };
-        let takers = taker_flow(market.tape.iter(), VenueId::OWN, slot, FLOW_WINDOW_SLOTS);
-        let by_flow = next.flow.update(slot, takers);
-        let reference_mid = next.reference.and_then(|venue| venue_mid(market, venue));
-        let moved = next.lead.push(slot, reference_mid);
-        let by_lead = next.leading.hold(slot, lead_call(moved, LEAD_PPM));
-        if next.pulled != Some((by_flow, by_lead)) {
+        let (by_flow, by_lead, moved) = self.pulls(now.slot, watched);
+        if self.pulled != Some((by_flow, by_lead)) {
             let reference = moved.map_or("no reference".into(), |moved| format!("{moved:+} ppm"));
             log(&format!(
-                "slot {slot}: takers {by_flow:?}, {REFERENCE} {by_lead:?} ({reference})"
+                "slot {}: takers {by_flow:?}, {REFERENCE} {by_lead:?} ({reference})",
+                now.slot
             ));
-            next.pulled = Some((by_flow, by_lead));
+            self.pulled = Some((by_flow, by_lead));
         }
         let targets = touch_targets(&view, &TouchConfig::default())
             .without(by_flow)
             .without(by_lead);
-        let quotes = quotes(targets, held, next.sizing);
-        if next.requote.due(slot, quotes) {
-            place(sheet, quotes);
+        let quotes = quotes(targets, perp.position, self.sizing);
+        if self.requote.due(now.slot, quotes) {
+            place(orders, quotes);
         }
-        next
+    }
+
+    fn holds(&self) -> bool {
+        self.sizing.size <= self.sizing.cap
+    }
+}
+
+impl LeadMaker {
+    /// The side the takers call to pull, the side the reference's move
+    /// calls to pull, and that move in ppm, if the reference has a mid.
+    fn pulls(&mut self, slot: u64, watched: &Watched) -> (Pull, Pull, Option<i64>) {
+        let takers = watched
+            .tape
+            .value
+            .as_ref()
+            .ok()
+            .and_then(|tape| tape.flow(slot, FLOW_WINDOW_SLOTS));
+        let by_flow = self.flow.update(slot, takers);
+        let reference_mid = watched
+            .reference
+            .value
+            .as_ref()
+            .ok()
+            .filter(|_| self.has_reference)
+            .and_then(venue_mid);
+        let moved = self.lead.push(slot, reference_mid);
+        let by_lead = self.leading.hold(slot, lead_call(moved, LEAD_PPM));
+        (by_flow, by_lead, moved)
     }
 }
 

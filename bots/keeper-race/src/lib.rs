@@ -7,55 +7,35 @@
 use mtx_kit::prelude::*;
 
 /// How far below the start the mark must fall before buying.
-const DIP: Bps = Bps::of(100);
+const DIP: Bps = pct(1);
 /// How far below the start the mark must fall before cutting.
-const CUT: Bps = Bps::of(300);
+const CUT: Bps = pct(3);
 
-#[derive(Default)]
-struct BuyAndCut;
-
-/// The mark the session started at, and whether it has cut: it cuts once
-/// and then holds what is left.
-#[derive(Clone, Copy)]
-struct Watch {
-    start_mark: Price,
+/// Where the session started, and whether it has cut: it cuts once and then
+/// holds what is left.
+#[derive(Clone, Copy, Default)]
+struct BuyAndCut {
+    start: Price,
     cut: bool,
 }
 
-impl Invariant for Watch {}
-
 impl Strategy for BuyAndCut {
-    type State = Watch;
-    type Feeds = ();
+    type Watch = Perp;
 
-    fn init(&self, session: &Session) -> (Watch, ()) {
-        let watch = Watch {
-            start_mark: session.start_mark,
-            cut: false,
-        };
-        (watch, ())
+    fn start(&mut self, session: &Session) {
+        self.start = session.start_mark;
     }
 
-    fn decide(&self, watch: &Watch, market: &Market, _: &(), sheet: &mut Sheet) -> Watch {
-        if watch.cut {
-            return *watch;
+    fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+        if self.cut {
+            return;
         }
-        let mark = market.prices.mark;
-        let held = market.account.position;
-        let cap = market.limits.cap;
-        if held == Position::ZERO && mark <= watch.start_mark.down_by_ceil(DIP) {
-            // A refusal (no room under the cap) is a step with nothing to do.
-            let _ = sheet.target(Position::long(cap.div_floor(2)), Pace::default());
-            return *watch;
+        if perp.flat() && perp.mark.below(self.start, DIP) {
+            orders.target(perp.cap.half());
+        } else if perp.long() && perp.mark.below(self.start, CUT) {
+            orders.target(perp.cap.div_floor(8));
+            self.cut = true;
         }
-        if held > Position::ZERO && mark <= watch.start_mark.down_by_ceil(CUT) {
-            let _ = sheet.target(Position::long(cap.div_floor(8)), Pace::default());
-            return Watch {
-                cut: true,
-                ..*watch
-            };
-        }
-        *watch
     }
 }
 
