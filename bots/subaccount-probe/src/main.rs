@@ -8,7 +8,7 @@
 //! lines, which the check reads.
 
 use mtx_kit::{
-    BotEnv, BotResult, Drive, Keypair, Market, Orders, Phoenix, RpcClient, Session, Signature,
+    BotEnv, BotResult, HostProbe, Keypair, Market, Orders, Phoenix, RpcClient, Session, Signature,
     Signer,
     chain::{InstructionGroup, TransactionPlan},
     protocols::phoenix::eternal::phoenix_rise::{
@@ -98,7 +98,7 @@ impl Probe {
 
 /// A probe of the host's infrastructure, not a strategy: it sends and reads
 /// its own transactions, so it drives the session itself.
-impl Drive for Probe {
+impl HostProbe for Probe {
     fn start(&mut self, session: &Session) -> BotResult {
         // A process-only bot: it sends its own transactions.
         let _ = session;
@@ -140,7 +140,7 @@ impl Drive for Probe {
 }
 
 fn main() -> BotResult {
-    mtx_kit::run_drive(Probe {
+    mtx_kit::run_probe(Probe {
         env: None,
         rpc: None,
         payer: None,

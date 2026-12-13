@@ -83,7 +83,7 @@ pub mod core;
 pub mod decide;
 /// The strategy interface ([`decide::Strategy`]), and how the hosts drive
 /// one through a session.
-pub use decide::{Drive, Driver, Strategy, step_offline};
+pub use decide::{Driver, Strategy, step_offline};
 pub mod features;
 mod inputs;
 #[cfg(feature = "chain")]
@@ -110,6 +110,8 @@ mod env;
 mod error;
 #[cfg(feature = "phoenix")]
 mod phoenix;
+#[cfg(feature = "host-probe")]
+pub mod probe;
 #[cfg(feature = "phoenix")]
 pub mod run;
 #[cfg(feature = "phoenix")]
@@ -178,10 +180,12 @@ mod bot {
             PhoenixDriver, PhoenixExchange, PhoenixMarket, PhoenixOrder, PhoenixTrader,
             phoenix_rise,
         },
-        run::{run, run_drive},
+        run::run,
         trader::{Sent, Top, Trader},
         tx::{rpc_client, rpc_client_with_timeout, send},
     };
+    #[cfg(feature = "host-probe")]
+    pub use crate::{probe::HostProbe, run::run_probe};
 }
 
 /// What a strategy needs: `use mtx_kit::prelude::*;`.

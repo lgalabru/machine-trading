@@ -1,4 +1,4 @@
-use mtx_kit::{Drive, Driver, Intent, step_offline};
+use mtx_kit::{Driver, Intent, step_offline};
 
 use super::*;
 use crate::model::{FEATURE_ABS_MAX, FEATURE_COUNT};

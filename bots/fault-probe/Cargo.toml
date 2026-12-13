@@ -11,7 +11,7 @@ name = "mtx-fault-probe"
 path = "src/main.rs"
 
 [dependencies]
-mtx-kit = { path = "../../crates/kit" }
+mtx-kit = { path = "../../crates/kit", features = ["host-probe"] }
 solana-compute-budget-interface = "3"
 solana-system-interface = { version = "3", features = ["wincode"] }
 tracing = "0.1"

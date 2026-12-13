@@ -39,11 +39,11 @@
 //! }
 //!
 //! let rules = Rules { flat_out_of_drawdown: true, no_new_risk_on_last_step: true, ..Rules::default() };
-//! let report = check_strategy(|| Driver::new(Careful), &Domain::default(), &rules, 7, 200).unwrap();
+//! let report = check_strategy(|| Careful, &Domain::default(), &rules, 7, 200).unwrap();
 //! assert_eq!(report.sheets_checked, 200 * u32::from(Domain::default().steps));
 //! ```
 
-use crate::{AmountUnit, Drive, Execution, Intent, LineOptions, Market, Orders, Position, Side};
+use crate::{AmountUnit, Execution, Intent, LineOptions, Market, Orders, Position, Side};
 
 /// The markets a strategy claims to handle. Every field is a bound.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -230,8 +230,8 @@ pub enum DomainError {
 /// drawn from `domain` with `seed`, and check every sheet against `rules`.
 /// The same seed draws the same markets. A panic in the strategy is not
 /// caught: the test that calls this fails with it.
-pub fn check_strategy<D: Drive>(
-    mut make: impl FnMut() -> D,
+pub fn check_strategy<S: crate::Strategy>(
+    mut make: impl FnMut() -> S,
     domain: &Domain,
     rules: &Rules,
     seed: u64,
@@ -247,7 +247,7 @@ pub fn check_strategy<D: Drive>(
         step_errors: 0,
     };
     for case in 0..cases {
-        let mut strategy = make();
+        let mut strategy = crate::Driver::new(make());
         let cap = random.between(domain.cap_min, domain.cap_max);
         strategy
             .start(&session(domain, cap))
@@ -643,7 +643,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::{BotResult, PriceRange};
+    use crate::PriceRange;
 
     fn market() -> Market {
         Market {
@@ -963,26 +963,21 @@ mod tests {
         }
     }
 
-    fn reckless() -> crate::Driver<Reckless> {
-        crate::Driver::new(Reckless)
+    fn reckless() -> Reckless {
+        Reckless
     }
 
-    /// A host's driver that refuses every other step.
-    #[derive(Default)]
-    struct Flaky(u32);
-    impl Drive for Flaky {
-        fn start(&mut self, _: &crate::Session) -> BotResult {
-            Ok(())
+    /// Does nothing: a strategy whose every step converts and decides.
+    struct Idle;
+    impl crate::Strategy for Idle {
+        type State = ();
+        type Feeds = ();
+
+        fn init(&self, _: &crate::decide::Session) -> ((), ()) {
+            ((), ())
         }
 
-        fn step(&mut self, _: &Market, orders: &mut Orders) -> BotResult {
-            self.0 += 1;
-            if self.0.is_multiple_of(2) {
-                return Err("no data".into());
-            }
-            orders.cancel_all();
-            Ok(())
-        }
+        fn decide(&self, _: &(), _: &crate::decide::Market, _: &(), _: &mut crate::decide::Sheet) {}
     }
 
     #[test]
@@ -1012,14 +1007,15 @@ mod tests {
     }
 
     #[test]
-    fn the_runner_counts_errors() {
+    fn the_runner_checks_every_step_it_draws() {
+        // Every drawn market converts to exact units, so no step is skipped.
         let domain = Domain::default();
-        let report = check_strategy(Flaky::default, &domain, &Rules::default(), 1, 10).unwrap();
+        let report = check_strategy(|| Idle, &domain, &Rules::default(), 1, 10).unwrap();
         assert_eq!(
             report,
             Report {
-                sheets_checked: 20,
-                step_errors: 20
+                sheets_checked: 10 * u32::from(domain.steps),
+                step_errors: 0
             }
         );
     }
@@ -1059,10 +1055,10 @@ mod tests {
             (Domain { steps: 0, ..base }, DomainError::Steps),
         ];
         for (domain, error) in bad {
-            let result = check_strategy(Flaky::default, &domain, &Rules::default(), 1, 1);
+            let result = check_strategy(|| Idle, &domain, &Rules::default(), 1, 1);
             assert_eq!(result, Err(Failure::Domain(error)));
         }
-        let many = check_strategy(Flaky::default, &base, &Rules::default(), 1, CASES_MAX + 1);
+        let many = check_strategy(|| Idle, &base, &Rules::default(), 1, CASES_MAX + 1);
         assert_eq!(many, Err(Failure::TooManyCases));
     }
 

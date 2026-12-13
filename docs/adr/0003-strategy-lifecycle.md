@@ -77,7 +77,12 @@ at the edge, rounding toward the mandate (caps down, what rests or was lost
 up) and refusing a value that isn't a finite number in range, then converts
 the sheet back to the host's orders. The host's planner stays behind it as a
 second check; it has nothing to cut. `export!(MyStrategy)` builds the
-component, `run(MyStrategy)` the process.
+component, `run(MyStrategy)` the process. `Strategy` is the only way the
+kit offers to trade: the probes that test the host itself (the benchmark's
+checks, one of which pushes past the cap to see the audit catch it, and the
+infrastructure probes that send their own transactions) implement
+`probe::HostProbe` behind the opt-in `host-probe` feature, which a component
+can't export.
 
 This replaced, on 2026-12-13, a float interface: `step(&mut self, &Market,
 &mut Orders)` over base units in `f64`, with the planner cutting the sheet

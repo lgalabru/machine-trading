@@ -116,6 +116,11 @@ propamm-venue = ["spot-venue"]
 # Pyth push-oracle price feeds: PriceUpdateV2 decoding and feed addresses;
 # the spot venues value their base assets at them.
 pyth = ["chain"]
+# Probes of the host, not strategies: the benchmark's checks and the
+# infrastructure probes, which act on the host's orders directly or send
+# their own transactions (mtx_kit::probe, run_probe). Off by default, so a
+# strategy crate can't reach past the sheet by accident.
+host-probe = []
 # The deterministic in-memory chain client, for tests in dependent crates.
 test-util = ["chain"]
 # Small neural networks in a strategy: candle, re-exported as

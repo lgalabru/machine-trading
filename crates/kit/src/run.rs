@@ -78,15 +78,41 @@ pub(crate) fn process_rpc(method: &str, params: &str) -> Result<String, String> 
 /// the grader ends the session. Logs go to standard error, at the level
 /// `RUST_LOG` names.
 pub fn run<S: crate::Strategy>(strategy: S) -> BotResult {
-    run_drive(crate::decide::Driver::new(strategy))
+    run_session(crate::decide::Driver::new(strategy))
 }
 
-/// [`run`], for what drives a session itself rather than deciding in it:
-/// a process probe of the host's infrastructure (its own sends, its own
-/// status reads) or one of the benchmark's probes, which act on the host's
-/// orders directly (one deliberately past the mandate, to check the audit
-/// catches it), implements [`Drive`](crate::Drive). A strategy uses [`run`].
-pub fn run_drive(driver: impl crate::decide::Drive) -> BotResult {
+/// [`run`], for a probe of the host rather than a strategy (feature
+/// `host-probe`): something that acts on the host's orders directly, past
+/// the sheet's caps (to check the mandate's audit catches it), or sends its
+/// own transactions. Not a way to write a strategy: a component can't use
+/// it, and the mandate's audit grades a probe like anything else.
+#[cfg(feature = "host-probe")]
+pub fn run_probe(probe: impl crate::probe::HostProbe) -> BotResult {
+    run_session(crate::probe::Probing(probe))
+}
+
+/// What the run loop calls each turn: a strategy's driver, or a probe.
+pub(crate) trait Hooks {
+    fn start(&mut self, session: &Session) -> BotResult;
+    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult;
+    fn end(&mut self, last: Option<&Market>);
+}
+
+impl<S: crate::Strategy> Hooks for crate::decide::Driver<S> {
+    fn start(&mut self, session: &Session) -> BotResult {
+        crate::decide::Driver::start(self, session)
+    }
+
+    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
+        crate::decide::Driver::step(self, market, orders)
+    }
+
+    fn end(&mut self, last: Option<&Market>) {
+        crate::decide::Driver::end(self, last)
+    }
+}
+
+fn run_session(hooks: impl Hooks) -> BotResult {
     // A subscriber another caller set up first stays: this one is a default.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -98,10 +124,10 @@ pub fn run_drive(driver: impl crate::decide::Drive) -> BotResult {
         .worker_threads(2)
         .enable_all()
         .build()?
-        .block_on(session(driver))
+        .block_on(session(hooks))
 }
 
-async fn session(mut strategy: impl crate::decide::Drive) -> BotResult {
+async fn session(mut strategy: impl Hooks) -> BotResult {
     // First: the world waits for the bot's answer to the hello.
     let mut turns = Turns::connect()?;
     let hello = turns.hello().clone();

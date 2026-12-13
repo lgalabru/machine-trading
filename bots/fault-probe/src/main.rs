@@ -8,7 +8,7 @@
 //! finding is logged as a `probe:` line, which the smoke checks.
 
 use mtx_kit::{
-    BotEnv, BotResult, Drive, Keypair, Market, Orders, RpcClient, Session, Signature, Signer,
+    BotEnv, BotResult, HostProbe, Keypair, Market, Orders, RpcClient, Session, Signature, Signer,
     chain::{InstructionGroup, TransactionPlan},
     rpc_client,
 };
@@ -61,7 +61,7 @@ impl Probe {
 
 /// A probe of the host's infrastructure, not a strategy: it sends and reads
 /// its own transactions, so it drives the session itself.
-impl Drive for Probe {
+impl HostProbe for Probe {
     fn start(&mut self, session: &Session) -> BotResult {
         // A process-only bot: it sends its own transactions.
         let _ = session;
@@ -117,7 +117,7 @@ impl Drive for Probe {
 }
 
 fn main() -> BotResult {
-    mtx_kit::run_drive(Probe {
+    mtx_kit::run_probe(Probe {
         rpc: None,
         payer: None,
         phase: Phase::Fresh,

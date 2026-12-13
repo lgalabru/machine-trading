@@ -182,23 +182,6 @@ pub trait Strategy {
     ) -> Self::State;
 }
 
-/// How a host drives a strategy through a session: what the component, the
-/// run loop and the benchmark's probes call. A strategy implements
-/// [`Strategy`]; [`Driver`] implements this for it.
-pub trait Drive {
-    /// Once, before the first step.
-    fn start(&mut self, session: &crate::Session) -> BotResult;
-
-    /// Every step: the host's market in, the host's orders out. An error
-    /// skips the step's orders, and the session goes on.
-    fn step(&mut self, market: &crate::Market, orders: &mut Orders) -> BotResult;
-
-    /// After the last step.
-    fn end(&mut self, last: Option<&crate::Market>) {
-        let _ = last;
-    }
-}
-
 /// A [`Strategy`] in a host's session: the host's market is converted to
 /// exact units at each step, the feeds are read in one batch, the strategy
 /// decides, and its sheet becomes the host's orders.
@@ -256,8 +239,12 @@ impl<S: Strategy + Default> Default for Driver<S> {
     }
 }
 
-impl<S: Strategy> Drive for Driver<S> {
-    fn start(&mut self, session: &crate::Session) -> BotResult {
+/// What a host calls: the component (`export!`), the run loop (`run`) and
+/// tests ([`step_offline`]).
+impl<S: Strategy> Driver<S> {
+    /// Once, before the first step: the session in exact units, and the
+    /// strategy's first state and sources.
+    pub fn start(&mut self, session: &crate::Session) -> BotResult {
         let (edge, session) = host::Edge::session(session, self.scale)?;
         let (state, sources) = self.strategy.init(&session);
         assert!(
@@ -275,7 +262,7 @@ impl<S: Strategy> Drive for Driver<S> {
 
     /// The strategy's end, with the last market in exact units if it
     /// converts; a last market that doesn't is no market to report on.
-    fn end(&mut self, last: Option<&crate::Market>) {
+    pub fn end(&mut self, last: Option<&crate::Market>) {
         let Some(started) = self.started.as_ref() else {
             return;
         };
@@ -288,7 +275,7 @@ impl<S: Strategy> Drive for Driver<S> {
     /// A market with no exact units (a price that isn't a number, a cap out
     /// of range) skips the step, as any step error does. A failed read of
     /// the feeds doesn't: each feed says so, and the strategy decides.
-    fn step(&mut self, market: &crate::Market, orders: &mut Orders) -> BotResult {
+    pub fn step(&mut self, market: &crate::Market, orders: &mut Orders) -> BotResult {
         let started = self
             .started
             .as_ref()
@@ -311,8 +298,8 @@ impl<S: Strategy> Drive for Driver<S> {
 
 /// Call a strategy's step on a host market you built, without a chain, and
 /// return what it put on the sheet as the host's intents: for tests.
-pub fn step_offline(
-    driver: &mut dyn Drive,
+pub fn step_offline<S: Strategy>(
+    driver: &mut Driver<S>,
     market: &crate::Market,
 ) -> BotResult<Vec<crate::Intent>> {
     let mut orders = Orders::new();

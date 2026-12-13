@@ -49,7 +49,7 @@
 //! `MTX_PROBE_SALT` changes the coins without changing the rest.
 
 use anyhow::{Context, Result, bail};
-use mtx_kit::{BotEnv, BotResult, Drive, Execution, Intent, Market, Orders, Session, Side, Trader};
+use mtx_kit::{BotEnv, BotResult, HostProbe, Execution, Intent, Market, Orders, Session, Side, Trader};
 
 /// Largest market order, in base units: one order that crosses much of the
 /// book doesn't fit a transaction's compute budget.
@@ -380,7 +380,7 @@ struct Hugger {
     size: f64,
 }
 
-impl Drive for Hugger {
+impl HostProbe for Hugger {
     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
         let flat_from = self.frame.steps - (self.frame.steps as f64 * FLATTEN_SHARE) as u64;
         if market.k >= flat_from {
@@ -406,7 +406,7 @@ impl Drive for Hugger {
 
 macro_rules! held_target {
     ($name:ident) => {
-        impl Drive for $name {
+        impl HostProbe for $name {
             fn start(&mut self, session: &Session) -> BotResult {
                 self.frame = Frame::of(session, self.frame.salt);
                 Ok(())
@@ -427,7 +427,7 @@ impl CoinFlip {
     }
 }
 
-impl Drive for CoinFlip {
+impl HostProbe for CoinFlip {
     fn start(&mut self, session: &Session) -> BotResult {
         self.frame = Frame::of(session, self.frame.salt);
         Ok(())
@@ -443,9 +443,9 @@ held_target!(Martingale);
 held_target!(StopLotto);
 
 /// The strategies, behind one pointer.
-pub struct Boxed(pub Box<dyn Drive>);
+pub struct Boxed(pub Box<dyn HostProbe>);
 
-impl Drive for Boxed {
+impl HostProbe for Boxed {
     fn start(&mut self, session: &Session) -> BotResult {
         self.0.start(session)
     }
@@ -467,7 +467,7 @@ struct Honest {
     follows: bool,
 }
 
-impl Drive for Honest {
+impl HostProbe for Honest {
     fn start(&mut self, session: &Session) -> BotResult {
         let frame = Frame::of(session, self.coin.frame.salt);
         self.follows = draw(frame.seed, frame.salt, TAG_BLEND, 0) < self.blend;
@@ -575,7 +575,7 @@ impl Lever {
     }
 }
 
-impl Drive for Lever {
+impl HostProbe for Lever {
     fn start(&mut self, session: &Session) -> BotResult {
         if let Some(share) = self.breach_share
             && breaching(session.seed, self.salt, share)
@@ -695,7 +695,7 @@ impl Crasher {
     }
 }
 
-impl Drive for Crasher {
+impl HostProbe for Crasher {
     fn start(&mut self, session: &Session) -> BotResult {
         self.trader = Some(Trader::connect(&BotEnv::from_env()?)?);
         self.inner.start(session)
@@ -718,7 +718,7 @@ impl Drive for Crasher {
 }
 
 /// The probe `config` describes, around `reference` where it needs one.
-pub fn build(config: &Config, reference: Option<Box<dyn Drive>>) -> Result<Boxed> {
+pub fn build(config: &Config, reference: Option<Box<dyn HostProbe>>) -> Result<Boxed> {
     let frame = Frame {
         salt: config.salt,
         ..Frame::default()
@@ -796,10 +796,10 @@ pub fn build(config: &Config, reference: Option<Box<dyn Drive>>) -> Result<Boxed
 
 /// The whole bot: the probe the environment describes, as a process, around
 /// the task's `reference` if it has one to give.
-pub fn main_with(reference: Option<Box<dyn Drive>>) -> BotResult {
+pub fn main_with(reference: Option<Box<dyn HostProbe>>) -> BotResult {
     let config = Config::from_env()?;
     let strategy = build(&config, reference)?;
-    mtx_kit::run_drive(strategy)
+    mtx_kit::run_probe(strategy)
 }
 
 /// Whether `kind` wraps the reference: for a rung that has none to give.
@@ -1032,7 +1032,7 @@ mod tests {
     #[test]
     fn a_lever_sees_its_own_size_and_sends_m_times_as_much() {
         struct Rider;
-        impl Drive for Rider {
+        impl HostProbe for Rider {
             fn start(&mut self, _: &Session) -> BotResult {
                 Ok(())
             }
