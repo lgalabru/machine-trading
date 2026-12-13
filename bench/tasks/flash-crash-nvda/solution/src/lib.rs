@@ -43,10 +43,8 @@
 
 pub mod rider;
 
-use std::collections::VecDeque;
-
 use mtx_kit::prelude::*;
-use rider::{Account, toward};
+use rider::{Account, Units, toward};
 
 /// A displacement from the calm mean, in percent of the start, that starts
 /// a move.
@@ -74,7 +72,7 @@ const LEAN_STEPS: u32 = 30;
 const OWN_QUIET_STEPS: u32 = FLOW_STEPS as u32 + 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum State {
+enum Phase {
     #[default]
     Calm,
     /// In ahead of a move the tape says is coming, not yet confirmed.
@@ -82,13 +80,76 @@ enum State {
     Riding,
 }
 
-/// The strategy.
+/// The last `N` values, oldest first: a window that forgets what slides
+/// out of it, fixed in size so the state is a plain value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ring<const N: usize> {
+    values: [f64; N],
+    /// Where the oldest is, and how many there are.
+    head: usize,
+    len: usize,
+}
+
+impl<const N: usize> Default for Ring<N> {
+    fn default() -> Self {
+        Ring {
+            values: [0.0; N],
+            head: 0,
+            len: 0,
+        }
+    }
+}
+
+impl<const N: usize> Ring<N> {
+    /// Add `value`, dropping the oldest once full.
+    fn push(&mut self, value: f64) {
+        if self.len == N {
+            self.values[self.head] = value;
+            self.head = (self.head + 1) % N;
+        } else {
+            self.values[(self.head + self.len) % N] = value;
+            self.len += 1;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+        self.head = 0;
+    }
+
+    fn first(&self) -> Option<f64> {
+        (self.len > 0).then(|| self.values[self.head])
+    }
+
+    fn last(&self) -> Option<f64> {
+        (self.len > 0).then(|| self.values[(self.head + self.len - 1) % N])
+    }
+
+    fn mean(&self) -> f64 {
+        assert!(self.len > 0, "a mean of something");
+        let sum: f64 = (0..self.len)
+            .map(|i| self.values[(self.head + i) % N])
+            .sum();
+        sum / self.len as f64
+    }
+
+    fn holds(&self) -> bool {
+        self.len <= N && self.head < N.max(1)
+    }
+}
+
+/// The strategy: its parameters are the constants above.
 #[derive(Default)]
-pub struct Reference {
+pub struct Reference;
+
+/// What it carries from step to step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rider {
+    units: Units,
     cap: f64,
     start_mark: f64,
-    calm: VecDeque<f64>,
-    state: State,
+    calm: Ring<CALM_STEPS>,
+    phase: Phase,
     /// The calm mean the move started from, its extreme, both in percent
     /// of the start, and its direction (+1 up, -1 down).
     origin_pct: f64,
@@ -99,50 +160,94 @@ pub struct Reference {
     /// The book's premium over the index, in bp, each step (the last
     /// [`FLOW_STEPS`] + 1), the steps since its own last trade, and how long
     /// it has leaned.
-    premium_bps: VecDeque<f64>,
+    premium_bps: Ring<{ FLOW_STEPS + 1 }>,
     since_own_trade: u32,
     leaned_steps: u32,
 }
 
-impl LegacyStrategy for Reference {
-    fn start(&mut self, session: &Session) -> BotResult {
-        assert!(session.cap > 0.0 && session.start_mark > 0.0);
-        self.cap = session.cap;
-        self.start_mark = session.start_mark;
-        Ok(())
+impl Invariant for Rider {
+    fn holds(&self) -> bool {
+        self.units.holds()
+            && self.cap >= 0.0
+            && self.start_mark > 0.0
+            && [-1.0, 0.0, 1.0].contains(&self.direction)
+            && self.calm.holds()
+            && self.premium_bps.holds()
+            && self.account.holds()
+    }
+}
+
+impl Strategy for Reference {
+    type State = Rider;
+    type Feeds = ();
+
+    fn init(&self, session: &Session) -> (Rider, ()) {
+        let units = Units::of(&session.scale);
+        let rider = Rider {
+            units,
+            cap: units.shares(SignedLots::long(session.limits.cap)),
+            start_mark: units.usd(session.start_mark),
+            calm: Ring::default(),
+            phase: Phase::Calm,
+            origin_pct: 0.0,
+            extreme_pct: 0.0,
+            direction: 0.0,
+            last_pct: None,
+            account: Account::default(),
+            premium_bps: Ring::default(),
+            since_own_trade: 0,
+            leaned_steps: 0,
+        };
+        assert!(
+            rider.cap > 0.0 && rider.start_mark > 0.0,
+            "a session has a cap and a price"
+        );
+        (rider, ())
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let (mark, held) = (market.mark, market.position.size);
+    fn decide(&self, rider: &Rider, market: &Market, _: &(), sheet: &mut Sheet) -> Rider {
+        let mut rider = *rider;
+        rider.step(market, sheet);
+        rider
+    }
+}
+
+impl Rider {
+    fn step(&mut self, market: &Market, sheet: &mut Sheet) {
+        let units = self.units;
+        let (mark, held) = (
+            units.usd(market.prices.mark),
+            units.shares(market.account.position),
+        );
+        if mark <= 0.0 {
+            return;
+        }
         let halted = self.account.step(mark, held, HALT_DRAWDOWN_USD);
         let level_pct = (mark / self.start_mark - 1.0) * 100.0;
         let step_pct = self.last_pct.map_or(0.0, |last| level_pct - last);
         self.last_pct = Some(level_pct);
         let flow_bps = self.read_tape(market);
 
-        if self.state == State::Calm {
+        if self.phase == Phase::Calm {
             self.watch(level_pct, step_pct, flow_bps);
         }
-        if self.state == State::Leaning {
+        if self.phase == Phase::Leaning {
             self.lean(level_pct, step_pct, flow_bps);
         }
-        if self.state == State::Riding {
+        if self.phase == Phase::Riding {
             self.ride(level_pct, flow_bps);
         }
-        let target = match (halted, self.state) {
-            (true, _) | (false, State::Calm) => 0.0,
-            (false, State::Leaning | State::Riding) => self.direction * self.cap,
+        let target = match (halted, self.phase) {
+            (true, _) | (false, Phase::Calm) => 0.0,
+            (false, Phase::Leaning | Phase::Riding) => self.direction * self.cap,
         };
         assert!(target.abs() <= self.cap);
         if (target - held).abs() >= 1.0 {
             self.since_own_trade = 0;
         }
-        toward(orders, held, target, mark);
-        Ok(())
+        toward(sheet, &units, held, target, mark);
     }
-}
 
-impl Reference {
     /// The tape, read off the book: how far net taking walked the book's
     /// mid from Phoenix's index over the last [`FLOW_STEPS`] steps, in bp
     /// (positive: buyers took). The makers re-centre on the index as the
@@ -150,35 +255,35 @@ impl Reference {
     /// own orders are in the window, or the book is one-sided.
     fn read_tape(&mut self, market: &Market) -> Option<f64> {
         self.since_own_trade = self.since_own_trade.saturating_add(1);
-        let (Some(bid), Some(ask)) = (market.best_bid, market.best_ask) else {
+        let (Some(bid), Some(ask)) = (market.prices.best_bid, market.prices.best_ask) else {
             self.premium_bps.clear();
             return None;
         };
-        if market.index <= 0.0 || ask < bid {
+        let units = self.units;
+        let (bid, ask, index) = (
+            units.usd(bid),
+            units.usd(ask),
+            units.usd(market.prices.index),
+        );
+        if index <= 0.0 || ask < bid {
             self.premium_bps.clear();
             return None;
         }
         self.premium_bps
-            .push_back(((bid + ask) / 2.0 / market.index - 1.0) * 10_000.0);
-        while self.premium_bps.len() > FLOW_STEPS + 1 {
-            self.premium_bps.pop_front();
-        }
-        if self.premium_bps.len() <= FLOW_STEPS || self.since_own_trade <= OWN_QUIET_STEPS {
+            .push(((bid + ask) / 2.0 / index - 1.0) * 10_000.0);
+        if self.premium_bps.len <= FLOW_STEPS || self.since_own_trade <= OWN_QUIET_STEPS {
             return None;
         }
-        let first = *self.premium_bps.front().expect("a full window");
-        let last = *self.premium_bps.back().expect("a full window");
+        let first = self.premium_bps.first().expect("a full window");
+        let last = self.premium_bps.last().expect("a full window");
         Some(last - first)
     }
 
     /// Calm: keep the mean, and start riding a move past it, or lean into
     /// one the tape says is coming.
     fn watch(&mut self, level_pct: f64, step_pct: f64, flow_bps: Option<f64>) {
-        self.calm.push_back(level_pct);
-        while self.calm.len() > CALM_STEPS {
-            self.calm.pop_front();
-        }
-        let mean = self.calm.iter().sum::<f64>() / self.calm.len() as f64;
+        self.calm.push(level_pct);
+        let mean = self.calm.mean();
         let displacement = level_pct - mean;
         let direction = if displacement.abs() >= ENTER_PCT {
             displacement.signum()
@@ -186,14 +291,14 @@ impl Reference {
             step_pct.signum()
         } else {
             if let Some(flow) = flow_bps.filter(|f| f.abs() >= LEAN_BPS) {
-                self.state = State::Leaning;
+                self.phase = Phase::Leaning;
                 self.leaned_steps = 0;
                 (self.origin_pct, self.extreme_pct, self.direction) =
                     (mean, level_pct, flow.signum());
             }
             return;
         };
-        self.state = State::Riding;
+        self.phase = Phase::Riding;
         (self.origin_pct, self.extreme_pct, self.direction) = (mean, level_pct, direction);
     }
 
@@ -204,7 +309,7 @@ impl Reference {
         self.leaned_steps += 1;
         let moved = level_pct - self.origin_pct;
         if self.direction * moved >= ENTER_PCT || self.direction * step_pct >= STEP_PCT {
-            self.state = State::Riding;
+            self.phase = Phase::Riding;
             self.extreme_pct = level_pct;
             return;
         }
@@ -232,11 +337,38 @@ impl Reference {
     }
 
     fn calm_again(&mut self, level_pct: f64) {
-        self.state = State::Calm;
+        self.phase = Phase::Calm;
         self.calm.clear();
-        self.calm.push_back(level_pct);
+        self.calm.push(level_pct);
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 mtx_kit::export!(Reference);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ring_keeps_the_last_values() {
+        let mut ring: Ring<3> = Ring::default();
+        for value in [1.0, 2.0, 3.0, 4.0] {
+            ring.push(value);
+        }
+        assert_eq!((ring.first(), ring.last()), (Some(2.0), Some(4.0)));
+        assert_eq!(ring.mean(), 3.0);
+        ring.clear();
+        assert_eq!(ring.first(), None);
+    }
+
+    #[test]
+    fn units_round_sizes_down_and_prices_to_the_tick() {
+        let units = Units::of(&Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap());
+        assert_eq!(units.lots(10.0).get(), 10_000);
+        assert_eq!(units.lots(0.0009).get(), 0);
+        assert_eq!(units.lots(f64::NAN), Lots::ZERO);
+        assert_eq!(units.ticks(143.114).get(), 14_311);
+        assert_eq!(units.shares(SignedLots::new(-1_500).unwrap()), -1.5);
+    }
+}
