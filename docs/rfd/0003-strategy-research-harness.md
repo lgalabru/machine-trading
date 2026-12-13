@@ -35,3 +35,10 @@ as a better model. Provider usage gaps can invalidate cost comparisons.
 2026-12-05: The [harness](../../bench/harness/README.md) is implemented infrastructure;
 this experiment is not a deployed adaptation service. The earlier Strands and
 Ergo studies remain in [research evidence](../../ops/research/NOTES.md).
+
+2026-12-13: The tool interface is adopted in [ADR 0013](../adr/0013-agent-tools-over-mcp.md):
+`mtx mcp --tools bot` serves read-only, typed tools over the practice set and
+practice runs' sessions to any MCP client, so "hermes with these tools" and
+"hermes alone" differ only by the tools. No run has used them yet; the
+question of whether they improve held-out outcomes is still open, and loop
+changes (hooks, enforced journals) remain a harness's, outside MCP.
