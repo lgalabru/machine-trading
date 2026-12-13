@@ -82,7 +82,7 @@ impl Strategy for BookMaker {
     type Watch = Perp;
 
     /// The perp it quotes: Phoenix's SOL, whose book leads its oracle.
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
         let sol = session.perp(MARKET)?;
         self.sizing = sizing(sol.cap);
         log(&format!(
@@ -93,7 +93,7 @@ impl Strategy for BookMaker {
         Ok(sol.id)
     }
 
-    fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, perp: &Perp, intents: &mut Intents) {
         // Quote only off a book with both sides, not crossed.
         let (Some(best_bid), Some(best_ask)) = (perp.best_bid, perp.best_ask) else {
             return;
@@ -112,7 +112,7 @@ impl Strategy for BookMaker {
         let targets = touch_targets(&view, &TouchConfig::default());
         let quotes = quotes(targets, perp.position, self.sizing);
         if self.requote.due(now.slot, quotes) {
-            place(orders, perp, quotes);
+            place(intents, perp, quotes);
         }
     }
 

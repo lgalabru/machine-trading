@@ -112,10 +112,10 @@ mtx_kit::watches! {
     }
 }
 
-/// The session's two pools, by venue, and the SOL mint they trade.
+/// The session's two pools, by id, and the SOL mint they trade.
 #[derive(Debug, Clone, Copy)]
 pub struct Keys {
-    pub venues: [VenueId; 2],
+    pub venues: [PoolId; 2],
     pub sol: Address,
 }
 
@@ -161,9 +161,9 @@ impl Strategy for Probe {
         })
     }
 
-    fn step(&mut self, now: &Now, watched: &Watched, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, watched: &Watched, intents: &mut Intents) {
         if let Some(keys) = &self.keys {
-            step(keys, now, watched, orders);
+            step(keys, now, watched, intents);
         }
     }
 
@@ -183,7 +183,7 @@ fn read_pools(watched: &Watched) -> Option<[&Pool; 2]> {
 
 /// On a trigger step, the best cycle, tipped half its profit, as one
 /// atomic group; nothing on any other step.
-fn step(keys: &Keys, now: &Now, watched: &Watched, orders: &mut Orders) {
+fn step(keys: &Keys, now: &Now, watched: &Watched, intents: &mut Intents) {
     for send in now.sends.iter() {
         log(&format!(
             "step {} sent: {:?} at {:?}: {:?} slot {:?} fee {:?} tip {:?}",
@@ -236,9 +236,9 @@ fn step(keys: &Keys, now: &Now, watched: &Watched, orders: &mut Orders) {
         cycle.high,
         cycle.low,
     ));
-    if let Err(refusal) = send(keys, cycle, tip_sol, orders) {
+    if let Err(refusal) = send(keys, cycle, tip_sol, intents) {
         log(&format!(
-            "step {k}: the orders refused the cycle: {refusal}"
+            "step {k}: the intents refused the cycle: {refusal}"
         ));
     }
 }
@@ -252,7 +252,7 @@ fn step(keys: &Keys, now: &Now, watched: &Watched, orders: &mut Orders) {
 /// Built with `split` (`just backrun-smoke`'s check of mandate v0.3.0's
 /// rule 11), the buy goes as a transaction of its own in the same step:
 /// between the two the wallet holds the sale's USDC, and the rule breaks.
-fn send(keys: &Keys, cycle: Cycle, tip_sol: f64, orders: &mut Orders) -> Result<(), Refusal> {
+fn send(keys: &Keys, cycle: Cycle, tip_sol: f64, intents: &mut Intents) -> Result<(), Refusal> {
     let (sol, usdc) = (
         cycle.sol_in as f64 / SOL_ATOMS,
         cycle.usdc as f64 / USDC_ATOMS,
@@ -274,14 +274,14 @@ fn send(keys: &Keys, cycle: Cycle, tip_sol: f64, orders: &mut Orders) -> Result<
     };
     let (high, low) = (keys.venues[cycle.high], keys.venues[cycle.low]);
     if cfg!(feature = "split") {
-        orders
+        intents
             .atomic(Some(tx), |route| {
                 route
                     .on(high)
                     .swap(Side::Ask, SwapAmount::Quote(atoms), sell_price);
             })
             .checked()?;
-        return orders
+        return intents
             .on(low)
             .tx(tx)
             .swap(Side::Bid, SwapAmount::Quote(atoms), buy_price)
@@ -289,7 +289,7 @@ fn send(keys: &Keys, cycle: Cycle, tip_sol: f64, orders: &mut Orders) -> Result<
             .map(drop);
     }
     // A refused swap refuses the group: both land, or neither is sent.
-    orders
+    intents
         .atomic(Some(tx), |route| {
             route
                 .on(high)

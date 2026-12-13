@@ -32,12 +32,16 @@ a price, on the market's `VenueInfo`.
 
 The strategy names every market it trades. In `start` it finds each by its
 id in the mandate's universe (`session.perp("phoenix:perp:SPCX")?`, or
-`session.pool`, `session.reserve`, `session.book`), keeps its `id` in the
-struct, and returns where its watch is. A session without that market is
-refused before the first step. Every order names its market too:
-`orders.on(perp).target(..)`. This starter uses `session.task_market()`, the
-task's own market, because it runs on any task; a strategy written for one
-market names it instead.
+`session.pool`, `session.reserve`, `session.book`), keeps its typed `id`
+(`PerpId`, `PoolId`, `ReserveId`, `BookId`) in the struct, and returns where
+its watch is. A session without that market, or with one of another kind, is
+refused before the first step. Every intent names its market too, and the
+market's kind says what it takes: `intents.on(perp).target(..)` on a perp or
+book, `intents.on(pool).swap(..)` on a pool, `intents.on(reserve).deposit(..)`
+on a lending reserve. A swap on a perp doesn't compile. This starter uses
+`session.task_market()`, the task's own market, and watches it as a `Venue`,
+which any kind of market is, because it runs on any task; a strategy
+written for one market names it with its kind instead.
 
 ## State
 

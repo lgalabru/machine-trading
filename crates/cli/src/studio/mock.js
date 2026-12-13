@@ -27,7 +27,7 @@ impl Strategy for Dip {
     type Watch = Perp;
 
     // Which perp: SPCX, as the mandate's universe names it.
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
         let spcx = session.perp("phoenix:perp:SPCX")?;
         log(&format!("started: {} for {} steps, cap {}", spcx.symbol, session.steps, spcx.show(spcx.cap)));
         self.start = spcx.mark_at_start()?;
@@ -35,15 +35,15 @@ impl Strategy for Dip {
         Ok(spcx.id)
     }
 
-    fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
         self.low = self.low.min(perp.mark);
         let halfway = Price::new((self.low.get() + self.start.get()) / 2).unwrap_or(self.start);
         if perp.flat() && perp.mark.below(self.start, bps(DIP_BPS)) {
             log(&format!("mark {}, the dip: buying", perp.show_price(perp.mark)));
-            orders.on(perp).target(perp.cap.half());
+            intents.on(perp).target(perp.cap.half());
         } else if perp.long() && perp.mark >= halfway {
             log(&format!("back to {}: selling", perp.show_price(perp.mark)));
-            orders.on(perp).target(Position::FLAT);
+            intents.on(perp).target(Position::FLAT);
         }
     }
 

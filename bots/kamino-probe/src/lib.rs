@@ -37,7 +37,7 @@ const RESERVES: [&str; 2] = ["kamino:money-market:SPCX-BACKPACK", "kamino:money-
 /// and its own authority.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Probe {
-    reserves: [Option<VenueId>; 2],
+    reserves: [Option<ReserveId>; 2],
     authority: Option<Address>,
 }
 
@@ -63,7 +63,7 @@ impl Strategy for Probe {
         Ok(InputsSources { collateral, debt, obligations: MarketSource::Of(collateral) })
     }
 
-    fn step(&mut self, now: &Now, feeds: &Inputs, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, feeds: &Inputs, intents: &mut Intents) {
         for send in now.sends.iter() {
             log(&format!("step {}: {:?} at {:?}: {:?}", send.step, send.source, send.venue, send.state));
         }
@@ -74,19 +74,19 @@ impl Strategy for Probe {
         // A refusal is a line the host logs as missing; the probe goes on.
         match now.step {
             0 => {
-                orders.on(collateral).deposit(Some(tokens(DEPOSIT_TOKENS)));
+                intents.on(collateral).deposit(Some(tokens(DEPOSIT_TOKENS)));
                 return;
             }
             1 => {
-                orders.on(debt).borrow(Some(tokens(BORROW_TOKENS)));
+                intents.on(debt).borrow(Some(tokens(BORROW_TOKENS)));
                 return;
             }
             k if k > 2 && k % PROBE_EVERY_STEPS == 0 => {
                 log(&format!("step {k}: probing a 1 USDC borrow"));
-                orders.on(debt).borrow(Some(tokens(PROBE_TOKENS)));
+                intents.on(debt).borrow(Some(tokens(PROBE_TOKENS)));
             }
             k if k > 2 && k % PROBE_EVERY_STEPS == 1 => {
-                orders.on(debt).repay(Some(tokens(PROBE_TOKENS)));
+                intents.on(debt).repay(Some(tokens(PROBE_TOKENS)));
             }
             _ => {}
         }
@@ -94,7 +94,7 @@ impl Strategy for Probe {
             log(&format!("step {}: liquidating {}, {owed:.2} owed", now.step, obligation.to_base58()));
             let repay = (owed * REPAY_SHARE * LOTS_PER_TOKEN as f64).floor();
             if let Ok(repay) = Size::new(repay as u64) {
-                orders.on(debt).liquidate(obligation, take, repay, None);
+                intents.on(debt).liquidate(obligation, take, repay, None);
             }
         }
     }
@@ -105,7 +105,7 @@ impl Strategy for Probe {
 /// watch's raw numbers in the order it always summed them.
 #[derive(Debug, Clone, Copy)]
 struct Terms {
-    venue: VenueId,
+    venue: ReserveId,
     address: Address,
     price_per_atom: f64,
     rate: f64,
@@ -135,7 +135,7 @@ impl Terms {
 /// The first obligation of someone else's below health 1, in address
 /// order: its address, the reserve to take collateral at, and its debt in
 /// the debt asset's units (a dollar).
-fn liquidatable(probe: &Probe, feeds: &Inputs) -> Option<(Address, VenueId, f64)> {
+fn liquidatable(probe: &Probe, feeds: &Inputs) -> Option<(Address, ReserveId, f64)> {
     let reserves = [feeds.collateral.value.as_ref().ok().map(Terms::of), feeds.debt.value.as_ref().ok().map(Terms::of)];
     let of = |address: &Address| reserves.iter().flatten().find(|t| t.address == *address).copied();
     for obligation in feeds.obligations.value.as_ref().ok()?.found.iter() {
@@ -143,7 +143,7 @@ fn liquidatable(probe: &Probe, feeds: &Inputs) -> Option<(Address, VenueId, f64)
             continue;
         }
         let (mut threshold, mut debt) = (0.0, 0.0);
-        let (mut best_collateral, mut best_debt): ((f64, Option<VenueId>), f64) = ((0.0, None), 0.0);
+        let (mut best_collateral, mut best_debt): ((f64, Option<ReserveId>), f64) = ((0.0, None), 0.0);
         for deposit in obligation.deposits.iter().flatten() {
             let Some(t) = of(&deposit.reserve) else { continue };
             let value = deposit.collateral as f64 * t.rate * t.price_per_atom;

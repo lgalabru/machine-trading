@@ -40,7 +40,7 @@ Record a level from 0 to 5 for each skill using the learning method. Aim for
 | Skill | Starting level | Evidence from practice |
 | --- | --- | --- |
 | `start`, `step` and the strategy's state | Unassessed | |
-| Observations versus orders | Unassessed | |
+| Observations versus intents | Unassessed | |
 | Dip entry and exit | Unassessed | |
 | Failure cases and grading | Unassessed | |
 
@@ -54,7 +54,7 @@ Pause before each debug step and write the expected observation, decision, and r
 - **It counts:** in whole lots and ticks, never in floating-point dollars
 - **It prints:** with `println!` or `log`, into the session's log
 - **You watch it:** `mtx bot run --debug`, a block per step
-- **It trades:** by filling in the step's orders, which keep the position cap for it
+- **It trades:** by filling in the step's intents, which keep the position cap for it
 :::
 
 ## 1. Set up
@@ -89,11 +89,11 @@ impl Strategy for Printer {
 
     /// Once, before the first step: which market it watches, and what
     /// doesn't change in the session.
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
-        // The task's own market: the printer runs on any task, to show what
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        // The task's own market: the printer runs on any perp task, to show what
         // it is. A strategy written for one market names it instead
         // (`session.perp("phoenix:perp:SPCX")?`).
-        let perp = session.task_market();
+        let perp = session.task_perp()?;
         println!(
             "{} for {} steps, from slot {} to {}",
             perp.symbol, session.steps, session.start_slot, session.end_slot
@@ -107,8 +107,8 @@ impl Strategy for Printer {
         Ok(perp.id)
     }
 
-    /// Every step: what it watches, as it is now, and empty orders.
-    fn step(&mut self, now: &Now, perp: &Perp, _orders: &mut Orders) {
+    /// Every step: what it watches, as it is now, and no intents.
+    fn step(&mut self, now: &Now, perp: &Perp, _intents: &mut Intents) {
         let sign = if perp.short() { "-" } else { "" };
         println!(
             "mark {}, oracle {}, holding {sign}{}",
@@ -130,13 +130,15 @@ from one step to the next. It is `Copy`, a plain value the grader keeps
 between steps; this one carries nothing. `type Watch` says what it reads at
 every step: here a `Perp`, a perpetual future. `start` runs once, with the
 `Session`: what doesn't change. It says which market the strategy watches,
-and returns it: the printer takes the task's own (`session.task_market()`),
-because it is meant to run on any task, and the market's `VenueInfo` gives
-its symbol, starting mark and cap. `start` returns a `Result`: a market the
+and returns it: the printer takes the task's own perp
+(`session.task_perp()?`), because it is meant to run on any perp task. What
+that gives has the market's id, typed as a perp's (a `PerpId`, which the
+`Perp` watch takes), and reads as the market's `VenueInfo`: its symbol,
+starting mark and cap. `start` returns a `Result`: a market the
 session doesn't have refuses the session before its first step, and the `?`
 on `mark_at_start()` passes that on. `step` runs at every step, with
-`Now` (where the session is, and what became of the last orders), the `Perp`
-as it is then, and empty `Orders`. It can't fail, and it can't reach out to
+`Now` (where the session is, and what became of the last intents), the `Perp`
+as it is then, and empty `Intents`. It can't fail, and it can't reach out to
 the chain: everything it decides from is in its arguments. `end`, which this
 one leaves out, runs once the session is over. `export!` makes the strategy
 the component.
@@ -209,22 +211,22 @@ impl Strategy for BuyTheDip {
 
     // Which perp: the tutorial's, named as the mandate's universe writes
     // it. A session without it is refused before the first step.
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
         let spcx = session.perp("phoenix:perp:SPCX")?;
         self.start = spcx.mark_at_start()?;
         Ok(spcx.id)
     }
 
-    fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
         if perp.flat() && perp.mark.below(self.start, pct(1)) {
             log(&format!(
                 "mark {}, 1% under the start: buying",
                 perp.show_price(perp.mark)
             ));
-            orders.on(perp).target(perp.cap.half());
+            intents.on(perp).target(perp.cap.half());
         } else if perp.long() && perp.mark >= self.start {
             log("back to the start: selling");
-            orders.on(perp).target(Position::FLAT);
+            intents.on(perp).target(Position::FLAT);
         }
     }
 }
@@ -244,9 +246,10 @@ whether the mark is at least 1% under the start, with the threshold rounded
 toward the start: the rounding never makes the strategy buy sooner than it
 says.
 
-It doesn't send orders. `orders.on(perp).target(perp.cap.half())` says
-where it wants to be on that perp (every order names its market), and the
-orders turn that into a market order, cut to the cap as it is
+It doesn't send orders. `intents.on(perp).target(perp.cap.half())` says
+where it wants to be on that perp (every intent names its market, and a
+perp's offers orders: `target`, `buy`, `quote`, …), and the
+intents turn that into a market order, cut to the cap as it is
 added: what it returns is what will be sent. A plain `target` trades it all
 in one order, at no worse than 2% from the mark; `target_with` takes a
 `Pace` to spread it out. If the cap leaves no room, the line is refused,
@@ -283,7 +286,7 @@ mtx bot run --debug
 
 At step 2 the mark is 13,408 ticks ($134.08), 2.99% below the start of
 $138.21, so the strategy asks for half the cap: 35 SPCX, 35,000 lots. The
-orders add one market buy that may fill up to 2% past the mark: 13,408 ×
+intents add one market buy that may fill up to 2% past the mark: 13,408 ×
 1.02 = 13,676.16 ticks, rounded down to 13,676 ($136.76). At step 3 the
 position is there, bought at 134.09, and the strategy asks for nothing: it
 holds, and the mark hasn't recovered. At step 4 the mark is back at the
@@ -335,9 +338,9 @@ returns the orders it sends ([Testing without a chain](writing-a-bot.md#testing-
 
 The benchmark grades the strategy on scenarios it has never seen, and a
 mandate it must not break: a position past the cap, or a drawdown past the
-limit, scores the whole grade 0. The orders keep the cap for you; the
+limit, scores the whole grade 0. The intents keep the cap for you; the
 drawdown is the strategy's to watch (`now.drawdown_room()`). The [guide to
-writing a bot](writing-a-bot.md) covers those rules, the orders in full,
+writing a bot](writing-a-bot.md) covers those rules, the intents in full,
 and how to watch anything else on the chain.
 
 ## Final challenge

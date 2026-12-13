@@ -82,7 +82,7 @@ fn it_stays_flat_on_a_market_that_does_not_move() {
 #[test]
 fn its_orders_stay_within_the_cap() {
     let mut bot = started();
-    let mut orders = 0;
+    let mut intents = 0;
     for step in 0..300 {
         let market = market_at(wobble(step));
         for intent in step_offline(&mut bot, &market).unwrap() {
@@ -91,10 +91,10 @@ fn its_orders_stay_within_the_cap() {
             };
             // From flat, toward a target within the cap.
             assert!(size <= market.cap);
-            orders += 1;
+            intents += 1;
         }
     }
-    assert!(orders > 0, "the network never asked for a position");
+    assert!(intents > 0, "the network never asked for a position");
 }
 
 #[test]

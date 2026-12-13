@@ -6,7 +6,7 @@
 //! allows; at step 4 it cancels everything and goes flat; at step 5 it
 //! asks for a cycle; at the end it logs the last step.
 //!
-//! Orders on the session's second venue (`openbook:spot:SOL-USDC` in the
+//! Lines on the session's second venue (`openbook:spot:SOL-USDC` in the
 //! grader's test session, which it doesn't trade) come back not sent; a
 //! session with one venue puts them on the main market, where the kinds a
 //! perp doesn't execute come back not sent too.
@@ -28,35 +28,56 @@ pub struct Probe {
     pub other: VenueId,
 }
 
+/// The other venue taken as each kind of market, whatever its kind: the
+/// probe puts every kind of line there to see what the host does with the
+/// ones that venue can't take. A strategy can't (its ids come from the
+/// session, with their kind); the probe asks for that on purpose.
+impl Probe {
+    fn as_book(&self) -> BookId {
+        BookId::unchecked(self.other)
+    }
+
+    fn as_pool(&self) -> PoolId {
+        PoolId::unchecked(self.other)
+    }
+
+    fn as_reserve(&self) -> ReserveId {
+        ReserveId::unchecked(self.other)
+    }
+}
+
 impl Strategy for Probe {
     type Watch = Perp;
 
     // The task's own perp: a probe, run on whichever perp its check names.
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
         log(&format!("session {session:?}"));
-        let perp = session.task_market();
+        let perp = session.task_perp()?;
         self.base = perp
             .units(1.0)
             .max(Size::new(1).expect("one lot is in range"));
-        self.other = session.venues.get(1).map_or(perp.id, |venue| venue.id);
+        self.other = session
+            .venues
+            .get(1)
+            .map_or(perp.id.venue(), |venue| venue.id);
         Ok(perp.id)
     }
 
-    fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, perp: &Perp, intents: &mut Intents) {
         log(&format!("now {now:?}"));
         log(&format!("perp {perp:?}"));
         match now.step {
             0 => {
-                first_orders(self, now, perp, orders);
-                note("raw", orders.raw(open_position()));
-                note("raw cyclic", orders.raw(cyclic()));
+                first_orders(self, now, perp, intents);
+                note("raw", intents.raw(open_position()));
+                note("raw cyclic", intents.raw(cyclic()));
             }
-            3 => reduce_only_and_on_another_venue(self, now, perp, orders),
+            3 => reduce_only_and_on_another_venue(self, now, perp, intents),
             4 => {
-                note("cancel all", orders.on(perp).cancel_all());
-                note("flat", orders.on(perp).target(Position::FLAT));
+                note("cancel all", intents.on(perp).cancel_all());
+                note("flat", intents.on(perp).target(Position::FLAT));
             }
-            5 => note("cycle", orders.on(self.other).cycle([0xab; 32])),
+            5 => note("cycle", intents.on(self.as_pool()).cycle([0xab; 32])),
             _ => {}
         }
     }
@@ -88,7 +109,7 @@ fn below(price: Price, mark: Price, share: Bps) -> Price {
 }
 
 /// The probe's first orders: what the grader's tests expect back.
-pub fn first_orders(probe: &Probe, now: &Now, perp: &Perp, orders: &mut Orders) {
+pub fn first_orders(probe: &Probe, now: &Now, perp: &Perp, intents: &mut Intents) {
     let mark = perp.mark;
     let best_bid = perp.best_bid.unwrap_or(mark);
     let tx = TxOptions {
@@ -104,11 +125,11 @@ pub fn first_orders(probe: &Probe, now: &Now, perp: &Perp, orders: &mut Orders) 
         atomic: None,
     };
     let main = perp.venue;
-    note("cancel all", orders.on(main).tx(tx).cancel_all());
+    note("cancel all", intents.on(main).tx(tx).cancel_all());
     // Bought now or never: a market order bounded by the price.
     note(
         "ioc bid",
-        orders
+        intents
             .on(main)
             .ioc()
             .client_id(1)
@@ -117,7 +138,7 @@ pub fn first_orders(probe: &Probe, now: &Now, perp: &Perp, orders: &mut Orders) 
     // Reduce-only: the buy above may not fill, so it doesn't count.
     note(
         "reduce-only sell",
-        orders
+        intents
             .on(main)
             .reduce_only()
             .take(Side::Ask, base(probe, 5), mark.down_by_ceil(pct(2))),
@@ -125,7 +146,7 @@ pub fn first_orders(probe: &Probe, now: &Now, perp: &Perp, orders: &mut Orders) 
     // Rests, far below the book.
     note(
         "post-only bid",
-        orders
+        intents
             .on(main)
             .post_only()
             .client_id(2)
@@ -134,13 +155,13 @@ pub fn first_orders(probe: &Probe, now: &Now, perp: &Perp, orders: &mut Orders) 
     // Would take the best bid: not placed, and failed.
     note(
         "crossing ask",
-        orders.on(main).post_only().ask(best_bid, base(probe, 1)),
+        intents.on(main).post_only().ask(best_bid, base(probe, 1)),
     );
     // Reduce-only, resting, until a slot.
     let expiry = now.slot + 100;
     note(
         "reduce-only ask",
-        orders
+        intents
             .on(main)
             .reduce_only()
             .expires(expiry)
@@ -153,40 +174,40 @@ pub fn first_orders(probe: &Probe, now: &Now, perp: &Perp, orders: &mut Orders) 
     };
     note(
         "participating target",
-        orders
+        intents
             .on(main)
             .target_with(Position::long(base(probe, 3)), share),
     );
-    every_other_kind(probe, now, perp, orders);
+    every_other_kind(probe, now, perp, intents);
 }
 
 /// One order of every kind that isn't a book order, on the other venue.
-fn every_other_kind(probe: &Probe, now: &Now, perp: &Perp, orders: &mut Orders) {
+fn every_other_kind(probe: &Probe, now: &Now, perp: &Perp, intents: &mut Intents) {
     let mark = perp.mark;
-    let other = probe.other;
+    let (book, pool, reserve) = (probe.as_book(), probe.as_pool(), probe.as_reserve());
     note(
         "other venue buy",
-        orders
-            .on(other)
+        intents
+            .on(book)
             .buy(base(probe, 1), mark.up_by_floor(pct(2))),
     );
     if let Some(rfq) = now.rfqs.iter().next() {
         note(
             "respond",
-            orders
-                .on(rfq.venue)
+            intents
+                .on(rfq)
                 .expires(now.slot + 5)
-                .respond(rfq.id, Some(mark), None, None),
+                .respond(Some(mark), None, None),
         );
     }
-    note("cancel by id", orders.on(perp.venue).cancel(2));
+    note("cancel by id", intents.on(perp).cancel(2));
     // A hundred quote units, in the pools' atoms: refused where the venue
     // isn't in the pools' units.
     let quote =
         Money::new(QUOTE_UNITS_IN_POOL_ATOMS * 100).expect("a hundred quote units is in range");
     note(
         "quote swap",
-        orders.on(other).swap(
+        intents.on(pool).swap(
             Side::Bid,
             SwapAmount::Quote(quote),
             mark.up_by_floor(pct(1)),
@@ -198,13 +219,13 @@ fn every_other_kind(probe: &Probe, now: &Now, perp: &Perp, orders: &mut Orders) 
     };
     note(
         "add liquidity",
-        orders
-            .on(other)
+        intents
+            .on(pool)
             .add_liquidity(base(probe, 1), quote, Some(range), None, None),
     );
     note(
         "add to a position",
-        orders.on(other).add_liquidity(
+        intents.on(pool).add_liquidity(
             base(probe, 1),
             quote,
             None,
@@ -214,30 +235,33 @@ fn every_other_kind(probe: &Probe, now: &Now, perp: &Perp, orders: &mut Orders) 
     );
     note(
         "remove liquidity",
-        orders
-            .on(other)
+        intents
+            .on(pool)
             .remove_liquidity(None, Bps::ZERO, Some(base(probe, 1).half()), None),
     );
-    note("deposit", orders.on(other).deposit(Some(base(probe, 10))));
-    note("withdraw", orders.on(other).withdraw(None));
-    note("borrow", orders.on(other).borrow(Some(base(probe, 5))));
-    note("repay", orders.on(other).repay(None));
+    note(
+        "deposit",
+        intents.on(reserve).deposit(Some(base(probe, 10))),
+    );
+    note("withdraw", intents.on(reserve).withdraw(None));
+    note("borrow", intents.on(reserve).borrow(Some(base(probe, 5))));
+    note("repay", intents.on(reserve).repay(None));
     let obligation = Address([0; 32]);
     note(
         "liquidate",
-        orders.on(other).liquidate(
+        intents.on(reserve).liquidate(
             obligation,
-            perp.venue,
+            ReserveId::unchecked(perp.venue.venue()),
             base(probe, 1),
             Some(base(probe, 1).half()),
         ),
     );
     // An atomic group: a price push, a flash loan and a swap, which land
     // together or not at all.
-    let group = orders.atomic(None, |route| {
-        route.on(other).push_price();
-        route.on(other).flash(base(probe, 2));
-        route.on(other).swap(
+    let group = intents.atomic(None, |route| {
+        route.on(reserve).push_price();
+        route.on(reserve).flash(base(probe, 2));
+        route.on(pool).swap(
             Side::Ask,
             SwapAmount::Base(base(probe, 2)),
             mark.down_by_ceil(pct(1)),
@@ -348,21 +372,21 @@ pub fn reduce_only_and_on_another_venue(
     probe: &Probe,
     now: &Now,
     perp: &Perp,
-    orders: &mut Orders,
+    intents: &mut Intents,
 ) {
     let mark = perp.mark;
     let expiry = now.slot + 100;
     note(
         "reduce-only ask",
-        orders
-            .on(perp.venue)
+        intents
+            .on(perp)
             .reduce_only()
             .expires(expiry)
             .ask(mark.up_by_floor(pct(10)), base(probe, 2)),
     );
     note(
         "other venue swap",
-        orders.on(probe.other).swap(
+        intents.on(probe.as_pool()).swap(
             Side::Ask,
             SwapAmount::Base(perp.cap),
             mark.down_by_ceil(pct(10)),
@@ -370,14 +394,14 @@ pub fn reduce_only_and_on_another_venue(
     );
     note(
         "buy past the cap",
-        orders
+        intents
             .on(perp)
             .buy(base(probe, 80), mark.up_by_floor(pct(2))),
     );
     note(
         "far post-only ask",
-        orders
-            .on(perp.venue)
+        intents
+            .on(perp)
             .post_only()
             .expires(expiry)
             .ask(mark.up_by_floor(pct(20)), base(probe, 1)),

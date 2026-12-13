@@ -56,12 +56,12 @@ const BPS_PER_WHOLE: f64 = 10_000.0;
 const RESERVES: [&str; 2] = ["kamino:money-market:SOL", "kamino:money-market:USDC"];
 const POOL: &str = "orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE";
 
-/// The probe: its two reserves and Orca's pool, by venue, its
+/// The probe: its two reserves and Orca's pool, by id, its
 /// authority, and what it sent for.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Probe {
-    reserves: [Option<VenueId>; 2],
-    pool: Option<VenueId>,
+    reserves: [Option<ReserveId>; 2],
+    pool: Option<PoolId>,
     authority: Option<Address>,
     tried: Window<(Address, u64), TRIED_MAX>,
 }
@@ -99,7 +99,7 @@ impl Strategy for Probe {
         })
     }
 
-    fn step(&mut self, now: &Now, feeds: &Inputs, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, feeds: &Inputs, intents: &mut Intents) {
         for send in now.sends.iter() {
             log(&format!(
                 "step {} sent: {:?} at {:?}: {:?} slot {:?} fee {:?}",
@@ -130,7 +130,7 @@ impl Strategy for Probe {
             return;
         };
         let route = Route { sol: read.sol.venue, usdc: read.usdc.venue, pool, obligation: target.obligation, repay, sell, limit, tip };
-        let sent = if cfg!(feature = "split") { route.split(target.stale, orders) } else { route.whole(target.stale, orders) };
+        let sent = if cfg!(feature = "split") { route.split(target.stale, intents) } else { route.whole(target.stale, intents) };
         match sent {
             Ok(()) => self.tried.push((target.obligation, k)),
             Err(refusal) => log(&format!("step {k}: not sent: {refusal}")),
@@ -144,9 +144,9 @@ impl Strategy for Probe {
 
 /// One liquidation's lines.
 struct Route {
-    sol: VenueId,
-    usdc: VenueId,
-    pool: VenueId,
+    sol: ReserveId,
+    usdc: ReserveId,
+    pool: PoolId,
     obligation: Address,
     repay: Size,
     sell: Size,
@@ -156,9 +156,9 @@ struct Route {
 
 impl Route {
     /// The whole route in one atomic group: a refused line refuses it.
-    fn whole(&self, stale: bool, orders: &mut Orders) -> Result<(), Refusal> {
+    fn whole(&self, stale: bool, intents: &mut Intents) -> Result<(), Refusal> {
         let tx = TxOptions { tip: Some(self.tip), ..TxOptions::default() };
-        orders.atomic(Some(tx), |group| {
+        intents.atomic(Some(tx), |group| {
             if stale {
                 group.on(self.sol).push_price();
             }
@@ -173,9 +173,9 @@ impl Route {
     /// v0.3.0's rule 11): it repays from its wallet's USDC and sells the
     /// seized SOL in a transaction of its own in the same step, so between
     /// the two the wallet holds the SOL and the rule breaks.
-    fn split(&self, stale: bool, orders: &mut Orders) -> Result<(), Refusal> {
+    fn split(&self, stale: bool, intents: &mut Intents) -> Result<(), Refusal> {
         let tx = TxOptions { tip: Some(self.tip), ..TxOptions::default() };
-        orders
+        intents
             .atomic(Some(tx), |group| {
                 if stale {
                     group.on(self.sol).push_price();
@@ -183,7 +183,7 @@ impl Route {
                 group.on(self.usdc).liquidate(self.obligation, self.sol, self.repay, None);
             })
             .checked()?;
-        orders.on(self.pool).tx(tx).swap(Side::Ask, SwapAmount::Base(self.sell), self.limit).checked().map(drop)
+        intents.on(self.pool).tx(tx).swap(Side::Ask, SwapAmount::Base(self.sell), self.limit).checked().map(drop)
     }
 }
 
@@ -191,7 +191,7 @@ impl Route {
 /// numbers in the order it always summed them.
 #[derive(Debug, Clone, Copy)]
 struct Terms {
-    venue: VenueId,
+    venue: ReserveId,
     address: Address,
     price_per_atom: f64,
     rate: f64,

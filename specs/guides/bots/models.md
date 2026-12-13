@@ -159,7 +159,7 @@ impl Default for Model {
 impl Strategy for Model {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
         TREES.get_or_init(|| {
             Trees::from_bytes(include_bytes!("../model.bin")).expect("model.bin is checked when it is exported")
         });
@@ -167,7 +167,7 @@ impl Strategy for Model {
         Ok(session.perp("phoenix:perp:SPCX")?.id)
     }
 
-    fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
         // A mark that isn't finite isn't kept: nothing to decide on.
         if self.marks.push(perp.scale.price(perp.mark)).is_err() {
             return;
@@ -178,10 +178,10 @@ impl Strategy for Model {
         let Some(trees) = TREES.get() else { return };
         match trees.predict(&[momentum, stretch]) {
             Ok(prediction) if prediction > 0.0 => {
-                orders.on(perp).target(perp.cap);
+                intents.on(perp).target(perp.cap);
             }
             Ok(_) => {
-                orders.on(perp).target(Position::FLAT);
+                intents.on(perp).target(Position::FLAT);
             }
             Err(why) => log(&format!("no prediction: {why}")),
         }
