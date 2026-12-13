@@ -2,48 +2,58 @@
 // surfnet or an agent: `studio.html?mock`. It speaks the protocol of
 // docs/adr/0010-studio-research-loop.md over the same message shapes as /ws, plays made-up
 // flash crashes against a dip buyer simulated here, and has an "agent" that
-// edits the strategy's DIP_PCT. Nothing in it is the grader's arithmetic.
+// edits the strategy's DIP_BPS. Nothing in it is the grader's arithmetic.
 
 const STRATEGY = `//! Buys a dip, sells the rebound.
 //!
 //! The first strategy of the tutorial: watch how far the mark has fallen
 //! from where the session started, buy half the cap once it is down
-//! DIP_PCT, and sell when it has come halfway back.
+//! DIP_BPS, and sell when it has come halfway back.
 
-use mtx_kit::prelude::*;
+use mtx_kit::{log, prelude::*};
 
-/// How far the mark must fall from the start, in percent, to buy.
-const DIP_PCT: f64 = 1.0;
-/// How much of the fall must come back, as a share, to sell.
-const RECOVER: f64 = 0.5;
+/// How far the mark must fall from the start, in basis points, to buy.
+const DIP_BPS: u16 = 100;
 
-#[derive(Default)]
-struct Dip {
-    start: f64,
-    low: f64,
+/// Where the session started and the lowest mark since, in ticks.
+#[derive(Clone, Copy)]
+struct Seen {
+    start: Ticks,
+    low: Ticks,
 }
 
+impl Invariant for Seen {
+    fn holds(&self) -> bool {
+        self.low <= self.start
+    }
+}
+
+#[derive(Default)]
+struct Dip;
+
 impl Strategy for Dip {
-    fn start(&mut self, session: &Session) -> Result<(), String> {
-        self.start = session.start_mark;
-        self.low = session.start_mark;
-        println!("started: {} for {} steps, cap {}", session.symbol, session.steps, session.cap);
-        Ok(())
+    type State = Seen;
+    type Feeds = ();
+
+    fn init(&self, session: &Session) -> (Seen, ()) {
+        log(&format!("started: {} for {} steps, cap {} lots", session.symbol, session.steps, session.limits.cap.get()));
+        (Seen { start: session.start_mark, low: session.start_mark }, ())
     }
 
-    fn step(&mut self, market: &Market) -> Result<Orders, String> {
-        let mut orders = Orders::new();
-        let holding = market.position.size;
-        let change_pct = (market.mark / self.start - 1.0) * 100.0;
-        self.low = self.low.min(market.mark);
-        if holding == 0.0 && change_pct <= -DIP_PCT {
-            println!("down {:.2}% from the start: buying", -change_pct);
-            orders.target_position(market.cap / 2.0);
-        } else if holding > 0.0 && market.mark >= self.low + RECOVER * (self.start - self.low) {
-            println!("back {:.2} from the low: selling", market.mark - self.low);
-            orders.target_position(0.0);
+    fn decide(&self, seen: &Seen, market: &Market, _: &(), sheet: &mut Sheet) -> Seen {
+        let mark = market.prices.mark;
+        let seen = Seen { low: seen.low.min(mark), ..*seen };
+        let holding = market.account.position;
+        let halfway = Ticks::new((seen.low.get() + seen.start.get()) / 2).unwrap_or(seen.start);
+        if holding == SignedLots::ZERO && mark <= seen.start.down_by_ceil(Bps::of(DIP_BPS)) {
+            log(&format!("mark {} ticks, the dip: buying", mark.get()));
+            // A refusal (no room under the cap) is a step with nothing to do.
+            let _ = sheet.target(SignedLots::long(market.limits.cap.div_floor(2)), Pace::default());
+        } else if holding > SignedLots::ZERO && mark >= halfway {
+            log(&format!("back to {} ticks: selling", mark.get()));
+            let _ = sheet.target(SignedLots::ZERO, Pace::default());
         }
-        Ok(orders)
+        seen
     }
 }
 
@@ -117,16 +127,16 @@ export function mock(deliver) {
     if ((text.match(/\{/g) || []).length !== (text.match(/\}/g) || []).length) {
       diagnostics.push({ file: "src/lib.rs", line: lines.length, column: 1, endLine: lines.length, endColumn: 2, severity: "error", message: "this file contains an unclosed delimiter" });
     }
-    const dip = text.match(/const DIP_PCT: f64 = ([^;]*);/);
+    const dip = text.match(/const DIP_BPS: u16 = ([^;]*);/);
     if (!dip || !Number.isFinite(Number(dip[1]))) {
-      const i = Math.max(0, lines.findIndex((l) => l.includes("const DIP_PCT")));
-      diagnostics.push({ file: "src/lib.rs", line: i + 1, column: 1, endLine: i + 1, endColumn: lines[i].length + 1, severity: "error", message: "expected a number for `DIP_PCT`: mismatched types, expected `f64`" });
+      const i = Math.max(0, lines.findIndex((l) => l.includes("const DIP_BPS")));
+      diagnostics.push({ file: "src/lib.rs", line: i + 1, column: 1, endLine: i + 1, endColumn: lines[i].length + 1, severity: "error", message: "expected a whole number of basis points for `DIP_BPS`: mismatched types, expected `u16`" });
     }
     const ok = !diagnostics.some((d) => d.severity === "error");
     for (const d of diagnostics) event("output", { category: "build", text: `${d.severity}: ${d.message}\n  --> ${d.file}:${d.line}:${d.column}` });
     event("output", { category: "build", text: ok ? "    Finished `release` profile [optimized] target(s) in 0.61s\nbuilt bot.wasm" : "error: could not compile `bot` (lib) due to 1 previous error" });
     event("built", { ok, diagnostics });
-    return { ok, diagnostics, dip: dip ? Number(dip[1]) : 1 };
+    return { ok, diagnostics, dip: dip ? Number(dip[1]) / 100 : 1 }; // basis points to percent
   }
 
   // The dip buyer, and an account marked at each step.
@@ -150,8 +160,8 @@ export function mock(deliver) {
       const change = (mark / start - 1) * 100;
       const printed = [], intents = [], sent = [];
       let target = null;
-      if (pos === 0 && change <= -dipPct) { printed.push(`down ${(-change).toFixed(2)}% from the start: buying`); target = cap / 2; }
-      else if (pos > 0 && mark >= low + 0.5 * (start - low)) { printed.push(`back ${(mark - low).toFixed(2)} from the low: selling`); target = 0; }
+      if (pos === 0 && change <= -dipPct) { printed.push(`mark ${Math.round(mark * 100)} ticks, the dip: buying`); target = cap / 2; }
+      else if (pos > 0 && mark >= low + 0.5 * (start - low)) { printed.push(`back to ${Math.round(mark * 100)} ticks: selling`); target = 0; }
       if (target !== null) {
         intents.push({ kind: "target", position: target, slice: 10, maxPerStep: null, slippageBps: 200 });
         let missing = target - pos;
@@ -230,14 +240,14 @@ export function mock(deliver) {
     event("composer/message", echo);
     const reply = `m${++mid}`, thought = `m${++mid}`;
     await sleep(300);
-    await stream(thought, "thought", "The strategy buys once the mark is DIP_PCT below the start and sells at half the way back. Let me look at the file before changing anything. ");
+    await stream(thought, "thought", "The strategy buys once the mark is DIP_BPS below the start and sells at half the way back. Let me look at the file before changing anything. ");
     const number = text.match(/(\d+(?:\.\d+)?)\s*%?/);
     if (!cancelled && /dip|buy|threshold|%/i.test(text) && number) {
       const run = "r" + mid, before = files.get("src/lib.rs");
       const read = { run, title: "Read src/lib.rs", kind: "read", summary: "Read lib.rs", runSummary: "Read lib.rs", input: { file_path: "/mock/bot/src/lib.rs" } };
       tool("t" + mid, "in_progress", read); await sleep(400);
       tool("t" + mid, "completed", { ...read, output: before.split("\n").slice(0, 14).join("\n") + "\n…" });
-      const next = before.replace(/const DIP_PCT: f64 = [^;]*;/, `const DIP_PCT: f64 = ${Number(number[1]).toFixed(1)};`);
+      const next = before.replace(/const DIP_BPS: u16 = [^;]*;/, `const DIP_BPS: u16 = ${Math.round(Number(number[1]) * 100)};`);
       const edit = { run, title: "Edit src/lib.rs", kind: "edit", summary: "Edit lib.rs", runSummary: "Read lib.rs, edit lib.rs, run scenario check", input: { file_path: "/mock/bot/src/lib.rs" }, diffs: [{ path: "/mock/bot/src/lib.rs", old: before, new: next }] };
       tool("e" + mid, "in_progress", edit); await sleep(500);
       files.set("src/lib.rs", next);
@@ -246,13 +256,13 @@ export function mock(deliver) {
       const check = { run, title: "mtx scenario check scenarios/*.json", kind: "execute", summary: "Run scenario check", runSummary: edit.runSummary, input: { command: "mtx scenario check scenarios/*.json", description: "Check the scenarios still load" } };
       tool("c" + mid, "in_progress", check); await sleep(500);
       tool("c" + mid, "completed", { ...check, output: "scenarios/practice-101.json: ok, 5 steps\nscenarios/practice-102.json: ok, 10 steps" });
-      await stream(reply, "agent", `I set \`DIP_PCT\` to **${Number(number[1]).toFixed(1)}** in \`src/lib.rs\`: the strategy now waits for a ${Number(number[1]).toFixed(1)}% fall before buying.\n\nPress play to see where it buys on this scenario. A deeper threshold skips the small dips, and misses the shocks that stop short of it.`);
+      await stream(reply, "agent", `I set \`DIP_BPS\` to **${Math.round(Number(number[1]) * 100)}** in \`src/lib.rs\`: the strategy now waits for a ${Number(number[1]).toFixed(1)}% fall before buying.\n\nPress play to see where it buys on this scenario. A deeper threshold skips the small dips, and misses the shocks that stop short of it.`);
     } else if (!cancelled && images.length) {
       await stream(reply, "agent", `I can see ${images.length === 1 ? "the screenshot" : `${images.length} screenshots`}. A real agent would read the market off the chart, write a scenario that plays it, and sketch a strategy for it; this mock only shows how that turn looks.`);
       say(`m${++mid}`, "studio", "mtx refused a scenario:\n- scenarios/from-screenshot.json: a 5% move needs two steps, and the next waypoint comes one step later", true);
       await stream(`m${++mid}`, "agent", "Fixed: the waypoint after the 5% move now waits for it to land.");
     } else if (!cancelled) {
-      await stream(reply, "agent", "This is the studio's mock agent: it only knows one trick. Ask it to *buy at a 2% dip* and it edits `DIP_PCT` in `src/lib.rs`.\n\n```rust\nconst DIP_PCT: f64 = 2.0;\n```\n\nWith a real agent (Claude Code or Codex over ACP), the message goes with the file, the scenario and the step on screen.");
+      await stream(reply, "agent", "This is the studio's mock agent: it only knows one trick. Ask it to *buy at a 2% dip* and it edits `DIP_BPS` in `src/lib.rs`.\n\n```rust\nconst DIP_BPS: u16 = 200;\n```\n\nWith a real agent (Claude Code or Codex over ACP), the message goes with the file, the scenario and the step on screen.");
     }
     pick.busy = false;
     return {};

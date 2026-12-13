@@ -20,9 +20,12 @@ change the strategy, every line you touch says what it does and why:
 
 ## Sizes
 
-Sizes are in units of the market: 70 SPCX, 0.15 BTC. Size orders and
-thresholds from the cap (`market.cap`), never in whole units: a rule like
-"trade only when the change is at least 1 unit" never trades BTC.
+Sizes are in the market's lots and prices in its ticks (`Lots`, `Ticks`):
+exact whole numbers, never floats. Size orders and thresholds from the cap
+(`market.limits.cap`, in lots), never in whole units of the asset: a rule like
+"trade only when the change is at least 1 unit" never trades BTC. Convert a
+parameter written in units or dollars once, in `init`, with the session's
+scale (`session.scale.lots(..)`, `session.scale.ticks(..)`).
 
 ## A trained model
 
