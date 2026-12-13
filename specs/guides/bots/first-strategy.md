@@ -317,12 +317,17 @@ the fall to slow before buying.
 ## 5. Grade it
 
 `mtx bot run` plays one session. `mtx bot practice` grades the strategy the
-way the benchmark does, on all of the task's practice scenarios (about
-two minutes of market each, with a sudden shock somewhere in it):
+way the benchmark does, on all of a task's practice scenarios. This
+strategy names SPCX, so grade it on the SPCX task:
 
 ```sh
-mtx bot practice
+mtx bot practice --task weekend-gap-spcx
 ```
+
+On a task that trades another market, such as the default flash-crash task
+on NVDA, every session is refused before its first step: `phoenix:perp:SPCX`
+isn't in that mandate's universe. To trade NVDA, the strategy says so in
+`start` (`session.perp("phoenix:perp:NVDA")?`).
 
 A strategy is plain Rust, so you can also test it without a chain:
 `step_offline` runs one step through a `Driver` on a market you make up and
