@@ -215,8 +215,8 @@ unwound past its 32 lines), on an Apple-silicon laptop:
   64 × 64-bit product is, like division, a large circuit.
 - `a_band_never_rounds_looser` timed out at 30 minutes on the decimal
   division, as on the first sheet.
-- `a_sheet_never_passes_the_cap`: unresolved when the migration was opened
-  for review.
+- `a_sheet_never_passes_the_cap`, over three arbitrary lines: no answer before
+  the run's two-hour limit; stopped.
 
 The lesson stands and sharpens: integer ledgers prove in seconds when the
 harness reaches them directly (the spike), and the sheet's surrounding
