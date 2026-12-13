@@ -247,25 +247,26 @@ features included, in millions of instructions:
 
 | Strategy | Largest call | All calls, a step | Steps alone | `bot.wasm` |
 | --- | --- | --- | --- | --- |
-| The starter, which prints a line | 9.7 | 0.33 | 0.28 | 0.7 MB |
-| Network, 8-32-32-1, 8 features (`bots/examples/candle-mlp`) | 9.8 | 0.42 | 0.37 | 1.6 MB |
-| Network, 8-64-64-64-1, weights drawn at random in `start` | 9.9 | 0.50 | 0.45 | 1.3 MB |
-| 1,900 trees, 188,082 nodes, 46 features | 62 | 1.2 | 0.89 | 6.7 MB |
+| The starter, which prints a line | 2.4 | 0.066 | 0.053 | 0.5 MB |
+| Network, 8-32-32-1, 8 features (`bots/examples/candle-mlp`) | 2.1 | 0.17 | 0.16 | 1.5 MB |
+| Network, 8-64-64-64-1, weights drawn at random in `start` | 2.3 | 0.28 | 0.26 | 1.2 MB |
+| 1,900 trees, 188,082 nodes, 46 features | 55 | 1.0 | 0.75 | 6.6 MB |
 | **The budget** | **10,000** | **2,000** | | |
 
 The largest call is `turns.fuel_max_call` in the grader's report, and the
 next column is `turns.fuel_used` over the session's steps (`mtx bot
 practice --json` reports both); steps alone leave out that largest call.
 For every strategy here the largest call is `start`: the kit reads the
-session's venue metadata for its units there, about 9.7 million for every
+session's venue metadata for its units there, about 2 million for every
 strategy, and the trees' `Trees::from_bytes` checks every node, once. The
 1,900 trees are `crates/kit/tests/fixtures/carry-trees.bin`, fed the
-candle example's eight features repeated to 46. Drawing a network's
+candle example's eight features repeated to 46. The candle example names
+SPCX, so it was measured watching the sessions' own NVDA perp instead. Drawing a network's
 weights at random works in the sandbox too (the randomness is the
 session's), though a strategy has no use for an untrained network.
 
-The largest model here spends 0.06% of a step's budget, and its `start`
-0.6% of a call's. The budget is not what limits a model: the data is.
+The largest model here spends 0.05% of a step's budget, and its `start`
+0.55% of a call's. The budget is not what limits a model: the data is.
 
 ## Where it goes wrong
 
