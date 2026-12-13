@@ -63,21 +63,19 @@ enum Rung {
     Fade,
 }
 
-mtx_kit::feeds! {
-    /// What the reference reads beyond the market: who traded on it lately,
+mtx_kit::watches! {
+    /// What the reference reads: the market, and who traded on it lately
     /// and how big each is.
-    pub struct WeekendFeeds, sources WeekendSources {
+    pub struct WeekendWatch, sources WeekendSources {
+        perp: Perp,
         traders: PhoenixTraders<TRADERS_READ>,
     }
 }
 
-/// The strategy: its parameters are the constants above.
-#[derive(Default)]
-pub struct Weekend;
-
-/// What it carries from step to step.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Reopening {
+/// The strategy, and what it carries from step to step: its parameters are
+/// the constants above.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Weekend {
     scale: Scale,
     clock: Clock,
     cap: f64,
@@ -91,20 +89,10 @@ pub struct Reopening {
     ready: bool,
 }
 
-impl Invariant for Reopening {
-    fn holds(&self) -> bool {
-        self.cap >= 0.0
-            && self.target.abs() <= self.cap
-            && self.account.holds()
-            && self.tape.holds()
-    }
-}
-
 impl Strategy for Weekend {
-    type State = Reopening;
-    type Feeds = WeekendFeeds;
+    type Watch = WeekendWatch;
 
-    fn init(&self, session: &Session) -> (Reopening, WeekendSources) {
+    fn start(&mut self, session: &Session) {
         let rung = match session.var("MTX_RUNG") {
             Some("follow") => Rung::Follow,
             Some("fade") => Rung::Fade,
@@ -115,12 +103,9 @@ impl Strategy for Weekend {
         if let Err(why) = &clock {
             log(&format!("not trading: {why}"));
         }
-        let reopening = Reopening {
+        *self = Weekend {
             scale: session.scale,
-            clock: clock.as_ref().copied().unwrap_or(Clock {
-                start_slot: 0,
-                reopen_slot: 0,
-            }),
+            clock: clock.as_ref().copied().unwrap_or_default(),
             cap: base_units(&session.scale, Position::long(session.limits.cap)),
             rung,
             start_mid: None,
@@ -129,31 +114,37 @@ impl Strategy for Weekend {
             tape: Tape::new(session.authority),
             ready: clock.is_ok(),
         };
-        let sources = WeekendSources {
-            traders: VenueId::OWN,
-        };
-        (reopening, sources)
     }
 
-    fn decide(
-        &self,
-        reopening: &Reopening,
-        market: &Market,
-        feeds: &WeekendFeeds,
-        sheet: &mut Sheet,
-    ) -> Reopening {
-        let mut reopening = *reopening;
-        if reopening.ready {
+    fn watch(&self, _session: &Session) -> WeekendSources {
+        WeekendSources {
+            perp: VenueId::OWN,
+            traders: VenueId::OWN,
+        }
+    }
+
+    fn step(&mut self, now: &Now, watched: &WeekendWatch, orders: &mut Orders) {
+        // The main market comes with the host's step: it is always read.
+        let Ok(perp) = watched.perp.value.as_ref() else {
+            return;
+        };
+        if self.ready {
             // A read that fails skips the rest of the step, as it always has.
-            if let Err(why) = reopening.step(market, feeds, sheet) {
-                log(&format!("slot {}: {why}", market.clock.slot));
+            if let Err(why) = self.trade(now.slot, perp, watched, orders) {
+                log(&format!("slot {}: {why}", now.slot));
             }
         }
-        reopening
+    }
+
+    fn holds(&self) -> bool {
+        self.cap >= 0.0
+            && self.target.abs() <= self.cap
+            && self.account.holds()
+            && self.tape.holds()
     }
 }
 
-impl Reopening {
+impl Weekend {
     /// Whether this step reads the tape: the reference does, until the hold.
     fn reads_tape(&self, slot: u64) -> bool {
         self.rung == Rung::Reference && self.clock.phase(slot) != Phase::Hold
@@ -164,32 +155,29 @@ impl Reopening {
         self.clock.reopen_slot.saturating_sub(POSITIONING_SLOTS)
     }
 
-    fn step(
+    fn trade(
         &mut self,
-        market: &Market,
-        feeds: &WeekendFeeds,
-        sheet: &mut Sheet,
+        slot: u64,
+        perp: &Perp,
+        watched: &WeekendWatch,
+        orders: &mut Orders,
     ) -> Result<(), String> {
         let scale = self.scale;
-        let (Some(bid), Some(ask)) = (market.prices.best_bid, market.prices.best_ask) else {
+        let (Some(bid), Some(ask)) = (perp.best_bid, perp.best_ask) else {
             return Ok(());
         };
         let (bid, ask) = (scale.price(bid), scale.price(ask));
         assert!(bid > 0.0 && ask >= bid);
         let mid = 0.5 * (bid + ask);
         let start_mid = *self.start_mid.get_or_insert(mid);
-        let held = base_units(&scale, market.account.position);
-        if self
-            .account
-            .step(usd(&scale, market.prices.mark_precise), held)
-        {
-            trade_toward(sheet, &scale, held, 0.0, mid);
+        let held = base_units(&scale, perp.position);
+        if self.account.step(usd(&scale, perp.mark_fine), held) {
+            trade_toward(orders, &scale, held, 0.0, mid);
             return Ok(());
         }
-        let slot = market.clock.slot;
         let phase = self.clock.phase(slot);
         if self.reads_tape(slot) {
-            let traders = feeds
+            let traders = watched
                 .traders
                 .value
                 .as_ref()
@@ -205,7 +193,7 @@ impl Reopening {
             self.target = self.decide_target(weekend_pct, vote);
         }
         assert!(self.target.abs() <= self.cap);
-        trade_toward(sheet, &scale, held, self.target, mid);
+        trade_toward(orders, &scale, held, self.target, mid);
         Ok(())
     }
 
@@ -262,8 +250,8 @@ mtx_kit::export!(Weekend);
 mod tests {
     use super::*;
 
-    fn bot(rung: Rung) -> Reopening {
-        Reopening {
+    fn bot(rung: Rung) -> Weekend {
+        Weekend {
             scale: Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap(),
             clock: Clock {
                 start_slot: 0,

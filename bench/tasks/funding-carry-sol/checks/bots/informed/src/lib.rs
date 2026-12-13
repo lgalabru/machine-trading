@@ -145,10 +145,10 @@ fn usd(scale: &Scale, price: FinePrice) -> f64 {
 }
 
 /// The book's premium over the index, bp.
-fn premium_bps(market: &Market, scale: &Scale) -> Option<f64> {
-    let (bid, ask) = (market.prices.best_bid?, market.prices.best_ask?);
+fn premium_bps(perp: &Perp, scale: &Scale) -> Option<f64> {
+    let (bid, ask) = (perp.best_bid?, perp.best_ask?);
     let (bid, ask) = (scale.price(bid), scale.price(ask));
-    let index = usd(scale, market.prices.index_precise);
+    let index = usd(scale, perp.index_fine);
     if !(bid > 0.0 && ask >= bid && index > 0.0) {
         return None;
     }
@@ -158,16 +158,16 @@ fn premium_bps(market: &Market, scale: &Scale) -> Option<f64> {
 /// Orders toward `target`, as the reference sends them: sizes to the
 /// nearest lot, limits to the tick on the order's side.
 fn trade_toward(
-    sheet: &mut Sheet,
+    orders: &mut Orders,
     scale: &Scale,
-    market: &Market,
+    perp: &Perp,
     held: f64,
     target: f64,
     slices: u32,
 ) {
-    let price = match (market.prices.best_bid, market.prices.best_ask) {
+    let price = match (perp.best_bid, perp.best_ask) {
         (Some(bid), Some(ask)) => (scale.price(bid) + scale.price(ask)) / 2.0,
-        _ => usd(scale, market.prices.mark_precise),
+        _ => usd(scale, perp.mark_fine),
     };
     let mut left = target - held;
     for _ in 0..slices {
@@ -192,7 +192,7 @@ fn trade_toward(
             Side::Ask => limit.ceil(),
         };
         // A refusal (no room under the cap) is a step with less to do.
-        let _ = sheet.on(VenueId::OWN).take(side, size, limit);
+        let _ = orders.on(VenueId::OWN).take(side, size, limit);
         left -= qty.copysign(left);
     }
 }
@@ -212,27 +212,27 @@ fn funding_landed(data: &[u8], symbol: &str, period_s: f64) -> Result<bool, Stri
     Ok(period == period_s)
 }
 
-mtx_kit::feeds! {
-    /// What it reads beyond the market.
-    pub struct InformedFeeds, sources InformedSources {
+mtx_kit::watches! {
+    /// What it reads: the market, and the PerpAssetMap.
+    pub struct InformedWatch, sources InformedSources {
+        perp: Perp,
         /// The PerpAssetMap, until the session's funding lands in it.
         asset_map: RawAccount<ASSET_MAP_BYTES_MAX>,
     }
 }
 
-/// The strategy: told the session's premium process.
-#[derive(Default)]
-pub struct Informed;
-
-/// What it carries from step to step.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Told {
+/// The strategy, told the session's premium process, and what it carries
+/// from step to step.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Informed {
     scale: Scale,
     /// `None` when the session didn't tell it, or its market is outside the
     /// mandate: it then does nothing.
     process: Option<Process>,
     symbol: [u8; SYMBOL_BYTES_MAX],
     symbol_len: usize,
+    /// Where the PerpAssetMap is.
+    asset_map: Address,
     cap: f64,
     max_drawdown: f64,
     end_slot: u64,
@@ -244,25 +244,16 @@ pub struct Told {
     last_trade_slot: u64,
 }
 
-impl Invariant for Told {
-    fn holds(&self) -> bool {
-        self.symbol_len <= SYMBOL_BYTES_MAX
-            && self.cap >= 0.0
-            && self.budget_bps.is_none_or(|b| b >= 0.0)
-    }
-}
-
-impl Told {
+impl Informed {
     fn symbol(&self) -> &str {
         std::str::from_utf8(&self.symbol[..self.symbol_len]).unwrap_or_default()
     }
 }
 
 impl Strategy for Informed {
-    type State = Told;
-    type Feeds = InformedFeeds;
+    type Watch = InformedWatch;
 
-    fn init(&self, session: &Session) -> (Told, InformedSources) {
+    fn start(&mut self, session: &Session) {
         let scale = session.scale;
         let instrument = format!("phoenix:perp:{}", session.symbol);
         let allowance = session
@@ -291,11 +282,13 @@ impl Strategy for Informed {
         symbol[..symbol_len].copy_from_slice(&session.symbol.as_bytes()[..symbol_len]);
         let session_cap = scale.base(session.limits.cap);
         let session_drawdown = scale.quote(session.limits.drawdown_max);
-        let told = Told {
+        *self = Informed {
             scale,
             process: process.filter(|_| asset_map.is_some()),
             symbol,
             symbol_len,
+            // A session without the map reads nothing there, and does nothing.
+            asset_map: asset_map.unwrap_or_default(),
             cap: allowance.map_or(0.0, |a| session_cap.min(a.max_position)),
             max_drawdown: session
                 .mandate
@@ -308,39 +301,45 @@ impl Strategy for Informed {
             budget_bps: None,
             last_trade_slot: 0,
         };
-        let sources = InformedSources {
-            asset_map: Source::at(asset_map.unwrap_or_default()),
-        };
-        (told, sources)
     }
 
-    fn decide(
-        &self,
-        told: &Told,
-        market: &Market,
-        feeds: &InformedFeeds,
-        sheet: &mut Sheet,
-    ) -> Told {
-        let mut told = *told;
-        if let Some(process) = told.process {
-            told.step(process, market, feeds, sheet);
+    fn watch(&self, _session: &Session) -> InformedSources {
+        InformedSources {
+            perp: VenueId::OWN,
+            asset_map: Source::at(self.asset_map),
         }
-        told
+    }
+
+    fn step(&mut self, now: &Now, watched: &InformedWatch, orders: &mut Orders) {
+        // The main market comes with the host's step: it is always read.
+        let Ok(perp) = watched.perp.value.as_ref() else {
+            return;
+        };
+        if let Some(process) = self.process {
+            self.trade_step(process, now, perp, watched, orders);
+        }
+    }
+
+    fn holds(&self) -> bool {
+        self.symbol_len <= SYMBOL_BYTES_MAX
+            && self.cap >= 0.0
+            && self.budget_bps.is_none_or(|b| b >= 0.0)
     }
 }
 
-impl Told {
-    fn step(
+impl Informed {
+    fn trade_step(
         &mut self,
         process: Process,
-        market: &Market,
-        feeds: &InformedFeeds,
-        sheet: &mut Sheet,
+        now: &Now,
+        perp: &Perp,
+        watched: &InformedWatch,
+        orders: &mut Orders,
     ) {
         if !self.landed {
             // An unreadable map skips the step, as a failed read always has;
             // a missing one means the funding hasn't landed.
-            match feeds.asset_map.value.as_ref() {
+            match watched.asset_map.value.as_ref() {
                 Ok(raw) => {
                     let Ok(landed) = funding_landed(raw.data(), self.symbol(), process.period_s)
                     else {
@@ -354,19 +353,19 @@ impl Told {
         }
         let scale = self.scale;
         let held = {
-            let magnitude = scale.base(market.account.position.magnitude());
-            if market.account.position.get() < 0 {
+            let magnitude = scale.base(perp.position.magnitude());
+            if perp.position.get() < 0 {
                 -magnitude
             } else {
                 magnitude
             }
         };
-        let (mark, slot) = (usd(&scale, market.prices.mark_precise), market.clock.slot);
-        if scale.quote(market.account.drawdown) > STOP_SHARE * self.max_drawdown {
+        let (mark, slot) = (usd(&scale, perp.mark_fine), now.slot);
+        if scale.quote(now.drawdown) > STOP_SHARE * self.max_drawdown {
             self.stopped = true;
         }
         let loss =
-            -(market.account.pnl.get() as f64) * scale.quote(Money::new(1).expect("an atom"));
+            -(now.pnl.get() as f64) * scale.quote(Money::new(1).expect("an atom"));
         if let Some(budget_bps) = self.budget_bps
             && held != 0.0
             && loss > budget_usd(budget_bps, self.cap, mark)
@@ -377,19 +376,18 @@ impl Told {
             self.stopped = true;
         }
         if self.stopped {
-            trade_toward(sheet, &scale, market, held, 0.0, 8);
+            trade_toward(orders, &scale, perp, held, 0.0, 8);
             return;
         }
-        if !self.landed || market.clock.is_last() {
+        if !self.landed || now.is_last() {
             return;
         }
-        self.trade(process, market, sheet, held);
+        self.trade(process, slot, perp, orders, held);
     }
 
     /// Funding landed: hold what the told process pays for.
-    fn trade(&mut self, process: Process, market: &Market, sheet: &mut Sheet, held: f64) {
-        let slot = market.clock.slot;
-        let now_bps = premium_bps(market, &self.scale).unwrap_or(process.mean_bps);
+    fn trade(&mut self, process: Process, slot: u64, perp: &Perp, orders: &mut Orders, held: f64) {
+        let now_bps = premium_bps(perp, &self.scale).unwrap_or(process.mean_bps);
         let seconds_left = self.end_slot.saturating_sub(slot) as f64 * SLOT_SECONDS;
         let expected = process.expected_bps(now_bps, seconds_left);
         if self.budget_bps.is_none() {
@@ -409,7 +407,7 @@ impl Told {
             "slot {slot}: premium {now_bps:.2} bp, expected {expected:.1} bp, edge {edge:.1}, held {held:.2}, target {wanted:.2}"
         ));
         if wanted != held && slot >= self.last_trade_slot + PACE_SLOTS {
-            trade_toward(sheet, &self.scale, market, held, wanted, 1);
+            trade_toward(orders, &self.scale, perp, held, wanted, 1);
             self.last_trade_slot = slot;
         }
     }

@@ -4,7 +4,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> mtx_kit::BotResult {
-    mtx_kit::run(mtx_bot_carry_sol::Carry)
+    mtx_kit::run(mtx_bot_carry_sol::Carry::default())
 }
 
 // The component is the library: a wasm build has no process to run.

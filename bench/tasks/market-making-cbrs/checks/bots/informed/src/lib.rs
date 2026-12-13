@@ -103,9 +103,11 @@ const HISTORY_MAX: usize = 16;
 /// feed.
 const ACCOUNT_BYTES_MAX: usize = RAW_BYTES_MAX;
 
-mtx_kit::feeds! {
-    /// What it reads beyond the market.
-    pub struct InformedFeeds, sources InformedSources {
+mtx_kit::watches! {
+    /// What it reads: the market, its orderbook, the competing makers'
+    /// splines and the informed wallets' trader accounts.
+    pub struct InformedWatch, sources InformedSources {
+        perp: Perp,
         /// The market's orderbook: its recent trades are the tape.
         orderbook: RawAccount<ACCOUNT_BYTES_MAX>,
         /// The competing makers' splines: where they quote.
@@ -115,16 +117,16 @@ mtx_kit::feeds! {
     }
 }
 
-/// The strategy: the reference's maker, told the latent state.
-#[derive(Default)]
-pub struct Informed;
-
-/// What it carries from step to step.
+/// The strategy, the reference's maker told the latent state, and what it
+/// carries from step to step.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Quoting {
+pub struct Informed {
     scale: Scale,
     flow: Flow,
     cap: f64,
+    /// Where the market's orderbook and the competitors' splines are.
+    orderbook: Address,
+    splines: Address,
     tick_usd: f64,
     start_oracle: f64,
     /// One tick inside the competitors, bp, read off their splines at the
@@ -150,22 +152,40 @@ pub struct Quoting {
     ready: bool,
 }
 
-impl Invariant for Quoting {
-    fn holds(&self) -> bool {
-        self.cap >= 0.0
-            && self.history_len <= HISTORY_MAX
-            && self.half_spread_bps.is_none_or(|half| half >= 1.0)
-            && self.markouts.holds()
-            && self.tape.holds()
-            && self.flow.count <= WALLETS_MAX
+/// A maker before its session: it quotes nothing.
+impl Default for Informed {
+    fn default() -> Self {
+        Informed {
+            scale: Scale::default(),
+            flow: Flow::default(),
+            cap: 0.0,
+            orderbook: Address::default(),
+            splines: Address::default(),
+            tick_usd: 0.0,
+            start_oracle: 0.0,
+            half_spread_bps: None,
+            tick_bps: 0.0,
+            history: [(0, 0.0); HISTORY_MAX],
+            history_head: 0,
+            history_len: 0,
+            markouts: markouts::Markouts::new(MARKOUT_SLOTS),
+            toxic_until: 0,
+            toxic_side: 0.0,
+            quoted: None,
+            requotes: 0,
+            average: None,
+            pulled: (false, false),
+            inside: false,
+            tape: tape::Tape::new(0, FLOW_WINDOW_SLOTS),
+            ready: false,
+        }
     }
 }
 
 impl Strategy for Informed {
-    type State = Quoting;
-    type Feeds = InformedFeeds;
+    type Watch = InformedWatch;
 
-    fn init(&self, session: &Session) -> (Quoting, InformedSources) {
+    fn start(&mut self, session: &Session) {
         let cap = session
             .mandate
             .universe
@@ -183,11 +203,8 @@ impl Strategy for Informed {
             _ => 0.0,
         };
         let start_oracle = session.scale.price(session.start_oracle);
-        let mut traders = AccountsSource::default();
         let flow = match (&venue, session.var("MTX_REGIME")) {
-            (Some(venue), Some(regime)) => {
-                Flow::from_regime(regime, venue, &session.symbol, &mut traders)
-            }
+            (Some(venue), Some(regime)) => Flow::from_regime(regime, venue, &session.symbol),
             _ => Err(
                 "the informed bot runs told the session's latent state (MTX_REGIME)".to_string(),
             ),
@@ -200,72 +217,77 @@ impl Strategy for Informed {
         if let Err(why) = &flow {
             log(&format!("not quoting: {why}"));
         }
-        let quoting = Quoting {
+        *self = Informed {
             scale: session.scale,
             flow: flow.unwrap_or_default(),
             cap,
+            // A session without them reads nothing there, and isn't ready.
+            orderbook: orderbook.unwrap_or_default(),
+            splines: splines.unwrap_or_default(),
             tick_usd,
             start_oracle,
-            half_spread_bps: None,
             tick_bps: if start_oracle > 0.0 {
                 tick_usd / start_oracle * 10_000.0
             } else {
                 0.0
             },
-            history: [(0, 0.0); HISTORY_MAX],
-            history_head: 0,
-            history_len: 0,
-            markouts: markouts::Markouts::new(MARKOUT_SLOTS),
-            toxic_until: 0,
-            toxic_side: 0.0,
-            quoted: None,
-            requotes: 0,
-            average: None,
-            pulled: (false, false),
-            inside: false,
             tape: tape::Tape::new(
                 market.map_or(0, |m| m.base_lots_decimals),
                 FLOW_WINDOW_SLOTS,
             ),
             ready,
+            ..Informed::default()
         };
-        let sources = InformedSources {
-            orderbook: Source::at(orderbook.unwrap_or_default()),
-            splines: Source::at(splines.unwrap_or_default()),
-            traders,
-        };
-        (quoting, sources)
     }
 
-    fn decide(
-        &self,
-        quoting: &Quoting,
-        market: &Market,
-        feeds: &InformedFeeds,
-        sheet: &mut Sheet,
-    ) -> Quoting {
-        let mut quoting = *quoting;
-        if !quoting.ready {
-            return quoting;
+    fn watch(&self, _session: &Session) -> InformedSources {
+        let mut traders = AccountsSource::default();
+        for (index, trader) in self.flow.traders.iter().enumerate() {
+            traders
+                .set(index, *trader)
+                .expect("a source holds WALLETS_MAX accounts");
         }
-        if quoting.half_spread_bps.is_none() {
-            let splines = feeds.splines.value.as_ref().ok().map(RawAccount::data);
-            match splines.map(|data| {
-                competitor_half_spread_bps(data, quoting.tick_usd, quoting.start_oracle)
-            }) {
+        InformedSources {
+            perp: VenueId::OWN,
+            orderbook: Source::at(self.orderbook),
+            splines: Source::at(self.splines),
+            traders,
+        }
+    }
+
+    fn step(&mut self, now: &Now, watched: &InformedWatch, orders: &mut Orders) {
+        if !self.ready {
+            return;
+        }
+        // The main market comes with the host's step: it is always read.
+        let Ok(perp) = watched.perp.value.as_ref() else {
+            return;
+        };
+        if self.half_spread_bps.is_none() {
+            let splines = watched.splines.value.as_ref().ok().map(RawAccount::data);
+            match splines.map(|data| competitor_half_spread_bps(data, self.tick_usd, self.start_oracle))
+            {
                 Some(Ok(half)) => {
                     log(&format!(
                         "one tick inside the competitor: {half:.3} bps; quoting a cap of {}",
-                        quoting.cap
+                        self.cap
                     ));
-                    quoting.half_spread_bps = Some(half);
+                    self.half_spread_bps = Some(half);
                 }
                 // Not read yet, or no competing quotes: wait for them.
-                Some(Err(_)) | None => return quoting,
+                Some(Err(_)) | None => return,
             }
         }
-        quoting.step(market, feeds, sheet);
-        quoting
+        self.quote(now.slot, perp, watched, orders);
+    }
+
+    fn holds(&self) -> bool {
+        self.cap >= 0.0
+            && self.history_len <= HISTORY_MAX
+            && self.half_spread_bps.is_none_or(|half| half >= 1.0)
+            && self.markouts.holds()
+            && self.tape.holds()
+            && self.flow.count <= WALLETS_MAX
     }
 }
 
@@ -275,17 +297,13 @@ fn usd(scale: &Scale, price: FinePrice) -> f64 {
     price.bits() as f64 / (1u128 << FINE_BITS) as f64 * scale.price(one_tick)
 }
 
-impl Quoting {
-    fn step(&mut self, market: &Market, feeds: &InformedFeeds, sheet: &mut Sheet) {
+impl Informed {
+    fn quote(&mut self, slot: u64, perp: &Perp, watched: &InformedWatch, orders: &mut Orders) {
         let scale = self.scale;
-        let (slot, mark, cap) = (
-            market.clock.slot,
-            usd(&scale, market.prices.oracle_precise),
-            self.cap,
-        );
+        let (mark, cap) = (usd(&scale, perp.oracle_fine), self.cap);
         let held = {
-            let magnitude = scale.base(market.account.position.magnitude());
-            if market.account.position.get() < 0 {
+            let magnitude = scale.base(perp.position.magnitude());
+            if perp.position.get() < 0 {
                 -magnitude
             } else {
                 magnitude
@@ -294,12 +312,12 @@ impl Quoting {
         if mark <= 0.0 {
             return;
         }
-        let half_spread = self.half_spread_bps.expect("decide sets it before a step");
+        let half_spread = self.half_spread_bps.expect("`step` sets it before it quotes");
         self.markouts.step(slot, held, mark);
         self.watch_toxic(slot, held);
         let toxic = slot < self.toxic_until;
-        let signal = self.flow.read(slot, &feeds.traders);
-        let orderbook = feeds.orderbook.value.as_ref().ok().map(RawAccount::data);
+        let signal = self.flow.read(slot, &watched.traders);
+        let orderbook = watched.orderbook.value.as_ref().ok().map(RawAccount::data);
         let flow = self.tape.read(orderbook, slot);
         let pull = flow_pull(&self.tape);
 
@@ -380,7 +398,7 @@ impl Quoting {
                     && !informed_buying,
             ),
         ];
-        self.requote(sheet, quotes);
+        self.requote(orders, quotes);
         self.quoted = Some((slot, bid, ask));
         self.pulled = pulled;
         self.inside = inside;
@@ -411,9 +429,9 @@ impl Quoting {
     }
 
     /// Cancel what rests and rest the wanted quotes, as the reference does.
-    fn requote(&mut self, sheet: &mut Sheet, mut quotes: [(Side, f64, f64, bool); 2]) {
-        // A sheet with room for a cancel: always, on a fresh step's sheet.
-        let _ = sheet.cancel_all();
+    fn requote(&mut self, orders: &mut Orders, mut quotes: [(Side, f64, f64, bool); 2]) {
+        // Orders with room for a cancel: always, on a fresh step's.
+        let _ = orders.cancel_all();
         if self.requotes % 2 == 1 {
             quotes.reverse();
         }
@@ -433,7 +451,7 @@ impl Quoting {
                 Side::Ask => price.ceil(),
             };
             // A refusal (no room under the cap) is a quote it doesn't show.
-            let _ = sheet.on(VenueId::OWN).rest(side, price, size);
+            let _ = orders.on(VenueId::OWN).rest(side, price, size);
         }
     }
 }
@@ -455,6 +473,8 @@ struct Flow {
     uninformed: bool,
     /// The competitor's slots between looks, when the latent states them.
     competitor_react_slots: Option<u64>,
+    /// Each wallet's trader account, where its position is read.
+    traders: [Option<Address>; WALLETS_MAX],
 }
 
 impl Flow {
@@ -462,7 +482,6 @@ impl Flow {
         regime: &str,
         venue: &PhoenixVenue,
         symbol: &str,
-        traders: &mut AccountsSource<WALLETS_MAX>,
     ) -> Result<Self, String> {
         let latent: serde_json::Value = serde_json::from_str(regime).map_err(|e| e.to_string())?;
         // A market whose takers know nothing (CBRS's) seats no informed
@@ -488,14 +507,12 @@ impl Flow {
             return Err("an informed process out of range".into());
         }
         let market = venue.market(symbol)?;
+        let mut traders = [None; WALLETS_MAX];
         for (index, wallet) in wallets.iter().enumerate() {
             let authority =
                 mtx_kit::venue::key(wallet.as_str().ok_or("a wallet that isn't text")?)?;
             // Fills name the trader account, a PDA of the authority.
-            let trader = Address(venue.trader_account(&authority).to_bytes());
-            traders
-                .set(index, Some(trader))
-                .map_err(|e| e.to_string())?;
+            traders[index] = Some(Address(venue.trader_account(&authority).to_bytes()));
         }
         let count = wallets.len();
         log(&format!(
@@ -511,6 +528,7 @@ impl Flow {
             confidence: 2.0 * hit_rate - 1.0,
             uninformed,
             competitor_react_slots: latent["competitor_react_slots"].as_u64().filter(|r| *r > 0),
+            traders,
         })
     }
 

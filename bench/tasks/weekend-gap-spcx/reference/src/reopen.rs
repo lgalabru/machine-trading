@@ -52,7 +52,7 @@ pub enum Phase {
 }
 
 /// The session's clock against the reopen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Clock {
     pub start_slot: u64,
     pub reopen_slot: u64,
@@ -153,7 +153,7 @@ impl Account {
 /// Market orders toward `target`, in slices, at most [`MAX_STEP_TRADE`] a
 /// turn: sizes to the nearest lot and limits to the tick on the order's
 /// side, as the trader rounds them.
-pub fn trade_toward(sheet: &mut Sheet, scale: &Scale, position: f64, target: f64, mid: f64) {
+pub fn trade_toward(orders: &mut Orders, scale: &Scale, position: f64, target: f64, mid: f64) {
     assert!(mid > 0.0 && target.is_finite());
     let mut left = (target - position).clamp(-MAX_STEP_TRADE, MAX_STEP_TRADE);
     let mut slices = 0;
@@ -176,7 +176,7 @@ pub fn trade_toward(sheet: &mut Sheet, scale: &Scale, position: f64, target: f64
             Side::Ask => limit.ceil(),
         };
         // A refusal (no room under the cap) is a step with less to do.
-        let _ = sheet.on(VenueId::OWN).take(side, lots, limit);
+        let _ = orders.on(VenueId::OWN).take(side, lots, limit);
         left -= size * left.signum();
         slices += 1;
         assert!(slices <= (MAX_STEP_TRADE / SLICE).ceil() as u32 + 1);

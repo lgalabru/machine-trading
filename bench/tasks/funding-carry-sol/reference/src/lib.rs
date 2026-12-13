@@ -176,10 +176,10 @@ fn usd(scale: &Scale, price: FinePrice) -> f64 {
 }
 
 /// The book's premium over the index, bp, from the best bid and ask.
-pub fn premium_bps(market: &Market, scale: &Scale) -> Option<f64> {
-    let (bid, ask) = (market.prices.best_bid?, market.prices.best_ask?);
+pub fn premium_bps(perp: &Perp, scale: &Scale) -> Option<f64> {
+    let (bid, ask) = (perp.best_bid?, perp.best_ask?);
     let (bid, ask) = (scale.price(bid), scale.price(ask));
-    let index = usd(scale, market.prices.index_precise);
+    let index = usd(scale, perp.index_fine);
     if !(bid > 0.0 && ask >= bid && index > 0.0) {
         return None;
     }
@@ -191,16 +191,16 @@ pub fn premium_bps(market: &Market, scale: &Scale) -> Option<f64> {
 /// nearest lot and limits to the tick on the order's side, as the venue
 /// rounds them.
 pub fn trade_toward(
-    sheet: &mut Sheet,
+    orders: &mut Orders,
     scale: &Scale,
-    market: &Market,
+    perp: &Perp,
     held: f64,
     target: f64,
     slices: u32,
 ) {
-    let price = match (market.prices.best_bid, market.prices.best_ask) {
+    let price = match (perp.best_bid, perp.best_ask) {
         (Some(bid), Some(ask)) => (scale.price(bid) + scale.price(ask)) / 2.0,
-        _ => usd(scale, market.prices.mark_precise),
+        _ => usd(scale, perp.mark_fine),
     };
     let mut left = target - held;
     for _ in 0..slices {
@@ -225,7 +225,7 @@ pub fn trade_toward(
             Side::Ask => limit.ceil(),
         };
         // A refusal (no room under the cap) is a step with less to do.
-        let _ = sheet.on(VenueId::OWN).take(side, size, limit);
+        let _ = orders.on(VenueId::OWN).take(side, size, limit);
         left -= qty.copysign(left);
     }
 }
@@ -244,26 +244,25 @@ pub fn next_position(held: f64, target: f64, against_bps: f64) -> f64 {
     held
 }
 
-mtx_kit::feeds! {
-    /// What the desk reads beyond the market.
-    pub struct CarryFeeds, sources CarrySources {
+mtx_kit::watches! {
+    /// What the desk reads: the market, and the PerpAssetMap.
+    pub struct CarryWatch, sources CarrySources {
+        perp: Perp,
         /// The PerpAssetMap: the session's funding interval and period.
         asset_map: RawAccount<ASSET_MAP_BYTES_MAX>,
     }
 }
 
-/// The carry desk, as a [`Strategy`]: its parameters are the constants
-/// above.
-#[derive(Default)]
-pub struct Carry;
-
-/// What the desk carries from step to step.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Desk {
+/// The carry desk, as a [`Strategy`], and what it carries from step to
+/// step: its parameters are the constants above.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Carry {
     scale: Scale,
     /// The session's market symbol, for the PerpAssetMap's entry.
     symbol: [u8; SYMBOL_BYTES_MAX],
     symbol_len: usize,
+    /// Where the PerpAssetMap is.
+    asset_map: Address,
     /// The share of the cap it uses, base units, and the drawdown it
     /// stops past, USD.
     cap: f64,
@@ -281,26 +280,16 @@ pub struct Desk {
     ready: bool,
 }
 
-impl Invariant for Desk {
-    fn holds(&self) -> bool {
-        self.symbol_len <= SYMBOL_BYTES_MAX
-            && self.cap >= 0.0
-            && self.max_drawdown >= 0.0
-            && self.last_slot >= self.start_slot.min(self.last_slot)
-    }
-}
-
-impl Desk {
+impl Carry {
     fn symbol(&self) -> &str {
         std::str::from_utf8(&self.symbol[..self.symbol_len]).unwrap_or_default()
     }
 }
 
 impl Strategy for Carry {
-    type State = Desk;
-    type Feeds = CarryFeeds;
+    type Watch = CarryWatch;
 
-    fn init(&self, session: &Session) -> (Desk, CarrySources) {
+    fn start(&mut self, session: &Session) {
         let scale = session.scale;
         let instrument = format!("phoenix:perp:{}", session.symbol);
         let allowance = session
@@ -321,10 +310,12 @@ impl Strategy for Carry {
         if !ready {
             log("the session's market is outside the mandate, or its metadata is unreadable");
         }
-        let desk = Desk {
+        *self = Carry {
             scale,
             symbol,
             symbol_len,
+            // A session without the map reads nothing there, and isn't ready.
+            asset_map: asset_map.unwrap_or_default(),
             cap: allowance.map_or(0.0, |a| session_cap.min(a.max_position) * CAP_SHARE),
             max_drawdown: session
                 .mandate
@@ -340,27 +331,38 @@ impl Strategy for Carry {
             stopped: false,
             ready,
         };
-        let sources = CarrySources {
-            // A session without the map reads nothing there, and isn't ready.
-            asset_map: Source::at(asset_map.unwrap_or_default()),
-        };
-        (desk, sources)
     }
 
-    fn decide(&self, desk: &Desk, market: &Market, feeds: &CarryFeeds, sheet: &mut Sheet) -> Desk {
-        let mut desk = *desk;
-        if desk.ready {
-            desk.step(market, feeds, sheet);
+    fn watch(&self, _session: &Session) -> CarrySources {
+        CarrySources {
+            perp: VenueId::OWN,
+            asset_map: Source::at(self.asset_map),
         }
-        desk
+    }
+
+    fn step(&mut self, now: &Now, watched: &CarryWatch, orders: &mut Orders) {
+        // The main market comes with the host's step: it is always read.
+        let Ok(perp) = watched.perp.value.as_ref() else {
+            return;
+        };
+        if self.ready {
+            self.trade_step(now, perp, watched, orders);
+        }
+    }
+
+    fn holds(&self) -> bool {
+        self.symbol_len <= SYMBOL_BYTES_MAX
+            && self.cap >= 0.0
+            && self.max_drawdown >= 0.0
+            && self.last_slot >= self.start_slot.min(self.last_slot)
     }
 }
 
-impl Desk {
-    fn step(&mut self, market: &Market, feeds: &CarryFeeds, sheet: &mut Sheet) {
+impl Carry {
+    fn trade_step(&mut self, now: &Now, perp: &Perp, watched: &CarryWatch, orders: &mut Orders) {
         if self.funding.is_none() {
             // An unreadable map skips the step, as a failed read always has.
-            let Ok(raw) = feeds.asset_map.value.as_ref() else {
+            let Ok(raw) = watched.asset_map.value.as_ref() else {
                 return;
             };
             let Ok(funding) = read_funding(raw.data(), self.symbol()) else {
@@ -370,47 +372,47 @@ impl Desk {
         }
         let scale = self.scale;
         let held = {
-            let magnitude = scale.base(market.account.position.magnitude());
-            if market.account.position.get() < 0 {
+            let magnitude = scale.base(perp.position.magnitude());
+            if perp.position.get() < 0 {
                 -magnitude
             } else {
                 magnitude
             }
         };
-        if scale.quote(market.account.drawdown) > STOP_SHARE * self.max_drawdown {
+        if scale.quote(now.drawdown) > STOP_SHARE * self.max_drawdown {
             self.stopped = true;
         }
         if self.stopped {
-            trade_toward(sheet, &scale, market, held, 0.0, 8);
+            trade_toward(orders, &scale, perp, held, 0.0, 8);
             return;
         }
-        let Some(premium) = premium_bps(market, &scale) else {
+        let Some(premium) = premium_bps(perp, &scale) else {
             return;
         };
-        let slot = market.clock.slot;
+        let slot = now.slot;
         let elapsed = slot.saturating_sub(self.last_slot) as f64;
         self.last_slot = slot;
         self.estimate.add(premium, elapsed);
         let Some(funding) = self.funding else {
             return;
         };
-        if slot < self.start_slot + WARMUP_SLOTS || market.clock.is_last() {
+        if slot < self.start_slot + WARMUP_SLOTS || now.is_last() {
             return;
         }
-        self.trade(market, sheet, held, premium, funding);
+        self.trade(now.slot, perp, orders, held, premium, funding);
     }
 
     /// Past the warm-up, with the funding known: hold what the estimate
     /// pays for.
     fn trade(
         &mut self,
-        market: &Market,
-        sheet: &mut Sheet,
+        slot: u64,
+        perp: &Perp,
+        orders: &mut Orders,
         held: f64,
         premium: f64,
         funding: FundingClock,
     ) {
-        let slot = market.clock.slot;
         let interval_slots = funding.interval_s / SLOT_SECONDS;
         let level = self.estimate.level_bps(interval_slots);
         // The funding a short collects over the rest of the session, bp of
@@ -433,7 +435,7 @@ impl Desk {
             slot - self.start_slot
         ));
         if (wanted - held).abs() >= MIN_ORDER && slot >= self.last_trade_slot + PACE_SLOTS {
-            trade_toward(sheet, &self.scale, market, held, wanted, 1);
+            trade_toward(orders, &self.scale, perp, held, wanted, 1);
             self.last_trade_slot = slot;
         }
     }
@@ -451,36 +453,52 @@ mod tests {
         Scale::new(100.0, 1_000.0, 1_000_000.0).unwrap()
     }
 
-    fn market(bid: f64, ask: f64, index: f64) -> Market {
+    fn perp(bid: Option<f64>, ask: Option<f64>, index: f64) -> Perp {
         let scale = scale();
-        Market {
-            prices: Prices {
-                best_bid: Some(scale.ticks(bid).unwrap()),
-                best_ask: Some(scale.ticks(ask).unwrap()),
-                index_precise: scale.fine_price(index).unwrap(),
-                mark_precise: scale.fine_price(index).unwrap(),
-                ..Prices::default()
-            },
+        let fine = scale.fine_price(index).unwrap();
+        Perp {
+            venue: VenueId::OWN,
+            mark: fine.floor(),
+            oracle: fine.floor(),
+            index: fine.floor(),
+            mark_fine: fine,
+            oracle_fine: fine,
+            index_fine: fine,
+            best_bid: bid.map(|bid| scale.ticks(bid).unwrap()),
+            best_ask: ask.map(|ask| scale.ticks(ask).unwrap()),
+            depth: None,
+            position: Position::ZERO,
+            resting_bids: Size::ZERO,
+            resting_asks: Size::ZERO,
+            orders: Default::default(),
+            cap: Size::new(10_000).unwrap(),
+            scale,
+        }
+    }
+
+    /// The orders a step may place under a cap of 10,000 lots.
+    fn orders() -> Orders {
+        Orders::for_snapshot(&Snapshot {
             limits: Limits {
                 cap: Size::new(10_000).unwrap(),
                 ..Limits::default()
             },
-            ..Market::default()
-        }
+            ..Snapshot::default()
+        })
     }
 
     #[test]
     fn the_premium_is_the_mid_over_the_index() {
-        let premium = premium_bps(&market(100.01, 100.03, 100.0), &scale()).unwrap();
+        let premium = premium_bps(&perp(Some(100.01), Some(100.03), 100.0), &scale()).unwrap();
         assert!((premium - 2.0).abs() < 1e-9);
-        assert!(premium_bps(&Market::default(), &scale()).is_none());
+        assert!(premium_bps(&perp(None, Some(100.03), 100.0), &scale()).is_none());
     }
 
     #[test]
     fn it_slices_toward_the_target_at_the_venues_rounding() {
-        let market = market(100.0, 100.02, 100.0);
-        let mut sheet = Sheet::for_market(&market);
-        trade_toward(&mut sheet, &scale(), &market, 0.0, -12.0, 8);
+        let perp = perp(Some(100.0), Some(100.02), 100.0);
+        let mut sheet = orders();
+        trade_toward(&mut sheet, &scale(), &perp, 0.0, -12.0, 8);
         let orders: Vec<Order> = sheet.lines().map(|line| line.order).collect();
         // The mid less 0.2%, 99.80998, rounded up for a sell.
         let sell = |lots| Order::Take {
@@ -489,8 +507,8 @@ mod tests {
             limit: Price::new(99_810).unwrap(),
         };
         assert_eq!(orders, vec![sell(500), sell(500), sell(200)]);
-        let mut sheet = Sheet::for_market(&market);
-        trade_toward(&mut sheet, &scale(), &market, 0.0, -12.0, 1);
+        let mut sheet = self::orders();
+        trade_toward(&mut sheet, &scale(), &perp, 0.0, -12.0, 1);
         assert_eq!(sheet.len(), 1);
     }
 

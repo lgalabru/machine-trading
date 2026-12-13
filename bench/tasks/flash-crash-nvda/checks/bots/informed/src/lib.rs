@@ -109,23 +109,21 @@ impl Watched {
     }
 }
 
-mtx_kit::feeds! {
-    /// What it reads beyond the market: the informed takers' trader
-    /// accounts, and the arenas their live positions are in.
-    pub struct InformedFeeds, sources InformedSources {
+mtx_kit::watches! {
+    /// What it reads: the market, the informed takers' trader accounts, and
+    /// the arenas their live positions are in.
+    pub struct InformedWatch, sources InformedSources {
+        perp: Perp,
         traders: Accounts<RawAccount<ACCOUNT_BYTES_MAX>, WALLETS_MAX>,
         trader_index: Accounts<RawAccount<ACCOUNT_BYTES_MAX>, ARENA_ACCOUNTS_MAX>,
         trader_buffer: Accounts<RawAccount<ACCOUNT_BYTES_MAX>, ARENA_ACCOUNTS_MAX>,
     }
 }
 
-/// The strategy: told the session's latent state.
-#[derive(Default)]
-pub struct Informed;
-
-/// What it carries from step to step.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Following {
+/// The strategy, told the session's latent state, and what it carries from
+/// step to step.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Informed {
     scale: Scale,
     /// How positions on the market are read: from the session's metadata.
     positions: Option<PerpPositions>,
@@ -139,126 +137,133 @@ pub struct Following {
     ready: bool,
 }
 
-impl Invariant for Following {
+impl Strategy for Informed {
+    type Watch = InformedWatch;
+
+    fn start(&mut self, session: &Session) {
+        *self = Informed {
+            scale: session.scale,
+            cap: shares(&session.scale, Position::long(session.limits.cap)),
+            window_steps: 1,
+            ..Informed::default()
+        };
+        match self.told(session) {
+            Ok(()) => self.ready = true,
+            Err(why) => log(&format!("not following: {why}")),
+        }
+    }
+
+    fn watch(&self, session: &Session) -> InformedSources {
+        let mut sources = no_sources();
+        if self.ready {
+            // `start` read the same metadata and found the arenas in bounds:
+            // a failure here is a bug, not a session to sit out.
+            sources_of(self, session, &mut sources).expect("the arenas `start` checked");
+        }
+        sources
+    }
+
+    fn step(&mut self, now: &Now, watched: &InformedWatch, orders: &mut Orders) {
+        let Some(positions) = self.positions.filter(|_| self.ready) else {
+            return;
+        };
+        // The main market comes with the host's step: it is always read.
+        let Ok(perp) = watched.perp.value.as_ref() else {
+            return;
+        };
+        let scale = self.scale;
+        let (mark, held) = (usd(&scale, perp.mark_fine), shares(&scale, perp.position));
+        if mark <= 0.0 {
+            return;
+        }
+        let halted = self.account.step(mark, held, HALT_DRAWDOWN_USD);
+        // A read that failed skips the step, as it always has.
+        if let Err(why) = self.read(positions, now.step, watched) {
+            log(&format!("step {}: {why}", now.step));
+            return;
+        }
+        let vote: f64 = self.watched.iter().flatten().map(Watched::view).sum();
+        if vote != 0.0 {
+            self.direction = vote.signum();
+        }
+        let target = if halted { 0.0 } else { self.direction * self.cap };
+        assert!(target.abs() <= self.cap);
+        toward(orders, &scale, held, target, mark);
+    }
+
     fn holds(&self) -> bool {
         self.cap >= 0.0 && [-1.0, 0.0, 1.0].contains(&self.direction) && self.account.holds()
     }
 }
 
-impl Strategy for Informed {
-    type State = Following;
-    type Feeds = InformedFeeds;
-
-    fn init(&self, session: &Session) -> (Following, InformedSources) {
-        let mut following = Following {
-            scale: session.scale,
-            positions: None,
-            cap: shares(&session.scale, Position::long(session.limits.cap)),
-            watched: [None; WALLETS_MAX],
-            window_steps: 1,
-            direction: 0.0,
-            account: Account::default(),
-            ready: false,
-        };
-        let mut sources = InformedSources {
-            traders: AccountsSource::default(),
-            trader_index: AccountsSource::default(),
-            trader_buffer: AccountsSource::default(),
-        };
-        match self.watch(session, &mut following, &mut sources) {
-            Ok(()) => following.ready = true,
-            Err(why) => log(&format!("not following: {why}")),
-        }
-        (following, sources)
-    }
-
-    fn decide(
-        &self,
-        following: &Following,
-        market: &Market,
-        feeds: &InformedFeeds,
-        sheet: &mut Sheet,
-    ) -> Following {
-        let mut following = *following;
-        let Some(positions) = following.positions.filter(|_| following.ready) else {
-            return following;
-        };
-        let scale = following.scale;
-        let (mark, held) = (
-            usd(&scale, market.prices.mark_precise),
-            shares(&scale, market.account.position),
-        );
-        if mark <= 0.0 {
-            return following;
-        }
-        let halted = following.account.step(mark, held, HALT_DRAWDOWN_USD);
-        // A read that failed skips the step, as it always has.
-        if let Err(why) = following.read(positions, market.clock.step, feeds) {
-            log(&format!("step {}: {why}", market.clock.step));
-            return following;
-        }
-        let vote: f64 = following.watched.iter().flatten().map(Watched::view).sum();
-        if vote != 0.0 {
-            following.direction = vote.signum();
-        }
-        let target = if halted {
-            0.0
-        } else {
-            following.direction * following.cap
-        };
-        assert!(target.abs() <= following.cap);
-        toward(sheet, &scale, held, target, mark);
-        following
-    }
-}
-
 impl Informed {
-    /// Who to watch and where their positions are, from what the session
+    /// Who to watch and how their positions are read, from what the session
     /// told it.
-    fn watch(
-        &self,
-        session: &Session,
-        following: &mut Following,
-        sources: &mut InformedSources,
-    ) -> Result<(), String> {
+    fn told(&mut self, session: &Session) -> Result<(), String> {
         assert!(session.slots_per_step > 0, "a step has slots");
         let regime = session
             .var("MTX_REGIME")
             .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
         let told = Told::from_regime(regime)?;
         let venue = PhoenixVenue::from_json(&session.metadata)?;
-        following.positions =
+        self.positions =
             Some(PerpPositions::of(&session.metadata, &session.symbol).map_err(|e| e.to_string())?);
         for (index, wallet) in told.wallets.iter().enumerate() {
-            let trader = venue.trader_account(wallet);
-            following.watched[index] = Some(Watched {
-                trader,
+            self.watched[index] = Some(Watched {
+                trader: venue.trader_account(wallet),
                 position: None,
                 flow: Flows::default(),
             });
-            set(&mut sources.traders, index, &trader.to_string())?;
         }
         let window_steps = told.horizon_slots.div_ceil(session.slots_per_step).max(1);
-        following.window_steps = window_steps.min(FLOWS_MAX as u64 - 1);
-        let keys = &venue.exchange().keys;
-        if keys.global_trader_index.len() > ARENA_ACCOUNTS_MAX
-            || keys.active_trader_buffer.len() > ARENA_ACCOUNTS_MAX
-        {
-            return Err("the trader arenas span more accounts than the bot reads".into());
-        }
-        for (index, key) in keys.global_trader_index.iter().enumerate() {
-            set(&mut sources.trader_index, index, key)?;
-        }
-        for (index, key) in keys.active_trader_buffer.iter().enumerate() {
-            set(&mut sources.trader_buffer, index, key)?;
-        }
+        self.window_steps = window_steps.min(FLOWS_MAX as u64 - 1);
+        // Where the accounts are, checked here so that `watch` can't fail.
+        sources_of(self, session, &mut no_sources())?;
         log(&format!(
             "watching {} informed takers, views for {} steps",
             told.wallets.len(),
-            following.window_steps
+            self.window_steps
         ));
         Ok(())
     }
+}
+
+/// The main market, and no account yet.
+fn no_sources() -> InformedSources {
+    InformedSources {
+        perp: VenueId::OWN,
+        traders: AccountsSource::default(),
+        trader_index: AccountsSource::default(),
+        trader_buffer: AccountsSource::default(),
+    }
+}
+
+/// Where the watched takers' trader accounts are, and the arenas their live
+/// positions are in, from the session's metadata.
+fn sources_of(
+    informed: &Informed,
+    session: &Session,
+    sources: &mut InformedSources,
+) -> Result<(), String> {
+    for (index, watched) in informed.watched.iter().enumerate() {
+        if let Some(watched) = watched {
+            set(&mut sources.traders, index, &watched.trader.to_string())?;
+        }
+    }
+    let venue = PhoenixVenue::from_json(&session.metadata)?;
+    let keys = &venue.exchange().keys;
+    if keys.global_trader_index.len() > ARENA_ACCOUNTS_MAX
+        || keys.active_trader_buffer.len() > ARENA_ACCOUNTS_MAX
+    {
+        return Err("the trader arenas span more accounts than the bot reads".into());
+    }
+    for (index, key) in keys.global_trader_index.iter().enumerate() {
+        set(&mut sources.trader_index, index, key)?;
+    }
+    for (index, key) in keys.active_trader_buffer.iter().enumerate() {
+        set(&mut sources.trader_buffer, index, key)?;
+    }
+    Ok(())
 }
 
 /// Point a source's `index` at the account `key` names.
@@ -271,14 +276,14 @@ fn set<const N: usize>(
     source.set(index, Some(address)).map_err(|e| e.to_string())
 }
 
-impl Following {
+impl Informed {
     /// Read every watched taker's position, and keep what each traded since
     /// the last read in its window.
     fn read(
         &mut self,
         positions: PerpPositions,
         step: u64,
-        feeds: &InformedFeeds,
+        feeds: &InformedWatch,
     ) -> Result<(), String> {
         let traders = feeds.traders.value.as_ref().map_err(|e| e.to_string())?;
         let index = arenas(&feeds.trader_index)?;
