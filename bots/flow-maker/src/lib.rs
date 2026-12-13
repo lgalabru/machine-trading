@@ -5,8 +5,8 @@
 //! On mainnet's SOL perp, the book maker's paper fills earn the half-spread
 //! (+0.7 bp) and lose about 1.6 bp to the move after them: takers who know
 //! the next tick fill it just before the price moves. Their orders come
-//! one-sided first. So this maker reads the market's trades each step
-//! (`market.tape`), and when the takers' recent volume is mostly one way
+//! one-sided first. So this maker watches the market's trades each step
+//! (its `Tape`), and when the takers' recent volume is mostly one way
 //! ([`GUARD_THRESHOLD_PPM`]) it pulls the side they are hitting (the asks
 //! when they buy) and holds it off for a few slots. The other side keeps
 //! quoting, and sheds inventory into the move.
@@ -23,15 +23,11 @@
 
 use mtx_kit::{
     making::{
-        Flow, Guard, GuardConfig, Mid, Momentum, Pull, Requote, Sizing, TouchConfig, View, place,
-        quotes, taker_flow, touch_targets,
+        Flow, Guard, GuardConfig, Mid, Momentum, Pull, Requote, Sizing, Tape, TouchConfig, View,
+        place, quotes, touch_targets,
     },
     prelude::*,
 };
-
-/// The quote's size, as a share of the position cap: two fills the same
-/// way reach it.
-const QUOTE_PARTS_OF_CAP: u64 = 2;
 
 /// The momentum window, in steps (2 slots each: about 2.4 s).
 const MOMENTUM_STEPS: usize = 3;
@@ -64,102 +60,117 @@ pub const GUARD_THRESHOLD_PPM: i64 = 600_000;
 const GUARD_VOLUME_MIN_UNITS: f64 = 1.0;
 const GUARD_HOLD_SLOTS: u64 = 8;
 
-/// The strategy.
-#[derive(Default)]
-pub struct FlowMaker;
+mtx_kit::watches! {
+    /// The main market, and its trades since the last step.
+    pub struct Booked, sources BookedSources {
+        perp: Perp,
+        tape: Tape,
+    }
+}
 
-/// What it carries from step to step.
+/// The strategy: its sizes, the mid's recent move, what it last quoted, the
+/// takers' guard, and the side pulled at the last step (to log a change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Minding {
+pub struct FlowMaker {
     sizing: Sizing,
     momentum: Momentum,
     requote: Requote,
     guard: Guard,
-    /// The side pulled at the last step, to log only a change.
     pulled: Option<Pull>,
 }
 
-impl Invariant for Minding {
-    fn holds(&self) -> bool {
-        self.sizing.size <= self.sizing.cap
-    }
-}
-
-impl Minding {
-    /// Quoting half the cap a side, pulling on at least `volume_min` of
-    /// taker volume.
-    pub fn new(cap: Size, volume_min: Size) -> Self {
-        Minding {
-            sizing: Sizing {
-                size: cap.div_floor(QUOTE_PARTS_OF_CAP),
-                cap,
-                size_min: SIZE_MIN,
-            },
+impl Default for FlowMaker {
+    fn default() -> Self {
+        FlowMaker {
+            sizing: sizing(Size::ZERO),
             momentum: Momentum::new(MOMENTUM_STEPS),
             requote: Requote::new(REQUOTE_SLOTS),
-            guard: Guard::new(GuardConfig {
-                threshold_ppm: GUARD_THRESHOLD_PPM,
-                volume_min,
-                hold_slots: GUARD_HOLD_SLOTS,
-            }),
+            guard: guard(Size::MAX),
             pulled: None,
         }
     }
 }
 
-impl Strategy for FlowMaker {
-    type State = Minding;
-    type Feeds = ();
+/// Quoting half the cap a side: two fills the same way reach it.
+fn sizing(cap: Size) -> Sizing {
+    Sizing {
+        size: cap.half(),
+        cap,
+        size_min: SIZE_MIN,
+    }
+}
 
-    fn init(&self, session: &Session) -> (Minding, ()) {
-        let minding = Minding::new(
-            session.limits.cap,
-            session
-                .scale
-                .lots(GUARD_VOLUME_MIN_UNITS, Rounding::Nearest)
-                .unwrap_or(Size::MAX),
-        );
-        log(&format!(
-            "quoting off the book, minding the takers: cap {} lots, size {} lots, pull past \
-             {GUARD_THRESHOLD_PPM} ppm of {GUARD_VOLUME_MIN_UNITS} unit over \
-             {FLOW_WINDOW_SLOTS} slots, for {GUARD_HOLD_SLOTS}",
-            minding.sizing.cap.get(),
-            minding.sizing.size.get(),
-        ));
-        (minding, ())
+/// The takers' guard, pulling on at least `volume_min` of their volume.
+fn guard(volume_min: Size) -> Guard {
+    Guard::new(GuardConfig {
+        threshold_ppm: GUARD_THRESHOLD_PPM,
+        volume_min,
+        hold_slots: GUARD_HOLD_SLOTS,
+    })
+}
+
+impl Strategy for FlowMaker {
+    type Watch = Booked;
+
+    fn watch(&self, session: &Session) -> BookedSources {
+        BookedSources {
+            perp: session.main(),
+            tape: session.main(),
+        }
     }
 
-    fn decide(&self, minding: &Minding, market: &Market, _: &(), sheet: &mut Sheet) -> Minding {
-        let mut next = *minding;
-        let prices = market.prices;
-        let (Some(best_bid), Some(best_ask)) = (prices.best_bid, prices.best_ask) else {
-            return next;
+    fn start(&mut self, session: &Session) {
+        self.sizing = sizing(session.limits.cap);
+        self.guard = guard(session.units(GUARD_VOLUME_MIN_UNITS));
+        log(&format!(
+            "quoting off the book, minding the takers: cap {}, size {}, pull past \
+             {GUARD_THRESHOLD_PPM} ppm of {GUARD_VOLUME_MIN_UNITS} unit over \
+             {FLOW_WINDOW_SLOTS} slots, for {GUARD_HOLD_SLOTS}",
+            session.scale.show(self.sizing.cap),
+            session.scale.show(self.sizing.size),
+        ));
+    }
+
+    fn step(&mut self, now: &Now, booked: &Booked, orders: &mut Orders) {
+        let Ok(perp) = &booked.perp.value else {
+            return;
+        };
+        // Quote only off a book with both sides, not crossed.
+        let (Some(best_bid), Some(best_ask)) = (perp.best_bid, perp.best_ask) else {
+            return;
         };
         let Some(mid) = Mid::of(best_bid, best_ask).filter(|_| best_ask > best_bid) else {
-            return next;
+            return;
         };
-        let held = market.account.position;
-        let slot = market.clock.slot;
         let view = View {
             best_bid,
             best_ask,
-            oracle: prices.oracle,
-            held,
-            cap: next.sizing.cap,
-            momentum_ppm: next.momentum.push(mid),
+            oracle: perp.oracle,
+            held: perp.position,
+            cap: self.sizing.cap,
+            momentum_ppm: self.momentum.push(mid),
         };
-        let flow = taker_flow(market.tape.iter(), VenueId::OWN, slot, FLOW_WINDOW_SLOTS);
-        let pull = next.guard.update(slot, flow);
-        if next.pulled != Some(pull) {
-            log_pull(slot, pull, flow);
-            next.pulled = Some(pull);
+        // No tape this step: no flow to guard against.
+        let flow = booked
+            .tape
+            .value
+            .as_ref()
+            .ok()
+            .and_then(|tape| tape.flow(now.slot, FLOW_WINDOW_SLOTS));
+        let pull = self.guard.update(now.slot, flow);
+        if self.pulled != Some(pull) {
+            log_pull(now.slot, pull, flow);
+            self.pulled = Some(pull);
         }
         let targets = touch_targets(&view, &TouchConfig::default()).without(pull);
-        let quotes = quotes(targets, held, next.sizing);
-        if next.requote.due(slot, quotes) {
-            place(sheet, quotes);
+        let quotes = quotes(targets, perp.position, self.sizing);
+        if self.requote.due(now.slot, quotes) {
+            place(orders, quotes);
         }
-        next
+    }
+
+    fn holds(&self) -> bool {
+        self.sizing.size <= self.sizing.cap
     }
 }
 

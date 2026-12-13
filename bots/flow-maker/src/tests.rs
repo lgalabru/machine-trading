@@ -1,73 +1,92 @@
-use mtx_kit::{
-    Strategy as _,
-    decide::{Account, Clock, Limits, Order, Prices, Role, TimeInForce, Trade, Window},
-};
+use mtx_kit::{Driver, Intent, Side as OrderSide, step_offline};
 use proptest::prelude::*;
 
 use super::*;
 
-/// A thousand lots a SOL and a tenth of a SOL cap: Phoenix's SOL.
-const LOTS_PER_UNIT: u64 = 1_000;
-const CAP: u64 = 100;
+/// A tenth of a SOL cap, in lots of a thousandth and ticks of a cent:
+/// Phoenix's SOL.
+const CAP: f64 = 0.1;
 
-fn ticks(count: u64) -> Price {
-    Price::new(count).unwrap()
+fn session() -> mtx_kit::Session {
+    mtx_kit::Session {
+        steps: 100,
+        slots_per_step: 2,
+        start_slot: 0,
+        end_slot: 200,
+        symbol: "SOL".into(),
+        start_mark: 70.8,
+        start_oracle: 70.8,
+        cap: CAP,
+        max_drawdown: 50.0,
+        mandate: mtx_kit::Mandate::perp("phoenix", "SOL", CAP, 50.0),
+        venue: String::new(),
+        authority: String::new(),
+        vars: Vec::new(),
+        seed: 0,
+        venues: Vec::new(),
+        reports: mtx_kit::Reports::default(),
+        applies_tx_options: false,
+    }
 }
 
-fn lots(count: u64) -> Size {
-    Size::new(count).unwrap()
+fn maker() -> Driver<FlowMaker> {
+    let scale = Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap();
+    let mut driver = Driver::with_scale(FlowMaker::default(), scale);
+    driver.start(&session()).unwrap();
+    driver
 }
 
-fn minding() -> Minding {
-    Minding::new(lots(CAP), lots(LOTS_PER_UNIT))
-}
-
-/// A taker's trade of `units` SOL.
-fn trade(slot: u64, side: Side, units: f64) -> Trade {
-    Trade {
-        venue: VenueId::OWN,
+/// A taker's trade of `units` SOL: buying if `buy`.
+fn trade(slot: u64, buy: bool, units: f64) -> mtx_kit::turns::Trade {
+    mtx_kit::turns::Trade {
+        venue: String::new(),
+        market: None,
+        side: if buy {
+            mtx_kit::core::Side::Buy
+        } else {
+            mtx_kit::core::Side::Sell
+        },
+        price: 70.8,
+        base: units,
         slot,
-        taker_side: side,
-        price: ticks(7_080),
-        size: lots((units * LOTS_PER_UNIT as f64).round() as u64),
+        taker: None,
+        maker: None,
         own: None,
     }
 }
 
-/// A book at 70.80/70.81, in ticks of a cent.
-fn market(slot: u64, tape: Vec<Trade>, held: i64) -> Market {
-    Market {
-        clock: Clock {
-            slot,
-            ..Clock::default()
+/// A host market at 70.80/70.81 with this tape on the main market.
+fn market(slot: u64, tape: Vec<mtx_kit::turns::Trade>, held: f64) -> mtx_kit::Market {
+    mtx_kit::Market {
+        slot,
+        mark: 70.8,
+        oracle: 70.8,
+        index: 70.8,
+        best_bid: Some(70.80),
+        best_ask: Some(70.81),
+        cap: CAP,
+        position: mtx_kit::Position {
+            size: held,
+            entry_usd: 70.8,
         },
-        prices: Prices {
-            best_bid: Some(ticks(7_080)),
-            best_ask: Some(ticks(7_081)),
-            oracle: ticks(7_080),
-            ..Prices::default()
-        },
-        account: Account {
-            position: Position::new(held).unwrap(),
-            ..Account::default()
-        },
-        limits: Limits {
-            cap: lots(CAP),
-            ..Limits::default()
-        },
-        tape: Window::of(tape),
-        ..Market::default()
+        venues: vec![mtx_kit::VenueView {
+            id: String::new(),
+            best_bid: Some(70.80),
+            best_ask: Some(70.81),
+            tape: Some(tape),
+            ..Default::default()
+        }],
+        ..mtx_kit::Market::default()
     }
 }
 
-/// The resting orders a step sent, after which `state` is the next state.
-fn rests(state: &mut Minding, market: &Market) -> Vec<(Side, Price, Size)> {
-    let mut sheet = Sheet::for_market(market);
-    *state = FlowMaker.decide(state, market, &(), &mut sheet);
-    sheet
-        .lines()
-        .filter_map(|line| match line.order {
-            Order::Rest { side, price, size } => Some((side, price, size)),
+/// The resting orders a step sent: (side, price, size).
+fn rests(driver: &mut Driver<FlowMaker>, market: &mtx_kit::Market) -> Vec<(OrderSide, f64, f64)> {
+    step_offline(driver, market)
+        .unwrap()
+        .into_iter()
+        .filter_map(|intent| match intent {
+            Intent::Limit { side, price, size } => Some((side, price, size)),
             _ => None,
         })
         .collect()
@@ -75,53 +94,53 @@ fn rests(state: &mut Minding, market: &Market) -> Vec<(Side, Price, Size)> {
 
 #[test]
 fn a_quiet_tape_quotes_both_sides_at_the_touch() {
-    let sent = rests(&mut minding(), &market(100, Vec::new(), 0));
+    let sent = rests(&mut maker(), &market(100, Vec::new(), 0.0));
     assert_eq!(
         sent,
-        vec![
-            (Side::Bid, ticks(7_080), lots(50)),
-            (Side::Ask, ticks(7_081), lots(50))
-        ]
+        vec![(OrderSide::Bid, 70.80, 0.05), (OrderSide::Ask, 70.81, 0.05)]
     );
 }
 
 #[test]
 fn takers_buying_pull_the_asks_and_selling_the_bids() {
-    let buying = vec![trade(98, Side::Bid, 2.0), trade(99, Side::Bid, 1.0)];
-    let sent = rests(&mut minding(), &market(100, buying, 0));
+    let buying = vec![trade(98, true, 2.0), trade(99, true, 1.0)];
+    let sent = rests(&mut maker(), &market(100, buying, 0.0));
     assert_eq!(
         sent.iter().map(|s| s.0).collect::<Vec<_>>(),
-        vec![Side::Bid]
+        vec![OrderSide::Bid]
     );
-    let selling = vec![trade(99, Side::Ask, 3.0)];
-    let sent = rests(&mut minding(), &market(100, selling, 0));
+    let selling = vec![trade(99, false, 3.0)];
+    let sent = rests(&mut maker(), &market(100, selling, 0.0));
     assert_eq!(
         sent.iter().map(|s| s.0).collect::<Vec<_>>(),
-        vec![Side::Ask]
+        vec![OrderSide::Ask]
     );
 }
 
 #[test]
 fn a_pull_holds_then_both_sides_come_back() {
-    let mut state = minding();
-    rests(&mut state, &market(100, vec![trade(99, Side::Bid, 3.0)], 0));
+    let mut driver = maker();
+    rests(&mut driver, &market(100, vec![trade(99, true, 3.0)], 0.0));
     // Still held, nothing new on the tape: no requote (targets unchanged).
-    assert!(rests(&mut state, &market(102, Vec::new(), 0)).is_empty());
-    let back = rests(&mut state, &market(100 + GUARD_HOLD_SLOTS, Vec::new(), 0));
+    assert!(rests(&mut driver, &market(102, Vec::new(), 0.0)).is_empty());
+    let back = rests(
+        &mut driver,
+        &market(100 + GUARD_HOLD_SLOTS, Vec::new(), 0.0),
+    );
     assert_eq!(back.len(), 2);
 }
 
 #[test]
 fn a_trickle_mixed_flow_or_its_own_taking_pulls_nothing() {
-    let trickle = vec![trade(99, Side::Bid, 0.2)];
-    assert_eq!(rests(&mut minding(), &market(100, trickle, 0)).len(), 2);
-    let mixed = vec![trade(98, Side::Bid, 2.0), trade(99, Side::Ask, 1.5)];
-    assert_eq!(rests(&mut minding(), &market(100, mixed, 0)).len(), 2);
-    let mine = Trade {
-        own: Some(Role::Taker),
-        ..trade(99, Side::Bid, 3.0)
+    let trickle = vec![trade(99, true, 0.2)];
+    assert_eq!(rests(&mut maker(), &market(100, trickle, 0.0)).len(), 2);
+    let mixed = vec![trade(98, true, 2.0), trade(99, false, 1.5)];
+    assert_eq!(rests(&mut maker(), &market(100, mixed, 0.0)).len(), 2);
+    let mine = mtx_kit::turns::Trade {
+        own: Some(mtx_kit::turns::Role::Taker),
+        ..trade(99, true, 3.0)
     };
-    assert_eq!(rests(&mut minding(), &market(100, vec![mine], 0)).len(), 2);
+    assert_eq!(rests(&mut maker(), &market(100, vec![mine], 0.0)).len(), 2);
 }
 
 proptest! {
@@ -130,28 +149,22 @@ proptest! {
     #[test]
     fn it_never_crosses_takes_or_overfills(
         trades in prop::collection::vec((90u64..101, any::<bool>(), 0.001f64..20.0), 0..30),
-        held in -120i64..120,
+        held_lots in -120i64..120,
     ) {
-        let tape = trades
-            .into_iter()
-            .map(|(slot, buy, units)| trade(slot, if buy { Side::Bid } else { Side::Ask }, units))
-            .collect();
-        let market = market(100, tape, held);
-        let mut sheet = Sheet::for_market(&market);
-        FlowMaker.decide(&minding(), &market, &(), &mut sheet);
-        for line in sheet.lines() {
-            match line.order {
-                Order::Rest { side: Side::Bid, price, size } => {
-                    prop_assert_eq!(line.options.time_in_force, TimeInForce::PostOnly);
-                    prop_assert!(price < ticks(7_081));
-                    prop_assert!(held + size.get() as i64 <= CAP as i64);
+        let tape = trades.into_iter().map(|(slot, buy, units)| trade(slot, buy, (units * 1_000.0).round() / 1_000.0)).collect();
+        let held = held_lots as f64 / 1_000.0;
+        let mut driver = maker();
+        for intent in step_offline(&mut driver, &market(100, tape, held)).unwrap() {
+            match intent {
+                Intent::Limit { side: OrderSide::Bid, price, size } => {
+                    prop_assert!(price < 70.81 - 1e-9);
+                    prop_assert!(held + size <= CAP + 1e-9);
                 }
-                Order::Rest { side: Side::Ask, price, size } => {
-                    prop_assert_eq!(line.options.time_in_force, TimeInForce::PostOnly);
-                    prop_assert!(price > ticks(7_080));
-                    prop_assert!(held - size.get() as i64 >= -(CAP as i64));
+                Intent::Limit { side: OrderSide::Ask, price, size } => {
+                    prop_assert!(price > 70.80 + 1e-9);
+                    prop_assert!(held - size >= -CAP - 1e-9);
                 }
-                Order::CancelAll => {}
+                Intent::CancelAll => {}
                 other => prop_assert!(false, "it sent {other:?}"),
             }
         }

@@ -34,10 +34,6 @@ use mtx_kit::{
     prelude::*,
 };
 
-/// The quote's size, as a share of the position cap: two fills the same
-/// way reach it.
-const QUOTE_PARTS_OF_CAP: u64 = 2;
-
 /// The momentum window, in steps (2 slots each: about 2.4 s).
 const MOMENTUM_STEPS: usize = 3;
 
@@ -52,78 +48,70 @@ const SIZE_MIN: Size = match Size::new(1) {
     Err(_) => panic!("one lot is in range"),
 };
 
-/// The strategy.
-#[derive(Default)]
-pub struct BookMaker;
-
-/// What it carries from step to step: its sizes, the mid's recent move and
-/// what it last quoted.
+/// The strategy: its sizes, the mid's recent move and what it last quoted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Quoting {
+pub struct BookMaker {
     sizing: Sizing,
     momentum: Momentum,
     requote: Requote,
 }
 
-impl Invariant for Quoting {
-    fn holds(&self) -> bool {
-        self.sizing.size <= self.sizing.cap
-    }
-}
-
-impl Quoting {
-    /// Quoting half the cap a side.
-    pub fn new(cap: Size) -> Self {
-        Quoting {
-            sizing: Sizing {
-                size: cap.div_floor(QUOTE_PARTS_OF_CAP),
-                cap,
-                size_min: SIZE_MIN,
-            },
+impl Default for BookMaker {
+    fn default() -> Self {
+        BookMaker {
+            sizing: sizing(Size::ZERO),
             momentum: Momentum::new(MOMENTUM_STEPS),
             requote: Requote::new(REQUOTE_SLOTS),
         }
     }
 }
 
-impl Strategy for BookMaker {
-    type State = Quoting;
-    type Feeds = ();
+/// Quoting half the cap a side: two fills the same way reach it.
+fn sizing(cap: Size) -> Sizing {
+    Sizing {
+        size: cap.half(),
+        cap,
+        size_min: SIZE_MIN,
+    }
+}
 
-    fn init(&self, session: &Session) -> (Quoting, ()) {
-        let quoting = Quoting::new(session.limits.cap);
+impl Strategy for BookMaker {
+    type Watch = Perp;
+
+    fn start(&mut self, session: &Session) {
+        self.sizing = sizing(session.limits.cap);
         log(&format!(
-            "quoting off the book: cap {} lots, quote size {} lots",
-            quoting.sizing.cap.get(),
-            quoting.sizing.size.get()
+            "quoting off the book: cap {}, quote size {}",
+            session.scale.show(self.sizing.cap),
+            session.scale.show(self.sizing.size)
         ));
-        (quoting, ())
     }
 
-    fn decide(&self, quoting: &Quoting, market: &Market, _: &(), sheet: &mut Sheet) -> Quoting {
-        let mut next = *quoting;
-        let (Some(best_bid), Some(best_ask)) = (market.prices.best_bid, market.prices.best_ask)
-        else {
-            return next;
+    fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+        // Quote only off a book with both sides, not crossed.
+        let (Some(best_bid), Some(best_ask)) = (perp.best_bid, perp.best_ask) else {
+            return;
         };
         let Some(mid) = Mid::of(best_bid, best_ask).filter(|_| best_ask > best_bid) else {
-            return next;
+            return;
         };
-        let held = market.account.position;
         let view = View {
             best_bid,
             best_ask,
-            oracle: market.prices.oracle,
-            held,
-            cap: next.sizing.cap,
-            momentum_ppm: next.momentum.push(mid),
+            oracle: perp.oracle,
+            held: perp.position,
+            cap: self.sizing.cap,
+            momentum_ppm: self.momentum.push(mid),
         };
         let targets = touch_targets(&view, &TouchConfig::default());
-        let quotes = quotes(targets, held, next.sizing);
-        if next.requote.due(market.clock.slot, quotes) {
-            place(sheet, quotes);
+        let quotes = quotes(targets, perp.position, self.sizing);
+        if self.requote.due(now.slot, quotes) {
+            place(orders, quotes);
         }
-        next
+    }
+
+    fn holds(&self) -> bool {
+        self.sizing.size <= self.sizing.cap
     }
 }
 

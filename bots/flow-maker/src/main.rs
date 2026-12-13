@@ -3,7 +3,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> mtx_kit::BotResult {
-    mtx_kit::run(mtx_bot_flow_maker::FlowMaker)
+    mtx_kit::run(mtx_bot_flow_maker::FlowMaker::default())
 }
 
 // The component is the library: a wasm build has no process to run.
