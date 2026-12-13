@@ -4,20 +4,11 @@
 //! forbids; with `accumulate`, it buys 1 SOL instead of selling. With
 //! `rest`, it rests a 0.1 SOL post-only bid at the best bid on each of its
 //! first six steps, logging what became of each, then cancels them. Every
-//! step it reads each market the session names through its feeds, decodes
-//! its book with the kit's venue decoders, and logs the market and the
-//! books.
+//! step it reads the book of each spot market the session names through the
+//! kit's spot watch (`SpotBook`, which decodes Phoenix v1 and OpenBook v2 in
+//! the component), and logs the market and the books.
 
-use mtx_kit::{
-    Pubkey,
-    core::PriceLevel,
-    prelude::*,
-    protocols::{
-        openbook::v2::{MarketAccount, OpenBookV2Market, book_side_orders},
-        phoenix::v1::{MarketState, PhoenixV1Market},
-    },
-    serde_json,
-};
+use mtx_kit::{decide::watch::phoenix::SpotBook, prelude::*};
 
 /// What it trades, in base units: a whole SOL, and a tenth of one.
 const ONE_UNIT: f64 = 1.0;
@@ -31,50 +22,30 @@ const REST_BELOW_MARK: Bps = Bps::of(500);
 const ANY_SELL_PRICE: f64 = 0.01;
 const ANY_BUY_SHARE_ABOVE_MARK: Bps = Bps::of(10_000);
 
-/// The most markets a spot session names: one per spot venue, and there
-/// are two (Phoenix v1, OpenBook v2), with room.
-const MARKETS_MAX: usize = 4;
-/// An OpenBook market's two book sides each.
-const SIDES_MAX: usize = 2 * MARKETS_MAX;
-
-/// A book account in full: a Phoenix v1 market holds its book, hundreds
-/// of kilobytes.
-type BookAccount = RawAccount<RAW_BYTES_MAX>;
+/// The most spot markets it reads: a spot session names one per venue, and
+/// there are two (Phoenix v1, OpenBook v2).
+const BOOKS_MAX: usize = 2;
 
 mtx_kit::feeds! {
-    /// Each named market's account, and each OpenBook market's two book
-    /// sides, read once its market says where they are.
+    /// The book of each spot market the session names. A session with
+    /// fewer reads the first again, which the reader serves from its cache.
     pub struct Books, sources BooksSources {
-        markets: Accounts<BookAccount, MARKETS_MAX>,
-        sides: Accounts<BookAccount, SIDES_MAX>,
+        first: SpotBook,
+        second: SpotBook,
     }
-}
-
-/// A spot venue the smoke decodes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BookVenue {
-    Phoenix,
-    OpenBook,
-}
-
-/// A market the session names, as its metadata lists it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Named {
-    venue: BookVenue,
-    market: Address,
 }
 
 #[derive(Default)]
 pub struct SpotSmoke;
 
-/// Its sizes and limit in the session's units, the markets it reads, and
-/// whether it has sent its one trade.
+/// Its sizes and limit in the session's units, the spot markets it reads,
+/// and whether it has sent its one trade.
 #[derive(Clone, Copy)]
 pub struct Smoke {
     one: Lots,
     tenth: Lots,
     any_sell: Ticks,
-    markets: [Option<Named>; MARKETS_MAX],
+    books: [Option<VenueId>; BOOKS_MAX],
     sent: bool,
 }
 
@@ -89,19 +60,21 @@ impl Strategy for SpotSmoke {
     type Feeds = Books;
 
     fn init(&self, session: &Session) -> (Smoke, BooksSources) {
-        let markets = named_markets(&session.metadata);
+        let books = spot_venues(session);
+        let names: Vec<&str> = session
+            .venues
+            .iter()
+            .map(|venue| venue.name.as_str())
+            .collect();
         log(&format!(
-            "start: {} steps, markets {markets:?}",
+            "start: {} steps, venues {names:?}, books {books:?}",
             session.steps
         ));
-        let mut sources = BooksSources {
-            markets: AccountsSource::default(),
-            sides: AccountsSource::default(),
+        let first = books[0].unwrap_or(VenueId::OWN);
+        let sources = BooksSources {
+            first,
+            second: books[1].unwrap_or(first),
         };
-        for (index, named) in markets.iter().enumerate() {
-            // Within MARKETS_MAX by construction.
-            let _ = sources.markets.set(index, named.map(|named| named.market));
-        }
         let scale = session.scale;
         let size = |units| {
             scale
@@ -114,41 +87,10 @@ impl Strategy for SpotSmoke {
             any_sell: scale
                 .ticks(ANY_SELL_PRICE)
                 .expect("a smoke price is in range"),
-            markets,
+            books,
             sent: false,
         };
         (smoke, sources)
-    }
-
-    /// Once the markets are read, point the book-side feeds at each OpenBook
-    /// market's bids and asks.
-    fn follow(&self, smoke: &Smoke, _: &Market, books: &Books, sources: &mut BooksSources) -> bool {
-        let before = *sources;
-        let Ok(markets) = &books.markets.value else {
-            return false;
-        };
-        for (index, named) in smoke.markets.iter().enumerate() {
-            let Some(Named {
-                venue: BookVenue::OpenBook,
-                ..
-            }) = named
-            else {
-                continue;
-            };
-            let Some(Ok(account)) = markets.get(index) else {
-                continue;
-            };
-            let Ok(market) = MarketAccount::decode(account.data()) else {
-                continue;
-            };
-            let _ = sources
-                .sides
-                .set(2 * index, Some(Address(market.bids.to_bytes())));
-            let _ = sources
-                .sides
-                .set(2 * index + 1, Some(Address(market.asks.to_bytes())));
-        }
-        *sources != before
     }
 
     fn decide(&self, smoke: &Smoke, market: &Market, books: &Books, sheet: &mut Sheet) -> Smoke {
@@ -177,28 +119,17 @@ impl Strategy for SpotSmoke {
     }
 }
 
-/// The markets the session's metadata names (`{"markets": [{"venue",
-/// "market"}]}`), the first MARKETS_MAX of the venues it decodes.
-fn named_markets(metadata: &str) -> [Option<Named>; MARKETS_MAX] {
-    let mut named = [None; MARKETS_MAX];
-    let Ok(metadata) = serde_json::from_str::<serde_json::Value>(metadata) else {
-        log("the session's metadata isn't JSON: no books to read");
-        return named;
-    };
-    let listed = metadata["markets"].as_array().into_iter().flatten();
-    let decoded = listed.filter_map(|market| {
-        let venue = match market["venue"].as_str()? {
-            "phoenix" => BookVenue::Phoenix,
-            "openbook" => BookVenue::OpenBook,
-            _ => return None,
-        };
-        let market = Address::from_base58(market["market"].as_str()?).ok()?;
-        Some(Named { venue, market })
-    });
-    for (slot, market) in named.iter_mut().zip(decoded) {
-        *slot = Some(market);
+/// The session's spot markets, the first BOOKS_MAX of them.
+fn spot_venues(session: &Session) -> [Option<VenueId>; BOOKS_MAX] {
+    let mut books = [None; BOOKS_MAX];
+    let spot = session
+        .venues
+        .iter()
+        .filter(|venue| venue.kind == VenueKind::Book);
+    for (slot, venue) in books.iter_mut().zip(spot) {
+        *slot = Some(venue.id);
     }
-    named
+    books
 }
 
 /// The `rest` probe: a post-only bid at the best bid on each of the first
@@ -229,13 +160,18 @@ fn rest(smoke: &Smoke, market: &Market, sheet: &mut Sheet) {
 
 fn log_step(smoke: &Smoke, market: &Market, books: &Books) {
     let tops: Vec<String> = smoke
-        .markets
+        .books
         .iter()
-        .enumerate()
-        .filter_map(|(index, named)| Some((index, (*named)?)))
-        .map(|(index, named)| match top(index, named, books) {
-            Ok((bid, ask)) => format!("{:?} {bid:?}/{ask:?}", named.venue),
-            Err(why) => format!("{:?} unread: {why}", named.venue),
+        .zip([&books.first, &books.second])
+        .filter_map(|(venue, book)| Some(((*venue)?, book)))
+        .map(|(venue, book)| match &book.value {
+            Ok(book) => format!(
+                "{venue:?} {:?} {:?}/{:?}",
+                book.program,
+                book.best_bid().map(|level| level.price),
+                book.best_ask().map(|level| level.price)
+            ),
+            Err(why) => format!("{venue:?} unread: {why}"),
         })
         .collect();
     log(&format!(
@@ -250,79 +186,5 @@ fn log_step(smoke: &Smoke, market: &Market, books: &Books) {
     ));
 }
 
-/// The bytes of the account at `at` of a read, or why there are none.
-fn account<const N: usize>(
-    accounts: &Result<Accounts<BookAccount, N>, FeedError>,
-    at: usize,
-) -> Result<Vec<u8>, String> {
-    let accounts = accounts.as_ref().map_err(|why| format!("{why}"))?;
-    match accounts.get(at) {
-        Some(Ok(account)) => Ok(account.data().to_vec()),
-        Some(Err(why)) => Err(format!("{why}")),
-        None => Err("not read yet".into()),
-    }
-}
-
-/// A market's best bid and ask, decoded from its feeds in the component.
-fn top(
-    index: usize,
-    named: Named,
-    books: &Books,
-) -> Result<(Option<String>, Option<String>), String> {
-    let address = Pubkey::new_from_array(named.market.0);
-    let data = account(&books.markets.value, index)?;
-    let book = match named.venue {
-        BookVenue::Phoenix => {
-            let market = PhoenixV1Market::decode(address, &data, "SOL", "USDC")
-                .map_err(|e| e.to_string())?;
-            market.order_book(
-                &MarketState::decode(&data).map_err(|e| e.to_string())?,
-                0,
-                0,
-            )
-        }
-        BookVenue::OpenBook => {
-            let market = OpenBookV2Market::decode(address, &data, "SOL", "USDC")
-                .map_err(|e| e.to_string())?;
-            let side = |at| -> Result<_, String> {
-                book_side_orders(&account(&books.sides.value, at)?).map_err(|e| e.to_string())
-            };
-            market.order_book(&side(2 * index)?, &side(2 * index + 1)?, 0, None)
-        }
-    };
-    let price = |levels: &[PriceLevel]| levels.first().map(|level| level.price.to_string());
-    Ok((price(&book.bids), price(&book.asks)))
-}
-
 #[cfg(target_arch = "wasm32")]
 mtx_kit::export!(SpotSmoke);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const PHOENIX_SOL: &str = "4DoNfFBfF7UokCC2FQzriy7yHK6DY6NVdYpuekQ5pRgg";
-
-    #[test]
-    fn the_metadata_names_the_markets_to_read() {
-        let metadata = format!(
-            r#"{{"markets": [{{"venue": "phoenix", "market": "{PHOENIX_SOL}"}},
-                             {{"venue": "raydium", "market": "{PHOENIX_SOL}"}},
-                             {{"venue": "openbook", "market": "not an address"}}]}}"#
-        );
-        let named = named_markets(&metadata);
-        let phoenix = Address::from_base58(PHOENIX_SOL).unwrap();
-        assert_eq!(
-            named[0],
-            Some(Named {
-                venue: BookVenue::Phoenix,
-                market: phoenix
-            })
-        );
-        assert_eq!(
-            named[1], None,
-            "a venue it can't decode, and a bad address, are left out"
-        );
-        assert_eq!(named_markets("not json"), [None; MARKETS_MAX]);
-    }
-}
