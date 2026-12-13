@@ -26,75 +26,92 @@ research evidence. Neither authorizes live funds or proves a held-out score.
 
 ## The strategy interface
 
-A strategy is a pure step over exact units, and the sheet it fills keeps the
-mandate as each line is added (`mtx_kit::Strategy`,
-[`decide`](../../crates/kit/src/decide/mod.rs)):
+A strategy is a struct that is its own state. It watches the venues it
+trades and fills in the step's orders, which keep the mandate as each line
+is added (`mtx_kit::Strategy`, [`decide`](../../crates/kit/src/decide/mod.rs)):
 
 ```rust
-trait Strategy {
-    type State: Copy + Invariant;   // fixed size, no heap; holds() after every step
-    type Feeds: Feeds;              // feeds! struct, or ()
-    fn init(&self, session: &Session) -> (Self::State, <Self::Feeds as Feeds>::Sources);
-    fn decide(&self, state: &Self::State, market: &Market, feeds: &Self::Feeds, sheet: &mut Sheet) -> Self::State;
-    fn end(&self, state: &Self::State, last: Option<&Market>) {}
+#[derive(Clone, Copy, Default)]
+struct BuyTheDip { start: Price }
+
+impl Strategy for BuyTheDip {
+    type Watch = Perp;                       // the session's main market, by default
+    fn start(&mut self, session: &Session) { self.start = session.start_mark; }
+    fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+        if perp.flat() && perp.mark.below(self.start, pct(1)) {
+            orders.target(perp.cap.half());
+        } else if perp.long() && perp.mark >= self.start {
+            orders.target(Position::FLAT);
+        }
+    }
 }
+mtx_kit::export!(BuyTheDip);
 ```
 
-- **Exact units.** Quantities are `Size`, prices `Price`, money `Money`,
-  shares `Bps` and ratios `Fraction` (Q32.32), each a bounded type of its
-  own, so no sum of a sheet's lines overflows an `i128` and mixing units is
-  a compile error. A Phoenix perp's lots and ticks come from the venue's
-  metadata; pools and lending reserves use `Scale::POOL`: a billionth of a
-  token per lot and atom (exact for every SPL token) and a billionth of the
-  quote asset per tick.
-- **Plain values.** `Market` holds every venue of the session (book, open
-  orders, liquidity and lending positions, position and cap), the tape,
-  fills, order statuses, requests for quotes, fees, the trigger and pending
-  intents, each list a fixed-capacity `Window` that counts what it drops.
-  `Session` is read once by `init` and may hold names; `init` resolves them
-  into `VenueId`s the state keeps.
-- **A sheet that keeps the mandate.** Every line is cut to its venue's cap
-  (and a reduce-only line to flat) as it is added, and what a method returns
-  is what will be sent. An atomic group lands whole or leaves the sheet as
-  it was. Raw transactions are bounded values. A refused line leaves the
-  sheet unchanged, so `decide` cannot fail: a refusal is a step with less to
-  do.
-- **Watches instead of reads.** A strategy declares what it watches with
-  `feeds!`: a struct whose field types name a kind of watch (a pool ready to
-  quote, a lending reserve and its obligations, a market's recent traders,
-  the clock, an account's bytes) and whose sources name the venue or the
-  address. How a kind is read belongs to the kit, not the strategy: a
+- **The struct is the state.** The host keeps it between steps, copies it in,
+  and keeps what `step` leaves; `holds` says what must hold of it and is
+  checked after every step. It is a plain `Copy` value, so a session replays
+  exactly and a proof of one step ranges over every value of it.
+- **Everything about a venue is watched.** `type Watch` names what the
+  strategy reads: a `Perp` (mark, oracle and index, also finer than a tick,
+  the book, the account's position, resting orders and cap there), any
+  `Venue`, a pool, a lending reserve, a market's traders, or several in a
+  `watches!` struct. With no `watch` method a strategy watches the session's
+  main market. How a kind is read belongs to the kit, not the strategy: a
   `Feed` reads through a `Reader`, as many reads as it needs, one depending
   on the last (a pool reads its state, then the tick arrays around its
   price), bounded per step (`READ_CALLS_MAX`, `READ_ACCOUNTS_MAX`), cached,
-  with the accounts known up front fetched in one batch. Each field gets a
-  `Reading` with its slot, or why there is none. The venues' watches live in
+  with the accounts known up front fetched in one batch; `Perp` and `Venue`
+  read what the host already has and cost no call. A `watches!` struct hands
+  each field a `Reading` with its slot, or why there is none; a single watch
+  that can't be read skips the step. The venues' watches live in
   `decide::watch`, written once and tested against `FakeHost`; an operator
   adds a kind by implementing `Feed`.
+- **`Now` is only the step:** where the session is (step, steps left, slot,
+  time), the account's P&L and drawdown, what became of the last orders
+  (sends with their reasons, fills), and the step's events (the trigger,
+  pending intents, requests for quotes). Nothing venue-specific.
+- **Exact units with human names.** `Size` and `Position` count the venue's
+  lots, `Price` its ticks (`FinePrice` finer, for signals), `Money` the
+  quote asset's smallest unit, `Bps` a share (`pct`, `bps`), `Fraction` a
+  ratio in Q32.32. Each is bounded, so no sum of a step's lines overflows an
+  `i128`, and mixing them is a compile error; they print in the venue's own
+  units (`perp.show_price`). A Phoenix perp's lots and ticks come from the
+  venue's metadata; pools and lending reserves use `Scale::POOL`: a
+  billionth of a token per lot and atom (exact for every SPL token) and a
+  billionth of the quote asset per tick.
+- **Orders keep the mandate.** Every line is cut to its venue's cap (and a
+  reduce-only one to flat) as it is added, and what a method returns
+  (`Placed`) is what will be sent. A refused line adds nothing and is logged,
+  so a strategy can ignore the outcome or `checked()` it. An atomic group
+  lands whole or leaves the orders as they were: a refused line refuses it.
+  Raw transactions are bounded values.
 
-The hosts don't change: `Driver` converts the host's floats to exact units
-at the edge, rounding toward the mandate (caps down, what rests or was lost
-up) and refusing a value that isn't a finite number in range, then converts
-the sheet back to the host's orders. The host's planner stays behind it as a
-second check; it has nothing to cut. `export!(MyStrategy)` builds the
-component, `run(MyStrategy)` the process. `Strategy` is the only way the
-kit offers to trade: the probes that test the host itself (the benchmark's
-checks, one of which pushes past the cap to see the audit catch it, and the
-infrastructure probes that send their own transactions) implement
-`probe::HostProbe` behind the opt-in `host-probe` feature, which a component
-can't export.
+The hosts don't change: `Driver` converts the host's floats at the edge,
+rounding toward the mandate (caps down, what rests or was lost up) and
+refusing a value that isn't a finite number in range, reads the watch,
+steps a copy of the strategy, and converts its orders back to the host's.
+The host's planner stays behind it as a second check; it has nothing to cut.
+`export!(MyStrategy)` builds the component, `run(MyStrategy)` the process.
+`Strategy` is the only way the kit offers to trade: the probes that test the
+host itself (the benchmark's checks, one of which pushes past the cap to
+see the audit catch it, and the infrastructure probes that send their own
+transactions) implement `probe::HostProbe` behind the opt-in `host-probe`
+feature, which a component can't export.
 
 This replaced, on 2026-12-13, a float interface: `step(&mut self, &Market,
-&mut Orders)` over base units in `f64`, with the planner cutting the sheet
+&mut Orders)` over base units in `f64`, with the planner cutting the orders
 after the call. Kani found that design's one bug (a target's slice could
 round past the cap) and could not prove its cap at all, because a bound on
 accumulated float rounding is what a SAT solver handles worst; in lots the
 same proofs finish in seconds ([RFD 0009](../rfd/0009-proving-strategy-invariants.md)).
-Purity, fixed sizes and declared watches are what make a strategy's own step
-provable, replayable byte for byte, and auditable before it reads anything.
-An intermediate design had strategies compute their own follow-up reads
-(`resubscribe`, `follow`); it put each venue's reading in every strategy that
-used it, so the reading moved into the watch types.
+Two intermediate shapes were tried and dropped the same day. A pure
+`decide(&State, &Market, &Feeds, &mut Sheet) -> State` with separate
+`State` and `Feeds` types and the main market's prices in `Market` was
+correct but hard to read; and strategies computing their own follow-up reads
+(`resubscribe`, `follow`) put each venue's reading in every strategy that
+used it. The struct-as-state step and kit-owned watches keep the same
+guarantees with less to learn.
 
 ## Component interface compatibility
 
@@ -779,7 +796,7 @@ build with a route, a sender and a source.
 A strategy on pools quotes three times in a step: its desk reads every pool
 for the trigger and the paper wallet, its component reads the pools and their
 tick arrays to choose a route (the kit's `Pool` watch, through the feeds'
-reader, before `decide`), and each seat re-reads the pool to check the
+reader, before `step`), and each seat re-reads the pool to check the
 component's limit and build the swap. These reads must see the same chain
 state, or a move the desk saw becomes a spread the seat refuses, or worse,
 signs.
@@ -927,9 +944,11 @@ Independent ledger files do not coordinate a shared payer across machines.
 
 ## Verification
 
-Strategy interface: `cargo test -p mtx-kit --lib decide` covers each line
-cut to its venue's cap and reduce-only lines to flat, a refused line leaving
-the sheet as it was, targets paced, sliced, banded and held to their tape
+Strategy interface: `cargo test -p mtx-kit --lib decide` covers a
+struct-as-state strategy run through the driver (the tutorial's dip buyer,
+the state kept between steps, a watch that can't be read skipping the step),
+each line cut to its venue's cap and reduce-only lines to flat, a refused
+line leaving the orders as they were and logged, targets paced, sliced, banded and held to their tape
 share, atomic groups landing whole or not at all, bounded raw transactions,
 the host's market and orders crossing the edge (venues, requests for quotes,
 caps from the mandate), conversions rounding toward the mandate, feeds
@@ -937,7 +956,7 @@ read through a bounded, cached reader with each failure named, and each
 watch in `decide::watch` (pools, lending, Phoenix) against `FakeHost` with
 the kit's mainnet fixtures, matching each program's own quote or decoder. `cargo kani -p mtx-kit
 --no-default-features` states the sheet's cap, reduce-only and target
-promises over every own market and any three lines, and the fractions'
+promises over every main market and any three lines, and the fractions'
 rounding; RFD 0009 records which finish and in how long.
 
 Test component traps and resource limits; composed holds and refused resumes;

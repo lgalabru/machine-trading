@@ -6,7 +6,7 @@ Authors: opus · Started: 2026-12-13
 ## Problem
 
 [ADR 0003](../adr/0003-strategy-lifecycle.md#the-strategy-interface) makes a
-strategy a pure step: its reads are declared as watches, which the kit reads
+strategy a struct that steps over what it watches: its reads are declared as watches, which the kit reads
 before `decide`, and its orders go through a capped sheet. Purity is still a
 convention. The component world (`mtx:strategy@0.5.0`) imports `rpc`, so a
 strategy can read the chain from inside `decide`, outside anything it
@@ -18,7 +18,7 @@ checks catch what they do with it.
 
 A new world for strategy components without the `rpc` and raw `send`
 imports. The host runs the feeds' reads itself: the component exports what
-it watches (its sources, as `init` returns them) and receives the readings
+it watches (its sources, as `watch` returns them) and receives the readings
 with the market, so the reads `Driver` makes inside the component today move
 to the host, unchanged in what they read and bounded the same way
 (`READ_CALLS_MAX`, `READ_ACCOUNTS_MAX`). A component then can't read anything
