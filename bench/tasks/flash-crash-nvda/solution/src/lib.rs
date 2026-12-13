@@ -145,8 +145,7 @@ impl<const N: usize> Ring<N> {
 /// the constants above.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Reference {
-    /// The perp it trades, and its units.
-    nvda: VenueId,
+    /// The units of the perp it trades.
     scale: Scale,
     cap: f64,
     start_mark: f64,
@@ -170,11 +169,10 @@ pub struct Reference {
 impl Strategy for Reference {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
         let nvda = session.perp(MARKET)?;
         let scale = nvda.scale;
         *self = Reference {
-            nvda: nvda.id,
             scale,
             cap: shares(&scale, Position::long(nvda.cap)),
             start_mark: scale.price(nvda.mark_at_start()?),
@@ -187,8 +185,8 @@ impl Strategy for Reference {
         Ok(nvda.id)
     }
 
-    fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
-        self.trade(perp, orders);
+    fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
+        self.trade(perp, intents);
     }
 
     fn holds(&self) -> bool {
@@ -203,12 +201,9 @@ impl Strategy for Reference {
 }
 
 impl Reference {
-    fn trade(&mut self, perp: &Perp, orders: &mut Orders) {
+    fn trade(&mut self, perp: &Perp, intents: &mut Intents) {
         let scale = self.scale;
-        let (mark, held) = (
-            usd(&scale, perp.mark_fine),
-            shares(&scale, perp.position),
-        );
+        let (mark, held) = (usd(&scale, perp.mark_fine), shares(&scale, perp.position));
         if mark <= 0.0 {
             return;
         }
@@ -235,7 +230,7 @@ impl Reference {
         if (target - held).abs() >= 1.0 {
             self.since_own_trade = 0;
         }
-        toward(orders, self.nvda, &scale, held, target, mark);
+        toward(intents, perp.venue, &scale, held, target, mark);
     }
 
     /// The tape, read off the book: how far net taking walked the book's
@@ -373,12 +368,12 @@ mod tests {
             },
             ..Snapshot::default()
         };
-        let mut orders = Orders::for_snapshot(&market);
+        let mut intents = Intents::for_snapshot(&market);
         // The snapshot's own market, first.
-        let nvda = VenueId::new(0).expect("a session's first market");
-        toward(&mut orders, nvda, &scale, 0.0, 70.0, 160.0);
-        let sizes: Vec<Order> = orders.lines().map(|line| line.order).collect();
-        let take = |lots| Order::Take {
+        let nvda = PerpId::unchecked(VenueId::new(0).expect("a session's first market"));
+        toward(&mut intents, nvda, &scale, 0.0, 70.0, 160.0);
+        let sizes: Vec<Intent> = intents.lines().map(|line| line.intent).collect();
+        let take = |lots| Intent::Take {
             side: Side::Bid,
             size: Size::new(lots).unwrap(),
             limit: Price::new(16_320).unwrap(),

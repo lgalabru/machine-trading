@@ -127,8 +127,7 @@ mtx_kit::watches! {
 /// step to step.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Informed {
-    /// The perp it trades, and its units.
-    nvda: VenueId,
+    /// The units of the perp it trades.
     scale: Scale,
     /// How positions on the market are read: from the session's metadata.
     positions: Option<PerpPositions>,
@@ -148,7 +147,6 @@ impl Strategy for Informed {
     fn start(&mut self, session: &Session) -> Result<InformedSources, Unresolved> {
         let nvda = session.perp(MARKET)?;
         *self = Informed {
-            nvda: nvda.id,
             scale: nvda.scale,
             cap: shares(&nvda.scale, Position::long(nvda.cap)),
             window_steps: 1,
@@ -168,7 +166,7 @@ impl Strategy for Informed {
         }
     }
 
-    fn step(&mut self, now: &Now, watched: &InformedWatch, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, watched: &InformedWatch, intents: &mut Intents) {
         let Some(positions) = self.positions.filter(|_| self.ready) else {
             return;
         };
@@ -191,9 +189,13 @@ impl Strategy for Informed {
         if vote != 0.0 {
             self.direction = vote.signum();
         }
-        let target = if halted { 0.0 } else { self.direction * self.cap };
+        let target = if halted {
+            0.0
+        } else {
+            self.direction * self.cap
+        };
         assert!(target.abs() <= self.cap);
-        toward(orders, self.nvda, &scale, held, target, mark);
+        toward(intents, perp.venue, &scale, held, target, mark);
     }
 
     fn holds(&self) -> bool {
@@ -204,7 +206,11 @@ impl Strategy for Informed {
 impl Informed {
     /// Who to watch and how their positions are read, from what the session
     /// told it, and where their accounts are.
-    fn told(&mut self, session: &Session, nvda: &VenueInfo) -> Result<InformedSources, String> {
+    fn told(
+        &mut self,
+        session: &Session,
+        nvda: Listed<'_, PerpId>,
+    ) -> Result<InformedSources, String> {
         assert!(session.slots_per_step > 0, "a step has slots");
         let regime = session
             .var("MTX_REGIME")
@@ -234,7 +240,7 @@ impl Informed {
 }
 
 /// The market, and no account yet.
-fn no_sources(nvda: VenueId) -> InformedSources {
+fn no_sources(nvda: PerpId) -> InformedSources {
     InformedSources {
         perp: nvda,
         traders: AccountsSource::default(),
