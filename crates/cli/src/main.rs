@@ -52,7 +52,6 @@ mod live;
 mod lookup_table;
 #[cfg(feature = "generate")]
 mod market_cal;
-#[cfg(feature = "generate")]
 mod mcp;
 mod notice;
 #[cfg(feature = "host")]
@@ -166,10 +165,27 @@ enum Command {
         )]
         ladder_parallel: usize,
     },
-    /// Serve the task-authoring tools over MCP (stdio), for Claude Code:
-    /// task_new (an interview with forms), task_status, task_guide, task_list.
-    #[cfg(feature = "generate")]
-    Mcp,
+    /// Serve mtx's tools for coding agents over MCP (stdio). `author`
+    /// (the default where tasks can be authored): task_new (an interview
+    /// with forms), task_status, task_guide, task_list. `bot`: a task's
+    /// practice scenarios and mandates, and what practice runs' sessions did
+    /// (scenarios, scenario, sessions, session_steps).
+    Mcp {
+        /// Which tools to serve.
+        #[arg(long, value_enum, default_value_t = mcp::Toolset::default())]
+        tools: mcp::Toolset,
+        /// bot: the task's practice scenarios.
+        #[arg(long, env = "MTX_PRACTICE_DIR", default_value = "/opt/mtx/practice")]
+        practice: PathBuf,
+        /// bot: where practice grades write their sessions
+        /// (`mtx grade --details`).
+        #[arg(
+            long,
+            env = "MTX_PRACTICE_DETAILS",
+            default_value = "/tmp/mtx-practice/details"
+        )]
+        details: PathBuf,
+    },
     /// A Claude Code agent speaking ACP on stdio: what mtx itself starts to
     /// talk to Claude Code (the studio's composer, `scenario new`). It drives
     /// the `claude` command, with no Node adapter.
@@ -1149,9 +1165,12 @@ async fn run() -> Result<()> {
     let quiet_stdout = interactive && std::io::stdout().is_terminal();
 
     let output = match cli.command {
-        #[cfg(feature = "generate")]
-        Command::Mcp => {
-            mcp::serve(authoring::repo_root()).await?;
+        Command::Mcp {
+            tools,
+            practice,
+            details,
+        } => {
+            mcp::serve(tools, practice, details).await?;
             return Ok(());
         }
         // Served above, before the arguments were parsed.

@@ -5716,9 +5716,9 @@ dependencies = [
  "mtx-core",
  "mtx-grader",
  "mtx-kit",
+ "mtx-mcp",
  "qrcode",
  "reqwest 0.12.28",
- "rmcp",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5858,6 +5858,21 @@ dependencies = [
  "uuid",
  "wincode",
  "wit-bindgen 0.63.0",
+]
+
+[[package]]
+name = "mtx-mcp"
+version = "0.1.0"
+dependencies = [
+ "mtx-core",
+ "mtx-grader",
+ "rmcp",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -7584,6 +7599,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-stream",
  "tokio-util 0.7.20",
  "tracing",
  "url 2.5.8",

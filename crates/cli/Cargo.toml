@@ -42,7 +42,7 @@ host = [
 # Drawing scenarios from a task's family (`mtx scenario generate`,
 # `mtx grade --draw`), and authoring tasks: host-side too. Without it an
 # agent can't sample the distribution the hidden set is drawn from.
-generate = ["host", "mtx-grader/generators", "dep:rmcp", "dep:schemars"]
+generate = ["host", "mtx-grader/generators", "mtx-mcp/author", "dep:schemars"]
 
 [dependencies]
 anyhow.workspace = true
@@ -52,6 +52,8 @@ clap = { workspace = true, features = ["env"] }
 mimalloc = { version = "0.1", default-features = false }
 mtx-core.workspace = true
 mtx-grader.workspace = true
+# `mtx mcp`: the bot tools in every build, the author tools with `generate`.
+mtx-mcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -83,6 +85,5 @@ thiserror = { workspace = true, optional = true }
 toml = { version = "1", optional = true }
 uuid = { workspace = true, optional = true }
 
-# Task authoring only (`generate`).
-rmcp = { version = "3.8", default-features = false, features = ["server", "macros", "transport-io", "elicitation"], optional = true }
-schemars = { version = "1", optional = true }
+# Task authoring only (`generate`): its specification's JSON Schema.
+schemars = { workspace = true, optional = true }
