@@ -23,21 +23,20 @@
 //!   the book is still finding; both sides step back.
 //!
 //! The quoting is `mtx_kit::making`'s ([`touch_targets`] with its default
-//! [`TouchConfig`]), shared with the flow maker and tested there.
+//! [`TouchConfig`]), shared with the flow maker and tested there, in the
+//! venue's ticks and lots.
 //!
 //! It requotes only when a target price changes, or every
 //! [`REQUOTE_SLOTS`], to keep its transactions few.
 
 use mtx_kit::{
-    log,
-    making::{Momentum, Requote, Sizing, TouchConfig, View, place, quotes, touch_targets},
+    making::{Mid, Momentum, Requote, Sizing, TouchConfig, View, place, quotes, touch_targets},
     prelude::*,
-    venue::PhoenixVenue,
 };
 
 /// The quote's size, as a share of the position cap: two fills the same
 /// way reach it.
-const QUOTE_SHARE_OF_CAP: f64 = 0.5;
+const QUOTE_PARTS_OF_CAP: u64 = 2;
 
 /// The momentum window, in steps (2 slots each: about 2.4 s).
 const MOMENTUM_STEPS: usize = 3;
@@ -46,67 +45,85 @@ const MOMENTUM_STEPS: usize = 3;
 /// as crossing comes back.
 const REQUOTE_SLOTS: u64 = 20;
 
-/// A quote under this size isn't worth a transaction: Phoenix's SOL base
-/// lot is 0.001.
-const SIZE_MIN: f64 = 0.001;
+/// A quote under a lot isn't worth a transaction: Phoenix's SOL base lot is
+/// 0.001.
+const SIZE_MIN: Lots = match Lots::new(1) {
+    Ok(lot) => lot,
+    Err(_) => panic!("one lot is in range"),
+};
 
 /// The strategy.
 #[derive(Default)]
-pub struct BookMaker {
-    tick: f64,
-    sizing: Option<Sizing>,
+pub struct BookMaker;
+
+/// What it carries from step to step: its sizes, the mid's recent move and
+/// what it last quoted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quoting {
+    sizing: Sizing,
     momentum: Momentum,
-    requote: Option<Requote>,
+    requote: Requote,
 }
 
-impl LegacyStrategy for BookMaker {
-    fn start(&mut self, session: &Session) -> BotResult {
-        let cap = session.mandate.universe[0].max_position;
-        let venue = PhoenixVenue::from_json(&session.venue)?;
-        let market = venue.market(&session.symbol)?;
-        self.tick = venue.ticks_to_usd(market, 1);
-        if !(self.tick > 0.0 && cap > 0.0) {
-            return Err(format!("a tick of {} and a cap of {cap}", self.tick).into());
+impl Invariant for Quoting {
+    fn holds(&self) -> bool {
+        self.sizing.size <= self.sizing.cap
+    }
+}
+
+impl Quoting {
+    /// Quoting half the cap a side.
+    pub fn new(cap: Lots) -> Self {
+        Quoting {
+            sizing: Sizing {
+                size: cap.div_floor(QUOTE_PARTS_OF_CAP),
+                cap,
+                size_min: SIZE_MIN,
+            },
+            momentum: Momentum::new(MOMENTUM_STEPS),
+            requote: Requote::new(REQUOTE_SLOTS),
         }
-        let sizing = Sizing {
-            size: cap * QUOTE_SHARE_OF_CAP,
-            cap,
-            size_min: SIZE_MIN,
-        };
-        self.sizing = Some(sizing);
-        self.momentum = Momentum::new(MOMENTUM_STEPS);
-        self.requote = Some(Requote::new(REQUOTE_SLOTS));
+    }
+}
+
+impl Strategy for BookMaker {
+    type State = Quoting;
+    type Feeds = ();
+
+    fn init(&self, session: &Session) -> (Quoting, ()) {
+        let quoting = Quoting::new(session.limits.cap);
         log(&format!(
-            "quoting off the book: tick {}, cap {cap}, quote size {}",
-            self.tick, sizing.size
+            "quoting off the book: cap {} lots, quote size {} lots",
+            quoting.sizing.cap.get(),
+            quoting.sizing.size.get()
         ));
-        Ok(())
+        (quoting, ())
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let (Some(sizing), Some(requote)) = (self.sizing, self.requote.as_mut()) else {
-            return Err("stepped before it started".into());
+    fn decide(&self, quoting: &Quoting, market: &Market, _: &(), sheet: &mut Sheet) -> Quoting {
+        let mut next = *quoting;
+        let (Some(best_bid), Some(best_ask)) = (market.prices.best_bid, market.prices.best_ask)
+        else {
+            return next;
         };
-        let (Some(best_bid), Some(best_ask)) = (market.best_bid, market.best_ask) else {
-            return Ok(());
+        let Some(mid) = Mid::of(best_bid, best_ask).filter(|_| best_ask > best_bid) else {
+            return next;
         };
-        if !(best_bid > 0.0 && best_ask > best_bid) {
-            return Ok(());
-        }
-        let held = market.position.size;
+        let held = market.account.position;
         let view = View {
             best_bid,
             best_ask,
-            oracle: market.oracle,
-            inventory: (held / sizing.cap).clamp(-1.0, 1.0),
-            momentum_bps: self.momentum.push((best_bid + best_ask) / 2.0),
+            oracle: market.prices.oracle,
+            held,
+            cap: next.sizing.cap,
+            momentum_ppm: next.momentum.push(mid),
         };
-        let targets = touch_targets(&view, self.tick, &TouchConfig::default());
-        let quotes = quotes(targets, held, sizing);
-        if requote.due(market.slot, quotes) {
-            place(orders, quotes, self.tick);
+        let targets = touch_targets(&view, &TouchConfig::default());
+        let quotes = quotes(targets, held, next.sizing);
+        if next.requote.due(market.clock.slot, quotes) {
+            place(sheet, quotes);
         }
-        Ok(())
+        next
     }
 }
 

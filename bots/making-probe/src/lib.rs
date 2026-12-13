@@ -20,54 +20,105 @@
 
 use mtx_kit::prelude::*;
 
-/// How far from the oracle each side sits, in basis points.
-const HALF_SPREAD_BPS: f64 = 10.0;
+/// How far from the reservation price each side sits.
+const HALF_SPREAD: Bps = Bps::of(10);
 /// How far the quotes shift per unit held, in basis points.
-const SKEW_BPS_PER_UNIT: f64 = 1.0;
+const SKEW_BPS_PER_UNIT: i128 = 1;
 /// Each side's size, in base units.
-const SIZE: f64 = 1.0;
-/// What the one-sided probe holds before it turns from bidding to asking.
-const ONE_SIDED_TURN: f64 = 5.0;
+const SIZE_UNITS: f64 = 1.0;
+/// What the one-sided probe holds before it turns from bidding to asking,
+/// in base units.
+const ONE_SIDED_TURN_UNITS: f64 = 5.0;
 /// Steps between the probe's takes.
 const EVERY: u64 = 10;
+/// How far past the oracle a take may fill, and past the best ask a
+/// crossing bid goes.
+const TAKE_SLIPPAGE: Bps = Bps::of(100);
+const CROSS: Bps = Bps::of(50);
 
 #[derive(Default)]
 pub struct Probe;
 
-impl LegacyStrategy for Probe {
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let held = market.position.size;
-        if cfg!(feature = "taker") && market.k % EVERY == EVERY - 1 {
-            if held >= 0.0 {
-                orders.buy(SIZE, market.oracle * 1.01);
+/// The session's sizes in its lots, fixed at the start.
+#[derive(Clone, Copy)]
+pub struct Sizes {
+    size: Lots,
+    one_sided_turn: Lots,
+    lots_per_unit: u64,
+}
+
+impl Invariant for Sizes {
+    fn holds(&self) -> bool {
+        self.lots_per_unit > 0 && !self.size.is_zero()
+    }
+}
+
+impl Strategy for Probe {
+    type State = Sizes;
+    type Feeds = ();
+
+    fn init(&self, session: &Session) -> (Sizes, ()) {
+        let lots = |units| {
+            session
+                .scale
+                .lots(units, Rounding::Nearest)
+                .expect("a probe's size is in range")
+        };
+        let sizes = Sizes {
+            size: lots(SIZE_UNITS),
+            one_sided_turn: lots(ONE_SIDED_TURN_UNITS),
+            lots_per_unit: lots(1.0).get(),
+        };
+        (sizes, ())
+    }
+
+    fn decide(&self, sizes: &Sizes, market: &Market, _: &(), sheet: &mut Sheet) -> Sizes {
+        let held = market.account.position;
+        let oracle = market.prices.oracle;
+        let take_step = market.clock.step % EVERY == EVERY - 1;
+        if cfg!(feature = "taker") && take_step {
+            // Refused by the cap or the grader: that refusal is what this probes.
+            let _ = if held >= SignedLots::ZERO {
+                sheet.buy(sizes.size, oracle.up_by_floor(TAKE_SLIPPAGE))
             } else {
-                orders.sell(SIZE, market.oracle * 0.99);
-            }
+                sheet.sell(sizes.size, oracle.down_by_ceil(TAKE_SLIPPAGE))
+            };
         }
         if cfg!(feature = "crosser")
-            && market.k % EVERY == EVERY - 1
-            && market.resting_asks > 0.0
-            && let Some(ask) = market.best_ask
+            && take_step
+            && !market.account.resting_asks.is_zero()
+            && let Some(ask) = market.prices.best_ask
         {
-            orders.cancel_all();
-            orders.bid(ask * 1.005, SIZE);
-            return Ok(());
+            let _ = sheet.cancel_all();
+            let _ = sheet.bid(ask.up_by_floor(CROSS), sizes.size);
+            return *sizes;
         }
-        let reservation = market.oracle * (1.0 - SKEW_BPS_PER_UNIT * held / 10_000.0);
-        let bid = reservation * (1.0 - HALF_SPREAD_BPS / 10_000.0);
-        let ask = reservation * (1.0 + HALF_SPREAD_BPS / 10_000.0);
+        let reservation = reservation(oracle, held, sizes.lots_per_unit);
+        let bid = reservation.down_by_ceil(HALF_SPREAD);
+        let ask = reservation.up_by_floor(HALF_SPREAD);
         if cfg!(feature = "one-sided") {
-            orders.cancel_all();
-            if held < ONE_SIDED_TURN {
-                orders.bid(bid, SIZE).post_only();
+            let _ = sheet.cancel_all();
+            let draft = sheet.on(VenueId::OWN).post_only();
+            let _ = if held < SignedLots::long(sizes.one_sided_turn) {
+                draft.bid(bid, sizes.size)
             } else {
-                orders.ask(ask, SIZE).post_only();
-            }
+                draft.ask(ask, sizes.size)
+            };
         } else {
-            orders.quote(bid, ask, SIZE).post_only();
+            // A side with no room under the cap is quoted on the other alone.
+            let _ = sheet.quote(bid, ask, sizes.size);
         }
-        Ok(())
+        *sizes
     }
+}
+
+/// The oracle shifted against what is held: down a basis point per unit
+/// long, up per unit short.
+fn reservation(oracle: Ticks, held: SignedLots, lots_per_unit: u64) -> Ticks {
+    let shift = oracle.get() as i128 * SKEW_BPS_PER_UNIT * held.get() as i128
+        / (10_000 * lots_per_unit as i128);
+    let price = (oracle.get() as i128 - shift).max(1);
+    Ticks::new(price.min(Ticks::MAX.get() as i128) as u64).expect("clamped into range")
 }
 
 #[cfg(target_arch = "wasm32")]

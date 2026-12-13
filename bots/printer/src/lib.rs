@@ -12,30 +12,47 @@ use mtx_kit::prelude::*;
 #[derive(Default)]
 struct Printer;
 
-impl LegacyStrategy for Printer {
+/// The session's units, kept to print the market in dollars and base units.
+#[derive(Clone, Copy)]
+struct Units(Scale);
+
+impl Invariant for Units {}
+
+impl Strategy for Printer {
+    type State = Units;
+    type Feeds = ();
+
     /// Once, before the first step: what doesn't change in the session.
-    fn start(&mut self, session: &Session) -> BotResult {
+    fn init(&self, session: &Session) -> (Units, ()) {
+        let scale = session.scale;
         println!(
             "{} for {} steps, from slot {} to {}",
             session.symbol, session.steps, session.start_slot, session.end_slot
         );
         println!(
             "the mark starts at {:.2}; I may hold up to {} {} either way",
-            session.start_mark, session.cap, session.symbol
+            scale.price(session.start_mark),
+            scale.base(session.limits.cap),
+            session.symbol
         );
-        Ok(())
+        (Units(scale), ())
     }
 
     /// Every step: the market as it is now, and an empty order sheet.
-    fn step(&mut self, market: &Market, _orders: &mut Orders) -> BotResult {
+    fn decide(&self, units: &Units, market: &Market, _: &(), _sheet: &mut Sheet) -> Units {
+        let scale = units.0;
+        let held = market.account.position;
+        let sign = if held.get() < 0 { -1.0 } else { 1.0 };
         println!(
             "mark {:.2}, oracle {:.2}, holding {}",
-            market.mark, market.oracle, market.position.size
+            scale.price(market.prices.mark),
+            scale.price(market.prices.oracle),
+            sign * scale.base(held.magnitude())
         );
-        if market.last {
+        if market.clock.is_last() {
             println!("the last step: the account is valued after it");
         }
-        Ok(())
+        *units
     }
 }
 

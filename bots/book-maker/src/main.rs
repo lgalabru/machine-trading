@@ -3,7 +3,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> mtx_kit::BotResult {
-    mtx_kit::run(mtx_bot_book_maker::BookMaker::default())
+    mtx_kit::run(mtx_bot_book_maker::BookMaker)
 }
 
 // The component is the library: a wasm build has no process to run.
