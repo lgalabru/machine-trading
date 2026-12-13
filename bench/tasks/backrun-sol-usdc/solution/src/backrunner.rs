@@ -10,8 +10,6 @@
 //! [`Pools`](mtx_kit::decide::watch::pools::Pools): it reads each pool and
 //! what its exact quote needs, and quotes as the program does.
 
-use std::marker::PhantomData;
-
 use mtx_kit::{
     decide::watch::pools::{Pool, Pools, PoolsSource, Way},
     log,
@@ -135,7 +133,7 @@ impl Opportunity<'_> {
 }
 
 /// How much to pay the leader for a cycle, and how big a cycle to trade:
-/// a plain value, built once from the session, that the state carries.
+/// a plain value, built once from the session, that the strategy carries.
 pub trait Bidding: Copy {
     /// The bidding for `session`; `None` when the session doesn't give it
     /// what it bids by, and the bot stays out.
@@ -151,40 +149,42 @@ pub trait Bidding: Copy {
     }
 }
 
-mtx_kit::feeds! {
-    /// What a step reads: both pools, ready to quote, and the USDC the bot
-    /// holds.
-    pub struct Reads, sources ReadsSources {
+mtx_kit::watches! {
+    /// What a step reads: both pools, ready to quote, and the wrapped SOL
+    /// and USDC the bot holds.
+    pub struct Watched, sources WatchedSources {
         pools: Pools,
+        sol: Holdings,
         usdc: Holdings,
     }
 }
 
 /// What the backrunner carries from the session: its two pools' venues,
-/// and how it bids.
+/// the mints they trade, and how it bids.
 #[derive(Debug, Clone, Copy)]
 pub struct Keys<B> {
     pub venues: [VenueId; 2],
+    /// Wrapped SOL and USDC: the pools' base and quote.
+    pub mints: [Address; 2],
     pub bidding: B,
 }
 
-impl<B: Bidding> Invariant for Keys<B> {
-    fn holds(&self) -> bool {
-        self.venues[0] != self.venues[1]
-    }
+/// The backrunner, bidding as `B` says: a strategy of its own. Out of a
+/// session that doesn't give it two pools and its bidding, it holds no
+/// keys and does nothing.
+#[derive(Debug, Clone, Copy)]
+pub struct Backrun<B> {
+    keys: Option<Keys<B>>,
 }
-
-/// The backrunner, bidding as `B` says: a strategy of its own.
-pub struct Backrun<B>(PhantomData<B>);
 
 impl<B> Default for Backrun<B> {
     fn default() -> Self {
-        Backrun(PhantomData)
+        Backrun { keys: None }
     }
 }
 
-/// The session's two pools and the USDC mint, from its venue metadata.
-fn pools_of(session: &Session) -> Result<([VenueId; 2], Address), String> {
+/// The session's two pools and their mints, from its venue metadata.
+fn pools_of(session: &Session) -> Result<([VenueId; 2], [Address; 2]), String> {
     let venue: serde_json::Value =
         serde_json::from_str(&session.metadata).map_err(|e| e.to_string())?;
     let mut venues = Vec::with_capacity(2);
@@ -199,36 +199,27 @@ fn pools_of(session: &Session) -> Result<([VenueId; 2], Address), String> {
     let venues: [VenueId; 2] = venues.try_into().map_err(|found: Vec<VenueId>| {
         format!("two pools to cycle through, not {}", found.len())
     })?;
-    let usdc = venue["pools"][0]["quote_mint"]
-        .as_str()
-        .ok_or("the pools' quote mint")?;
-    let usdc = Address::from_base58(usdc).map_err(|_| "the pools' quote mint")?;
-    Ok((venues, usdc))
+    let mint = |name: &str| {
+        let text = venue["pools"][0][name]
+            .as_str()
+            .ok_or_else(|| format!("the pools' {name}"))?;
+        Address::from_base58(text).map_err(|_| format!("the pools' {name}"))
+    };
+    Ok((venues, [mint("base_mint")?, mint("quote_mint")?]))
 }
 
 impl<B: Bidding> Strategy for Backrun<B> {
-    type State = Option<Keys<B>>;
-    type Feeds = Reads;
+    type Watch = Watched;
 
     /// The session's pools, from its venue metadata. A session that names
     /// fewer or more than two, or no bidding, leaves the bot out.
-    fn init(&self, session: &Session) -> (Option<Keys<B>>, ReadsSources) {
-        let mut sources = ReadsSources {
-            pools: PoolsSource::default(),
-            usdc: HoldingsSource {
-                owner: None,
-                mint: Address::default(),
-            },
-        };
-        let keys = match (pools_of(session), B::of_session(session)) {
-            (Ok((venues, usdc)), Some(bidding)) => {
-                sources.usdc.mint = usdc;
-                for (index, venue) in venues.iter().enumerate() {
-                    // Two places, within the watch's twelve: a set can't fail.
-                    let _ = sources.pools.set(index, Some(*venue));
-                }
-                Some(Keys { venues, bidding })
-            }
+    fn start(&mut self, session: &Session) {
+        self.keys = match (pools_of(session), B::of_session(session)) {
+            (Ok((venues, mints)), Some(bidding)) => Some(Keys {
+                venues,
+                mints,
+                bidding,
+            }),
             (Err(why), _) => {
                 log(&format!("out of the session: {why}"));
                 None
@@ -238,25 +229,47 @@ impl<B: Bidding> Strategy for Backrun<B> {
                 None
             }
         };
-        (keys, sources)
     }
 
-    fn decide(
-        &self,
-        keys: &Option<Keys<B>>,
-        market: &Market,
-        feeds: &Reads,
-        sheet: &mut Sheet,
-    ) -> Option<Keys<B>> {
-        let keys = (*keys)?;
-        step(&keys, market, feeds, sheet);
-        Some(keys)
+    /// Both pools and both mints' holdings; nothing out of the session.
+    fn watch(&self, _: &Session) -> WatchedSources {
+        let mut sources = WatchedSources {
+            pools: PoolsSource::default(),
+            sol: HoldingsSource {
+                owner: None,
+                mint: Address::default(),
+            },
+            usdc: HoldingsSource {
+                owner: None,
+                mint: Address::default(),
+            },
+        };
+        if let Some(keys) = &self.keys {
+            for (index, venue) in keys.venues.iter().enumerate() {
+                // Two places, within the watch's twelve: a set can't fail.
+                let _ = sources.pools.set(index, Some(*venue));
+            }
+            sources.sol.mint = keys.mints[0];
+            sources.usdc.mint = keys.mints[1];
+        }
+        sources
+    }
+
+    fn step(&mut self, now: &Now, watched: &Watched, orders: &mut Orders) {
+        if let Some(keys) = &self.keys {
+            step(keys, now, watched, orders);
+        }
+    }
+
+    fn holds(&self) -> bool {
+        self.keys
+            .is_none_or(|keys| keys.venues[0] != keys.venues[1] && keys.mints[0] != keys.mints[1])
     }
 }
 
 /// Both pools as read this step; `None` when either can't be.
-fn read_pools(feeds: &Reads) -> Option<[&Pool; 2]> {
-    let pools = feeds.pools.value.as_ref().ok()?;
+fn read_pools(watched: &Watched) -> Option<[&Pool; 2]> {
+    let pools = watched.pools.value.as_ref().ok()?;
     let first = pools.get(0)?.as_ref().ok()?;
     let second = pools.get(1)?.as_ref().ok()?;
     Some([first, second])
@@ -264,8 +277,8 @@ fn read_pools(feeds: &Reads) -> Option<[&Pool; 2]> {
 
 /// On a trigger step, the best cycle, tipped as the bidding says, as one
 /// atomic group; nothing on any other step.
-fn step<B: Bidding>(keys: &Keys<B>, market: &Market, feeds: &Reads, sheet: &mut Sheet) {
-    for send in market
+fn step<B: Bidding>(keys: &Keys<B>, now: &Now, watched: &Watched, orders: &mut Orders) {
+    for send in now
         .sends
         .iter()
         .filter(|s| matches!(s.source, SendSource::Line(_)))
@@ -275,18 +288,19 @@ fn step<B: Bidding>(keys: &Keys<B>, market: &Market, feeds: &Reads, sheet: &mut 
             send.step, send.venue, send.state, send.slot, send.tip
         ));
     }
-    let Some(trigger) = &market.trigger else {
+    let Some(trigger) = &now.trigger else {
         return;
     };
-    let k = market.clock.step;
-    let Some(pools) = read_pools(feeds) else {
+    let k = now.step;
+    let Some(pools) = read_pools(watched) else {
         log(&format!("step {k}: couldn't read the pools"));
         return;
     };
-    // The wallet's SOL, as the host reads it: lamports, so the share is
-    // taken in SOL as before.
-    let position_sol = market.account.position.get() as f64 / SOL_ATOMS;
-    let max_in = (position_sol.max(0.0) * WALLET_SHARE * SOL_ATOMS) as u64;
+    // The wallet's wrapped SOL, in lamports, as the grader counts it: over
+    // all its token accounts. Unread, it has none to put in.
+    let held_sol = watched.sol.value.map_or(0, |held| held.amount.get());
+    let position_sol = held_sol as f64 / SOL_ATOMS;
+    let max_in = (position_sol * WALLET_SHARE * SOL_ATOMS) as u64;
     let mids = [pools[0].mid(), pools[1].mid()];
     let cheap = mids[0].min(mids[1]);
     let gap_bps = (mids[0].max(mids[1]) / cheap - 1.0) * 10_000.0;
@@ -330,16 +344,18 @@ fn step<B: Bidding>(keys: &Keys<B>, market: &Market, feeds: &Reads, sheet: &mut 
     if tip_sol >= profit {
         return;
     }
-    let held = feeds.usdc.value.map_or(0, |held| held.amount.get());
-    match send(keys, cycle, tip_lamports, held, sheet) {
+    let held_usdc = watched.usdc.value.map_or(0, |held| held.amount.get());
+    match send(keys, cycle, tip_lamports, held_usdc, orders) {
         Ok(()) => log(&format!(
             "step {k} (slot {}): {traded}, gap {gap_bps:.1} bp: {:.3} SOL into pool {} then {}, profit {profit:.5} SOL, tip {tip_sol:.5}",
-            market.clock.slot,
+            now.slot,
             cycle.sol_in as f64 / SOL_ATOMS,
             cycle.high,
             cycle.low,
         )),
-        Err(refusal) => log(&format!("step {k}: the sheet refused the cycle: {refusal}")),
+        Err(refusal) => log(&format!(
+            "step {k}: the orders refused the cycle: {refusal}"
+        )),
     }
 }
 
@@ -358,7 +374,7 @@ fn send<B>(
     cycle: Cycle,
     tip_lamports: u64,
     held_atoms: u64,
-    sheet: &mut Sheet,
+    orders: &mut Orders,
 ) -> Result<(), Refusal> {
     assert!(cycle.sol_out > cycle.sol_in, "a cycle that profits");
     let (sol, usdc) = (
@@ -372,30 +388,32 @@ fn send<B>(
     // fees.
     let buy_limit = usdc / (sol + tip_sol + FEE_SOL);
     assert!(sell_limit > 0.0 && buy_limit > 0.0);
-    let sell_ticks =
+    let sell_price =
         Price::new((sell_limit * TICKS_PER_USDC).floor() as u64).map_err(|_| Refusal::ZeroPrice)?;
-    let buy_ticks =
+    let buy_price =
         Price::new((buy_limit * TICKS_PER_USDC).ceil() as u64).map_err(|_| Refusal::ZeroPrice)?;
-    let sold = quote_atoms(cycle.usdc)?;
-    let spent = quote_atoms(cycle.usdc.saturating_add(held_atoms))?;
+    let sold = money(cycle.usdc)?;
+    let spent = money(cycle.usdc.saturating_add(held_atoms))?;
     let tx = TxOptions {
         tip: Some(tip_lamports),
         ..TxOptions::default()
     };
     let (high, low) = (keys.venues[cycle.high], keys.venues[cycle.low]);
-    sheet.atomic(Some(tx), |route| {
-        route
-            .on(high)
-            .swap(Side::Ask, SwapAmount::Quote(sold), sell_ticks)?;
-        route
-            .on(low)
-            .swap(Side::Bid, SwapAmount::Quote(spent), buy_ticks)?;
-        Ok(())
-    })
+    // A refused swap refuses the group: both land, or neither is sent.
+    orders
+        .atomic(Some(tx), |route| {
+            route
+                .on(high)
+                .swap(Side::Ask, SwapAmount::Quote(sold), sell_price);
+            route
+                .on(low)
+                .swap(Side::Bid, SwapAmount::Quote(spent), buy_price);
+        })
+        .checked()
 }
 
-/// USDC atoms as the sheet's quote atoms (a billionth of a USDC).
-fn quote_atoms(usdc_atoms: u64) -> Result<Money, Refusal> {
+/// USDC atoms as the orders' money (a billionth of a USDC).
+fn money(usdc_atoms: u64) -> Result<Money, Refusal> {
     let atoms = usdc_atoms
         .checked_mul(SHEET_ATOMS_PER_USDC_ATOM)
         .ok_or(Refusal::Full)?;
