@@ -3,7 +3,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> mtx_kit::BotResult {
-    mtx_kit::run(mtx_bot_maker::Maker::default())
+    mtx_kit::run(mtx_bot_maker::Maker)
 }
 
 // The component is the library: a wasm build has no process to run.
