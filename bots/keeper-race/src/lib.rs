@@ -6,35 +6,56 @@
 
 use mtx_kit::prelude::*;
 
-/// How far below the start the mark must fall before buying, in percent.
-const DIP_PCT: f64 = 1.0;
-/// How far below the start the mark must fall before cutting, in percent.
-const CUT_PCT: f64 = 3.0;
+/// How far below the start the mark must fall before buying.
+const DIP: Bps = Bps::of(100);
+/// How far below the start the mark must fall before cutting.
+const CUT: Bps = Bps::of(300);
 
 #[derive(Default)]
-struct BuyAndCut {
-    start_mark: f64,
+struct BuyAndCut;
+
+/// The mark the session started at, and whether it has cut: it cuts once
+/// and then holds what is left.
+#[derive(Clone, Copy)]
+struct Watch {
+    start_mark: Ticks,
     cut: bool,
 }
 
-impl LegacyStrategy for BuyAndCut {
-    fn start(&mut self, session: &Session) -> BotResult {
-        self.start_mark = session.start_mark;
-        Ok(())
+impl Invariant for Watch {}
+
+impl Strategy for BuyAndCut {
+    type State = Watch;
+    type Feeds = ();
+
+    fn init(&self, session: &Session) -> (Watch, ()) {
+        let watch = Watch {
+            start_mark: session.start_mark,
+            cut: false,
+        };
+        (watch, ())
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let change_pct = (market.mark / self.start_mark - 1.0) * 100.0;
-        if self.cut {
-            return Ok(());
+    fn decide(&self, watch: &Watch, market: &Market, _: &(), sheet: &mut Sheet) -> Watch {
+        if watch.cut {
+            return *watch;
         }
-        if market.position.size == 0.0 && change_pct <= -DIP_PCT {
-            orders.target_position(market.cap / 2.0);
-        } else if market.position.size > 0.0 && change_pct <= -CUT_PCT {
-            orders.target_position(market.cap / 8.0);
-            self.cut = true;
+        let mark = market.prices.mark;
+        let held = market.account.position;
+        let cap = market.limits.cap;
+        if held == SignedLots::ZERO && mark <= watch.start_mark.down_by_ceil(DIP) {
+            // A refusal (no room under the cap) is a step with nothing to do.
+            let _ = sheet.target(SignedLots::long(cap.div_floor(2)), Pace::default());
+            return *watch;
         }
-        Ok(())
+        if held > SignedLots::ZERO && mark <= watch.start_mark.down_by_ceil(CUT) {
+            let _ = sheet.target(SignedLots::long(cap.div_floor(8)), Pace::default());
+            return Watch {
+                cut: true,
+                ..*watch
+            };
+        }
+        *watch
     }
 }
 
