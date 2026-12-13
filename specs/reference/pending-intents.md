@@ -58,8 +58,8 @@ What each family can use today:
 | Lending and liquidation | nothing yet: no oracle decoder | none yet |
 
 A component built on `mtx:strategy@0.5.0` reads the intents that woke its
-step as `market.pending` (`mtx_kit::Market::pending` in Rust) and whether
-the trigger was predicted as `trigger.predicted`. Components built on 0.4.0
+step as `market.pending` (`now.pending` for a `mtx_kit::Strategy`) and
+whether the trigger was predicted as `trigger.predicted`. Components built on 0.4.0
 and earlier keep loading and get neither.
 
 ## Write a decoder

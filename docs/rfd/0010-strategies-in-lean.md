@@ -41,8 +41,8 @@ def step : State → (m : Market) → State × SafeSheet m
   `Array`). Positions and PnL need `Int64`, or sign and magnitude. Resolved
   by adding `Int64` to the compiler, or by a sign-magnitude port of one
   reference strategy that proves its cap.
-- **The packed layout.** The exact-unit `Market` and `Sheet` have fixed
-  capacities already; is their layout stable enough to be an ABI? Resolved
+- **The packed layout.** The exact-unit `Now`, `Perp` and `Orders` have
+  fixed capacities already; is their layout stable enough to be an ABI? Resolved
   by a version-0 layout for perps that the Rust `Driver` and a Lean step
   both read.
 - **Cost.** How many compute units a step takes, in the host's SVM and on
