@@ -80,6 +80,7 @@
 #[cfg(feature = "chain")]
 pub mod chain;
 pub mod core;
+pub mod decide;
 pub mod features;
 mod inputs;
 #[cfg(feature = "chain")]

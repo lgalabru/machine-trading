@@ -1,0 +1,256 @@
+//! Exact units: every quantity a decision reads or writes is a whole number
+//! of the venue's smallest step, in a type of its own.
+//!
+//! - [`Lots`]: a base quantity, never negative (an order's size, a cap).
+//! - [`SignedLots`]: a position, positive long.
+//! - [`Ticks`]: a price.
+//! - [`QuoteAtoms`] and [`SignedQuoteAtoms`]: money, in the quote asset's
+//!   smallest unit (a micro-USD for USDC).
+//! - [`Bps`]: a share, in basis points.
+//!
+//! Each value is bounded by construction ([`LOTS_MAX`], [`TICKS_MAX`],
+//! [`ATOMS_MAX`], [`BPS_MAX`]), so every sum the kit makes of a few of them
+//! fits in an `i128` and nothing overflows. Mixing them is a type error;
+//! there is no conversion from `f64` here: [`Scale`](super::Scale) does that
+//! at the edge, naming its rounding.
+
+/// The largest count of lots: 2^62, so that a sum of three, signed, fits an
+/// `i128` with room to spare and a position still fits an `i64`. A billion
+/// base units at a million lots each is 2^50, far inside it.
+pub const LOTS_MAX: u64 = 1 << 62;
+
+/// The largest price in ticks: 2^48. A tick of a hundredth of a cent puts
+/// it at 28 billion dollars, and a price times [`BPS_MAX`] plus ten thousand
+/// still fits a `u64`.
+pub const TICKS_MAX: u64 = 1 << 48;
+
+/// The largest amount of money in atoms: 2^62, about 4.6 trillion dollars
+/// in micro-USD.
+pub const ATOMS_MAX: u64 = 1 << 62;
+
+/// A whole share, in basis points.
+pub const BPS_MAX: u16 = 10_000;
+
+/// A value outside its unit's range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutOfRange;
+
+impl std::fmt::Display for OutOfRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a value outside its unit's range")
+    }
+}
+
+impl std::error::Error for OutOfRange {}
+
+/// An unsigned unit: a `u64` from zero to `$max`.
+macro_rules! unsigned_unit {
+    ($(#[$doc:meta])* $name:ident, $max:expr) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(u64);
+
+        impl $name {
+            pub const ZERO: $name = $name(0);
+            pub const MAX: $name = $name($max);
+
+            /// `value`, if it is within the unit's range.
+            pub const fn new(value: u64) -> Result<$name, OutOfRange> {
+                if value <= $max { Ok($name(value)) } else { Err(OutOfRange) }
+            }
+
+            pub const fn get(self) -> u64 {
+                self.0
+            }
+
+            pub const fn is_zero(self) -> bool {
+                self.0 == 0
+            }
+
+            /// The sum, if it is within range.
+            pub fn checked_add(self, other: $name) -> Option<$name> {
+                $name::new(self.0.checked_add(other.0)?).ok()
+            }
+
+            /// The difference, or zero below it.
+            pub fn saturating_sub(self, other: $name) -> $name {
+                $name(self.0.saturating_sub(other.0))
+            }
+        }
+
+        #[cfg(kani)]
+        impl kani::Arbitrary for $name {
+            fn any() -> Self {
+                let value: u64 = kani::any();
+                kani::assume(value <= $max);
+                $name(value)
+            }
+        }
+    };
+}
+
+/// A signed unit: an `i64` from minus `$max` to `$max`.
+macro_rules! signed_unit {
+    ($(#[$doc:meta])* $name:ident, $magnitude:ident, $max:expr) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(i64);
+
+        impl $name {
+            pub const ZERO: $name = $name(0);
+
+            /// `value`, if its magnitude is within the unit's range.
+            pub const fn new(value: i64) -> Result<$name, OutOfRange> {
+                if value.unsigned_abs() <= $max { Ok($name(value)) } else { Err(OutOfRange) }
+            }
+
+            pub const fn get(self) -> i64 {
+                self.0
+            }
+
+            /// How far from zero.
+            pub const fn magnitude(self) -> $magnitude {
+                // Within range by construction.
+                $magnitude(self.0.unsigned_abs())
+            }
+
+        }
+
+        #[cfg(kani)]
+        impl kani::Arbitrary for $name {
+            fn any() -> Self {
+                let value: i64 = kani::any();
+                kani::assume(value.unsigned_abs() <= $max);
+                $name(value)
+            }
+        }
+    };
+}
+
+unsigned_unit!(
+    /// A base quantity in the venue's lots, never negative.
+    Lots,
+    LOTS_MAX
+);
+unsigned_unit!(
+    /// A price in the venue's ticks.
+    Ticks,
+    TICKS_MAX
+);
+unsigned_unit!(
+    /// Money in the quote asset's smallest unit.
+    QuoteAtoms,
+    ATOMS_MAX
+);
+signed_unit!(
+    /// A position in lots: positive is long.
+    SignedLots,
+    Lots,
+    LOTS_MAX
+);
+signed_unit!(
+    /// Money that can be lost: a profit and loss, in atoms.
+    SignedQuoteAtoms,
+    QuoteAtoms,
+    ATOMS_MAX
+);
+
+impl Lots {
+    pub(crate) fn wide(self) -> i128 {
+        self.0 as i128
+    }
+
+    /// Lots from a wide intermediate: zero below zero, the most above it.
+    pub(crate) fn clamped(value: i128) -> Lots {
+        Lots(clamp(value, LOTS_MAX))
+    }
+}
+
+impl SignedLots {
+    pub(crate) fn wide(self) -> i128 {
+        self.0 as i128
+    }
+}
+
+/// `value` within `[0, max]`.
+fn clamp(value: i128, max: u64) -> u64 {
+    if value <= 0 {
+        return 0;
+    }
+    if value >= max as i128 {
+        return max;
+    }
+    value as u64
+}
+
+/// A share in basis points, from zero to a whole ([`BPS_MAX`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Bps(u16);
+
+impl Bps {
+    pub const ZERO: Bps = Bps(0);
+
+    pub const fn new(value: u16) -> Result<Bps, OutOfRange> {
+        if value <= BPS_MAX { Ok(Bps(value)) } else { Err(OutOfRange) }
+    }
+
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+#[cfg(kani)]
+impl kani::Arbitrary for Bps {
+    fn any() -> Self {
+        let value: u16 = kani::any();
+        kani::assume(value <= BPS_MAX);
+        Bps(value)
+    }
+}
+
+impl Ticks {
+    /// Ticks from a wide intermediate: zero below zero, the most above it.
+    fn clamped(value: u128) -> Ticks {
+        Ticks(clamp(value.min(TICKS_MAX as u128) as i128, TICKS_MAX))
+    }
+
+    /// This price moved up by `share`, rounded down: a buy's limit, which
+    /// rounding never loosens.
+    pub fn up_by_floor(self, share: Bps) -> Ticks {
+        let scaled = self.0 as u128 * (BPS_MAX as u128 + share.0 as u128) / BPS_MAX as u128;
+        Ticks::clamped(scaled)
+    }
+
+    /// This price moved down by `share`, rounded up: a sell's limit, which
+    /// rounding never loosens.
+    pub fn down_by_ceil(self, share: Bps) -> Ticks {
+        let numerator = self.0 as u128 * (BPS_MAX as u128 - share.0 as u128);
+        Ticks::clamped(numerator.div_ceil(BPS_MAX as u128))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn units_refuse_what_is_out_of_range() {
+        assert!(Lots::new(LOTS_MAX).is_ok());
+        assert_eq!(Lots::new(LOTS_MAX + 1), Err(OutOfRange));
+        assert_eq!(Ticks::new(TICKS_MAX + 1), Err(OutOfRange));
+        assert_eq!(SignedLots::new(i64::MIN), Err(OutOfRange));
+        assert_eq!(Bps::new(BPS_MAX + 1), Err(OutOfRange));
+        assert_eq!(Lots::MAX.checked_add(Lots::new(1).unwrap()), None);
+    }
+
+    #[test]
+    fn a_band_never_rounds_looser() {
+        let mark = Ticks::new(10_001).unwrap();
+        let band = Bps::new(3).unwrap();
+        // 10,001 · 1.0003 = 10,004.0003: a buy may pay 10,004, not 10,005.
+        assert_eq!(mark.up_by_floor(band).get(), 10_004);
+        // 10,001 · 0.9997 = 9,997.9997: a sell takes at least 9,998.
+        assert_eq!(mark.down_by_ceil(band).get(), 9_998);
+        assert_eq!(Ticks::MAX.up_by_floor(Bps::new(BPS_MAX).unwrap()), Ticks::MAX);
+    }
+}

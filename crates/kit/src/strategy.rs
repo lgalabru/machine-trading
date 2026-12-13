@@ -337,6 +337,7 @@ impl Session {
 /// ([`SessionOrder`](crate::SessionOrder)), it is written `"buy"` or
 /// `"sell"`, as the mandate's `sides` and the scenario files write it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum Side {
     /// Buy.
     #[serde(rename = "buy")]
