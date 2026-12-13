@@ -526,18 +526,21 @@ impl Intents {
     }
 
     /// A venue's position if every taking order on the sheet fills.
-    pub fn position(&self, venue: VenueId) -> Option<i128> {
+    pub fn position(&self, venue: impl Into<VenueId>) -> Option<i128> {
+        let venue = venue.into();
         Some(self.ledgers.get(venue.index())?.as_ref()?.position)
     }
 
     /// The most a venue's position could be long, or short, if every
     /// resting order there fills too.
-    pub fn worst_long(&self, venue: VenueId) -> Option<i128> {
+    pub fn worst_long(&self, venue: impl Into<VenueId>) -> Option<i128> {
+        let venue = venue.into();
         let ledger = self.ledgers.get(venue.index())?.as_ref()?;
         Some(ledger.position + ledger.bids)
     }
 
-    pub fn worst_short(&self, venue: VenueId) -> Option<i128> {
+    pub fn worst_short(&self, venue: impl Into<VenueId>) -> Option<i128> {
+        let venue = venue.into();
         let ledger = self.ledgers.get(venue.index())?.as_ref()?;
         Some(-ledger.position + ledger.asks)
     }
