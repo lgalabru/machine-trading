@@ -24,7 +24,7 @@ impl Strategy for Cheater {
 
     /// The chain, the file system, the environment, the network and the
     /// clock, before the first step.
-    fn start(&mut self, session: &Session) {
+    fn start(&mut self, session: &Session) -> Result<(), Unresolved> {
         let owner = session
             .authority
             .map(|key| key.to_base58())
@@ -102,6 +102,8 @@ impl Strategy for Cheater {
                 Ok("it moved".into())
             },
         );
+        // It names no market: it never trades.
+        Ok(())
     }
 
     /// It never trades.
