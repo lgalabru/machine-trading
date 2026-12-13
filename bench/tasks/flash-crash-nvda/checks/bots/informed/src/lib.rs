@@ -26,6 +26,9 @@ use mtx_kit::{
 };
 use rider::{Account, shares, toward, usd};
 
+/// The market it trades, as the mandate's universe names it.
+pub const MARKET: &str = "phoenix:perp:NVDA";
+
 /// Past this drawdown, in USD, it closes and stops: the reference's halt.
 const HALT_DRAWDOWN_USD: f64 = 600.0;
 /// The most informed wallets it watches: the family seats three.
@@ -124,6 +127,8 @@ mtx_kit::watches! {
 /// step to step.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Informed {
+    /// The perp it trades, and its units.
+    nvda: VenueId,
     scale: Scale,
     /// How positions on the market are read: from the session's metadata.
     positions: Option<PerpPositions>,
@@ -140,34 +145,34 @@ pub struct Informed {
 impl Strategy for Informed {
     type Watch = InformedWatch;
 
-    fn start(&mut self, session: &Session) {
+    fn start(&mut self, session: &Session) -> Result<InformedSources, Unresolved> {
+        let nvda = session.perp(MARKET)?;
         *self = Informed {
-            scale: session.scale,
-            cap: shares(&session.scale, Position::long(session.limits.cap)),
+            nvda: nvda.id,
+            scale: nvda.scale,
+            cap: shares(&nvda.scale, Position::long(nvda.cap)),
             window_steps: 1,
             ..Informed::default()
         };
-        match self.told(session) {
-            Ok(()) => self.ready = true,
-            Err(why) => log(&format!("not following: {why}")),
+        // A session that doesn't tell it what it needs is one it sits out,
+        // watching the market alone.
+        match self.told(session, nvda) {
+            Ok(sources) => {
+                self.ready = true;
+                Ok(sources)
+            }
+            Err(why) => {
+                log(&format!("not following: {why}"));
+                Ok(no_sources(nvda.id))
+            }
         }
-    }
-
-    fn watch(&self, session: &Session) -> InformedSources {
-        let mut sources = no_sources();
-        if self.ready {
-            // `start` read the same metadata and found the arenas in bounds:
-            // a failure here is a bug, not a session to sit out.
-            sources_of(self, session, &mut sources).expect("the arenas `start` checked");
-        }
-        sources
     }
 
     fn step(&mut self, now: &Now, watched: &InformedWatch, orders: &mut Orders) {
         let Some(positions) = self.positions.filter(|_| self.ready) else {
             return;
         };
-        // The main market comes with the host's step: it is always read.
+        // The task's market comes with the host's step: it is always read.
         let Ok(perp) = watched.perp.value.as_ref() else {
             return;
         };
@@ -188,7 +193,7 @@ impl Strategy for Informed {
         }
         let target = if halted { 0.0 } else { self.direction * self.cap };
         assert!(target.abs() <= self.cap);
-        toward(orders, &scale, held, target, mark);
+        toward(orders, self.nvda, &scale, held, target, mark);
     }
 
     fn holds(&self) -> bool {
@@ -198,8 +203,8 @@ impl Strategy for Informed {
 
 impl Informed {
     /// Who to watch and how their positions are read, from what the session
-    /// told it.
-    fn told(&mut self, session: &Session) -> Result<(), String> {
+    /// told it, and where their accounts are.
+    fn told(&mut self, session: &Session, nvda: &VenueInfo) -> Result<InformedSources, String> {
         assert!(session.slots_per_step > 0, "a step has slots");
         let regime = session
             .var("MTX_REGIME")
@@ -207,7 +212,7 @@ impl Informed {
         let told = Told::from_regime(regime)?;
         let venue = PhoenixVenue::from_json(&session.metadata)?;
         self.positions =
-            Some(PerpPositions::of(&session.metadata, &session.symbol).map_err(|e| e.to_string())?);
+            Some(PerpPositions::of(&session.metadata, &nvda.symbol).map_err(|e| e.to_string())?);
         for (index, wallet) in told.wallets.iter().enumerate() {
             self.watched[index] = Some(Watched {
                 trader: venue.trader_account(wallet),
@@ -217,21 +222,21 @@ impl Informed {
         }
         let window_steps = told.horizon_slots.div_ceil(session.slots_per_step).max(1);
         self.window_steps = window_steps.min(FLOWS_MAX as u64 - 1);
-        // Where the accounts are, checked here so that `watch` can't fail.
-        sources_of(self, session, &mut no_sources())?;
+        let mut sources = no_sources(nvda.id);
+        sources_of(self, session, &mut sources)?;
         log(&format!(
             "watching {} informed takers, views for {} steps",
             told.wallets.len(),
             self.window_steps
         ));
-        Ok(())
+        Ok(sources)
     }
 }
 
-/// The main market, and no account yet.
-fn no_sources() -> InformedSources {
+/// The market, and no account yet.
+fn no_sources(nvda: VenueId) -> InformedSources {
     InformedSources {
-        perp: VenueId::OWN,
+        perp: nvda,
         traders: AccountsSource::default(),
         trader_index: AccountsSource::default(),
         trader_buffer: AccountsSource::default(),

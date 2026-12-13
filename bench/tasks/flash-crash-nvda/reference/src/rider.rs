@@ -73,7 +73,14 @@ impl Account {
 /// Market orders moving the position from `held` toward `target`, by up to
 /// [`MAX_STEP_TRADE`] this step, in slices of [`SLICE`]: whole shares, so
 /// whole lots, at a limit to the nearest tick.
-pub fn toward(orders: &mut Orders, scale: &Scale, held: f64, target: f64, mark: f64) {
+pub fn toward(
+    orders: &mut Orders,
+    perp: VenueId,
+    scale: &Scale,
+    held: f64,
+    target: f64,
+    mark: f64,
+) {
     assert!(mark > 0.0);
     let mut missing = (target - held).clamp(-MAX_STEP_TRADE, MAX_STEP_TRADE);
     let mut slices = 0;
@@ -94,9 +101,9 @@ pub fn toward(orders: &mut Orders, scale: &Scale, held: f64, target: f64, mark: 
         };
         // A refusal (no room under the cap) is a step with less to do.
         let _ = if missing > 0.0 {
-            orders.buy(lots, limit)
+            orders.on(perp).buy(lots, limit)
         } else {
-            orders.sell(lots, limit)
+            orders.on(perp).sell(lots, limit)
         };
         missing -= size.copysign(missing);
         slices += 1;

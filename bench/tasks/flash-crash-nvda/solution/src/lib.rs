@@ -46,6 +46,9 @@ pub mod rider;
 use mtx_kit::prelude::*;
 use rider::{Account, shares, toward, usd};
 
+/// The market it trades, as the mandate's universe names it.
+pub const MARKET: &str = "phoenix:perp:NVDA";
+
 /// A displacement from the calm mean, in percent of the start, that starts
 /// a move.
 const ENTER_PCT: f64 = 1.2;
@@ -142,6 +145,8 @@ impl<const N: usize> Ring<N> {
 /// the constants above.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Reference {
+    /// The perp it trades, and its units.
+    nvda: VenueId,
     scale: Scale,
     cap: f64,
     start_mark: f64,
@@ -165,18 +170,21 @@ pub struct Reference {
 impl Strategy for Reference {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) {
-        let scale = session.scale;
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        let nvda = session.perp(MARKET)?;
+        let scale = nvda.scale;
         *self = Reference {
+            nvda: nvda.id,
             scale,
-            cap: shares(&scale, Position::long(session.limits.cap)),
-            start_mark: scale.price(session.start_mark),
+            cap: shares(&scale, Position::long(nvda.cap)),
+            start_mark: scale.price(nvda.mark_at_start()?),
             ..Reference::default()
         };
         assert!(
             self.cap > 0.0 && self.start_mark > 0.0,
             "a session has a cap and a price"
         );
+        Ok(nvda.id)
     }
 
     fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
@@ -227,7 +235,7 @@ impl Reference {
         if (target - held).abs() >= 1.0 {
             self.since_own_trade = 0;
         }
-        toward(orders, &scale, held, target, mark);
+        toward(orders, self.nvda, &scale, held, target, mark);
     }
 
     /// The tape, read off the book: how far net taking walked the book's
@@ -366,7 +374,9 @@ mod tests {
             ..Snapshot::default()
         };
         let mut orders = Orders::for_snapshot(&market);
-        toward(&mut orders, &scale, 0.0, 70.0, 160.0);
+        // The snapshot's own market, first.
+        let nvda = VenueId::new(0).expect("a session's first market");
+        toward(&mut orders, nvda, &scale, 0.0, 70.0, 160.0);
         let sizes: Vec<Order> = orders.lines().map(|line| line.order).collect();
         let take = |lots| Order::Take {
             side: Side::Bid,
