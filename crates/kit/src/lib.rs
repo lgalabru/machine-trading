@@ -178,7 +178,7 @@ mod bot {
             PhoenixDriver, PhoenixExchange, PhoenixMarket, PhoenixOrder, PhoenixTrader,
             phoenix_rise,
         },
-        run::run,
+        run::{run, run_drive},
         trader::{Sent, Top, Trader},
         tx::{rpc_client, rpc_client_with_timeout, send},
     };
