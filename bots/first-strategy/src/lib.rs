@@ -11,34 +11,37 @@
 //!
 //! (`specs/guides/bots/first-strategy.md` walks through it.)
 
-use mtx_kit::prelude::*;
+use mtx_kit::{decide::*, log};
 
-/// How far below the start the mark must fall before buying, in percent.
-const DIP_PCT: f64 = 1.0;
+/// How far below the start the mark must fall before buying.
+const DIP: Bps = Bps::of(100);
 
 #[derive(Default)]
-struct BuyTheDip {
-    start_mark: f64,
-}
+struct BuyTheDip;
 
 impl Strategy for BuyTheDip {
-    fn start(&mut self, session: &Session) -> BotResult {
-        self.start_mark = session.start_mark;
-        Ok(())
+    /// The mark the session started at.
+    type State = Ticks;
+    type Feeds = ();
+
+    fn init(&self, session: &Session) -> (Ticks, ()) {
+        (session.start_mark, ())
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let change_pct = (market.mark / self.start_mark - 1.0) * 100.0;
-        let holding = market.position.size;
-        if holding == 0.0 && change_pct <= -DIP_PCT {
-            println!("down {:.2}% from the start: buying", -change_pct);
-            orders.target_position(market.cap / 2.0);
-        } else if holding > 0.0 && change_pct >= 0.0 {
-            println!("back to the start: selling");
-            orders.target_position(0.0);
+    fn decide(&self, start: &Ticks, market: &Market, _: &(), sheet: &mut Sheet) -> Ticks {
+        let mark = market.prices.mark;
+        let holding = market.account.position;
+        if holding == SignedLots::ZERO && mark <= start.down_by_ceil(DIP) {
+            log(&format!("mark {} ticks, 1% under the start: buying", mark.get()));
+            let half_cap = SignedLots::long(market.limits.cap.div_floor(2));
+            // A refusal (no room under the cap) is a step with nothing to do.
+            let _ = sheet.target(half_cap, Pace::default());
+        } else if holding > SignedLots::ZERO && mark >= *start {
+            log("back to the start: selling");
+            let _ = sheet.target(SignedLots::ZERO, Pace::default());
         }
-        Ok(())
+        *start
     }
 }
 
-mtx_kit::export!(BuyTheDip);
+mtx_kit::export!(Decided<BuyTheDip>);
