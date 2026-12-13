@@ -21,15 +21,18 @@
 #[path = "../../../../reference/src/rider.rs"]
 pub mod rider;
 
-use std::collections::VecDeque;
+use std::cell::OnceCell;
 
 use mtx_kit::{
     Pubkey, log,
     prelude::*,
     serde_json,
-    venue::{PhoenixVenue, perp_position, perp_position_live},
+    venue::{
+        PhoenixVenue, perp_position, perp_position_live,
+        phoenix_rise::types::exchange::ExchangeMarketConfig,
+    },
 };
-use rider::{Account, toward};
+use rider::{Account, shares, toward, usd};
 
 /// Past this drawdown, in USD, it closes and stops: the reference's halt.
 const HALT_DRAWDOWN_USD: f64 = 600.0;
@@ -41,20 +44,71 @@ const ARENA_ACCOUNTS_MAX: usize = 16;
 /// A position change smaller than this, in NVDA, is no trade: it is
 /// half of NVDA's lot on Phoenix (0.001 NVDA).
 const FLOW_MIN: f64 = 0.0005;
+/// The most trades a wallet's window holds: a view lasts the informed
+/// takers' horizon, ten steps in the family, and a wallet trades once a
+/// step at most.
+const FLOWS_MAX: usize = 64;
+/// The most bytes of a trader account, or of one arena account, the feeds
+/// hold: the kit's bound on a raw feed.
+const ACCOUNT_BYTES_MAX: usize = RAW_BYTES_MAX;
+
+/// One wallet's trades in the window, oldest first: `(step, size)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Flows {
+    items: [(u64, f64); FLOWS_MAX],
+    head: usize,
+    len: usize,
+}
+
+impl Default for Flows {
+    fn default() -> Self {
+        Flows {
+            items: [(0, 0.0); FLOWS_MAX],
+            head: 0,
+            len: 0,
+        }
+    }
+}
+
+impl Flows {
+    /// Add a trade, dropping the oldest once full.
+    fn push(&mut self, step: u64, size: f64) {
+        if self.len == FLOWS_MAX {
+            self.head = (self.head + 1) % FLOWS_MAX;
+            self.len -= 1;
+        }
+        self.items[(self.head + self.len) % FLOWS_MAX] = (step, size);
+        self.len += 1;
+    }
+
+    /// Forget the trades from before `from_step`.
+    fn forget_before(&mut self, from_step: u64) {
+        while self.len > 0 && self.items[self.head].0 < from_step {
+            self.head = (self.head + 1) % FLOWS_MAX;
+            self.len -= 1;
+        }
+    }
+
+    fn sum(&self) -> f64 {
+        (0..self.len)
+            .map(|i| self.items[(self.head + i) % FLOWS_MAX].1)
+            .sum()
+    }
+}
 
 /// One informed taker: its trader account, its position at the last read,
-/// and its trades in the window, by step.
-#[derive(Debug, Clone)]
+/// and its trades in the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Watched {
     trader: Pubkey,
     position: Option<f64>,
-    flow: VecDeque<(u64, f64)>,
+    flow: Flows,
 }
 
 impl Watched {
     /// The way its flow in the window points: +1 buying, -1 selling, 0 none.
     fn view(&self) -> f64 {
-        let net: f64 = self.flow.iter().map(|(_, size)| size).sum();
+        let net = self.flow.sum();
         if net.abs() < FLOW_MIN {
             0.0
         } else {
@@ -63,130 +117,218 @@ impl Watched {
     }
 }
 
+mtx_kit::feeds! {
+    /// What it reads beyond the market: the informed takers' trader
+    /// accounts, and the arenas their live positions are in.
+    pub struct InformedFeeds, sources InformedSources {
+        traders: Accounts<RawAccount<ACCOUNT_BYTES_MAX>, WALLETS_MAX>,
+        trader_index: Accounts<RawAccount<ACCOUNT_BYTES_MAX>, ARENA_ACCOUNTS_MAX>,
+        trader_buffer: Accounts<RawAccount<ACCOUNT_BYTES_MAX>, ARENA_ACCOUNTS_MAX>,
+    }
+}
+
+/// The strategy. The market's configuration, which the position decoders
+/// read, is set once in `init` from the session's metadata.
 #[derive(Default)]
 pub struct Informed {
+    market: OnceCell<ExchangeMarketConfig>,
+}
+
+/// What it carries from step to step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Following {
+    scale: Scale,
     cap: f64,
-    symbol: String,
-    venue: Option<PhoenixVenue>,
-    watched: Vec<Watched>,
-    trader_index: Vec<String>,
-    trader_buffer: Vec<String>,
+    watched: [Option<Watched>; WALLETS_MAX],
     /// Steps a view lasts: the informed takers' horizon, in steps.
     window_steps: u64,
     direction: f64,
     account: Account,
+    /// Whether the session told it what it needs; otherwise it does nothing.
+    ready: bool,
 }
 
-impl LegacyStrategy for Informed {
-    fn start(&mut self, session: &Session) -> BotResult {
-        assert!(session.cap > 0.0 && session.slots_per_step > 0);
-        let regime = session
-            .var("MTX_REGIME")
-            .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
-        let venue = PhoenixVenue::from_json(&session.venue)?;
-        let told = Told::from_regime(regime)?;
-        self.watched = told
-            .wallets
-            .iter()
-            .map(|authority| Watched {
-                trader: venue.trader_account(authority),
-                position: None,
-                flow: VecDeque::new(),
-            })
-            .collect();
-        self.window_steps = told.horizon_slots.div_ceil(session.slots_per_step).max(1);
-        let keys = &venue.exchange().keys;
-        self.trader_index = keys.global_trader_index.clone();
-        self.trader_buffer = keys.active_trader_buffer.clone();
-        if self.trader_index.len() > ARENA_ACCOUNTS_MAX
-            || self.trader_buffer.len() > ARENA_ACCOUNTS_MAX
-        {
-            return Err("the trader arenas span more accounts than the bot reads".into());
+impl Invariant for Following {
+    fn holds(&self) -> bool {
+        self.cap >= 0.0 && [-1.0, 0.0, 1.0].contains(&self.direction) && self.account.holds()
+    }
+}
+
+impl Strategy for Informed {
+    type State = Following;
+    type Feeds = InformedFeeds;
+
+    fn init(&self, session: &Session) -> (Following, InformedSources) {
+        let mut following = Following {
+            scale: session.scale,
+            cap: shares(&session.scale, SignedLots::long(session.limits.cap)),
+            watched: [None; WALLETS_MAX],
+            window_steps: 1,
+            direction: 0.0,
+            account: Account::default(),
+            ready: false,
+        };
+        let mut sources = InformedSources {
+            traders: AccountsSource::default(),
+            trader_index: AccountsSource::default(),
+            trader_buffer: AccountsSource::default(),
+        };
+        match self.watch(session, &mut following, &mut sources) {
+            Ok(()) => following.ready = true,
+            Err(why) => log(&format!("not following: {why}")),
         }
-        self.cap = session.cap;
-        self.symbol = session.symbol.clone();
-        self.venue = Some(venue);
-        log(&format!(
-            "watching {} informed takers, views for {} steps",
-            self.watched.len(),
-            self.window_steps
-        ));
-        Ok(())
+        (following, sources)
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let (mark, held) = (market.mark, market.position.size);
-        let halted = self.account.step(mark, held, HALT_DRAWDOWN_USD);
-        self.read(market.k)?;
-        let vote: f64 = self.watched.iter().map(Watched::view).sum();
+    fn decide(
+        &self,
+        following: &Following,
+        market: &Market,
+        feeds: &InformedFeeds,
+        sheet: &mut Sheet,
+    ) -> Following {
+        let mut following = *following;
+        let Some(config) = self.market.get().filter(|_| following.ready) else {
+            return following;
+        };
+        let scale = following.scale;
+        let (mark, held) = (
+            usd(&scale, market.prices.mark_precise),
+            shares(&scale, market.account.position),
+        );
+        if mark <= 0.0 {
+            return following;
+        }
+        let halted = following.account.step(mark, held, HALT_DRAWDOWN_USD);
+        // A read that failed skips the step, as it always has.
+        if let Err(why) = following.read(config, market.clock.step, feeds) {
+            log(&format!("step {}: {why}", market.clock.step));
+            return following;
+        }
+        let vote: f64 = following.watched.iter().flatten().map(Watched::view).sum();
         if vote != 0.0 {
-            self.direction = vote.signum();
+            following.direction = vote.signum();
         }
         let target = if halted {
             0.0
         } else {
-            self.direction * self.cap
+            following.direction * following.cap
         };
-        assert!(target.abs() <= self.cap);
-        toward(orders, held, target, mark);
-        Ok(())
+        assert!(target.abs() <= following.cap);
+        toward(sheet, &scale, held, target, mark);
+        following
     }
 }
 
 impl Informed {
+    /// Who to watch and where their positions are, from what the session
+    /// told it.
+    fn watch(
+        &self,
+        session: &Session,
+        following: &mut Following,
+        sources: &mut InformedSources,
+    ) -> Result<(), String> {
+        assert!(session.slots_per_step > 0, "a step has slots");
+        let regime = session
+            .var("MTX_REGIME")
+            .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
+        let told = Told::from_regime(regime)?;
+        let venue = PhoenixVenue::from_json(&session.metadata)?;
+        let config = venue.market(&session.symbol)?.clone();
+        for (index, wallet) in told.wallets.iter().enumerate() {
+            let trader = venue.trader_account(wallet);
+            following.watched[index] = Some(Watched {
+                trader,
+                position: None,
+                flow: Flows::default(),
+            });
+            set(&mut sources.traders, index, &trader.to_string())?;
+        }
+        let window_steps = told.horizon_slots.div_ceil(session.slots_per_step).max(1);
+        following.window_steps = window_steps.min(FLOWS_MAX as u64 - 1);
+        let keys = &venue.exchange().keys;
+        if keys.global_trader_index.len() > ARENA_ACCOUNTS_MAX
+            || keys.active_trader_buffer.len() > ARENA_ACCOUNTS_MAX
+        {
+            return Err("the trader arenas span more accounts than the bot reads".into());
+        }
+        for (index, key) in keys.global_trader_index.iter().enumerate() {
+            set(&mut sources.trader_index, index, key)?;
+        }
+        for (index, key) in keys.active_trader_buffer.iter().enumerate() {
+            set(&mut sources.trader_buffer, index, key)?;
+        }
+        // Set once, in the session's only init.
+        let _ = self.market.set(config);
+        log(&format!(
+            "watching {} informed takers, views for {} steps",
+            told.wallets.len(),
+            following.window_steps
+        ));
+        Ok(())
+    }
+}
+
+/// Point a source's `index` at the account `key` names.
+fn set<const N: usize>(
+    source: &mut AccountsSource<RawAccount<ACCOUNT_BYTES_MAX>, N>,
+    index: usize,
+    key: &str,
+) -> Result<(), String> {
+    let address = Address::from_base58(key).map_err(|e| format!("{key}: {e}"))?;
+    source.set(index, Some(address)).map_err(|e| e.to_string())
+}
+
+impl Following {
     /// Read every watched taker's position, and keep what each traded since
     /// the last read in its window.
-    fn read(&mut self, step: u64) -> Result<(), String> {
-        let venue = self.venue.as_ref().ok_or("step before start")?;
-        let market = venue.market(&self.symbol)?;
-        let traders: Vec<String> = self.watched.iter().map(|w| w.trader.to_string()).collect();
-        let addresses: Vec<&str> = traders
-            .iter()
-            .chain(&self.trader_index)
-            .chain(&self.trader_buffer)
-            .map(String::as_str)
-            .collect();
-        let accounts = mtx_kit::rpc_accounts(&addresses)?;
-        assert_eq!(accounts.len(), addresses.len());
-        let (own, arenas) = accounts.split_at(traders.len());
-        let (index, buffer) = arenas.split_at(self.trader_index.len());
-        let index: Vec<&[u8]> = arenas_of(index)?;
-        let buffer: Vec<&[u8]> = arenas_of(buffer)?;
-        for (watched, account) in self.watched.iter_mut().zip(own) {
+    fn read(
+        &mut self,
+        market: &ExchangeMarketConfig,
+        step: u64,
+        feeds: &InformedFeeds,
+    ) -> Result<(), String> {
+        let traders = feeds.traders.value.as_ref().map_err(|e| e.to_string())?;
+        let index = arenas(&feeds.trader_index)?;
+        let buffer = arenas(&feeds.trader_buffer)?;
+        for (slot, watched) in self.watched.iter_mut().enumerate() {
+            let Some(watched) = watched else { continue };
             let live = perp_position_live(market, &watched.trader, &index, &buffer)?;
-            let position = match (live, account) {
+            let position = match (live, traders.get(slot)) {
                 (Some(position), _) => position.size,
-                (None, Some(data)) => perp_position(market, data)?.size,
+                (None, Some(Ok(account))) => perp_position(market, account.data())?.size,
                 // Not onboarded yet: it holds nothing.
-                (None, None) => 0.0,
+                (None, Some(Err(FeedError::Missing)) | None) => 0.0,
+                (None, Some(Err(why))) => return Err(format!("a trader account: {why}")),
             };
             if let Some(last) = watched.position {
                 let flow = position - last;
                 if flow.abs() >= FLOW_MIN {
-                    watched.flow.push_back((step, flow));
+                    watched.flow.push(step, flow);
                 }
             }
             watched.position = Some(position);
-            while watched
+            watched
                 .flow
-                .front()
-                .is_some_and(|(at, _)| at + self.window_steps < step)
-            {
-                watched.flow.pop_front();
-            }
-            assert!(watched.flow.len() as u64 <= self.window_steps + 1);
+                .forget_before(step.saturating_sub(self.window_steps));
         }
         Ok(())
     }
 }
 
-/// Each arena account's data: every one must exist.
-fn arenas_of(accounts: &[Option<Vec<u8>>]) -> Result<Vec<&[u8]>, String> {
+/// Each arena account's data: every one the source names must exist.
+fn arenas<const N: usize>(
+    reading: &Reading<Accounts<RawAccount<ACCOUNT_BYTES_MAX>, N>>,
+) -> Result<Vec<&[u8]>, String> {
+    let accounts = reading.value.as_ref().map_err(|e| e.to_string())?;
     accounts
         .iter()
-        .map(|a| {
-            a.as_deref()
-                .ok_or_else(|| "a trader arena account is missing".to_string())
+        .map(|(_, account)| {
+            account
+                .as_ref()
+                .map(RawAccount::data)
+                .map_err(|_| "a trader arena account is missing".to_string())
         })
         .collect()
 }
@@ -265,12 +407,25 @@ mod tests {
         let mut watched = Watched {
             trader: Pubkey::new_unique(),
             position: None,
-            flow: VecDeque::new(),
+            flow: Flows::default(),
         };
         assert_eq!(watched.view(), 0.0);
-        watched.flow.extend([(1, 3.0), (2, -1.0)]);
+        watched.flow.push(1, 3.0);
+        watched.flow.push(2, -1.0);
         assert_eq!(watched.view(), 1.0);
-        watched.flow.push_back((3, -4.0));
+        watched.flow.push(3, -4.0);
         assert_eq!(watched.view(), -1.0);
+        watched.flow.forget_before(3);
+        assert_eq!(watched.flow.sum(), -4.0, "the window forgets what is older");
+    }
+
+    #[test]
+    fn a_full_window_drops_its_oldest() {
+        let mut flows = Flows::default();
+        for step in 0..(FLOWS_MAX as u64 + 2) {
+            flows.push(step, 1.0);
+        }
+        assert_eq!(flows.len, FLOWS_MAX);
+        assert_eq!(flows.items[flows.head].0, 2);
     }
 }
