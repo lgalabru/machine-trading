@@ -23,8 +23,8 @@
 
 use mtx_kit::{
     making::{
-        Flow, Guard, GuardConfig, Mid, Momentum, Pull, Requote, Sizing, Tape, TouchConfig, View,
-        place, quotes, touch_targets,
+        Flow, Guard, GuardConfig, Mid, Momentum, Pull, Requote, Sizing, TouchConfig, View, place,
+        quotes, touch_targets,
     },
     prelude::*,
 };

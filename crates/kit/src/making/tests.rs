@@ -401,51 +401,22 @@ fn the_book_makers_cases_hold() {
     );
 }
 
-/// A session with nothing in it, for a reader.
-fn bare_session() -> crate::decide::Session {
-    crate::decide::Session {
-        steps: 1,
-        slots_per_step: 1,
-        start_slot: 0,
-        end_slot: 1,
-        reports: crate::Reports::default(),
-        symbol: String::new(),
-        start_mark: Price::ZERO,
-        start_oracle: Price::ZERO,
-        limits: crate::decide::Limits::default(),
-        seed: 0,
-        scale: crate::decide::Scale::POOL,
-        venues: Vec::new(),
-        mandate: crate::Mandate::perp("phoenix", "SOL", 1.0, 1.0),
-        authority: None,
-        metadata: String::new(),
-        vars: Vec::new(),
-        applies_tx_options: false,
-    }
-}
-
 #[test]
-fn a_tape_watch_keeps_its_venues_trades() {
-    use crate::decide::{FakeHost, Feed, Reader, Snapshot};
-    let other = VenueId::new(1).unwrap();
-    let elsewhere = Trade {
-        venue: other,
-        ..trade(10, Side::Ask, 7)
+fn a_tapes_flow_is_its_own_venues_takers() {
+    let tape = Tape {
+        venue: VenueId::OWN,
+        trades: Window::of([trade(9, Side::Bid, 2), trade(10, Side::Bid, 3)]),
     };
-    let snapshot = Snapshot {
-        tape: Window::of([trade(9, Side::Bid, 2), elsewhere, trade(10, Side::Bid, 3)]),
-        ..Snapshot::default()
-    };
-    let session = bare_session();
-    let mut host = FakeHost::default();
-    let mut reader = Reader::new(&mut host, &session, 10).with_snapshot(&snapshot);
-    let tape = Tape::read(&VenueId::OWN, &mut reader).unwrap();
-    assert_eq!(tape.trades.len(), 2, "the other venue's trade is its own");
     let flow = tape.flow(10, 4).unwrap();
     assert_eq!((flow.share_ppm, flow.volume.get()), (PPM_WHOLE, 5));
-    let mut unread = Reader::new(&mut host, &session, 10);
+    assert_eq!(tape.flow(20, 4), None, "nothing traded in the window");
+    let elsewhere = Tape {
+        venue: VenueId::new(1).unwrap(),
+        ..tape
+    };
     assert_eq!(
-        Tape::read(&VenueId::OWN, &mut unread),
-        Err(crate::decide::FeedError::Unavailable)
+        elsewhere.flow(10, 4),
+        None,
+        "its trades are another venue's"
     );
 }
