@@ -703,6 +703,11 @@ impl<'a> Draft<'a> {
             return Err(Refusal::AtTarget);
         }
         let mut size = missing_lots.min(pace.per_step_max);
+        // A pace that allows nothing this step sends nothing: a refusal, not
+        // a success of zero lots (Kani found the success).
+        if size.is_zero() {
+            return Err(Refusal::ZeroSize);
+        }
         if let Some(share) = pace.participation {
             let volume = sheet.volumes[venue.index()];
             let allowed = volume * share.get() as u128 / super::units::BPS_MAX as u128;

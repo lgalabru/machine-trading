@@ -1169,3 +1169,17 @@ fn precise_prices_keep_what_whole_ticks_round_away() {
     assert_eq!(market.prices.mark.get(), 14_311);
     assert_eq!(market.prices.mark_precise, mark);
 }
+
+#[test]
+fn a_target_paced_to_nothing_is_refused_not_a_success() {
+    let mut sheet = Sheet::for_market(&market(1_000, 0, 0, 0));
+    let pace = Pace {
+        per_step_max: Lots::ZERO,
+        ..Pace::default()
+    };
+    assert_eq!(
+        sheet.target(SignedLots::new(10).unwrap(), pace),
+        Err(Refusal::ZeroSize)
+    );
+    assert!(sheet.is_empty());
+}
