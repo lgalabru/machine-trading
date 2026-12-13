@@ -104,7 +104,7 @@ snapshot-verify dir=("snapshots/" + snapshot):
 bots:
     #!/usr/bin/env bash
     set -euo pipefail
-    for bot in bots/starter bots/printer bots/first-strategy {{task_bots}}; do
+    for bot in bots/starter bots/printer bots/first-strategy bench/checks/keeper/dip-buyer {{task_bots}}; do
       just --justfile "$bot/Justfile" build
     done
 

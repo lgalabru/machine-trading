@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check the liquidation keeper (venues.perp.liquidator) end to end, on NVDA:
-#   - bots/first-strategy buys the dip at about 14x its collateral and holds
+#   - dip-buyer (the tutorial's bots/first-strategy, on NVDA) buys the dip at about 14x its collateral and holds
 #     through a fall that crosses maintenance margin. The keeper liquidates
 #     it at Phoenix's own rules: a forced close with reason
 #     liquidation/keeper, the account going on, not disqualified, and the
@@ -12,7 +12,8 @@
 #   - bots/keeper-race cuts its size before maintenance margin: never
 #     liquidated.
 #   bench/checks/keeper/run.sh <mtx> <snapshot> <out>
-# The bots must be built (just --justfile bots/<bot>/Justfile build). The
+# The bots must be built (just --justfile <bot>/Justfile build, for
+# bots/starter, bots/keeper-race and dip-buyer here). The
 # snapshot is snapshots/phoenix-perps-2026-11-13 (it holds NVDA).
 set -euo pipefail
 mtx=$1 snapshot=$2 out=$3
@@ -20,18 +21,18 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$here/../../.."
 rm -rf "$out"
 mkdir -p "$out"
-grade() { # name bot scenario [extra mtx flags]
+grade() { # name bot-dir scenario [extra mtx flags]
   local name=$1 bot=$2 scenario=$3
   shift 3
   mkdir -p "$out/$name"
-  "$mtx" grade --evidence-only --components-only --snapshot "$snapshot" --bot "$root/bots/$bot" --logs "$out/$name/logs" \
+  "$mtx" grade --evidence-only --components-only --snapshot "$snapshot" --bot "$bot" --logs "$out/$name/logs" \
     --report "$out/$name/report.json" "$@" "$here/$scenario.json" \
     >"$out/$name/stdout.log" 2>"$out/$name/stderr.log" || { echo "$name: the grade failed"; tail -20 "$out/$name/stderr.log"; exit 1; }
 }
-grade hold first-strategy smoke --replay 2
-grade control first-strategy control
-grade idle starter smoke
-grade race keeper-race smoke
+grade hold "$here/dip-buyer" smoke --replay 2
+grade control "$here/dip-buyer" control
+grade idle "$root/bots/starter" smoke
+grade race "$root/bots/keeper-race" smoke
 python3 -I - "$out" <<'PY'
 import json, sys
 out = sys.argv[1]

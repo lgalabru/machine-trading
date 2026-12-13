@@ -5674,6 +5674,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtx-check-keeper-dip-buyer"
+version = "0.1.0"
+dependencies = [
+ "mtx-kit",
+]
+
+[[package]]
 name = "mtx-cli"
 version = "0.18.0"
 dependencies = [
