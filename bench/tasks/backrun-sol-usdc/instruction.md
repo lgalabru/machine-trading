@@ -21,7 +21,7 @@ Each session is drawn from one family, its draws secret:
 - **Chunks:** 200 to 1,000 SOL. A trader sends round chunks (60% of orders: 200, 250, 300, 400, 450, 500, 600, 750, 800 or 1,000 SOL, one of them per order, each chunk with a 15% chance of being up to 5% over), or uneven ones (each drawn evenly between a low of 200 to 600 SOL and that plus 100 to 400 SOL, at most 1,000). Chunks come 30 to 200 slots apart (log-uniform, each gap drawn on its own); when two traders would land in the same slot, the later waits a slot. A chunk of 500 SOL into the Raydium pool opens a gap of about 30 bp, of 1,000 SOL about 60 bp; a chunk into the Whirlpool, rarely one worth a cycle.
 - **Lone swaps:** none (45% of sessions), one (35%) or two (20%), each of 165 to 1,286 SOL (log-uniform), from no parent order: either side at even odds, into the Raydium pool with a chance of 85%, at any slot of the session. So the chunks so far tell you the next trigger's likely side and pool, never its certain ones.
 - **The calm flow:** small swaps of either side on each pool, as ordinary transactions: on the Whirlpool about 15 a minute (a median of 3.4 SOL, a tenth over 41, never over 280), on Raydium about 12 (1.1 SOL, 7.5, 71), both rates scaled per session by 0.6 to 1.4.
-- **A reference price** for SOL, the main market's mark (`Perp::mark`): the pools' price as the session starts, then a random walk, a tick every 3 to 9 slots of a normal step whose size is drawn per session between 0.5 and 2 bp.
+- **A reference price** for SOL, the mark a `Perp` watch of the Whirlpool reads (`Perp::mark`): the pools' price as the session starts, then a random walk, a tick every 3 to 9 slots of a normal step whose size is drawn per session between 0.5 and 2 bp.
 - **Cycle searchers:** 0 to 5, and in most sessions (95%) one more. Each, after every step's blocks, reads both pools, finds the cycle that profits most on exact quotes (or, for a fifth of them, one of a fixed 100, 150, 200, 250 or 300 SOL), and sends it as one transaction when it makes at least its least profit (0.005 to 0.03 SOL), the sale with 10 bp of slippage, the buy's limit its least profit. It pays the leader a share of the profit it expects, drawn per searcher: under 10% (35% of them), 25 to 45% (30%), 45 to 80% (20%) or 80 to 95% (15%), as a Jito tip in a bundle (half of them) or as a priority fee. Each send takes a latency drawn evenly in the searcher's range: 0 to 2 slots wide, from 0 (half of them), 1 (35%) or 2 (15%); 0 reaches the slot it saw the gap in. The one more, where a session holds it, is drawn the same way but for its latency (always 0) and its size (always the best cycle): it reaches every trigger's slot. In the other sessions (5%), no searcher's range starts at 0, a pool searcher's included: nobody reaches a trigger's slot. Which kind a session is isn't told. A searcher sends again only once its last send isn't pending.
 - **Pool searchers:** 1 or 2. Each trades one pool back to the reference price when it is off by more than its fee plus a margin of 0 to 6 bp, as a trader with a deeper venue elsewhere, and bids 76 to 99% of the profit it expects at the reference, as a priority fee (85%) or a tip, with a latency range drawn as a cycle searcher's.
 
@@ -33,18 +33,17 @@ Every searcher's and trader's draws come from the session's seed: a session repl
 
 Your bot is a **strategy component**: a WebAssembly component, `/app/bot/bot.wasm`, built for `wasm32-wasip2`. The grader loads it and trades for it: before every step it reads what your strategy watches, calls its `step` with that and the step's `Now`, and sends the orders it filled in, signed with the session's key. You write a `Strategy` in Rust on `mtx-kit` (`use mtx_kit::prelude::*;`), and `mtx_kit::export!(YourStrategy)` makes it the component (the interface is the WIT world `mtx:strategy`, in `/opt/mtx/sdk/crates/kit/wit/strategy.wit`, for other languages).
 
-A strategy is a struct that is its own **state**: a fixed-size `Copy` value the grader keeps from step to step. `start(&mut self, &Session)` sets it up once; `type Watch` names what it reads and `watch(&self, &Session)` where from; `step(&mut self, now: &Now, watched: &Self::Watch, orders: &mut Orders)` fills in the step's orders and changes what the struct keeps; `end(&mut self, Option<&Now>)` runs after the last step; and `holds(&self)` says what must stay true of the struct, which the grader checks after `start` and every step. A step can't fail and can't reach out to the chain: everything it decides from is in its arguments. Every quantity is a whole number in the pools' units (`Scale::POOL`): a `Size` in billionths of SOL (lamports), `Money` in billionths of a USDC (a USDC atom is 1,000 of them), a `Price` in billionths of a USDC a SOL.
+A strategy is a struct that is its own **state**: a fixed-size `Copy` value the grader keeps from step to step. `type Watch` names what it reads; `start(&mut self, &Session)` runs once, before the first step: it names the markets the strategy trades by their ids in the mandate's universe, keeps what it needs of them, and returns where its watch reads; `step(&mut self, now: &Now, watched: &Self::Watch, orders: &mut Orders)` fills in the step's orders and changes what the struct keeps; `end(&mut self, Option<&Now>)` runs after the last step; and `holds(&self)` says what must stay true of the struct, which the grader checks after `start` and every step. A step can't fail and can't reach out to the chain: everything it decides from is in its arguments. Every quantity is a whole number in the pools' units (`Scale::POOL`): a `Size` in billionths of SOL (lamports), `Money` in billionths of a USDC (a USDC atom is 1,000 of them), a `Price` in billionths of a USDC a SOL.
 
-`start` and `watch` get the session:
+`start` gets the session:
 
 | `Session` | Meaning |
 | --- | --- |
 | `steps`, `slots_per_step`, `start_slot`, `end_slot` | The session's clock: its steps and the slot at which it ends and your account is valued. |
-| `mandate`, `limits` | The session's mandate (below), as `specs/mandate.md` v0.3.0 writes it. Its pools have no position cap, so `limits.cap` is `Size::MAX`. |
-| `venues` | The markets your orders may name: the two pools, `orca:amm:<address>` and `raydium:amm:<address>`. `session.venue(name)` gives a pool's `VenueId`, which the struct keeps. |
+| `mandate`, `drawdown_max` | The session's mandate (below), as `specs/mandate.md` v0.3.0 writes it, and the drawdown it allows your account. |
+| `venues` | The mandate's universe: every market your strategy may watch and your orders may name, the two pools, `orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE` and `raydium:amm:3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv`. A strategy names each pool it trades by that id: `session.pool(name)` gives its `VenueInfo`, whose `id` (a `VenueId`) the struct keeps, beside its `address`, `cap` (`Size::MAX`: the pools have no position cap) and units (`scale`: the pools' units, and the conversions to and from tokens and prices, `scale.lots(sol, Rounding::Down)`, `scale.ticks(usd)`, `scale.base(lots)`, `scale.price(ticks)`, for parameters written in tokens). A pool the session doesn't have is an `Unresolved`, which `?` returns from `start`: the session is then refused before its first step. |
 | `metadata` | JSON: each pool (`id`, `address`, `program`, `base_mint`, `quote_mint`, `base_vault`, `quote_vault`), the session's address lookup table (`lookup_table`), and the reference price at the start (`reference_usd`). `mtx_kit::serde_json` reads it. |
 | `authority` | Your key: it signs your transactions, pays their fees and tips, and owns your token accounts. |
-| `scale` | The pools' units, and the conversions to and from tokens and prices (`scale.lots(sol, Rounding::Down)`, `scale.ticks(usd)`, `scale.base(lots)`, `scale.price(ticks)`), for parameters written in tokens. |
 | `seed` | A seed, for randomness: the same in every run of the session. |
 
 **The lookup table** holds every account a swap through either pool names (programs, configs, vaults, tick arrays near the price, Raydium's bitmap extension and observation, the memo program) and your two token accounts. The grader compiles your transactions with it: a cycle through both pools fits in one transaction only with it.
@@ -58,11 +57,69 @@ The world moves one step at a time. For each step, the grader produces its block
 3. **Your turn.** `now.trigger` names the trigger: its `signature`, `slot`, `venue` (the pool's `VenueId`), `side` (the trader's: `Side::Ask` sold SOL into the pool) and `size` (in lamports). It is `None` on every other step.
 4. **The rest of the slot.** The next step's first block is the rest of the trigger's slot: what you send now, and what the searchers whose latency drew 0 sent, competes for it. While the trigger's slot is open, your sends get no route latency.
 
-The searchers' sends in a step arrive before yours. `now`, a `Now`, holds the step (`step`, `slot`, `is_last()`), the trigger, `sends` what became of your previous sends (landed, failed or delayed, with the host's reason), `fees` the fee market (recent priority fees on the pools, the bundle tip floor, the next leaders), and your PnL and drawdown: nothing about a venue. What the strategy knows of the pools and its wallet, it watches. Your wrapped SOL is your `Holdings` of its mint, in lamports, over all your token accounts, as the grader counts it; the reference price is the main market's mark, which the `Perp` watch reads (`mark`, and `mark_fine`, finer than a tick); a `Venue` watch gives a pool's prices for a small trade each way, as read for the step. `log` writes to your strategy's log.
+The searchers' sends in a step arrive before yours. `now`, a `Now`, holds the step (`step`, `slot`, `is_last()`), the trigger, `sends` what became of your previous sends (landed, failed or delayed, with the host's reason), `fees` the fee market (recent priority fees on the pools, the bundle tip floor, the next leaders), and your PnL and drawdown: nothing about a venue. What the strategy knows of the pools and its wallet, it watches. Your wrapped SOL is your `Holdings` of its mint, in lamports, over all your token accounts, as the grader counts it; the reference price is the mark of the session's first market, the Whirlpool, which a `Perp` watch of its `VenueId` reads (`mark`, and `mark_fine`, finer than a tick); a `Venue` watch gives a pool's prices for a small trade each way, as read for the step. `log` writes to your strategy's log.
 
-**Watching the chain.** `type Watch` is one watch, or several in a `mtx_kit::watches!` struct whose field types say what the grader reads and decodes: `Pools` (both pools, ready to quote: below), `Holdings` (what an owner holds of a mint, over all its token accounts; `HoldingsSource { owner: None, mint }` is your own), `Perp` and `Venue` (the main market and a venue, by `VenueId`, as the step reads them), `ChainClock` (the clock sysvar), `TokenBalance`, `Accounts<T, N>` (up to `N` accounts, by place) and your own `Decode` types over an account's bytes. `watches! { pub struct Watched, sources WatchedSources { pools: Pools, sol: Holdings, usdc: Holdings } }` declares the struct `step` gets and the struct of sources `watch` returns, from what `start` kept; before every step the grader reads them, and each field is a `Reading`: the value (`value`, a `Result`) and the slot it was read at, or why there is none. A feed reads what its reads name (a pool's tick arrays, around a current tick a trigger has just moved) in the same step, through a `Reader` that batches and caches. A step's reads share one budget, 96 calls to the host and 600 accounts (`READ_CALLS_MAX`, `READ_ACCOUNTS_MAX`); a feed that would read past it is `FeedError::OverBudget`. Both pools take at most three calls and under thirty accounts, your USDC one call more.
+**Watching the chain.** `type Watch` is one watch, or several in a `mtx_kit::watches!` struct whose field types say what the grader reads and decodes: `Pools` (both pools, ready to quote: below), `Holdings` (what an owner holds of a mint, over all its token accounts; `HoldingsSource { owner: None, mint }` is your own), `Perp` and `Venue` (a market, by its `VenueId`, as the step reads it), `ChainClock` (the clock sysvar), `TokenBalance`, `Accounts<T, N>` (up to `N` accounts, by place) and your own `Decode` types over an account's bytes. `watches! { pub struct Watched, sources WatchedSources { pools: Pools, sol: Holdings, usdc: Holdings } }` declares the struct `step` gets and the struct of sources `start` returns; before every step the grader reads them, and each field is a `Reading`: the value (`value`, a `Result`) and the slot it was read at, or why there is none. A feed reads what its reads name (a pool's tick arrays, around a current tick a trigger has just moved) in the same step, through a `Reader` that batches and caches. A step's reads share one budget, 96 calls to the host and 600 accounts (`READ_CALLS_MAX`, `READ_ACCOUNTS_MAX`); a feed that would read past it is `FeedError::OverBudget`. Both pools take at most three calls and under thirty accounts, your USDC one call more.
 
-**Reading and quoting the pools.** The kit watches a pool by its venue: `mtx_kit::decide::watch::pools::Pools` reads up to twelve at once (`POOLS_MAX`), each a `Pool` or why it couldn't be read, with everything its program's exact quote needs: the clock, both mints and vaults, a Whirlpool's tick arrays (and an adaptive-fee pool's oracle), a Raydium pool's fee config, bitmap extension and tick arrays. Name each in `watch` with `PoolsSource::set(place, Some(venue))`, and build the kinds in with the kit's `orca-whirlpool-venue` and `raydium-clmm-venue` features in `/app/bot/Cargo.toml`. A `Pool` quotes a swap exactly as its program computes it, crossing ticks: `sell(Size) -> Option<Money>` and `buy(Money) -> Option<Size>` in the pools' units, `quote_exact_in(Way::BaseIn | Way::QuoteIn, atoms)` in the tokens' own atoms (the base is SOL in both pools). `mid()` (USDC a SOL, before fees), `price()` (the same in ticks) and `fee()` screen for a gap; the quote is what counts. By default a pool is read for swaps both ways, a Whirlpool's arrays as far as its program walks (three) and a Raydium pool's up to eight each way (`CLMM_ARRAYS_EACH_WAY`); `PoolsSource::reach`, a `Reach`, reads less: `Ways::Selling(mint)` only the swaps that sell a mint, `arrays_per_way` fewer arrays. A quote the read doesn't cover, a way it didn't reach or a swap past the arrays it read, is `None`, never a wrong number. `Pool::kind` holds each program's decoded state, as `mtx_kit::protocols::orca::whirlpool` and `mtx_kit::protocols::raydium::clmm` define it, for anything the quote doesn't answer.
+**Reading and quoting the pools.** The kit watches a pool by its venue: `mtx_kit::decide::watch::pools::Pools` reads up to twelve at once (`POOLS_MAX`), each a `Pool` or why it couldn't be read, with everything its program's exact quote needs: the clock, both mints and vaults, a Whirlpool's tick arrays (and an adaptive-fee pool's oracle), a Raydium pool's fee config, bitmap extension and tick arrays. Name each in `start` with `PoolsSource::set(place, Some(venue))`, `venue` the `id` of `session.pool(name)?`, and build the kinds in with the kit's `orca-whirlpool-venue` and `raydium-clmm-venue` features in `/app/bot/Cargo.toml`. A `Pool` quotes a swap exactly as its program computes it, crossing ticks: `sell(Size) -> Option<Money>` and `buy(Money) -> Option<Size>` in the pools' units, `quote_exact_in(Way::BaseIn | Way::QuoteIn, atoms)` in the tokens' own atoms (the base is SOL in both pools). `mid()` (USDC a SOL, before fees), `price()` (the same in ticks) and `fee()` screen for a gap; the quote is what counts. By default a pool is read for swaps both ways, a Whirlpool's arrays as far as its program walks (three) and a Raydium pool's up to eight each way (`CLMM_ARRAYS_EACH_WAY`); `PoolsSource::reach`, a `Reach`, reads less: `Ways::Selling(mint)` only the swaps that sell a mint, `arrays_per_way` fewer arrays. A quote the read doesn't cover, a way it didn't reach or a swap past the arrays it read, is `None`, never a wrong number. `Pool::kind` holds each program's decoded state, as `mtx_kit::protocols::orca::whirlpool` and `mtx_kit::protocols::raydium::clmm` define it, for anything the quote doesn't answer.
+
+```rust
+use mtx_kit::{
+    decide::watch::pools::{Pools, PoolsSource},
+    prelude::*,
+};
+
+mtx_kit::watches! {
+    pub struct Watched, sources WatchedSources {
+        pools: Pools,
+        sol: Holdings,
+        usdc: Holdings,
+    }
+}
+
+/// The pools, by their ids in the mandate's universe.
+const POOLS: [&str; 2] = [
+    "orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+    "raydium:amm:3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+];
+const SOL: &str = "So11111111111111111111111111111111111111112";
+const USDC: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+/// The struct is the state: what it keeps from step to step.
+#[derive(Clone, Copy, Default)]
+pub struct Backrun {
+    pools: [VenueId; 2],
+}
+
+impl Strategy for Backrun {
+    type Watch = Watched;
+
+    /// Both pools, by name, and both mints' holdings: a session without
+    /// either pool is refused before its first step.
+    fn start(&mut self, session: &Session) -> Result<WatchedSources, Unresolved> {
+        self.pools = [session.pool(POOLS[0])?.id, session.pool(POOLS[1])?.id];
+        let mut pools = PoolsSource::default();
+        for (place, venue) in self.pools.iter().enumerate() {
+            pools.set(place, Some(*venue)).expect("two pools fit");
+        }
+        let held = |mint: &str| HoldingsSource {
+            owner: None,
+            mint: Address::from_base58(mint).expect("a mint's address"),
+        };
+        Ok(WatchedSources { pools, sol: held(SOL), usdc: held(USDC) })
+    }
+
+    fn step(&mut self, now: &Now, watched: &Watched, _orders: &mut Orders) {
+        let (Some(trigger), Ok(pools)) = (&now.trigger, &watched.pools.value) else {
+            return; // No trigger, or the pools didn't read: nothing to do.
+        };
+        for pool in pools.iter().filter_map(|(_, pool)| pool.as_ref().ok()) {
+            log(&format!("{:?} on {:?}: pool {:?} at {}", trigger.side, trigger.venue, pool.venue, pool.mid()));
+        }
+        // Size the cycle on exact quotes, and send it as one atomic group (below).
+    }
+}
+```
 
 ### The orders
 
@@ -112,7 +169,7 @@ The report also gives your return on capital, your per-session Sharpe ratio, you
 
 ## What's in your environment
 
-- `/app/bot`: a working strategy component that watches the main market (a `Perp`) and never trades: fill in `step` (and `start`, `type Watch` and `watch`), in `src/lib.rs`. `just build` (its `Justfile`) builds it for `wasm32-wasip2` into `bot.wasm`. **Run `just build` in `/app/bot` after every change.** The grader loads `bot.wasm` as it is.
+- `/app/bot`: a working strategy component that never trades: fill in `step` (and `start` and `type Watch`), in `src/lib.rs`. `just build` (its `Justfile`) builds it for `wasm32-wasip2` into `bot.wasm`. **Run `just build` in `/app/bot` after every change.** The grader loads `bot.wasm` as it is.
 - `/opt/mtx/sdk/crates/kit`: the `mtx-kit` crate the starter uses, on `mtx-core` beside it (`crates/core`: the mandate, the turn protocol and the types they share). `Strategy`, `Session`, `Now`, `Orders`, `watches!`, `TxOptions` and `export!` are your strategy's interface (`mtx_kit::prelude`); a unit test steps a strategy without a chain through `Driver::with_scale(strategy, Scale::POOL)` and `step_offline(&mut driver, &market)` on a host `mtx_kit::Market` it builds, and reads what the struct kept with `driver.strategy()`. `mtx_kit::serde_json` parses JSON, `mtx_kit::Pubkey` encodes keys. Builds share a target directory (`$CARGO_TARGET_DIR`) where the SDK's dependencies are already compiled.
 - `mtx-practice`: grades `/app/bot` on the practice scenarios in `/opt/mtx/practice` by the same rules and settings as the hidden scenarios (scoring, each scenario against the reference's and the informed bot's PnL on it), and prints a JSON report: your `reward` (the score), the `scoring` block that explains it, and each session's PnL; each session's `amm.triggers` says what each trigger opened and who took it. Bot logs go to `/tmp/mtx-practice-logs/`. It runs three sessions at a time (`MTX_JOBS=1` for one).
 - `mtx`: the grader itself. `mtx grade --bot /app/bot --snapshot "$MTX_SNAPSHOT" FILE...` plays your bot on scenario files, as `mtx-practice` does for the practice set. There is no way to draw more scenarios from the family: the practice scenarios in `/opt/mtx/practice` are the only ones you have, so the bot has to learn what it can from them.
