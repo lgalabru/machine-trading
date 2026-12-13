@@ -10,78 +10,71 @@ const SLICE_BASE: f64 = 0.5;
 const CENT_USD: f64 = 0.01;
 
 /// How far from the mark its takes may fill.
-const SLIPPAGE: Bps = Bps::of(100);
+const SLIPPAGE: Bps = pct(1);
 
-#[derive(Default)]
-struct Smoke;
-
-/// The session's units it trades in, read once.
-#[derive(Debug, Clone, Copy)]
-struct Units {
+#[derive(Clone, Copy, Default)]
+struct Smoke {
+    /// What it sells a step, in the main market's lots.
     slice: Size,
+    /// A cent, in its ticks: at least one.
     cent: Price,
 }
 
-impl Invariant for Units {
+impl Strategy for Smoke {
+    type Watch = Perp;
+
+    fn start(&mut self, session: &Session) {
+        self.slice = session
+            .units(SLICE_BASE)
+            .max(Size::new(1).expect("one lot is in range"));
+        self.cent = session
+            .at_price(CENT_USD)
+            .max(Price::new(1).expect("one tick is in range"));
+    }
+
+    fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+        let mark = perp.mark;
+        let second_half = now.step + now.steps_left < 2 * now.step;
+        let short = -perp.position.get();
+        if !second_half {
+            orders.sell(self.slice, on_grid(mark.down_by_ceil(SLIPPAGE), self.cent));
+        } else if short > (self.slice.get() / 2) as i64 {
+            let size = self
+                .slice
+                .min(Size::new(short.unsigned_abs()).unwrap_or(Size::MAX));
+            orders.buy(size, on_grid(mark.up_by_floor(SLIPPAGE), self.cent));
+        }
+        let cent = self.cent;
+        let (bid, ask) = match (perp.best_bid, perp.best_ask) {
+            (Some(bid), Some(ask)) if ask.get().saturating_sub(bid.get()) > cent.get() * 3 / 2 => (
+                bid.checked_add(cent).unwrap_or(Price::MAX),
+                ask.saturating_sub(cent),
+            ),
+            _ => (
+                mark.saturating_sub(cent),
+                mark.checked_add(cent).unwrap_or(Price::MAX),
+            ),
+        };
+        for rfq in now.rfqs.iter() {
+            orders.on(rfq.venue).respond(
+                rfq.id,
+                Some(on_grid(bid, cent)),
+                Some(on_grid(ask, cent)),
+                None,
+            );
+        }
+        if !now.rfqs.is_empty() {
+            log(&format!(
+                "step {}: answered {} requests",
+                now.step,
+                now.rfqs.len()
+            ));
+        }
+    }
+
     fn holds(&self) -> bool {
         !self.slice.is_zero() && !self.cent.is_zero()
     }
-}
-
-impl Strategy for Smoke {
-    type State = Units;
-    type Feeds = ();
-
-    fn init(&self, session: &Session) -> (Units, ()) {
-        let units = Units {
-            slice: lots_of(&session.scale, SLICE_BASE),
-            cent: ticks_of(&session.scale, CENT_USD),
-        };
-        (units, ())
-    }
-
-    fn decide(&self, units: &Units, market: &Market, _: &(), sheet: &mut Sheet) -> Units {
-        let mark = market.prices.mark;
-        let clock = market.clock;
-        let second_half = clock.step + clock.steps_left < 2 * clock.step;
-        let short = -market.account.position.get();
-        // A refusal (no room under the cap) is a step without that trade.
-        if !second_half {
-            let _ = sheet.sell(units.slice, on_grid(mark.down_by_ceil(SLIPPAGE), units.cent));
-        } else if short > (units.slice.get() / 2) as i64 {
-            let size = units.slice.min(Size::new(short.unsigned_abs()).unwrap_or(Size::MAX));
-            let _ = sheet.buy(size, on_grid(mark.up_by_floor(SLIPPAGE), units.cent));
-        }
-        let cent = units.cent;
-        let (bid, ask) = match (market.prices.best_bid, market.prices.best_ask) {
-            (Some(bid), Some(ask)) if ask.get() - bid.get().min(ask.get()) > cent.get() * 3 / 2 => {
-                (bid.checked_add(cent).unwrap_or(Price::MAX), ask.saturating_sub(cent))
-            }
-            _ => (mark.saturating_sub(cent), mark.checked_add(cent).unwrap_or(Price::MAX)),
-        };
-        for rfq in market.rfqs.iter() {
-            let _ = sheet.on(rfq.venue).respond(rfq.id, Some(on_grid(bid, cent)), Some(on_grid(ask, cent)), None);
-        }
-        if !market.rfqs.is_empty() {
-            log(&format!("step {}: answered {} requests", clock.step, market.rfqs.len()));
-        }
-        *units
-    }
-}
-
-/// `base` base units, in a venue's lots: at least one.
-fn lots_of(scale: &Scale, base: f64) -> Size {
-    let one = Size::new(1).expect("one lot is in range");
-    let lots = (base / scale.base(one)).round();
-    Size::new(lots.max(1.0) as u64).unwrap_or(Size::MAX)
-}
-
-/// `quote` quote units, in a venue's ticks: at least one.
-fn ticks_of(scale: &Scale, quote: f64) -> Price {
-    let one = Price::new(1).expect("one tick is in range");
-    let ticks = (quote / scale.price(one)).round();
-    // A tick coarser than the amount is the finest the venue prices.
-    Price::new(ticks.max(1.0) as u64).unwrap_or(Price::MAX)
 }
 
 /// `price` to the nearest multiple of `grid`.
