@@ -25,7 +25,7 @@ starting point; write your reasoning rather than guessing.
 ### Starting questions
 
 1. What belongs in `start` rather than `step`, and what should the strategy's struct keep?
-2. Why are the step's orders not a record of completed fills?
+2. Why are the step's intents not a record of completed fills?
 3. What evidence would distinguish a skipped step from a strategy that intentionally stayed flat?
 
 ### Your skill map
@@ -42,14 +42,14 @@ Record a level from 0 to 5 for each skill using the learning method. Aim for
 
 ### Predict, test, explain
 
-Trace one order from the step's orders through the next step's observations. Identify the send result, position, and notes you would inspect. In a local test, exercise a failed decision as well as a successful one. Compare the resulting behavior with the guide’s error and sandbox rules.
+Trace one intent from the step's intents through the next step's observations. Identify the send result, position, and notes you would inspect. In a local test, exercise a failed decision as well as a successful one. Compare the resulting behavior with the guide’s error and sandbox rules.
 
 
 :::glance
-- **You write:** a `Strategy`: a pure function from its state and the market to orders
+- **You write:** a `Strategy`: a pure function from its state and the market to intents
 - **It counts:** in whole lots, ticks and atoms, never in floating-point dollars
 - **The grader does:** the market reads, your declared reads, sending your orders, signed with the session's key
-- **Your orders are:** lines on the step's `Orders`, each cut to the mandate's cap as you add it
+- **Your intents are:** lines on the step's `Intents`, each placed on a market as its kind allows and cut to the mandate's cap as you add it
 - **You test:** a strategy as plain Rust, with markets you make up
 - **You practise:** `mtx bot practice`, the grader itself, on practice scenarios
 - **A session breaks on:** a mandate breach, or ending liquidatable
@@ -113,16 +113,16 @@ impl Strategy for FadeTheDip {
     type Watch = Perp;
 
     // Which perp: SPCX, as the mandate's universe names it.
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
         Ok(session.perp("phoenix:perp:SPCX")?.id)
     }
 
-    fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
         self.peak = self.peak.max(perp.mark);
         if perp.mark.below(self.peak, pct(3)) {
-            orders.on(perp).target(perp.cap); // be long the whole cap
+            intents.on(perp).target(perp.cap); // be long the whole cap
         } else if perp.mark >= self.peak {
-            orders.on(perp).target(Position::FLAT); // back to flat
+            intents.on(perp).target(Position::FLAT); // back to flat
         }
     }
 }
@@ -141,20 +141,22 @@ the cap and positions in **lots** (a thousandth of an SPCX, a `Size` or a
 **A strategy names the markets it trades.** The mandate's universe says what
 the session may trade; the strategy says what it does trade, in `start`,
 by the id the universe writes (`session.perp("phoenix:perp:SPCX")`), and
-returns where its watch is. Every order names its market too
-(`orders.on(perp)`). Nothing is taken from the task, so a strategy written
-for SPCX never trades another market because a task put it first, and one
-on several markets reads like one on one. A session whose universe doesn't
-have the market, or has it as another kind, is refused before the first
-step, with the reason (`Unresolved`). Only a strategy meant to run on any
-task, such as the starter, takes the task's own market
-(`session.task_market()`).
+returns where its watch is: `session.perp` gives the market with a typed
+id, a `PerpId`, which a `Perp` watch takes. Every intent names its market
+too (`intents.on(perp)`). Nothing is taken from the task, so a strategy
+written for SPCX never trades another market because a task put it first,
+and one on several markets reads like one on one. A session whose universe
+doesn't have the market, or has it as another kind, is refused before the
+first step, with the reason (`Unresolved`). Only a strategy meant to run on
+any task takes the task's own market: `session.task_perp()?` on any perp
+task, or `session.task_market()`, untyped, on any task at all (the starter
+watches it as a `Venue`).
 
-`step` never sends anything itself. It adds lines to the step's `Orders`,
+`step` never sends anything itself. It adds lines to the step's `Intents`,
 each on the market it names, and each line is cut to the cap as it is
 added, so what `target` returns is what will be sent, after `step` returns:
 
-| Step | SPCX | `step` asks for | The orders hold | Position after |
+| Step | SPCX | `step` asks for | The intents hold | Position after |
 | --- | --- | --- | --- | --- |
 | 10 | $100.00 | flat | nothing: already flat | 0 |
 | 40 | $96.80 | `target(70 SPCX)` | one market buy of 70 SPCX, at no more than $98.73 | 70 |
@@ -175,13 +177,13 @@ Over one session:
 
 | When | The grader | Your hook |
 | --- | --- | --- |
-| At start | Loads `bot.wasm`, reads the session and its mandate. | `start(&mut self, &Session) -> Result<Sources, Unresolved>`: name the markets it trades, keep what it needs of them, and return where its watch is (a `VenueId` for a `Perp` or a `Venue`, `()` for `()`, a `watches!` struct's sources). An `Err` refuses the session before its first step. |
+| At start | Loads `bot.wasm`, reads the session and its mandate. | `start(&mut self, &Session) -> Result<Sources, Unresolved>`: name the markets it trades, keep what it needs of them, and return where its watch is (a `PerpId` for a `Perp`, a `VenueId` for a `Venue`, `()` for `()` or a `Reference`, a `watches!` struct's sources). An `Err` refuses the session before its first step. |
 | Every step | Reads the market in exact units, then what the strategy watches: each kind reads what it needs, reads that depend on reads included. | |
-| | Hands you the step, the watch and empty orders. | `step(&mut self, &Now, &Self::Watch, &mut Orders)`: fill in the orders, change what the struct keeps. |
-| After `step` | Checks `holds()`, sends the orders' lines in order, and moves the world on. | `holds(&self) -> bool`, optional: what must hold of the struct between steps. |
+| | Hands you the step, the watch and empty intents. | `step(&mut self, &Now, &Self::Watch, &mut Intents)`: fill in the intents, change what the struct keeps. |
+| After `step` | Checks `holds()`, sends the intents' lines in order, and moves the world on. | `holds(&self) -> bool`, optional: what must hold of the struct between steps. |
 | At the end | Ends the session after its last step. | `end(&mut self, Option<&Now>)`, optional. |
 
-`step` can't fail: a line the orders refuse is a step with less to do, and
+`step` can't fail: a line the intents refuse is a step with less to do, and
 the grader logs why (`Refusal::NoRoom`, `AtTarget`, …). A strategy that
 needs the outcome reads it from what the method returns, a `Placed`:
 `checked()` gives a `Result`, `refused()` the refusal, `is_placed()` whether
@@ -201,9 +203,12 @@ the steps report (`reports`), the task's variables
 (`var("MTX_REOPEN_SLOT")` on an off-hours task) and a `seed`.
 `session.market(name)` finds a market of the universe by its id, and
 `session.perp`, `pool`, `reserve` and `book` also check its kind; each
-returns its `VenueInfo` or the `Unresolved` reason the `?` refuses the
-session with. A `VenueInfo` holds what is known of one market before the
-first step: its `id` (the `VenueId` a watch and an order name), `name`,
+returns a `Listed`, whose `id` is typed by that kind (`PerpId`, `PoolId`,
+`ReserveId`, `BookId`: what the kind's watch takes and its intents go to)
+and which reads as the market's `VenueInfo`, or the `Unresolved` reason the
+`?` refuses the session with. A `VenueInfo` holds what is known of one
+market before the first step: its plain `id` (the `VenueId` a `Venue` or
+`Tape` watch names, which a typed id gives with `.venue()`), `name`,
 `kind`, `symbol`, `address`, whether it is `tradable`, its `scale` (the
 venue's units, to and from dollars and base units), the mandate's `cap`
 there in lots, and its mark and oracle at the start where the session
@@ -221,7 +226,7 @@ text become the indices and numbers the struct keeps.
 | --- | --- |
 | `step`, `steps_left`, `slot`, `unix_timestamp`; `is_last()` | Where the session is. |
 | `pnl`, `peak_pnl`, `drawdown`, `drawdown_max`; `drawdown_room()` | Your PnL since the first step, marked to market, its high, how far below it you are, and the mandate's limit, in atoms (micro-USD): an estimate that leaves out fees, funding and slippage, which the grader counts. |
-| `sends` | What became of each line and raw transaction of your last orders: its place, venue and client id, its state (`Landed`, `Failed`, `NotSent`, `Delayed`, `Expired`, …) with its signature where it ran, the host's reason as short text (`reason`), and slot, fee and tip where the session knows them. |
+| `sends` | What became of each line and raw transaction of your last intents: its place, venue and client id, its state (`Landed`, `Failed`, `NotSent`, `Delayed`, `Expired`, …) with its signature where it ran, the host's reason as short text (`reason`), and slot, fee and tip where the session knows them. |
 | `fills` | Your own trades since the last step, from the venues' tapes: empty where the scenario reports no tape, as SPCX's sessions don't. |
 | `rfqs` | Requests for quotes open at this step, one-sided or two-way, each with the id an answer names. |
 | `fees` | The fee market (recent priority fees, the tip floor, the next leaders), in a session with a transaction layer. |
@@ -241,19 +246,44 @@ perp, holds:
 | `scale`; `show_price(price)`, `show(size)` | The venue's units, and the two to print a price in dollars and a size in SPCX. |
 
 A `Venue` watches any of the session's venues by its `VenueId` (its book,
-your position, orders, liquidity and lending there), and the kit's watches
-below read pools, lending reserves and traders. `()` watches nothing. The
-cap needs no helper: the orders keep it.
+your position, orders, liquidity and lending there), a `Reference` the
+session's reference price (on a pool session, the price the pools' searchers
+trade back to, which is no pool's), and the kit's watches below read pools,
+lending reserves and traders. `()` watches nothing. The cap needs no helper:
+the intents keep it.
 
-## The orders
+## The intents
 
-`Orders` holds what you want sent, at most 32 lines and two raw
+`Intents` holds what you want sent, at most 32 lines and two raw
 transactions. Each method adds a line and returns what it admitted, a
-`Placed`, or refuses and adds nothing:
+`Placed`, or refuses and adds nothing.
 
-Every line names its market: `orders.on(market)` gives a **draft** for one
-of the session's venues (a `VenueId`, or the `Perp`, `Venue` or `VenueInfo`
-it came from), and the call on the draft adds the line:
+Every line names its market: `intents.on(market)` gives a **draft** for one
+of the session's markets, and the call on the draft adds the line. What a
+draft offers depends on the market's kind, which its id carries: `start`
+gets a `PerpId` from `session.perp`, a `BookId` from `session.book`, a
+`PoolId` from `session.pool` and a `ReserveId` from `session.reserve`, and
+the watched values (`Perp`, `pools::Pool`, `lending::Reserve`) carry theirs.
+
+| `intents.on(…)` | Gives | What it offers |
+| --- | --- | --- |
+| a `PerpId`, a `BookId`, a `&Perp` | `OnBook` | `target`, `target_with`, `quote`, `buy`, `sell`, `take`, `bid`, `ask`, `rest`, `cancel`, `cancel_all` |
+| a `PoolId`, a `&Pool` | `OnPool` | `swap(side, SwapAmount, limit)`, `add_liquidity`, `remove_liquidity`, `cycle(digest)` |
+| a `ReserveId`, a `&Reserve` | `OnReserve` | `deposit`, `withdraw`, `borrow`, `repay`, `liquidate(obligation, collateral, repay, min)`, `flash`, `push_price` |
+| a `&Rfq` (from `now.rfqs`) | `OnRfq` | `respond(bid, ask, size)` |
+
+**Intents are typed by the market they go to.** A perp takes orders, a pool
+swaps and a reserve lends, and each kind's draft offers only its own calls,
+so a swap on a perp, or a deposit on a pool, doesn't compile: the mistake is
+found when the strategy is built, not when a session refuses it. A plain
+`VenueId`, which says nothing of the kind, takes no intents at all. Beneath
+the drafts, what crosses to the host stays **one closed set**, the `Intent`
+enum, whatever kind of market a line went to: every line the host receives
+is one it knows how to send, and the one the mandate's audit and the
+strategy's proofs reason over. The kinds are the kit's (the `Place` trait
+is sealed), so the set can't grow behind the host's back.
+
+On a book, a perp's or a spot market's:
 
 | Call | What the line is |
 | --- | --- |
@@ -261,12 +291,7 @@ it came from), and the call on the draft adds the line:
 | `quote(bid, ask, size)` | Cancels your resting orders, then rests a post-only bid and ask of `size`: three lines. |
 | `buy(size, limit)`, `sell(size, limit)` | A market order, filling no worse than `limit`. |
 | `bid(price, size)`, `ask(price, size)` | A resting order. |
-| `cancel_all()` | Cancels every resting order. |
-
-A draft has the rest too:
-`cancel(client_id)`, `swap(side, SwapAmount, limit)`, `add_liquidity`,
-`remove_liquidity`, `deposit`, `withdraw`, `borrow`, `repay`, `liquidate`,
-`flash`, `push_price`, `respond(rfq, bid, ask, size)` and `cycle(digest)`.
+| `cancel(client_id)`, `cancel_all()` | Cancels the resting order with that id, or every one. |
 
 Prices and sizes are built from the units: `Price::new(9_900)?`,
 `Size::new(50_000)?`, `perp.cap.half()`, `Position::long(size)`; a share is
@@ -279,7 +304,7 @@ the venue's position past its cap, counting every order you have resting,
 and every earlier line, as filled. A cancel, or a quote, which cancels
 first, clears what was resting. In SPCX, at a cap of 70:
 
-| You're at | You ask for | What the orders admit |
+| You're at | You ask for | What the intents admit |
 | --- | --- | --- |
 | 0 SPCX | `on(perp).target(500 SPCX)` | a buy of 70 |
 | +60 SPCX | `quote($99, $101, 20 SPCX)` | a bid of 10 (60 + 10 = 70) and an ask of 20 |
@@ -289,31 +314,33 @@ first, clears what was resting. In SPCX, at a cap of 70:
 
 What a call returns is what goes out: there is no later step that cuts it.
 The grader's own planner still checks every order behind them, as the
-mandate's audit checks the account; on the orders' lines it has nothing to
+mandate's audit checks the account; on the intents' lines it has nothing to
 cut. Each order is its own transaction, sent in order; the grader stops at
 the first that fails, and the rest waits for the next step.
 
-**A draft can say more.** Set options on the draft before the call:
+**A draft can say more.** Set options on the draft before the call. A book's
+draft takes them all; a pool's or a reserve's takes `.tx(..)`, and an
+answer to a request for a quote `.expires(..)` and `.tx(..)`:
 
 | Option | What it does |
 | --- | --- |
 | `.post_only()` | A `bid` or `ask` that takes nothing. One that would cross the book as it is when it's sent isn't placed: it comes back `Failed` with the reason. A `quote` is always post-only. |
 | `.ioc()` | A `bid` or `ask` that fills what it can now, at no worse than its price, and rests nothing: a market order bounded by the price. |
-| `.reduce_only()` | The line is cut so that no fill can grow or flip the position, whatever else fills: earlier lines that shrink it, and what rests on its side, count as filled; earlier lines that grow it count as not filled. The orders also carry Phoenix's reduce-only flag. |
+| `.reduce_only()` | The line is cut so that no fill can grow or flip the position, whatever else fills: earlier lines that shrink it, and what rests on its side, count as filled; earlier lines that grow it count as not filled. The line also carries Phoenix's reduce-only flag. |
 | `.expires(slot)` | A `bid` or `ask` rests until `slot`; an answer to a request for a quote can be taken until then. |
 | `.client_id(id)` | Your own id for the line's orders: in their `sends`, and what `cancel(id)` names. |
 | `.tx(TxOptions { … })` | A priority fee, a tip, a compute limit, a bundle id, a `Route`, retries until a slot. Applied in a session with a transaction layer (`Session::applies_tx_options`); accepted and ignored elsewhere. See `specs/reference/tx-layer.md`. |
 
-`orders.on(perp).post_only().client_id(7).bid(price, size)` rests a
-post-only bid with an id; `orders.on(perp).reduce_only().take(Side::Ask,
+`intents.on(perp).post_only().client_id(7).bid(price, size)` rests a
+post-only bid with an id; `intents.on(perp).reduce_only().take(Side::Ask,
 size, limit)` sells what you hold, and no more.
 
-**A route lands whole or not at all.** `orders.atomic(tx, |route| { … })`
+**A route lands whole or not at all.** `intents.atomic(tx, |route| { … })`
 puts every line the closure adds in one transaction, sent with `tx`. Inside
 it a line that would be cut is refused instead (`Refusal::WouldCut`): a
 route needs the amounts it was written with. If a line is refused, or the
 group breaks a rule (more than eight lines, more than one flash loan, none
-at all), the orders are exactly as they were before. A `flash` loan exists
+at all), the intents are exactly as they were before. A `flash` loan exists
 only inside a group, repaid with its fee after the group's last line.
 
 A pool's and a lending reserve's units are a billionth of the token, for
@@ -322,9 +349,9 @@ has at most nine decimals. A swap counted in the quote asset
 (`SwapAmount::Quote`) is counted against the cap in base lots at its limit;
 on a venue not in those units it is refused (`Refusal::Unsupported`).
 
-For what the orders can't say, a component can build a transaction itself:
-`orders.raw(RawTransaction { … })`, sent and signed by the grader after the
-orders. Its instructions, accounts and data have fixed capacities (four
+For what the intents can't say, a component can build a transaction itself:
+`intents.raw(RawTransaction { … })`, sent and signed by the grader after the
+intents. Its instructions, accounts and data have fixed capacities (four
 instructions, 24 accounts each, 1,232 bytes of data), and it names its
 accounts by address, as the authority, as one of the transaction's fresh
 signers (`RawKey::Fresh(n)`: keys the grader makes for that transaction
@@ -379,7 +406,7 @@ impl Strategy for Treasurer {
         })
     }
 
-    fn step(&mut self, now: &Now, inputs: &Inputs, _orders: &mut Orders) {
+    fn step(&mut self, now: &Now, inputs: &Inputs, _intents: &mut Intents) {
         if let Ok(balance) = inputs.treasury.fresh(now.slot, 4) {
             log(&format!("treasury: {} atoms", balance.amount.get()));
         }
@@ -410,10 +437,11 @@ accounts every field knows in advance go in one batch first. `Perp` and
 | `Scan<T, N>` | Up to `N` of a program's accounts that match filters (`getProgramAccounts`). |
 | `Holdings` | What an owner holds of one mint, over all its token accounts. |
 | `Signatures<N>`, `Signers<N>` | An address's newest transactions; who signed them, read transaction by transaction. |
-| `Perp`, `Venue` | A venue of the session, by its `VenueId`. |
+| `Perp`, `Venue`, `Reference` | A perp of the session by its `PerpId`; any venue by its `VenueId`; the session's reference price, from `()`: the task's own mark, or on a pool session the price its searchers trade back to. |
 
 The kit's **watches** (`mtx_kit::decide::watch`) read a venue whole, named
-by its `VenueId`, and hand the strategy a plain value:
+by its typed id (a pool by its `PoolId`, a reserve by its `ReserveId`, a
+Phoenix market's traders by its `PerpId`, a spot book by its `BookId`), and hand the strategy a plain value:
 
 | Watch | What it reads |
 | --- | --- |
@@ -510,8 +538,8 @@ The grader loads `bot.wasm`, a component of the WIT world
 `mtx:strategy@0.5.0` (`crates/kit/wit/strategy.wit`), with `wasmtime`.
 `mtx_kit::export!` writes the binding, and the kit's `Driver` converts the
 world's market into exact units inside the component and the strategy's
-orders back into the world's; another language that builds components can
-implement the world directly. A component built on an older world
+intents back into the world's orders; another language that builds
+components can implement the world directly. A component built on an older world
 (`crates/kit/wit/0.1.0` to `0.4.0`) still loads, and plays as it did.
 
 - **No files, no environment, no network, and a clock that stands still.**
@@ -616,7 +644,7 @@ with its own cap. A strategy component gets each market in
 `session.venues`, tradable at its address, names it in `start`
 (`session.perp("phoenix:perp:<SYMBOL>")?`), watches it (a `Venue`
 or a `Perp` in a `watches!` struct) and sends a line to it with
-`orders.on(venue)`. The orders cut each market's lines to that market's own
+`intents.on(perp)`. The intents cut each market's lines to that market's own
 cap in the mandate as they are added, and the grader's planner (`mtx_kit::plan_sheet_under`)
 checks them again. A process bot
 on `mtx_kit::run` trades only `MTX_SYMBOL`'s market; to trade the others,
@@ -748,10 +776,10 @@ score, its account, its mandate and its market.
 Close the explanations and answer from memory. Work through each part in order;
 with a tutor, ask for only one part at a time.
 
-Design a debugging checklist for a bot that asks to buy but holds no position on the next step. Cover the watched market, the orders, cap adjustments, send outcomes, and fills. Explain how you would investigate a refused line, a skipped step and a panic, and what needs a real practice session rather than a chain-free unit test.
+Design a debugging checklist for a bot that asks to buy but holds no position on the next step. Cover the watched market, the intents, cap adjustments, send outcomes, and fills. Explain how you would investigate a refused line, a skipped step and a panic, and what needs a real practice session rather than a chain-free unit test.
 
 :::check Review the reasoning after attempting the challenge
-Check input and intended order first, then what the orders admitted (a refusal, which the grader logs, or a line cut to the cap), sends for submission outcomes, and the position for execution evidence. A landed transaction alone does not establish the intended fill. A market that can't be read in exact units, or a watch that can't be read, skips the step; a panic ends the strategy. Unit tests check decisions, while practice exercises execution and session behavior.
+Check input and intended order first, then what the intents admitted (a refusal, which the grader logs, or a line cut to the cap), sends for submission outcomes, and the position for execution evidence. A landed transaction alone does not establish the intended fill. A market that can't be read in exact units, or a watch that can't be read, skips the step; a panic ends the strategy. Unit tests check decisions, while practice exercises execution and session behavior.
 :::
 
 ## Return and recall
