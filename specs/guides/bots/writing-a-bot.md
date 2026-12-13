@@ -165,7 +165,7 @@ Over one session:
 | When | The grader | Your hook |
 | --- | --- | --- |
 | At start | Loads `bot.wasm`, reads the session and its mandate. | `init(&Session)`: the first state, and where each feed comes from. |
-| Every step | Reads the market in exact units, then your feeds. | `resubscribe` (optional) moves the feeds before the read; `follow` (optional) reads again from what was just read, up to three rounds. |
+| Every step | Reads the market in exact units, then your feeds: each field reads what its type needs, reads that depend on reads included. | |
 | | Hands you the market, the feeds and an empty sheet. | `decide(&State, &Market, &Feeds, &mut Sheet) -> State`: fill in the sheet, return the next state. |
 | After `decide` | Sends the sheet's lines in order, and moves the world on. | |
 | At the end | Ends the session after its last step. | `end(&State, Option<&Market>)`, optional. |
@@ -326,26 +326,37 @@ mtx_kit::feeds! {
 
 `init` returns where each comes from (`InputsSources { treasury:
 Source::at(address), clock: Source::at(Address::CLOCK) }`); before every
-step the grader reads them, the accounts in one batch, and `decide` gets an
-`Inputs` whose fields are `Reading`s: the value and the slot it was read at,
-or why there is none (`FeedError::Unavailable`, `Missing`, `WrongOwner`,
-`Undecodable`). `reading.fresh(market.clock.slot, max_age)` refuses a stale
+step the grader reads them, and `decide` gets an `Inputs` whose fields are
+`Reading`s: the value and the slot it was read at, or why there is none
+(`FeedError::Unavailable`, `Missing`, `WrongOwner`, `Undecodable`,
+`OverBudget`). `reading.fresh(market.clock.slot, max_age)` refuses a stale
 one.
+
+A field's type owns its reading. It reads through a `Reader` the grader
+hands it, which caches (two fields that need one account read it once) and
+bounds the step: at most 96 calls (a batch of up to a hundred accounts, a
+program scan, an address's signatures and a transaction are one each) and
+600 accounts, past which a read is `OverBudget`. Reads that depend on reads
+are the type's own business: a pool watch reads the pool, then the tick
+arrays its current tick enters, in the same step. The accounts every field
+knows in advance go in one batch first.
 
 | Field type | What it reads |
 | --- | --- |
-| `TokenBalance`, `ChainClock`, `RawAccount<N>`, or your own `Decode` type | One account. |
+| `TokenBalance`, `ChainClock`, `RawAccount<N>` (up to 4 MiB), or your own `Decode` type | One account. |
 | `Accounts<T, N>` | Up to `N` accounts, by place. |
 | `Scan<T, N>` | Up to `N` of a program's accounts that match filters (`getProgramAccounts`). |
 | `Holdings` | What an owner holds of one mint, over all its token accounts. |
-| `Signatures<N>`, `Transactions<N>` | An address's newest transactions, and transactions by signature. |
+| `Signatures<N>`, `Signers<N>` | An address's newest transactions; who signed them, read transaction by transaction. |
 
-Reads that depend on reads (the tick arrays around a pool's current price,
-the signers of the transactions just listed) go through `follow`: after each
-round, it points the sources at what the reads named and returns `true` to
-read again, up to three rounds in a step. A round reads at most 300 accounts
-and four lists. `resubscribe` moves the sources before the first round, from
-the state.
+The kit's **watches** (`mtx_kit::decide::watch`) read a venue whole, named
+by its `VenueId`, and hand the strategy a plain value:
+
+| Watch | What it reads |
+| --- | --- |
+| `pools::Pool`, `pools::Pools` | A pool ready to quote exactly as its program would (Orca Whirlpool, Raydium CLMM, Meteora DLMM and DAMM v2, PumpSwap): the pool, then what its quote needs, such as tick arrays, configs and mints. A `Reach` limits it to one way or fewer tick arrays. Each pool kind needs the kit's feature for it (`orca-whirlpool-venue`, …). |
+| `lending::Reserve`, `LendingMarket`, `Obligations<N>`, `ScopePrice` | A lending reserve, its market, the market's obligations, and Scope's prices. |
+| `phoenix::PhoenixTraders<N>`, `PerpPositions`, `SpotBook` | A Phoenix perp market's recent traders and their positions (feature `venue`), and a spot book's top levels in exact units (features `phoenix-v1-venue` and `openbook-v2-venue`). |
 
 ## Testing without a chain
 
@@ -376,9 +387,12 @@ mod tests {
 }
 ```
 
-`cargo test` runs it in a moment, against no chain. To check what the grader
-would send, in its own floats, drive the strategy as the grader does:
-`Driver::with_scale(strategy, scale)` starts it on a host `Session`, and
+`cargo test` runs it in a moment, against no chain. A strategy's feeds are
+tested the same way: `FakeHost` is a chain of accounts, lists and
+transactions you fill in, and `Inputs::read(&sources, &mut Reader::new(&mut
+host, &session, slot))` reads them from it as the grader would. To check what
+the grader would send, in its own floats, drive the strategy as the grader
+does: `Driver::with_scale(strategy, scale)` starts it on a host `Session`, and
 `step_offline(&mut driver, &host_market)` returns the host's orders. And
 since a step is plain data in and out, a strategy's invariants can be proved
 for every market, not only tested on a few, with Kani
@@ -426,8 +440,8 @@ implement the world directly. A component built on an older world
   converting the market into exact units costs about 250 thousand). Memory
   may grow to 1 GiB, all of a component's memories together. Past either,
   the call traps. A step's feed reads go through the grader's RPC, at most
-  256 calls a step (a batch of a hundred accounts is one); past that, a
-  feed reads as `FeedError::Unavailable`.
+  96 calls and 600 accounts a step (a batch of a hundred accounts is one
+  call); past that, a read is `FeedError::OverBudget`.
 - **A shape.** One component holds at most 8 memories, 32 core instances
   and 16 tables (a million elements in all), and its modules use a single
   memory each (no multi-memory). A Rust component has one memory and about
