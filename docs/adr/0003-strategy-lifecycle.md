@@ -778,7 +778,8 @@ build with a route, a sender and a source.
 
 A strategy on pools quotes three times in a step: its desk reads every pool
 for the trigger and the paper wallet, its component reads the pools and their
-tick arrays to choose a route, and each seat re-reads the pool to check the
+tick arrays to choose a route (the kit's `Pool` watch, through the feeds'
+reader, before `decide`), and each seat re-reads the pool to check the
 component's limit and build the swap. These reads must see the same chain
 state, or a move the desk saw becomes a spread the seat refuses, or worse,
 signs.
@@ -810,8 +811,10 @@ from a bank below the floor is refused. Sends, simulation, receipts and
 settlement keep `confirmed`. The desk's read log carries `read_slot`, the
 floor after its read.
 
-A component sees its snapshot's slot in the read's `context.slot` and can
-refuse to decide on a bank older than its step. The floor makes the reads
+A strategy sees the slot each feed was read at in its `Reading` (the oldest
+bank any of the feed's reads answered from) and can refuse to decide on a bank
+older than its step. The floor covers the account reads; a feed's program
+scans and transaction reads pass at the commitment the reader asks. The floor makes the reads
 monotonic, not one snapshot: the desk, the component and a seat can each see a
 newer bank than the read before.
 

@@ -132,6 +132,7 @@ resolve its questions.
 | [0008: Same-slot reactive execution](rfd/0008-same-slot-reactive-execution.md) | Token pairs, priority delivery and run end adopted in ADR 0003; open: predicted-state execution, pool discovery, long-tail venues |
 | [0009: Proving strategy invariants](rfd/0009-proving-strategy-invariants.md) | Adopted into ADR 0003: strategies as pure steps over exact units, proved with Kani. |
 | [0010: Strategies in Lean](rfd/0010-strategies-in-lean.md) | Parked: could a strategy be written and proved in Lean, compiled to sBPF with lean-svm? |
+| [0011: Pure strategy components](rfd/0011-pure-strategy-components.md) | Can the strategy world drop `rpc`, with the host reading the declared watches? |
 
 ## Maintain themes, not a stream of mini-ADRs
 
