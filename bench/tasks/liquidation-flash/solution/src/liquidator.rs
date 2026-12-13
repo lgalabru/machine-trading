@@ -21,50 +21,22 @@
 //! obligation is in one) against debt at its borrow factor (1 in e-mode),
 //! SOL at the upstream price.
 //!
-//! Everything it reads is a feed, named by the session's venue metadata:
-//! the two reserves, the lending market, the pools (and, read in the same
-//! step through [`Strategy::follow`], a Raydium pool's config), Scope's
-//! mappings, the market's obligations and the wrapped SOL it holds. The
-//! valuation is the research's arithmetic in `f64`; what the sheet sends is
-//! in the venues' exact units.
+//! It reads through the kit's lending watches, by venue: the two reserves,
+//! their lending market, the market's obligations, and the upstream each
+//! reserve's Scope entry holds; and the pools it sells through, and the
+//! wrapped SOL it holds. The valuation is the research's arithmetic in
+//! `f64`, over the watches' raw numbers in the order it always summed
+//! them, so it decides as it did; what the sheet sends is in the venues'
+//! exact units, rounded toward less.
 
-use mtx_kit::{prelude::*, serde_json};
+use mtx_kit::{
+    decide::watch::lending::{self, LendingMarket, MarketSource, Obligation, Obligations, Reserve, ScopeFixedPrice},
+    prelude::*,
+};
 
-/// Kamino Lend.
-pub const KLEND: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
 const WRAPPED_SOL: &str = "So11111111111111111111111111111111111111112";
 /// Kamino's fixed-point scale, 2^60.
-const SF: f64 = (1u64 << 60) as f64;
-/// Scope's entries, and where `OracleMappings::generic` starts: 20 bytes
-/// per entry, after a discriminator, 512 keys, types, two-byte tolerances,
-/// TWAP masks and two-byte reference prices (Scope `a09283d`): a pushed
-/// entry's `FixedPrice` upstream.
-const SCOPE_ENTRIES: usize = 512;
-const MAPPINGS_GENERIC_AT: usize = 8 + 512 * 32 + 512 + 512 * 2 + 512 + 512 * 2;
-/// The bytes of a reserve the liquidator reads (klend's layout): up to its
-/// borrow factor, at 5008.
-const RESERVE_LEN_MIN: usize = 5016;
-/// An obligation's account size, and where its parts are (klend's layout).
-const OBLIGATION_LEN: u64 = 3344;
-const OBLIGATION_MARKET_AT: u32 = 32;
-const OBLIGATION_OWNER_AT: usize = 64;
-const DEPOSITS_AT: usize = 96;
-const DEPOSIT_LEN: usize = 136;
-const DEPOSITS_MAX: usize = 8;
-const BORROWS_AT: usize = 1208;
-const BORROW_LEN: usize = 200;
-const BORROWS_MAX: usize = 5;
-const ELEVATION_GROUP_AT: usize = 2285;
-/// A lending market's close factor, its least debt closed in full and its
-/// most liquidated at once (whole USD), and its 32 elevation groups of 72
-/// bytes (NOTES.md §4, `fetch_markets.py`).
-const CLOSE_FACTOR_AT: usize = 126;
-const MIN_FULL_AT: usize = 128;
-const MAX_AT_ONCE_AT: usize = 136;
-const ELEVATION_GROUPS_AT: usize = 200;
-const ELEVATION_GROUP_LEN: usize = 72;
-const ELEVATION_GROUPS_MAX: usize = 32;
-const MARKET_LEN_MIN: usize = ELEVATION_GROUPS_AT + ELEVATION_GROUP_LEN * ELEVATION_GROUPS_MAX;
+const SF: f64 = (1u64 << lending::SF_BITS) as f64;
 /// The most obligations it values in a step: a session has at most 32
 /// borrowers and the bot's own.
 pub const OBLIGATIONS_MAX: usize = 64;
@@ -125,6 +97,8 @@ const USDC_ATOMS: f64 = 1e6;
 /// a token per lot, a billionth of the quote asset per tick.
 const POOL_LOTS_PER_TOKEN: f64 = 1e9;
 const POOL_TICKS_PER_QUOTE: f64 = 1e9;
+/// A share in basis points, as a fraction of one.
+const BPS_PER_WHOLE: f64 = 10_000.0;
 
 /// How a liquidator bids: its tip for a liquidation, in lamports, or
 /// `None` to stay out of the race. `Memory` is what it learns of the
@@ -182,27 +156,15 @@ pub struct Liquidator<B> {
     pub bidding: B,
 }
 
-/// A reserve of the session: its venue, its account and its market.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct ReserveVenue {
-    id: VenueId,
-    address: Address,
-    market: Address,
-}
-
-/// What the liquidator carries from step to step: the session's venues as
-/// its metadata names them, and the obligations it sent for.
+/// What the liquidator carries from step to step: the session's reserves
+/// and pools, by venue, and the obligations it sent for.
 #[derive(Debug, Clone, Copy)]
 pub struct State<M: Copy> {
-    /// The session holds SOL's and USDC's reserves and a pool: otherwise
-    /// it does nothing.
+    /// The session holds two reserves and a pool: otherwise it does
+    /// nothing.
     ready: bool,
-    sol: ReserveVenue,
-    usdc: ReserveVenue,
-    pools: [Option<(VenueId, Address)>; POOLS_MAX],
-    /// SOL's Scope mappings and its pushed entry, where the session pushes
-    /// one.
-    scope: Option<(Address, u16)>,
+    reserves: [VenueId; 2],
+    pools: [Option<VenueId>; POOLS_MAX],
     authority: Option<Address>,
     /// Obligations it sent for, and the step it did.
     tried: Window<(Address, u64), TRIED_MAX>,
@@ -220,12 +182,14 @@ impl<M: Copy> Invariant for State<M> {
 mtx_kit::feeds! {
     /// What it reads every step.
     pub struct Inputs, sources InputsSources {
-        reserves: Accounts<Reserve, 2>,
+        reserve_a: Reserve,
+        reserve_b: Reserve,
         market: LendingMarket,
-        pools: Accounts<PoolState, POOLS_MAX>,
-        configs: Accounts<RaydiumConfig, POOLS_MAX>,
-        mappings: Accounts<ScopeMappings, 1>,
-        obligations: Scan<Obligation, OBLIGATIONS_MAX>,
+        /// Each reserve's upstream: SOL's is the pushed entry, USDC's has none.
+        upstream_a: ScopeFixedPrice,
+        upstream_b: ScopeFixedPrice,
+        pools: Pools,
+        obligations: Obligations<OBLIGATIONS_MAX>,
         wrapped: Holdings,
     }
 }
@@ -236,53 +200,34 @@ impl<B: Bidding> Strategy for Liquidator<B> {
 
     fn init(&self, session: &Session) -> (State<B::Memory>, InputsSources) {
         let state = start(session, self.bidding.learn(session));
-        (state, sources(&state))
-    }
-
-    /// A Raydium pool names its fee's config: read it in the same step, at
-    /// the pool's place.
-    fn follow(&self, _: &State<B::Memory>, _: &Market, feeds: &Inputs, sources: &mut InputsSources) -> bool {
-        let Ok(pools) = feeds.pools.value.as_ref() else {
-            return false;
+        let [a, b] = state.reserves;
+        let sources = InputsSources {
+            reserve_a: a,
+            reserve_b: b,
+            market: MarketSource::Of(a),
+            upstream_a: a,
+            upstream_b: b,
+            pools: state.pools,
+            obligations: MarketSource::Of(a),
+            wrapped: HoldingsSource { owner: None, mint: Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address") },
         };
-        let mut changed = false;
-        for (index, pool) in pools.iter() {
-            let config = match pool {
-                Ok(PoolState { kind: PoolKind::Raydium { config }, .. }) => Some(*config),
-                _ => None,
-            };
-            if sources.configs.addresses()[index] != config {
-                sources.configs.set(index, config).expect("a pool's place is a config's");
-                changed = true;
-            }
-        }
-        changed
+        (state, sources)
     }
 
-    fn decide(
-        &self,
-        state: &State<B::Memory>,
-        market: &Market,
-        feeds: &Inputs,
-        sheet: &mut Sheet,
-    ) -> State<B::Memory> {
+    fn decide(&self, state: &State<B::Memory>, market: &Market, feeds: &Inputs, sheet: &mut Sheet) -> State<B::Memory> {
         let mut next = *state;
         if !state.ready {
             return next;
         }
-        log_sends(state, market);
         let k = market.clock.step;
         next.tried = Window::of(state.tried.iter().copied().filter(|(_, at)| k < at + RETRY_STEPS));
         let Some(read) = Valuation::of(&next, feeds, self.bidding.source()) else {
             return next;
         };
+        log_sends(&read, market);
         for found in read.opportunities(&next) {
             let Some(tip) = self.bidding.tip(&state.memory, &found) else {
-                log(&format!(
-                    "step {k}: staying out of {} (profit ${:.2})",
-                    found.obligation.to_base58(),
-                    found.profit_usd
-                ));
+                log(&format!("step {k}: staying out of {} (profit ${:.2})", found.obligation.to_base58(), found.profit_usd));
                 continue;
             };
             if send(self.bidding.source(), &read, &found, tip, k, sheet) {
@@ -294,125 +239,135 @@ impl<B: Bidding> Strategy for Liquidator<B> {
     }
 }
 
-/// A reserve as the session's metadata names it.
-struct ReserveKeys {
-    venue: ReserveVenue,
-    mint: String,
-    scope: Option<(Address, u16)>,
-}
-
-/// The session's reserves, pools and Scope upstream, from its venue
-/// metadata.
+/// The session's two reserves and its pools, by venue.
 fn start<M: Copy>(session: &Session, memory: M) -> State<M> {
-    let metadata: serde_json::Value = serde_json::from_str(&session.metadata).unwrap_or_default();
-    let address = |text: &serde_json::Value| text.as_str().and_then(|t| Address::from_base58(t).ok());
-    let reserves: Vec<ReserveKeys> = metadata["reserves"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| {
-            let venue = ReserveVenue {
-                id: session.venue(r["id"].as_str()?)?,
-                address: address(&r["reserve"])?,
-                market: address(&r["market"])?,
-            };
-            let entry = r["scope_entries"][0].as_u64().and_then(|e| u16::try_from(e).ok());
-            let scope = address(&r["scope_mappings"]).zip(entry);
-            Some(ReserveKeys { venue, mint: r["mint"].as_str()?.to_string(), scope })
-        })
-        .collect();
+    let reserves: Vec<VenueId> = session.venues.iter().filter(|v| v.kind == VenueKind::Lending).map(|v| v.id).collect();
     let mut pools = [None; POOLS_MAX];
-    let named = metadata["pools"].as_array().into_iter().flatten();
-    let found = named.filter_map(|p| Some((session.venue(p["id"].as_str()?)?, address(&p["address"])?)));
+    let found = session.venues.iter().filter(|v| v.kind == VenueKind::Pool);
     for (slot, pool) in pools.iter_mut().zip(found) {
-        *slot = Some(pool);
+        *slot = Some(pool.id);
     }
-    let sol = reserves.iter().find(|r| r.mint == WRAPPED_SOL);
-    let usdc = reserves.iter().find(|r| r.mint != WRAPPED_SOL);
-    let ready = reserves.len() == 2 && sol.is_some() && usdc.is_some() && pools[0].is_some();
+    let ready = reserves.len() == 2 && pools[0].is_some();
     log(&format!(
         "reserves {}, pools {}{}",
         reserves.len(),
         pools.iter().flatten().count(),
-        if ready { "" } else { ": not SOL's and USDC's reserves and a pool, so nothing to do" }
+        if ready { "" } else { ": not two reserves and a pool, so nothing to do" }
     ));
     State {
         ready,
-        sol: sol.map(|r| r.venue).unwrap_or_default(),
-        usdc: usdc.map(|r| r.venue).unwrap_or_default(),
+        reserves: [reserves.first().copied().unwrap_or_default(), reserves.get(1).copied().unwrap_or_default()],
         pools,
-        scope: sol.and_then(|r| r.scope),
         authority: session.authority,
         tried: Window::new(),
         memory,
     }
 }
 
-/// Where each feed comes from; the configs are followed within a step.
-fn sources<M: Copy>(state: &State<M>) -> InputsSources {
-    let mut reserves = AccountsSource::default();
-    reserves.set(0, Some(state.sol.address)).expect("two reserves");
-    reserves.set(1, Some(state.usdc.address)).expect("two reserves");
-    let mut pools = AccountsSource::default();
-    for (index, pool) in state.pools.iter().enumerate() {
-        pools.set(index, pool.map(|(_, address)| address)).expect("a pool's place");
-    }
-    let mut mappings = AccountsSource::default();
-    mappings.set(0, state.scope.map(|(address, _)| address)).expect("one mappings account");
-    let market = state.sol.market;
-    let filters = [
-        Filter::DataSize(OBLIGATION_LEN),
-        Filter::Memcmp { offset: OBLIGATION_MARKET_AT, bytes: Bytes::of(&market.0).expect("an address fits a filter") },
-    ];
-    InputsSources {
-        reserves,
-        market: Source::at(market),
-        pools,
-        configs: AccountsSource::default(),
-        mappings,
-        obligations: ScanSource::of(Address::from_base58(KLEND).expect("Kamino's address"), &filters)
-            .expect("two filters fit a scan"),
-        wrapped: HoldingsSource {
-            // A session that names no authority: the default owner holds nothing.
-            owner: state.authority.unwrap_or_default(),
-            mint: Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address"),
-        },
-    }
-}
-
 /// What became of the last step's liquidations.
-fn log_sends<M: Copy>(state: &State<M>, market: &Market) {
+fn log_sends(read: &Valuation<'_>, market: &Market) {
     for send in market.sends.iter().filter(|s| s.step + 1 == market.clock.step) {
-        if send.venue == Some(state.usdc.id) {
+        if send.venue == Some(read.usdc.venue) {
             log(&format!("step {}: a liquidation group's line: {:?}, tip {:?}", send.step, send.state, send.tip));
         }
     }
 }
 
-/// One step's reads, valued: the venues and terms an opportunity needs.
+/// A reserve's terms as the research values them: its price per whole
+/// token as of its last refresh, its collateral's exchange rate,
+/// liquidation threshold, borrow factor, least bonus, the protocol's share
+/// of a bonus, and its decimals.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Terms {
+    pub price: f64,
+    rate: f64,
+    threshold: f64,
+    borrow_factor: f64,
+    pub bonus: f64,
+    pub protocol_share: f64,
+    decimals: i32,
+}
+
+impl Terms {
+    /// The terms of a reserve the watch read, summed in the order the
+    /// research always summed them, so a valuation is bit for bit the same.
+    fn of(reserve: &Reserve) -> Terms {
+        let sf = |value: u128| value as f64 / SF;
+        let supply = reserve.available_atoms as f64 + sf(reserve.borrowed_sf)
+            - sf(reserve.protocol_fees_sf)
+            - sf(reserve.referrer_fees_sf)
+            - sf(reserve.pending_referrer_fees_sf);
+        let collateral = reserve.collateral_supply as f64;
+        Terms {
+            price: sf(reserve.price_sf),
+            rate: if collateral > 0.0 { supply / collateral } else { 1.0 },
+            threshold: f64::from(reserve.liquidation_threshold.get()) / BPS_PER_WHOLE,
+            borrow_factor: reserve.borrow_factor_pct as f64 / 100.0,
+            bonus: f64::from(reserve.min_liquidation_bonus.get()) / BPS_PER_WHOLE,
+            protocol_share: reserve
+                .protocol_liquidation_fee
+                .map_or(PROTOCOL_SHARE_DEFAULT, |share| f64::from(share.get()) / BPS_PER_WHOLE),
+            decimals: i32::from(reserve.decimals),
+        }
+    }
+}
+
+/// The lending market's liquidation rules, as the research values them.
+#[derive(Debug, Clone, Copy)]
+struct Rules<'a> {
+    close_factor: f64,
+    min_full_usd: f64,
+    max_at_once_usd: f64,
+    market: &'a LendingMarket,
+}
+
+impl<'a> Rules<'a> {
+    fn of(market: &'a LendingMarket) -> Rules<'a> {
+        Rules {
+            close_factor: f64::from(market.close_factor.get()) / BPS_PER_WHOLE,
+            min_full_usd: market.min_full_liquidation_usd as f64,
+            max_at_once_usd: market.max_liquidatable_usd_at_once as f64,
+            market,
+        }
+    }
+
+    /// An elevation group's liquidation threshold, for a group id.
+    fn group(&self, id: u8) -> Option<f64> {
+        self.market.group_threshold(id).map(|share| f64::from(share.get()) / BPS_PER_WHOLE)
+    }
+}
+
+/// One step's reads, valued: the reserves and terms an opportunity needs.
 struct Valuation<'a> {
-    sol: ReserveVenue,
-    usdc: ReserveVenue,
+    sol: &'a Reserve,
+    usdc: &'a Reserve,
     sol_terms: Terms,
     usdc_terms: Terms,
-    rules: MarketRules,
+    rules: Rules<'a>,
     /// SOL at the price obligations are valued at, and over Scope's.
     upstream: f64,
     ratio: f64,
-    pools: Vec<(VenueId, PoolState, Option<RaydiumConfig>)>,
-    obligations: &'a Scan<Obligation, OBLIGATIONS_MAX>,
+    pools: &'a Pools,
+    obligations: &'a Obligations<OBLIGATIONS_MAX>,
 }
 
 impl<'a> Valuation<'a> {
-    fn of<M: Copy>(state: &State<M>, feeds: &'a Inputs, source: PriceSource) -> Option<Valuation<'a>> {
-        let reserves = feeds.reserves.value.as_ref().ok()?;
-        let reserve = |index| reserves.get(index)?.as_ref().ok();
-        let (sol_terms, usdc_terms) = (reserve(0)?.terms, reserve(1)?.terms);
+    fn of<M: Copy>(_state: &State<M>, feeds: &'a Inputs, source: PriceSource) -> Option<Valuation<'a>> {
+        let (a, b) = (feeds.reserve_a.value.as_ref().ok()?, feeds.reserve_b.value.as_ref().ok()?);
+        let wrapped = Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address");
+        let (sol, usdc, pushed) = if a.mint == wrapped {
+            (a, b, &feeds.upstream_a)
+        } else if b.mint == wrapped {
+            (b, a, &feeds.upstream_b)
+        } else {
+            return None;
+        };
+        let (sol_terms, usdc_terms) = (Terms::of(sol), Terms::of(usdc));
         if !(sol_terms.price > 0.0 && usdc_terms.price > 0.0) {
             return None;
         }
-        let rules = feeds.market.value.as_ref().ok()?.rules;
-        let pushed = upstream(state, feeds);
+        let rules = Rules::of(feeds.market.value.as_ref().ok()?);
+        let pushed = upstream(pushed);
         let upstream = match source {
             PriceSource::Upstream => pushed?,
             // A Scope reader values at Scope's own price; it still needs a
@@ -422,42 +377,29 @@ impl<'a> Valuation<'a> {
                 sol_terms.price
             }
         };
-        let pools_read = feeds.pools.value.as_ref().ok()?;
-        let configs = feeds.configs.value.as_ref().ok();
-        let pools = state
-            .pools
-            .iter()
-            .enumerate()
-            .filter_map(|(index, venue)| {
-                let pool = *pools_read.get(index)?.as_ref().ok()?;
-                let config = configs.and_then(|c| c.get(index)?.as_ref().ok().copied());
-                Some(((*venue)?.0, pool, config))
-            })
-            .collect();
-        let obligations = feeds.obligations.value.as_ref().ok()?;
         Some(Valuation {
-            sol: state.sol,
-            usdc: state.usdc,
+            sol,
+            usdc,
             sol_terms,
             usdc_terms,
             rules,
             upstream,
             ratio: upstream / sol_terms.price,
-            pools,
-            obligations,
+            pools: feeds.pools.value.as_ref().ok()?,
+            obligations: feeds.obligations.value.as_ref().ok()?,
         })
     }
 
     /// Every liquidation worth making now, the largest first.
     fn opportunities<M: Copy>(&self, state: &State<M>) -> Vec<Opportunity> {
         let mut found: Vec<Opportunity> = Vec::new();
-        for (address, obligation) in self.obligations.found.iter() {
-            if Some(obligation.owner) == state.authority || state.tried.iter().any(|(a, _)| a == address) {
+        for obligation in self.obligations.found.iter() {
+            if Some(obligation.owner) == state.authority || state.tried.iter().any(|(a, _)| *a == obligation.address) {
                 continue;
             }
-            let group = match usize::from(obligation.elevation_group) {
+            let group = match obligation.elevation_group {
                 0 => None,
-                id => self.rules.groups.get(id - 1).copied().flatten(),
+                id => self.rules.group(id),
             };
             let Some(value) = self.value(obligation, group) else {
                 continue;
@@ -465,7 +407,7 @@ impl<'a> Valuation<'a> {
             if value.health_upstream >= LIQUIDATABLE_BELOW || value.owed_usdc <= 0.0 {
                 continue;
             }
-            if let Some(o) = self.opportunity(*address, &value) {
+            if let Some(o) = self.opportunity(obligation.address, &value) {
                 found.push(o);
             }
         }
@@ -489,34 +431,30 @@ impl<'a> Valuation<'a> {
     fn value(&self, obligation: &Obligation, group_threshold: Option<f64>) -> Option<Valued> {
         let (mut limit_scope, mut limit_upstream, mut debt_scope, mut debt_upstream) = (0.0, 0.0, 0.0, 0.0);
         let mut owed_usdc = 0.0;
-        for (reserve, amount) in obligation.deposits.iter().flatten() {
-            let t = self.terms_of(reserve)?;
-            let value = *amount as f64 * t.rate * t.price / 10f64.powi(t.decimals);
+        for deposit in obligation.deposits.iter().flatten() {
+            let t = self.terms_of(&deposit.reserve)?;
+            let value = deposit.collateral as f64 * t.rate * t.price / 10f64.powi(t.decimals);
             let threshold = group_threshold.unwrap_or(t.threshold);
-            let moved = if *reserve == self.sol.address { self.ratio } else { 1.0 };
+            let moved = if deposit.reserve == self.sol.address { self.ratio } else { 1.0 };
             limit_scope += value * threshold;
             limit_upstream += value * moved * threshold;
         }
-        for (reserve, borrowed_sf) in obligation.borrows.iter().flatten() {
-            let t = self.terms_of(reserve)?;
-            let units = *borrowed_sf as f64 / SF / 10f64.powi(t.decimals);
+        for borrow in obligation.borrows.iter().flatten() {
+            let t = self.terms_of(&borrow.reserve)?;
+            let units = borrow.borrowed_sf as f64 / SF / 10f64.powi(t.decimals);
             // In an elevation group, debt counts at its value.
             let factor = if group_threshold.is_some() { 1.0 } else { t.borrow_factor };
-            let moved = if *reserve == self.sol.address { self.ratio } else { 1.0 };
+            let moved = if borrow.reserve == self.sol.address { self.ratio } else { 1.0 };
             debt_scope += units * t.price * factor;
             debt_upstream += units * t.price * moved * factor;
-            if *reserve != self.sol.address {
+            if borrow.reserve != self.sol.address {
                 owed_usdc += units;
             }
         }
         if debt_scope <= 0.0 {
             return None;
         }
-        Some(Valued {
-            health_scope: limit_scope / debt_scope,
-            health_upstream: limit_upstream / debt_upstream,
-            owed_usdc,
-        })
+        Some(Valued { health_scope: limit_scope / debt_scope, health_upstream: limit_upstream / debt_upstream, owed_usdc })
     }
 
     /// What liquidating one obligation would repay, seize and make.
@@ -565,8 +503,10 @@ impl<'a> Valuation<'a> {
     /// The pool that pays the most USDC for `sol`, and what it pays.
     fn best_sale(&self, sol: f64) -> Option<(VenueId, f64)> {
         self.pools
+            .found
             .iter()
-            .filter_map(|(id, pool, config)| Some((*id, sale(pool, config.as_ref(), sol)?)))
+            .flatten()
+            .filter_map(|pool| Some((pool.venue, sale(pool, sol)?)))
             .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 }
@@ -598,7 +538,7 @@ fn send(source: PriceSource, read: &Valuation<'_>, found: &Opportunity, tip: u64
         return false;
     };
     let tx = TxOptions { tip: Some(tip), ..TxOptions::default() };
-    let (sol, usdc) = (read.sol.id, read.usdc.id);
+    let (sol, usdc) = (read.sol.venue, read.usdc.venue);
     // Pushed whether Scope reads the obligation healthy or not: the seizure
     // is then at the upstream it pushes, not at a price another push may
     // move before the group lands. A bot that reads Scope alone knows no
@@ -654,33 +594,25 @@ fn ticks(price: f64) -> Option<Ticks> {
     (scaled.is_finite() && scaled > 0.0).then(|| Ticks::new(scaled as u64).ok()).flatten()
 }
 
-/// SOL's upstream price: its pushed Scope entry's `FixedPrice`, in its
-/// mappings.
-fn upstream<M: Copy>(state: &State<M>, feeds: &Inputs) -> Option<f64> {
-    let entry = usize::from(state.scope?.1);
-    let mappings = feeds.mappings.value.as_ref().ok()?.get(0)?.as_ref().ok()?;
-    let (value, exponent) = *mappings.fixed.get(entry)?;
-    let price = value as f64 / 10f64.powi(exponent as i32);
+/// SOL's upstream price: its pushed Scope entry's `FixedPrice`.
+fn upstream(pushed: &Reading<ScopeFixedPrice>) -> Option<f64> {
+    let fixed = pushed.value.as_ref().ok()?;
+    let price = fixed.price.value as f64 / 10f64.powi(fixed.price.exponent as i32);
     (price.is_finite() && price > 0.0).then_some(price)
 }
 
 /// USDC a pool pays for `sol`, after its fee, within its current tick
 /// range: exact while the sale crosses no initialized tick, which a sale
 /// of a few hundred SOL on the session's pools doesn't (500 SOL moved
-/// Whirlpool 3 bp and Raydium 15 bp). `None` for a Raydium pool whose
-/// config isn't read yet.
-fn sale(pool: &PoolState, config: Option<&RaydiumConfig>, sol: f64) -> Option<f64> {
+/// Whirlpool 3 bp and Raydium 15 bp).
+fn sale(pool: &PoolState, sol: f64) -> Option<f64> {
     assert!(sol >= 0.0);
-    let fee = match pool.kind {
-        PoolKind::Whirlpool { fee_rate } => fee_rate,
-        PoolKind::Raydium { .. } => config?.fee_rate,
-    };
     let sqrt = pool.sqrt_price_x64 as f64 / 2f64.powi(64);
     let liquidity = pool.liquidity as f64;
     if !(sqrt > 0.0 && liquidity > 0.0) {
         return None;
     }
-    let atoms_in = sol * LAMPORTS * (1.0 - fee);
+    let atoms_in = sol * LAMPORTS * (1.0 - pool.fee_rate);
     // USDC atoms out; the price's square root is in token 1 atoms per token
     // 0 atom.
     let usdc_atoms = if pool.sol_is_token_0 {
@@ -698,214 +630,74 @@ fn cents_down(price: f64) -> f64 {
     (price * 100.0).floor() / 100.0
 }
 
-/// A reserve's terms: its price per whole token as of its last refresh,
-/// its collateral's exchange rate, liquidation threshold, borrow factor,
-/// least bonus, the protocol's share of a bonus, and its decimals.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Terms {
-    pub price: f64,
-    rate: f64,
-    threshold: f64,
-    borrow_factor: f64,
-    pub bonus: f64,
-    pub protocol_share: f64,
-    decimals: i32,
-}
-
-/// A Kamino reserve, as the liquidator reads it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Reserve {
-    terms: Terms,
-}
-
-impl Decode for Reserve {
-    fn decode(_: &Address, data: &[u8]) -> Result<Self, FeedError> {
-        if data.len() < RESERVE_LEN_MIN {
-            return Err(FeedError::Undecodable);
-        }
-        let collateral = u64_at(data, 2592);
-        let supply = u64_at(data, 224) + sf_at(data, 232) - sf_at(data, 344) - sf_at(data, 360) - sf_at(data, 376);
-        let protocol_pct = data[4871];
-        Ok(Reserve {
-            terms: Terms {
-                price: sf_at(data, 248),
-                rate: if collateral > 0.0 { supply / collateral } else { 1.0 },
-                threshold: f64::from(data[4873]) / 100.0,
-                borrow_factor: u64_at(data, 5008) / 100.0,
-                bonus: f64::from(u16::from_le_bytes([data[4874], data[4875]])) / 10_000.0,
-                protocol_share: if protocol_pct <= 100 { f64::from(protocol_pct) / 100.0 } else { PROTOCOL_SHARE_DEFAULT },
-                decimals: u64_at(data, 272) as i32,
-            },
-        })
-    }
-}
-
-/// The lending market's liquidation rules.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct MarketRules {
-    close_factor: f64,
-    min_full_usd: f64,
-    max_at_once_usd: f64,
-    /// Each elevation group's liquidation threshold, at its id less one
-    /// (id 0 is no group).
-    groups: [Option<f64>; ELEVATION_GROUPS_MAX],
-}
-
-/// A Kamino lending market, as the liquidator reads it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LendingMarket {
-    rules: MarketRules,
-}
-
-impl Decode for LendingMarket {
-    fn decode(_: &Address, data: &[u8]) -> Result<Self, FeedError> {
-        if data.len() < MARKET_LEN_MIN {
-            return Err(FeedError::Undecodable);
-        }
-        let mut groups = [None; ELEVATION_GROUPS_MAX];
-        for i in 0..ELEVATION_GROUPS_MAX {
-            let at = ELEVATION_GROUPS_AT + ELEVATION_GROUP_LEN * i;
-            let (id, threshold) = (usize::from(data[at + 2]), data[at + 4]);
-            if id > 0 && id <= ELEVATION_GROUPS_MAX && threshold > 0 {
-                groups[id - 1] = Some(f64::from(threshold) / 100.0);
-            }
-        }
-        Ok(LendingMarket {
-            rules: MarketRules {
-                close_factor: f64::from(data[CLOSE_FACTOR_AT]) / 100.0,
-                min_full_usd: u64_at(data, MIN_FULL_AT),
-                max_at_once_usd: u64_at(data, MAX_AT_ONCE_AT),
-                groups,
-            },
-        })
-    }
-}
-
-/// A Kamino obligation: its owner, e-mode group, deposits (reserve,
-/// collateral amount) and borrows (reserve, borrowed amount in 2^60ths).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Obligation {
-    owner: Address,
-    elevation_group: u8,
-    deposits: [Option<(Address, u64)>; DEPOSITS_MAX],
-    borrows: [Option<(Address, u128)>; BORROWS_MAX],
-}
-
-impl Decode for Obligation {
-    fn decode(_: &Address, data: &[u8]) -> Result<Self, FeedError> {
-        if data.len() != OBLIGATION_LEN as usize {
-            return Err(FeedError::Undecodable);
-        }
-        let empty = Address::default();
-        let mut deposits = [None; DEPOSITS_MAX];
-        for (i, slot) in deposits.iter_mut().enumerate() {
-            let at = DEPOSITS_AT + i * DEPOSIT_LEN;
-            let reserve = key(data, at);
-            if reserve != empty {
-                *slot = Some((reserve, u64_at(data, at + 32) as u64));
-            }
-        }
-        let mut borrows = [None; BORROWS_MAX];
-        for (i, slot) in borrows.iter_mut().enumerate() {
-            let at = BORROWS_AT + i * BORROW_LEN;
-            let reserve = key(data, at);
-            if reserve != empty {
-                *slot = Some((reserve, u128_at(data, at + 88)));
-            }
-        }
-        Ok(Obligation { owner: key(data, OBLIGATION_OWNER_AT), elevation_group: data[ELEVATION_GROUP_AT], deposits, borrows })
-    }
-}
-
-/// A pool's kind: a Whirlpool's fee is its own, a Raydium pool's is its
-/// config's.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum PoolKind {
-    Whirlpool { fee_rate: f64 },
-    Raydium { config: Address },
-}
-
-/// A concentrated-liquidity pool, as the liquidator reads it.
+/// A concentrated-liquidity pool it can sell through, with its fee.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PoolState {
-    kind: PoolKind,
-    liquidity: u128,
-    sqrt_price_x64: u128,
-    sol_is_token_0: bool,
+    pub venue: VenueId,
+    /// The trade fee, a share: a Whirlpool's own, a Raydium pool's config's.
+    pub fee_rate: f64,
+    pub liquidity: u128,
+    pub sqrt_price_x64: u128,
+    pub sol_is_token_0: bool,
 }
 
-/// Account sizes of a Whirlpool and of a Raydium CLMM pool.
-const WHIRLPOOL_LEN: usize = 653;
-const RAYDIUM_POOL_LEN: usize = 1544;
-
-impl Decode for PoolState {
-    fn decode(_: &Address, data: &[u8]) -> Result<Self, FeedError> {
-        let wrapped = Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address");
-        match data.len() {
-            WHIRLPOOL_LEN => Ok(PoolState {
-                kind: PoolKind::Whirlpool { fee_rate: f64::from(u16::from_le_bytes([data[45], data[46]])) / 1e6 },
-                liquidity: u128_at(data, 49),
-                sqrt_price_x64: u128_at(data, 65),
-                sol_is_token_0: key(data, 101) == wrapped,
-            }),
-            RAYDIUM_POOL_LEN => Ok(PoolState {
-                kind: PoolKind::Raydium { config: key(data, 9) },
-                liquidity: u128_at(data, 237),
-                sqrt_price_x64: u128_at(data, 253),
-                sol_is_token_0: key(data, 73) == wrapped,
-            }),
-            _ => Err(FeedError::Undecodable),
-        }
-    }
-}
-
-/// A Raydium CLMM config's trade fee, a share.
+/// The session's pools, read with their fees: a Raydium pool's config is
+/// read after the pool names it. Until the kit has a pool watch, this is
+/// the liquidator's own; a pool it can't read, or whose config it can't,
+/// isn't sold through.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RaydiumConfig {
-    fee_rate: f64,
+pub struct Pools {
+    pub found: [Option<PoolState>; POOLS_MAX],
 }
 
-/// Where a Raydium config keeps its trade fee rate.
+/// Account sizes of a Whirlpool and of a Raydium CLMM pool, and where a
+/// Raydium config keeps its trade fee rate.
+pub const WHIRLPOOL_LEN: usize = 653;
+pub const RAYDIUM_POOL_LEN: usize = 1544;
 const RAYDIUM_FEE_AT: usize = 47;
+/// A fee rate's denominator: millionths.
+const FEE_RATE_PER_WHOLE: f64 = 1e6;
 
-impl Decode for RaydiumConfig {
-    fn decode(_: &Address, data: &[u8]) -> Result<Self, FeedError> {
-        let rate = data.get(RAYDIUM_FEE_AT..RAYDIUM_FEE_AT + 4).ok_or(FeedError::Undecodable)?;
-        Ok(RaydiumConfig { fee_rate: f64::from(u32::from_le_bytes(rate.try_into().expect("four bytes"))) / 1e6 })
+impl Feed for Pools {
+    type Source = [Option<VenueId>; POOLS_MAX];
+
+    fn read(venues: &[Option<VenueId>; POOLS_MAX], reader: &mut Reader<'_>) -> Result<Self, FeedError> {
+        let mut found = [None; POOLS_MAX];
+        for (slot, venue) in found.iter_mut().zip(venues) {
+            let Some(venue) = *venue else { continue };
+            // A pool that doesn't read is one it doesn't sell through.
+            *slot = pool(venue, reader).ok();
+        }
+        Ok(Pools { found })
     }
 }
 
-/// Scope's mappings: every entry's `FixedPrice` (value, exponent), which a
-/// pushed entry holds its upstream in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ScopeMappings {
-    fixed: [(u64, u64); SCOPE_ENTRIES],
-}
-
-impl Decode for ScopeMappings {
-    fn decode(_: &Address, data: &[u8]) -> Result<Self, FeedError> {
-        if data.len() < MAPPINGS_GENERIC_AT + 20 * SCOPE_ENTRIES {
-            return Err(FeedError::Undecodable);
+/// One pool, and its config's fee if it is a Raydium pool.
+fn pool(venue: VenueId, reader: &mut Reader<'_>) -> Result<PoolState, FeedError> {
+    let address = reader.session().venues.get(venue.index()).and_then(|v| v.address).ok_or(FeedError::Missing)?;
+    let account = reader.account(address)?.ok_or(FeedError::Missing)?;
+    let data = &account.data;
+    let wrapped = Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address");
+    let (fee_rate, liquidity_at, sqrt_at, mint_at) = match data.len() {
+        WHIRLPOOL_LEN => (f64::from(u16::from_le_bytes([data[45], data[46]])) / FEE_RATE_PER_WHOLE, 49, 65, 101),
+        RAYDIUM_POOL_LEN => {
+            let config = reader.account(key(data, 9))?.ok_or(FeedError::Missing)?;
+            let rate = config.data.get(RAYDIUM_FEE_AT..RAYDIUM_FEE_AT + 4).ok_or(FeedError::Undecodable)?;
+            (f64::from(u32::from_le_bytes(rate.try_into().expect("four bytes"))) / FEE_RATE_PER_WHOLE, 237, 253, 73)
         }
-        let mut fixed = [(0, 0); SCOPE_ENTRIES];
-        for (entry, slot) in fixed.iter_mut().enumerate() {
-            let at = MAPPINGS_GENERIC_AT + 20 * entry;
-            *slot = (u64_at(data, at) as u64, u64_at(data, at + 8) as u64);
-        }
-        Ok(ScopeMappings { fixed })
-    }
-}
-
-fn u64_at(data: &[u8], at: usize) -> f64 {
-    u64::from_le_bytes(data[at..at + 8].try_into().expect("8 bytes")) as f64
+        _ => return Err(FeedError::Undecodable),
+    };
+    Ok(PoolState {
+        venue,
+        fee_rate,
+        liquidity: u128_at(data, liquidity_at),
+        sqrt_price_x64: u128_at(data, sqrt_at),
+        sol_is_token_0: key(data, mint_at) == wrapped,
+    })
 }
 
 fn u128_at(data: &[u8], at: usize) -> u128 {
     u128::from_le_bytes(data[at..at + 16].try_into().expect("16 bytes"))
-}
-
-fn sf_at(data: &[u8], at: usize) -> f64 {
-    u128_at(data, at) as f64 / SF
 }
 
 fn key(data: &[u8], at: usize) -> Address {
@@ -914,44 +706,164 @@ fn key(data: &[u8], at: usize) -> Address {
 
 #[cfg(test)]
 mod tests {
+    use mtx_kit::decide::{FakeHost, Scale, VenueInfo, watch::lending::fake};
+
     use super::*;
 
-    fn whirlpool(price: f64) -> PoolState {
+    const MARKET: Address = Address([30; 32]);
+    const SOL_RESERVE: Address = Address([31; 32]);
+    const USDC_RESERVE: Address = Address([32; 32]);
+    const PRICES: Address = Address([33; 32]);
+    const MAPPINGS: Address = Address([34; 32]);
+    const POOL: Address = Address([37; 32]);
+    const AUTHORITY: Address = Address([40; 32]);
+    const ENTRY: u16 = 7;
+
+    fn venue(index: usize, name: &str, kind: VenueKind, address: Option<Address>) -> VenueInfo {
+        let id = VenueId::new(index).expect("a venue");
+        VenueInfo { id, name: name.into(), kind, address, tradable: true, scale: Scale::POOL, cap: Lots::MAX }
+    }
+
+    fn session() -> Session {
+        fake::session(
+            vec![
+                venue(0, "kamino:money-market:SOL", VenueKind::Lending, Some(SOL_RESERVE)),
+                venue(1, "kamino:money-market:USDC", VenueKind::Lending, Some(USDC_RESERVE)),
+                venue(2, "orca:amm:SOL-USDC", VenueKind::Pool, Some(POOL)),
+            ],
+            Some(AUTHORITY),
+        )
+    }
+
+    fn whirlpool(price: f64) -> ChainAccount {
         let mut data = vec![0u8; WHIRLPOOL_LEN];
         data[45..47].copy_from_slice(&400u16.to_le_bytes());
         let sqrt = price.sqrt() * 2f64.powi(64);
         data[65..81].copy_from_slice(&(sqrt as u128).to_le_bytes());
         data[49..65].copy_from_slice(&(1e13 as u128).to_le_bytes());
-        let wsol = Address::from_base58(WRAPPED_SOL).unwrap();
-        data[101..133].copy_from_slice(&wsol.0);
-        <PoolState as Decode>::decode(&Address::default(), &data).unwrap()
+        data[101..133].copy_from_slice(&Address::from_base58(WRAPPED_SOL).unwrap().0);
+        ChainAccount { owner: Address([5; 32]), data }
+    }
+
+    /// A lending session at $70 a SOL by Scope and `upstream_usd` upstream,
+    /// with one borrower's obligation: `collateral` SOL against $1,000 of
+    /// USDC, at a 75% threshold.
+    pub(crate) fn chain(upstream_usd: u64, collateral_lamports: u64) -> FakeHost {
+        let mut host = FakeHost { slot: 100, ..FakeHost::default() };
+        let sol = fake::ReserveSpec {
+            market: MARKET,
+            mint: Address::from_base58(WRAPPED_SOL).unwrap(),
+            decimals: 9,
+            price_sf: 70u128 << lending::SF_BITS,
+            available_atoms: 1_000_000_000_000,
+            borrowed_sf: 0,
+            collateral_supply: 1_000_000_000_000,
+            liquidation_threshold_pct: 75,
+            borrow_factor_pct: 100,
+            min_liquidation_bonus_bps: 500,
+            protocol_liquidation_fee_pct: 50,
+            scope: Some((PRICES, ENTRY)),
+        };
+        let usdc = fake::ReserveSpec { mint: Address([36; 32]), decimals: 6, price_sf: 1u128 << lending::SF_BITS, scope: None, ..sol };
+        host.accounts.insert(SOL_RESERVE, fake::reserve(&sol));
+        host.accounts.insert(USDC_RESERVE, fake::reserve(&usdc));
+        host.accounts.insert(MARKET, fake::market(20, 2, 500_000, &[]));
+        let scope = lending::ScopeValue { value: 7_000_000_000, exponent: 8 };
+        host.accounts.insert(PRICES, fake::scope_prices(MAPPINGS, &[(ENTRY, scope, 99)]));
+        let pushed = lending::ScopeValue { value: upstream_usd * 100_000_000, exponent: 8 };
+        host.accounts.insert(MAPPINGS, fake::scope_mappings(&[(ENTRY, pushed)]));
+        // A pool at the upstream: 1e-3 USDC atoms per lamport is $1 a SOL.
+        host.accounts.insert(POOL, whirlpool(upstream_usd as f64 / 1_000.0));
+        let debt = (1_000u128 * 1_000_000) << lending::SF_BITS;
+        let borrower = fake::obligation(MARKET, Address([41; 32]), 0, &[(SOL_RESERVE, collateral_lamports)], &[(USDC_RESERVE, debt)]);
+        let own = fake::obligation(MARKET, AUTHORITY, 0, &[(SOL_RESERVE, 1)], &[(USDC_RESERVE, debt)]);
+        host.programs.push((lending::obligations_query(MARKET), vec![(Address([51; 32]), borrower), (Address([52; 32]), own)]));
+        host
+    }
+
+    /// One step of the reference against `host`: its sheet's lines.
+    pub(crate) fn step(host: &mut FakeHost, step: u64) -> Vec<Line> {
+        let strategy = Liquidator::<FixedShare>::default();
+        let session = session();
+        let (state, sources) = strategy.init(&session);
+        let slot = host.slot;
+        let view = |index| VenueView {
+            id: VenueId::new(index).expect("a venue"),
+            best_bid: None,
+            best_ask: None,
+            depth: None,
+            position: None,
+            cap: Lots::MAX,
+            orders: Window::new(),
+            liquidity: Window::new(),
+            lending: None,
+            pool_units: true,
+        };
+        let market = Market {
+            clock: Clock { step, steps_left: 10, slot },
+            venues: Window::of([view(0), view(1), view(2)]),
+            ..Market::default()
+        };
+        let mut reader = Reader::new(host, &session, slot);
+        let feeds = Inputs::read(&sources, &mut reader);
+        drop(reader);
+        let mut sheet = Sheet::for_market(&market);
+        let next = strategy.decide(&state, &market, &feeds, &mut sheet);
+        assert!(next.holds());
+        sheet.lines().collect()
+    }
+
+    /// Tips the reference's share, as its bot does.
+    #[derive(Debug, Default)]
+    struct FixedShare;
+
+    impl Bidding for FixedShare {
+        type Memory = ();
+
+        fn learn(&self, _: &Session) {}
+
+        fn tip(&self, _: &(), found: &Opportunity) -> Option<u64> {
+            Some(((TIP_SHARE * found.profit_usd / found.sol_usd * 1e9) as u64).max(MIN_TIP_LAMPORTS))
+        }
+    }
+
+    #[test]
+    fn an_obligation_under_water_upstream_is_liquidated_in_one_group() {
+        // 20 SOL at $60 upstream: $900 of limit against $1,000 of debt.
+        let lines = step(&mut chain(60, 20_000_000_000), 3);
+        let orders: Vec<Order> = lines.iter().map(|line| line.order).collect();
+        assert!(matches!(orders[0], Order::PushPrice), "Scope at $70 still reads it healthy: push");
+        assert!(matches!(orders[1], Order::Flash { .. }));
+        let Order::Liquidate { obligation, repay, .. } = orders[2] else { panic!("a liquidation: {orders:?}") };
+        assert_eq!(obligation, Address([51; 32]), "never its own obligation");
+        // 20% of $1,000, less the margin: $199.80 in billionths.
+        assert_eq!(repay.get(), 199_800_000_000);
+        assert!(matches!(orders[3], Order::Swap { side: Side::Ask, .. }));
+        let atomic = lines.iter().map(|line| line.options.tx.and_then(|tx| tx.atomic)).collect::<Vec<_>>();
+        assert!(atomic.iter().all(|id| *id == atomic[0] && id.is_some()), "one group");
+    }
+
+    #[test]
+    fn a_healthy_obligation_is_left_alone() {
+        // 20 SOL at $80: $1,200 of limit against $1,000.
+        assert!(step(&mut chain(80, 20_000_000_000), 3).is_empty());
+    }
+
+    #[test]
+    fn a_session_without_an_upstream_does_nothing() {
+        let mut host = chain(60, 20_000_000_000);
+        host.accounts.remove(&MAPPINGS);
+        assert!(step(&mut host, 3).is_empty());
     }
 
     #[test]
     fn a_sale_pays_less_than_the_mid_and_more_for_more() {
-        // A pool at $70 a SOL (token 1 USDC per token 0 lamport: 0.07
-        // atoms) with liquidity deep enough for a few basis points.
-        let pool = whirlpool(0.07);
-        let one = sale(&pool, None, 1.0).unwrap();
-        let hundred = sale(&pool, None, 100.0).unwrap();
+        let pool = PoolState { venue: VenueId::OWN, fee_rate: 0.0004, liquidity: 1e13 as u128, sqrt_price_x64: ((0.07f64).sqrt() * 2f64.powi(64)) as u128, sol_is_token_0: true };
+        let one = sale(&pool, 1.0).unwrap();
+        let hundred = sale(&pool, 100.0).unwrap();
         assert!(one < 70.0 * (1.0 - 0.0004) + 1e-9 && one > 69.9);
         assert!(hundred / 100.0 < one, "impact");
         assert!(hundred > 99.0 * one);
-        assert_eq!(<PoolState as Decode>::decode(&Address::default(), &[0; 10]), Err(FeedError::Undecodable));
-    }
-
-    #[test]
-    fn a_raydium_pool_needs_its_config() {
-        let mut data = vec![0u8; RAYDIUM_POOL_LEN];
-        data[9..41].copy_from_slice(&[3; 32]);
-        let sqrt = (0.07f64).sqrt() * 2f64.powi(64);
-        data[253..269].copy_from_slice(&(sqrt as u128).to_le_bytes());
-        data[237..253].copy_from_slice(&(1e13 as u128).to_le_bytes());
-        let pool = <PoolState as Decode>::decode(&Address::default(), &data).unwrap();
-        assert_eq!(pool.kind, PoolKind::Raydium { config: Address([3; 32]) });
-        assert!(sale(&pool, None, 1.0).is_none());
-        let config = RaydiumConfig { fee_rate: 0.0004 };
-        assert!(sale(&pool, Some(&config), 1.0).is_some());
     }
 
     #[test]
@@ -962,23 +874,4 @@ mod tests {
         assert_eq!(ticks(69.53).unwrap().get(), 69_530_000_000);
         assert_eq!(cents_down(69.539), 69.53);
     }
-
-    #[test]
-    fn an_obligation_reads_its_deposits_and_borrows() {
-        let mut data = vec![0u8; OBLIGATION_LEN as usize];
-        data[OBLIGATION_OWNER_AT..OBLIGATION_OWNER_AT + 32].copy_from_slice(&[9; 32]);
-        data[DEPOSITS_AT..DEPOSITS_AT + 32].copy_from_slice(&[1; 32]);
-        data[DEPOSITS_AT + 32..DEPOSITS_AT + 40].copy_from_slice(&7u64.to_le_bytes());
-        data[BORROWS_AT..BORROWS_AT + 32].copy_from_slice(&[2; 32]);
-        data[BORROWS_AT + 88..BORROWS_AT + 104].copy_from_slice(&(5u128 << 60).to_le_bytes());
-        data[ELEVATION_GROUP_AT] = 1;
-        let obligation = <Obligation as Decode>::decode(&Address::default(), &data).unwrap();
-        assert_eq!(obligation.owner, Address([9; 32]));
-        assert_eq!(obligation.deposits[0], Some((Address([1; 32]), 7)));
-        assert_eq!(obligation.deposits[1], None);
-        assert_eq!(obligation.borrows[0], Some((Address([2; 32]), 5u128 << 60)));
-        assert_eq!(obligation.elevation_group, 1);
-        assert!(<Obligation as Decode>::decode(&Address::default(), &data[1..]).is_err());
-    }
-
 }
