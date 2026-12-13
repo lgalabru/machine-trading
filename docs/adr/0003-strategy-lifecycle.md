@@ -35,8 +35,8 @@ trait Strategy {
     type State: Copy + Invariant;   // fixed size, no heap; holds() after every step
     type Feeds: Feeds;              // feeds! struct, or ()
     fn init(&self, session: &Session) -> (Self::State, <Self::Feeds as Feeds>::Sources);
-    fn resubscribe(&self, state: &Self::State, market: &Market, sources: &mut Sources) {}
     fn decide(&self, state: &Self::State, market: &Market, feeds: &Self::Feeds, sheet: &mut Sheet) -> Self::State;
+    fn end(&self, state: &Self::State, last: Option<&Market>) {}
 }
 ```
 
@@ -59,12 +59,18 @@ trait Strategy {
   it was. Raw transactions are bounded values. A refused line leaves the
   sheet unchanged, so `decide` cannot fail: a refusal is a step with less to
   do.
-- **Feeds instead of reads.** A strategy declares its reads with `feeds!`:
-  a struct whose field types say what the host decodes (a token balance,
-  the clock, a raw account, a `Scan` of a program's accounts). The host
-  reads them all before the step, the accounts in one batch, and hands each
-  field a `Reading` with its slot, or why there is none. `resubscribe` moves
-  the sources from the state, for reads that follow the market.
+- **Watches instead of reads.** A strategy declares what it watches with
+  `feeds!`: a struct whose field types name a kind of watch (a pool ready to
+  quote, a lending reserve and its obligations, a market's recent traders,
+  the clock, an account's bytes) and whose sources name the venue or the
+  address. How a kind is read belongs to the kit, not the strategy: a
+  `Feed` reads through a `Reader`, as many reads as it needs, one depending
+  on the last (a pool reads its state, then the tick arrays around its
+  price), bounded per step (`READ_CALLS_MAX`, `READ_ACCOUNTS_MAX`), cached,
+  with the accounts known up front fetched in one batch. Each field gets a
+  `Reading` with its slot, or why there is none. The venues' watches live in
+  `decide::watch`, written once and tested against `FakeHost`; an operator
+  adds a kind by implementing `Feed`.
 
 The hosts don't change: `Driver` converts the host's floats to exact units
 at the edge, rounding toward the mandate (caps down, what rests or was lost
@@ -79,8 +85,11 @@ after the call. Kani found that design's one bug (a target's slice could
 round past the cap) and could not prove its cap at all, because a bound on
 accumulated float rounding is what a SAT solver handles worst; in lots the
 same proofs finish in seconds ([RFD 0009](../rfd/0009-proving-strategy-invariants.md)).
-Purity, fixed sizes and declared reads are what make a strategy's own step
+Purity, fixed sizes and declared watches are what make a strategy's own step
 provable, replayable byte for byte, and auditable before it reads anything.
+An intermediate design had strategies compute their own follow-up reads
+(`resubscribe`, `follow`); it put each venue's reading in every strategy that
+used it, so the reading moved into the watch types.
 
 ## Component interface compatibility
 
@@ -896,7 +905,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | Stage | Source |
 | --- | --- |
 | SDK and component host | [`kit`](../../crates/kit/src/lib.rs), [`host`](../../crates/runtime/src/host.rs) |
-| Strategy interface | [`decide`](../../crates/kit/src/decide/mod.rs) (trait, `Driver`), [`units`](../../crates/kit/src/decide/units.rs), [`market`](../../crates/kit/src/decide/market.rs), [`sheet`](../../crates/kit/src/decide/sheet.rs), [`feeds`](../../crates/kit/src/decide/feeds.rs), [`edge`](../../crates/kit/src/decide/edge.rs) and [`host`](../../crates/kit/src/decide/host.rs) (conversion), [`proofs`](../../crates/kit/src/decide/proofs.rs) |
+| Strategy interface | [`decide`](../../crates/kit/src/decide/mod.rs) (trait, `Driver`), [`units`](../../crates/kit/src/decide/units.rs), [`market`](../../crates/kit/src/decide/market.rs), [`sheet`](../../crates/kit/src/decide/sheet.rs), [`feeds`](../../crates/kit/src/decide/feeds/mod.rs) and [`watch`](../../crates/kit/src/decide/watch/mod.rs), [`edge`](../../crates/kit/src/decide/edge.rs) and [`host`](../../crates/kit/src/decide/host.rs) (conversion), [`proofs`](../../crates/kit/src/decide/proofs.rs) |
 | Live control and strategy hosting | [`control`](../../crates/core/src/control.rs), [`strategies`](../../crates/runtime/src/live/strategies.rs) |
 | Blockhash lifetimes | [`blockhash`](../../crates/core/src/blockhash.rs) (rule, lifetime), [`live::blockhash`](../../crates/runtime/src/live/blockhash.rs) (ring), [`ChainClient::blockhash_for`](../../crates/kit/src/chain/client.rs), [`GuardedChain`](../../crates/runtime/src/live/risk/transport.rs), [`expiry`](../../crates/kit/src/chain/expiry.rs), [`expiry_watch`](../../crates/runtime/src/live/risk/expiry_watch.rs) |
 | Pool reads on one bank | [`FreshReads`](../../crates/kit/src/chain/client.rs), [`pooldesk`](../../crates/runtime/src/live/pooldesk.rs) (`FreshComponentReads`), [`PoolSeat::reading`](../../crates/runtime/src/venue/amm.rs) |
