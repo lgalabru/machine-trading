@@ -6,9 +6,14 @@
 //! in whose trades they read and how far they trust them.
 
 use mtx_kit::{
-    Pubkey, log,
+    Pubkey,
+    decide::units::PRECISE_BITS,
+    log,
     prelude::*,
-    venue::{PhoenixVenue, perp_position, perp_position_live},
+    venue::{
+        PhoenixVenue, perp_position, perp_position_live,
+        phoenix_rise::types::exchange::ExchangeMarketConfig,
+    },
 };
 
 /// How much of the weekend's move the reopen keeps, and the spread of the
@@ -56,7 +61,7 @@ pub enum Phase {
 }
 
 /// The session's clock against the reopen.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Clock {
     pub start_slot: u64,
     pub reopen_slot: u64,
@@ -109,8 +114,24 @@ pub fn expected_gap_pct(weekend_pct: f64) -> f64 {
     (REOPEN_KEEP - 1.0) * weekend_pct
 }
 
+/// A position in base units.
+pub fn base_units(scale: &Scale, position: SignedLots) -> f64 {
+    let magnitude = scale.base(position.magnitude());
+    if position.get() < 0 {
+        -magnitude
+    } else {
+        magnitude
+    }
+}
+
+/// A precise price in dollars: the mark between ticks.
+pub fn usd(scale: &Scale, price: PreciseTicks) -> f64 {
+    let one_tick = Ticks::new(1).expect("one tick is in range");
+    price.bits() as f64 / (1u128 << PRECISE_BITS) as f64 * scale.price(one_tick)
+}
+
 /// Its account's value at the mark, its peak and whether it has halted.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Account {
     last_mark: Option<f64>,
     value_usd: f64,
@@ -132,21 +153,39 @@ impl Account {
         }
         self.halted
     }
+
+    pub fn holds(&self) -> bool {
+        self.value_usd.is_finite() && self.peak_usd >= self.value_usd
+    }
 }
 
 /// Market orders toward `target`, in slices, at most [`MAX_STEP_TRADE`] a
-/// turn.
-pub fn trade_toward(orders: &mut Orders, position: f64, target: f64, mid: f64) {
+/// turn: sizes to the nearest lot and limits to the tick on the order's
+/// side, as the trader rounds them.
+pub fn trade_toward(sheet: &mut Sheet, scale: &Scale, position: f64, target: f64, mid: f64) {
     assert!(mid > 0.0 && target.is_finite());
     let mut left = (target - position).clamp(-MAX_STEP_TRADE, MAX_STEP_TRADE);
     let mut slices = 0;
     while left.abs() >= 0.5 {
         let size = left.abs().min(SLICE);
-        if left > 0.0 {
-            orders.buy(size, mid * (1.0 + SLIPPAGE_PCT / 100.0));
+        let (side, reach) = if left > 0.0 {
+            (Side::Bid, 1.0 + SLIPPAGE_PCT / 100.0)
         } else {
-            orders.sell(size, mid * (1.0 - SLIPPAGE_PCT / 100.0));
-        }
+            (Side::Ask, 1.0 - SLIPPAGE_PCT / 100.0)
+        };
+        let (Ok(lots), Ok(limit)) = (
+            scale.lots(size, Rounding::Nearest),
+            scale.precise_ticks(mid * reach),
+        ) else {
+            // A size or a price the units can't hold: nothing to send.
+            return;
+        };
+        let limit = match side {
+            Side::Bid => limit.floor(),
+            Side::Ask => limit.ceil(),
+        };
+        // A refusal (no room under the cap) is a step with less to do.
+        let _ = sheet.on(VenueId::OWN).take(side, lots, limit);
         left -= size * left.signum();
         slices += 1;
         assert!(slices <= (MAX_STEP_TRADE / SLICE).ceil() as u32 + 1);
@@ -210,76 +249,115 @@ pub fn normal_cdf(z: f64) -> f64 {
     }
 }
 
-/// Reads Phoenix positions of the accounts it is given, by their signing
-/// keys, as anyone can: their trader accounts and the market's arenas.
-#[derive(Debug, Default)]
-pub struct Positions {
-    trader_index: Vec<String>,
-    trader_buffer: Vec<String>,
+/// The most bytes of a trader account, or of one arena account, a feed
+/// holds: the kit's bound on a raw feed.
+pub const ACCOUNT_BYTES_MAX: usize = RAW_BYTES_MAX;
+
+/// A feed of up to `N` Phoenix accounts.
+pub type PhoenixAccounts<const N: usize> = Accounts<RawAccount<ACCOUNT_BYTES_MAX>, N>;
+
+/// Where up to `N` Phoenix accounts are read from.
+pub type PhoenixSources<const N: usize> = AccountsSource<RawAccount<ACCOUNT_BYTES_MAX>, N>;
+
+/// The trader arenas' feeds: the global trader index and the active trader
+/// buffer, as many accounts as the runtime bounds them to.
+pub type Arena = PhoenixAccounts<ARENA_ACCOUNTS_MAX>;
+pub type ArenaSources = PhoenixSources<ARENA_ACCOUNTS_MAX>;
+
+/// Point the arenas' feeds at the venue's trader index and buffer.
+pub fn watch_arenas(
+    venue: &PhoenixVenue,
+    index: &mut ArenaSources,
+    buffer: &mut ArenaSources,
+) -> Result<(), String> {
+    let keys = &venue.exchange().keys;
+    if keys.global_trader_index.len() > ARENA_ACCOUNTS_MAX
+        || keys.active_trader_buffer.len() > ARENA_ACCOUNTS_MAX
+    {
+        return Err("the trader arenas span more accounts than the bot reads".into());
+    }
+    for (place, key) in keys.global_trader_index.iter().enumerate() {
+        index
+            .set(place, Some(address(key)?))
+            .map_err(|e| e.to_string())?;
+    }
+    for (place, key) in keys.active_trader_buffer.iter().enumerate() {
+        buffer
+            .set(place, Some(address(key)?))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
-impl Positions {
-    pub fn new(venue: &PhoenixVenue) -> Result<Self, String> {
-        let keys = &venue.exchange().keys;
-        if keys.global_trader_index.len() > ARENA_ACCOUNTS_MAX
-            || keys.active_trader_buffer.len() > ARENA_ACCOUNTS_MAX
-        {
-            return Err("the trader arenas span more accounts than the bot reads".into());
-        }
-        Ok(Self {
-            trader_index: keys.global_trader_index.clone(),
-            trader_buffer: keys.active_trader_buffer.clone(),
+/// The address a base58 key names.
+pub fn address(key: &str) -> Result<Address, String> {
+    Address::from_base58(key).map_err(|e| format!("{key}: {e}"))
+}
+
+/// The trader account of `authority`, as a feed address.
+pub fn trader_address(venue: &PhoenixVenue, authority: &Pubkey) -> Address {
+    Address(venue.trader_account(authority).to_bytes())
+}
+
+/// Each authority's position on the market, in base units (0 for an account
+/// not onboarded yet), from their trader accounts' bytes, in the same order
+/// (`None` for one that doesn't exist yet), and the arenas' feeds.
+pub fn read_positions(
+    market: &ExchangeMarketConfig,
+    authorities: &[(Pubkey, Pubkey)],
+    traders: &[Option<&[u8]>],
+    index: &Reading<Arena>,
+    buffer: &Reading<Arena>,
+) -> Result<Vec<f64>, String> {
+    assert!(authorities.len() <= ACCOUNTS_MAX && traders.len() == authorities.len());
+    let index = arenas_of(index)?;
+    let buffer = arenas_of(buffer)?;
+    let mut positions = Vec::with_capacity(authorities.len());
+    for ((_, trader), account) in authorities.iter().zip(traders) {
+        let live = perp_position_live(market, trader, &index, &buffer)?;
+        positions.push(match (live, account) {
+            (Some(position), _) => position.size,
+            (None, Some(data)) => perp_position(market, data)?.size,
+            // Not onboarded yet: it holds nothing.
+            (None, None) => 0.0,
+        });
+    }
+    assert_eq!(positions.len(), authorities.len());
+    Ok(positions)
+}
+
+/// The first `count` trader accounts a feed read, by place: `None` for one
+/// that doesn't exist yet. A read that failed is an error.
+pub fn trader_accounts<const N: usize>(
+    traders: &Reading<PhoenixAccounts<N>>,
+    count: usize,
+) -> Result<Vec<Option<&[u8]>>, String> {
+    let accounts = traders
+        .value
+        .as_ref()
+        .map_err(|e| format!("the trader accounts: {e}"))?;
+    (0..count)
+        .map(|place| match accounts.get(place) {
+            Some(Ok(account)) => Ok(Some(account.data())),
+            Some(Err(FeedError::Missing)) | None => Ok(None),
+            Some(Err(why)) => Err(format!("a trader account: {why}")),
         })
-    }
-
-    /// Each authority's position on `symbol`, in base units (0 for an
-    /// account not onboarded yet).
-    pub fn read(
-        &self,
-        venue: &PhoenixVenue,
-        symbol: &str,
-        authorities: &[Pubkey],
-    ) -> Result<Vec<f64>, String> {
-        assert!(authorities.len() <= ACCOUNTS_MAX);
-        let market = venue.market(symbol)?;
-        let traders: Vec<String> = authorities
-            .iter()
-            .map(|a| venue.trader_account(a).to_string())
-            .collect();
-        let addresses: Vec<&str> = traders
-            .iter()
-            .chain(&self.trader_index)
-            .chain(&self.trader_buffer)
-            .map(String::as_str)
-            .collect();
-        let accounts = mtx_kit::rpc_accounts(&addresses)?;
-        assert_eq!(accounts.len(), addresses.len());
-        let (own, arenas) = accounts.split_at(traders.len());
-        let (index, buffer) = arenas.split_at(self.trader_index.len());
-        let index: Vec<&[u8]> = arenas_of(index)?;
-        let buffer: Vec<&[u8]> = arenas_of(buffer)?;
-        let mut positions = Vec::with_capacity(traders.len());
-        for (authority, account) in authorities.iter().zip(own) {
-            let trader = venue.trader_account(authority);
-            let live = perp_position_live(market, &trader, &index, &buffer)?;
-            positions.push(match (live, account) {
-                (Some(position), _) => position.size,
-                (None, Some(data)) => perp_position(market, data)?.size,
-                (None, None) => 0.0,
-            });
-        }
-        assert_eq!(positions.len(), authorities.len());
-        Ok(positions)
-    }
+        .collect()
 }
 
-/// Each arena account's data: every one must exist.
-fn arenas_of(accounts: &[Option<Vec<u8>>]) -> Result<Vec<&[u8]>, String> {
+/// Each arena account's data: every one the feed names must exist.
+fn arenas_of(reading: &Reading<Arena>) -> Result<Vec<&[u8]>, String> {
+    let accounts = reading
+        .value
+        .as_ref()
+        .map_err(|e| format!("the trader arenas: {e}"))?;
     accounts
         .iter()
-        .map(|a| {
-            a.as_deref()
-                .ok_or_else(|| "a trader arena account is missing".to_string())
+        .map(|(_, account)| {
+            account
+                .as_ref()
+                .map(RawAccount::data)
+                .map_err(|_| "a trader arena account is missing".to_string())
         })
         .collect()
 }

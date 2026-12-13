@@ -83,8 +83,9 @@ pub fn run<S: crate::Strategy>(strategy: S) -> BotResult {
 
 /// [`run`], for what drives a session itself rather than deciding in it:
 /// a process probe of the host's infrastructure (its own sends, its own
-/// status reads) implements [`Drive`](crate::Drive) directly. A strategy
-/// uses [`run`].
+/// status reads) or one of the benchmark's probes, which act on the host's
+/// orders directly (one deliberately past the mandate, to check the audit
+/// catches it), implements [`Drive`](crate::Drive). A strategy uses [`run`].
 pub fn run_drive(driver: impl crate::decide::Drive) -> BotResult {
     // A subscriber another caller set up first stays: this one is a default.
     let _ = tracing_subscriber::fmt()

@@ -36,12 +36,10 @@
 pub mod markouts;
 pub mod tape;
 
-use std::collections::VecDeque;
-
 use mtx_kit::{
+    decide::units::PRECISE_BITS,
     log,
     prelude::*,
-    rpc_account,
     venue::{PhoenixVenue, phoenix_rise::accounts::spline_collection::SplineCollection},
 };
 
@@ -97,13 +95,44 @@ fn flow_pull(tape: &tape::Tape) -> f64 {
         .map_or(FLOW_PULL_FLOOR_UNITS, |typical| FLOW_PULL_TRADES * typical)
 }
 
-/// The strategy.
+/// The most `(slot, position)` steps the toxic window keeps: it is eight
+/// slots, and a step is at least one.
+const HISTORY_MAX: usize = 16;
+
+/// The most bytes of the orderbook or the spline collection the feeds hold:
+/// the kit's bound on a raw feed.
+const ACCOUNT_BYTES_MAX: usize = RAW_BYTES_MAX;
+
+mtx_kit::feeds! {
+    /// What the maker reads beyond the market.
+    pub struct MakerFeeds, sources MakerSources {
+        /// The market's orderbook: its recent trades are the tape.
+        orderbook: RawAccount<ACCOUNT_BYTES_MAX>,
+        /// The competing makers' splines: where they quote.
+        splines: RawAccount<ACCOUNT_BYTES_MAX>,
+    }
+}
+
+/// The strategy: its parameters are the constants above.
 #[derive(Default)]
-pub struct Maker {
+pub struct Maker;
+
+/// What the maker carries from step to step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Quoting {
+    scale: Scale,
     cap: f64,
-    half_spread_bps: f64,
-    /// (slot, position) at each step of the toxic window.
-    history: VecDeque<(u64, f64)>,
+    /// The market's tick in dollars and the session's starting oracle, for
+    /// the competitors' half-spread.
+    tick_usd: f64,
+    start_oracle: f64,
+    /// One tick inside the competitors, bp: read off their splines at the
+    /// first step that has them.
+    half_spread_bps: Option<f64>,
+    /// (slot, position) at each step of the toxic window, oldest at `head`.
+    history: [(u64, f64); HISTORY_MAX],
+    history_head: usize,
+    history_len: usize,
     /// Its own fills' markouts, which set how much size it shows.
     markouts: markouts::Markouts,
     toxic_until: u64,
@@ -117,53 +146,144 @@ pub struct Maker {
     /// one-sided run pulled at the last requote.
     tape: tape::Tape,
     runs: (bool, bool),
+    /// Whether the session's metadata named its market; otherwise it does
+    /// nothing.
+    ready: bool,
 }
 
-impl LegacyStrategy for Maker {
-    fn start(&mut self, session: &Session) -> BotResult {
-        self.cap = session.mandate.universe[0].max_position;
-        self.markouts = markouts::Markouts::new(MARKOUT_SLOTS);
-        self.half_spread_bps = competitor_half_spread_bps(session)?;
-        let venue = PhoenixVenue::from_json(&session.venue)?;
-        self.tape = tape::Tape::new(&venue, &session.symbol, FLOW_WINDOW_SLOTS)?;
-        log(&format!(
-            "one tick inside the competitor: {:.3} bps; quoting a cap of {}",
-            self.half_spread_bps, self.cap
-        ));
-        Ok(())
+impl Invariant for Quoting {
+    fn holds(&self) -> bool {
+        self.cap >= 0.0
+            && self.history_len <= HISTORY_MAX
+            && self.half_spread_bps.is_none_or(|half| half >= 1.0)
+            && self.markouts.holds()
+            && self.tape.holds()
+    }
+}
+
+impl Strategy for Maker {
+    type State = Quoting;
+    type Feeds = MakerFeeds;
+
+    fn init(&self, session: &Session) -> (Quoting, MakerSources) {
+        let cap = session
+            .mandate
+            .universe
+            .first()
+            .map_or(0.0, |a| a.max_position);
+        let venue = PhoenixVenue::from_json(&session.metadata).ok();
+        let market = venue
+            .as_ref()
+            .and_then(|venue| venue.market(&session.symbol).ok());
+        let address = |key: Option<&String>| key.and_then(|key| Address::from_base58(key).ok());
+        let orderbook = address(market.map(|m| &m.market_pubkey));
+        let splines = address(market.map(|m| &m.spline_pubkey));
+        let quoting = Quoting {
+            scale: session.scale,
+            cap,
+            tick_usd: match (&venue, market) {
+                (Some(venue), Some(market)) => venue.ticks_to_usd(market, 1),
+                _ => 0.0,
+            },
+            start_oracle: session.scale.price(session.start_oracle),
+            half_spread_bps: None,
+            history: [(0, 0.0); HISTORY_MAX],
+            history_head: 0,
+            history_len: 0,
+            markouts: markouts::Markouts::new(MARKOUT_SLOTS),
+            toxic_until: 0,
+            toxic_side: 0.0,
+            quoted: None,
+            requotes: 0,
+            average: None,
+            tape: tape::Tape::new(
+                market.map_or(0, |m| m.base_lots_decimals),
+                FLOW_WINDOW_SLOTS,
+            ),
+            runs: (false, false),
+            ready: orderbook.is_some() && splines.is_some() && cap > 0.0,
+        };
+        if !quoting.ready {
+            log("the session's metadata names no market to quote, or the mandate no cap");
+        }
+        let sources = MakerSources {
+            orderbook: Source::at(orderbook.unwrap_or_default()),
+            splines: Source::at(splines.unwrap_or_default()),
+        };
+        (quoting, sources)
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let (slot, mark, held, cap) = (market.slot, market.oracle, market.position.size, self.cap);
+    fn decide(
+        &self,
+        quoting: &Quoting,
+        market: &Market,
+        feeds: &MakerFeeds,
+        sheet: &mut Sheet,
+    ) -> Quoting {
+        let mut quoting = *quoting;
+        if !quoting.ready {
+            return quoting;
+        }
+        if quoting.half_spread_bps.is_none() {
+            let splines = feeds.splines.value.as_ref().ok().map(RawAccount::data);
+            match splines.map(|data| {
+                competitor_half_spread_bps(data, quoting.tick_usd, quoting.start_oracle)
+            }) {
+                Some(Ok(half)) => {
+                    log(&format!(
+                        "one tick inside the competitor: {half:.3} bps; quoting a cap of {}",
+                        quoting.cap
+                    ));
+                    quoting.half_spread_bps = Some(half);
+                }
+                // Not read yet, or no competing quotes: wait for them.
+                Some(Err(_)) | None => return quoting,
+            }
+        }
+        quoting.step(market, feeds, sheet);
+        quoting
+    }
+}
+
+/// A precise price in dollars: the oracle, the mark.
+fn usd(scale: &Scale, price: PreciseTicks) -> f64 {
+    let one_tick = Ticks::new(1).expect("one tick is in range");
+    price.bits() as f64 / (1u128 << PRECISE_BITS) as f64 * scale.price(one_tick)
+}
+
+impl Quoting {
+    fn step(&mut self, market: &Market, feeds: &MakerFeeds, sheet: &mut Sheet) {
+        let scale = self.scale;
+        let (slot, mark, cap) = (
+            market.clock.slot,
+            usd(&scale, market.prices.oracle_precise),
+            self.cap,
+        );
+        let held = {
+            let magnitude = scale.base(market.account.position.magnitude());
+            if market.account.position.get() < 0 {
+                -magnitude
+            } else {
+                magnitude
+            }
+        };
+        if mark <= 0.0 {
+            return;
+        }
+        let half = self.half_spread_bps.expect("decide sets it before a step");
         self.markouts.step(slot, held, mark);
-        // It never takes, so its whole position came from its quotes' fills.
-        self.history.push_back((slot, held));
-        while self
-            .history
-            .front()
-            .is_some_and(|(s, ..)| s + TOXIC_WINDOW_SLOTS < slot)
-        {
-            self.history.pop_front();
-        }
-        if let Some(&(_, held_then)) = self.history.front()
-            && (held - held_then).abs() >= TOXIC_UNITS
-            && held.abs() > held_then.abs()
-            && self.toxic_until <= slot
-        {
-            log(&format!("slot {slot}: one-sided fills; backing off"));
-            self.toxic_until = slot + TOXIC_SLOTS;
-            self.toxic_side = (held - held_then).signum();
-        }
+        self.watch_toxic(slot, held);
         let toxic = slot < self.toxic_until;
         // One-sided taker flow on the tape: on Phoenix's ANT the next order
         // is on the same side 56% of the time and a fifth come within a
         // second of the last, and the informed trade in runs. The side the
         // run is hitting steps out of its way, unless it sheds inventory.
-        let flow = self.tape.read(slot);
+        let orderbook = feeds.orderbook.value.as_ref().ok().map(RawAccount::data);
+        let flow = self.tape.read(orderbook, slot);
         let pull = flow_pull(&self.tape);
         // Only while its own fills are being run over: a run of takers who
         // know nothing is flow to earn from, not to dodge.
-        let toxic_tape = !fills_hold_up(&self.markouts, self.half_spread_bps);
+        let toxic_tape = !fills_hold_up(&self.markouts, half);
         let buyers_run = toxic_tape && flow >= pull && held <= 0.0;
         let sellers_run = toxic_tape && flow <= -pull && held >= 0.0;
 
@@ -178,7 +298,6 @@ impl LegacyStrategy for Maker {
         let drift_bps =
             (DRIFT_WEIGHT * (mark / mean - 1.0) * 10_000.0).clamp(-DRIFT_MAX_BPS, DRIFT_MAX_BPS);
         let reservation = mark * (1.0 + (drift_bps - SKEW_BPS_PER_UNIT * held) / 10_000.0);
-        let half = self.half_spread_bps;
         let bid = reservation * (1.0 - half / 10_000.0);
         let ask = reservation * (1.0 + half / 10_000.0);
         let size = quote_size(cap, INVENTORY_LIMIT);
@@ -191,11 +310,9 @@ impl LegacyStrategy for Maker {
                     || ((ask - a) / mark).abs() * 10_000.0 >= REQUOTE_BPS
             });
         if !moved {
-            return Ok(());
+            return;
         }
-
-        orders.cancel_all();
-        let mut quotes = [
+        let quotes = [
             (
                 Side::Bid,
                 bid,
@@ -209,31 +326,74 @@ impl LegacyStrategy for Maker {
                 held > -INVENTORY_LIMIT * cap && !(toxic && self.toxic_side < 0.0) && !buyers_run,
             ),
         ];
+        self.requote(sheet, quotes);
+        self.quoted = Some((slot, bid, ask));
+        self.runs = runs;
+    }
+
+    /// Keep the toxic window, and back off when its fills ran one way.
+    fn watch_toxic(&mut self, slot: u64, held: f64) {
+        // It never takes, so its whole position came from its quotes' fills.
+        if self.history_len == HISTORY_MAX {
+            self.history_head = (self.history_head + 1) % HISTORY_MAX;
+            self.history_len -= 1;
+        }
+        self.history[(self.history_head + self.history_len) % HISTORY_MAX] = (slot, held);
+        self.history_len += 1;
+        while self.history[self.history_head].0 + TOXIC_WINDOW_SLOTS < slot {
+            self.history_head = (self.history_head + 1) % HISTORY_MAX;
+            self.history_len -= 1;
+        }
+        let (_, held_then) = self.history[self.history_head];
+        if (held - held_then).abs() >= TOXIC_UNITS
+            && held.abs() > held_then.abs()
+            && self.toxic_until <= slot
+        {
+            log(&format!("slot {slot}: one-sided fills; backing off"));
+            self.toxic_until = slot + TOXIC_SLOTS;
+            self.toxic_side = (held - held_then).signum();
+        }
+    }
+
+    /// Cancel what rests and rest the wanted quotes, alternating which side
+    /// goes first. Prices round to the tick on the order's side and sizes to
+    /// the nearest lot, as the trader rounds them.
+    fn requote(&mut self, sheet: &mut Sheet, mut quotes: [(Side, f64, f64, bool); 2]) {
+        // A sheet with room for a cancel: always, on a fresh step's sheet.
+        let _ = sheet.cancel_all();
         if self.requotes % 2 == 1 {
             quotes.reverse();
         }
         self.requotes += 1;
         for (side, price, size, wanted) in quotes {
-            if wanted && size >= 0.01 {
-                match side {
-                    Side::Bid => orders.bid(price, size),
-                    Side::Ask => orders.ask(price, size),
-                };
+            if !(wanted && size >= 0.01) {
+                continue;
             }
+            let (Ok(size), Ok(price)) = (
+                self.scale.lots(size, Rounding::Nearest),
+                self.scale.precise_ticks(price),
+            ) else {
+                continue;
+            };
+            let price = match side {
+                Side::Bid => price.floor(),
+                Side::Ask => price.ceil(),
+            };
+            // A refusal (no room under the cap) is a quote it doesn't show.
+            let _ = sheet.on(VenueId::OWN).rest(side, price, size);
         }
-        self.quoted = Some((slot, bid, ask));
-        self.runs = runs;
-        Ok(())
     }
 }
 
 /// The competing makers' half-spread less one tick, in basis points of the
 /// starting oracle: the closest any enabled spline quotes to its mid.
-fn competitor_half_spread_bps(session: &Session) -> BotResult<f64> {
-    let venue = PhoenixVenue::from_json(&session.venue)?;
-    let market = venue.market(&session.symbol)?;
-    let data = rpc_account(&market.spline_pubkey)?.ok_or("no spline account")?;
-    let collection = SplineCollection::try_from_account_bytes(&data).map_err(|e| e.to_string())?;
+fn competitor_half_spread_bps(
+    splines: &[u8],
+    tick_usd: f64,
+    start_oracle: f64,
+) -> Result<f64, String> {
+    let collection =
+        SplineCollection::try_from_account_bytes(splines).map_err(|e| e.to_string())?;
     let inner = collection
         .splines()
         .filter_map(|s| s.ok())
@@ -247,8 +407,10 @@ fn competitor_half_spread_bps(session: &Session) -> BotResult<f64> {
         })
         .min()
         .ok_or("no competing quotes")?;
-    let tick_usd = venue.ticks_to_usd(market, 1);
-    Ok(((inner.saturating_sub(1)) as f64 * tick_usd / session.start_oracle * 10_000.0).max(1.0))
+    if start_oracle <= 0.0 {
+        return Err("no starting oracle".into());
+    }
+    Ok(((inner.saturating_sub(1)) as f64 * tick_usd / start_oracle * 10_000.0).max(1.0))
 }
 
 #[cfg(target_arch = "wasm32")]
