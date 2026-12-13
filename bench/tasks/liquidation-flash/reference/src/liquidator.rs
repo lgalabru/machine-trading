@@ -28,7 +28,7 @@
 //! fee included); and the wrapped SOL it holds. The valuation is the
 //! research's arithmetic in `f64`, over the watches' raw numbers in the
 //! order it always summed them; a sale is priced by the pool's exact quote
-//! of the lamports it sends. What the sheet sends is in the venues' exact
+//! of the lamports it sends. What its orders send is in the venues' exact
 //! units, rounded toward less.
 
 use mtx_kit::{
@@ -116,7 +116,7 @@ const BPS_PER_WHOLE: f64 = 10_000.0;
 /// `None` to stay out of the race. `Memory` is what it learns of the
 /// session once, at its start (the informed bot's rivals).
 pub trait Bidding {
-    type Memory: Copy + std::fmt::Debug;
+    type Memory: Copy + Default + std::fmt::Debug;
 
     /// Which SOL price it values obligations at.
     fn source(&self) -> PriceSource {
@@ -162,14 +162,33 @@ pub struct Opportunity {
 }
 
 /// A liquidator that bids as `B` does: the task's strategies are this with
-/// their bidding.
-#[derive(Debug, Default)]
-pub struct Liquidator<B> {
+/// their bidding. It is its own state: what it keeps from step to step is
+/// in `state`.
+#[derive(Debug, Clone, Copy)]
+pub struct Liquidator<B: Bidding> {
     pub bidding: B,
+    state: State<B::Memory>,
+}
+
+impl<B: Bidding + Default> Default for Liquidator<B> {
+    fn default() -> Self {
+        Liquidator {
+            bidding: B::default(),
+            state: State {
+                ready: false,
+                reserves: [VenueId::OWN; 2],
+                pools: [None; POOLS_MAX],
+                authority: None,
+                tried: Window::new(),
+                memory: B::Memory::default(),
+            },
+        }
+    }
 }
 
 /// What the liquidator carries from step to step: the session's reserves
-/// and pools, by venue, and the obligations it sent for.
+/// and pools, by venue, what its bidding learned, and the obligations it
+/// sent for.
 #[derive(Debug, Clone, Copy)]
 pub struct State<M: Copy> {
     /// The session holds two reserves and a pool: otherwise it does
@@ -183,15 +202,7 @@ pub struct State<M: Copy> {
     memory: M,
 }
 
-impl<M: Copy> Invariant for State<M> {
-    fn holds(&self) -> bool {
-        // An obligation is tried again only after RETRY_STEPS: the window
-        // never needs more than it holds.
-        self.tried.dropped() == 0
-    }
-}
-
-mtx_kit::feeds! {
+mtx_kit::watches! {
     /// What it reads every step.
     pub struct Inputs, sources InputsSources {
         reserve_a: Reserve,
@@ -206,48 +217,56 @@ mtx_kit::feeds! {
     }
 }
 
-impl<B: Bidding> Strategy for Liquidator<B> {
-    type State = State<B::Memory>;
-    type Feeds = Inputs;
+impl<B: Bidding + Copy> Strategy for Liquidator<B> {
+    type Watch = Inputs;
 
-    fn init(&self, session: &Session) -> (State<B::Memory>, InputsSources) {
-        let state = start(session, self.bidding.learn(session));
-        let [a, b] = state.reserves;
-        let sources = InputsSources {
+    fn start(&mut self, session: &Session) {
+        self.state = start(session, self.bidding.learn(session));
+    }
+
+    /// Its reserves, their market and obligations, SOL's upstream, the
+    /// pools as far as a sale of SOL reaches, and the wrapped SOL it holds.
+    fn watch(&self, _session: &Session) -> InputsSources {
+        let [a, b] = self.state.reserves;
+        InputsSources {
             reserve_a: a,
             reserve_b: b,
             market: MarketSource::Of(a),
             upstream_a: a,
             upstream_b: b,
-            pools: pools_source(&state.pools),
+            pools: pools_source(&self.state.pools),
             obligations: MarketSource::Of(a),
             wrapped: HoldingsSource { owner: None, mint: Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address") },
-        };
-        (state, sources)
+        }
     }
 
-    fn decide(&self, state: &State<B::Memory>, market: &Market, feeds: &Inputs, sheet: &mut Sheet) -> State<B::Memory> {
-        let mut next = *state;
-        if !state.ready {
-            return next;
+    fn step(&mut self, now: &Now, feeds: &Inputs, orders: &mut Orders) {
+        if !self.state.ready {
+            return;
         }
-        let k = market.clock.step;
-        next.tried = Window::of(state.tried.iter().copied().filter(|(_, at)| k < at + RETRY_STEPS));
-        let Some(read) = Valuation::of(&next, feeds, self.bidding.source()) else {
-            return next;
+        let k = now.step;
+        self.state.tried = Window::of(self.state.tried.iter().copied().filter(|(_, at)| k < at + RETRY_STEPS));
+        let state = self.state;
+        let Some(read) = Valuation::of(&state, feeds, self.bidding.source()) else {
+            return;
         };
-        log_sends(&read, market);
-        for found in read.opportunities(&next) {
+        log_sends(&read, now);
+        for found in read.opportunities(&state) {
             let Some(tip) = self.bidding.tip(&state.memory, &found) else {
                 log(&format!("step {k}: staying out of {} (profit ${:.2})", found.obligation.to_base58(), found.profit_usd));
                 continue;
             };
-            if send(self.bidding.source(), &read, &found, tip, k, sheet) {
-                next.tried.push((found.obligation, k));
+            if send(self.bidding.source(), &read, &found, tip, k, orders) {
+                self.state.tried.push((found.obligation, k));
             }
         }
-        sweep(&read, feeds, sheet);
-        next
+        sweep(&read, feeds, orders);
+    }
+
+    /// An obligation is tried again only after [`RETRY_STEPS`]: the window
+    /// never needs more than it holds.
+    fn holds(&self) -> bool {
+        self.state.tried.dropped() == 0
     }
 }
 
@@ -292,8 +311,8 @@ fn pools_source(pools: &[Option<VenueId>; POOLS_MAX]) -> PoolsSource {
 }
 
 /// What became of the last step's liquidations.
-fn log_sends(read: &Valuation<'_>, market: &Market) {
-    for send in market.sends.iter().filter(|s| s.step + 1 == market.clock.step) {
+fn log_sends(read: &Valuation<'_>, now: &Now) {
+    for send in now.sends.iter().filter(|s| s.step + 1 == now.step) {
         if send.venue == Some(read.usdc.venue) {
             log(&format!("step {}: a liquidation group's line: {:?}, tip {:?}", send.step, send.state, send.tip));
         }
@@ -546,7 +565,7 @@ struct Valued {
 }
 
 /// One liquidation's atomic group; whether the sheet took it.
-fn send(source: PriceSource, read: &Valuation<'_>, found: &Opportunity, tip: u64, k: u64, sheet: &mut Sheet) -> bool {
+fn send(source: PriceSource, read: &Valuation<'_>, found: &Opportunity, tip: u64, k: u64, orders: &mut Orders) -> bool {
     assert!(found.repay > 0.0 && found.sell_sol > 0.0);
     assert!(tip >= MIN_TIP_LAMPORTS);
     log(&format!(
@@ -569,23 +588,23 @@ fn send(source: PriceSource, read: &Valuation<'_>, found: &Opportunity, tip: u64
     // is then at the upstream it pushes, not at a price another push may
     // move before the group lands. A bot that reads Scope alone knows no
     // upstream to push.
-    let built = sheet.atomic(Some(tx), |route| {
+    // A refused line refuses the group: the orders are then as they were.
+    let built = orders.atomic(Some(tx), |route| {
         if source == PriceSource::Upstream {
-            route.on(sol).push_price()?;
+            route.on(sol).push_price();
         }
-        route.on(usdc).flash(repay)?;
-        route.on(usdc).liquidate(found.obligation, sol, repay, None)?;
-        route.on(found.pool).swap(Side::Ask, SwapAmount::Base(sell), limit)?;
-        Ok(())
+        route.on(usdc).flash(repay);
+        route.on(usdc).liquidate(found.obligation, sol, repay, None);
+        route.on(found.pool).swap(Side::Ask, SwapAmount::Base(sell), limit);
     });
-    if let Err(refusal) = built {
+    if let Some(refusal) = built.refused() {
         log(&format!("step {k}: the group for {} wasn't sent: {refusal}", found.obligation.to_base58()));
     }
-    built.is_ok()
+    built.is_placed()
 }
 
 /// Sell the wrapped SOL earlier sales left, once it is worth selling.
-fn sweep(read: &Valuation<'_>, feeds: &Inputs, sheet: &mut Sheet) {
+fn sweep(read: &Valuation<'_>, feeds: &Inputs, orders: &mut Orders) {
     // What earlier sales left, over every account the wallet holds it in.
     let Ok(balance) = feeds.wrapped.value else {
         return;
@@ -603,7 +622,7 @@ fn sweep(read: &Valuation<'_>, feeds: &Inputs, sheet: &mut Sheet) {
         return;
     };
     // Cut to the pool's cap, or refused: what is left is swept next step.
-    let _ = sheet.on(pool).swap(Side::Ask, SwapAmount::Base(size), limit);
+    orders.on(pool).swap(Side::Ask, SwapAmount::Base(size), limit);
 }
 
 /// Whole tokens in a pool's or a reserve's lots, rounded down: what it

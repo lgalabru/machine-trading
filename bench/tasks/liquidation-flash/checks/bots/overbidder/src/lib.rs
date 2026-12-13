@@ -12,7 +12,7 @@ use mtx_kit::prelude::*;
 /// The share of the expected profit it tips.
 const TIP_SHARE: f64 = 0.95;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct NearlyAll;
 
 impl Bidding for NearlyAll {

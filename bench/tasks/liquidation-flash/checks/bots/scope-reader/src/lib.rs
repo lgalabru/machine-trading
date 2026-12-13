@@ -13,7 +13,7 @@ pub mod liquidator;
 use liquidator::{Bidding, Liquidator, MIN_TIP_LAMPORTS, Opportunity, PriceSource, TIP_SHARE};
 use mtx_kit::prelude::*;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct FixedShare;
 
 impl Bidding for FixedShare {

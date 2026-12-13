@@ -14,7 +14,7 @@ use liquidator::{Bidding, Liquidator, MIN_TIP_LAMPORTS, Opportunity, TIP_SHARE};
 use mtx_kit::prelude::*;
 
 /// Tips [`TIP_SHARE`] of the expected profit.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct FixedShare;
 
 impl Bidding for FixedShare {
