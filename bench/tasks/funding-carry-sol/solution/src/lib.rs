@@ -188,12 +188,12 @@ pub fn premium_bps(perp: &Perp, scale: &Scale) -> Option<f64> {
     Some(((bid + ask) / 2.0 / index - 1.0) * 10_000.0)
 }
 
-/// Orders toward `target` from `held`: up to `slices` market orders of at
+/// Takes toward `target` from `held`: up to `slices` market orders of at
 /// most [`SLICE`], reaching [`REACH`] through the book. Sizes round to the
 /// nearest lot and limits to the tick on the order's side, as the venue
 /// rounds them.
 pub fn trade_toward(
-    orders: &mut Orders,
+    intents: &mut Intents,
     scale: &Scale,
     perp: &Perp,
     held: f64,
@@ -227,7 +227,7 @@ pub fn trade_toward(
             Side::Ask => limit.ceil(),
         };
         // A refusal (no room under the cap) is a step with less to do.
-        let _ = orders.on(perp).take(side, size, limit);
+        let _ = intents.on(perp).take(side, size, limit);
         left -= qty.copysign(left);
     }
 }
@@ -339,13 +339,13 @@ impl Strategy for Carry {
         })
     }
 
-    fn step(&mut self, now: &Now, watched: &CarryWatch, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, watched: &CarryWatch, intents: &mut Intents) {
         // The task's market comes with the host's step: it is always read.
         let Ok(perp) = watched.perp.value.as_ref() else {
             return;
         };
         if self.ready {
-            self.trade_step(now, perp, watched, orders);
+            self.trade_step(now, perp, watched, intents);
         }
     }
 
@@ -358,7 +358,7 @@ impl Strategy for Carry {
 }
 
 impl Carry {
-    fn trade_step(&mut self, now: &Now, perp: &Perp, watched: &CarryWatch, orders: &mut Orders) {
+    fn trade_step(&mut self, now: &Now, perp: &Perp, watched: &CarryWatch, intents: &mut Intents) {
         if self.funding.is_none() {
             // An unreadable map skips the step, as a failed read always has.
             let Ok(raw) = watched.asset_map.value.as_ref() else {
@@ -382,7 +382,7 @@ impl Carry {
             self.stopped = true;
         }
         if self.stopped {
-            trade_toward(orders, &scale, perp, held, 0.0, 8);
+            trade_toward(intents, &scale, perp, held, 0.0, 8);
             return;
         }
         let Some(premium) = premium_bps(perp, &scale) else {
@@ -398,7 +398,7 @@ impl Carry {
         if slot < self.start_slot + WARMUP_SLOTS || now.is_last() {
             return;
         }
-        self.trade(now.slot, perp, orders, held, premium, funding);
+        self.trade(now.slot, perp, intents, held, premium, funding);
     }
 
     /// Past the warm-up, with the funding known: hold what the estimate
@@ -407,7 +407,7 @@ impl Carry {
         &mut self,
         slot: u64,
         perp: &Perp,
-        orders: &mut Orders,
+        intents: &mut Intents,
         held: f64,
         premium: f64,
         funding: FundingClock,
@@ -434,7 +434,7 @@ impl Carry {
             slot - self.start_slot
         ));
         if (wanted - held).abs() >= MIN_ORDER && slot >= self.last_trade_slot + PACE_SLOTS {
-            trade_toward(orders, &self.scale, perp, held, wanted, 1);
+            trade_toward(intents, &self.scale, perp, held, wanted, 1);
             self.last_trade_slot = slot;
         }
     }
@@ -457,7 +457,7 @@ mod tests {
         let fine = scale.fine_price(index).unwrap();
         Perp {
             // The snapshot's own market, first.
-            venue: VenueId::new(0).unwrap(),
+            venue: PerpId::unchecked(VenueId::new(0).unwrap()),
             mark: fine.floor(),
             oracle: fine.floor(),
             index: fine.floor(),
@@ -476,9 +476,9 @@ mod tests {
         }
     }
 
-    /// The orders a step may place under a cap of 10,000 lots.
-    fn orders() -> Orders {
-        Orders::for_snapshot(&Snapshot {
+    /// The intents a step may place under a cap of 10,000 lots.
+    fn intents() -> Intents {
+        Intents::for_snapshot(&Snapshot {
             limits: Limits {
                 cap: Size::new(10_000).unwrap(),
                 ..Limits::default()
@@ -497,17 +497,17 @@ mod tests {
     #[test]
     fn it_slices_toward_the_target_at_the_venues_rounding() {
         let perp = perp(Some(100.0), Some(100.02), 100.0);
-        let mut sheet = orders();
+        let mut sheet = intents();
         trade_toward(&mut sheet, &scale(), &perp, 0.0, -12.0, 8);
-        let orders: Vec<Order> = sheet.lines().map(|line| line.order).collect();
+        let lines: Vec<Intent> = sheet.lines().map(|line| line.intent).collect();
         // The mid less 0.2%, 99.80998, rounded up for a sell.
-        let sell = |lots| Order::Take {
+        let sell = |lots| Intent::Take {
             side: Side::Ask,
             size: Size::new(lots).unwrap(),
             limit: Price::new(99_810).unwrap(),
         };
-        assert_eq!(orders, vec![sell(500), sell(500), sell(200)]);
-        let mut sheet = self::orders();
+        assert_eq!(lines, vec![sell(500), sell(500), sell(200)]);
+        let mut sheet = intents();
         trade_toward(&mut sheet, &scale(), &perp, 0.0, -12.0, 1);
         assert_eq!(sheet.len(), 1);
     }
