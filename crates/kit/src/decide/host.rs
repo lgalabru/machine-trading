@@ -15,7 +15,7 @@ use super::{
         Session, Signature, Trade, Trigger, VenueId, VenueInfo, VenueKind, VenueView,
     },
     sheet::{LiquidityShape, Order, Sheet, SwapAmount, TimeInForce},
-    units::Lots,
+    units::{Lots, QuoteAtoms},
     window::Window,
 };
 use crate::{Intent, InterfaceKind, LineOptions, Orders, Side};
@@ -81,7 +81,7 @@ impl Edge {
                     .and_then(|text| Address::from_base58(text).ok()),
                 tradable,
                 scale,
-                cap: scale.lots(cap, Rounding::Down)?,
+                cap: cap_lots(&scale, cap)?,
             });
             venues.push(EdgeVenue { name, scale, cap });
         }
@@ -97,6 +97,7 @@ impl Edge {
             venues: infos,
             mandate: session.mandate.clone(),
             authority: Address::from_base58(&session.authority).ok(),
+            metadata: session.venue.clone(),
             vars: session.vars.clone(),
             applies_tx_options: session.applies_tx_options,
         };
@@ -171,7 +172,7 @@ impl Edge {
             let host = market.venues.iter().find(|view| view.id == venue.name);
             let view = match host {
                 Some(host) => self.view(id, venue, host, names)?,
-                None if index == 0 => own_view(exact, venue.scale.lots(venue.cap, Rounding::Down)?),
+                None if index == 0 => own_view(exact, cap_lots(&venue.scale, venue.cap)?),
                 None => continue,
             };
             for trade in host
@@ -244,7 +245,7 @@ impl Edge {
                 .position
                 .map(|position| scale.position(position.size))
                 .transpose()?,
-            cap: scale.lots(venue.cap, Rounding::Down)?,
+            cap: cap_lots(scale, venue.cap)?,
             orders: Window::of(orders),
             liquidity: Window::of(liquidity),
             lending,
@@ -579,9 +580,25 @@ fn fees(fees: &crate::FeeView) -> Fees {
 
 fn limits(scale: &Scale, cap: f64, drawdown_max: f64) -> Result<Limits, EdgeError> {
     Ok(Limits {
-        cap: scale.lots(cap, Rounding::Down)?,
-        drawdown_max: scale.atoms(drawdown_max, Rounding::Down)?,
+        cap: cap_lots(scale, cap)?,
+        // An unbounded limit, or one past what atoms count, is the most.
+        drawdown_max: match scale.atoms(drawdown_max, Rounding::Down) {
+            Err(EdgeError::NotFinite | EdgeError::OutOfRange) if drawdown_max > 0.0 => {
+                QuoteAtoms::MAX
+            }
+            converted => converted?,
+        },
     })
+}
+
+/// A cap in lots, rounded down: an unbounded one (a wildcard allowance's
+/// `max_position`), or one past what lots can count, is [`Lots::MAX`],
+/// which no sum of a sheet's lines reaches.
+fn cap_lots(scale: &Scale, cap: f64) -> Result<Lots, EdgeError> {
+    match scale.lots(cap, Rounding::Down) {
+        Err(EdgeError::NotFinite | EdgeError::OutOfRange) if cap > 0.0 => Ok(Lots::MAX),
+        converted => converted,
+    }
 }
 
 /// A venue's units: a perp's from the venue's metadata when it publishes
@@ -605,11 +622,12 @@ fn venue_scale(session: &crate::Session, name: &str, kind: InterfaceKind) -> Sca
 /// The mandate's cap on a venue, as its audit holds that instrument:
 /// `@<address>` tells two markets of one instrument apart.
 fn venue_cap(mandate: &crate::Mandate, name: &str) -> Option<f64> {
-    let instrument = name.split('@').next().unwrap_or(name);
+    let instrument: mtx_core::mandate::MarketRef =
+        name.split('@').next().unwrap_or(name).parse().ok()?;
+    // A wildcard that names its pools' assets needs them to admit a pool;
+    // the session doesn't carry them, so such a pool takes the session's cap.
     mandate
-        .universe
-        .iter()
-        .find(|allowance| allowance.instrument.to_string() == instrument)
+        .allowance_of(&instrument, None)
         .map(|allowance| allowance.max_position)
 }
 

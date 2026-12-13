@@ -80,9 +80,10 @@ mod proofs;
 
 pub use edge::{EdgeError, Scale};
 pub use feeds::{
-    AccountData, Address, ChainClock, Decode, FEEDS_MAX, FILTER_BYTES_MAX, FILTERS_MAX, Feed,
-    FeedError, Feeds, Filter, ProgramQuery, RAW_BYTES_MAX, RawAccount, Read, Reading, Reads,
-    Request, Scan, ScanSource, Source, TokenBalance,
+    AccountData, Accounts, AccountsSource, Address, ChainClock, Decode, FEEDS_MAX,
+    FILTER_BYTES_MAX, FILTERS_MAX, Feed, FeedError, Feeds, Filter, Holdings, HoldingsSource,
+    ProgramQuery, RAW_BYTES_MAX, READ_ACCOUNTS_MAX, RawAccount, Read, Reading, Reads, Request,
+    Scan, ScanSource, Source, TokenBalance,
 };
 pub use market::{
     Account, Book, Clock, DEPTH_MAX, FILLS_MAX, Fees, Fill, LIQUIDITY_MAX, LendingPosition, Level,
@@ -168,6 +169,21 @@ pub trait Strategy {
         sources: &mut <Self::Feeds as Feeds>::Sources,
     ) {
         let _ = (state, market, sources);
+    }
+
+    /// After a round of reads, point the sources at what those reads say to
+    /// read next (a pool's tick arrays from the tick just read), and return
+    /// whether they changed: if they did, the host reads again, up to
+    /// [`READ_ROUNDS_MAX`] rounds in a step. Pure; the default reads once.
+    fn follow(
+        &self,
+        state: &Self::State,
+        market: &Market,
+        feeds: &Self::Feeds,
+        sources: &mut <Self::Feeds as Feeds>::Sources,
+    ) -> bool {
+        let _ = (state, market, feeds, sources);
+        false
     }
 
     /// Decide from the market and the feeds as they are now: fill in the
@@ -287,7 +303,16 @@ impl<S: Strategy> Drive for Driver<S> {
         let mut sources = started.sources;
         self.strategy
             .resubscribe(&started.state, &market, &mut sources);
-        let feeds = read_feeds::<S::Feeds>(&sources, market.clock.slot);
+        let mut feeds = read_feeds::<S::Feeds>(&sources, market.clock.slot);
+        for _ in 1..READ_ROUNDS_MAX {
+            if !self
+                .strategy
+                .follow(&started.state, &market, &feeds, &mut sources)
+            {
+                break;
+            }
+            feeds = read_feeds::<S::Feeds>(&sources, market.clock.slot);
+        }
         let mut sheet = Sheet::for_market(&market);
         let next = self
             .strategy
@@ -301,107 +326,142 @@ impl<S: Strategy> Drive for Driver<S> {
     }
 }
 
-/// The most program scans one step reads: each is a `getProgramAccounts`
-/// call, the slowest read there is.
+/// The most list reads (program scans, an owner's token accounts) one
+/// round reads: each is its own RPC call, the slowest reads there are.
 pub const SCANS_MAX: usize = 4;
 
-/// The most accounts one scan may answer with before it is refused as too
+/// The most accounts one list may answer with before it is refused as too
 /// broad: a lending market's obligations number in the hundreds.
 pub const SCAN_ACCOUNTS_MAX: usize = 1_024;
+
+/// The most rounds of reads one step makes: the declared feeds, then what
+/// they point at (a pool's tick arrays from its current tick), then once
+/// more for what those point at.
+pub const READ_ROUNDS_MAX: usize = 3;
+
+/// The most accounts one batch of the host's reads carries
+/// (`rpc_account_snapshot`).
+const BATCH_ACCOUNTS_MAX: usize = 100;
 
 /// The most bytes a host's answer may carry, as for an account snapshot.
 const ANSWER_BYTES_MAX: usize = 8 * 1024 * 1024;
 
-/// A scan's accounts as the host read them: `(address, owner, data)`.
-type Scanned = Vec<(Address, Address, Vec<u8>)>;
+/// Accounts as the host read them: `(address, owner, data)`.
+type Listed = Vec<(Address, Address, Vec<u8>)>;
 
-/// Every feed: the accounts in one batch, each scan in its own call.
+/// What one round read for its requests, owned, before it is lent out.
+struct Round {
+    /// The oldest slot any batch was read at: a feed is as fresh as that.
+    slot: u64,
+    /// Per request: an account (with its owner) or a list.
+    reads: Vec<Result<Owned, FeedError>>,
+}
+
+enum Owned {
+    Account(Option<(Address, Vec<u8>)>),
+    List(Listed),
+}
+
+/// Every feed: the accounts in batches, each list in its own call.
 fn read_feeds<F: Feeds>(sources: &F::Sources, slot: u64) -> F {
     let mut requests: Vec<Request> = Vec::with_capacity(FEEDS_MAX);
     F::requests(sources, &mut |request| requests.push(request));
-    let accounts: Vec<String> = requests
+    let round = read_round(&requests, slot);
+    let lists: Vec<Vec<(Address, AccountData<'_>)>> = round
+        .reads
         .iter()
-        .filter_map(|request| match request {
-            Request::Account(address) => Some(address.to_base58()),
-            Request::Program(_) => None,
-        })
-        .collect();
-    let snapshot = if accounts.is_empty() {
-        None
-    } else {
-        let names: Vec<&str> = accounts.iter().map(String::as_str).collect();
-        match crate::rpc_account_snapshot(&names) {
-            Ok(snapshot) if snapshot.accounts.len() == names.len() => Some(snapshot),
-            // The batch failed as a whole: every feed says so.
-            _ => return F::read(&mut Reads::unavailable(slot)),
-        }
-    };
-    let mut scans_left = SCANS_MAX;
-    let scanned: Vec<Result<Scanned, FeedError>> = requests
-        .iter()
-        .filter_map(|request| match request {
-            Request::Program(query) if scans_left > 0 => {
-                scans_left -= 1;
-                Some(scan(query))
-            }
-            // Past SCANS_MAX scans in a step: the rest aren't read.
-            Request::Program(_) => Some(Err(FeedError::Unavailable)),
-            Request::Account(_) => None,
-        })
-        .collect();
-    let owners: Vec<Result<Option<AccountData<'_>>, FeedError>> = snapshot
-        .iter()
-        .flat_map(|snapshot| snapshot.accounts.iter())
-        .map(|account| match account {
-            None => Ok(None),
-            Some(account) => Address::from_base58(&account.owner).map(|owner| {
-                Some(AccountData {
-                    owner,
-                    data: &account.data,
+        .map(|read| match read {
+            Ok(Owned::List(found)) => found
+                .iter()
+                .map(|(address, owner, data)| {
+                    (
+                        *address,
+                        AccountData {
+                            owner: *owner,
+                            data,
+                        },
+                    )
                 })
-            }),
+                .collect(),
+            _ => Vec::new(),
         })
         .collect();
-    let programs: Vec<Result<Vec<(Address, AccountData<'_>)>, FeedError>> = scanned
+    let reads: Vec<Result<Read<'_>, FeedError>> = round
+        .reads
         .iter()
-        .map(|found| {
-            found.as_ref().map_err(|error| *error).map(|found| {
-                found
-                    .iter()
-                    .map(|(address, owner, data)| {
-                        (
-                            *address,
-                            AccountData {
-                                owner: *owner,
-                                data,
-                            },
-                        )
-                    })
-                    .collect()
-            })
+        .zip(&lists)
+        .map(|(read, list)| match read {
+            Err(error) => Err(*error),
+            Ok(Owned::Account(None)) => Ok(Read::Account(None)),
+            Ok(Owned::Account(Some((owner, data)))) => Ok(Read::Account(Some(AccountData {
+                owner: *owner,
+                data,
+            }))),
+            Ok(Owned::List(_)) => Ok(Read::List(list)),
         })
         .collect();
-    let (mut account_reads, mut program_reads) = (owners.iter(), programs.iter());
-    let reads: Vec<Result<Read<'_>, FeedError>> = requests
-        .iter()
-        .map(|request| match request {
-            Request::Account(_) => account_reads
-                .next()
-                .expect("a read per account")
-                .map(Read::Account),
-            Request::Program(_) => match program_reads.next().expect("a read per scan") {
-                Ok(found) => Ok(Read::Program(found)),
-                Err(error) => Err(*error),
-            },
-        })
-        .collect();
-    let read_slot = snapshot.as_ref().map_or(slot, |snapshot| snapshot.slot);
-    F::read(&mut Reads::new(read_slot, &reads))
+    F::read(sources, &mut Reads::new(round.slot, &reads))
 }
 
-/// One program scan through the host's RPC: `(address, owner, data)` in
-/// address order, so the same chain reads the same way every time.
-fn scan(query: &ProgramQuery) -> Result<Scanned, FeedError> {
+/// One round: every account request in batches of the host's hundred, up
+/// to [`READ_ACCOUNTS_MAX`]; every list in its own call, up to
+/// [`SCANS_MAX`]. What is past a bound, or whose batch failed, is
+/// [`FeedError::Unavailable`].
+fn read_round(requests: &[Request], slot: u64) -> Round {
+    let mut reads: Vec<Result<Owned, FeedError>> = requests
+        .iter()
+        .map(|_| Err(FeedError::Unavailable))
+        .collect();
+    let accounts: Vec<(usize, Address)> = requests
+        .iter()
+        .enumerate()
+        .filter_map(|(index, request)| match request {
+            Request::Account(address) => Some((index, *address)),
+            _ => None,
+        })
+        .take(READ_ACCOUNTS_MAX)
+        .collect();
+    let mut oldest = None::<u64>;
+    for batch in accounts.chunks(BATCH_ACCOUNTS_MAX) {
+        let names: Vec<String> = batch
+            .iter()
+            .map(|(_, address)| address.to_base58())
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let Ok(snapshot) = crate::rpc_account_snapshot(&names) else {
+            continue;
+        };
+        if snapshot.accounts.len() != batch.len() {
+            continue;
+        }
+        oldest = Some(oldest.map_or(snapshot.slot, |slot| slot.min(snapshot.slot)));
+        for ((index, _), account) in batch.iter().zip(snapshot.accounts) {
+            reads[*index] = match account {
+                None => Ok(Owned::Account(None)),
+                Some(account) => Address::from_base58(&account.owner)
+                    .map(|owner| Owned::Account(Some((owner, account.data)))),
+            };
+        }
+    }
+    let lists = requests
+        .iter()
+        .enumerate()
+        .filter(|(_, request)| !matches!(request, Request::Account(_)));
+    for (index, request) in lists.take(SCANS_MAX) {
+        reads[index] = match request {
+            Request::Program(query) => scan(query).map(Owned::List),
+            Request::TokenAccounts { owner, mint } => token_accounts(owner, mint).map(Owned::List),
+            Request::Account(_) => unreachable!("accounts were read in batches"),
+        };
+    }
+    Round {
+        slot: oldest.unwrap_or(slot),
+        reads,
+    }
+}
+
+/// One program scan through the host's RPC, in address order.
+fn scan(query: &ProgramQuery) -> Result<Listed, FeedError> {
     let filters: Vec<serde_json::Value> = query
         .filters
         .iter()
@@ -414,22 +474,34 @@ fn scan(query: &ProgramQuery) -> Result<Scanned, FeedError> {
         })
         .collect();
     let params = serde_json::json!([query.program.to_base58(), { "encoding": "base64", "filters": filters }]);
-    let answer = crate::rpc("getProgramAccounts", &params.to_string())
-        .map_err(|_| FeedError::Unavailable)?;
+    listed("getProgramAccounts", &params)
+}
+
+/// The token accounts `owner` holds of `mint`, in address order.
+fn token_accounts(owner: &Address, mint: &Address) -> Result<Listed, FeedError> {
+    let params = serde_json::json!([owner.to_base58(), { "mint": mint.to_base58() }, { "encoding": "base64" }]);
+    listed("getTokenAccountsByOwner", &params)
+}
+
+/// A list the host answers as `[{ pubkey, account: { owner, data } }]`,
+/// bare or in `value`, sorted by address so the same chain reads the same
+/// way every time.
+fn listed(method: &str, params: &serde_json::Value) -> Result<Listed, FeedError> {
+    let answer = crate::rpc(method, &params.to_string()).map_err(|_| FeedError::Unavailable)?;
     if answer.len() > ANSWER_BYTES_MAX {
         return Err(FeedError::Unavailable);
     }
     let answer: serde_json::Value =
         serde_json::from_str(&answer).map_err(|_| FeedError::Undecodable)?;
-    let listed = answer
+    let entries = answer
         .as_array()
         .or_else(|| answer["value"].as_array())
         .ok_or(FeedError::Undecodable)?;
-    if listed.len() > SCAN_ACCOUNTS_MAX {
+    if entries.len() > SCAN_ACCOUNTS_MAX {
         return Err(FeedError::Unavailable);
     }
-    let mut found = Vec::with_capacity(listed.len());
-    for entry in listed {
+    let mut found = Vec::with_capacity(entries.len());
+    for entry in entries {
         let address = Address::from_base58(entry["pubkey"].as_str().unwrap_or_default())?;
         let owner = Address::from_base58(entry["account"]["owner"].as_str().unwrap_or_default())?;
         let encoded = entry["account"]["data"][0]

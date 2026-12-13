@@ -426,6 +426,10 @@ pub struct Session {
     pub mandate: crate::Mandate,
     /// The key the strategy's orders are signed with.
     pub authority: Option<Address>,
+    /// The venues' metadata, as the session publishes it: for Phoenix its
+    /// `/exchange` response; for a pool session, each pool's program,
+    /// mints and lookup table. Read it in `init`.
+    pub metadata: String,
     /// The task's variables ([`crate::SESSION_VARS`]).
     pub vars: Vec<(String, String)>,
     /// Whether the session applies the sheet's transaction options.

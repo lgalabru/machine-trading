@@ -569,6 +569,22 @@ crate::feeds! {
     }
 }
 
+fn sources() -> InputsSources {
+    InputsSources {
+        treasury: Source::at(Address([1; 32])),
+        raw: Source::at(Address([2; 32])),
+    }
+}
+
+/// The first request a feed's source makes.
+fn first_request<F: Feed>(source: &F::Source) -> Request {
+    let mut first = None;
+    F::requests(source, &mut |request| {
+        first.get_or_insert(request);
+    });
+    first.expect("a source requests something")
+}
+
 const TOKENKEG: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 
 fn token_account(amount: u64) -> Vec<u8> {
@@ -594,7 +610,7 @@ fn feeds_are_read_in_field_order_and_typed() {
             data: &raw,
         }))),
     ];
-    let inputs = Inputs::read(&mut Reads::new(42, &accounts));
+    let inputs = Inputs::read(&sources(), &mut Reads::new(42, &accounts));
     let treasury = inputs.treasury.value.unwrap();
     assert_eq!(treasury.amount.get(), 1_500);
     assert_eq!(treasury.mint, Address([1; 32]));
@@ -617,7 +633,7 @@ fn a_feed_says_why_it_has_no_value() {
             data: &long,
         }))),
     ];
-    let inputs = Inputs::read(&mut Reads::new(1, &accounts));
+    let inputs = Inputs::read(&sources(), &mut Reads::new(1, &accounts));
     assert_eq!(
         inputs.treasury.value,
         Err(FeedError::Undecodable),
@@ -636,11 +652,11 @@ fn a_feed_says_why_it_has_no_value() {
         }))),
         Ok(Read::Account(None)),
     ];
-    let inputs = Inputs::read(&mut Reads::new(1, &accounts));
+    let inputs = Inputs::read(&sources(), &mut Reads::new(1, &accounts));
     assert_eq!(inputs.treasury.value, Err(FeedError::WrongOwner));
     assert_eq!(inputs.raw.value, Err(FeedError::Missing));
 
-    let inputs = Inputs::read(&mut Reads::unavailable(1));
+    let inputs = Inputs::read(&sources(), &mut Reads::unavailable(1));
     assert_eq!(inputs.treasury.value, Err(FeedError::Unavailable));
 }
 
@@ -748,6 +764,13 @@ crate::feeds! {
     }
 }
 
+fn scanned_sources() -> ScannedSources {
+    ScannedSources {
+        flags: ScanSource::of(Address([6; 32]), &[]).unwrap(),
+        clock: Source::at(Address::CLOCK),
+    }
+}
+
 #[test]
 fn a_scan_decodes_what_it_can_and_counts_the_rest() {
     let (one, two, zero, three) = ([1u8], [2u8], [0u8], [3u8]);
@@ -769,13 +792,13 @@ fn a_scan_decodes_what_it_can_and_counts_the_rest() {
     clock[32..40].copy_from_slice(&1_700_000_000i64.to_le_bytes());
     let sysvar = Address::from_base58("Sysvar1111111111111111111111111111111111111").unwrap();
     let reads = [
-        Ok(Read::Program(&found)),
+        Ok(Read::List(&found)),
         Ok(Read::Account(Some(AccountData {
             owner: sysvar,
             data: &clock,
         }))),
     ];
-    let scanned = Scanned::read(&mut Reads::new(9, &reads));
+    let scanned = Scanned::read(&scanned_sources(), &mut Reads::new(9, &reads));
     let flags = scanned.flags.value.unwrap();
     let kept: Vec<(Address, Flag)> = flags.found.iter().copied().collect();
     assert_eq!(
@@ -802,8 +825,130 @@ fn a_scan_source_holds_at_most_its_filters() {
         Err(FeedError::Undecodable)
     );
     let source = ScanSource::<Flag, 2>::of(program, &[size]).unwrap();
-    let Request::Program(query) = <Scan<Flag, 2> as Feed>::request(&source) else {
+    let Request::Program(query) = first_request::<Scan<Flag, 2>>(&source) else {
         panic!("a scan is a program request")
     };
     assert_eq!(query.filters, [Some(size), None, None]);
+}
+
+crate::feeds! {
+    struct Many, sources ManySources {
+        arrays: Accounts<Flag, 4>,
+        held: Holdings,
+    }
+}
+
+#[test]
+fn accounts_land_in_their_places_and_holdings_sum() {
+    let mut arrays = AccountsSource::<Flag, 4>::default();
+    arrays.set(1, Some(Address([1; 32]))).unwrap();
+    arrays.set(3, Some(Address([3; 32]))).unwrap();
+    assert_eq!(
+        arrays.set(4, Some(Address([4; 32]))),
+        Err(FeedError::Undecodable),
+        "past N"
+    );
+    let sources = ManySources {
+        arrays,
+        held: HoldingsSource {
+            owner: Address([8; 32]),
+            mint: Address([9; 32]),
+        },
+    };
+    let mut requests = Vec::new();
+    Many::requests(&sources, &mut |request| requests.push(request));
+    assert_eq!(requests.len(), 3, "two named places and one list");
+    let token = Address::from_base58(TOKENKEG).unwrap();
+    let (a, b) = (token_account(5), token_account(u64::MAX));
+    let held = [
+        (
+            Address([20; 32]),
+            AccountData {
+                owner: token,
+                data: &a,
+            },
+        ),
+        (
+            Address([21; 32]),
+            AccountData {
+                owner: token,
+                data: &b,
+            },
+        ),
+    ];
+    let (seven, zero) = ([7u8], [0u8]);
+    let owner = Address([5; 32]);
+    let reads = [
+        Ok(Read::Account(Some(AccountData {
+            owner,
+            data: &seven,
+        }))),
+        Ok(Read::Account(Some(AccountData { owner, data: &zero }))),
+        Ok(Read::List(&held)),
+    ];
+    let many = Many::read(&sources, &mut Reads::new(3, &reads));
+    let arrays = many.arrays.value.unwrap();
+    assert_eq!(arrays.get(0), None, "no address named there");
+    assert_eq!(arrays.get(1), Some(&Ok(Flag(7))));
+    assert_eq!(arrays.get(3), Some(&Err(FeedError::Undecodable)));
+    let held = many.held.value.unwrap();
+    assert_eq!(
+        (held.amount.get(), held.accounts),
+        (u64::MAX, 2),
+        "the sum saturates"
+    );
+}
+
+#[test]
+fn an_unbounded_cap_is_no_cap_and_wildcards_resolve() {
+    let mut session = session();
+    session.cap = f64::INFINITY;
+    session.max_drawdown = f64::INFINITY;
+    session.mandate.universe = vec![
+        crate::mandate::Allowance::wildcard("orca", None),
+        crate::mandate::Allowance::new("raydium:amm:SOL-USDC".parse().unwrap(), 2.0),
+    ];
+    session.venues = vec![
+        crate::VenueInfo {
+            id: "orca:amm:pool-a".into(),
+            kind: crate::InterfaceKind::Amm,
+            address: None,
+            tradable: true,
+        },
+        crate::VenueInfo {
+            id: "orca:amm:pool-b".into(),
+            kind: crate::InterfaceKind::Amm,
+            address: None,
+            tradable: true,
+        },
+        crate::VenueInfo {
+            id: "raydium:amm:SOL-USDC@pool".into(),
+            kind: crate::InterfaceKind::Amm,
+            address: None,
+            tradable: true,
+        },
+    ];
+    session.venue = "{\"pools\":[]}".into();
+    let (edge, exact) = host::Edge::session(&session, None).unwrap();
+    assert_eq!(exact.limits.cap, Lots::MAX, "an unbounded cap is no cap");
+    assert_eq!(exact.limits.drawdown_max, QuoteAtoms::MAX);
+    assert_eq!(
+        exact.venues[1].cap,
+        Lots::MAX,
+        "the wildcard's unbounded cap"
+    );
+    assert_eq!(
+        exact.venues[2].cap.get(),
+        2_000_000_000,
+        "two tokens, in billionths"
+    );
+    assert_eq!(exact.metadata, "{\"pools\":[]}");
+    let host = crate::Market {
+        mark: 150.0,
+        cap: f64::INFINITY,
+        max_drawdown: f64::INFINITY,
+        ..crate::Market::default()
+    };
+    let (market, _) = edge.market(&host).unwrap();
+    assert_eq!(market.limits.cap, Lots::MAX);
 }

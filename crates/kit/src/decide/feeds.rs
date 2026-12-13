@@ -17,10 +17,15 @@ use std::marker::PhantomData;
 
 use super::{units::TokenAtoms, window::Window};
 
-/// The most feeds a strategy declares: one batched read carries a hundred
-/// accounts (`rpc_account_snapshot`), and a third of that leaves room for
-/// what the host reads for the market itself.
+/// The most feeds (fields) a strategy declares: a struct a reader can take
+/// in at a glance. A field may read several accounts ([`Accounts`]); the
+/// reads of a step are bounded by `READ_ACCOUNTS_MAX` in all.
 pub const FEEDS_MAX: usize = 32;
+
+/// The most accounts one round of a step's reads names: twelve pools with
+/// their configs and a score of tick arrays each, in three batches of the
+/// host's hundred.
+pub const READ_ACCOUNTS_MAX: usize = 300;
 
 /// The largest account [`RawAccount`] holds: Solana's own limit on what a
 /// transaction can grow an account by, which bounds a feed's copy.
@@ -121,6 +126,18 @@ pub struct Reading<T> {
     pub value: Result<T, FeedError>,
 }
 
+impl<T> Reading<T> {
+    /// The value, by reference, if it was read no more than
+    /// `age_slots_max` slots before `now_slot`.
+    pub fn fresh_ref(&self, now_slot: u64, age_slots_max: u64) -> Result<&T, FeedError> {
+        let value = self.value.as_ref().map_err(|error| *error)?;
+        if now_slot.saturating_sub(self.slot) > age_slots_max {
+            return Err(FeedError::Stale);
+        }
+        Ok(value)
+    }
+}
+
 impl<T: Copy> Reading<T> {
     /// The value, if it was read no more than `age_slots_max` slots before
     /// `now_slot`.
@@ -149,7 +166,7 @@ impl<T: kani::Arbitrary> kani::Arbitrary for Reading<T> {
 }
 
 /// A value the host can decode from an account.
-pub trait Decode: Copy + Sized {
+pub trait Decode: Sized {
     fn decode(owner: &Address, data: &[u8]) -> Result<Self, FeedError>;
 }
 
@@ -161,6 +178,9 @@ pub enum Request {
     /// Every account of a program that matches the filters
     /// (`getProgramAccounts`).
     Program(ProgramQuery),
+    /// Every token account `owner` holds of `mint`
+    /// (`getTokenAccountsByOwner`).
+    TokenAccounts { owner: Address, mint: Address },
 }
 
 /// The most filters a program scan carries: a size and two byte matches
@@ -194,34 +214,148 @@ pub enum Filter {
 pub enum Read<'a> {
     /// The account, if there is one.
     Account(Option<AccountData<'a>>),
-    /// The program's matching accounts, by address.
-    Program(&'a [(Address, AccountData<'a>)]),
+    /// A list of accounts (a program scan, an owner's token accounts), by
+    /// address.
+    List(&'a [(Address, AccountData<'a>)]),
 }
 
-/// A kind of feed: where it is read from, and how its value is decoded.
-/// Every [`Decode`] type is one, read from one account; [`Scan`] reads a
-/// program's accounts.
-pub trait Feed: Copy {
+/// A kind of feed: what it asks the host to read, and how its value is
+/// decoded from the reads. Every [`Decode`] type is one, read from one
+/// account; [`Accounts`], [`Scan`] and [`Holdings`] read several.
+pub trait Feed: Sized {
     type Source: Copy + PartialEq + std::fmt::Debug;
 
-    fn request(source: &Self::Source) -> Request;
+    /// The reads this source needs, in order.
+    fn requests(source: &Self::Source, visit: &mut dyn FnMut(Request));
 
-    fn decode(read: Read<'_>) -> Result<Self, FeedError>;
+    /// The value, from one read per request, in the same order.
+    fn decode(
+        source: &Self::Source,
+        reads: &[Result<Read<'_>, FeedError>],
+    ) -> Result<Self, FeedError>;
 }
 
 impl<T: Decode> Feed for T {
     type Source = Source<T>;
 
-    fn request(source: &Source<T>) -> Request {
-        Request::Account(source.address)
+    fn requests(source: &Source<T>, visit: &mut dyn FnMut(Request)) {
+        visit(Request::Account(source.address));
     }
 
-    fn decode(read: Read<'_>) -> Result<Self, FeedError> {
-        match read {
-            Read::Account(Some(account)) => T::decode(&account.owner, account.data),
-            Read::Account(None) => Err(FeedError::Missing),
-            Read::Program(_) => unreachable!("an account's feed is read as an account"),
+    fn decode(_: &Source<T>, reads: &[Result<Read<'_>, FeedError>]) -> Result<Self, FeedError> {
+        match reads.first().expect("one read for an account's feed") {
+            Err(error) => Err(*error),
+            Ok(Read::Account(Some(account))) => T::decode(&account.owner, account.data),
+            Ok(Read::Account(None)) => Err(FeedError::Missing),
+            Ok(Read::List(_)) => unreachable!("an account's feed is read as an account"),
         }
+    }
+}
+
+/// Up to `N` accounts in one field, each decoded as `T`: the tick arrays
+/// around a pool's price, the reserves of a market. Each has its own
+/// result; a slot with no address has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accounts<T, const N: usize> {
+    items: [Option<Result<T, FeedError>>; N],
+}
+
+impl<T, const N: usize> Accounts<T, N> {
+    /// The account at `index` of the source, if it named one there.
+    pub fn get(&self, index: usize) -> Option<&Result<T, FeedError>> {
+        self.items.get(index)?.as_ref()
+    }
+
+    /// Every account the source named, with its place.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, &Result<T, FeedError>)> + '_ {
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| Some((index, item.as_ref()?)))
+    }
+}
+
+/// Where an [`Accounts`] reads from: up to `N` addresses, by place.
+pub struct AccountsSource<T, const N: usize> {
+    addresses: [Option<Address>; N],
+    value: PhantomData<fn() -> T>,
+}
+
+impl<T, const N: usize> Clone for AccountsSource<T, N> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T, const N: usize> Copy for AccountsSource<T, N> {}
+
+impl<T, const N: usize> PartialEq for AccountsSource<T, N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.addresses == other.addresses
+    }
+}
+
+impl<T, const N: usize> std::fmt::Debug for AccountsSource<T, N> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "AccountsSource({} of {N})",
+            self.addresses.iter().flatten().count()
+        )
+    }
+}
+
+impl<T: Decode, const N: usize> Default for AccountsSource<T, N> {
+    fn default() -> Self {
+        AccountsSource {
+            addresses: [None; N],
+            value: PhantomData,
+        }
+    }
+}
+
+impl<T: Decode, const N: usize> AccountsSource<T, N> {
+    /// Name, or clear, the account at `index`; past `N`, nothing is named.
+    pub fn set(&mut self, index: usize, address: Option<Address>) -> Result<(), FeedError> {
+        let slot = self
+            .addresses
+            .get_mut(index)
+            .ok_or(FeedError::Undecodable)?;
+        *slot = address;
+        Ok(())
+    }
+
+    pub fn addresses(&self) -> &[Option<Address>; N] {
+        &self.addresses
+    }
+}
+
+impl<T: Decode, const N: usize> Feed for Accounts<T, N> {
+    type Source = AccountsSource<T, N>;
+
+    fn requests(source: &Self::Source, visit: &mut dyn FnMut(Request)) {
+        for address in source.addresses.iter().flatten() {
+            visit(Request::Account(*address));
+        }
+    }
+
+    fn decode(
+        source: &Self::Source,
+        reads: &[Result<Read<'_>, FeedError>],
+    ) -> Result<Self, FeedError> {
+        // One read per named place, in the places' order.
+        let mut reads = reads.iter();
+        let mut items: [Option<Result<T, FeedError>>; N] = std::array::from_fn(|_| None);
+        for (item, address) in items.iter_mut().zip(&source.addresses) {
+            if let Some(address) = address {
+                let read = reads.next().expect("a read for every named place");
+                *item = Some(<T as Feed>::decode(
+                    &Source::at(*address),
+                    std::slice::from_ref(read),
+                ));
+            }
+        }
+        Ok(Accounts { items })
     }
 }
 
@@ -229,14 +363,14 @@ impl<T: Decode> Feed for T {
 /// address order: the obligations of a lending market, say. What doesn't
 /// fit or doesn't decode is counted, not dropped silently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Scan<T: Decode, const N: usize> {
+pub struct Scan<T: Decode + Copy, const N: usize> {
     pub found: Window<(Address, T), N>,
     /// Matching accounts that didn't decode as `T`.
     pub undecodable: u32,
 }
 
 #[cfg(kani)]
-impl<T: Decode + kani::Arbitrary, const N: usize> kani::Arbitrary for Scan<T, N> {
+impl<T: Decode + Copy + kani::Arbitrary, const N: usize> kani::Arbitrary for Scan<T, N> {
     fn any() -> Self {
         Scan {
             found: kani::any(),
@@ -291,16 +425,21 @@ impl<T: Decode, const N: usize> ScanSource<T, N> {
     }
 }
 
-impl<T: Decode, const N: usize> Feed for Scan<T, N> {
+impl<T: Decode + Copy, const N: usize> Feed for Scan<T, N> {
     type Source = ScanSource<T, N>;
 
-    fn request(source: &ScanSource<T, N>) -> Request {
-        Request::Program(source.query)
+    fn requests(source: &ScanSource<T, N>, visit: &mut dyn FnMut(Request)) {
+        visit(Request::Program(source.query));
     }
 
-    fn decode(read: Read<'_>) -> Result<Self, FeedError> {
-        let Read::Program(accounts) = read else {
-            unreachable!("a scan is read as a program's accounts")
+    fn decode(
+        _: &ScanSource<T, N>,
+        reads: &[Result<Read<'_>, FeedError>],
+    ) -> Result<Self, FeedError> {
+        let accounts = match reads.first().expect("one read for a scan") {
+            Err(error) => return Err(*error),
+            Ok(Read::List(accounts)) => *accounts,
+            Ok(Read::Account(_)) => unreachable!("a scan is read as a list"),
         };
         let mut scan = Scan {
             found: Window::new(),
@@ -316,9 +455,57 @@ impl<T: Decode, const N: usize> Feed for Scan<T, N> {
     }
 }
 
+/// What an owner holds of one mint, over all its token accounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub struct Holdings {
+    /// The total, saturating at `u64::MAX`.
+    pub amount: TokenAtoms,
+    /// How many token accounts hold it.
+    pub accounts: u32,
+}
+
+/// Where [`Holdings`] are read from: an owner and a mint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoldingsSource {
+    pub owner: Address,
+    pub mint: Address,
+}
+
+impl Feed for Holdings {
+    type Source = HoldingsSource;
+
+    fn requests(source: &HoldingsSource, visit: &mut dyn FnMut(Request)) {
+        visit(Request::TokenAccounts {
+            owner: source.owner,
+            mint: source.mint,
+        });
+    }
+
+    fn decode(
+        _: &HoldingsSource,
+        reads: &[Result<Read<'_>, FeedError>],
+    ) -> Result<Self, FeedError> {
+        let accounts = match reads.first().expect("one read for holdings") {
+            Err(error) => return Err(*error),
+            Ok(Read::List(accounts)) => *accounts,
+            Ok(Read::Account(_)) => unreachable!("holdings are read as a list"),
+        };
+        let mut total: u64 = 0;
+        for (_, account) in accounts {
+            let balance = <TokenBalance as Decode>::decode(&account.owner, account.data)?;
+            total = total.saturating_add(balance.amount.get());
+        }
+        Ok(Holdings {
+            amount: TokenAtoms::new(total).expect("token atoms span every u64"),
+            accounts: u32::try_from(accounts.len()).unwrap_or(u32::MAX),
+        })
+    }
+}
+
 /// A strategy's feeds: a struct [`feeds!`](crate::feeds) writes. `()` for
 /// none.
-pub trait Feeds: Copy {
+pub trait Feeds: Sized {
     /// Where each feed comes from: a source per field.
     type Sources: Copy;
 
@@ -326,7 +513,7 @@ pub trait Feeds: Copy {
     fn requests(sources: &Self::Sources, visit: &mut dyn FnMut(Request));
 
     /// The feeds from the host's reads, in field order.
-    fn read(reads: &mut Reads<'_>) -> Self;
+    fn read(sources: &Self::Sources, reads: &mut Reads<'_>) -> Self;
 }
 
 impl Feeds for () {
@@ -334,7 +521,7 @@ impl Feeds for () {
 
     fn requests(_: &(), _: &mut dyn FnMut(Request)) {}
 
-    fn read(_: &mut Reads<'_>) {}
+    fn read(_: &(), _: &mut Reads<'_>) {}
 }
 
 /// One account as the host read it.
@@ -371,19 +558,21 @@ impl<'a> Reads<'a> {
         }
     }
 
-    /// The next feed, decoded as `F`: each call takes the next read.
-    pub fn take<F: Feed>(&mut self) -> Reading<F> {
-        let index = self.next;
-        self.next += 1;
+    /// The next feed, from `source`, decoded as `F`: each call takes the
+    /// reads its source requested.
+    pub fn take<F: Feed>(&mut self, source: &F::Source) -> Reading<F> {
+        let mut count = 0;
+        F::requests(source, &mut |_| count += 1);
+        let (start, end) = (self.next, self.next + count);
+        self.next = end;
         let value = match self.reads {
             None => Err(FeedError::Unavailable),
-            Some(reads) => match reads
-                .get(index)
-                .expect("a read for every request, in order")
-            {
-                Err(error) => Err(*error),
-                Ok(read) => F::decode(*read),
-            },
+            Some(reads) => F::decode(
+                source,
+                reads
+                    .get(start..end)
+                    .expect("a read for every request, in order"),
+            ),
         };
         Reading {
             slot: self.slot,
@@ -488,17 +677,18 @@ impl Decode for TokenBalance {
 }
 
 /// An account's bytes, for what the kit has no decoder for yet: up to `N`
-/// bytes, refused as [`FeedError::Undecodable`] beyond.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// bytes (at most [`RAW_BYTES_MAX`]), refused as
+/// [`FeedError::Undecodable`] beyond. Held on the heap: a feed is read by
+/// reference, and a pool's tick arrays are kilobytes each.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawAccount<const N: usize> {
     pub owner: Address,
-    length: usize,
-    bytes: [u8; N],
+    bytes: Vec<u8>,
 }
 
 impl<const N: usize> RawAccount<N> {
     pub fn data(&self) -> &[u8] {
-        &self.bytes[..self.length]
+        &self.bytes
     }
 }
 
@@ -513,12 +703,9 @@ impl<const N: usize> Decode for RawAccount<N> {
         if data.len() > N {
             return Err(FeedError::Undecodable);
         }
-        let mut bytes = [0u8; N];
-        bytes[..data.len()].copy_from_slice(data);
         Ok(RawAccount {
             owner: *owner,
-            length: data.len(),
-            bytes,
+            bytes: data.to_vec(),
         })
     }
 }
@@ -544,7 +731,7 @@ macro_rules! feeds {
         }
     ) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq)]
+        #[derive(Debug, Clone, PartialEq)]
         $vis struct $name {
             $(pub $field: $crate::decide::Reading<$kind>,)*
         }
@@ -564,11 +751,11 @@ macro_rules! feeds {
             type Sources = $sources;
 
             fn requests(sources: &$sources, visit: &mut dyn FnMut($crate::decide::Request)) {
-                $(visit(<$kind as $crate::decide::Feed>::request(&sources.$field));)*
+                $(<$kind as $crate::decide::Feed>::requests(&sources.$field, visit);)*
             }
 
-            fn read(reads: &mut $crate::decide::Reads<'_>) -> Self {
-                $name { $($field: reads.take::<$kind>(),)* }
+            fn read(sources: &$sources, reads: &mut $crate::decide::Reads<'_>) -> Self {
+                $name { $($field: reads.take::<$kind>(&sources.$field),)* }
             }
         }
 
