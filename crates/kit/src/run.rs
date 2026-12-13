@@ -1,4 +1,4 @@
-//! A [`Strategy`] as a process bot: [`run`] answers the grader's turn
+//! A [`LegacyStrategy`] as a process bot: [`run`] answers the grader's turn
 //! protocol, reads the market, calls the strategy and sends its sheet.
 //!
 //! A component (feature `component`) doesn't need this: the grader calls it
@@ -11,7 +11,7 @@
 //! #[derive(Default)]
 //! struct Flat;
 //!
-//! impl Strategy for Flat {
+//! impl LegacyStrategy for Flat {
 //!     fn step(&mut self, _market: &Market, _orders: &mut Orders) -> BotResult {
 //!         Ok(())
 //!     }
@@ -28,7 +28,7 @@ use solana_rpc_client_api::request::RpcRequest;
 use tracing::{info, warn};
 
 use crate::{
-    Action, BotEnv, BotResult, Market, Orders, Planned, SendSource, SendStatus, Session, Strategy,
+    Action, BotEnv, BotResult, Market, Orders, Planned, SendSource, SendStatus, Session, LegacyStrategy,
     Trader, Turns, VenueInfo, phoenix_market_address, plan_sheet_with, resting_after, rpc_client,
     venue_views,
 };
@@ -69,11 +69,11 @@ pub(crate) fn process_rpc(method: &str, params: &str) -> Result<String, String> 
 /// `main`.
 ///
 /// It answers the grader's hello, reads the session, connects to the venue,
-/// and calls [`Strategy::start`]. Then, every step, it reads the market,
-/// calls [`Strategy::step`], sends the sheet, and hands the turn back, until
+/// and calls [`LegacyStrategy::start`]. Then, every step, it reads the market,
+/// calls [`LegacyStrategy::step`], sends the sheet, and hands the turn back, until
 /// the grader ends the session. Logs go to standard error, at the level
 /// `RUST_LOG` names.
-pub fn run<S: Strategy>(strategy: S) -> BotResult {
+pub fn run<S: LegacyStrategy>(strategy: S) -> BotResult {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -87,7 +87,7 @@ pub fn run<S: Strategy>(strategy: S) -> BotResult {
         .block_on(session(strategy))
 }
 
-async fn session<S: Strategy>(mut strategy: S) -> BotResult {
+async fn session<S: LegacyStrategy>(mut strategy: S) -> BotResult {
     // First: the world waits for the bot's answer to the hello.
     let mut turns = Turns::connect()?;
     let hello = turns.hello().clone();

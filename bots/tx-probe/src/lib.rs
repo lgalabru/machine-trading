@@ -63,7 +63,7 @@ fn own_usdc_account(tx: TxOptions) -> RawTransaction {
     }
 }
 
-impl Strategy for Probe {
+impl LegacyStrategy for Probe {
     fn start(&mut self, session: &Session) -> BotResult {
         log(&format!(
             "applies tx options {}, fee reports {}",

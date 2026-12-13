@@ -76,7 +76,7 @@ pub struct FlowMaker {
     pulled: Option<Pull>,
 }
 
-impl Strategy for FlowMaker {
+impl LegacyStrategy for FlowMaker {
     fn start(&mut self, session: &Session) -> BotResult {
         let cap = session.mandate.universe[0].max_position;
         let venue = PhoenixVenue::from_json(&session.venue)?;
@@ -165,7 +165,7 @@ mod tests {
     use mtx_kit::{
         Intent, Side as OrderSide,
         making::{TapeSide as Side, Trade},
-        prelude::Strategy as _,
+        prelude::LegacyStrategy as _,
     };
     use proptest::prelude::*;
 

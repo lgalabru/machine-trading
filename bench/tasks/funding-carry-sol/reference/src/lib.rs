@@ -222,7 +222,7 @@ pub struct Carry {
     stopped: bool,
 }
 
-impl Strategy for Carry {
+impl LegacyStrategy for Carry {
     fn start(&mut self, session: &Session) -> BotResult {
         let allowance = session
             .mandate

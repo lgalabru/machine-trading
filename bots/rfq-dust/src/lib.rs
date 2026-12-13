@@ -13,7 +13,7 @@ struct Dust {
     answers: u64,
 }
 
-impl Strategy for Dust {
+impl LegacyStrategy for Dust {
     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
         let mark = market.mark;
         for rfq in &market.rfqs {

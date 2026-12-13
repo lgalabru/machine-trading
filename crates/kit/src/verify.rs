@@ -20,7 +20,7 @@
 //!
 //! #[derive(Default)]
 //! struct Careful;
-//! impl Strategy for Careful {
+//! impl LegacyStrategy for Careful {
 //!     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
 //!         if market.last || market.drawdown_room() == 0.0 {
 //!             orders.target_position(0.0);
@@ -36,7 +36,7 @@
 //! assert_eq!(report.sheets_checked, 200 * u32::from(Domain::default().steps));
 //! ```
 
-use crate::{AmountUnit, Execution, Intent, LineOptions, Market, Orders, Position, Side, Strategy};
+use crate::{AmountUnit, Execution, Intent, LineOptions, Market, Orders, Position, Side, LegacyStrategy};
 
 /// The markets a strategy claims to handle. Every field is a bound.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -180,7 +180,7 @@ pub fn check_sheet(market: &Market, orders: &Orders, rules: &Rules) -> Result<()
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Report {
     pub sheets_checked: u32,
-    /// Steps whose [`Strategy::step`] returned an error: the session skips
+    /// Steps whose [`LegacyStrategy::step`] returned an error: the session skips
     /// their orders, so there is no sheet to check.
     pub step_errors: u32,
 }
@@ -221,7 +221,7 @@ pub enum DomainError {
 /// drawn from `domain` with `seed`, and check every sheet against `rules`.
 /// The same seed draws the same markets. A panic in the strategy is not
 /// caught: the test that calls this fails with it.
-pub fn check_strategy<S: Strategy>(
+pub fn check_strategy<S: LegacyStrategy>(
     mut make: impl FnMut() -> S,
     domain: &Domain,
     rules: &Rules,
@@ -900,7 +900,7 @@ mod tests {
 
     /// Buys its whole cap on every step, the last one included.
     struct Reckless;
-    impl crate::Strategy for Reckless {
+    impl crate::LegacyStrategy for Reckless {
         fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
             orders.target_position(market.cap);
             Ok(())
@@ -910,7 +910,7 @@ mod tests {
     /// Fails every other step.
     #[derive(Default)]
     struct Flaky(u32);
-    impl crate::Strategy for Flaky {
+    impl crate::LegacyStrategy for Flaky {
         fn step(&mut self, _: &Market, orders: &mut Orders) -> BotResult {
             self.0 += 1;
             if self.0.is_multiple_of(2) {

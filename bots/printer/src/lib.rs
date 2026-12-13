@@ -12,7 +12,7 @@ use mtx_kit::prelude::*;
 #[derive(Default)]
 struct Printer;
 
-impl Strategy for Printer {
+impl LegacyStrategy for Printer {
     /// Once, before the first step: what doesn't change in the session.
     fn start(&mut self, session: &Session) -> BotResult {
         println!(

@@ -81,6 +81,9 @@
 pub mod chain;
 pub mod core;
 pub mod decide;
+/// The strategy interface: [`decide::Strategy`]. The hosts call it through
+/// [`decide::Decided`] while they still speak [`LegacyStrategy`].
+pub use decide::Strategy;
 pub mod features;
 mod inputs;
 #[cfg(feature = "chain")]
@@ -150,7 +153,7 @@ pub use strategy::{
     LendingAction, LendingPosition, LineOptions, LiquidityPosition, LiquidityShape,
     MAX_TARGET_ORDERS, Market, OpenOrder, Orders, OwnFill, Planned, PoolAction, Position,
     PriceRange, RPC_METHODS, Reports, Rfq, RfqAction, Role, Route, RpcAccountSnapshot,
-    RpcSnapshotAccount, SESSION_VARS, SendSource, SendState, SendStatus, Session, Side, Strategy,
+    RpcSnapshotAccount, SESSION_VARS, SendSource, SendState, SendStatus, Session, Side, LegacyStrategy,
     TimeInForce, TxOptions, VenueInfo, VenueView, log, phoenix_market_address, plan, plan_sheet,
     plan_sheet_under, plan_sheet_with, resting_after, rpc, rpc_account, rpc_account_snapshot,
     rpc_accounts, step_offline, venue_views,
@@ -185,6 +188,6 @@ mod bot {
 pub mod prelude {
     pub use crate::{
         Action, BotResult, Execution, Intent, Market, Orders, Position, SendState, Session, Side,
-        Strategy, TxOptions, plan, plan_sheet, rpc, step_offline,
+        LegacyStrategy, TxOptions, plan, plan_sheet, rpc, step_offline,
     };
 }

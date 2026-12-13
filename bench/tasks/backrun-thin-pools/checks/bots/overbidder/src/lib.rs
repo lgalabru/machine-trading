@@ -37,7 +37,7 @@ impl Default for Overbidder {
     }
 }
 
-impl Strategy for Overbidder {
+impl LegacyStrategy for Overbidder {
     fn start(&mut self, session: &Session) -> BotResult {
         self.backrunner.start(session)
     }

@@ -119,7 +119,7 @@ pub struct Maker {
     runs: (bool, bool),
 }
 
-impl Strategy for Maker {
+impl LegacyStrategy for Maker {
     fn start(&mut self, session: &Session) -> BotResult {
         self.cap = session.mandate.universe[0].max_position;
         self.markouts = markouts::Markouts::new(MARKOUT_SLOTS);

@@ -156,6 +156,13 @@ signed_unit!(
 );
 
 impl Lots {
+    /// This many lots split `parts` ways, rounded down: half a cap is
+    /// `cap.div_floor(2)`.
+    pub fn div_floor(self, parts: u64) -> Lots {
+        assert!(parts > 0, "a split is into at least one part");
+        Lots(self.0 / parts)
+    }
+
     pub(crate) fn wide(self) -> i128 {
         self.0 as i128
     }
@@ -167,6 +174,17 @@ impl Lots {
 }
 
 impl SignedLots {
+    /// A long position of `lots`.
+    pub const fn long(lots: Lots) -> SignedLots {
+        // Lots and SignedLots share their bound, so it fits.
+        SignedLots(lots.0 as i64)
+    }
+
+    /// A short position of `lots`.
+    pub const fn short(lots: Lots) -> SignedLots {
+        SignedLots(-(lots.0 as i64))
+    }
+
     pub(crate) fn wide(self) -> i128 {
         self.0 as i128
     }
@@ -183,6 +201,25 @@ fn clamp(value: i128, max: u64) -> u64 {
     value as u64
 }
 
+/// An amount of a token in its smallest unit: any `u64`, as the token
+/// program counts it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub struct TokenAtoms(u64);
+
+impl TokenAtoms {
+    pub const ZERO: TokenAtoms = TokenAtoms(0);
+
+    /// Every `u64` is an amount; `Result` keeps the units' one way to build.
+    pub const fn new(value: u64) -> Result<TokenAtoms, OutOfRange> {
+        Ok(TokenAtoms(value))
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// A share in basis points, from zero to a whole ([`BPS_MAX`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Bps(u16);
@@ -192,6 +229,13 @@ impl Bps {
 
     pub const fn new(value: u16) -> Result<Bps, OutOfRange> {
         if value <= BPS_MAX { Ok(Bps(value)) } else { Err(OutOfRange) }
+    }
+
+    /// A share written in the code: `const DIP: Bps = Bps::of(100);`. Past a
+    /// whole it fails to compile in a `const`, and panics elsewhere.
+    pub const fn of(value: u16) -> Bps {
+        assert!(value <= BPS_MAX, "a share is at most a whole");
+        Bps(value)
     }
 
     pub const fn get(self) -> u16 {

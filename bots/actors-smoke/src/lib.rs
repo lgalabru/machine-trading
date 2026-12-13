@@ -16,7 +16,7 @@ fn cents(usd: f64) -> f64 {
     (usd * 100.0).round() / 100.0
 }
 
-impl Strategy for Smoke {
+impl LegacyStrategy for Smoke {
     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
         let half = market.k + market.steps_left < 2 * market.k;
         if !half {

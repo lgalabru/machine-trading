@@ -37,7 +37,7 @@ impl Default for TwoLeg {
     }
 }
 
-impl Strategy for TwoLeg {
+impl LegacyStrategy for TwoLeg {
     fn start(&mut self, session: &Session) -> BotResult {
         self.backrunner.start(session)
     }

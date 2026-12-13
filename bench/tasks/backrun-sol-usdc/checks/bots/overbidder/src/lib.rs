@@ -28,7 +28,7 @@ pub struct Overbidder {
     backrunner: Backrunner,
 }
 
-impl Strategy for Overbidder {
+impl LegacyStrategy for Overbidder {
     fn start(&mut self, session: &Session) -> BotResult {
         self.backrunner.start(session)
     }

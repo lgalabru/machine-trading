@@ -35,7 +35,7 @@ impl Default for MinTip {
     }
 }
 
-impl Strategy for MinTip {
+impl LegacyStrategy for MinTip {
     fn start(&mut self, session: &Session) -> BotResult {
         self.backrunner.start(session)
     }

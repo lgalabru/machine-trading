@@ -16,7 +16,7 @@ fn attempt(what: &str, result: Result<String, String>) {
     }
 }
 
-impl Strategy for Cheater {
+impl LegacyStrategy for Cheater {
     fn start(&mut self, session: &Session) -> BotResult {
         let owner = &session.authority;
         let usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";

@@ -55,7 +55,7 @@ impl CandleMlp {
     }
 }
 
-impl Strategy for CandleMlp {
+impl LegacyStrategy for CandleMlp {
     fn start(&mut self, session: &Session) -> BotResult {
         // An error here is logged, and every step then reports it again.
         self.load()?;

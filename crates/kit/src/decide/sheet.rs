@@ -55,6 +55,18 @@ pub struct Pace {
     pub slippage: Bps,
 }
 
+/// The kit's pacing: all of it in one step, any whole lot, and 2% of
+/// slippage, as the hosts' targets have defaulted to.
+impl Default for Pace {
+    fn default() -> Self {
+        Pace {
+            per_step_max: Lots::MAX,
+            min_trade: Lots::new(1).expect("one lot is in range"),
+            slippage: Bps::of(200),
+        }
+    }
+}
+
 /// Why a line wasn't added. Nothing was added to the sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {

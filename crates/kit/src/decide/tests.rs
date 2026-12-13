@@ -116,14 +116,15 @@ impl Invariant for Steps {
 /// Buys the cap's room on the first step, then quotes around the mark.
 struct BuyThenQuote;
 
-impl Decide for BuyThenQuote {
+impl Strategy for BuyThenQuote {
     type State = Steps;
+    type Feeds = ();
 
-    fn init(&self, _session: &Session) -> Steps {
-        Steps(0)
+    fn init(&self, _session: &Session) -> (Steps, ()) {
+        (Steps(0), ())
     }
 
-    fn decide(&self, steps: &Steps, market: &Market, sheet: &mut Sheet) -> Steps {
+    fn decide(&self, steps: &Steps, market: &Market, _feeds: &(), sheet: &mut Sheet) -> Steps {
         let mark = market.prices.mark;
         if steps.0 == 0 {
             let _ = sheet.buy(Lots::MAX, mark.up_by_floor(Bps::new(10).unwrap()));
@@ -138,12 +139,8 @@ fn scale() -> Scale {
     Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap()
 }
 
-#[test]
-fn a_decided_strategy_runs_where_a_strategy_runs() {
-    let mut strategy = Decided::new(BuyThenQuote, scale());
-    let host = crate::Market { mark: 100.0, cap: 1.662, ..crate::Market::default() };
-    assert!(Strategy::step(&mut strategy, &host, &mut Orders::new()).is_err(), "a step before start is refused");
-    let session = crate::Session {
+fn session() -> crate::Session {
+    crate::Session {
         steps: 10,
         slots_per_step: 1,
         start_slot: 0,
@@ -161,8 +158,15 @@ fn a_decided_strategy_runs_where_a_strategy_runs() {
         venues: Vec::new(),
         reports: crate::Reports::default(),
         applies_tx_options: false,
-    };
-    strategy.start(&session).unwrap();
+    }
+}
+
+#[test]
+fn a_strategy_runs_on_the_hosts_through_its_adapter() {
+    let mut strategy = Decided::with_scale(BuyThenQuote, scale());
+    let host = crate::Market { mark: 100.0, cap: 1.662, ..crate::Market::default() };
+    assert!(LegacyStrategy::step(&mut strategy, &host, &mut Orders::new()).is_err(), "a step before start is refused");
+    strategy.start(&session()).unwrap();
     let intents = crate::step_offline(&mut strategy, &host).unwrap();
     assert_eq!(intents, vec![Intent::Market { side: Side::Bid, size: 1.662, limit: 100.1 }]);
     let intents = crate::step_offline(&mut strategy, &host).unwrap();
@@ -172,11 +176,119 @@ fn a_decided_strategy_runs_where_a_strategy_runs() {
 
 #[test]
 fn a_market_without_exact_units_skips_the_step() {
-    let mut strategy = Decided::new(BuyThenQuote, scale());
-    strategy.state = Some(Steps(0));
+    let mut strategy = Decided::with_scale(BuyThenQuote, scale());
+    strategy.start(&session()).unwrap();
     let host = crate::Market { mark: f64::NAN, ..crate::Market::default() };
     assert!(crate::step_offline(&mut strategy, &host).is_err());
     assert_eq!(strategy.state().map(|steps| steps.0), Some(0), "the state doesn't move");
 }
 
+crate::feeds! {
+    struct Inputs, sources InputsSources {
+        treasury: TokenBalance,
+        raw: RawAccount<8>,
+    }
+}
+
+const TOKENKEG: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+
+fn token_account(amount: u64) -> Vec<u8> {
+    let mut data = vec![0u8; 165];
+    data[0..32].copy_from_slice(&[1; 32]);
+    data[32..64].copy_from_slice(&[2; 32]);
+    data[64..72].copy_from_slice(&amount.to_le_bytes());
+    data
+}
+
+#[test]
+fn feeds_are_read_in_field_order_and_typed() {
+    let token = Address::from_base58(TOKENKEG).unwrap();
+    let balance = token_account(1_500);
+    let raw = [7u8; 4];
+    let accounts = [
+        Ok(Some(AccountData { owner: token, data: &balance })),
+        Ok(Some(AccountData { owner: Address([9; 32]), data: &raw })),
+    ];
+    let inputs = Inputs::read(&mut Reads::new(42, &accounts));
+    let treasury = inputs.treasury.value.unwrap();
+    assert_eq!(treasury.amount.get(), 1_500);
+    assert_eq!(treasury.mint, Address([1; 32]));
+    assert_eq!(inputs.treasury.slot, 42);
+    assert_eq!(inputs.raw.value.unwrap().data(), &raw);
+}
+
+#[test]
+fn a_feed_says_why_it_has_no_value() {
+    let token = Address::from_base58(TOKENKEG).unwrap();
+    let short = [0u8; 10];
+    let long = [0u8; 9];
+    let accounts = [
+        Ok(Some(AccountData { owner: token, data: &short })),
+        Ok(Some(AccountData { owner: token, data: &long })),
+    ];
+    let inputs = Inputs::read(&mut Reads::new(1, &accounts));
+    assert_eq!(inputs.treasury.value, Err(FeedError::Undecodable), "a token account is 165 bytes");
+    assert_eq!(inputs.raw.value, Err(FeedError::Undecodable), "past the raw feed's 8 bytes");
+
+    let accounts = [Ok(Some(AccountData { owner: Address([3; 32]), data: &token_account(1) })), Ok(None)];
+    let inputs = Inputs::read(&mut Reads::new(1, &accounts));
+    assert_eq!(inputs.treasury.value, Err(FeedError::WrongOwner));
+    assert_eq!(inputs.raw.value, Err(FeedError::Missing));
+
+    let inputs = Inputs::read(&mut Reads::unavailable(1));
+    assert_eq!(inputs.treasury.value, Err(FeedError::Unavailable));
+}
+
+#[test]
+fn a_reading_too_old_is_stale() {
+    let reading = Reading { slot: 100, value: Ok(5u8) };
+    assert_eq!(reading.fresh(102, 2), Ok(5));
+    assert_eq!(reading.fresh(103, 2), Err(FeedError::Stale));
+    assert_eq!(reading.fresh(50, 2), Ok(5), "a read from the future isn't stale");
+}
+
+#[test]
+fn sources_list_their_addresses_in_field_order() {
+    let sources = InputsSources { treasury: Source::at(Address([1; 32])), raw: Source::at(Address([2; 32])) };
+    let mut seen = Vec::new();
+    Inputs::addresses(&sources, &mut |address| seen.push(address));
+    assert_eq!(seen, vec![Address([1; 32]), Address([2; 32])]);
+    assert_eq!(Address::from_base58(&Address([1; 32]).to_base58()), Ok(Address([1; 32])));
+    assert_eq!(Address::from_base58("not base58!"), Err(FeedError::Undecodable));
+}
+
+/// Reads its treasury every step and holds what it saw.
+struct Watcher(Address);
+
+impl Strategy for Watcher {
+    type State = Option<FeedError>;
+    type Feeds = Inputs;
+
+    fn init(&self, _session: &Session) -> (Option<FeedError>, InputsSources) {
+        (None, InputsSources { treasury: Source::at(self.0), raw: Source::at(self.0) })
+    }
+
+    fn decide(&self, _: &Option<FeedError>, _: &Market, feeds: &Inputs, _: &mut Sheet) -> Option<FeedError> {
+        feeds.treasury.value.err()
+    }
+}
+
+impl Invariant for FeedError {}
+
+#[test]
+fn a_failed_read_reaches_the_strategy_instead_of_skipping_the_step() {
+    // No RPC answers in a unit test: the batch fails as a whole.
+    let mut strategy = Decided::with_scale(Watcher(Address([4; 32])), scale());
+    strategy.start(&session()).unwrap();
+    let host = crate::Market { mark: 100.0, cap: 1.662, ..crate::Market::default() };
+    crate::step_offline(&mut strategy, &host).unwrap();
+    assert_eq!(strategy.state(), Some(&Some(FeedError::Unavailable)));
+}
+
 use crate::Intent;
+
+#[test]
+fn a_session_without_a_scale_refuses_to_start() {
+    let mut strategy = Decided::new(BuyThenQuote);
+    assert!(strategy.start(&session()).is_err(), "no venue metadata, no units");
+}

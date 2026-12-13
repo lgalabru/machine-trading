@@ -195,7 +195,7 @@ fn round(usd: f64) -> f64 {
     (usd * 100.0).round() / 100.0
 }
 
-impl Strategy for Probe {
+impl LegacyStrategy for Probe {
     fn start(&mut self, session: &Session) -> BotResult {
         log(&format!("session {session:?}"));
         Ok(())

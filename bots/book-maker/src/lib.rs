@@ -59,7 +59,7 @@ pub struct BookMaker {
     requote: Option<Requote>,
 }
 
-impl Strategy for BookMaker {
+impl LegacyStrategy for BookMaker {
     fn start(&mut self, session: &Session) -> BotResult {
         let cap = session.mandate.universe[0].max_position;
         let venue = PhoenixVenue::from_json(&session.venue)?;

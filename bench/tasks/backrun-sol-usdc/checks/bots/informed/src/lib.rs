@@ -199,7 +199,7 @@ pub struct Informed {
     rivals: Rivals,
 }
 
-impl Strategy for Informed {
+impl LegacyStrategy for Informed {
     fn start(&mut self, session: &Session) -> BotResult {
         let regime = session
             .var("MTX_REGIME")

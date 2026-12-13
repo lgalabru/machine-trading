@@ -22,7 +22,7 @@ pub struct SpotSmoke {
     sent: bool,
 }
 
-impl Strategy for SpotSmoke {
+impl LegacyStrategy for SpotSmoke {
     fn start(&mut self, session: &Session) -> BotResult {
         let venues: serde_json::Value = serde_json::from_str(&session.venue)?;
         self.markets = venues["markets"]

@@ -194,7 +194,7 @@ pub struct Informed {
     last_trade_slot: u64,
 }
 
-impl Strategy for Informed {
+impl LegacyStrategy for Informed {
     fn start(&mut self, session: &Session) -> BotResult {
         let regime = session
             .var("MTX_REGIME")

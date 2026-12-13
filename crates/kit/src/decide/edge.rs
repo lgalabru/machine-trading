@@ -28,7 +28,13 @@ pub enum EdgeError {
     OutOfRange,
     /// A position that isn't a whole number of lots.
     NotWhole,
+    /// The session's metadata names no units for its market.
+    NoScale,
 }
+
+/// Phoenix settles in USDC, whose smallest unit is a micro-USD.
+#[cfg(feature = "venue")]
+const MICRO_USD_PER_USD: f64 = 1_000_000.0;
 
 impl std::fmt::Display for EdgeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -67,6 +73,25 @@ impl Scale {
         Ok(Scale { lots_per_base, ticks_per_quote, atoms_per_quote })
     }
 
+    /// The scale of the session's own market, from the venue's metadata
+    /// ([`Session::venue`](crate::Session::venue)): for Phoenix, lots of
+    /// `10^-base_lots_decimals` base units, its tick size, and micro-USD.
+    #[cfg(feature = "venue")]
+    pub fn of_session(session: &crate::Session) -> Result<Scale, EdgeError> {
+        let venue = crate::venue::PhoenixVenue::from_json(&session.venue).map_err(|_| EdgeError::NoScale)?;
+        let market = venue.market(&session.symbol).map_err(|_| EdgeError::NoScale)?;
+        let lots_per_base = 10f64.powi(i32::from(market.base_lots_decimals));
+        let quote_per_tick = crate::venue::ticks_to_usd(market, 1);
+        Scale::new(lots_per_base, 1.0 / quote_per_tick, MICRO_USD_PER_USD)
+    }
+
+    /// Without the venue's decoding there is no metadata to read a scale
+    /// from: give one with [`Decided::with_scale`](super::Decided::with_scale).
+    #[cfg(not(feature = "venue"))]
+    pub fn of_session(_session: &crate::Session) -> Result<Scale, EdgeError> {
+        Err(EdgeError::NoScale)
+    }
+
     /// Base units for lots, as the venue reads them back: dividing, so the
     /// venue's rounding to lots recovers the count exactly.
     pub fn base(&self, lots: Lots) -> f64 {
@@ -87,6 +112,8 @@ impl Scale {
     pub fn session(&self, session: &crate::Session) -> Result<Session, EdgeError> {
         Ok(Session {
             steps: session.steps,
+            start_mark: self.ticks(session.start_mark)?,
+            start_oracle: self.ticks(session.start_oracle)?,
             limits: self.limits(session.cap, session.max_drawdown)?,
             seed: session.seed,
             scale: *self,

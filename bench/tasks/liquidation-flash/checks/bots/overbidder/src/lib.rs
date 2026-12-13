@@ -26,7 +26,7 @@ pub struct Overbidder {
     liquidator: Liquidator,
 }
 
-impl Strategy for Overbidder {
+impl LegacyStrategy for Overbidder {
     fn start(&mut self, session: &Session) -> BotResult {
         self.liquidator.start(session)
     }

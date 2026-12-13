@@ -78,7 +78,7 @@ pub struct Weekend {
     tape: Tape,
 }
 
-impl Strategy for Weekend {
+impl LegacyStrategy for Weekend {
     fn start(&mut self, session: &Session) -> BotResult {
         assert!(session.cap > 0.0);
         self.clock = Some(Clock::from_session(session)?);

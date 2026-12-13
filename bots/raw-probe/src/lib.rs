@@ -207,7 +207,7 @@ fn every_kind() {
     send("empty", &RawTransaction::default());
 }
 
-impl Strategy for Probe {
+impl LegacyStrategy for Probe {
     fn start(&mut self, session: &Session) -> BotResult {
         log(&format!(
             "programs {:?}",

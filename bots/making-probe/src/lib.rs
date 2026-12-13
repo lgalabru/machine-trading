@@ -34,7 +34,7 @@ const EVERY: u64 = 10;
 #[derive(Default)]
 pub struct Probe;
 
-impl Strategy for Probe {
+impl LegacyStrategy for Probe {
     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
         let held = market.position.size;
         if cfg!(feature = "taker") && market.k % EVERY == EVERY - 1 {

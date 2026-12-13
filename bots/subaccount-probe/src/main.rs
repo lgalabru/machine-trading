@@ -96,7 +96,7 @@ impl Probe {
     }
 }
 
-impl Strategy for Probe {
+impl LegacyStrategy for Probe {
     fn start(&mut self, session: &Session) -> BotResult {
         // A process-only bot: it sends its own transactions.
         let _ = session;

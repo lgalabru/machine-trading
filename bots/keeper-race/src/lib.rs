@@ -17,7 +17,7 @@ struct BuyAndCut {
     cut: bool,
 }
 
-impl Strategy for BuyAndCut {
+impl LegacyStrategy for BuyAndCut {
     fn start(&mut self, session: &Session) -> BotResult {
         self.start_mark = session.start_mark;
         Ok(())

@@ -77,11 +77,14 @@ impl Market {
     }
 }
 
-/// The session, as [`Decide::init`](super::Decide::init) sees it.
+/// The session, as [`Strategy::init`](super::Strategy::init) sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Session {
     /// Steps in the session.
     pub steps: u64,
+    /// The mark and the oracle when the session starts.
+    pub start_mark: Ticks,
+    pub start_oracle: Ticks,
     pub limits: Limits,
     /// The same in every run of the session: for a strategy that wants
     /// randomness.

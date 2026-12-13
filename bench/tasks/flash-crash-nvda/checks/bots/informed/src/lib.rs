@@ -77,7 +77,7 @@ pub struct Informed {
     account: Account,
 }
 
-impl Strategy for Informed {
+impl LegacyStrategy for Informed {
     fn start(&mut self, session: &Session) -> BotResult {
         assert!(session.cap > 0.0 && session.slots_per_step > 0);
         let regime = session

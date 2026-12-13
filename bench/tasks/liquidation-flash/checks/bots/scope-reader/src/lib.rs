@@ -34,7 +34,7 @@ impl Default for ScopeReader {
     }
 }
 
-impl Strategy for ScopeReader {
+impl LegacyStrategy for ScopeReader {
     fn start(&mut self, session: &Session) -> BotResult {
         self.liquidator.start(session)
     }

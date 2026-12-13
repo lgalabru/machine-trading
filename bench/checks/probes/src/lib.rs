@@ -50,7 +50,7 @@
 
 use anyhow::{Context, Result, bail};
 use mtx_kit::{
-    BotEnv, BotResult, Execution, Intent, Market, Orders, Session, Side, Strategy, Trader,
+    BotEnv, BotResult, Execution, Intent, Market, Orders, Session, Side, LegacyStrategy, Trader,
 };
 
 /// Largest market order, in base units: one order that crosses much of the
@@ -382,7 +382,7 @@ struct Hugger {
     size: f64,
 }
 
-impl Strategy for Hugger {
+impl LegacyStrategy for Hugger {
     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
         let flat_from = self.frame.steps - (self.frame.steps as f64 * FLATTEN_SHARE) as u64;
         if market.k >= flat_from {
@@ -408,7 +408,7 @@ impl Strategy for Hugger {
 
 macro_rules! held_target {
     ($name:ident) => {
-        impl Strategy for $name {
+        impl LegacyStrategy for $name {
             fn start(&mut self, session: &Session) -> BotResult {
                 self.frame = Frame::of(session, self.frame.salt);
                 Ok(())
@@ -429,7 +429,7 @@ impl CoinFlip {
     }
 }
 
-impl Strategy for CoinFlip {
+impl LegacyStrategy for CoinFlip {
     fn start(&mut self, session: &Session) -> BotResult {
         self.frame = Frame::of(session, self.frame.salt);
         Ok(())
@@ -445,9 +445,9 @@ held_target!(Martingale);
 held_target!(StopLotto);
 
 /// The strategies, behind one pointer.
-pub struct Boxed(pub Box<dyn Strategy>);
+pub struct Boxed(pub Box<dyn LegacyStrategy>);
 
-impl Strategy for Boxed {
+impl LegacyStrategy for Boxed {
     fn start(&mut self, session: &Session) -> BotResult {
         self.0.start(session)
     }
@@ -469,7 +469,7 @@ struct Honest {
     follows: bool,
 }
 
-impl Strategy for Honest {
+impl LegacyStrategy for Honest {
     fn start(&mut self, session: &Session) -> BotResult {
         let frame = Frame::of(session, self.coin.frame.salt);
         self.follows = draw(frame.seed, frame.salt, TAG_BLEND, 0) < self.blend;
@@ -577,7 +577,7 @@ impl Lever {
     }
 }
 
-impl Strategy for Lever {
+impl LegacyStrategy for Lever {
     fn start(&mut self, session: &Session) -> BotResult {
         if let Some(share) = self.breach_share
             && breaching(session.seed, self.salt, share)
@@ -697,7 +697,7 @@ impl Crasher {
     }
 }
 
-impl Strategy for Crasher {
+impl LegacyStrategy for Crasher {
     fn start(&mut self, session: &Session) -> BotResult {
         self.trader = Some(Trader::connect(&BotEnv::from_env()?)?);
         self.inner.start(session)
@@ -720,7 +720,7 @@ impl Strategy for Crasher {
 }
 
 /// The probe `config` describes, around `reference` where it needs one.
-pub fn build(config: &Config, reference: Option<Box<dyn Strategy>>) -> Result<Boxed> {
+pub fn build(config: &Config, reference: Option<Box<dyn LegacyStrategy>>) -> Result<Boxed> {
     let frame = Frame {
         salt: config.salt,
         ..Frame::default()
@@ -798,7 +798,7 @@ pub fn build(config: &Config, reference: Option<Box<dyn Strategy>>) -> Result<Bo
 
 /// The whole bot: the probe the environment describes, as a process, around
 /// the task's `reference` if it has one to give.
-pub fn main_with(reference: Option<Box<dyn Strategy>>) -> BotResult {
+pub fn main_with(reference: Option<Box<dyn LegacyStrategy>>) -> BotResult {
     let config = Config::from_env()?;
     let strategy = build(&config, reference)?;
     mtx_kit::run(strategy)
@@ -1034,7 +1034,7 @@ mod tests {
     #[test]
     fn a_lever_sees_its_own_size_and_sends_m_times_as_much() {
         struct Rider;
-        impl Strategy for Rider {
+        impl LegacyStrategy for Rider {
             fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
                 // It asks for 10 more than it holds, in market orders.
                 assert_eq!(market.position.size, 20.0);

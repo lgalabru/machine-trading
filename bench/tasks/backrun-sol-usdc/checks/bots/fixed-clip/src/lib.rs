@@ -38,7 +38,7 @@ impl Default for FixedClip {
     }
 }
 
-impl Strategy for FixedClip {
+impl LegacyStrategy for FixedClip {
     fn start(&mut self, session: &Session) -> BotResult {
         self.backrunner.start(session)
     }

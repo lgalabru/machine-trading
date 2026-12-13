@@ -104,7 +104,7 @@ pub struct Reference {
     leaned_steps: u32,
 }
 
-impl Strategy for Reference {
+impl LegacyStrategy for Reference {
     fn start(&mut self, session: &Session) -> BotResult {
         assert!(session.cap > 0.0 && session.start_mark > 0.0);
         self.cap = session.cap;

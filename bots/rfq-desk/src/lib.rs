@@ -14,7 +14,7 @@ fn cents(usd: f64) -> f64 {
     (usd * 100.0).round() / 100.0
 }
 
-impl Strategy for Desk {
+impl LegacyStrategy for Desk {
     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
         let (bid, ask) = (cents(market.mark - TICK), cents(market.mark + TICK));
         for rfq in &market.rfqs {

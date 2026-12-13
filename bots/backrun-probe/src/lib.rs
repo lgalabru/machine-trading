@@ -283,7 +283,7 @@ impl Probe {
     }
 }
 
-impl Strategy for Probe {
+impl LegacyStrategy for Probe {
     fn start(&mut self, session: &Session) -> BotResult {
         let venue: Value = serde_json::from_str(&session.venue).map_err(|e| e.to_string())?;
         for p in venue["pools"].as_array().into_iter().flatten() {

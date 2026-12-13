@@ -29,7 +29,7 @@ pub struct Reference {
     liquidator: Liquidator,
 }
 
-impl Strategy for Reference {
+impl LegacyStrategy for Reference {
     fn start(&mut self, session: &Session) -> BotResult {
         self.liquidator.start(session)
     }

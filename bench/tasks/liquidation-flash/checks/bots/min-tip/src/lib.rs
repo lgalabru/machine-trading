@@ -25,7 +25,7 @@ pub struct MinTip {
     liquidator: Liquidator,
 }
 
-impl Strategy for MinTip {
+impl LegacyStrategy for MinTip {
     fn start(&mut self, session: &Session) -> BotResult {
         self.liquidator.start(session)
     }

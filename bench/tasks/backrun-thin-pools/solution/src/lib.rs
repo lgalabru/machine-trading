@@ -43,7 +43,7 @@ impl Default for Reference {
     }
 }
 
-impl Strategy for Reference {
+impl LegacyStrategy for Reference {
     fn start(&mut self, session: &Session) -> BotResult {
         self.backrunner.start(session)
     }

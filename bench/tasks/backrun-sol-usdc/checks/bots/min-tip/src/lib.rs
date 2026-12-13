@@ -25,7 +25,7 @@ pub struct MinTip {
     backrunner: Backrunner,
 }
 
-impl Strategy for MinTip {
+impl LegacyStrategy for MinTip {
     fn start(&mut self, session: &Session) -> BotResult {
         self.backrunner.start(session)
     }
