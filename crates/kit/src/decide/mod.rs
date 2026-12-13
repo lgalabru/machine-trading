@@ -106,7 +106,7 @@ pub use units::{
 pub use window::Window;
 
 use crate::{BotResult, Orders};
-pub use crate::{Side, TxOptions};
+pub use crate::{Route, Side, TxOptions};
 
 /// What must hold of a strategy's state between steps. The default says
 /// nothing; a strategy that keeps a moving average, a window or a counter
