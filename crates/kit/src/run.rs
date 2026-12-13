@@ -78,6 +78,14 @@ pub(crate) fn process_rpc(method: &str, params: &str) -> Result<String, String> 
 /// the grader ends the session. Logs go to standard error, at the level
 /// `RUST_LOG` names.
 pub fn run<S: crate::Strategy>(strategy: S) -> BotResult {
+    run_drive(crate::decide::Driver::new(strategy))
+}
+
+/// [`run`], for a host-level driver rather than a strategy: what the
+/// benchmark's probes use, which act on the host's orders directly (one
+/// deliberately past the mandate, to check the audit catches it).
+pub fn run_drive(driver: impl crate::decide::Drive) -> BotResult {
+    // Already set up by an earlier session in the process: keep that one.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -88,7 +96,7 @@ pub fn run<S: crate::Strategy>(strategy: S) -> BotResult {
         .worker_threads(2)
         .enable_all()
         .build()?
-        .block_on(session(crate::decide::Driver::new(strategy)))
+        .block_on(session(driver))
 }
 
 async fn session(mut strategy: impl crate::decide::Drive) -> BotResult {
