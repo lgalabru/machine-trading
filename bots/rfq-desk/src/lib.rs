@@ -8,37 +8,41 @@ use mtx_kit::prelude::*;
 /// A cent, in quote units: the desk's spread either side of the mark.
 const CENT_USD: f64 = 0.01;
 
-#[derive(Default)]
-struct Desk;
+#[derive(Clone, Copy, Default)]
+struct Desk {
+    /// A cent, in the main market's ticks: at least one.
+    cent: Price,
+}
 
 impl Strategy for Desk {
-    /// A cent, in the own market's ticks.
-    type State = Price;
-    type Feeds = ();
+    type Watch = Perp;
 
-    fn init(&self, session: &Session) -> (Price, ()) {
-        (ticks_of(&session.scale, CENT_USD), ())
+    fn start(&mut self, session: &Session) {
+        self.cent = at_least_a_tick(session.at_price(CENT_USD));
     }
 
-    fn decide(&self, cent: &Price, market: &Market, _: &(), sheet: &mut Sheet) -> Price {
-        let mark = market.prices.mark;
-        let bid = on_grid(mark.saturating_sub(*cent), *cent);
-        let ask = on_grid(mark.checked_add(*cent).unwrap_or(Price::MAX), *cent);
-        for rfq in market.rfqs.iter() {
-            // A refusal (a crossed or zero answer on an empty book) is a
-            // request left unanswered.
-            let _ = sheet.on(rfq.venue).respond(rfq.id, Some(bid), Some(ask), None);
+    fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+        let bid = on_grid(perp.mark.saturating_sub(self.cent), self.cent);
+        let ask = on_grid(
+            perp.mark.checked_add(self.cent).unwrap_or(Price::MAX),
+            self.cent,
+        );
+        for rfq in now.rfqs.iter() {
+            orders
+                .on(rfq.venue)
+                .respond(rfq.id, Some(bid), Some(ask), None);
         }
-        *cent
+    }
+
+    fn holds(&self) -> bool {
+        !self.cent.is_zero()
     }
 }
 
-/// `quote` quote units, in a venue's ticks: at least one.
-fn ticks_of(scale: &Scale, quote: f64) -> Price {
-    let one = Price::new(1).expect("one tick is in range");
-    let ticks = (quote / scale.price(one)).round();
-    // A tick coarser than the amount is the finest the venue prices.
-    Price::new(ticks.max(1.0) as u64).unwrap_or(Price::MAX)
+/// `price`, or a tick if it rounded to none: a tick coarser than a cent is
+/// the finest the venue prices.
+fn at_least_a_tick(price: Price) -> Price {
+    price.max(Price::new(1).expect("one tick is in range"))
 }
 
 /// `price` to the nearest multiple of `grid`.

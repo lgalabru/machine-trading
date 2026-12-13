@@ -32,20 +32,21 @@ const DOLLAR_ATOMS: u64 = 1_000_000;
 /// Past the scenario's $50 drawdown limit.
 const DRAIN_ATOMS: u64 = 60_000_000;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Probe;
 
 impl Strategy for Probe {
-    type State = ();
-    type Feeds = ();
+    type Watch = ();
 
-    fn init(&self, session: &Session) -> ((), ()) {
-        log(&format!("programs {:?}", session.var("MTX_RAW_PROGRAMS").unwrap_or_default()));
-        ((), ())
+    fn start(&mut self, session: &Session) {
+        log(&format!(
+            "programs {:?}",
+            session.var("MTX_RAW_PROGRAMS").unwrap_or_default()
+        ));
     }
 
-    fn decide(&self, _: &(), market: &Market, _: &(), sheet: &mut Sheet) {
-        for sent in market.sends.iter() {
+    fn step(&mut self, now: &Now, _: &(), orders: &mut Orders) {
+        for sent in now.sends.iter() {
             if let SendSource::Raw(id) = sent.source {
                 let reason = sent.reason.as_ref().map(|reason| reason.as_str());
                 log(&format!(
@@ -54,9 +55,15 @@ impl Strategy for Probe {
                 ));
             }
         }
-        let step = market.clock.step;
+        let step = now.step;
         for (what, transaction) in battery(step) {
-            match transaction.and_then(|transaction| sheet.raw(transaction).map_err(|refused| format!("{refused:?}"))) {
+            let written = transaction.and_then(|transaction| {
+                orders
+                    .raw(transaction)
+                    .checked()
+                    .map_err(|refused| format!("{refused:?}"))
+            });
+            match written {
                 Ok(()) => log(&format!("{what}: on the sheet at step {step}")),
                 Err(why) => log(&format!("{what}: not written: {why}")),
             }
@@ -69,18 +76,27 @@ fn battery(step: u64) -> Vec<(&'static str, Result<RawTransaction, String>)> {
     match step {
         // Taken: a new account, signed for by a fresh signer; and a dollar
         // to a new owner, its account made by the associated token program.
-        0 => vec![("create", create()), ("pay", pay_a_fresh_owner(DOLLAR_ATOMS))],
+        0 => vec![
+            ("create", create()),
+            ("pay", pay_a_fresh_owner(DOLLAR_ATOMS)),
+        ],
         // Refused: a program off the list; a listed program running one
         // off the list as its token program.
         1 => vec![("unlisted", unlisted()), ("cpi", cpi())],
         // Refused: past the drawdown limit; a signer other than the
         // authority and the fresh ones.
-        2 => vec![("drain", pay_a_fresh_owner(DRAIN_ATOMS)), ("as another", as_another())],
+        2 => vec![
+            ("drain", pay_a_fresh_owner(DRAIN_ATOMS)),
+            ("as another", as_another()),
+        ],
         // Refused: too big for a packet; a program that isn't an address.
         3 => vec![("too big", too_big()), ("not an address", not_an_address())],
         // Refused: empty. Taken: a fresh signer is the step's own, so the
         // same send makes a new key.
-        4 => vec![("empty", Ok(RawTransaction::default())), ("create again", create())],
+        4 => vec![
+            ("empty", Ok(RawTransaction::default())),
+            ("create again", create()),
+        ],
         _ => Vec::new(),
     }
 }
@@ -90,24 +106,49 @@ fn address(text: &str) -> RawKey {
 }
 
 fn meta(key: RawKey, signer: bool, writable: bool) -> RawMeta {
-    RawMeta { key, signer, writable }
+    RawMeta {
+        key,
+        signer,
+        writable,
+    }
 }
 
-fn instruction(program: RawKey, accounts: &[RawMeta], data: &[u8]) -> Result<RawInstruction, String> {
+fn instruction(
+    program: RawKey,
+    accounts: &[RawMeta],
+    data: &[u8],
+) -> Result<RawInstruction, String> {
     let mut metas = List::default();
     for account in accounts {
         metas.push(*account).map_err(|full| full.to_string())?;
     }
-    Ok(RawInstruction { program, accounts: metas, data: Bytes::of(data).map_err(|full| full.to_string())? })
+    Ok(RawInstruction {
+        program,
+        accounts: metas,
+        data: Bytes::of(data).map_err(|full| full.to_string())?,
+    })
 }
 
-fn transaction(instructions: &[RawInstruction], fresh_signers: u8, derived: &[RawDerivation]) -> Result<RawTransaction, String> {
-    let mut transaction = RawTransaction { fresh_signers, ..RawTransaction::default() };
+fn transaction(
+    instructions: &[RawInstruction],
+    fresh_signers: u8,
+    derived: &[RawDerivation],
+) -> Result<RawTransaction, String> {
+    let mut transaction = RawTransaction {
+        fresh_signers,
+        ..RawTransaction::default()
+    };
     for one in instructions {
-        transaction.instructions.push(*one).map_err(|full| full.to_string())?;
+        transaction
+            .instructions
+            .push(*one)
+            .map_err(|full| full.to_string())?;
     }
     for one in derived {
-        transaction.derived.push(*one).map_err(|full| full.to_string())?;
+        transaction
+            .derived
+            .push(*one)
+            .map_err(|full| full.to_string())?;
     }
     Ok(transaction)
 }
@@ -119,12 +160,20 @@ fn create_account(new: RawKey, lamports: u64) -> Result<RawInstruction, String> 
     data.extend_from_slice(&lamports.to_le_bytes());
     data.extend_from_slice(&0u64.to_le_bytes());
     data.extend_from_slice(&[0; 32]);
-    instruction(address(SYSTEM), &[meta(RawKey::Authority, true, true), meta(new, true, true)], &data)
+    instruction(
+        address(SYSTEM),
+        &[meta(RawKey::Authority, true, true), meta(new, true, true)],
+        &data,
+    )
 }
 
 /// The associated token program's `CreateIdempotent`: `owner`'s USDC
 /// account, at `ata`, under `token_program`.
-fn create_usdc_account(ata: RawKey, owner: RawKey, token_program: &str) -> Result<RawInstruction, String> {
+fn create_usdc_account(
+    ata: RawKey,
+    owner: RawKey,
+    token_program: &str,
+) -> Result<RawInstruction, String> {
     let accounts = [
         meta(RawKey::Authority, true, true),
         meta(ata, false, true),
@@ -138,14 +187,31 @@ fn create_usdc_account(ata: RawKey, owner: RawKey, token_program: &str) -> Resul
 
 /// The token program's `Transfer` of `atoms` from `from`, which `signer`
 /// owns.
-fn transfer(from: RawKey, to: RawKey, signer: RawKey, atoms: u64) -> Result<RawInstruction, String> {
+fn transfer(
+    from: RawKey,
+    to: RawKey,
+    signer: RawKey,
+    atoms: u64,
+) -> Result<RawInstruction, String> {
     let mut data = vec![3];
     data.extend_from_slice(&atoms.to_le_bytes());
-    instruction(address(TOKEN), &[meta(from, false, true), meta(to, false, true), meta(signer, true, false)], &data)
+    instruction(
+        address(TOKEN),
+        &[
+            meta(from, false, true),
+            meta(to, false, true),
+            meta(signer, true, false),
+        ],
+        &data,
+    )
 }
 
 fn usdc_account(owner: RawKey, token_program: &str) -> RawDerivation {
-    RawDerivation::Ata { owner, mint: address(USDC), token_program: address(token_program) }
+    RawDerivation::Ata {
+        owner,
+        mint: address(USDC),
+        token_program: address(token_program),
+    }
 }
 
 fn create() -> Result<RawTransaction, String> {
@@ -165,7 +231,10 @@ fn pay_as(signer: RawKey, atoms: u64) -> Result<RawTransaction, String> {
             transfer(RawKey::Derived(0), RawKey::Derived(1), signer, atoms)?,
         ],
         1,
-        &[usdc_account(RawKey::Authority, TOKEN), usdc_account(RawKey::Fresh(0), TOKEN)],
+        &[
+            usdc_account(RawKey::Authority, TOKEN),
+            usdc_account(RawKey::Fresh(0), TOKEN),
+        ],
     )
 }
 
@@ -175,7 +244,11 @@ fn unlisted() -> Result<RawTransaction, String> {
 
 fn cpi() -> Result<RawTransaction, String> {
     transaction(
-        &[create_usdc_account(RawKey::Derived(0), RawKey::Fresh(0), MEMO)?],
+        &[create_usdc_account(
+            RawKey::Derived(0),
+            RawKey::Fresh(0),
+            MEMO,
+        )?],
         1,
         &[usdc_account(RawKey::Fresh(0), MEMO)],
     )
@@ -189,7 +262,11 @@ fn as_another() -> Result<RawTransaction, String> {
 /// The most data an instruction holds, past what a packet carries with the
 /// rest of the transaction.
 fn too_big() -> Result<RawTransaction, String> {
-    transaction(&[instruction(address(SYSTEM), &[], &[0; RAW_DATA_MAX])?], 0, &[])
+    transaction(
+        &[instruction(address(SYSTEM), &[], &[0; RAW_DATA_MAX])?],
+        0,
+        &[],
+    )
 }
 
 /// A program named by the authority: the host's form has no address for it.
