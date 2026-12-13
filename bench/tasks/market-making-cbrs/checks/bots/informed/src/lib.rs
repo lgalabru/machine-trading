@@ -124,8 +124,7 @@ mtx_kit::watches! {
 /// carries from step to step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Informed {
-    /// The perp it quotes, and its units.
-    cbrs: VenueId,
+    /// The units of the perp it quotes.
     scale: Scale,
     flow: Flow,
     cap: f64,
@@ -161,7 +160,6 @@ pub struct Informed {
 impl Default for Informed {
     fn default() -> Self {
         Informed {
-            cbrs: VenueId::default(),
             scale: Scale::default(),
             flow: Flow::default(),
             cap: 0.0,
@@ -227,7 +225,6 @@ impl Strategy for Informed {
             log(&format!("not quoting: {why}"));
         }
         *self = Informed {
-            cbrs: cbrs.id,
             scale: cbrs.scale,
             flow: flow.unwrap_or_default(),
             cap,
@@ -262,7 +259,7 @@ impl Strategy for Informed {
         })
     }
 
-    fn step(&mut self, now: &Now, watched: &InformedWatch, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, watched: &InformedWatch, intents: &mut Intents) {
         if !self.ready {
             return;
         }
@@ -272,7 +269,8 @@ impl Strategy for Informed {
         };
         if self.half_spread_bps.is_none() {
             let splines = watched.splines.value.as_ref().ok().map(RawAccount::data);
-            match splines.map(|data| competitor_half_spread_bps(data, self.tick_usd, self.start_oracle))
+            match splines
+                .map(|data| competitor_half_spread_bps(data, self.tick_usd, self.start_oracle))
             {
                 Some(Ok(half)) => {
                     log(&format!(
@@ -285,7 +283,7 @@ impl Strategy for Informed {
                 Some(Err(_)) | None => return,
             }
         }
-        self.quote(now.slot, perp, watched, orders);
+        self.quote(now.slot, perp, watched, intents);
     }
 
     fn holds(&self) -> bool {
@@ -305,7 +303,7 @@ fn usd(scale: &Scale, price: FinePrice) -> f64 {
 }
 
 impl Informed {
-    fn quote(&mut self, slot: u64, perp: &Perp, watched: &InformedWatch, orders: &mut Orders) {
+    fn quote(&mut self, slot: u64, perp: &Perp, watched: &InformedWatch, intents: &mut Intents) {
         let scale = self.scale;
         let (mark, cap) = (usd(&scale, perp.oracle_fine), self.cap);
         let held = {
@@ -319,7 +317,9 @@ impl Informed {
         if mark <= 0.0 {
             return;
         }
-        let half_spread = self.half_spread_bps.expect("`step` sets it before it quotes");
+        let half_spread = self
+            .half_spread_bps
+            .expect("`step` sets it before it quotes");
         self.markouts.step(slot, held, mark);
         self.watch_toxic(slot, held);
         let toxic = slot < self.toxic_until;
@@ -405,7 +405,7 @@ impl Informed {
                     && !informed_buying,
             ),
         ];
-        self.requote(orders, quotes);
+        self.requote(intents, perp, quotes);
         self.quoted = Some((slot, bid, ask));
         self.pulled = pulled;
         self.inside = inside;
@@ -436,9 +436,14 @@ impl Informed {
     }
 
     /// Cancel what rests and rest the wanted quotes, as the reference does.
-    fn requote(&mut self, orders: &mut Orders, mut quotes: [(Side, f64, f64, bool); 2]) {
-        // Orders with room for a cancel: always, on a fresh step's.
-        let _ = orders.on(self.cbrs).cancel_all();
+    fn requote(
+        &mut self,
+        intents: &mut Intents,
+        perp: &Perp,
+        mut quotes: [(Side, f64, f64, bool); 2],
+    ) {
+        // Intents with room for a cancel: always, on a fresh step's.
+        let _ = intents.on(perp).cancel_all();
         if self.requotes % 2 == 1 {
             quotes.reverse();
         }
@@ -458,7 +463,7 @@ impl Informed {
                 Side::Ask => price.ceil(),
             };
             // A refusal (no room under the cap) is a quote it doesn't show.
-            let _ = orders.on(self.cbrs).rest(side, price, size);
+            let _ = intents.on(perp).rest(side, price, size);
         }
     }
 }
@@ -485,11 +490,7 @@ struct Flow {
 }
 
 impl Flow {
-    fn from_regime(
-        regime: &str,
-        venue: &PhoenixVenue,
-        symbol: &str,
-    ) -> Result<Self, String> {
+    fn from_regime(regime: &str, venue: &PhoenixVenue, symbol: &str) -> Result<Self, String> {
         let latent: serde_json::Value = serde_json::from_str(regime).map_err(|e| e.to_string())?;
         // A market whose takers know nothing (CBRS's) seats no informed
         // wallet: the signal is then always 0.

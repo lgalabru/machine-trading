@@ -156,7 +156,7 @@ impl Account {
 /// turn: sizes to the nearest lot and limits to the tick on the order's
 /// side, as the trader rounds them.
 pub fn trade_toward(
-    orders: &mut Orders,
+    intents: &mut Intents,
     perp: &Perp,
     scale: &Scale,
     position: f64,
@@ -185,7 +185,7 @@ pub fn trade_toward(
             Side::Ask => limit.ceil(),
         };
         // A refusal (no room under the cap) is a step with less to do.
-        let _ = orders.on(perp).take(side, lots, limit);
+        let _ = intents.on(perp).take(side, lots, limit);
         left -= size * left.signum();
         slices += 1;
         assert!(slices <= (MAX_STEP_TRADE / SLICE).ceil() as u32 + 1);

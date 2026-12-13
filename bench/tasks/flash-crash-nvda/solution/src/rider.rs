@@ -74,8 +74,8 @@ impl Account {
 /// [`MAX_STEP_TRADE`] this step, in slices of [`SLICE`]: whole shares, so
 /// whole lots, at a limit to the nearest tick.
 pub fn toward(
-    orders: &mut Orders,
-    perp: VenueId,
+    intents: &mut Intents,
+    perp: PerpId,
     scale: &Scale,
     held: f64,
     target: f64,
@@ -101,9 +101,9 @@ pub fn toward(
         };
         // A refusal (no room under the cap) is a step with less to do.
         let _ = if missing > 0.0 {
-            orders.on(perp).buy(lots, limit)
+            intents.on(perp).buy(lots, limit)
         } else {
-            orders.on(perp).sell(lots, limit)
+            intents.on(perp).sell(lots, limit)
         };
         missing -= size.copysign(missing);
         slices += 1;

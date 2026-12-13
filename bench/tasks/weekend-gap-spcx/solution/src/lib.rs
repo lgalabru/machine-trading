@@ -121,14 +121,14 @@ impl Strategy for Weekend {
         })
     }
 
-    fn step(&mut self, now: &Now, watched: &WeekendWatch, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, watched: &WeekendWatch, intents: &mut Intents) {
         // The task's market comes with the host's step: it is always read.
         let Ok(perp) = watched.perp.value.as_ref() else {
             return;
         };
         if self.ready {
             // A read that fails skips the rest of the step, as it always has.
-            if let Err(why) = self.trade(now.slot, perp, watched, orders) {
+            if let Err(why) = self.trade(now.slot, perp, watched, intents) {
                 log(&format!("slot {}: {why}", now.slot));
             }
         }
@@ -158,7 +158,7 @@ impl Weekend {
         slot: u64,
         perp: &Perp,
         watched: &WeekendWatch,
-        orders: &mut Orders,
+        intents: &mut Intents,
     ) -> Result<(), String> {
         let scale = self.scale;
         let (Some(bid), Some(ask)) = (perp.best_bid, perp.best_ask) else {
@@ -170,7 +170,7 @@ impl Weekend {
         let start_mid = *self.start_mid.get_or_insert(mid);
         let held = base_units(&scale, perp.position);
         if self.account.step(usd(&scale, perp.mark_fine), held) {
-            trade_toward(orders, perp, &scale, held, 0.0, mid);
+            trade_toward(intents, perp, &scale, held, 0.0, mid);
             return Ok(());
         }
         let phase = self.clock.phase(slot);
@@ -191,7 +191,7 @@ impl Weekend {
             self.target = self.decide_target(weekend_pct, vote);
         }
         assert!(self.target.abs() <= self.cap);
-        trade_toward(orders, perp, &scale, held, self.target, mid);
+        trade_toward(intents, perp, &scale, held, self.target, mid);
         Ok(())
     }
 

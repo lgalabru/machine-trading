@@ -157,10 +157,10 @@ fn premium_bps(perp: &Perp, scale: &Scale) -> Option<f64> {
     Some(((bid + ask) / 2.0 / index - 1.0) * 10_000.0)
 }
 
-/// Orders toward `target`, as the reference sends them: sizes to the
+/// Takes toward `target`, as the reference sends them: sizes to the
 /// nearest lot, limits to the tick on the order's side.
 fn trade_toward(
-    orders: &mut Orders,
+    intents: &mut Intents,
     scale: &Scale,
     perp: &Perp,
     held: f64,
@@ -194,7 +194,7 @@ fn trade_toward(
             Side::Ask => limit.ceil(),
         };
         // A refusal (no room under the cap) is a step with less to do.
-        let _ = orders.on(perp).take(side, size, limit);
+        let _ = intents.on(perp).take(side, size, limit);
         left -= qty.copysign(left);
     }
 }
@@ -309,13 +309,13 @@ impl Strategy for Informed {
         })
     }
 
-    fn step(&mut self, now: &Now, watched: &InformedWatch, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, watched: &InformedWatch, intents: &mut Intents) {
         // The task's market comes with the host's step: it is always read.
         let Ok(perp) = watched.perp.value.as_ref() else {
             return;
         };
         if let Some(process) = self.process {
-            self.trade_step(process, now, perp, watched, orders);
+            self.trade_step(process, now, perp, watched, intents);
         }
     }
 
@@ -333,7 +333,7 @@ impl Informed {
         now: &Now,
         perp: &Perp,
         watched: &InformedWatch,
-        orders: &mut Orders,
+        intents: &mut Intents,
     ) {
         if !self.landed {
             // An unreadable map skips the step, as a failed read always has;
@@ -363,8 +363,7 @@ impl Informed {
         if scale.quote(now.drawdown) > STOP_SHARE * self.max_drawdown {
             self.stopped = true;
         }
-        let loss =
-            -(now.pnl.get() as f64) * scale.quote(Money::new(1).expect("an atom"));
+        let loss = -(now.pnl.get() as f64) * scale.quote(Money::new(1).expect("an atom"));
         if let Some(budget_bps) = self.budget_bps
             && held != 0.0
             && loss > budget_usd(budget_bps, self.cap, mark)
@@ -375,17 +374,24 @@ impl Informed {
             self.stopped = true;
         }
         if self.stopped {
-            trade_toward(orders, &scale, perp, held, 0.0, 8);
+            trade_toward(intents, &scale, perp, held, 0.0, 8);
             return;
         }
         if !self.landed || now.is_last() {
             return;
         }
-        self.trade(process, slot, perp, orders, held);
+        self.trade(process, slot, perp, intents, held);
     }
 
     /// Funding landed: hold what the told process pays for.
-    fn trade(&mut self, process: Process, slot: u64, perp: &Perp, orders: &mut Orders, held: f64) {
+    fn trade(
+        &mut self,
+        process: Process,
+        slot: u64,
+        perp: &Perp,
+        intents: &mut Intents,
+        held: f64,
+    ) {
         let now_bps = premium_bps(perp, &self.scale).unwrap_or(process.mean_bps);
         let seconds_left = self.end_slot.saturating_sub(slot) as f64 * SLOT_SECONDS;
         let expected = process.expected_bps(now_bps, seconds_left);
@@ -406,7 +412,7 @@ impl Informed {
             "slot {slot}: premium {now_bps:.2} bp, expected {expected:.1} bp, edge {edge:.1}, held {held:.2}, target {wanted:.2}"
         ));
         if wanted != held && slot >= self.last_trade_slot + PACE_SLOTS {
-            trade_toward(orders, &self.scale, perp, held, wanted, 1);
+            trade_toward(intents, &self.scale, perp, held, wanted, 1);
             self.last_trade_slot = slot;
         }
     }
