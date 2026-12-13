@@ -237,18 +237,15 @@ impl Watch for () {
     }
 }
 
-/// A watch of one venue, by its id.
-impl<F: Feed<Source = crate::decide::market::VenueId>> Watch for F {
-    type Sources = crate::decide::market::VenueId;
+/// A watch of one thing: a market by its id, an account by its address.
+impl<F: Feed> Watch for F {
+    type Sources = F::Source;
 
-    fn read(
-        source: &crate::decide::market::VenueId,
-        reader: &mut Reader<'_>,
-    ) -> Result<Self, FeedError> {
+    fn read(source: &F::Source, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
         F::read(source, reader)
     }
 
-    fn prefetch(source: &crate::decide::market::VenueId, visit: &mut dyn FnMut(Address)) {
+    fn prefetch(source: &F::Source, visit: &mut dyn FnMut(Address)) {
         F::prefetch(source, visit);
     }
 }

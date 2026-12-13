@@ -17,7 +17,7 @@
 
 use crate::decide::{
     Address, Bps, Bytes, ChainAccount, FILTER_BYTES_MAX, FILTERS_MAX, Feed, FeedError, Filter,
-    Price, ProgramQuery, Reader, Size, VenueId, VenueKind, Window, units::BPS_MAX,
+    Price, ProgramQuery, Reader, ReserveId, Size, VenueId, VenueKind, Window, units::BPS_MAX,
 };
 
 /// Kamino Lend, `KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD`.
@@ -117,7 +117,7 @@ pub const BORROWS_MAX: usize = 5;
 /// A Kamino reserve, as its venue names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reserve {
-    pub venue: VenueId,
+    pub venue: ReserveId,
     pub address: Address,
     pub market: Address,
     pub mint: Address,
@@ -199,7 +199,7 @@ impl Reserve {
 
     /// The reserve at `address` from its account.
     pub fn decode(
-        venue: VenueId,
+        venue: ReserveId,
         address: Address,
         account: &ChainAccount,
     ) -> Result<Reserve, FeedError> {
@@ -275,15 +275,15 @@ fn reserve_address(venue: VenueId, reader: &Reader<'_>) -> Result<Address, FeedE
 }
 
 impl Feed for Reserve {
-    type Source = VenueId;
+    type Source = ReserveId;
 
-    fn read(venue: &VenueId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
-        let address = reserve_address(*venue, reader)?;
+    fn read(venue: &ReserveId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
+        let address = reserve_address(venue.venue(), reader)?;
         let account = reader.account(address)?.ok_or(FeedError::Missing)?;
         Reserve::decode(*venue, address, &account)
     }
 
-    fn prefetch(_: &VenueId, _: &mut dyn FnMut(Address)) {
+    fn prefetch(_: &ReserveId, _: &mut dyn FnMut(Address)) {
         // The address is the session's: `read` finds it, and the reader
         // caches the account for every watch of the reserve.
     }
@@ -345,7 +345,7 @@ impl LendingMarket {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarketSource {
     /// The market the reserve at this venue belongs to.
-    Of(VenueId),
+    Of(ReserveId),
     At(Address),
 }
 
@@ -507,9 +507,9 @@ pub struct ScopePrice {
 
 impl Feed for ScopePrice {
     /// The reserve priced from it.
-    type Source = VenueId;
+    type Source = ReserveId;
 
-    fn read(venue: &VenueId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
+    fn read(venue: &ReserveId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
         let (chain, entry) = scope_head(venue, reader)?;
         let prices = scope_account(chain.prices, reader)?;
         let at = scope_at::PRICES_ENTRIES + usize::from(entry) * scope_at::PRICE_LEN;
@@ -538,9 +538,9 @@ pub struct ScopeFixedPrice {
 
 impl Feed for ScopeFixedPrice {
     /// The reserve priced from it.
-    type Source = VenueId;
+    type Source = ReserveId;
 
-    fn read(venue: &VenueId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
+    fn read(venue: &ReserveId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
         let (chain, entry) = scope_head(venue, reader)?;
         let prices = scope_account(chain.prices, reader)?;
         let named = prices
@@ -566,7 +566,7 @@ impl Feed for ScopeFixedPrice {
 }
 
 /// A reserve's Scope chain and its head entry.
-fn scope_head(venue: &VenueId, reader: &mut Reader<'_>) -> Result<(ScopeChain, u16), FeedError> {
+fn scope_head(venue: &ReserveId, reader: &mut Reader<'_>) -> Result<(ScopeChain, u16), FeedError> {
     let chain = Reserve::read(venue, reader)?
         .scope
         .ok_or(FeedError::Missing)?;
@@ -933,7 +933,9 @@ mod tests {
     #[test]
     fn a_reserve_is_read_from_its_venue_in_exact_units() {
         let mut host = host();
-        let reserve = read::<Reserve>(&SOL, &mut host).value.unwrap();
+        let reserve = read::<Reserve>(&ReserveId::unchecked(SOL), &mut host)
+            .value
+            .unwrap();
         assert_eq!(
             (reserve.address, reserve.market, reserve.mint),
             (SOL_RESERVE, MARKET, SOL_MINT)
@@ -955,7 +957,9 @@ mod tests {
         // 1,500 SOL of liquidity against 1,200 collateral tokens: 1.25 each, rounded down.
         assert_eq!(reserve.collateral_to_atoms_floor(3), 3);
         assert_eq!(reserve.collateral_to_atoms_floor(1_000), 1_250);
-        let usdc = read::<Reserve>(&USDC, &mut host).value.unwrap();
+        let usdc = read::<Reserve>(&ReserveId::unchecked(USDC), &mut host)
+            .value
+            .unwrap();
         assert_eq!(
             usdc.lots(1_000_000).unwrap().get(),
             1_000_000_000,
@@ -968,12 +972,12 @@ mod tests {
     fn a_reserve_refuses_what_isnt_one() {
         let mut host = host();
         assert_eq!(
-            read::<Reserve>(&VenueId::OWN, &mut host).value,
+            read::<Reserve>(&ReserveId::unchecked(VenueId::OWN), &mut host).value,
             Err(FeedError::WrongOwner),
             "a perp isn't a reserve"
         );
         assert_eq!(
-            read::<Reserve>(&VenueId::new(9).unwrap(), &mut host).value,
+            read::<Reserve>(&ReserveId::unchecked(VenueId::new(9).unwrap()), &mut host).value,
             Err(FeedError::Missing)
         );
         host.accounts.insert(
@@ -984,7 +988,7 @@ mod tests {
             },
         );
         assert_eq!(
-            read::<Reserve>(&SOL, &mut host).value,
+            read::<Reserve>(&ReserveId::unchecked(SOL), &mut host).value,
             Err(FeedError::WrongOwner)
         );
         host.accounts.insert(
@@ -995,7 +999,7 @@ mod tests {
             },
         );
         assert_eq!(
-            read::<Reserve>(&SOL, &mut host).value,
+            read::<Reserve>(&ReserveId::unchecked(SOL), &mut host).value,
             Err(FeedError::Undecodable)
         );
         let twelve = ReserveSpec {
@@ -1004,7 +1008,7 @@ mod tests {
         };
         host.accounts.insert(SOL_RESERVE, reserve(&twelve));
         assert_eq!(
-            read::<Reserve>(&SOL, &mut host).value,
+            read::<Reserve>(&ReserveId::unchecked(SOL), &mut host).value,
             Err(FeedError::Undecodable),
             "past billionths"
         );
@@ -1013,7 +1017,7 @@ mod tests {
     #[test]
     fn a_market_is_its_reserves_and_reads_its_rules() {
         let mut host = host();
-        let market = read::<LendingMarket>(&MarketSource::Of(SOL), &mut host)
+        let market = read::<LendingMarket>(&MarketSource::Of(ReserveId::unchecked(SOL)), &mut host)
             .value
             .unwrap();
         assert_eq!(market.address, MARKET);
@@ -1043,9 +1047,10 @@ mod tests {
     #[test]
     fn obligations_are_scanned_decoded_and_ordered() {
         let mut host = host();
-        let found = read::<Obligations<8>>(&MarketSource::Of(USDC), &mut host)
-            .value
-            .unwrap();
+        let found =
+            read::<Obligations<8>>(&MarketSource::Of(ReserveId::unchecked(USDC)), &mut host)
+                .value
+                .unwrap();
         let addresses: Vec<Address> = found.found.iter().map(|o| o.address).collect();
         assert_eq!(
             addresses,
@@ -1084,11 +1089,13 @@ mod tests {
     #[test]
     fn scope_prices_follow_the_reserve_to_its_entry() {
         let mut host = host();
-        let dated = read::<ScopePrice>(&SOL, &mut host);
+        let dated = read::<ScopePrice>(&ReserveId::unchecked(SOL), &mut host);
         let price = dated.value.unwrap();
         assert_eq!((price.entry, price.slot), (7, 95));
         assert_eq!(price.price.ticks_floor().unwrap().get(), 70_000_000_000);
-        let fixed = read::<ScopeFixedPrice>(&SOL, &mut host).value.unwrap();
+        let fixed = read::<ScopeFixedPrice>(&ReserveId::unchecked(SOL), &mut host)
+            .value
+            .unwrap();
         assert_eq!((fixed.entry, fixed.mappings), (7, MAPPINGS));
         assert_eq!(
             fixed.price.ticks_floor().unwrap().get(),
@@ -1096,7 +1103,7 @@ mod tests {
             "the upstream, ahead of Scope"
         );
         assert_eq!(
-            read::<ScopeFixedPrice>(&USDC, &mut host).value,
+            read::<ScopeFixedPrice>(&ReserveId::unchecked(USDC), &mut host).value,
             Err(FeedError::Missing),
             "not priced by Scope"
         );
@@ -1108,7 +1115,7 @@ mod tests {
             },
         );
         assert_eq!(
-            read::<ScopeFixedPrice>(&SOL, &mut host).value,
+            read::<ScopeFixedPrice>(&ReserveId::unchecked(SOL), &mut host).value,
             Err(FeedError::WrongOwner)
         );
     }
@@ -1118,10 +1125,10 @@ mod tests {
         let mut host = host();
         let session = session();
         let mut reader = Reader::new(&mut host, &session, 100);
-        let _ = reader.reading::<Reserve>(&SOL);
-        let _ = reader.reading::<ScopePrice>(&SOL);
-        let _ = reader.reading::<ScopeFixedPrice>(&SOL);
-        let _ = reader.reading::<LendingMarket>(&MarketSource::Of(SOL));
+        let _ = reader.reading::<Reserve>(&ReserveId::unchecked(SOL));
+        let _ = reader.reading::<ScopePrice>(&ReserveId::unchecked(SOL));
+        let _ = reader.reading::<ScopeFixedPrice>(&ReserveId::unchecked(SOL));
+        let _ = reader.reading::<LendingMarket>(&MarketSource::Of(ReserveId::unchecked(SOL)));
         drop(reader);
         // The reserve, the prices, the mappings and the market: four reads.
         assert_eq!(host.calls, 4);

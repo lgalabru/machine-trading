@@ -5,7 +5,7 @@
 use crate::decide::{
     Scale,
     feeds::{Feed, FeedError, Reader},
-    market::{Book, ORDERS_MAX, OpenOrder, Snapshot, VenueId, VenueView},
+    market::{Book, ORDERS_MAX, OpenOrder, PerpId, Snapshot, VenueId, VenueView},
     units::{FinePrice, Position, Price, Size},
     window::Window,
 };
@@ -35,7 +35,7 @@ impl Feed for Venue {
 /// Phoenix perp watches.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Perp {
-    pub venue: VenueId,
+    pub venue: PerpId,
     /// The mark, which values the account; the oracle; the index. Whole
     /// ticks, for orders.
     pub mark: Price,
@@ -94,15 +94,15 @@ impl Perp {
 }
 
 impl Feed for Perp {
-    type Source = VenueId;
+    type Source = PerpId;
 
-    fn read(source: &VenueId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
+    fn read(source: &PerpId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
         let snapshot = reader.snapshot().ok_or(FeedError::Unavailable)?;
-        if *source == VenueId::OWN {
+        if source.venue() == VenueId::OWN {
             return Ok(own(snapshot));
         }
-        let view = snapshot.venue(*source).ok_or(FeedError::Missing)?;
-        other(view)
+        let view = snapshot.venue(source.venue()).ok_or(FeedError::Missing)?;
+        other(*source, view)
     }
 }
 
@@ -110,7 +110,7 @@ impl Feed for Perp {
 fn own(snapshot: &Snapshot) -> Perp {
     let view = snapshot.venue(VenueId::OWN);
     Perp {
-        venue: VenueId::OWN,
+        venue: PerpId::unchecked(VenueId::OWN),
         mark: snapshot.prices.mark,
         oracle: snapshot.prices.oracle,
         index: snapshot.prices.index,
@@ -131,7 +131,7 @@ fn own(snapshot: &Snapshot) -> Perp {
 
 /// Another perp: the host reads its book, not its mark, so the mark, oracle
 /// and index are the book's mid.
-fn other(view: &VenueView) -> Result<Perp, FeedError> {
+fn other(id: PerpId, view: &VenueView) -> Result<Perp, FeedError> {
     let mid = mid(view.best_bid, view.best_ask).ok_or(FeedError::Missing)?;
     let resting = |side: crate::Side| {
         view.orders
@@ -142,7 +142,7 @@ fn other(view: &VenueView) -> Result<Perp, FeedError> {
             })
     };
     Ok(Perp {
-        venue: view.id,
+        venue: id,
         mark: mid,
         oracle: mid,
         index: mid,
@@ -171,12 +171,39 @@ fn mid(bid: Option<Price>, ask: Option<Price>) -> Option<Price> {
 
 impl From<&Perp> for VenueId {
     fn from(perp: &Perp) -> VenueId {
-        perp.venue
+        perp.venue.venue()
     }
 }
 
 impl From<&Venue> for VenueId {
     fn from(venue: &Venue) -> VenueId {
         venue.0.id
+    }
+}
+
+/// The session's reference price for its own asset: the price its world
+/// moves around. On a perp session it is the task's perp's mark; on a pool
+/// session, the walk the pools' searchers trade back to, which is no pool's
+/// price. In the task's own market's units. Read from what the host already
+/// has, so it costs no call.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reference {
+    pub price: Price,
+    /// The same, finer than a tick: for signals measured in basis points.
+    pub fine: FinePrice,
+    pub scale: Scale,
+}
+
+impl Feed for Reference {
+    /// The session has one.
+    type Source = ();
+
+    fn read(_: &(), reader: &mut Reader<'_>) -> Result<Self, FeedError> {
+        let snapshot = reader.snapshot().ok_or(FeedError::Unavailable)?;
+        Ok(Reference {
+            price: snapshot.prices.mark,
+            fine: snapshot.prices.mark_precise,
+            scale: snapshot.scale,
+        })
     }
 }

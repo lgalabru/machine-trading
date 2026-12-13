@@ -45,8 +45,8 @@ use crate::protocols::pumpswap;
 use crate::protocols::raydium::clmm;
 use crate::{
     decide::{
-        Address, ChainAccount, ChainClock, Decode, Feed, FeedError, Money, Price, Reader, Size,
-        VenueId,
+        Address, ChainAccount, ChainClock, Decode, Feed, FeedError, Money, PoolId, Price, Reader,
+        Size, VenueId,
     },
     token,
 };
@@ -87,7 +87,7 @@ pub enum Way {
 /// exact quote needs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pool {
-    pub venue: VenueId,
+    pub venue: PoolId,
     pub address: Address,
     /// The program that owns the pool.
     pub program: Address,
@@ -184,13 +184,13 @@ impl Reach {
 /// Where a [`Pool`] reads from: its venue, and how far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoolSource {
-    pub venue: VenueId,
+    pub venue: PoolId,
     pub reach: Reach,
 }
 
-impl From<VenueId> for PoolSource {
+impl From<PoolId> for PoolSource {
     /// The full read of `venue`.
-    fn from(venue: VenueId) -> PoolSource {
+    fn from(venue: PoolId) -> PoolSource {
         PoolSource {
             venue,
             reach: Reach::FULL,
@@ -202,7 +202,7 @@ impl Feed for Pool {
     type Source = PoolSource;
 
     fn read(source: &PoolSource, reader: &mut Reader<'_>) -> Result<Pool, FeedError> {
-        let address = venue_address(reader, source.venue)?;
+        let address = venue_address(reader, source.venue.venue())?;
         // The pool and the clock in one batch, then all the pool account
         // names in another: the reads below find them fetched. A batch that
         // fails leaves each read to fail on its own and say why.
@@ -1190,19 +1190,19 @@ impl Pools {
 /// as far as one [`Reach`] says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PoolsSource {
-    venues: [Option<VenueId>; POOLS_MAX],
+    venues: [Option<PoolId>; POOLS_MAX],
     pub reach: Reach,
 }
 
 impl PoolsSource {
     /// Name, or clear, the pool at `index`; past [`POOLS_MAX`], nothing.
-    pub fn set(&mut self, index: usize, venue: Option<VenueId>) -> Result<(), FeedError> {
+    pub fn set(&mut self, index: usize, venue: Option<PoolId>) -> Result<(), FeedError> {
         let slot = self.venues.get_mut(index).ok_or(FeedError::OverBudget)?;
         *slot = venue;
         Ok(())
     }
 
-    pub fn venues(&self) -> &[Option<VenueId>; POOLS_MAX] {
+    pub fn venues(&self) -> &[Option<PoolId>; POOLS_MAX] {
         &self.venues
     }
 }
@@ -1221,7 +1221,9 @@ impl Feed for Pools {
             .venues
             .iter()
             .enumerate()
-            .filter_map(|(index, venue)| Some((index, venue_address(reader, (*venue)?).ok()?)))
+            .filter_map(|(index, venue)| {
+                Some((index, venue_address(reader, (*venue)?.venue()).ok()?))
+            })
             .collect();
         let mut first: Vec<Address> = addresses.iter().map(|(_, address)| *address).collect();
         first.push(Address::CLOCK);
@@ -1395,7 +1397,7 @@ mod tests {
     fn read(host: &mut FakeHost, session: &Session, venue: usize) -> Result<Pool, FeedError> {
         let venue = VenueId::new(venue).expect("a venue in range");
         <Pool as Feed>::read(
-            &PoolSource::from(venue),
+            &PoolSource::from(PoolId::unchecked(venue)),
             &mut Reader::new(host, session, 77),
         )
     }
@@ -1683,10 +1685,12 @@ mod tests {
 
         let mut source = PoolsSource::default();
         for index in 0..4 {
-            source.set(index, VenueId::new(index)).unwrap();
+            source
+                .set(index, VenueId::new(index).map(PoolId::unchecked))
+                .unwrap();
         }
         assert_eq!(
-            source.set(POOLS_MAX, VenueId::new(0)),
+            source.set(POOLS_MAX, VenueId::new(0).map(PoolId::unchecked)),
             Err(FeedError::OverBudget)
         );
         let pools =
@@ -1722,7 +1726,7 @@ mod tests {
         arrays: Option<u8>,
     ) -> Result<Pool, FeedError> {
         let source = PoolSource {
-            venue: VenueId::new(0).expect("a venue in range"),
+            venue: PoolId::unchecked(VenueId::new(0).expect("a venue in range")),
             reach: Reach {
                 ways,
                 arrays_per_way: arrays,
@@ -1852,8 +1856,12 @@ mod tests {
         accounts.insert(key(USDC_MINT), mint(6));
         let session = session(&[Some(whirl), Some(clmm)]);
         let mut source = PoolsSource::default();
-        source.set(0, VenueId::new(0)).unwrap();
-        source.set(1, VenueId::new(1)).unwrap();
+        source
+            .set(0, VenueId::new(0).map(PoolId::unchecked))
+            .unwrap();
+        source
+            .set(1, VenueId::new(1).map(PoolId::unchecked))
+            .unwrap();
         let mut together = host(accounts.clone());
         let pools =
             <Pools as Feed>::read(&source, &mut Reader::new(&mut together, &session, 77)).unwrap();

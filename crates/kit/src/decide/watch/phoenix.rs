@@ -14,11 +14,11 @@
 //! impl Strategy for Follow {
 //!     type Watch = PhoenixTraders<32>;
 //!
-//!     fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+//!     fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
 //!         Ok(session.perp("phoenix:perp:SOL")?.id)
 //!     }
 //!
-//!     fn step(&mut self, now: &Now, traders: &PhoenixTraders<32>, _orders: &mut Orders) {
+//!     fn step(&mut self, now: &Now, traders: &PhoenixTraders<32>, _intents: &mut Intents) {
 //!         // Who traded in the last 150 slots, and the biggest of them.
 //!         let biggest = traders
 //!             .since(now.slot.saturating_sub(150))
@@ -70,7 +70,7 @@ mod traders {
     use super::venue_address_and_symbol;
     use crate::{
         decide::{
-            Address, Feed, FeedError, Position, Price, Reader, VenueId, feeds::TransactionInfo,
+            Address, Feed, FeedError, PerpId, Position, Price, Reader, feeds::TransactionInfo,
             window::Window,
         },
         venue::ActiveTraders,
@@ -248,16 +248,16 @@ mod traders {
     }
 
     impl<const N: usize> Feed for PhoenixTraders<N> {
-        type Source = VenueId;
+        type Source = PerpId;
 
-        fn read(venue: &VenueId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
+        fn read(venue: &PerpId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
             const {
                 assert!(
                     N <= TRADERS_MAX,
                     "a Phoenix traders watch reads at most TRADERS_MAX transactions"
                 )
             };
-            let (market, symbol) = venue_address_and_symbol(reader, *venue)?;
+            let (market, symbol) = venue_address_and_symbol(reader, venue.venue())?;
             let config = market_config(&reader.session().metadata, &symbol)?;
             let transactions = recent_transactions::<N>(reader, &market)?;
             let index_data = owned_accounts(reader, &config.index)?;
@@ -440,8 +440,8 @@ mod spot {
     use crate::{
         core::{OrderBook, PriceLevel},
         decide::{
-            Address, ChainClock, Decode, Feed, FeedError, Level, Price, Reader, Rounding, Scale,
-            Size, VenueId, window::Window,
+            Address, BookId, ChainClock, Decode, Feed, FeedError, Level, Price, Reader, Rounding,
+            Scale, Size, window::Window,
         },
         protocols::{
             openbook::v2::{self as openbook, MarketAccount, OpenBookV2Market, book_side_orders},
@@ -483,15 +483,16 @@ mod spot {
     }
 
     impl Feed for SpotBook {
-        type Source = VenueId;
+        type Source = BookId;
 
         /// The clock, which every book's expiries are measured against: one
         /// account, read once a step for every feed that asks.
-        fn prefetch(_: &VenueId, visit: &mut dyn FnMut(Address)) {
+        fn prefetch(_: &BookId, visit: &mut dyn FnMut(Address)) {
             visit(Address::CLOCK);
         }
 
-        fn read(venue: &VenueId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
+        fn read(book: &BookId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
+            let venue = &book.venue();
             let (address, symbol) = venue_address_and_symbol(reader, *venue)?;
             let scale = reader
                 .session()
@@ -656,7 +657,7 @@ mod traders_tests {
 
     use super::*;
     use crate::decide::{
-        Address, ChainAccount, FakeHost, Feed, FeedError, Reader, Signature, SignatureInfo,
+        Address, ChainAccount, FakeHost, Feed, FeedError, PerpId, Reader, Signature, SignatureInfo,
         TransactionInfo, VenueId, window::Window,
     };
 
@@ -804,7 +805,8 @@ mod traders_tests {
             sample.metadata.clone(),
         );
         let mut reader = Reader::new(&mut host, &session, 471_817_075);
-        let watched = PhoenixTraders::<8>::read(&VenueId::OWN, &mut reader).unwrap();
+        let watched =
+            PhoenixTraders::<8>::read(&PerpId::unchecked(VenueId::OWN), &mut reader).unwrap();
         let list: Vec<&PhoenixTrader> = watched.iter().collect();
         assert_eq!(
             list.len(),
@@ -882,7 +884,7 @@ mod traders_tests {
             sample.metadata.clone(),
         );
         let missing = PhoenixTraders::<8>::read(
-            &VenueId::new(3).unwrap(),
+            &PerpId::unchecked(VenueId::new(3).unwrap()),
             &mut Reader::new(&mut host, &session, 1),
         );
         assert_eq!(missing, Err(FeedError::Missing));
@@ -892,8 +894,10 @@ mod traders_tests {
             &sample.market,
             sample.metadata,
         );
-        let read =
-            PhoenixTraders::<8>::read(&VenueId::OWN, &mut Reader::new(&mut host, &unknown, 1));
+        let read = PhoenixTraders::<8>::read(
+            &PerpId::unchecked(VenueId::OWN),
+            &mut Reader::new(&mut host, &unknown, 1),
+        );
         assert_eq!(
             read,
             Err(FeedError::Undecodable),
@@ -923,7 +927,7 @@ mod spot_tests {
 
     use super::*;
     use crate::{
-        decide::{Address, ChainAccount, FakeHost, Feed, FeedError, Reader, VenueId},
+        decide::{Address, BookId, ChainAccount, FakeHost, Feed, FeedError, Reader, VenueId},
         protocols::{
             openbook::v2 as openbook,
             phoenix::v1::{self as phoenix, state::testing::MarketSpec},
@@ -951,7 +955,10 @@ mod spot_tests {
             &MARKET.to_string(),
             String::new(),
         );
-        SpotBook::read(&VenueId::OWN, &mut Reader::new(host, &session, 1))
+        SpotBook::read(
+            &BookId::unchecked(VenueId::OWN),
+            &mut Reader::new(host, &session, 1),
+        )
     }
 
     #[test]
@@ -1030,7 +1037,10 @@ mod spot_tests {
             &MARKET.to_string(),
             String::new(),
         );
-        SpotBook::read(&VenueId::OWN, &mut Reader::new(host, &session, slot))
+        SpotBook::read(
+            &BookId::unchecked(VenueId::OWN),
+            &mut Reader::new(host, &session, slot),
+        )
     }
 
     #[test]

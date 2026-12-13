@@ -18,7 +18,7 @@
 //!         Ok(())
 //!     }
 //!
-//!     fn step(&mut self, _now: &Now, _: &(), _orders: &mut Orders) {}
+//!     fn step(&mut self, _now: &Now, _: &(), _intents: &mut Intents) {}
 //! }
 //!
 //! fn main() -> mtx_kit::BotResult {

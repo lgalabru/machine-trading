@@ -70,6 +70,59 @@ impl VenueId {
     }
 }
 
+/// A market's id with its kind: what [`Session::perp`], [`Session::book`],
+/// [`Session::pool`] and [`Session::reserve`] give, so the kind of market an
+/// intent is placed on, and the watch that reads it, is checked when the
+/// strategy is compiled. Each converts to the plain [`VenueId`] a
+/// [`Venue`](super::Venue) or [`Tape`](super::Tape) watch takes.
+macro_rules! market_ids {
+    ($($(#[$doc:meta])* $name:ident => $kind:ident,)*) => {$(
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(VenueId);
+
+        impl $name {
+            /// The kind every market of this id is.
+            pub const KIND: VenueKind = VenueKind::$kind;
+
+            /// `venue`, taken to be of this kind without the session's
+            /// word: for a test that builds its own snapshot. A strategy
+            /// gets its ids from [`Session`].
+            pub const fn unchecked(venue: VenueId) -> $name {
+                $name(venue)
+            }
+
+            pub const fn venue(self) -> VenueId {
+                self.0
+            }
+        }
+
+        impl From<$name> for VenueId {
+            fn from(id: $name) -> VenueId {
+                id.0
+            }
+        }
+
+        #[cfg(kani)]
+        impl kani::Arbitrary for $name {
+            fn any() -> Self {
+                $name(kani::any())
+            }
+        }
+    )*};
+}
+
+market_ids! {
+    /// A perpetual future's id.
+    PerpId => Perp,
+    /// A spot order book's id.
+    BookId => Book,
+    /// A pool's id.
+    PoolId => Pool,
+    /// A lending reserve's id.
+    ReserveId => Lending,
+}
+
 #[cfg(kani)]
 impl kani::Arbitrary for VenueId {
     fn any() -> Self {
@@ -437,7 +490,7 @@ pub struct Fill {
     pub role: Role,
 }
 
-/// A request for a quote, which [`Orders::respond`](super::Orders::respond)
+/// A request for a quote, which [`Intents::respond`](super::Intents::respond)
 /// answers by its id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rfq {
@@ -598,23 +651,35 @@ impl Session {
     }
 
     /// The market named `name`, which must be a perpetual future.
-    pub fn perp(&self, name: &str) -> Result<&VenueInfo, Unresolved> {
-        self.of_kind(name, VenueKind::Perp)
-    }
-
-    /// The market named `name`, which must be a pool.
-    pub fn pool(&self, name: &str) -> Result<&VenueInfo, Unresolved> {
-        self.of_kind(name, VenueKind::Pool)
-    }
-
-    /// The market named `name`, which must be a lending reserve.
-    pub fn reserve(&self, name: &str) -> Result<&VenueInfo, Unresolved> {
-        self.of_kind(name, VenueKind::Lending)
+    pub fn perp(&self, name: &str) -> Result<Listed<'_, PerpId>, Unresolved> {
+        self.of_kind(name, VenueKind::Perp).map(|info| Listed {
+            id: PerpId(info.id),
+            info,
+        })
     }
 
     /// The market named `name`, which must be a spot order book.
-    pub fn book(&self, name: &str) -> Result<&VenueInfo, Unresolved> {
-        self.of_kind(name, VenueKind::Book)
+    pub fn book(&self, name: &str) -> Result<Listed<'_, BookId>, Unresolved> {
+        self.of_kind(name, VenueKind::Book).map(|info| Listed {
+            id: BookId(info.id),
+            info,
+        })
+    }
+
+    /// The market named `name`, which must be a pool.
+    pub fn pool(&self, name: &str) -> Result<Listed<'_, PoolId>, Unresolved> {
+        self.of_kind(name, VenueKind::Pool).map(|info| Listed {
+            id: PoolId(info.id),
+            info,
+        })
+    }
+
+    /// The market named `name`, which must be a lending reserve.
+    pub fn reserve(&self, name: &str) -> Result<Listed<'_, ReserveId>, Unresolved> {
+        self.of_kind(name, VenueKind::Lending).map(|info| Listed {
+            id: ReserveId(info.id),
+            info,
+        })
     }
 
     fn of_kind(&self, name: &str, kind: VenueKind) -> Result<&VenueInfo, Unresolved> {
@@ -639,6 +704,13 @@ impl Session {
             "a session always has the task's market"
         );
         &self.venues[0]
+    }
+
+    /// The task's own market, which must be a perpetual future: for a
+    /// strategy written to run on any perp task.
+    pub fn task_perp(&self) -> Result<Listed<'_, PerpId>, Unresolved> {
+        let name = self.task_market().name.clone();
+        self.perp(&name)
     }
 
     /// The market at `id`. Every [`VenueId`] a strategy holds came from
@@ -699,6 +771,22 @@ impl std::fmt::Display for Unresolved {
 
 impl std::error::Error for Unresolved {}
 
+/// A market the session lists, found by its name and kind: its typed `id`,
+/// and everything else about it ([`VenueInfo`]) through `Deref`.
+#[derive(Debug, Clone, Copy)]
+pub struct Listed<'s, Id> {
+    pub id: Id,
+    pub info: &'s VenueInfo,
+}
+
+impl<Id> std::ops::Deref for Listed<'_, Id> {
+    type Target = VenueInfo;
+
+    fn deref(&self) -> &VenueInfo {
+        self.info
+    }
+}
+
 /// A market in the session's universe, and what is known about it before
 /// the first step.
 #[derive(Debug, Clone, PartialEq)]
@@ -722,12 +810,6 @@ pub struct VenueInfo {
     /// reports them (the task's own perp does).
     pub start_mark: Option<Price>,
     pub start_oracle: Option<Price>,
-}
-
-impl From<&VenueInfo> for VenueId {
-    fn from(venue: &VenueInfo) -> VenueId {
-        venue.id
-    }
 }
 
 impl VenueInfo {

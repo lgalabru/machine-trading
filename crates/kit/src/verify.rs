@@ -25,15 +25,15 @@
 //!     type Watch = Perp;
 //!
 //!     // Checked on any perp the domain draws: the task's own.
-//!     fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
-//!         Ok(session.task_market().id)
+//!     fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+//!         Ok(session.task_perp()?.id)
 //!     }
 //!
-//!     fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+//!     fn step(&mut self, now: &Now, perp: &Perp, intents: &mut Intents) {
 //!         if now.is_last() || now.drawdown_room().is_zero() {
-//!             orders.on(perp).target(Position::FLAT);
+//!             intents.on(perp).target(Position::FLAT);
 //!         } else {
-//!             orders.on(perp).target(perp.cap.half());
+//!             intents.on(perp).target(perp.cap.half());
 //!         }
 //!     }
 //! }
@@ -949,18 +949,18 @@ mod tests {
         fn start(
             &mut self,
             session: &crate::decide::Session,
-        ) -> Result<crate::decide::VenueId, crate::decide::Unresolved> {
-            Ok(session.task_market().id)
+        ) -> Result<crate::decide::PerpId, crate::decide::Unresolved> {
+            Ok(session.task_perp()?.id)
         }
 
         fn step(
             &mut self,
             _: &crate::decide::Now,
             perp: &crate::decide::Perp,
-            orders: &mut crate::decide::Orders,
+            intents: &mut crate::decide::Intents,
         ) {
             // At the cap already: the line is refused, and logged.
-            orders.on(perp).target(perp.cap);
+            intents.on(perp).target(perp.cap);
         }
     }
 
@@ -978,7 +978,7 @@ mod tests {
             Ok(())
         }
 
-        fn step(&mut self, _: &crate::decide::Now, _: &(), _: &mut crate::decide::Orders) {}
+        fn step(&mut self, _: &crate::decide::Now, _: &(), _: &mut crate::decide::Intents) {}
     }
 
     #[test]

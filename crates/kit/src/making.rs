@@ -33,7 +33,7 @@
 
 use crate::{
     Side,
-    decide::{Orders, Position, Price, Size, Tape, Trade, Venue, VenueId},
+    decide::{Intents, OnBook, Place, Position, Price, Size, Tape, Trade, Venue, VenueId},
 };
 
 /// A whole share in parts per million: a basis point is 100 ppm.
@@ -517,14 +517,16 @@ pub fn quotes(targets: Targets, held: Position, sizing: Sizing) -> Quotes {
 
 /// Cancel what rests on `venue` and rest `quotes` there, post-only. A side
 /// the orders refuse (no room under the cap) is a quote on the other alone.
-pub fn place(orders: &mut Orders, venue: impl Into<VenueId>, quotes: Quotes) {
-    let venue = venue.into();
-    orders.on(venue).cancel_all();
+pub fn place<M>(intents: &mut Intents, book: M, quotes: Quotes)
+where
+    M: Copy + for<'a> Place<On<'a> = OnBook<'a>>,
+{
+    intents.on(book).cancel_all();
     if let Some((bid, size)) = quotes.bid {
-        orders.on(venue).post_only().bid(bid, size);
+        intents.on(book).post_only().bid(bid, size);
     }
     if let Some((ask, size)) = quotes.ask {
-        orders.on(venue).post_only().ask(ask, size);
+        intents.on(book).post_only().ask(ask, size);
     }
 }
 

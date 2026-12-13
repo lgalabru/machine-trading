@@ -14,11 +14,11 @@ use super::{
         OpenOrder, PriceRange, Prices, Rfq, RfqId, Role, SendSource, SendState, SendStatus,
         Session, Signature, Snapshot, Trade, Trigger, VenueId, VenueInfo, VenueKind, VenueView,
     },
-    sheet::{LiquidityShape, Order, Orders, SwapAmount, TimeInForce},
+    sheet::{Intent, Intents, LiquidityShape, SwapAmount, TimeInForce},
     units::{Money, Size},
     window::Window,
 };
-use crate::{Intent, InterfaceKind, LineOptions, Orders as HostOrders, Side};
+use crate::{Intent as HostIntent, InterfaceKind, LineOptions, Orders as HostOrders, Side};
 
 /// What the edge knows of the session's venues, for every step.
 pub(crate) struct Edge {
@@ -391,15 +391,16 @@ impl Edge {
 
     /// The sheet as the host's orders, in the same order, and its raw
     /// transactions sent after them.
-    pub(crate) fn write(&self, sheet: &Orders, names: &Names, orders: &mut HostOrders) {
+    pub(crate) fn write(&self, sheet: &Intents, names: &Names, orders: &mut HostOrders) {
         for line in sheet.lines() {
             let venue = &self.venues[line.venue.index()];
-            let Some(intent) = intent_of(&venue.scale, &line.order, names, line.venue, self) else {
+            let Some(intent) = intent_of(&venue.scale, &line.intent, names, line.venue, self)
+            else {
                 continue;
             };
-            let venue_name = match line.order {
+            let venue_name = match line.intent {
                 // An answer goes back to the board the request came from.
-                Order::Respond { rfq, .. } => names
+                Intent::Respond { rfq, .. } => names
                     .rfqs
                     .get(rfq.0 as usize)
                     .map(|(_, board)| board.clone()),
@@ -449,11 +450,11 @@ impl Edge {
 /// doesn't have (a request that closed, a position that was removed).
 fn intent_of(
     scale: &Scale,
-    order: &Order,
+    order: &Intent,
     names: &Names,
     venue: VenueId,
     edge: &Edge,
-) -> Option<Intent> {
+) -> Option<HostIntent> {
     let base = |lots: Size| scale.base(lots);
     let position = |index: Option<u8>| -> Option<Option<String>> {
         match index {
@@ -467,19 +468,19 @@ fn intent_of(
         }
     };
     Some(match *order {
-        Order::Take { side, size, limit } => Intent::Market {
+        Intent::Take { side, size, limit } => HostIntent::Market {
             side,
             size: base(size),
             limit: scale.price(limit),
         },
-        Order::Rest { side, price, size } => Intent::Limit {
+        Intent::Rest { side, price, size } => HostIntent::Limit {
             side,
             price: scale.price(price),
             size: base(size),
         },
-        Order::CancelAll => Intent::CancelAll,
-        Order::Cancel { client_id } => Intent::Cancel { client_id },
-        Order::Swap {
+        Intent::CancelAll => HostIntent::CancelAll,
+        Intent::Cancel { client_id } => HostIntent::Cancel { client_id },
+        Intent::Swap {
             side,
             amount,
             limit,
@@ -488,20 +489,20 @@ fn intent_of(
                 SwapAmount::Base(lots) => (base(lots), crate::AmountUnit::Base),
                 SwapAmount::Quote(atoms) => (scale.quote(atoms), crate::AmountUnit::Quote),
             };
-            Intent::Swap {
+            HostIntent::Swap {
                 side,
                 amount,
                 unit,
                 limit: scale.price(limit),
             }
         }
-        Order::AddLiquidity {
+        Intent::AddLiquidity {
             base: amount,
             quote,
             range,
             position: index,
             shape,
-        } => Intent::AddLiquidity {
+        } => HostIntent::AddLiquidity {
             base: base(amount),
             quote: scale.quote(quote),
             range: range.map(|range| price_range(scale, range)),
@@ -512,56 +513,56 @@ fn intent_of(
                 LiquidityShape::BidAsk => crate::LiquidityShape::BidAsk,
             }),
         },
-        Order::RemoveLiquidity {
+        Intent::RemoveLiquidity {
             position: index,
             share,
             min_base,
             min_quote,
-        } => Intent::RemoveLiquidity {
+        } => HostIntent::RemoveLiquidity {
             position: position(index)?,
             share: f64::from(share.get()) / f64::from(super::units::BPS_MAX),
             min_base: min_base.map(base),
             min_quote: min_quote.map(|atoms| scale.quote(atoms)),
         },
-        Order::Deposit { amount } => Intent::Deposit {
+        Intent::Deposit { amount } => HostIntent::Deposit {
             amount: amount.map(base),
         },
-        Order::Withdraw { amount } => Intent::Withdraw {
+        Intent::Withdraw { amount } => HostIntent::Withdraw {
             amount: amount.map(base),
         },
-        Order::Borrow { amount } => Intent::Borrow {
+        Intent::Borrow { amount } => HostIntent::Borrow {
             amount: amount.map(base),
         },
-        Order::Repay { amount } => Intent::Repay {
+        Intent::Repay { amount } => HostIntent::Repay {
             amount: amount.map(base),
         },
-        Order::Liquidate {
+        Intent::Liquidate {
             obligation,
             collateral,
             repay,
             min_received,
-        } => Intent::Liquidate {
+        } => HostIntent::Liquidate {
             obligation: obligation.to_base58(),
             collateral: edge.venues.get(collateral.index())?.name.clone(),
             repay: base(repay),
             min_received: min_received.map(base),
         },
-        Order::Flash { amount } => Intent::Flash {
+        Intent::Flash { amount } => HostIntent::Flash {
             amount: base(amount),
         },
-        Order::PushPrice => Intent::PushPrice,
-        Order::Respond {
+        Intent::PushPrice => HostIntent::PushPrice,
+        Intent::Respond {
             rfq,
             bid,
             ask,
             size,
-        } => Intent::Respond {
+        } => HostIntent::Respond {
             id: names.rfqs.get(rfq.0 as usize)?.0.clone(),
             bid: bid.map(|price| scale.price(price)),
             ask: ask.map(|price| scale.price(price)),
             size: size.map(base),
         },
-        Order::Cycle { quote } => Intent::Cycle {
+        Intent::Cycle { quote } => HostIntent::Cycle {
             quote_id: quote.iter().map(|byte| format!("{byte:02x}")).collect(),
         },
     })

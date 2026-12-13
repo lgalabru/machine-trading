@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::decide::{Line, Order, Role, TimeInForce, Window};
+use crate::decide::{Intent, Line, Role, TimeInForce, Window};
 
 fn ticks(count: u64) -> Price {
     Price::new(count).unwrap()
@@ -224,6 +224,10 @@ proptest! {
 }
 
 /// A lead whose slots outrun its capacity keeps the window it needs.
+fn own() -> crate::decide::PerpId {
+    crate::decide::PerpId::unchecked(crate::decide::VenueId::OWN)
+}
+
 #[test]
 fn a_long_lead_keeps_its_window() {
     let mut lead = Lead::new(5);
@@ -267,10 +271,10 @@ fn place_cancels_then_rests_post_only() {
         },
         ..crate::decide::Snapshot::default()
     };
-    let mut sheet = crate::decide::Orders::for_snapshot(&market);
+    let mut sheet = crate::decide::Intents::for_snapshot(&market);
     place(
         &mut sheet,
-        VenueId::OWN,
+        own(),
         Quotes {
             bid: None,
             ask: Some((ticks(6_655), lots(500))),
@@ -278,7 +282,7 @@ fn place_cancels_then_rests_post_only() {
     );
     let lines: Vec<Line> = sheet.lines().collect();
     assert_eq!(lines.len(), 2, "a cancel and the ask");
-    assert_eq!(lines[0].order, Order::CancelAll);
+    assert_eq!(lines[0].intent, Intent::CancelAll);
     assert_eq!(lines[1].options.time_in_force, TimeInForce::PostOnly);
 }
 

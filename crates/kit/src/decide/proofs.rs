@@ -53,9 +53,9 @@ fn any_market() -> Snapshot {
     }
 }
 
-fn apply(sheet: &mut Orders, operation: Operation) {
+fn apply(sheet: &mut Intents, operation: Operation) {
     let before = *sheet;
-    let own = VenueId::OWN;
+    let own = PerpId::unchecked(VenueId::OWN);
     let refused = match operation {
         Operation::Take {
             side,
@@ -92,13 +92,19 @@ fn apply(sheet: &mut Orders, operation: Operation) {
             sent.refused().is_some()
         }
         Operation::Quote { bid, ask, size } => sheet
-            .on(VenueId::OWN)
+            .on(PerpId::unchecked(VenueId::OWN))
             .quote(bid, ask, size)
             .refused()
             .is_some(),
-        Operation::CancelAll => sheet.on(VenueId::OWN).cancel_all().refused().is_some(),
+        Operation::CancelAll => sheet
+            .on(PerpId::unchecked(VenueId::OWN))
+            .cancel_all()
+            .refused()
+            .is_some(),
+        // A swap on the own market's ledger: the proofs range over every
+        // line kind against one ledger, whatever kind the market is.
         Operation::Swap { side, size, limit } => sheet
-            .on(own)
+            .on(PoolId::unchecked(own.venue()))
             .swap(side, SwapAmount::Base(size), limit)
             .refused()
             .is_some(),
@@ -118,19 +124,19 @@ fn apply(sheet: &mut Orders, operation: Operation) {
 #[kani::unwind(34)]
 fn a_sheet_never_passes_the_cap() {
     let market = any_market();
-    let mut sheet = Orders::for_snapshot(&market);
-    let own = VenueId::OWN;
+    let mut sheet = Intents::for_snapshot(&market);
+    let own = PerpId::unchecked(VenueId::OWN);
     let cap = market.limits.cap.get() as i128;
-    let long_bound = cap.max(sheet.worst_long(own).expect("the own ledger"));
-    let short_bound = cap.max(sheet.worst_short(own).expect("the own ledger"));
+    let long_bound = cap.max(sheet.worst_long(own.venue()).expect("the own ledger"));
+    let short_bound = cap.max(sheet.worst_short(own.venue()).expect("the own ledger"));
     for _ in 0..OPERATIONS_MAX {
         apply(&mut sheet, kani::any());
         assert!(
-            sheet.worst_long(own).expect("the own ledger") <= long_bound,
+            sheet.worst_long(own.venue()).expect("the own ledger") <= long_bound,
             "never longer than the cap allows"
         );
         assert!(
-            sheet.worst_short(own).expect("the own ledger") <= short_bound,
+            sheet.worst_short(own.venue()).expect("the own ledger") <= short_bound,
             "never shorter than the cap allows"
         );
         assert!(sheet.len() <= LINES_MAX);
@@ -143,19 +149,19 @@ fn a_sheet_never_passes_the_cap() {
 #[kani::unwind(34)]
 fn a_reduce_only_take_never_passes_flat() {
     let market = any_market();
-    let mut sheet = Orders::for_snapshot(&market);
+    let mut sheet = Intents::for_snapshot(&market);
     for _ in 0..2 {
         apply(&mut sheet, kani::any());
     }
     let side: Side = kani::any();
-    let own = VenueId::OWN;
+    let own = PerpId::unchecked(VenueId::OWN);
     let (bought, sold) = taken(&sheet);
     let start = market.account.position.get() as i128;
-    let position = sheet.position(own).expect("the own ledger");
-    let bids = sheet.worst_long(own).expect("the own ledger") - position;
-    let asks = sheet.worst_short(own).expect("the own ledger") + position;
+    let position = sheet.position(own.venue()).expect("the own ledger");
+    let bids = sheet.worst_long(own.venue()).expect("the own ledger") - position;
+    let asks = sheet.worst_short(own.venue()).expect("the own ledger") + position;
     if let Ok(sent) = sheet
-        .on(VenueId::OWN)
+        .on(PerpId::unchecked(VenueId::OWN))
         .reduce_only()
         .take(side, kani::any(), kani::any())
         .checked()
@@ -173,7 +179,7 @@ fn a_reduce_only_take_never_passes_flat() {
 #[kani::unwind(34)]
 fn a_target_never_passes_itself() {
     let market = any_market();
-    let mut sheet = Orders::for_snapshot(&market);
+    let mut sheet = Intents::for_snapshot(&market);
     let position: Position = kani::any();
     let from = market.account.position.get() as i128;
     // One order: slicing repeats the same take on a ledger proved in range.
@@ -182,7 +188,11 @@ fn a_target_never_passes_itself() {
         participation: None,
         ..kani::any()
     };
-    if let Ok(sent) = sheet.on(VenueId::OWN).target_with(position, pace).checked() {
+    if let Ok(sent) = sheet
+        .on(PerpId::unchecked(VenueId::OWN))
+        .target_with(position, pace)
+        .checked()
+    {
         let to = position.get() as i128;
         let sent = sent.get() as i128;
         assert!(sent > 0);
@@ -224,17 +234,17 @@ fn a_fraction_rounds_the_way_it_says() {
 }
 
 /// What the sheet's takes bought and sold, from its lines.
-fn taken(sheet: &Orders) -> (i128, i128) {
+fn taken(sheet: &Intents) -> (i128, i128) {
     let (mut bought, mut sold) = (0, 0);
     for line in sheet.lines() {
-        let side_size = match line.order {
-            Order::Take { side, size, .. } => Some((side, size)),
-            Order::Swap {
+        let side_size = match line.intent {
+            Intent::Take { side, size, .. } => Some((side, size)),
+            Intent::Swap {
                 side,
                 amount: SwapAmount::Base(size),
                 ..
             } => Some((side, size)),
-            Order::Rest { side, size, .. } if line.options.time_in_force == TimeInForce::Ioc => {
+            Intent::Rest { side, size, .. } if line.options.time_in_force == TimeInForce::Ioc => {
                 Some((side, size))
             }
             _ => None,

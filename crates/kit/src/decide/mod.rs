@@ -1,5 +1,5 @@
 //! The strategy interface: a [`Strategy`] is a struct that watches the
-//! venues it trades and fills in the step's [`Orders`].
+//! venues it trades and fills in the step's [`Intents`].
 //!
 //! ```
 //! use mtx_kit::prelude::*;
@@ -16,17 +16,17 @@
 //!
 //!     // Which perp: named in the mandate's universe. A session without it
 //!     // is refused before the first step.
-//!     fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+//!     fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
 //!         let sol = session.perp("phoenix:perp:SOL")?;
 //!         self.start = sol.mark_at_start()?;
 //!         Ok(sol.id)
 //!     }
 //!
-//!     fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+//!     fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
 //!         if perp.flat() && perp.mark.below(self.start, pct(1)) {
-//!             orders.on(perp).target(perp.cap.half());
+//!             intents.on(perp).target(perp.cap.half());
 //!         } else if perp.long() && perp.mark >= self.start {
-//!             orders.on(perp).target(Position::FLAT);
+//!             intents.on(perp).target(Position::FLAT);
 //!         }
 //!     }
 //! }
@@ -38,10 +38,10 @@
 //!   in, and keeps what `step` leaves: a plain value, so a session replays
 //!   exactly and a proof ranges over it.
 //! - **A strategy names its markets.** `start` finds each by its name in
-//!   the mandate's universe ([`Session::market`], [`Session::perp`], …) and
-//!   returns where its watch is; every order names its market
-//!   (`orders.on(perp)`). Nothing is implied by the task, so a strategy on
-//!   several markets reads like one on one.
+//!   the mandate's universe ([`Session::perp`], [`Session::pool`], …), which
+//!   gives a typed id ([`PerpId`], [`PoolId`], …), and returns where its
+//!   watch is. Nothing is implied by the task, so a strategy on several
+//!   markets reads like one on one.
 //! - **Everything about a market is watched.** `type Watch` names what the
 //!   strategy reads: a [`Perp`], any [`Venue`], a pool, a lending reserve, a
 //!   market's traders, or several in a [`watches!`](crate::watches) struct.
@@ -49,7 +49,13 @@
 //! - **Exact units.** [`Size`] and [`Position`] in the venue's lots, [`Price`]
 //!   in its ticks, [`Money`] in the quote asset's smallest unit: whole
 //!   numbers, never floats, printed in human units ([`Perp::show_price`]).
-//! - **Orders keep the mandate.** Each line is cut to its venue's cap as it
+//! - **Intents fit their market.** `intents.on(market)` offers what that
+//!   kind of market takes: orders on a book or perp ([`OnBook`]), swaps and
+//!   liquidity on a pool ([`OnPool`]), lending on a reserve ([`OnReserve`]),
+//!   an answer to a request for a quote ([`OnRfq`]). A swap on a perp doesn't
+//!   compile. What crosses to the host stays one closed set ([`Intent`]),
+//!   which the mandate's audit and the proofs reason over.
+//! - **Intents keep the mandate.** Each line is cut to its venue's cap as it
 //!   is added; what a method returns is what will be sent, and a refused line
 //!   is logged ([`Placed`]).
 //!
@@ -78,26 +84,27 @@ pub use feeds::{
     Signers, Source, TRANSACTION_KEYS_MAX, TokenBalance, TransactionInfo, Watch,
 };
 pub use market::{
-    Account, Book, Clock, DEPTH_MAX, FILLS_MAX, Fees, Fill, LIQUIDITY_MAX, LendingPosition, Level,
-    Limits, LiquidityPosition, Now, ORDERS_MAX, OpenOrder, PENDING_MAX, PriceRange, Prices,
-    REASON_BYTES_MAX, RFQS_MAX, Reason, Rfq, RfqId, Role, SENDS_MAX, SendSource, SendState,
-    SendStatus, Session, Signature, Snapshot, TAPE_MAX, Trade, Trigger, Unresolved, VENUES_MAX,
-    VenueId, VenueInfo, VenueKind, VenueView,
+    Account, Book, BookId, Clock, DEPTH_MAX, FILLS_MAX, Fees, Fill, LIQUIDITY_MAX, LendingPosition,
+    Level, Limits, LiquidityPosition, Listed, Now, ORDERS_MAX, OpenOrder, PENDING_MAX, PerpId,
+    PoolId, PriceRange, Prices, REASON_BYTES_MAX, RFQS_MAX, Reason, ReserveId, Rfq, RfqId, Role,
+    SENDS_MAX, SendSource, SendState, SendStatus, Session, Signature, Snapshot, TAPE_MAX, Trade,
+    Trigger, Unresolved, VENUES_MAX, VenueId, VenueInfo, VenueKind, VenueView,
 };
 pub use raw::{
     Bytes, Full, List, RAW_ACCOUNTS_MAX, RAW_DATA_MAX, RAW_FRESH_SIGNERS_MAX, RAW_INSTRUCTIONS_MAX,
     RAW_MAX, RawDerivation, RawInstruction, RawKey, RawMeta, RawSeed, RawTransaction,
 };
 pub use sheet::{
-    ATOMIC_LINES_MAX, Attempt, Draft, GroupEnd, LINES_MAX, Line, LineOptions, LiquidityShape,
-    Order, Orders, Pace, Placed, Refusal, SwapAmount, TimeInForce,
+    ATOMIC_LINES_MAX, Attempt, GroupEnd, Intent, Intents, LINES_MAX, Line, LineOptions,
+    LiquidityShape, OnBook, OnPool, OnReserve, OnRfq, Pace, Place, Placed, Refusal, SwapAmount,
+    TimeInForce,
 };
 pub use units::{
     Bps, FinePrice, Fraction, Money, OutOfRange, Pnl, Position, Price, Size, TokenAmount, bps, pct,
 };
 pub use watch::{
     tape::Tape,
-    venue::{Perp, Venue},
+    venue::{Perp, Reference, Venue},
 };
 pub use window::Window;
 
@@ -117,9 +124,9 @@ pub trait Strategy: Copy {
     /// the session before its first step.
     fn start(&mut self, session: &Session) -> Result<<Self::Watch as Watch>::Sources, Unresolved>;
 
-    /// Every step: read what it watches, fill in the orders, change what it
+    /// Every step: read what it watches, say what it intends, change what it
     /// keeps.
-    fn step(&mut self, now: &Now, watched: &Self::Watch, orders: &mut Orders);
+    fn step(&mut self, now: &Now, watched: &Self::Watch, intents: &mut Intents);
 
     /// After the last step: the last step's `Now`, if there was one.
     fn end(&mut self, last: Option<&Now>) {
@@ -213,7 +220,7 @@ impl<S: Strategy> Driver<S> {
             Reader::new(&mut host, &started.session, snapshot.clock.slot).with_snapshot(&snapshot);
         let watched = <S::Watch as Watch>::read(&started.sources, &mut reader)
             .map_err(|why| format!("the strategy's watch wasn't read: {why}"))?;
-        let mut sheet = Orders::for_snapshot(&snapshot);
+        let mut sheet = Intents::for_snapshot(&snapshot);
         let mut strategy = self.strategy;
         strategy.step(&snapshot.now(), &watched, &mut sheet);
         assert!(
