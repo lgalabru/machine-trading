@@ -24,7 +24,7 @@
 #[path = "../../../../reference/src/cycles.rs"]
 pub mod cycles;
 
-use cycles::{Backrunner, Bidding, LEGS_MAX, MIN_TIP_LAMPORTS, Opportunity};
+use cycles::{Backrun, Bidding, LEGS_MAX, MIN_TIP_LAMPORTS, Opportunity};
 use mtx_kit::{log, prelude::*, serde_json};
 
 /// Compute units a bundle asks for beside its swaps: its tip's transfer
@@ -73,10 +73,11 @@ struct Rival {
     reaches: f64,
 }
 
-/// The session's rivals, from its latent state.
-#[derive(Debug, Default)]
+/// The session's rivals, from its latent state: at most [`RIVALS_MAX`],
+/// in a fixed list so the bot's state stays a plain value.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Rivals {
-    rivals: Vec<Rival>,
+    rivals: [Option<Rival>; RIVALS_MAX],
 }
 
 impl Rivals {
@@ -94,11 +95,12 @@ impl Rivals {
         if cycles.len() + pools.len() > RIVALS_MAX {
             return Err("more searchers than a session holds".into());
         }
-        let mut rivals = Vec::new();
-        for (spec, is_cycle) in cycles
+        let mut rivals = [None; RIVALS_MAX];
+        for ((spec, is_cycle), slot) in cycles
             .iter()
             .map(|s| (s, true))
             .chain(pools.iter().map(|s| (s, false)))
+            .zip(rivals.iter_mut())
         {
             let tips = match spec["pays"].as_str() {
                 Some("tip") => true,
@@ -124,7 +126,7 @@ impl Rivals {
                 0 => 1.0 / (latency.1 + 1) as f64,
                 _ => 0.0,
             };
-            rivals.push(Rival {
+            *slot = Some(Rival {
                 kind: match is_cycle {
                     true => Kind::Cycle {
                         max_legs: spec["max_legs"]
@@ -171,6 +173,30 @@ impl Rivals {
 }
 
 impl Bidding for Rivals {
+    /// The rivals in `MTX_REGIME`; without it, or with one that doesn't
+    /// parse, the bot stays out of the session.
+    fn of_session(session: &Session) -> Option<Self> {
+        let Some(regime) = session.var("MTX_REGIME") else {
+            log("the informed bot runs told the session's latent state (MTX_REGIME)");
+            return None;
+        };
+        match Rivals::from_regime(regime) {
+            Ok(rivals) => {
+                log(&format!("rivals: {rivals:?}"));
+                Some(rivals)
+            }
+            Err(why) => {
+                log(&format!("MTX_REGIME: {why}"));
+                None
+            }
+        }
+    }
+
+    /// It looks as deep as the research's detector did.
+    fn max_legs(&self) -> usize {
+        LEGS_MAX
+    }
+
     fn tip(&self, found: &Opportunity) -> Option<u64> {
         let profit_sol = found.profit_sol();
         assert!(profit_sol > 0.0, "a cycle that profits");
@@ -178,6 +204,7 @@ impl Bidding for Rivals {
         let mut bars: Vec<(f64, f64)> = self
             .rivals
             .iter()
+            .flatten()
             .filter(|r| r.reaches > 0.0)
             .filter_map(|r| Some((Self::bar_sol(r, found)?, r.reaches)))
             .collect();
@@ -203,34 +230,8 @@ impl Bidding for Rivals {
     }
 }
 
-pub struct Informed {
-    backrunner: Backrunner,
-    rivals: Rivals,
-}
-
-impl Default for Informed {
-    fn default() -> Self {
-        Self {
-            backrunner: Backrunner::new(LEGS_MAX),
-            rivals: Rivals::default(),
-        }
-    }
-}
-
-impl LegacyStrategy for Informed {
-    fn start(&mut self, session: &Session) -> BotResult {
-        let regime = session
-            .var("MTX_REGIME")
-            .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
-        self.rivals = Rivals::from_regime(regime)?;
-        log(&format!("rivals: {:?}", self.rivals));
-        self.backrunner.start(session)
-    }
-
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        self.backrunner.step(market, orders, &self.rivals)
-    }
-}
+/// The informed bot: the backrunner, bidding against the session's rivals.
+pub type Informed = Backrun<Rivals>;
 
 #[cfg(target_arch = "wasm32")]
 mtx_kit::export!(Informed);
@@ -249,13 +250,14 @@ mod tests {
             ], "pool_searchers": [], "flow_scale": 1.0}"#,
         )
         .unwrap();
-        assert_eq!(rivals.rivals.len(), 3);
-        assert_eq!(rivals.rivals[0].reaches, 0.5);
-        assert_eq!(rivals.rivals[1].reaches, 1.0);
-        assert!(!rivals.rivals[1].tips, "a priority fee is a bid too");
-        assert_eq!(rivals.rivals[2].reaches, 0.0);
-        assert_eq!(rivals.rivals[0].kind, Kind::Cycle { max_legs: 2 });
-        assert_eq!(rivals.rivals[2].kind, Kind::Cycle { max_legs: 3 });
+        let listed: Vec<Rival> = rivals.rivals.iter().flatten().copied().collect();
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0].reaches, 0.5);
+        assert_eq!(listed[1].reaches, 1.0);
+        assert!(!listed[1].tips, "a priority fee is a bid too");
+        assert_eq!(listed[2].reaches, 0.0);
+        assert_eq!(listed[0].kind, Kind::Cycle { max_legs: 2 });
+        assert_eq!(listed[2].kind, Kind::Cycle { max_legs: 3 });
         assert!(Rivals::from_regime("{}").is_err());
         assert!(
             Rivals::from_regime(
