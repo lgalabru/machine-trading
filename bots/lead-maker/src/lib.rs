@@ -48,6 +48,9 @@ const FLOW_THRESHOLD_PPM: i64 = 600_000;
 const FLOW_VOLUME_MIN_UNITS: f64 = 1.0;
 const FLOW_HOLD_SLOTS: u64 = 8;
 
+/// The perp it quotes, as the mandate's universe names it.
+pub const MARKET: &str = "phoenix:perp:SOL";
+
 /// The reference: Coinbase's SOL-USD book, as the runtime names it.
 pub const REFERENCE: &str = "coinbase:spot:SOL-USD";
 
@@ -62,7 +65,7 @@ pub const LEAD_PPM: i64 = 100;
 pub const LEAD_HOLD_SLOTS: u64 = 3;
 
 mtx_kit::watches! {
-    /// The main market, its trades since the last step, and the reference
+    /// The perp, its trades since the last step, and the reference
     /// exchange's book.
     pub struct Watched, sources WatchedSources {
         perp: Perp,
@@ -81,7 +84,7 @@ pub struct LeadMaker {
     requote: Requote,
     flow: Guard,
     /// Whether the session has the reference: without it, its watch reads
-    /// the main market, which isn't a reference.
+    /// the perp, which isn't a reference.
     has_reference: bool,
     lead: Lead,
     leading: Guard,
@@ -129,18 +132,14 @@ fn flow_guard(volume_min: Size) -> Guard {
 impl Strategy for LeadMaker {
     type Watch = Watched;
 
-    fn watch(&self, session: &Session) -> WatchedSources {
-        WatchedSources {
-            perp: session.main(),
-            tape: session.main(),
-            reference: session.venue(REFERENCE).unwrap_or(session.main()),
-        }
-    }
-
-    fn start(&mut self, session: &Session) {
-        self.sizing = sizing(session.limits.cap);
-        self.flow = flow_guard(session.units(FLOW_VOLUME_MIN_UNITS));
-        self.has_reference = session.venue(REFERENCE).is_some();
+    /// The perp it quotes, Phoenix's SOL, and the reference if the session
+    /// lists it: without one it quotes as the flow maker.
+    fn start(&mut self, session: &Session) -> Result<WatchedSources, Unresolved> {
+        let sol = session.perp(MARKET)?;
+        let reference = session.market(REFERENCE).ok();
+        self.sizing = sizing(sol.cap);
+        self.flow = flow_guard(sol.units(FLOW_VOLUME_MIN_UNITS));
+        self.has_reference = reference.is_some();
         log(&format!(
             "quoting off the book, minding the takers and {REFERENCE} ({}): cap {}, pull on \
              a {LEAD_PPM} ppm move over {LEAD_WINDOW_SLOTS} slots, for {LEAD_HOLD_SLOTS}",
@@ -149,8 +148,15 @@ impl Strategy for LeadMaker {
             } else {
                 "not in the session"
             },
-            session.scale.show(self.sizing.cap),
+            sol.show(self.sizing.cap),
         ));
+        Ok(WatchedSources {
+            perp: sol.id,
+            tape: sol.id,
+            // Without the reference its watch reads the perp, and
+            // `has_reference` keeps it from being taken for one.
+            reference: reference.map_or(sol.id, |reference| reference.id),
+        })
     }
 
     fn step(&mut self, now: &Now, watched: &Watched, orders: &mut Orders) {
@@ -186,7 +192,7 @@ impl Strategy for LeadMaker {
             .without(by_lead);
         let quotes = quotes(targets, perp.position, self.sizing);
         if self.requote.due(now.slot, quotes) {
-            place(orders, quotes);
+            place(orders, perp, quotes);
         }
     }
 

@@ -25,7 +25,7 @@ const LIMIT_BAND: Bps = pct(5);
 /// A price per compute unit well over the spike's floor.
 const OVER_THE_FLOOR: u64 = 400_000;
 
-/// The probe: its order size in the session's lots.
+/// The probe: its order size in the perp's lots.
 #[derive(Clone, Copy, Default)]
 struct Probe {
     size: Size,
@@ -34,12 +34,15 @@ struct Probe {
 impl Strategy for Probe {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) {
+    // The task's own perp: a probe, run on whichever perp its check names.
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        let perp = session.task_market();
         log(&format!(
             "applies tx options {}, fee reports {}",
             session.applies_tx_options, session.reports.fees
         ));
-        self.size = session.units(SIZE_UNITS);
+        self.size = perp.units(SIZE_UNITS);
+        Ok(perp.id)
     }
 
     fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
@@ -71,7 +74,7 @@ impl Probe {
         match now.step {
             // As sent: no price, the kit's limit.
             1 => {
-                orders.buy(size, buy);
+                orders.on(here).buy(size, buy);
             }
             // A price, and a limit from the simulation.
             2 => {
@@ -145,7 +148,7 @@ impl Probe {
             // In the spike: the cheap one waits and expires, the one over the
             // floor lands.
             22 => {
-                orders.buy(size, buy);
+                orders.on(here).buy(size, buy);
                 let over = TxOptions {
                     cu_price: Some(OVER_THE_FLOOR),
                     cu_limit: Some(400_000),
@@ -164,7 +167,7 @@ impl Probe {
             }
             // The last step's bundled raw send still goes.
             _ if now.is_last() => {
-                orders.target(Position::FLAT);
+                orders.on(here).target(Position::FLAT);
                 send_own_usdc_account(
                     orders,
                     TxOptions {

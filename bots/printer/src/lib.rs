@@ -13,22 +13,27 @@ use mtx_kit::prelude::*;
 struct Printer;
 
 impl Strategy for Printer {
-    // What it watches: the session's main market, a perp.
+    // What it watches: one perp.
     type Watch = Perp;
 
-    /// Once, before the first step: what doesn't change in the session.
-    fn start(&mut self, session: &Session) {
-        let scale = session.scale;
+    /// Once, before the first step: which market it watches, and what
+    /// doesn't change in the session.
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        // The task's own market: the printer runs on any task, to show what
+        // it is. A strategy written for one market names it instead
+        // (`session.perp("phoenix:perp:SPCX")?`).
+        let perp = session.task_market();
         println!(
             "{} for {} steps, from slot {} to {}",
-            session.symbol, session.steps, session.start_slot, session.end_slot
+            perp.symbol, session.steps, session.start_slot, session.end_slot
         );
         println!(
             "the mark starts at {}; I may hold up to {} {} either way",
-            scale.show_price(session.start_mark),
-            scale.show(session.limits.cap),
-            session.symbol
+            perp.show_price(perp.mark_at_start()?),
+            perp.show(perp.cap),
+            perp.symbol
         );
+        Ok(perp.id)
     }
 
     /// Every step: what it watches, as it is now, and empty orders.

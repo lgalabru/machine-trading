@@ -29,6 +29,9 @@ use mtx_kit::{
     prelude::*,
 };
 
+/// The perp it quotes, as the mandate's universe names it.
+const MARKET: &str = "phoenix:perp:SOL";
+
 /// The momentum window, in steps (2 slots each: about 2.4 s).
 const MOMENTUM_STEPS: usize = 3;
 
@@ -61,7 +64,7 @@ const GUARD_VOLUME_MIN_UNITS: f64 = 1.0;
 const GUARD_HOLD_SLOTS: u64 = 8;
 
 mtx_kit::watches! {
-    /// The main market, and its trades since the last step.
+    /// The perp, and its trades since the last step.
     pub struct Booked, sources BookedSources {
         perp: Perp,
         tape: Tape,
@@ -112,23 +115,22 @@ fn guard(volume_min: Size) -> Guard {
 impl Strategy for FlowMaker {
     type Watch = Booked;
 
-    fn watch(&self, session: &Session) -> BookedSources {
-        BookedSources {
-            perp: session.main(),
-            tape: session.main(),
-        }
-    }
-
-    fn start(&mut self, session: &Session) {
-        self.sizing = sizing(session.limits.cap);
-        self.guard = guard(session.units(GUARD_VOLUME_MIN_UNITS));
+    /// The perp it quotes, Phoenix's SOL: its book and its trades.
+    fn start(&mut self, session: &Session) -> Result<BookedSources, Unresolved> {
+        let sol = session.perp(MARKET)?;
+        self.sizing = sizing(sol.cap);
+        self.guard = guard(sol.units(GUARD_VOLUME_MIN_UNITS));
         log(&format!(
             "quoting off the book, minding the takers: cap {}, size {}, pull past \
              {GUARD_THRESHOLD_PPM} ppm of {GUARD_VOLUME_MIN_UNITS} unit over \
              {FLOW_WINDOW_SLOTS} slots, for {GUARD_HOLD_SLOTS}",
-            session.scale.show(self.sizing.cap),
-            session.scale.show(self.sizing.size),
+            sol.show(self.sizing.cap),
+            sol.show(self.sizing.size),
         ));
+        Ok(BookedSources {
+            perp: sol.id,
+            tape: sol.id,
+        })
     }
 
     fn step(&mut self, now: &Now, booked: &Booked, orders: &mut Orders) {
@@ -165,7 +167,7 @@ impl Strategy for FlowMaker {
         let targets = touch_targets(&view, &TouchConfig::default()).without(pull);
         let quotes = quotes(targets, perp.position, self.sizing);
         if self.requote.due(now.slot, quotes) {
-            place(orders, quotes);
+            place(orders, perp, quotes);
         }
     }
 

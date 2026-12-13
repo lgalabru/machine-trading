@@ -38,11 +38,13 @@ struct Probe;
 impl Strategy for Probe {
     type Watch = ();
 
-    fn start(&mut self, session: &Session) {
+    // Raw transactions only: it watches nothing, so it names no market.
+    fn start(&mut self, session: &Session) -> Result<(), Unresolved> {
         log(&format!(
             "programs {:?}",
             session.var("MTX_RAW_PROGRAMS").unwrap_or_default()
         ));
+        Ok(())
     }
 
     fn step(&mut self, now: &Now, _: &(), orders: &mut Orders) {

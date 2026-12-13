@@ -18,6 +18,12 @@ struct Dust {
 impl Strategy for Dust {
     type Watch = Perp;
 
+    // The task's own perp: a check's bot, run on whichever perp its check
+    // names.
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        Ok(session.task_market().id)
+    }
+
     fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
         let one = Price::new(1).expect("one tick is in range");
         let two = Price::new(2).expect("two ticks are in range");

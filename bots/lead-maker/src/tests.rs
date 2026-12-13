@@ -7,8 +7,8 @@ use super::*;
 /// Phoenix's SOL.
 const CAP: f64 = 0.1;
 
-/// The main market's name in the session.
-const MAIN: &str = "phoenix:perp:SOL";
+/// The perp's name in the session.
+const MAIN: &str = MARKET;
 
 fn session(with_reference: bool) -> mtx_kit::Session {
     let venue = |id: &str, kind| mtx_kit::VenueInfo {

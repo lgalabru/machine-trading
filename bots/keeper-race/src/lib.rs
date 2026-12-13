@@ -22,8 +22,12 @@ struct BuyAndCut {
 impl Strategy for BuyAndCut {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) {
-        self.start = session.start_mark;
+    // The task's own perp: a smoke bot, run on whichever perp its check
+    // names.
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        let perp = session.task_market();
+        self.start = perp.mark_at_start()?;
+        Ok(perp.id)
     }
 
     fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
@@ -31,9 +35,9 @@ impl Strategy for BuyAndCut {
             return;
         }
         if perp.flat() && perp.mark.below(self.start, DIP) {
-            orders.target(perp.cap.half());
+            orders.on(perp).target(perp.cap.half());
         } else if perp.long() && perp.mark.below(self.start, CUT) {
-            orders.target(perp.cap.div_floor(8));
+            orders.on(perp).target(perp.cap.div_floor(8));
             self.cut = true;
         }
     }

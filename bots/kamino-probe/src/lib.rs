@@ -49,20 +49,20 @@ mtx_kit::watches! {
 impl Strategy for Probe {
     type Watch = Inputs;
 
-    fn start(&mut self, session: &Session) {
+    /// The session's reserves, whatever they are named: a probe, run on
+    /// whichever lending session its check names. A session without two
+    /// watches the task's own market, which is no reserve: its readings
+    /// fail and the probe does nothing.
+    fn start(&mut self, session: &Session) -> Result<InputsSources, Unresolved> {
         self.authority = session.authority;
         let lending = session.venues.iter().filter(|v| v.kind == VenueKind::Lending);
         for (slot, venue) in self.reserves.iter_mut().zip(lending) {
             *slot = Some(venue.id);
         }
         log(&format!("reserves: {}", self.reserves.iter().flatten().count()));
-    }
-
-    /// A session without two reserves watches the own venue, which is no
-    /// reserve: its readings fail and the probe does nothing.
-    fn watch(&self, _session: &Session) -> InputsSources {
-        let [collateral, debt] = self.reserves.map(|r| r.unwrap_or(VenueId::OWN));
-        InputsSources { collateral, debt, obligations: MarketSource::Of(collateral) }
+        let own = session.task_market().id;
+        let [collateral, debt] = self.reserves.map(|r| r.unwrap_or(own));
+        Ok(InputsSources { collateral, debt, obligations: MarketSource::Of(collateral) })
     }
 
     fn step(&mut self, now: &Now, feeds: &Inputs, orders: &mut Orders) {
