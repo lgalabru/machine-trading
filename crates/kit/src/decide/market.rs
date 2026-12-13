@@ -584,9 +584,11 @@ pub struct Session {
 }
 
 impl Session {
-    /// The market the mandate's universe names `name`
-    /// (`phoenix:perp:SOL`, `kamino:money-market:SOL`), or why the session
-    /// has none: a strategy names what it trades, and a session without it
+    /// The market named `name` (`phoenix:perp:SOL`,
+    /// `kamino:money-market:SOL`, `orca:amm:<pool address>`), as the session
+    /// lists the universe's markets: the universe's own id, or, where it
+    /// admits several with a wildcard (`orca:amm:*`), each one's id with its
+    /// address. Or why the session has none: a strategy names what it trades, and a session without it
     /// is refused before the first step.
     pub fn market(&self, name: &str) -> Result<&VenueInfo, Unresolved> {
         self.venues
@@ -702,7 +704,8 @@ impl std::error::Error for Unresolved {}
 #[derive(Debug, Clone, PartialEq)]
 pub struct VenueInfo {
     pub id: VenueId,
-    /// As the mandate's universe writes it (`phoenix:perp:SPCX`).
+    /// As the session lists it: the universe's id (`phoenix:perp:SPCX`),
+    /// or a wildcard's match with its address (`orca:amm:<address>`).
     pub name: String,
     pub kind: VenueKind,
     /// What it trades, as the venue names it (`SPCX`): the third part of
