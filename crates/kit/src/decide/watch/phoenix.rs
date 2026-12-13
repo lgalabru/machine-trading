@@ -52,18 +52,16 @@ fn venue_address_and_symbol(
 
 #[cfg(feature = "venue")]
 mod traders {
-    use phoenix_rise::accounts::{
-        active_trader_buffer::ActiveTraderBuffer,
-        global_trader_index::GlobalTraderIndex,
-        orderbook::{NodePointer, TraderPositionId},
-        trader::Trader,
-    };
+    use phoenix_rise::accounts::trader::Trader;
     use solana_pubkey::Pubkey;
 
     use super::venue_address_and_symbol;
-    use crate::decide::{
-        Address, Feed, FeedError, Reader, SignedLots, Ticks, VenueId, feeds::TransactionInfo,
-        window::Window,
+    use crate::{
+        decide::{
+            Address, Feed, FeedError, Reader, SignedLots, Ticks, VenueId, feeds::TransactionInfo,
+            window::Window,
+        },
+        venue::ActiveTraders,
     };
 
     /// The most transactions a [`PhoenixTraders`] reads: each is one host
@@ -176,17 +174,15 @@ mod traders {
             let transactions = recent_transactions::<N>(reader, &market)?;
             let index_data = owned_accounts(reader, &config.index)?;
             let buffer_data = owned_accounts(reader, &config.buffer)?;
-            let index =
-                GlobalTraderIndex::try_from_account_buffers(index_data.iter().map(Vec::as_slice))
-                    .map_err(|_| FeedError::Undecodable)?;
-            let buffer =
-                ActiveTraderBuffer::try_from_account_buffers(buffer_data.iter().map(Vec::as_slice))
-                    .map_err(|_| FeedError::Undecodable)?;
-            let mut list = signers(&transactions, &index);
+            let (index, buffer): (Vec<&[u8]>, Vec<&[u8]>) = (
+                index_data.iter().map(Vec::as_slice).collect(),
+                buffer_data.iter().map(Vec::as_slice).collect(),
+            );
+            let active =
+                ActiveTraders::decode(&index, &buffer).map_err(|_| FeedError::Undecodable)?;
+            let mut list = signers(&transactions, &active);
             let live = |trader: &Address| {
-                let node = index.index(&Pubkey::new_from_array(trader.0))?;
-                let id = TraderPositionId::new(NodePointer::new(node), config.asset_id);
-                let held = buffer.get_position(&id)?.position;
+                let held = active.position(&Pubkey::new_from_array(trader.0), config.asset_id)?;
                 Some(position(
                     held.base_lot_position.as_inner(),
                     held.virtual_quote_lot_position.as_inner(),
@@ -227,10 +223,7 @@ mod traders {
     /// Each fee payer once, newest first, with the oldest slot it appears
     /// at and the trader account its transactions named: the first of their
     /// keys in Phoenix's trader index (a subaccount as well as the main one).
-    fn signers(
-        transactions: &[TransactionInfo],
-        index: &GlobalTraderIndex<'_>,
-    ) -> Vec<PhoenixTrader> {
+    fn signers(transactions: &[TransactionInfo], active: &ActiveTraders<'_>) -> Vec<PhoenixTrader> {
         let mut signers: Vec<PhoenixTrader> = Vec::new();
         for transaction in transactions {
             let Some(authority) = transaction.payer() else {
@@ -240,7 +233,7 @@ mod traders {
                 .keys
                 .iter()
                 .copied()
-                .find(|key| index.contains(&Pubkey::new_from_array(key.0)));
+                .find(|key| active.contains(&Pubkey::new_from_array(key.0)));
             match signers
                 .iter_mut()
                 .find(|known| known.authority == authority)
