@@ -65,6 +65,7 @@ mod edge;
 mod feeds;
 mod host;
 mod market;
+pub(crate) mod metadata;
 mod raw;
 mod rpc;
 mod sheet;
@@ -157,6 +158,13 @@ struct Started<S: Strategy> {
     /// The session as `start` saw it: what watches resolve venues against.
     session: Session,
     sources: <S::Watch as Watch>::Sources,
+    /// The step's market, refilled in place every step rather than built
+    /// anew ([`host::Edge::fill`]), and the host's names for it. Boxed: it
+    /// is tens of kilobytes.
+    snapshot: Box<Snapshot>,
+    names: host::Names,
+    /// The step's intents, emptied in place every step for the same reason.
+    intents: Box<Intents>,
 }
 
 impl<S: Strategy> Driver<S> {
@@ -202,6 +210,9 @@ impl<S: Strategy> Driver<S> {
             edge,
             session,
             sources,
+            snapshot: Box::default(),
+            names: host::Names::default(),
+            intents: Box::new(Intents::for_snapshot(&Snapshot::default())),
         });
         Ok(())
     }
@@ -212,23 +223,26 @@ impl<S: Strategy> Driver<S> {
     pub fn step(&mut self, market: &crate::Market, orders: &mut HostOrders) -> BotResult {
         let started = self
             .started
-            .as_ref()
+            .as_mut()
             .ok_or("a step before the session started")?;
-        let (snapshot, names) = started.edge.market(market)?;
+        started
+            .edge
+            .fill(market, &mut started.snapshot, &mut started.names)?;
+        let (snapshot, names, sheet) = (&*started.snapshot, &started.names, &mut *started.intents);
         let mut host = rpc::RpcHost;
         let mut reader =
-            Reader::new(&mut host, &started.session, snapshot.clock.slot).with_snapshot(&snapshot);
+            Reader::new(&mut host, &started.session, snapshot.clock.slot).with_snapshot(snapshot);
         let watched = <S::Watch as Watch>::read(&started.sources, &mut reader)
             .map_err(|why| format!("the strategy's watch wasn't read: {why}"))?;
-        let mut sheet = Intents::for_snapshot(&snapshot);
+        sheet.reset(snapshot);
         let mut strategy = self.strategy;
-        strategy.step(&snapshot.now(), &watched, &mut sheet);
+        strategy.step(&snapshot.now(), &watched, sheet);
         assert!(
             strategy.holds(),
             "a strategy keeps what must hold after every step"
         );
         self.strategy = strategy;
-        started.edge.write(&sheet, &names, orders);
+        started.edge.write(sheet, names, orders);
         Ok(())
     }
 

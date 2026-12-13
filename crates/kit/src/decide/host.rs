@@ -56,6 +56,21 @@ impl Edge {
         } else {
             session.venues.clone()
         };
+        // Every perp's entry in the metadata at once: it lists every market
+        // the venue has, and reading it whole was most of a start's cost.
+        let perps: Vec<String> = listed
+            .iter()
+            .filter(|venue| venue.kind == InterfaceKind::Perp)
+            .map(|venue| symbol_of(&venue.id).unwrap_or(&session.symbol).to_string())
+            .collect();
+        let perps: Vec<&str> = perps.iter().map(String::as_str).collect();
+        let entries = super::metadata::markets(&session.venue, &perps);
+        let entry = |symbol: &str| {
+            perps
+                .iter()
+                .position(|perp| *perp == symbol)
+                .and_then(|place| entries[place])
+        };
         let mut venues = Vec::with_capacity(listed.len());
         let mut infos = Vec::with_capacity(listed.len());
         for (index, listed) in listed.into_iter().enumerate() {
@@ -64,7 +79,7 @@ impl Edge {
             let name = listed.id;
             let scale = match (index, own) {
                 (0, Some(scale)) => scale,
-                _ => venue_scale(session, &name, listed.kind),
+                _ => venue_scale(&entry, session, &name, listed.kind),
             };
             let cap = if index == 0 {
                 session.cap
@@ -120,62 +135,80 @@ impl Edge {
         Ok((Edge { venues }, exact))
     }
 
-    /// The market in exact units, and the names the sheet's lines refer to.
+    /// The market in exact units, and the names the sheet's lines refer to:
+    /// [`Edge::fill`] into a new snapshot, for tests and the last step.
     pub(crate) fn market(&self, market: &crate::Market) -> Result<(Snapshot, Names), EdgeError> {
+        let mut exact = Snapshot::default();
+        let mut names = Names::default();
+        self.fill(market, &mut exact, &mut names)?;
+        Ok((exact, names))
+    }
+
+    /// The market in exact units, written over `exact` and `names` in place:
+    /// every field is set, and every window cleared and refilled without
+    /// rewriting its capacity. A snapshot is tens of kilobytes of fixed
+    /// capacity, and building a new one every step was most of a step's
+    /// cost in a component (`Snapshot::default` alone, 124K of 257K fuel on
+    /// 2026-12-13).
+    pub(crate) fn fill(
+        &self,
+        market: &crate::Market,
+        exact: &mut Snapshot,
+        names: &mut Names,
+    ) -> Result<(), EdgeError> {
         let own = &self.venues[0].scale;
-        let mut names = Names {
-            liquidity: vec![Vec::new(); self.venues.len()],
-            ..Names::default()
+        names.rfqs.clear();
+        names.liquidity.resize_with(self.venues.len(), Vec::new);
+        names.liquidity.iter_mut().for_each(Vec::clear);
+        exact.clock = Clock {
+            step: market.k,
+            steps_left: market.steps_left,
+            slot: market.slot,
         };
-        let mut exact = Snapshot {
-            clock: Clock {
-                step: market.k,
-                steps_left: market.steps_left,
-                slot: market.slot,
-            },
-            prices: Prices {
-                mark: own.ticks(market.mark)?,
-                oracle: own.ticks(market.oracle)?,
-                index: own.ticks(market.index)?,
-                best_bid: market.best_bid.map(|price| own.ticks(price)).transpose()?,
-                best_ask: market.best_ask.map(|price| own.ticks(price)).transpose()?,
-                mark_precise: own.fine_price(market.mark)?,
-                oracle_precise: own.fine_price(market.oracle)?,
-                index_precise: own.fine_price(market.index)?,
-            },
-            account: Account {
-                position: own.position(market.position.size)?,
-                // What rests counts against the cap: rounded up.
-                resting_bids: own.lots(market.resting_bids, Rounding::Up)?,
-                resting_asks: own.lots(market.resting_asks, Rounding::Up)?,
-                pnl: own.signed_atoms(market.pnl)?,
-                peak_pnl: own.signed_atoms(market.peak_pnl)?,
-                // What was lost counts against the limit: rounded up.
-                drawdown: own.atoms(market.drawdown, Rounding::Up)?,
-            },
-            limits: limits(own, market.cap, market.max_drawdown)?,
-            unix_timestamp: market.unix_timestamp,
-            pending: Window::of(market.pending.iter().copied()),
-            scale: *own,
-            ..Snapshot::default()
+        exact.prices = Prices {
+            mark: own.ticks(market.mark)?,
+            oracle: own.ticks(market.oracle)?,
+            index: own.ticks(market.index)?,
+            best_bid: market.best_bid.map(|price| own.ticks(price)).transpose()?,
+            best_ask: market.best_ask.map(|price| own.ticks(price)).transpose()?,
+            mark_precise: own.fine_price(market.mark)?,
+            oracle_precise: own.fine_price(market.oracle)?,
+            index_precise: own.fine_price(market.index)?,
         };
-        self.venue_views(market, &mut exact, &mut names)?;
-        exact.fills = Window::of(
-            market
-                .fills
-                .iter()
-                .filter_map(|fill| self.fill(fill).transpose())
-                .collect::<Result<Vec<_>, _>>()?,
-        );
-        exact.sends = Window::of(market.sends.iter().map(|send| self.send(send)));
-        exact.rfqs = self.rfqs(market, &mut names)?;
+        exact.account = Account {
+            position: own.position(market.position.size)?,
+            // What rests counts against the cap: rounded up.
+            resting_bids: own.lots(market.resting_bids, Rounding::Up)?,
+            resting_asks: own.lots(market.resting_asks, Rounding::Up)?,
+            pnl: own.signed_atoms(market.pnl)?,
+            peak_pnl: own.signed_atoms(market.peak_pnl)?,
+            // What was lost counts against the limit: rounded up.
+            drawdown: own.atoms(market.drawdown, Rounding::Up)?,
+        };
+        exact.limits = limits(own, market.cap, market.max_drawdown)?;
+        exact.unix_timestamp = market.unix_timestamp;
+        exact.pending.clear();
+        exact.pending.extend(market.pending.iter().copied());
+        exact.scale = *own;
+        self.venue_views(market, exact, names)?;
+        exact.fills.clear();
+        for fill in &market.fills {
+            if let Some(fill) = self.fill_of(fill)? {
+                exact.fills.push(fill);
+            }
+        }
+        exact.sends.clear();
+        exact
+            .sends
+            .extend(market.sends.iter().map(|send| self.send(send)));
+        self.rfqs(market, names, &mut exact.rfqs)?;
         exact.fees = market.fees.as_ref().map(fees);
         exact.trigger = market
             .trigger
             .as_ref()
             .map(|trigger| self.trigger(trigger))
             .transpose()?;
-        Ok((exact, names))
+        Ok(())
     }
 
     /// Each venue's view, and its trades on the tape.
@@ -185,8 +218,8 @@ impl Edge {
         exact: &mut Snapshot,
         names: &mut Names,
     ) -> Result<(), EdgeError> {
-        let mut views = Vec::with_capacity(self.venues.len());
-        let mut tape = Vec::new();
+        exact.venues.clear();
+        exact.tape.clear();
         for (index, venue) in self.venues.iter().enumerate() {
             let id = VenueId::new(index).expect("the edge keeps at most VENUES_MAX venues");
             let host = market.venues.iter().find(|view| view.id == venue.name);
@@ -204,12 +237,11 @@ impl Edge {
                 .into_iter()
                 .flatten()
             {
-                tape.push(trade_of(id, &venue.scale, trade)?);
+                let trade = trade_of(id, &venue.scale, trade)?;
+                exact.tape.push(trade);
             }
-            views.push(view);
+            exact.venues.push(view);
         }
-        exact.venues = Window::of(views);
-        exact.tape = Window::of(tape);
         Ok(())
     }
 
@@ -278,7 +310,7 @@ impl Edge {
         })
     }
 
-    fn fill(&self, fill: &crate::OwnFill) -> Result<Option<Fill>, EdgeError> {
+    fn fill_of(&self, fill: &crate::OwnFill) -> Result<Option<Fill>, EdgeError> {
         let Some(id) = self.id(&fill.venue) else {
             return Ok(None);
         };
@@ -326,8 +358,9 @@ impl Edge {
         &self,
         market: &crate::Market,
         names: &mut Names,
-    ) -> Result<Window<Rfq, { super::market::RFQS_MAX }>, EdgeError> {
-        let mut rfqs = Vec::new();
+        rfqs: &mut Window<Rfq, { super::market::RFQS_MAX }>,
+    ) -> Result<(), EdgeError> {
+        rfqs.clear();
         for rfq in market.rfqs.iter().take(super::market::RFQS_MAX) {
             // A request board (`rfq:<symbol>`) isn't one of the session's
             // venues: a request is for the market of its symbol, in that
@@ -347,7 +380,7 @@ impl Edge {
                 deadline_slot: rfq.deadline_slot,
             });
         }
-        Ok(Window::of(rfqs))
+        Ok(())
     }
 
     fn trigger(&self, trigger: &mtx_core::turns::Trigger) -> Result<Trigger, EdgeError> {
@@ -683,16 +716,20 @@ fn symbol_of(name: &str) -> Option<&str> {
 
 /// A venue's units: a perp's from the venue's metadata when it publishes
 /// them, everything else in the pools' units.
-fn venue_scale(session: &crate::Session, name: &str, kind: InterfaceKind) -> Scale {
-    match (kind, symbol_of(name)) {
-        (InterfaceKind::Perp, Some(symbol)) => {
-            Scale::phoenix(&session.venue, symbol).unwrap_or(Scale::POOL)
-        }
-        (InterfaceKind::Perp, None) => {
-            Scale::phoenix(&session.venue, &session.symbol).unwrap_or(Scale::POOL)
-        }
-        _ => Scale::POOL,
-    }
+fn venue_scale<'a>(
+    entry: &impl Fn(&str) -> Option<super::metadata::Market<'a>>,
+    session: &crate::Session,
+    name: &str,
+    kind: InterfaceKind,
+) -> Scale {
+    let symbol = match (kind, symbol_of(name)) {
+        (InterfaceKind::Perp, Some(symbol)) => symbol,
+        (InterfaceKind::Perp, None) => session.symbol.as_str(),
+        _ => return Scale::POOL,
+    };
+    entry(symbol)
+        .and_then(|market| Scale::of_phoenix(&market).ok())
+        .unwrap_or(Scale::POOL)
 }
 
 /// The mandate's cap on a venue, as its audit holds that instrument:

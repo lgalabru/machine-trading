@@ -232,13 +232,12 @@ mod traders {
     }
 
     fn market_config(metadata: &str, symbol: &str) -> Result<MarketConfig, FeedError> {
-        let venue =
-            crate::venue::PhoenixVenue::from_json(metadata).map_err(|_| FeedError::Undecodable)?;
-        let market = venue.market(symbol).map_err(|_| FeedError::Undecodable)?;
-        let addresses = |keys: &[String]| -> Result<Vec<Address>, FeedError> {
+        let market = crate::decide::metadata::markets(metadata, &[symbol])[0]
+            .ok_or(FeedError::Undecodable)?;
+        let addresses = |keys: &[&str]| -> Result<Vec<Address>, FeedError> {
             keys.iter().map(|key| Address::from_base58(key)).collect()
         };
-        let keys = &venue.exchange().keys;
+        let keys = &crate::decide::metadata::keys(metadata).ok_or(FeedError::Undecodable)?;
         Ok(MarketConfig {
             asset_id: market.asset_id,
             tick_size: market.tick_size,

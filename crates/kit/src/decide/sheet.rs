@@ -334,10 +334,12 @@ pub struct Intents {
 /// "A refused line leaves the sheet as it was" means this.
 impl PartialEq for Intents {
     fn eq(&self, other: &Self) -> bool {
-        self.lines == other.lines
-            && self.len == other.len
-            && self.raws == other.raws
+        // Only the lines and raw transactions in use: a reused sheet keeps
+        // stale ones past them ([`Intents::reset`]).
+        self.len == other.len
+            && self.lines[..self.len] == other.lines[..other.len]
             && self.raws_len == other.raws_len
+            && self.raws[..self.raws_len] == other.raws[..other.raws_len]
             && self.ledgers == other.ledgers
             && self.marks == other.marks
             && self.volumes == other.volumes
@@ -363,42 +365,57 @@ struct Group {
 impl Intents {
     /// An empty sheet for `market`.
     pub fn for_snapshot(market: &Snapshot) -> Intents {
-        let mut ledgers = [None; VENUES_MAX];
-        let mut marks = [None; VENUES_MAX];
-        let mut volumes = [0u128; VENUES_MAX];
-        let mut pool_units = [false; VENUES_MAX];
+        let mut intents = Intents {
+            lines: [None; LINES_MAX],
+            len: 0,
+            raws: [None; RAW_MAX],
+            raws_len: 0,
+            ledgers: [None; VENUES_MAX],
+            marks: [None; VENUES_MAX],
+            volumes: [0; VENUES_MAX],
+            pool_units: [false; VENUES_MAX],
+            next_group: 1,
+            group: None,
+            refusals: Window::new(),
+        };
+        intents.reset(market);
+        intents
+    }
+
+    /// Empty the sheet for `market`, in place: what a driver does every
+    /// step instead of building a new one, which would write every line's
+    /// and raw transaction's slot again. Lines past those in use are left
+    /// as they were and never read.
+    pub(crate) fn reset(&mut self, market: &Snapshot) {
+        self.len = 0;
+        self.raws_len = 0;
+        self.next_group = 1;
+        self.group = None;
+        self.refusals.clear();
+        self.ledgers = [None; VENUES_MAX];
+        self.marks = [None; VENUES_MAX];
+        self.volumes = [0; VENUES_MAX];
+        self.pool_units = [false; VENUES_MAX];
         for view in market.venues.iter() {
-            pool_units[view.id.index()] = view.pool_units;
+            self.pool_units[view.id.index()] = view.pool_units;
         }
-        ledgers[0] = Some(Ledger::new(
+        self.ledgers[0] = Some(Ledger::new(
             market.limits.cap,
             market.account.position,
             market.account.resting_bids,
             market.account.resting_asks,
         ));
-        marks[0] = Some(market.prices.mark);
+        self.marks[0] = Some(market.prices.mark);
         for view in market.venues.iter().filter(|view| view.id != VenueId::OWN) {
             let position = view.position.unwrap_or_default();
-            ledgers[view.id.index()] =
+            self.ledgers[view.id.index()] =
                 Some(Ledger::new(view.cap, position, Size::ZERO, Size::ZERO));
-            marks[view.id.index()] = mid(view.best_bid, view.best_ask);
+            self.marks[view.id.index()] = mid(view.best_bid, view.best_ask);
         }
         for trade in market.tape.iter() {
-            volumes[trade.venue.index()] += trade.size.get() as u128;
+            self.volumes[trade.venue.index()] += trade.size.get() as u128;
         }
-        Intents {
-            lines: [None; LINES_MAX],
-            len: 0,
-            raws: [None; RAW_MAX],
-            raws_len: 0,
-            ledgers,
-            marks,
-            volumes,
-            pool_units,
-            next_group: 1,
-            group: None,
-            refusals: Window::new(),
-        }
+        assert!(self.is_empty(), "a reset sheet has no lines");
     }
 
     /// Intents on `market`, of what its kind allows: a [`PerpId`] or

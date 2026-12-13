@@ -88,7 +88,6 @@ pub enum Rounding {
 }
 
 /// Phoenix settles in USDC, whose smallest unit is a micro-USD.
-#[cfg(feature = "venue")]
 const MICRO_USD_PER_USD: f64 = 1_000_000.0;
 
 impl Scale {
@@ -129,21 +128,19 @@ impl Scale {
     /// The units of the Phoenix perp `symbol`, from the venue's metadata
     /// (its `/exchange` response): lots of `10^-base_lots_decimals` base
     /// units, its tick size, and micro-USD.
-    #[cfg(feature = "venue")]
     pub fn phoenix(exchange: &str, symbol: &str) -> Result<Scale, EdgeError> {
-        let venue =
-            crate::venue::PhoenixVenue::from_json(exchange).map_err(|_| EdgeError::NoScale)?;
-        let market = venue.market(symbol).map_err(|_| EdgeError::NoScale)?;
-        let lots_per_base = 10f64.powi(i32::from(market.base_lots_decimals));
-        let quote_per_tick = crate::venue::ticks_to_usd(market, 1);
-        Scale::new(lots_per_base, 1.0 / quote_per_tick, MICRO_USD_PER_USD)
+        let market = super::metadata::markets(exchange, &[symbol])[0].ok_or(EdgeError::NoScale)?;
+        Scale::of_phoenix(&market)
     }
 
-    /// Without the venue's decoding there is no metadata to read a scale
-    /// from: give one with [`Decided::with_scale`](super::Decided::with_scale).
-    #[cfg(not(feature = "venue"))]
-    pub fn phoenix(_exchange: &str, _symbol: &str) -> Result<Scale, EdgeError> {
-        Err(EdgeError::NoScale)
+    /// The units of a Phoenix perp, from its entry in the metadata.
+    pub(crate) fn of_phoenix(market: &super::metadata::Market<'_>) -> Result<Scale, EdgeError> {
+        let lots_per_base = 10f64.powi(i32::from(market.base_lots_decimals));
+        // `venue::ticks_to_usd` of one tick: the same arithmetic, without the
+        // venue feature's types.
+        let quote_per_tick =
+            market.tick_size as f64 * 10f64.powi(i32::from(market.base_lots_decimals) - 6);
+        Scale::new(lots_per_base, 1.0 / quote_per_tick, MICRO_USD_PER_USD)
     }
 
     /// Size in base units, for a log line.

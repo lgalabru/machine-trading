@@ -1260,3 +1260,76 @@ fn a_refused_line_is_recorded_and_a_group_refuses_without_question_marks() {
         "and its refusal is logged once"
     );
 }
+
+/// Where a step's time goes, natively: run with
+/// `cargo test -p mtx-kit --release --lib step_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn step_cost() {
+    use std::time::Instant;
+    const RUNS: u32 = 20_000;
+    let mut driver = Driver::with_scale(DipStep::default(), scale());
+    driver.start(&session()).unwrap();
+    let host = crate::Market {
+        mark: 100.0,
+        oracle: 100.0,
+        index: 100.0,
+        best_bid: Some(99.9),
+        best_ask: Some(100.1),
+        cap: 1.662,
+        ..crate::Market::default()
+    };
+    let started = driver.started.as_ref().unwrap();
+    let time = |label: &str, f: &mut dyn FnMut()| {
+        let begin = Instant::now();
+        for _ in 0..RUNS {
+            f();
+        }
+        eprintln!(
+            "{label:>12}: {:>7.0} ns",
+            begin.elapsed().as_nanos() as f64 / f64::from(RUNS)
+        );
+    };
+    time("default", &mut || {
+        std::hint::black_box(Snapshot::default());
+    });
+    let own = scale();
+    time("fine_price", &mut || {
+        std::hint::black_box(own.fine_price(std::hint::black_box(100.123)).unwrap());
+    });
+    time("ticks", &mut || {
+        std::hint::black_box(own.ticks(std::hint::black_box(100.123)).unwrap());
+    });
+    time("atoms", &mut || {
+        std::hint::black_box(own.signed_atoms(std::hint::black_box(100.123)).unwrap());
+    });
+    time("edge.market", &mut || {
+        std::hint::black_box(started.edge.market(std::hint::black_box(&host)).unwrap());
+    });
+    let (snapshot, names) = started.edge.market(&host).unwrap();
+    time("now", &mut || {
+        std::hint::black_box(std::hint::black_box(&snapshot).now());
+    });
+    time("intents", &mut || {
+        std::hint::black_box(Intents::for_snapshot(std::hint::black_box(&snapshot)));
+    });
+    time("watch", &mut || {
+        let mut host = rpc::RpcHost;
+        let mut reader =
+            Reader::new(&mut host, &started.session, snapshot.clock.slot).with_snapshot(&snapshot);
+        std::hint::black_box(<Perp as Watch>::read(&started.sources, &mut reader).unwrap());
+    });
+    let intents = Intents::for_snapshot(&snapshot);
+    time("write", &mut || {
+        let mut orders = crate::Orders::new();
+        started.edge.write(&intents, &names, &mut orders);
+        std::hint::black_box(orders);
+    });
+    time("step", &mut || {
+        let mut orders = crate::Orders::new();
+        driver
+            .step(std::hint::black_box(&host), &mut orders)
+            .unwrap();
+        std::hint::black_box(orders);
+    });
+}
