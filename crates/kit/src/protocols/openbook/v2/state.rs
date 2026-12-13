@@ -405,6 +405,18 @@ pub(crate) mod testing {
     /// One leaf to write: `(price lots, sequence key, base lots, owner, timestamp)`.
     pub(crate) type Leaf = (i64, u64, i64, Pubkey, u64);
 
+    /// [`book_side_bytes`], every leaf with `time_in_force` seconds from its
+    /// timestamp.
+    pub(crate) fn expiring_book_side_bytes(leaves: &[Leaf], time_in_force: u16) -> Vec<u8> {
+        let mut d = book_side_bytes(leaves);
+        let n = leaves.len();
+        for i in 0..n {
+            let at = NODES_OFFSET + (n - 1 + i) * NODE_SIZE;
+            put(&mut d, at + 2, &time_in_force.to_le_bytes());
+        }
+        d
+    }
+
     /// A book side whose leaves hang off a chain of inner nodes, in order.
     pub(crate) fn book_side_bytes(leaves: &[Leaf]) -> Vec<u8> {
         let mut d = vec![0u8; NODES_OFFSET + NODE_SIZE * MAX_NODES as usize];

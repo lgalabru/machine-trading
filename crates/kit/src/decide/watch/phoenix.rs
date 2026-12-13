@@ -359,8 +359,8 @@ mod spot {
     use crate::{
         core::{OrderBook, PriceLevel},
         decide::{
-            Address, Feed, FeedError, Level, Lots, Reader, Rounding, Scale, Ticks, VenueId,
-            window::Window,
+            Address, ChainClock, Decode, Feed, FeedError, Level, Lots, Reader, Rounding, Scale,
+            Ticks, VenueId, window::Window,
         },
         protocols::{
             openbook::v2::{self as openbook, MarketAccount, OpenBookV2Market, book_side_orders},
@@ -404,6 +404,12 @@ mod spot {
     impl Feed for SpotBook {
         type Source = VenueId;
 
+        /// The clock, which every book's expiries are measured against: one
+        /// account, read once a step for every feed that asks.
+        fn prefetch(_: &VenueId, visit: &mut dyn FnMut(Address)) {
+            visit(Address::CLOCK);
+        }
+
         fn read(venue: &VenueId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
             let (address, symbol) = venue_address_and_symbol(reader, *venue)?;
             let scale = reader
@@ -417,7 +423,8 @@ mod spot {
             let account = reader.account(address)?.ok_or(FeedError::Missing)?;
             let key = Pubkey::new_from_array(address.0);
             let owner = Pubkey::new_from_array(account.owner.0);
-            // Orders' expiries aren't filtered: a reader carries no clock.
+            // An order past its last valid slot or second doesn't count.
+            let (slot, unix_timestamp) = (reader.slot(), chain_unix_timestamp(reader));
             let (program, book, tick, lot) = if owner == phoenix::PROGRAM_ID {
                 let market = PhoenixV1Market::decode(key, &account.data, base, quote)
                     .map_err(|_| FeedError::Undecodable)?;
@@ -426,7 +433,7 @@ mod spot {
                 let (tick, lot) = (market.instrument.tick_size, market.instrument.lot_size);
                 (
                     SpotProgram::PhoenixV1,
-                    market.order_book(&state, 0, 0),
+                    market.order_book(&state, slot, unix_timestamp),
                     tick,
                     lot,
                 )
@@ -446,7 +453,7 @@ mod spot {
                 let (tick, lot) = (market.instrument.tick_size, market.instrument.lot_size);
                 (
                     SpotProgram::OpenBookV2,
-                    market.order_book(&side(0)?, &side(1)?, 0, None),
+                    market.order_book(&side(0)?, &side(1)?, unix_timestamp, Some(slot)),
                     tick,
                     lot,
                 )
@@ -455,6 +462,18 @@ mod spot {
             };
             book_in_units(program, &book, &scale, tick, lot)
         }
+    }
+
+    /// The chain's Unix time, from the clock sysvar: 0 if it can't be read,
+    /// which leaves orders that expire by time counted, and only those that
+    /// expire by slot left out.
+    fn chain_unix_timestamp(reader: &mut Reader<'_>) -> u64 {
+        let clock = reader
+            .account(Address::CLOCK)
+            .ok()
+            .flatten()
+            .and_then(|account| <ChainClock as Decode>::decode(&account.owner, &account.data).ok());
+        clock.map_or(0, |clock| u64::try_from(clock.unix_timestamp).unwrap_or(0))
     }
 
     /// The decoded book in the venue's units.
@@ -880,6 +899,90 @@ mod spot_tests {
             read(&mut host, "openbook:spot:SOL-USDC"),
             Err(FeedError::Missing),
             "a side not read"
+        );
+    }
+
+    /// The clock sysvar at `unix_timestamp`.
+    fn with_clock(host: &mut FakeHost, unix_timestamp: i64) {
+        let mut data = vec![0u8; 40];
+        data[32..40].copy_from_slice(&unix_timestamp.to_le_bytes());
+        let owner = Address::from_base58("Sysvar1111111111111111111111111111111111111").unwrap();
+        host.accounts
+            .insert(Address::CLOCK, ChainAccount { owner, data });
+    }
+
+    fn read_at(host: &mut FakeHost, name: &str, slot: u64) -> Result<SpotBook, FeedError> {
+        let session = test_session(
+            name,
+            crate::InterfaceKind::Spot,
+            &MARKET.to_string(),
+            String::new(),
+        );
+        SpotBook::read(&VenueId::OWN, &mut Reader::new(host, &session, slot))
+    }
+
+    #[test]
+    fn expired_phoenix_orders_are_left_out() {
+        use phoenix::{BookSide, state::testing::expire};
+        let spec = MarketSpec {
+            bids: vec![(1_500, 1, 0, 3), (1_490, 2, 0, 5), (1_480, 3, 0, 1)],
+            asks: vec![(1_510, 4, 0, 4)],
+            ..MarketSpec::default()
+        };
+        let mut data = phoenix::state::testing::market_bytes(&spec);
+        // The best bid lasts until slot 9, the next until second 1,000.
+        expire(&mut data, BookSide::Bid, 0, 9, 0);
+        expire(&mut data, BookSide::Bid, 1, 0, 1_000);
+        let mut host = host_with(phoenix::PROGRAM_ID, data);
+        with_clock(&mut host, 999);
+        let price = |book: SpotBook| book.best_bid().map(|level| level.price.get());
+        let at_9 = read_at(&mut host, "phoenix:spot:SOL-USDC", 9).unwrap();
+        assert_eq!(price(at_9), Some(1_500_000_000), "valid in its last slot");
+        let at_10 = read_at(&mut host, "phoenix:spot:SOL-USDC", 10).unwrap();
+        assert_eq!(price(at_10), Some(1_490_000_000), "past its last slot");
+        with_clock(&mut host, 1_001);
+        let later = read_at(&mut host, "phoenix:spot:SOL-USDC", 10).unwrap();
+        assert_eq!(
+            (price(later), later.bids.len()),
+            (Some(1_480_000_000), 1),
+            "past its last second"
+        );
+        host.accounts.remove(&Address::CLOCK);
+        let unclocked = read_at(&mut host, "phoenix:spot:SOL-USDC", 10).unwrap();
+        assert_eq!(
+            unclocked.bids.len(),
+            2,
+            "without a clock, only slot expiries count"
+        );
+    }
+
+    #[test]
+    fn expired_openbook_orders_are_left_out() {
+        use openbook::state::testing::{book_side_bytes, expiring_book_side_bytes, market_bytes};
+        let keys: [Pubkey; 8] = std::array::from_fn(|i| Pubkey::new_from_array([i as u8 + 20; 32]));
+        let mut host = host_with(openbook::PROGRAM_ID, market_bytes(&keys));
+        let owner = Address(openbook::PROGRAM_ID.to_bytes());
+        let trader = Pubkey::new_from_array([9; 32]);
+        // A bid placed at second 100 for 10 seconds, and one with no expiry.
+        let bids = expiring_book_side_bytes(&[(150, 1, 2, trader, 100)], 10);
+        host.accounts.insert(
+            Address(keys[1].to_bytes()),
+            ChainAccount { owner, data: bids },
+        );
+        let asks = book_side_bytes(&[(151, 2, 3, trader, 100)]);
+        host.accounts.insert(
+            Address(keys[2].to_bytes()),
+            ChainAccount { owner, data: asks },
+        );
+        with_clock(&mut host, 109);
+        let live = read_at(&mut host, "openbook:spot:SOL-USDC", 1).unwrap();
+        assert_eq!((live.bids.len(), live.asks.len()), (1, 1));
+        with_clock(&mut host, 110);
+        let expired = read_at(&mut host, "openbook:spot:SOL-USDC", 1).unwrap();
+        assert_eq!(
+            (expired.bids.len(), expired.asks.len()),
+            (0, 1),
+            "the bid lapsed at 110"
         );
     }
 
