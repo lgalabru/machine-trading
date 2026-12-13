@@ -122,8 +122,7 @@ mtx_kit::watches! {
 /// parameters are the constants above.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Maker {
-    /// The perp it quotes, and its units.
-    cbrs: VenueId,
+    /// The units of the perp it quotes.
     scale: Scale,
     cap: f64,
     /// Where the market's orderbook and the competitors' splines are.
@@ -162,7 +161,6 @@ pub struct Maker {
 impl Default for Maker {
     fn default() -> Self {
         Maker {
-            cbrs: VenueId::default(),
             scale: Scale::default(),
             cap: 0.0,
             orderbook: Address::default(),
@@ -206,7 +204,6 @@ impl Strategy for Maker {
         let orderbook = address(market.map(|m| &m.market_pubkey));
         let splines = address(market.map(|m| &m.spline_pubkey));
         *self = Maker {
-            cbrs: cbrs.id,
             scale: cbrs.scale,
             cap,
             // A session without them reads nothing there, and isn't ready.
@@ -234,7 +231,7 @@ impl Strategy for Maker {
         })
     }
 
-    fn step(&mut self, now: &Now, watched: &MakerWatch, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, watched: &MakerWatch, intents: &mut Intents) {
         if !self.ready {
             return;
         }
@@ -244,7 +241,8 @@ impl Strategy for Maker {
         };
         if self.half_spread_bps.is_none() {
             let splines = watched.splines.value.as_ref().ok().map(RawAccount::data);
-            match splines.map(|data| competitor_half_spread_bps(data, self.tick_usd, self.start_oracle))
+            match splines
+                .map(|data| competitor_half_spread_bps(data, self.tick_usd, self.start_oracle))
             {
                 Some(Ok(half)) => {
                     log(&format!(
@@ -257,7 +255,7 @@ impl Strategy for Maker {
                 Some(Err(_)) | None => return,
             }
         }
-        self.quote(now.slot, perp, watched, orders);
+        self.quote(now.slot, perp, watched, intents);
     }
 
     fn holds(&self) -> bool {
@@ -276,7 +274,7 @@ fn usd(scale: &Scale, price: FinePrice) -> f64 {
 }
 
 impl Maker {
-    fn quote(&mut self, slot: u64, perp: &Perp, watched: &MakerWatch, orders: &mut Orders) {
+    fn quote(&mut self, slot: u64, perp: &Perp, watched: &MakerWatch, intents: &mut Intents) {
         let scale = self.scale;
         let (mark, cap) = (usd(&scale, perp.oracle_fine), self.cap);
         let held = {
@@ -290,7 +288,9 @@ impl Maker {
         if mark <= 0.0 {
             return;
         }
-        let half = self.half_spread_bps.expect("`step` sets it before it quotes");
+        let half = self
+            .half_spread_bps
+            .expect("`step` sets it before it quotes");
         self.markouts.step(slot, held, mark);
         self.watch_toxic(slot, held);
         let toxic = slot < self.toxic_until;
@@ -346,7 +346,7 @@ impl Maker {
                 held > -INVENTORY_LIMIT * cap && !(toxic && self.toxic_side < 0.0) && !buyers_run,
             ),
         ];
-        self.requote(orders, quotes);
+        self.requote(intents, perp, quotes);
         self.quoted = Some((slot, bid, ask));
         self.runs = runs;
     }
@@ -378,9 +378,14 @@ impl Maker {
     /// Cancel what rests and rest the wanted quotes, alternating which side
     /// goes first. Prices round to the tick on the order's side and sizes to
     /// the nearest lot, as the trader rounds them.
-    fn requote(&mut self, orders: &mut Orders, mut quotes: [(Side, f64, f64, bool); 2]) {
-        // Orders with room for a cancel: always, on a fresh step's.
-        let _ = orders.on(self.cbrs).cancel_all();
+    fn requote(
+        &mut self,
+        intents: &mut Intents,
+        perp: &Perp,
+        mut quotes: [(Side, f64, f64, bool); 2],
+    ) {
+        // Intents with room for a cancel: always, on a fresh step's.
+        let _ = intents.on(perp).cancel_all();
         if self.requotes % 2 == 1 {
             quotes.reverse();
         }
@@ -400,7 +405,7 @@ impl Maker {
                 Side::Ask => price.ceil(),
             };
             // A refusal (no room under the cap) is a quote it doesn't show.
-            let _ = orders.on(self.cbrs).rest(side, price, size);
+            let _ = intents.on(perp).rest(side, price, size);
         }
     }
 }
