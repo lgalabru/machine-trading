@@ -103,9 +103,11 @@ const HISTORY_MAX: usize = 16;
 /// the kit's bound on a raw feed.
 const ACCOUNT_BYTES_MAX: usize = RAW_BYTES_MAX;
 
-mtx_kit::feeds! {
-    /// What the maker reads beyond the market.
-    pub struct MakerFeeds, sources MakerSources {
+mtx_kit::watches! {
+    /// What the maker reads: the market, its orderbook and the competing
+    /// makers' splines.
+    pub struct MakerWatch, sources MakerSources {
+        perp: Perp,
         /// The market's orderbook: its recent trades are the tape.
         orderbook: RawAccount<ACCOUNT_BYTES_MAX>,
         /// The competing makers' splines: where they quote.
@@ -113,15 +115,15 @@ mtx_kit::feeds! {
     }
 }
 
-/// The strategy: its parameters are the constants above.
-#[derive(Default)]
-pub struct Maker;
-
-/// What the maker carries from step to step.
+/// The strategy, and what the maker carries from step to step: its
+/// parameters are the constants above.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Quoting {
+pub struct Maker {
     scale: Scale,
     cap: f64,
+    /// Where the market's orderbook and the competitors' splines are.
+    orderbook: Address,
+    splines: Address,
     /// The market's tick in dollars and the session's starting oracle, for
     /// the competitors' half-spread.
     tick_usd: f64,
@@ -151,21 +153,37 @@ pub struct Quoting {
     ready: bool,
 }
 
-impl Invariant for Quoting {
-    fn holds(&self) -> bool {
-        self.cap >= 0.0
-            && self.history_len <= HISTORY_MAX
-            && self.half_spread_bps.is_none_or(|half| half >= 1.0)
-            && self.markouts.holds()
-            && self.tape.holds()
+/// A maker before its session: it quotes nothing.
+impl Default for Maker {
+    fn default() -> Self {
+        Maker {
+            scale: Scale::default(),
+            cap: 0.0,
+            orderbook: Address::default(),
+            splines: Address::default(),
+            tick_usd: 0.0,
+            start_oracle: 0.0,
+            half_spread_bps: None,
+            history: [(0, 0.0); HISTORY_MAX],
+            history_head: 0,
+            history_len: 0,
+            markouts: markouts::Markouts::new(MARKOUT_SLOTS),
+            toxic_until: 0,
+            toxic_side: 0.0,
+            quoted: None,
+            requotes: 0,
+            average: None,
+            tape: tape::Tape::new(0, FLOW_WINDOW_SLOTS),
+            runs: (false, false),
+            ready: false,
+        }
     }
 }
 
 impl Strategy for Maker {
-    type State = Quoting;
-    type Feeds = MakerFeeds;
+    type Watch = MakerWatch;
 
-    fn init(&self, session: &Session) -> (Quoting, MakerSources) {
+    fn start(&mut self, session: &Session) {
         let cap = session
             .mandate
             .universe
@@ -178,70 +196,69 @@ impl Strategy for Maker {
         let address = |key: Option<&String>| key.and_then(|key| Address::from_base58(key).ok());
         let orderbook = address(market.map(|m| &m.market_pubkey));
         let splines = address(market.map(|m| &m.spline_pubkey));
-        let quoting = Quoting {
+        *self = Maker {
             scale: session.scale,
             cap,
+            // A session without them reads nothing there, and isn't ready.
+            orderbook: orderbook.unwrap_or_default(),
+            splines: splines.unwrap_or_default(),
             tick_usd: match (&venue, market) {
                 (Some(venue), Some(market)) => venue.ticks_to_usd(market, 1),
                 _ => 0.0,
             },
             start_oracle: session.scale.price(session.start_oracle),
-            half_spread_bps: None,
-            history: [(0, 0.0); HISTORY_MAX],
-            history_head: 0,
-            history_len: 0,
-            markouts: markouts::Markouts::new(MARKOUT_SLOTS),
-            toxic_until: 0,
-            toxic_side: 0.0,
-            quoted: None,
-            requotes: 0,
-            average: None,
             tape: tape::Tape::new(
                 market.map_or(0, |m| m.base_lots_decimals),
                 FLOW_WINDOW_SLOTS,
             ),
-            runs: (false, false),
             ready: orderbook.is_some() && splines.is_some() && cap > 0.0,
+            ..Maker::default()
         };
-        if !quoting.ready {
+        if !self.ready {
             log("the session's metadata names no market to quote, or the mandate no cap");
         }
-        let sources = MakerSources {
-            orderbook: Source::at(orderbook.unwrap_or_default()),
-            splines: Source::at(splines.unwrap_or_default()),
-        };
-        (quoting, sources)
     }
 
-    fn decide(
-        &self,
-        quoting: &Quoting,
-        market: &Market,
-        feeds: &MakerFeeds,
-        sheet: &mut Sheet,
-    ) -> Quoting {
-        let mut quoting = *quoting;
-        if !quoting.ready {
-            return quoting;
+    fn watch(&self, _session: &Session) -> MakerSources {
+        MakerSources {
+            perp: VenueId::OWN,
+            orderbook: Source::at(self.orderbook),
+            splines: Source::at(self.splines),
         }
-        if quoting.half_spread_bps.is_none() {
-            let splines = feeds.splines.value.as_ref().ok().map(RawAccount::data);
-            match splines.map(|data| {
-                competitor_half_spread_bps(data, quoting.tick_usd, quoting.start_oracle)
-            }) {
+    }
+
+    fn step(&mut self, now: &Now, watched: &MakerWatch, orders: &mut Orders) {
+        if !self.ready {
+            return;
+        }
+        // The main market comes with the host's step: it is always read.
+        let Ok(perp) = watched.perp.value.as_ref() else {
+            return;
+        };
+        if self.half_spread_bps.is_none() {
+            let splines = watched.splines.value.as_ref().ok().map(RawAccount::data);
+            match splines.map(|data| competitor_half_spread_bps(data, self.tick_usd, self.start_oracle))
+            {
                 Some(Ok(half)) => {
                     log(&format!(
                         "one tick inside the competitor: {half:.3} bps; quoting a cap of {}",
-                        quoting.cap
+                        self.cap
                     ));
-                    quoting.half_spread_bps = Some(half);
+                    self.half_spread_bps = Some(half);
                 }
                 // Not read yet, or no competing quotes: wait for them.
-                Some(Err(_)) | None => return quoting,
+                Some(Err(_)) | None => return,
             }
         }
-        quoting.step(market, feeds, sheet);
-        quoting
+        self.quote(now.slot, perp, watched, orders);
+    }
+
+    fn holds(&self) -> bool {
+        self.cap >= 0.0
+            && self.history_len <= HISTORY_MAX
+            && self.half_spread_bps.is_none_or(|half| half >= 1.0)
+            && self.markouts.holds()
+            && self.tape.holds()
     }
 }
 
@@ -251,17 +268,13 @@ fn usd(scale: &Scale, price: FinePrice) -> f64 {
     price.bits() as f64 / (1u128 << FINE_BITS) as f64 * scale.price(one_tick)
 }
 
-impl Quoting {
-    fn step(&mut self, market: &Market, feeds: &MakerFeeds, sheet: &mut Sheet) {
+impl Maker {
+    fn quote(&mut self, slot: u64, perp: &Perp, watched: &MakerWatch, orders: &mut Orders) {
         let scale = self.scale;
-        let (slot, mark, cap) = (
-            market.clock.slot,
-            usd(&scale, market.prices.oracle_precise),
-            self.cap,
-        );
+        let (mark, cap) = (usd(&scale, perp.oracle_fine), self.cap);
         let held = {
-            let magnitude = scale.base(market.account.position.magnitude());
-            if market.account.position.get() < 0 {
+            let magnitude = scale.base(perp.position.magnitude());
+            if perp.position.get() < 0 {
                 -magnitude
             } else {
                 magnitude
@@ -270,7 +283,7 @@ impl Quoting {
         if mark <= 0.0 {
             return;
         }
-        let half = self.half_spread_bps.expect("decide sets it before a step");
+        let half = self.half_spread_bps.expect("`step` sets it before it quotes");
         self.markouts.step(slot, held, mark);
         self.watch_toxic(slot, held);
         let toxic = slot < self.toxic_until;
@@ -278,7 +291,7 @@ impl Quoting {
         // is on the same side 56% of the time and a fifth come within a
         // second of the last, and the informed trade in runs. The side the
         // run is hitting steps out of its way, unless it sheds inventory.
-        let orderbook = feeds.orderbook.value.as_ref().ok().map(RawAccount::data);
+        let orderbook = watched.orderbook.value.as_ref().ok().map(RawAccount::data);
         let flow = self.tape.read(orderbook, slot);
         let pull = flow_pull(&self.tape);
         // Only while its own fills are being run over: a run of takers who
@@ -326,7 +339,7 @@ impl Quoting {
                 held > -INVENTORY_LIMIT * cap && !(toxic && self.toxic_side < 0.0) && !buyers_run,
             ),
         ];
-        self.requote(sheet, quotes);
+        self.requote(orders, quotes);
         self.quoted = Some((slot, bid, ask));
         self.runs = runs;
     }
@@ -358,9 +371,9 @@ impl Quoting {
     /// Cancel what rests and rest the wanted quotes, alternating which side
     /// goes first. Prices round to the tick on the order's side and sizes to
     /// the nearest lot, as the trader rounds them.
-    fn requote(&mut self, sheet: &mut Sheet, mut quotes: [(Side, f64, f64, bool); 2]) {
-        // A sheet with room for a cancel: always, on a fresh step's sheet.
-        let _ = sheet.cancel_all();
+    fn requote(&mut self, orders: &mut Orders, mut quotes: [(Side, f64, f64, bool); 2]) {
+        // Orders with room for a cancel: always, on a fresh step's.
+        let _ = orders.cancel_all();
         if self.requotes % 2 == 1 {
             quotes.reverse();
         }
@@ -380,7 +393,7 @@ impl Quoting {
                 Side::Ask => price.ceil(),
             };
             // A refusal (no room under the cap) is a quote it doesn't show.
-            let _ = sheet.on(VenueId::OWN).rest(side, price, size);
+            let _ = orders.on(VenueId::OWN).rest(side, price, size);
         }
     }
 }
