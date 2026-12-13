@@ -110,7 +110,7 @@ fn apply(sheet: &mut Sheet, operation: Operation) {
 /// worst case each way never grows past the cap, or past where it started
 /// if the market was already beyond it.
 #[kani::proof]
-#[kani::unwind(4)]
+#[kani::unwind(34)]
 fn a_sheet_never_passes_the_cap() {
     let market = any_market();
     let mut sheet = Sheet::for_market(&market);
@@ -135,7 +135,7 @@ fn a_sheet_never_passes_the_cap() {
 /// A reduce-only take, filled with every earlier take on its side and every
 /// order resting there, leaves the position on its side of flat.
 #[kani::proof]
-#[kani::unwind(3)]
+#[kani::unwind(34)]
 fn a_reduce_only_take_never_passes_flat() {
     let market = any_market();
     let mut sheet = Sheet::for_market(&market);
@@ -160,7 +160,7 @@ fn a_reduce_only_take_never_passes_flat() {
 
 /// A target never trades past itself, and trades toward it.
 #[kani::proof]
-#[kani::unwind(3)]
+#[kani::unwind(34)]
 fn a_target_never_passes_itself() {
     let market = any_market();
     let mut sheet = Sheet::for_market(&market);

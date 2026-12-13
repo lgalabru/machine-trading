@@ -1,11 +1,20 @@
 # RFD 0009: Proving strategy invariants
 
-State: discussion
+State: adopted ([ADR 0003](../adr/0003-strategy-lifecycle.md#the-strategy-interface))
 Authors: opus · Started: 2026-12-12
+
+Outcome, 2026-12-13: the experiment's finding (float rounding is what the
+solver can't bound, exact units are what it proves in seconds) became the
+strategy interface itself. `Strategy` is now a pure step over exact units
+whose sheet keeps the cap as each line is added, with reads declared as
+feeds; ADR 0003 describes it. The sections below are the experiment as it
+ran, on the float interface it replaced; the planner proofs they describe
+were removed with it, and `crates/kit/src/decide/proofs.rs` states the same
+promises over the sheet.
 
 ## Problem
 
-A trader writes a [`Strategy`](../../crates/kit/src/strategy.rs) and tests it
+A trader writes a [`Strategy`](../../crates/kit/src/decide/mod.rs) and tests it
 on the markets they thought of. The bugs that cost money are on the markets
 they didn't think of: a buy limit a thousand times the mark, a quote whose
 bid is above its ask, a strategy still adding risk on the last step or after
@@ -166,3 +175,28 @@ built for every target the kit builds for:
   overshoot is about 1e-7, past it. Not fixed here: the fix (recheck the
   product against what is left, or count in whole `min_trade`s as
   integers) is a behaviour change to decide on its own.
+
+**2026-12-13.** Exact units, and the interface they led to.
+
+- **The same arithmetic in integer lots** (`i128` ledgers over bounded
+  `u64` counts, no tolerance in the assertion): the buy-side cap proof
+  verified in 5.8 s, the sell side in 2.6 s, reduce-only in 0.6 s, against
+  over an hour without an answer in floats.
+- **Kani caught a bug in the integer port within 30 s**: a target slice
+  floored to whole `min_trade`s and then cut to the slice, so a slice not
+  itself a multiple was sent as is. A unit test had passed with the wrong
+  value. Cutting to the slice before flooring fixed it.
+- **Division by a decimal constant is the next cost.** Proving a symbolic
+  64-bit quotient and remainder (`target_slice` in lots) ran 18 minutes
+  without an answer; the price band (`mark · (10,000 ± bps) / 10,000`) ran
+  30 minutes. A power-of-two scale is a shift: `Fraction` (Q32.32) exists
+  for that, and the slicing in the new sheet uses no division.
+- **Proof bounds must cover the sheet's capacity.** The first sheet's
+  proofs failed only on unwinding assertions: comparing a sheet copies its
+  fixed line array, a loop as long as the capacity. The harnesses now
+  unwind past `LINES_MAX`.
+- **Kamino does the same in production**: `U68F60` fixed point stored as
+  `*_sf` bits, and every conversion back to token amounts names its
+  rounding (12 `to_ceil`, 12 `to_floor` in klend). Solanalib models it at
+  the spec layer (`Numeric/Fraction.lean`).
+

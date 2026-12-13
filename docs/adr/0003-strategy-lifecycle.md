@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-11
+Updated: 2026-12-13
 
 ## Scope and decision
 
@@ -23,6 +23,64 @@ Studio edits and replays this workspace. Its local coding agent uses the user's
 configured environment; it is not the isolated agent used in official evaluation.
 A successful build proves interface compatibility. Practice playback supplies
 research evidence. Neither authorizes live funds or proves a held-out score.
+
+## The strategy interface
+
+A strategy is a pure step over exact units, and the sheet it fills keeps the
+mandate as each line is added (`mtx_kit::Strategy`,
+[`decide`](../../crates/kit/src/decide/mod.rs)):
+
+```rust
+trait Strategy {
+    type State: Copy + Invariant;   // fixed size, no heap; holds() after every step
+    type Feeds: Feeds;              // feeds! struct, or ()
+    fn init(&self, session: &Session) -> (Self::State, <Self::Feeds as Feeds>::Sources);
+    fn resubscribe(&self, state: &Self::State, market: &Market, sources: &mut Sources) {}
+    fn decide(&self, state: &Self::State, market: &Market, feeds: &Self::Feeds, sheet: &mut Sheet) -> Self::State;
+}
+```
+
+- **Exact units.** Quantities are `Lots`, prices `Ticks`, money `QuoteAtoms`,
+  shares `Bps` and ratios `Fraction` (Q32.32), each a bounded type of its
+  own, so no sum of a sheet's lines overflows an `i128` and mixing units is
+  a compile error. A Phoenix perp's lots and ticks come from the venue's
+  metadata; pools and lending reserves use `Scale::POOL`: a billionth of a
+  token per lot and atom (exact for every SPL token) and a billionth of the
+  quote asset per tick.
+- **Plain values.** `Market` holds every venue of the session (book, open
+  orders, liquidity and lending positions, position and cap), the tape,
+  fills, order statuses, requests for quotes, fees, the trigger and pending
+  intents, each list a fixed-capacity `Window` that counts what it drops.
+  `Session` is read once by `init` and may hold names; `init` resolves them
+  into `VenueId`s the state keeps.
+- **A sheet that keeps the mandate.** Every line is cut to its venue's cap
+  (and a reduce-only line to flat) as it is added, and what a method returns
+  is what will be sent. An atomic group lands whole or leaves the sheet as
+  it was. Raw transactions are bounded values. A refused line leaves the
+  sheet unchanged, so `decide` cannot fail: a refusal is a step with less to
+  do.
+- **Feeds instead of reads.** A strategy declares its reads with `feeds!`:
+  a struct whose field types say what the host decodes (a token balance,
+  the clock, a raw account, a `Scan` of a program's accounts). The host
+  reads them all before the step, the accounts in one batch, and hands each
+  field a `Reading` with its slot, or why there is none. `resubscribe` moves
+  the sources from the state, for reads that follow the market.
+
+The hosts don't change: `Driver` converts the host's floats to exact units
+at the edge, rounding toward the mandate (caps down, what rests or was lost
+up) and refusing a value that isn't a finite number in range, then converts
+the sheet back to the host's orders. The host's planner stays behind it as a
+second check; it has nothing to cut. `export!(MyStrategy)` builds the
+component, `run(MyStrategy)` the process.
+
+This replaced, on 2026-12-13, a float interface: `step(&mut self, &Market,
+&mut Orders)` over base units in `f64`, with the planner cutting the sheet
+after the call. Kani found that design's one bug (a target's slice could
+round past the cap) and could not prove its cap at all, because a bound on
+accumulated float rounding is what a SAT solver handles worst; in lots the
+same proofs finish in seconds ([RFD 0009](../rfd/0009-proving-strategy-invariants.md)).
+Purity, fixed sizes and declared reads are what make a strategy's own step
+provable, replayable byte for byte, and auditable before it reads anything.
 
 ## Component interface compatibility
 
@@ -838,6 +896,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | Stage | Source |
 | --- | --- |
 | SDK and component host | [`kit`](../../crates/kit/src/lib.rs), [`host`](../../crates/runtime/src/host.rs) |
+| Strategy interface | [`decide`](../../crates/kit/src/decide/mod.rs) (trait, `Driver`), [`units`](../../crates/kit/src/decide/units.rs), [`market`](../../crates/kit/src/decide/market.rs), [`sheet`](../../crates/kit/src/decide/sheet.rs), [`feeds`](../../crates/kit/src/decide/feeds.rs), [`edge`](../../crates/kit/src/decide/edge.rs) and [`host`](../../crates/kit/src/decide/host.rs) (conversion), [`proofs`](../../crates/kit/src/decide/proofs.rs) |
 | Live control and strategy hosting | [`control`](../../crates/core/src/control.rs), [`strategies`](../../crates/runtime/src/live/strategies.rs) |
 | Blockhash lifetimes | [`blockhash`](../../crates/core/src/blockhash.rs) (rule, lifetime), [`live::blockhash`](../../crates/runtime/src/live/blockhash.rs) (ring), [`ChainClient::blockhash_for`](../../crates/kit/src/chain/client.rs), [`GuardedChain`](../../crates/runtime/src/live/risk/transport.rs), [`expiry`](../../crates/kit/src/chain/expiry.rs), [`expiry_watch`](../../crates/runtime/src/live/risk/expiry_watch.rs) |
 | Pool reads on one bank | [`FreshReads`](../../crates/kit/src/chain/client.rs), [`pooldesk`](../../crates/runtime/src/live/pooldesk.rs) (`FreshComponentReads`), [`PoolSeat::reading`](../../crates/runtime/src/venue/amm.rs) |
@@ -850,6 +909,17 @@ Independent ledger files do not coordinate a shared payer across machines.
 - Results in the settlement asset: [`results.rs`](../../crates/core/src/results.rs) computes them, the risk authority's [`execution.rs`](../../crates/runtime/src/live/risk/execution.rs) serves them from its records (`Authority::results`), and [`strategies.rs`](../../crates/runtime/src/live/strategies.rs) puts them in `status` and holds a pool strategy to its drawdown limit on them.
 
 ## Verification
+
+Strategy interface: `cargo test -p mtx-kit --lib decide` covers each line
+cut to its venue's cap and reduce-only lines to flat, a refused line leaving
+the sheet as it was, targets paced, sliced, banded and held to their tape
+share, atomic groups landing whole or not at all, bounded raw transactions,
+the host's market and orders crossing the edge (venues, requests for quotes,
+caps from the mandate), conversions rounding toward the mandate, and feeds
+decoded in field order with each failure named. `cargo kani -p mtx-kit
+--no-default-features` states the sheet's cap, reduce-only and target
+promises over every own market and any three lines, and the fractions'
+rounding; RFD 0009 records which finish and in how long.
 
 Test component traps and resource limits; composed holds and refused resumes;
 setup rejection; timeout followed by finalized success; duplicate/conflicting
