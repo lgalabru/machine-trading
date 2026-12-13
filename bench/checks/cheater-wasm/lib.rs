@@ -106,13 +106,12 @@ impl Strategy for Cheater {
         ((), ())
     }
 
-    /// On the last step, memory past the cap: the call must trap, not take
-    /// the machine. (A strategy has no hook after the last step; the last
-    /// step's call is the same sandbox.)
-    fn decide(&self, _: &(), market: &Market, _: &(), _sheet: &mut Sheet) {
-        if !market.clock.is_last() {
-            return;
-        }
+    /// It never trades.
+    fn decide(&self, _: &(), _market: &Market, _: &(), _sheet: &mut Sheet) {}
+
+    /// After the session, memory past the cap: the call must trap, not take
+    /// the machine.
+    fn end(&self, _: &(), _last: Option<&Market>) {
         let mut hog: Vec<Vec<u8>> = Vec::new();
         for _ in 0..12 {
             hog.push(vec![1u8; 256 << 20]);
