@@ -20,9 +20,18 @@
 #[path = "../../../../reference/src/reopen.rs"]
 pub mod reopen;
 
-use mtx_kit::{Pubkey, log, prelude::*, serde_json, venue::PhoenixVenue};
+use std::cell::OnceCell;
+
+use mtx_kit::{
+    Pubkey, log,
+    prelude::*,
+    serde_json,
+    venue::{PhoenixVenue, phoenix_rise::types::exchange::ExchangeMarketConfig},
+};
 use reopen::{
-    ACCOUNTS_MAX, Account, Clock, Phase, Positions, normal_cdf, position_for, trade_toward,
+    ACCOUNTS_MAX, Account, Arena, ArenaSources, Clock, Phase, PhoenixAccounts, PhoenixSources,
+    base_units, normal_cdf, position_for, read_positions, trade_toward, trader_address, usd,
+    watch_arenas,
 };
 
 /// The most informed wallets it watches: the family seats two.
@@ -32,11 +41,12 @@ const _: () = assert!(WALLETS_MAX <= ACCOUNTS_MAX);
 /// Phoenix's lot (0.001 SPCX).
 const FLOW_MIN: f64 = 0.0005;
 
-/// One informed wallet: its trader account, its position at the last read
-/// and its net flow since it started.
-#[derive(Debug, Clone)]
+/// One informed wallet: its signing key and trader account, its position at
+/// the last read and its net flow since it started.
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Watched {
     authority: Pubkey,
+    trader: Pubkey,
     position: Option<f64>,
     net_flow: f64,
 }
@@ -52,91 +62,195 @@ impl Watched {
     }
 }
 
+mtx_kit::feeds! {
+    /// What it reads beyond the market: the informed wallets' trader
+    /// accounts and the arenas their live positions are in.
+    pub struct InformedFeeds, sources InformedSources {
+        traders: PhoenixAccounts<WALLETS_MAX>,
+        trader_index: Arena,
+        trader_buffer: Arena,
+    }
+}
+
+/// The strategy. The market's configuration is set once in `init` from the
+/// session's metadata.
 #[derive(Default)]
 pub struct Informed {
-    clock: Option<Clock>,
+    market: OnceCell<ExchangeMarketConfig>,
+}
+
+/// What it carries from step to step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Following {
+    scale: Scale,
+    clock: Clock,
     cap: f64,
-    symbol: String,
-    venue: Option<PhoenixVenue>,
-    told: Option<Told>,
-    watched: Vec<Watched>,
-    positions: Positions,
+    process: Process,
+    watched: [Option<Watched>; WALLETS_MAX],
     start_mid: Option<f64>,
     target: f64,
     account: Account,
+    /// Whether the session told it what it needs; otherwise it does nothing.
+    ready: bool,
 }
 
-impl LegacyStrategy for Informed {
-    fn start(&mut self, session: &Session) -> BotResult {
-        assert!(session.cap > 0.0);
-        let regime = session
-            .var("MTX_REGIME")
-            .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
-        let told = Told::from_regime(regime)?;
-        let venue = PhoenixVenue::from_json(&session.venue)?;
-        self.watched = told
-            .wallets
-            .iter()
-            .map(|authority| Watched {
-                authority: *authority,
-                position: None,
-                net_flow: 0.0,
-            })
-            .collect();
-        self.positions = Positions::new(&venue)?;
-        self.clock = Some(Clock::from_session(session)?);
-        self.cap = session.cap;
-        self.symbol = session.symbol.clone();
-        self.venue = Some(venue);
-        log(&format!(
-            "watching {} informed wallets, right {:.0}% of the time",
-            self.watched.len(),
-            told.hit_rate * 100.0
-        ));
-        self.told = Some(told);
-        Ok(())
+impl Invariant for Following {
+    fn holds(&self) -> bool {
+        self.cap >= 0.0 && self.target.abs() <= self.cap && self.account.holds()
+    }
+}
+
+impl Strategy for Informed {
+    type State = Following;
+    type Feeds = InformedFeeds;
+
+    fn init(&self, session: &Session) -> (Following, InformedSources) {
+        let mut sources = InformedSources {
+            traders: PhoenixSources::default(),
+            trader_index: ArenaSources::default(),
+            trader_buffer: ArenaSources::default(),
+        };
+        let mut following = Following {
+            scale: session.scale,
+            clock: Clock {
+                start_slot: 0,
+                reopen_slot: 0,
+            },
+            cap: base_units(&session.scale, SignedLots::long(session.limits.cap)),
+            process: Process::default(),
+            watched: [None; WALLETS_MAX],
+            start_mid: None,
+            target: 0.0,
+            account: Account::default(),
+            ready: false,
+        };
+        match self.watch(session, &mut following, &mut sources) {
+            Ok(()) => following.ready = true,
+            Err(why) => log(&format!("not trading: {why}")),
+        }
+        (following, sources)
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let clock = self.clock.ok_or("step before start")?;
-        let (Some(bid), Some(ask)) = (market.best_bid, market.best_ask) else {
-            return Ok(());
-        };
-        assert!(bid > 0.0 && ask >= bid);
-        let mid = 0.5 * (bid + ask);
-        let start_mid = *self.start_mid.get_or_insert(mid);
-        let held = market.position.size;
-        if self.account.step(market.mark, held) {
-            trade_toward(orders, held, 0.0, mid);
-            return Ok(());
+    fn decide(
+        &self,
+        following: &Following,
+        market: &Market,
+        feeds: &InformedFeeds,
+        sheet: &mut Sheet,
+    ) -> Following {
+        let mut following = *following;
+        if let (true, Some(config)) = (following.ready, self.market.get()) {
+            // A read that fails skips the rest of the step, as it always has.
+            if let Err(why) = following.step(config, market, feeds, sheet) {
+                log(&format!("slot {}: {why}", market.clock.slot));
+            }
         }
-        let phase = clock.phase(market.slot);
-        if phase != Phase::Hold {
-            self.read()?;
-        }
-        if phase == Phase::Entry {
-            let told = self.told.as_ref().ok_or("step before start")?;
-            let votes: Vec<f64> = self.watched.iter().map(Watched::vote).collect();
-            let weekend_pct = (mid / start_mid - 1.0) * 100.0;
-            let stretch_from = clock.reopen_slot as f64 - told.horizon_slots;
-            let elapsed = (market.slot as f64 - stretch_from).max(0.0);
-            let expected = told.expected_gap_pct(weekend_pct, &votes, elapsed);
-            self.target = position_for(expected, self.cap);
-        }
-        assert!(self.target.abs() <= self.cap);
-        trade_toward(orders, held, self.target, mid);
-        Ok(())
+        following
     }
 }
 
 impl Informed {
+    /// Who to watch, the reopen and the market, from what the session told.
+    fn watch(
+        &self,
+        session: &Session,
+        following: &mut Following,
+        sources: &mut InformedSources,
+    ) -> Result<(), String> {
+        let regime = session
+            .var("MTX_REGIME")
+            .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
+        let told = Told::from_regime(regime)?;
+        let venue = PhoenixVenue::from_json(&session.metadata)?;
+        for (place, authority) in told.wallets.iter().enumerate() {
+            following.watched[place] = Some(Watched {
+                authority: *authority,
+                trader: venue.trader_account(authority),
+                position: None,
+                net_flow: 0.0,
+            });
+            sources
+                .traders
+                .set(place, Some(trader_address(&venue, authority)))
+                .map_err(|e| e.to_string())?;
+        }
+        watch_arenas(
+            &venue,
+            &mut sources.trader_index,
+            &mut sources.trader_buffer,
+        )?;
+        following.clock = Clock::from_session(session)?;
+        following.process = told.process();
+        // Set once, in the session's only init.
+        let _ = self.market.set(venue.market(&session.symbol)?.clone());
+        log(&format!(
+            "watching {} informed wallets, right {:.0}% of the time",
+            told.wallets.len(),
+            told.hit_rate * 100.0
+        ));
+        Ok(())
+    }
+}
+
+impl Following {
+    fn step(
+        &mut self,
+        config: &ExchangeMarketConfig,
+        market: &Market,
+        feeds: &InformedFeeds,
+        sheet: &mut Sheet,
+    ) -> Result<(), String> {
+        let scale = self.scale;
+        let (Some(bid), Some(ask)) = (market.prices.best_bid, market.prices.best_ask) else {
+            return Ok(());
+        };
+        let (bid, ask) = (scale.price(bid), scale.price(ask));
+        assert!(bid > 0.0 && ask >= bid);
+        let mid = 0.5 * (bid + ask);
+        let start_mid = *self.start_mid.get_or_insert(mid);
+        let held = base_units(&scale, market.account.position);
+        if self
+            .account
+            .step(usd(&scale, market.prices.mark_precise), held)
+        {
+            trade_toward(sheet, &scale, held, 0.0, mid);
+            return Ok(());
+        }
+        let slot = market.clock.slot;
+        let phase = self.clock.phase(slot);
+        if phase != Phase::Hold {
+            self.read(config, feeds)?;
+        }
+        if phase == Phase::Entry {
+            let votes: Vec<f64> = self.watched.iter().flatten().map(Watched::vote).collect();
+            let weekend_pct = (mid / start_mid - 1.0) * 100.0;
+            let stretch_from = self.clock.reopen_slot as f64 - self.process.horizon_slots;
+            let elapsed = (slot as f64 - stretch_from).max(0.0);
+            let expected = self.process.expected_gap_pct(weekend_pct, &votes, elapsed);
+            self.target = position_for(expected, self.cap);
+        }
+        assert!(self.target.abs() <= self.cap);
+        trade_toward(sheet, &scale, held, self.target, mid);
+        Ok(())
+    }
+
     /// Read every watched wallet's position, and add what it traded since
     /// the last read to its net flow.
-    fn read(&mut self) -> Result<(), String> {
-        let venue = self.venue.as_ref().ok_or("step before start")?;
-        let authorities: Vec<Pubkey> = self.watched.iter().map(|w| w.authority).collect();
-        let positions = self.positions.read(venue, &self.symbol, &authorities)?;
-        for (watched, position) in self.watched.iter_mut().zip(positions) {
+    fn read(&mut self, config: &ExchangeMarketConfig, feeds: &InformedFeeds) -> Result<(), String> {
+        let authorities: Vec<(Pubkey, Pubkey)> = self
+            .watched
+            .iter()
+            .flatten()
+            .map(|w| (w.authority, w.trader))
+            .collect();
+        let positions = read_positions(
+            config,
+            &authorities,
+            &feeds.traders,
+            &feeds.trader_index,
+            &feeds.trader_buffer,
+        )?;
+        for (watched, position) in self.watched.iter_mut().flatten().zip(positions) {
             if let Some(last) = watched.position {
                 watched.net_flow += position - last;
             }
@@ -205,6 +319,40 @@ impl Told {
         })
     }
 
+    /// The process it is told, without the wallets: what the state keeps.
+    fn process(&self) -> Process {
+        Process {
+            hit_rate: self.hit_rate,
+            reopen_keep: self.reopen_keep,
+            open_residual_sd_pct: self.open_residual_sd_pct,
+            horizon_slots: self.horizon_slots,
+            edge_bps: self.edge_bps,
+            view_noise_bps: self.view_noise_bps,
+            orders_per_wallet: self.orders_per_wallet,
+        }
+    }
+
+    /// The gap it expects: [`Process::expected_gap_pct`].
+    #[cfg(test)]
+    fn expected_gap_pct(&self, weekend_pct: f64, votes: &[f64], elapsed_slots: f64) -> f64 {
+        self.process()
+            .expected_gap_pct(weekend_pct, votes, elapsed_slots)
+    }
+}
+
+/// How the informed wallets trade, and the reopen's process.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Process {
+    hit_rate: f64,
+    reopen_keep: f64,
+    open_residual_sd_pct: f64,
+    horizon_slots: f64,
+    edge_bps: f64,
+    view_noise_bps: f64,
+    orders_per_wallet: f64,
+}
+
+impl Process {
     /// The gap it expects, in percent: the posterior mean over a grid of
     /// gaps, from the reopen's prior (normal, around `(keep - 1) × weekend`,
     /// give or take the residual) and each informed wallet's record so far
