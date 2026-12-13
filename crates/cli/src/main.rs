@@ -52,6 +52,7 @@ mod live;
 mod lookup_table;
 #[cfg(feature = "generate")]
 mod market_cal;
+#[cfg(feature = "bot-tools")]
 mod mcp;
 mod notice;
 #[cfg(feature = "host")]
@@ -170,6 +171,7 @@ enum Command {
     /// with forms), get_task_status, get_step_guide, list_tasks. `bot`: a task's
     /// practice scenarios and mandates, and what practice runs' sessions did
     /// (list_scenarios, get_scenario, list_sessions, get_session_steps).
+    #[cfg(feature = "bot-tools")]
     Mcp {
         /// Which tools to serve.
         #[arg(long, value_enum, default_value_t = mcp::Toolset::default())]
@@ -1165,6 +1167,7 @@ async fn run() -> Result<()> {
     let quiet_stdout = interactive && std::io::stdout().is_terminal();
 
     let output = match cli.command {
+        #[cfg(feature = "bot-tools")]
         Command::Mcp {
             tools,
             practice,

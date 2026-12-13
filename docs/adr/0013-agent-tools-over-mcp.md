@@ -110,9 +110,17 @@ refused calls), and `get_session_steps` to page through one session's timeline.
 ## Dependencies and extension boundaries
 
 `rmcp` is the protocol implementation, with `schemars` for schemas; both were
-already dependencies of the CLI's earlier in-tree server. The bot toolset
-builds without the CLI's `host` and `generate` features, so the agent's `mtx`
-can serve it; the author toolset is behind `mtx-mcp`'s `author` feature.
+already dependencies of the CLI's earlier in-tree server.
+
+What an agent's `mtx` offers is part of the benchmark environment, so the CLI
+gates both toolsets. The author toolset needs `generate` (with `mtx-mcp`'s
+`author` feature) and never reaches an agent: it describes how tasks and their
+families are built. The bot toolset needs the CLI's `bot-tools` feature, which
+host builds turn on and the task image's `--no-default-features` build leaves
+off. An agent's `mtx` therefore has no `mcp` command, not even in its help,
+until a benchmark track builds the image with `--features bot-tools` and says
+so in its release identity. The bot toolset needs nothing from `host` or
+`generate`: it builds into an agent's `mtx` without the generators.
 
 A new tool goes in `crates/mcp/src/<toolset>/`, one module per tool when it
 has its own types, calls into a library, and comes with a test through a real
@@ -141,16 +149,16 @@ the limits. The bot tests read a real task's practice set in place and
 detail files the grader's own writer produced
 ([fixtures](../../crates/mcp/tests/fixtures/README.md)). The CLI's tests
 (`cargo test -p mtx-cli --bin mtx mcp::`) cover the port's implementation
-against the checkout's real tasks. `cargo clippy -p mtx-cli
---no-default-features --all-targets -- -D warnings` checks the agent build,
-which serves the bot toolset without the host features.
+against the checkout's real tasks. `just agent-build-check` lints and tests the agent's `mtx` without the
+bot tools, as images ship it, and with `--features bot-tools`, as a track
+would build it.
 
 ## Trade-offs and gaps
 
-- The bot toolset is not yet in the task image or the hermes configuration,
-  and `mtx-practice` writes no detail files. Wiring both changes what the
-  agent's environment offers, so it ships with a new benchmark track, not
-  inside an existing release.
+- No task image builds `bot-tools` yet, hermes isn't configured to start the
+  server, and `mtx-practice` writes no detail files. Wiring all three changes
+  what the agent's environment offers, so it ships with a new benchmark
+  track, not inside an existing release.
 - No tool runs practice or compares two runs yet; both are next, and a run
   tool needs progress reporting and cancellation for grades that take minutes.
 - The authoring logic still lives in the CLI behind the port.

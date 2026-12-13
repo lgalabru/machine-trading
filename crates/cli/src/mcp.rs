@@ -21,7 +21,7 @@ pub enum Toolset {
 
 impl Default for Toolset {
     /// The author tools where the CLI can author (a host build), else the
-    /// bot tools: the agent's `mtx` serves only those.
+    /// bot tools: an agent's `mtx` built with `bot-tools` serves only those.
     fn default() -> Self {
         #[cfg(feature = "generate")]
         return Toolset::Author;
