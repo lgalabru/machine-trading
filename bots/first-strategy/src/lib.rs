@@ -13,34 +13,31 @@
 
 use mtx_kit::prelude::*;
 
-/// How far below the start the mark must fall before buying.
-const DIP: Bps = Bps::of(100);
-
-#[derive(Default)]
-struct BuyTheDip;
+/// Buys a 1% dip below where the session started, sells the recovery.
+#[derive(Clone, Copy, Default)]
+struct BuyTheDip {
+    /// The mark the session started at.
+    start: Price,
+}
 
 impl Strategy for BuyTheDip {
-    /// The mark the session started at.
-    type State = Price;
-    type Feeds = ();
+    type Watch = Perp;
 
-    fn init(&self, session: &Session) -> (Price, ()) {
-        (session.start_mark, ())
+    fn start(&mut self, session: &Session) {
+        self.start = session.start_mark;
     }
 
-    fn decide(&self, start: &Price, market: &Market, _: &(), sheet: &mut Sheet) -> Price {
-        let mark = market.prices.mark;
-        let holding = market.account.position;
-        if holding == Position::ZERO && mark <= start.down_by_ceil(DIP) {
-            log(&format!("mark {} ticks, 1% under the start: buying", mark.get()));
-            let half_cap = Position::long(market.limits.cap.div_floor(2));
-            // A refusal (no room under the cap) is a step with nothing to do.
-            let _ = sheet.target(half_cap, Pace::default());
-        } else if holding > Position::ZERO && mark >= *start {
+    fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+        if perp.flat() && perp.mark.below(self.start, pct(1)) {
+            log(&format!(
+                "mark {}, 1% under the start: buying",
+                perp.show_price(perp.mark)
+            ));
+            orders.target(perp.cap.half());
+        } else if perp.long() && perp.mark >= self.start {
             log("back to the start: selling");
-            let _ = sheet.target(Position::ZERO, Pace::default());
+            orders.target(Position::FLAT);
         }
-        *start
     }
 }
 

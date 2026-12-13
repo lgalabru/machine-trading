@@ -9,50 +9,40 @@
 
 use mtx_kit::prelude::*;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Printer;
 
-/// The session's units, kept to print the market in dollars and base units.
-#[derive(Clone, Copy)]
-struct Units(Scale);
-
-impl Invariant for Units {}
-
 impl Strategy for Printer {
-    type State = Units;
-    type Feeds = ();
+    // What it watches: the session's main market, a perp.
+    type Watch = Perp;
 
     /// Once, before the first step: what doesn't change in the session.
-    fn init(&self, session: &Session) -> (Units, ()) {
+    fn start(&mut self, session: &Session) {
         let scale = session.scale;
         println!(
             "{} for {} steps, from slot {} to {}",
             session.symbol, session.steps, session.start_slot, session.end_slot
         );
         println!(
-            "the mark starts at {:.2}; I may hold up to {} {} either way",
-            scale.price(session.start_mark),
-            scale.base(session.limits.cap),
+            "the mark starts at {}; I may hold up to {} {} either way",
+            scale.show_price(session.start_mark),
+            scale.show(session.limits.cap),
             session.symbol
         );
-        (Units(scale), ())
     }
 
-    /// Every step: the market as it is now, and an empty order sheet.
-    fn decide(&self, units: &Units, market: &Market, _: &(), _sheet: &mut Sheet) -> Units {
-        let scale = units.0;
-        let held = market.account.position;
-        let sign = if held.get() < 0 { -1.0 } else { 1.0 };
+    /// Every step: what it watches, as it is now, and empty orders.
+    fn step(&mut self, now: &Now, perp: &Perp, _orders: &mut Orders) {
+        let sign = if perp.short() { "-" } else { "" };
         println!(
-            "mark {:.2}, oracle {:.2}, holding {}",
-            scale.price(market.prices.mark),
-            scale.price(market.prices.oracle),
-            sign * scale.base(held.magnitude())
+            "mark {}, oracle {}, holding {sign}{}",
+            perp.show_price(perp.mark),
+            perp.show_price(perp.oracle),
+            perp.show(perp.position.magnitude())
         );
-        if market.clock.is_last() {
+        if now.is_last() {
             println!("the last step: the account is valued after it");
         }
-        *units
     }
 }
 
