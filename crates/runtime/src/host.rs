@@ -2368,7 +2368,9 @@ mod tests {
         let Outcome::Done(lines) = strategy.step(&market).await else {
             panic!()
         };
-        assert!(log.text().contains("market Market {"), "{}", log.text());
+        // A strategy sees the step and its watch, not the host's market.
+        assert!(log.text().contains("now Now {"), "{}", log.text());
+        assert!(log.text().contains("perp Perp {"), "{}", log.text());
         // The sheet, as the host's orders: the probe's lines in exact units,
         // every option included, each already cut to its venue's cap.
         let spot = "openbook:spot:SOL-USDC";
