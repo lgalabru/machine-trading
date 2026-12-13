@@ -8,7 +8,7 @@
 
 pub mod cycles;
 
-use cycles::{Backrunner, Bidding, MIN_TIP_LAMPORTS, Opportunity};
+use cycles::{Backrun, Bidding, MIN_TIP_LAMPORTS, Opportunity};
 use mtx_kit::prelude::*;
 
 /// The share of the profit it expects that it tips. Mainnet's backrun
@@ -20,10 +20,19 @@ pub const TIP_SHARE: f64 = 0.5;
 /// The most legs it looks at: the snapshot's cycles are of two and three.
 pub const MAX_LEGS: usize = 3;
 
-/// Tips [`TIP_SHARE`] of the expected profit.
+/// Tips [`TIP_SHARE`] of the expected profit, looking [`MAX_LEGS`] deep.
+#[derive(Debug, Clone, Copy)]
 pub struct FixedShare;
 
 impl Bidding for FixedShare {
+    fn of_session(_: &Session) -> Option<Self> {
+        Some(FixedShare)
+    }
+
+    fn max_legs(&self) -> usize {
+        MAX_LEGS
+    }
+
     fn tip(&self, found: &Opportunity) -> Option<u64> {
         let profit_sol = found.profit_sol();
         assert!(profit_sol > 0.0, "a cycle that profits");
@@ -31,27 +40,8 @@ impl Bidding for FixedShare {
     }
 }
 
-pub struct Reference {
-    backrunner: Backrunner,
-}
-
-impl Default for Reference {
-    fn default() -> Self {
-        Self {
-            backrunner: Backrunner::new(MAX_LEGS),
-        }
-    }
-}
-
-impl LegacyStrategy for Reference {
-    fn start(&mut self, session: &Session) -> BotResult {
-        self.backrunner.start(session)
-    }
-
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        self.backrunner.step(market, orders, &FixedShare)
-    }
-}
+/// The reference: the backrunner, tipping a fixed share.
+pub type Reference = Backrun<FixedShare>;
 
 #[cfg(target_arch = "wasm32")]
 mtx_kit::export!(Reference);

@@ -7,7 +7,7 @@
 #[path = "../../../../reference/src/cycles.rs"]
 pub mod cycles;
 
-use cycles::{Backrunner, Bidding, MIN_TIP_LAMPORTS, Opportunity};
+use cycles::{Backrun, Bidding, MIN_TIP_LAMPORTS, Opportunity};
 use mtx_kit::prelude::*;
 
 /// The reference's tip share.
@@ -15,9 +15,18 @@ const TIP_SHARE: f64 = 0.5;
 /// A pair's two pools: two legs.
 const MAX_LEGS: usize = 2;
 
-struct Half;
+#[derive(Debug, Clone, Copy)]
+pub struct Half;
 
 impl Bidding for Half {
+    fn of_session(_: &Session) -> Option<Self> {
+        Some(Half)
+    }
+
+    fn max_legs(&self) -> usize {
+        MAX_LEGS
+    }
+
     fn tip(&self, found: &Opportunity) -> Option<u64> {
         let profit_sol = found.profit_sol();
         assert!(profit_sol > 0.0, "a cycle that profits");
@@ -25,27 +34,8 @@ impl Bidding for Half {
     }
 }
 
-pub struct TwoLeg {
-    backrunner: Backrunner,
-}
-
-impl Default for TwoLeg {
-    fn default() -> Self {
-        Self {
-            backrunner: Backrunner::new(MAX_LEGS),
-        }
-    }
-}
-
-impl LegacyStrategy for TwoLeg {
-    fn start(&mut self, session: &Session) -> BotResult {
-        self.backrunner.start(session)
-    }
-
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        self.backrunner.step(market, orders, &Half)
-    }
-}
+/// The rung: the backrunner, looking at a pair's two pools.
+pub type TwoLeg = Backrun<Half>;
 
 #[cfg(target_arch = "wasm32")]
 mtx_kit::export!(TwoLeg);
