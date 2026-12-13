@@ -5,11 +5,14 @@
 use std::io::Read as _;
 
 use base64::Engine;
-use mtx_bot_liquidation_flash::{Reference, liquidator::Inputs};
+use mtx_bot_liquidation_flash::{
+    Reference,
+    liquidator::{Inputs, POOLS, RESERVES},
+};
 use mtx_kit::{
     decide::{
         Address, ChainAccount, Clock, FakeHost, Line, Order, Orders, Reader, Scale,
-        Session, Side, Size, Snapshot, Strategy, VenueId, VenueInfo, VenueKind, VenueView, Watch,
+        Session, Side, Size, Snapshot, Strategy, Unresolved, VenueId, VenueInfo, VenueKind, VenueView, Watch,
         Window,
         watch::lending::{self, fake},
     },
@@ -23,8 +26,9 @@ const PRICES: Address = Address([33; 32]);
 const MAPPINGS: Address = Address([34; 32]);
 const AUTHORITY: Address = Address([40; 32]);
 const BORROWER: Address = Address([51; 32]);
-/// A pool address no account is at.
+/// Pool addresses no account is at.
 const NO_POOL: Address = Address([37; 32]);
+const NO_RAYDIUM_POOL: Address = Address([38; 32]);
 const ENTRY: u16 = 7;
 const TOKENKEG: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const SOL_MINT: &str = "So11111111111111111111111111111111111111112";
@@ -40,16 +44,19 @@ fn key(text: &str) -> Address {
 
 fn venue(index: usize, name: &str, kind: VenueKind, address: Option<Address>) -> VenueInfo {
     let id = VenueId::new(index).expect("a venue");
-    VenueInfo { id, name: name.into(), kind, address, tradable: true, scale: Scale::POOL, cap: Size::MAX }
+    let symbol = name.split(':').nth(2).unwrap_or_default().into();
+    VenueInfo { id, name: name.into(), kind, symbol, address, tradable: true, scale: Scale::POOL, cap: Size::MAX, start_mark: None, start_oracle: None }
 }
 
-/// SOL's and USDC's reserves, and a pool at `pool`.
+/// SOL's and USDC's reserves, Orca's pool at `pool`, and Raydium's where
+/// no account is: every market the reference names.
 fn session(pool: Address) -> Session {
     fake::session(
         vec![
-            venue(0, "kamino:money-market:SOL", VenueKind::Lending, Some(SOL_RESERVE)),
-            venue(1, "kamino:money-market:USDC", VenueKind::Lending, Some(USDC_RESERVE)),
-            venue(2, "orca:amm:SOL-USDC", VenueKind::Pool, Some(pool)),
+            venue(0, RESERVES[0], VenueKind::Lending, Some(SOL_RESERVE)),
+            venue(1, RESERVES[1], VenueKind::Lending, Some(USDC_RESERVE)),
+            venue(2, POOLS[0], VenueKind::Pool, Some(pool)),
+            venue(3, POOLS[1], VenueKind::Pool, Some(NO_RAYDIUM_POOL)),
         ],
         Some(AUTHORITY),
     )
@@ -124,8 +131,7 @@ fn with_pool(host: &mut FakeHost) -> Address {
 fn step(host: &mut FakeHost, pool: Address) -> Vec<Line> {
     let mut strategy = Reference::default();
     let session = session(pool);
-    strategy.start(&session);
-    let sources = strategy.watch(&session);
+    let sources = strategy.start(&session).expect("the session has every market the reference names");
     let slot = host.slot;
     let view = |index| VenueView {
         id: VenueId::new(index).expect("a venue"),
@@ -142,7 +148,7 @@ fn step(host: &mut FakeHost, pool: Address) -> Vec<Line> {
     };
     let snapshot = Snapshot {
         clock: Clock { step: 3, steps_left: 10, slot },
-        venues: Window::of([view(0), view(1), view(2)]),
+        venues: Window::of([view(0), view(1), view(2), view(3)]),
         ..Snapshot::default()
     };
     let now = snapshot.now();
@@ -195,4 +201,11 @@ fn without_a_pool_that_quotes_there_is_no_sale_and_no_group() {
     // Under water, but no pool reads: nothing to sell the SOL through.
     let mut host = chain(60, 20_000_000_000);
     assert!(step(&mut host, NO_POOL).is_empty());
+}
+
+#[test]
+fn a_session_without_a_market_it_names_is_refused() {
+    let mut session = session(NO_POOL);
+    session.venues.truncate(3);
+    assert_eq!(Reference::default().start(&session).err(), Some(Unresolved::NotInUniverse(POOLS[1].into())));
 }

@@ -208,7 +208,7 @@ mod tests {
             stale: true,
             repay,
             sell_sol: repay / 70.0,
-            pool: VenueId::OWN,
+            pool: VenueId::new(1).expect("a venue"),
             limit: 69.0,
             bonus_usd: repay * 0.01,
             kept_usd: repay * 0.005,

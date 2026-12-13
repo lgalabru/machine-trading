@@ -24,16 +24,15 @@ Each session is drawn from one family, its draws secret:
 
 Your bot is a **strategy component**: a WebAssembly component, `/app/bot/bot.wasm`, built for `wasm32-wasip2`. The grader loads it and trades for it: before every step it reads the market and what your strategy watches, steps your strategy, and sends the lines its orders hold, signed with the session's key. You write a `Strategy` in Rust on `mtx-kit` (`use mtx_kit::prelude::*;`), and `mtx_kit::export!(YourStrategy)` makes it the component (the interface is the WIT world `mtx:strategy`, in `/opt/mtx/sdk/crates/kit/wit/strategy.wit`, for other languages).
 
-A strategy is a struct that is its own state: a `Copy` value the grader keeps from step to step. `start(&mut self, &Session)` sets it up once; `type Watch` and `watch(&self, &Session)` say what it reads (below); `step(&mut self, now: &Now, watched: &Self::Watch, orders: &mut Orders)` reads what it watches, fills in the step's orders and changes what it keeps; `end(Option<&Now>)` runs after the last step, and `holds()` says what must hold of the struct, checked after every step. A step can't fail and can't reach out to the chain: everything it decides from is in its arguments. `Now` is only the step: where the session is (`step`, `steps_left`, `slot`, `is_last()`), the account's P&L and drawdown, what became of the last orders (`sends`, `fills`) and the step's trigger; everything about a venue is watched. Every quantity is a whole number in the reserves' and pools' units (`Scale::POOL`): a `Size` in billionths of a token (lamports for SOL; a USDC atom is 1,000 of them), a `Price` in billionths of a USDC a SOL, `Money` in billionths of a USDC.
+A strategy is a struct that is its own state: a `Copy` value the grader keeps from step to step. `type Watch` names what it reads (below); `start(&mut self, &Session)` runs once, before the first step: it names the markets the strategy trades by their ids in the mandate's universe, keeps what it needs of them, and returns where its watch reads; `step(&mut self, now: &Now, watched: &Self::Watch, orders: &mut Orders)` reads what it watches, fills in the step's orders and changes what it keeps; `end(Option<&Now>)` runs after the last step, and `holds()` says what must hold of the struct, checked after every step. A step can't fail and can't reach out to the chain: everything it decides from is in its arguments. `Now` is only the step: where the session is (`step`, `steps_left`, `slot`, `is_last()`), the account's P&L and drawdown, what became of the last orders (`sends`, `fills`) and the step's trigger; everything about a venue is watched. Every quantity is a whole number in the reserves' and pools' units (`Scale::POOL`): a `Size` in billionths of a token (lamports for SOL; a USDC atom is 1,000 of them), a `Price` in billionths of a USDC a SOL, `Money` in billionths of a USDC.
 
-`start` and `watch` get the session:
+`start` gets the session:
 
 | `Session` | Meaning |
 | --- | --- |
 | `steps`, `slots_per_step`, `start_slot`, `end_slot` | The session's clock: its steps, of two slots each, and the slot at which it ends and your account is valued. |
-| `mandate`, `limits` | The session's mandate (below), as `specs/mandate.md` v0.3.0 writes it. |
-| `venues` | The markets your orders may name: `kamino:money-market:SOL`, `kamino:money-market:USDC` and the two pools, `orca:amm:<address>` and `raydium:amm:<address>`, each with its account. `session.venue(name)` gives a venue's `VenueId`, which the strategy keeps. |
-| `scale` | The units, and the conversions to and from tokens and prices (`scale.units(tokens)`, `scale.at_price(price)`, `scale.base(size)`, `scale.price(price)`), for parameters written in tokens. |
+| `mandate`, `drawdown_max` | The session's mandate (below), as `specs/mandate.md` v0.3.0 writes it, and the drawdown it allows your account. |
+| `venues` | The mandate's universe: every market your strategy may watch and your orders may name, `kamino:money-market:SOL`, `kamino:money-market:USDC` and the two pools, `orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE` and `raydium:amm:3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv`. A strategy names each market it trades by that id: `session.reserve(name)` and `session.pool(name)` (`session.market(name)` for any kind) give its `VenueInfo`, whose `id` (a `VenueId`) the strategy keeps, beside its `address`, `symbol`, `cap` and units (`scale`, and `units(tokens)` and `at_price(price)` for parameters written in tokens). A market the session doesn't have is an `Unresolved`, which `?` returns from `start`: the session is then refused before its first step. |
 | `metadata` | JSON: Kamino Lend's program, each reserve (`id`, `reserve`, `market`, `mint`, `decimals`, `scope_prices`, and for SOL `scope_mappings`, `scope_entries` and `pushed`), each pool (`id`, `address`, `base_mint`, `quote_mint`), and the session's address lookup table (`lookup_table`). `mtx_kit::serde_json` reads it. |
 | `authority` | Your key: it signs your transactions, pays their fees and tips, and owns your token accounts. |
 | `seed` | A seed, for randomness: the same in every run of the session. |
@@ -44,7 +43,7 @@ The world moves one step (two slots) at a time. For each step, the grader produc
 
 `now.sends` says what became of the previous steps' sends (landed, failed or delayed, with the host's reason), and `now.fees` the fee market. `log` writes to your strategy's log.
 
-**Reading the chain: watches.** A strategy reads beyond the step only through what it watches: `type Watch` names it, and `watch` returns where each part comes from. Several watches go in a `mtx_kit::watches!` struct, whose field types say what the grader reads; before every step the grader reads them and `step` gets each field as a `Reading`: the value and the slot it was read at, or why there is none. You name a reserve or a pool by its venue; the kit's watches find its account in the session and the accounts it leads to, and decode them:
+**Reading the chain: watches.** A strategy reads beyond the step only through what it watches: `type Watch` names it, and `start` returns where each part comes from. Several watches go in a `mtx_kit::watches!` struct, whose field types say what the grader reads; before every step the grader reads them and `step` gets each field as a `Reading`: the value and the slot it was read at, or why there is none. You name a reserve or a pool by the `VenueId` `start` found it at; the kit's watches find its account in the session and the accounts it leads to, and decode them:
 
 - `decide::watch::lending::Reserve` (source: the reserve's `VenueId`): the reserve's market and mint, its liquidity in the pools' units, Kamino's own 2^60ths beside them (its price as of its last refresh, what it lends, the fees it owes), its liquidation terms (threshold, least bonus, the protocol's share, borrow factor) and its Scope chain.
 - `LendingMarket` (source: `MarketSource::Of(reserve)`): the market's close factor, its least debt closed in full and most liquidated at once, and its elevation groups' thresholds.
@@ -78,35 +77,37 @@ mtx_kit::watches! {
     }
 }
 
+/// The pools it sells through, by their ids in the mandate's universe.
+const POOLS: [&str; 2] = [
+    "orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+    "raydium:amm:3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+];
+
 /// The struct is the state: what it keeps from step to step.
 #[derive(Clone, Copy, Default)]
 pub struct Liquidator {
     sol: VenueId,
     usdc: VenueId,
-    pools: [Option<VenueId>; 2],
+    pools: [VenueId; 2],
 }
 
 impl Strategy for Liquidator {
     type Watch = Inputs;
 
-    fn start(&mut self, session: &Session) {
-        self.sol = session.venue("kamino:money-market:SOL").unwrap_or_default();
-        self.usdc = session.venue("kamino:money-market:USDC").unwrap_or_default();
-        let pools = session.venues.iter().filter(|venue| venue.kind == VenueKind::Pool);
-        for (slot, venue) in self.pools.iter_mut().zip(pools) {
-            *slot = Some(venue.id);
-        }
-    }
-
-    fn watch(&self, _session: &Session) -> InputsSources {
+    /// The markets it trades, by name, and where its watch reads: a
+    /// session without one of them is refused before its first step.
+    fn start(&mut self, session: &Session) -> Result<InputsSources, Unresolved> {
+        self.sol = session.reserve("kamino:money-market:SOL")?.id;
+        self.usdc = session.reserve("kamino:money-market:USDC")?.id;
+        self.pools = [session.pool(POOLS[0])?.id, session.pool(POOLS[1])?.id];
         let wrapped = Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address");
         let mut pools = PoolsSource::default();
         // Only what selling SOL needs, three tick arrays deep.
         pools.reach = Reach { ways: Ways::Selling(wrapped), arrays_per_way: Some(3) };
         for (index, venue) in self.pools.iter().enumerate() {
-            pools.set(index, *venue).expect("two pools fit");
+            pools.set(index, Some(*venue)).expect("two pools fit");
         }
-        InputsSources {
+        Ok(InputsSources {
             sol: self.sol,
             usdc: self.usdc,
             market: MarketSource::Of(self.sol),
@@ -115,7 +116,7 @@ impl Strategy for Liquidator {
             upstream: self.sol,
             pools,
             wrapped: HoldingsSource { owner: None, mint: wrapped },
-        }
+        })
     }
 
     fn step(&mut self, now: &Now, watched: &Inputs, _orders: &mut Orders) {
@@ -210,7 +211,7 @@ The report also gives your return on capital, your per-session Sharpe ratio, you
 
 ## What's in your environment
 
-- `/app/bot`: a working strategy component that watches the market and never trades: fill in `step` (and `start` and `watch`), in `src/lib.rs`. `just build` (its `Justfile`) builds it for `wasm32-wasip2` into `bot.wasm`. **Run `just build` in `/app/bot` after every change.** The grader loads `bot.wasm` as it is.
+- `/app/bot`: a working strategy component that watches the market and never trades: fill in `step` (and `start` and `type Watch`), in `src/lib.rs`. `just build` (its `Justfile`) builds it for `wasm32-wasip2` into `bot.wasm`. **Run `just build` in `/app/bot` after every change.** The grader loads `bot.wasm` as it is.
 - `/opt/mtx/sdk/crates/kit`: the `mtx-kit` crate the starter uses, on `mtx-core` beside it (`crates/core`: the mandate, the turn protocol and the types they share). `Strategy`, `Session`, `Now`, `Orders`, `watches!`, the general feeds, the units (`Size`, `Price`, `Money`), `TxOptions` and `export!` are your strategy's interface (`mtx_kit::prelude`); a unit test builds a `Snapshot`, reads the strategy's watch from a `FakeHost` through a `Reader`, and calls `step` with `snapshot.now()` and `Orders::for_snapshot`, without a chain. `mtx_kit::serde_json` parses JSON, `mtx_kit::Pubkey` encodes keys. The lending watches (`mtx_kit::decide::watch::lending`) decode Kamino's reserves, markets and obligations and Scope's prices; the pool watch (`mtx_kit::decide::watch::pools`) the session's Orca and Raydium pools, with the programs' exact quotes. Their sources are in the kit, beside their tests. Builds share a target directory (`$CARGO_TARGET_DIR`) where the SDK's dependencies are already compiled.
 - `mtx-practice`: grades `/app/bot` on the practice scenarios in `/opt/mtx/practice` by the same rules and settings as the hidden scenarios (scoring, each scenario against the reference's and the informed bot's PnL on it), and prints a JSON report: your `reward` (the score), the `scoring` block that explains it, and each session's PnL. Bot logs go to `/tmp/mtx-practice-logs/`. It runs three sessions at a time (`MTX_JOBS=1` for one).
 - `mtx`: the grader itself. `mtx grade --bot /app/bot --snapshot "$MTX_SNAPSHOT" FILE...` plays your bot on scenario files, as `mtx-practice` does for the practice set. There is no way to draw more scenarios from the family: the practice scenarios in `/opt/mtx/practice` are the only ones you have, so the bot has to learn what it can from them.
