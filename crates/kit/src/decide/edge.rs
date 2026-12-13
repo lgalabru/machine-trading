@@ -4,7 +4,9 @@
 //! that isn't a finite number in range refuses the step rather than
 //! guessing.
 
-use super::units::{Fraction, Lots, OutOfRange, QuoteAtoms, SignedLots, SignedQuoteAtoms, Ticks};
+use super::units::{
+    Fraction, Lots, OutOfRange, PreciseTicks, QuoteAtoms, SignedLots, SignedQuoteAtoms, Ticks,
+};
 
 /// How far a position read in base units may be from a whole number of
 /// lots and still be that number, relative to its size: the host's
@@ -148,6 +150,24 @@ impl Scale {
             self.ticks_per_quote,
             Rounding::Nearest,
         )?)?)
+    }
+
+    /// A price finer than a tick, rounded to the nearest of its fixed-point
+    /// steps.
+    pub fn precise_ticks(&self, price: f64) -> Result<PreciseTicks, EdgeError> {
+        let ticks = price * self.ticks_per_quote;
+        if !ticks.is_finite() {
+            return Err(EdgeError::NotFinite);
+        }
+        if ticks < 0.0 {
+            return Err(EdgeError::Negative);
+        }
+        let bits = (ticks * (1u64 << super::units::PRECISE_BITS) as f64).round();
+        // 2^120 is exact in f64; the bound is far below it.
+        if bits >= 1.329_227_995_784_916e36 {
+            return Err(EdgeError::OutOfRange);
+        }
+        Ok(PreciseTicks::from_bits(bits as u128)?)
     }
 
     /// Atoms for quote units, rounded as asked.

@@ -1083,3 +1083,89 @@ fn a_strategy_converts_its_own_parameters_with_the_scale() {
     assert_eq!(scale.lots(0.25, Rounding::Down).unwrap().get(), 250);
     assert_eq!(scale.ticks(143.11).unwrap().get(), 14_311);
 }
+
+crate::feeds! {
+    struct Tape, sources TapeSources {
+        /// The market account's newest transactions.
+        recent: Signatures<4>,
+        /// The ones the strategy chose to open.
+        opened: Transactions<2>,
+    }
+}
+
+#[test]
+fn signatures_then_transactions_by_place() {
+    let signature = |byte| Signature([byte; 64]);
+    let list = [
+        SignatureInfo {
+            signature: signature(1),
+            slot: 10,
+            failed: false,
+        },
+        SignatureInfo {
+            signature: signature(2),
+            slot: 9,
+            failed: true,
+        },
+    ];
+    let mut opened = TransactionsSource::<2>::default();
+    opened.set(1, Some(signature(1))).unwrap();
+    let sources = TapeSources {
+        recent: SignaturesSource {
+            address: Address([3; 32]),
+        },
+        opened,
+    };
+    let mut requests = Vec::new();
+    Tape::requests(&sources, &mut |request| requests.push(request));
+    assert_eq!(
+        requests,
+        vec![
+            Request::Signatures {
+                address: Address([3; 32]),
+                limit: 4
+            },
+            Request::Transaction(signature(1)),
+        ]
+    );
+    let info = TransactionInfo {
+        slot: 10,
+        failed: false,
+        keys: Window::of([Address([7; 32]), Address([8; 32])]),
+    };
+    let reads = [
+        Ok(Read::Signatures(&list)),
+        Ok(Read::Transaction(Some(&info))),
+    ];
+    let tape = Tape::read(&sources, &mut Reads::new(11, &reads));
+    let recent = tape.recent.value.unwrap();
+    assert_eq!(recent.list.len(), 2);
+    assert!(recent.list.iter().nth(1).unwrap().failed);
+    let opened = tape.opened.value.unwrap();
+    assert_eq!(opened.get(0), None);
+    assert_eq!(
+        opened.get(1).unwrap().as_ref().unwrap().payer(),
+        Some(Address([7; 32]))
+    );
+}
+
+#[test]
+fn precise_prices_keep_what_whole_ticks_round_away() {
+    let scale = scale();
+    let mark = scale.precise_ticks(143.1149).unwrap();
+    assert_eq!(mark.floor().get(), 14_311);
+    assert_eq!(mark.ceil().get(), 14_312);
+    let up = scale.precise_ticks(143.1149 * 1.000_499).unwrap();
+    assert_eq!(up.bps_from(mark), Some(4), "4.99 bp toward zero");
+    assert_eq!(mark.bps_from(PreciseTicks::default()), None);
+    assert_eq!(PreciseTicks::from(Ticks::new(5).unwrap()).floor().get(), 5);
+    let host = crate::Market {
+        mark: 143.1149,
+        cap: 1.0,
+        ..crate::Market::default()
+    };
+    let (edge, _) = host::Edge::session(&session(), Some(scale)).unwrap();
+    let (market, _) = edge.market(&host).unwrap();
+    assert_eq!(market.prices.mark.get(), 14_311);
+    assert_eq!(market.prices.mark_precise, mark);
+}

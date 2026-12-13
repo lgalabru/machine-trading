@@ -83,7 +83,8 @@ pub use feeds::{
     AccountData, Accounts, AccountsSource, Address, ChainClock, Decode, FEEDS_MAX,
     FILTER_BYTES_MAX, FILTERS_MAX, Feed, FeedError, Feeds, Filter, Holdings, HoldingsSource,
     ProgramQuery, RAW_BYTES_MAX, READ_ACCOUNTS_MAX, RawAccount, Read, Reading, Reads, Request,
-    Scan, ScanSource, Source, TokenBalance,
+    Scan, ScanSource, SignatureInfo, Signatures, SignaturesSource, Source, TRANSACTION_KEYS_MAX,
+    TokenBalance, TransactionInfo, Transactions, TransactionsSource,
 };
 pub use market::{
     Account, Book, Clock, DEPTH_MAX, FILLS_MAX, Fees, Fill, LIQUIDITY_MAX, LendingPosition, Level,
@@ -101,7 +102,8 @@ pub use sheet::{
     Sheet, SwapAmount, TimeInForce,
 };
 pub use units::{
-    Bps, Fraction, Lots, OutOfRange, QuoteAtoms, SignedLots, SignedQuoteAtoms, Ticks, TokenAtoms,
+    Bps, Fraction, Lots, OutOfRange, PreciseTicks, QuoteAtoms, SignedLots, SignedQuoteAtoms, Ticks,
+    TokenAtoms,
 };
 pub use window::Window;
 
@@ -353,6 +355,13 @@ pub const SCANS_MAX: usize = 4;
 /// broad: a lending market's obligations number in the hundreds.
 pub const SCAN_ACCOUNTS_MAX: usize = 1_024;
 
+/// The most transactions one round reads: each is its own
+/// `getTransaction` call.
+pub const TRANSACTIONS_MAX: usize = 32;
+
+/// The most signatures an address's list returns: the RPC's own limit.
+const SIGNATURES_LIMIT_MAX: u16 = 1_000;
+
 /// The most rounds of reads one step makes: the declared feeds, then what
 /// they point at (a pool's tick arrays from its current tick), then once
 /// more for what those point at.
@@ -379,6 +388,8 @@ struct Round {
 enum Owned {
     Account(Option<(Address, Vec<u8>)>),
     List(Listed),
+    Signatures(Vec<SignatureInfo>),
+    Transaction(Option<Box<TransactionInfo>>),
 }
 
 /// Every feed: the accounts in batches, each list in its own call.
@@ -417,6 +428,8 @@ fn read_feeds<F: Feeds>(sources: &F::Sources, slot: u64) -> F {
                 data,
             }))),
             Ok(Owned::List(_)) => Ok(Read::List(list)),
+            Ok(Owned::Signatures(found)) => Ok(Read::Signatures(found)),
+            Ok(Owned::Transaction(info)) => Ok(Read::Transaction(info.as_deref())),
         })
         .collect();
     F::read(sources, &mut Reads::new(round.slot, &reads))
@@ -462,16 +475,31 @@ fn read_round(requests: &[Request], slot: u64) -> Round {
             };
         }
     }
-    let lists = requests
-        .iter()
-        .enumerate()
-        .filter(|(_, request)| !matches!(request, Request::Account(_)));
+    let lists = requests.iter().enumerate().filter(|(_, request)| {
+        matches!(
+            request,
+            Request::Program(_) | Request::TokenAccounts { .. } | Request::Signatures { .. }
+        )
+    });
     for (index, request) in lists.take(SCANS_MAX) {
         reads[index] = match request {
             Request::Program(query) => scan(query).map(Owned::List),
             Request::TokenAccounts { owner, mint } => token_accounts(owner, mint).map(Owned::List),
-            Request::Account(_) => unreachable!("accounts were read in batches"),
+            Request::Signatures { address, limit } => {
+                signatures(address, *limit).map(Owned::Signatures)
+            }
+            Request::Account(_) | Request::Transaction(_) => unreachable!("filtered out above"),
         };
+    }
+    let transactions = requests
+        .iter()
+        .enumerate()
+        .filter_map(|(index, request)| match request {
+            Request::Transaction(signature) => Some((index, signature)),
+            _ => None,
+        });
+    for (index, signature) in transactions.take(TRANSACTIONS_MAX) {
+        reads[index] = transaction(signature).map(|info| Owned::Transaction(info.map(Box::new)));
     }
     Round {
         slot: oldest.unwrap_or(slot),
@@ -494,6 +522,63 @@ fn scan(query: &ProgramQuery) -> Result<Listed, FeedError> {
         .collect();
     let params = serde_json::json!([query.program.to_base58(), { "encoding": "base64", "filters": filters }]);
     listed("getProgramAccounts", &params)
+}
+
+/// An address's newest transactions, newest first, at `confirmed`.
+fn signatures(address: &Address, limit: u16) -> Result<Vec<SignatureInfo>, FeedError> {
+    let limit = limit.min(SIGNATURES_LIMIT_MAX);
+    let params =
+        serde_json::json!([address.to_base58(), { "limit": limit, "commitment": "confirmed" }]);
+    let answer = crate::rpc("getSignaturesForAddress", &params.to_string())
+        .map_err(|_| FeedError::Unavailable)?;
+    if answer.len() > ANSWER_BYTES_MAX {
+        return Err(FeedError::Unavailable);
+    }
+    let answer: serde_json::Value =
+        serde_json::from_str(&answer).map_err(|_| FeedError::Undecodable)?;
+    let entries = answer.as_array().ok_or(FeedError::Undecodable)?;
+    let mut found = Vec::with_capacity(entries.len().min(usize::from(limit)));
+    for entry in entries.iter().take(usize::from(limit)) {
+        let signature = host::signature_of(entry["signature"].as_str().unwrap_or_default())
+            .ok_or(FeedError::Undecodable)?;
+        let slot = entry["slot"].as_u64().ok_or(FeedError::Undecodable)?;
+        found.push(SignatureInfo {
+            signature,
+            slot,
+            failed: !entry["err"].is_null(),
+        });
+    }
+    Ok(found)
+}
+
+/// One transaction, at `confirmed`: its slot, whether it failed, and its
+/// message's account keys; `None` if the host doesn't have it.
+fn transaction(signature: &Signature) -> Result<Option<TransactionInfo>, FeedError> {
+    let text = bs58::encode(signature.0).into_string();
+    let params = serde_json::json!([text, { "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 0 }]);
+    let answer =
+        crate::rpc("getTransaction", &params.to_string()).map_err(|_| FeedError::Unavailable)?;
+    if answer.len() > ANSWER_BYTES_MAX {
+        return Err(FeedError::Unavailable);
+    }
+    let answer: serde_json::Value =
+        serde_json::from_str(&answer).map_err(|_| FeedError::Undecodable)?;
+    if answer.is_null() {
+        return Ok(None);
+    }
+    let slot = answer["slot"].as_u64().ok_or(FeedError::Undecodable)?;
+    let keys = answer["transaction"]["message"]["accountKeys"]
+        .as_array()
+        .ok_or(FeedError::Undecodable)?;
+    let keys = keys
+        .iter()
+        .map(|key| Address::from_base58(key.as_str().unwrap_or_default()))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(TransactionInfo {
+        slot,
+        failed: !answer["meta"]["err"].is_null(),
+        keys: Window::of(keys),
+    }))
 }
 
 /// The token accounts `owner` holds of `mint`, in address order.

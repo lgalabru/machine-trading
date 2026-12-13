@@ -277,6 +277,69 @@ impl Fraction {
     }
 }
 
+/// A price finer than the venue's tick: ticks in Q96.32 fixed point. For
+/// prices that are information rather than orders (a mark, an oracle, an
+/// index), which a strategy compares in basis points and which rounding to
+/// whole ticks would move by up to half a tick.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PreciseTicks(u128);
+
+/// The fractional bits of a [`PreciseTicks`].
+pub const PRECISE_BITS: u32 = 32;
+
+impl PreciseTicks {
+    /// A price from its raw bits, if it is within [`TICKS_MAX`] ticks.
+    pub fn from_bits(bits: u128) -> Result<PreciseTicks, OutOfRange> {
+        if bits <= (TICKS_MAX as u128) << PRECISE_BITS {
+            Ok(PreciseTicks(bits))
+        } else {
+            Err(OutOfRange)
+        }
+    }
+
+    pub const fn bits(self) -> u128 {
+        self.0
+    }
+
+    /// The whole ticks at or below it.
+    pub fn floor(self) -> Ticks {
+        Ticks((self.0 >> PRECISE_BITS) as u64)
+    }
+
+    /// The whole ticks at or above it.
+    pub fn ceil(self) -> Ticks {
+        let whole = self.0 >> PRECISE_BITS;
+        let fraction = self.0 & ((1u128 << PRECISE_BITS) - 1);
+        Ticks::clamped(if fraction == 0 { whole } else { whole + 1 })
+    }
+
+    /// How far `self` is above `other`, in basis points, rounded toward
+    /// zero; negative below. `None` against a zero price.
+    pub fn bps_from(self, other: PreciseTicks) -> Option<i64> {
+        if other.0 == 0 {
+            return None;
+        }
+        let difference = self.0 as i128 - other.0 as i128;
+        let bps = difference * BPS_MAX as i128 / other.0 as i128;
+        i64::try_from(bps).ok()
+    }
+}
+
+impl From<Ticks> for PreciseTicks {
+    fn from(ticks: Ticks) -> Self {
+        PreciseTicks((ticks.0 as u128) << PRECISE_BITS)
+    }
+}
+
+#[cfg(kani)]
+impl kani::Arbitrary for PreciseTicks {
+    fn any() -> Self {
+        let bits: u128 = kani::any();
+        kani::assume(bits <= (TICKS_MAX as u128) << PRECISE_BITS);
+        PreciseTicks(bits)
+    }
+}
+
 /// A share in basis points, from zero to a whole ([`BPS_MAX`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Bps(u16);

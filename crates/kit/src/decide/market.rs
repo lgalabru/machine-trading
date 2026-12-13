@@ -9,7 +9,7 @@
 use super::{
     edge::Scale,
     feeds::Address,
-    units::{Fraction, Lots, QuoteAtoms, SignedLots, SignedQuoteAtoms, Ticks},
+    units::{Fraction, Lots, PreciseTicks, QuoteAtoms, SignedLots, SignedQuoteAtoms, Ticks},
     window::Window,
 };
 use crate::Side;
@@ -169,6 +169,12 @@ pub struct Prices {
     /// The book's best bid and ask: `None` for an empty side.
     pub best_bid: Option<Ticks>,
     pub best_ask: Option<Ticks>,
+    /// The mark, oracle and index as the venue states them, finer than a
+    /// tick: what a strategy measures moves against. The whole-tick fields
+    /// above are these rounded to the nearest tick.
+    pub mark_precise: PreciseTicks,
+    pub oracle_precise: PreciseTicks,
+    pub index_precise: PreciseTicks,
 }
 
 /// The strategy's account on the own venue.

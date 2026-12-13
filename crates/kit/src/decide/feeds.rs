@@ -15,7 +15,7 @@
 
 use std::marker::PhantomData;
 
-use super::{units::TokenAtoms, window::Window};
+use super::{market::Signature, units::TokenAtoms, window::Window};
 
 /// The most feeds (fields) a strategy declares: a struct a reader can take
 /// in at a glance. A field may read several accounts ([`Accounts`]); the
@@ -182,6 +182,11 @@ pub enum Request {
     /// Every token account `owner` holds of `mint`
     /// (`getTokenAccountsByOwner`).
     TokenAccounts { owner: Address, mint: Address },
+    /// The newest transactions naming `address`, up to `limit`
+    /// (`getSignaturesForAddress`).
+    Signatures { address: Address, limit: u16 },
+    /// One transaction (`getTransaction`).
+    Transaction(Signature),
 }
 
 /// The most filters a program scan carries: a size and two byte matches
@@ -218,6 +223,154 @@ pub enum Read<'a> {
     /// A list of accounts (a program scan, an owner's token accounts), by
     /// address.
     List(&'a [(Address, AccountData<'a>)]),
+    /// An address's newest transactions, newest first.
+    Signatures(&'a [SignatureInfo]),
+    /// A transaction, if the host has it.
+    Transaction(Option<&'a TransactionInfo>),
+}
+
+/// One of an address's transactions, as its signature list names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignatureInfo {
+    pub signature: Signature,
+    pub slot: u64,
+    /// Whether it failed.
+    pub failed: bool,
+}
+
+/// The most account keys of a transaction a feed keeps: a v0 message
+/// names at most 64 without lookup tables.
+pub const TRANSACTION_KEYS_MAX: usize = 64;
+
+/// A transaction: where it landed, whether it failed, and the accounts its
+/// message names, the fee payer (its first signer) first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransactionInfo {
+    pub slot: u64,
+    pub failed: bool,
+    pub keys: Window<Address, TRANSACTION_KEYS_MAX>,
+}
+
+impl TransactionInfo {
+    /// The fee payer: the first signer.
+    pub fn payer(&self) -> Option<Address> {
+        self.keys.iter().next().copied()
+    }
+}
+
+/// An address's newest transactions, up to `N`, newest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Signatures<const N: usize> {
+    pub list: Window<SignatureInfo, N>,
+}
+
+/// Where [`Signatures`] are read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignaturesSource {
+    pub address: Address,
+}
+
+impl<const N: usize> Feed for Signatures<N> {
+    type Source = SignaturesSource;
+
+    fn requests(source: &SignaturesSource, visit: &mut dyn FnMut(Request)) {
+        let limit = u16::try_from(N).unwrap_or(u16::MAX);
+        visit(Request::Signatures {
+            address: source.address,
+            limit,
+        });
+    }
+
+    fn decode(
+        _: &SignaturesSource,
+        reads: &[Result<Read<'_>, FeedError>],
+    ) -> Result<Self, FeedError> {
+        match reads.first().expect("one read for signatures") {
+            Err(error) => Err(*error),
+            Ok(Read::Signatures(list)) => Ok(Signatures {
+                list: Window::of(list.iter().copied()),
+            }),
+            Ok(_) => unreachable!("signatures are read as signatures"),
+        }
+    }
+}
+
+/// Up to `N` transactions by signature, by place: the ones a
+/// [`Signatures`] feed named, read in the next round
+/// ([`Strategy::follow`](super::Strategy::follow)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Transactions<const N: usize> {
+    items: [Option<Result<TransactionInfo, FeedError>>; N],
+}
+
+impl<const N: usize> Transactions<N> {
+    pub fn get(&self, index: usize) -> Option<&Result<TransactionInfo, FeedError>> {
+        self.items.get(index)?.as_ref()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (usize, &Result<TransactionInfo, FeedError>)> + '_ {
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| Some((index, item.as_ref()?)))
+    }
+}
+
+/// Where [`Transactions`] are read from: up to `N` signatures, by place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransactionsSource<const N: usize> {
+    signatures: [Option<Signature>; N],
+}
+
+impl<const N: usize> Default for TransactionsSource<N> {
+    fn default() -> Self {
+        TransactionsSource {
+            signatures: [None; N],
+        }
+    }
+}
+
+impl<const N: usize> TransactionsSource<N> {
+    /// Name, or clear, the transaction at `index`.
+    pub fn set(&mut self, index: usize, signature: Option<Signature>) -> Result<(), FeedError> {
+        let slot = self
+            .signatures
+            .get_mut(index)
+            .ok_or(FeedError::Undecodable)?;
+        *slot = signature;
+        Ok(())
+    }
+}
+
+impl<const N: usize> Feed for Transactions<N> {
+    type Source = TransactionsSource<N>;
+
+    fn requests(source: &Self::Source, visit: &mut dyn FnMut(Request)) {
+        for signature in source.signatures.iter().flatten() {
+            visit(Request::Transaction(*signature));
+        }
+    }
+
+    fn decode(
+        source: &Self::Source,
+        reads: &[Result<Read<'_>, FeedError>],
+    ) -> Result<Self, FeedError> {
+        let mut reads = reads.iter();
+        let mut items = [None; N];
+        for (item, signature) in items.iter_mut().zip(&source.signatures) {
+            if signature.is_some() {
+                *item = Some(
+                    match reads.next().expect("a read for every named transaction") {
+                        Err(error) => Err(*error),
+                        Ok(Read::Transaction(Some(info))) => Ok(**info),
+                        Ok(Read::Transaction(None)) => Err(FeedError::Missing),
+                        Ok(_) => unreachable!("a transaction is read as a transaction"),
+                    },
+                );
+            }
+        }
+        Ok(Transactions { items })
+    }
 }
 
 /// A kind of feed: what it asks the host to read, and how its value is
@@ -248,7 +401,7 @@ impl<T: Decode> Feed for T {
             Err(error) => Err(*error),
             Ok(Read::Account(Some(account))) => T::decode(&account.owner, account.data),
             Ok(Read::Account(None)) => Err(FeedError::Missing),
-            Ok(Read::List(_)) => unreachable!("an account's feed is read as an account"),
+            Ok(_) => unreachable!("an account's feed is read as an account"),
         }
     }
 }
@@ -440,7 +593,7 @@ impl<T: Decode + Copy, const N: usize> Feed for Scan<T, N> {
         let accounts = match reads.first().expect("one read for a scan") {
             Err(error) => return Err(*error),
             Ok(Read::List(accounts)) => *accounts,
-            Ok(Read::Account(_)) => unreachable!("a scan is read as a list"),
+            Ok(_) => unreachable!("a scan is read as a list"),
         };
         let mut scan = Scan {
             found: Window::new(),
@@ -490,7 +643,7 @@ impl Feed for Holdings {
         let accounts = match reads.first().expect("one read for holdings") {
             Err(error) => return Err(*error),
             Ok(Read::List(accounts)) => *accounts,
-            Ok(Read::Account(_)) => unreachable!("holdings are read as a list"),
+            Ok(_) => unreachable!("holdings are read as a list"),
         };
         let mut total: u64 = 0;
         for (_, account) in accounts {

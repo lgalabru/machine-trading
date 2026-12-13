@@ -128,6 +128,9 @@ impl Edge {
                 index: own.ticks(market.index)?,
                 best_bid: market.best_bid.map(|price| own.ticks(price)).transpose()?,
                 best_ask: market.best_ask.map(|price| own.ticks(price)).transpose()?,
+                mark_precise: own.precise_ticks(market.mark)?,
+                oracle_precise: own.precise_ticks(market.oracle)?,
+                index_precise: own.precise_ticks(market.index)?,
             },
             account: Account {
                 position: own.position(market.position.size)?,
@@ -696,7 +699,7 @@ fn role_of(role: mtx_core::turns::Role) -> Role {
     }
 }
 
-fn signature_of(text: &str) -> Option<Signature> {
+pub(crate) fn signature_of(text: &str) -> Option<Signature> {
     let mut bytes = [0u8; 64];
     let length = bs58::decode(text).onto(&mut bytes).ok()?;
     (length == 64).then_some(Signature(bytes))
