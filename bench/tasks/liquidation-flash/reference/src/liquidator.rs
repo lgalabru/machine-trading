@@ -30,7 +30,7 @@
 //! valuation is the
 //! research's arithmetic in `f64`, over the watches' raw numbers in the
 //! order it always summed them; a sale is priced by the pool's exact quote
-//! of the lamports it sends. What its orders send is in the venues' exact
+//! of the lamports it sends. What its intents send is in the venues' exact
 //! units, rounded toward less.
 
 use mtx_kit::{
@@ -151,7 +151,7 @@ pub struct Opportunity {
     pub repay: f64,
     pub sell_sol: f64,
     /// The pool it sells on, and the least average price it accepts.
-    pub pool: VenueId,
+    pub pool: PoolId,
     pub limit: f64,
     /// The reserve's bonus on the repay and what of it it keeps, in USD,
     /// and what it expects to make after the sale's fee and impact and the
@@ -244,7 +244,7 @@ impl<B: Bidding + Copy> Strategy for Liquidator<B> {
         })
     }
 
-    fn step(&mut self, now: &Now, feeds: &Inputs, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, feeds: &Inputs, intents: &mut Intents) {
         let k = now.step;
         self.state.tried = Window::of(self.state.tried.iter().copied().filter(|(_, at)| k < at + RETRY_STEPS));
         let state = self.state;
@@ -257,11 +257,11 @@ impl<B: Bidding + Copy> Strategy for Liquidator<B> {
                 log(&format!("step {k}: staying out of {} (profit ${:.2})", found.obligation.to_base58(), found.profit_usd));
                 continue;
             };
-            if send(self.bidding.source(), &read, &found, tip, k, orders) {
+            if send(self.bidding.source(), &read, &found, tip, k, intents) {
                 self.state.tried.push((found.obligation, k));
             }
         }
-        sweep(&read, feeds, orders);
+        sweep(&read, feeds, intents);
     }
 
     /// An obligation is tried again only after [`RETRY_STEPS`]: the window
@@ -274,7 +274,7 @@ impl<B: Bidding + Copy> Strategy for Liquidator<B> {
 /// The kit's source for the session's pools, by place: each read only the
 /// way that sells SOL, [`SALE_ARRAYS`] arrays deep, which is all a sale
 /// quotes.
-fn pools_source(pools: &[Option<VenueId>; POOLS_MAX]) -> PoolsSource {
+fn pools_source(pools: &[Option<PoolId>; POOLS_MAX]) -> PoolsSource {
     let mut source = PoolsSource::default();
     source.reach = Reach {
         ways: Ways::Selling(Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address")),
@@ -289,7 +289,7 @@ fn pools_source(pools: &[Option<VenueId>; POOLS_MAX]) -> PoolsSource {
 /// What became of the last step's liquidations.
 fn log_sends(read: &Valuation<'_>, now: &Now) {
     for send in now.sends.iter().filter(|s| s.step + 1 == now.step) {
-        if send.venue == Some(read.usdc.venue) {
+        if send.venue == Some(read.usdc.venue.venue()) {
             log(&format!("step {}: a liquidation group's line: {:?}, tip {:?}", send.step, send.state, send.tip));
         }
     }
@@ -523,7 +523,7 @@ impl<'a> Valuation<'a> {
     }
 
     /// The pool that pays the most USDC for `sol`, and what it pays.
-    fn best_sale(&self, sol: f64) -> Option<(VenueId, f64)> {
+    fn best_sale(&self, sol: f64) -> Option<(PoolId, f64)> {
         self.pools
             .iter()
             .filter_map(|(_, pool)| pool.as_ref().ok())
@@ -541,7 +541,7 @@ struct Valued {
 }
 
 /// One liquidation's atomic group; whether the sheet took it.
-fn send(source: PriceSource, read: &Valuation<'_>, found: &Opportunity, tip: u64, k: u64, orders: &mut Orders) -> bool {
+fn send(source: PriceSource, read: &Valuation<'_>, found: &Opportunity, tip: u64, k: u64, intents: &mut Intents) -> bool {
     assert!(found.repay > 0.0 && found.sell_sol > 0.0);
     assert!(tip >= MIN_TIP_LAMPORTS);
     log(&format!(
@@ -564,8 +564,8 @@ fn send(source: PriceSource, read: &Valuation<'_>, found: &Opportunity, tip: u64
     // is then at the upstream it pushes, not at a price another push may
     // move before the group lands. A bot that reads Scope alone knows no
     // upstream to push.
-    // A refused line refuses the group: the orders are then as they were.
-    let built = orders.atomic(Some(tx), |route| {
+    // A refused line refuses the group: the intents are then as they were.
+    let built = intents.atomic(Some(tx), |route| {
         if source == PriceSource::Upstream {
             route.on(sol).push_price();
         }
@@ -580,7 +580,7 @@ fn send(source: PriceSource, read: &Valuation<'_>, found: &Opportunity, tip: u64
 }
 
 /// Sell the wrapped SOL earlier sales left, once it is worth selling.
-fn sweep(read: &Valuation<'_>, feeds: &Inputs, orders: &mut Orders) {
+fn sweep(read: &Valuation<'_>, feeds: &Inputs, intents: &mut Intents) {
     // What earlier sales left, over every account the wallet holds it in.
     let Ok(balance) = feeds.wrapped.value else {
         return;
@@ -598,7 +598,7 @@ fn sweep(read: &Valuation<'_>, feeds: &Inputs, orders: &mut Orders) {
         return;
     };
     // Cut to the pool's cap, or refused: what is left is swept next step.
-    orders.on(pool).swap(Side::Ask, SwapAmount::Base(size), limit);
+    intents.on(pool).swap(Side::Ask, SwapAmount::Base(size), limit);
 }
 
 /// Whole tokens in a pool's or a reserve's lots, rounded down: what it

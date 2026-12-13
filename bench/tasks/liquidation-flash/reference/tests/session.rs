@@ -11,7 +11,7 @@ use mtx_bot_liquidation_flash::{
 };
 use mtx_kit::{
     decide::{
-        Address, ChainAccount, Clock, FakeHost, Line, Order, Orders, Reader, Scale,
+        Address, ChainAccount, Clock, FakeHost, Intent, Intents, Line, Reader, Scale,
         Session, Side, Size, Snapshot, Strategy, Unresolved, VenueId, VenueInfo, VenueKind, VenueView, Watch,
         Window,
         watch::lending::{self, fake},
@@ -127,7 +127,7 @@ fn with_pool(host: &mut FakeHost) -> Address {
 }
 
 /// One step of the reference against `host`, with the pool at `pool`: its
-/// orders' lines.
+/// intents' lines.
 fn step(host: &mut FakeHost, pool: Address) -> Vec<Line> {
     let mut strategy = Reference::default();
     let session = session(pool);
@@ -155,10 +155,10 @@ fn step(host: &mut FakeHost, pool: Address) -> Vec<Line> {
     let mut reader = Reader::new(host, &session, slot);
     let watched = <Inputs as Watch>::read(&sources, &mut reader).expect("a watches! struct always reads");
     drop(reader);
-    let mut orders = Orders::for_snapshot(&snapshot);
-    strategy.step(&now, &watched, &mut orders);
+    let mut intents = Intents::for_snapshot(&snapshot);
+    strategy.step(&now, &watched, &mut intents);
     assert!(strategy.holds());
-    orders.lines().collect()
+    intents.lines().collect()
 }
 
 #[test]
@@ -167,14 +167,14 @@ fn an_obligation_under_water_upstream_is_liquidated_in_one_group() {
     let mut host = chain(60, 20_000_000_000);
     let pool = with_pool(&mut host);
     let lines = step(&mut host, pool);
-    let orders: Vec<Order> = lines.iter().map(|line| line.order).collect();
-    assert!(matches!(orders[0], Order::PushPrice), "Scope at $70 still reads it healthy: push");
-    assert!(matches!(orders[1], Order::Flash { .. }));
-    let Order::Liquidate { obligation, repay, .. } = orders[2] else { panic!("a liquidation: {orders:?}") };
+    let intents: Vec<Intent> = lines.iter().map(|line| line.intent).collect();
+    assert!(matches!(intents[0], Intent::PushPrice), "Scope at $70 still reads it healthy: push");
+    assert!(matches!(intents[1], Intent::Flash { .. }));
+    let Intent::Liquidate { obligation, repay, .. } = intents[2] else { panic!("a liquidation: {intents:?}") };
     assert_eq!(obligation, BORROWER, "never its own obligation");
     // 20% of $1,000, less the margin: $199.80 in billionths.
     assert_eq!(repay.get(), 199_800_000_000);
-    let Order::Swap { side: Side::Ask, limit, .. } = orders[3] else { panic!("a sale: {orders:?}") };
+    let Intent::Swap { side: Side::Ask, limit, .. } = intents[3] else { panic!("a sale: {intents:?}") };
     assert!(limit.get() > 0, "a sale at no less than the quote's price");
     let atomic: Vec<Option<u32>> = lines.iter().map(|line| line.options.tx.and_then(|tx| tx.atomic)).collect();
     assert!(atomic.iter().all(|id| *id == atomic[0] && id.is_some()), "one group");
