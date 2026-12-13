@@ -932,8 +932,10 @@ cut to its venue's cap and reduce-only lines to flat, a refused line leaving
 the sheet as it was, targets paced, sliced, banded and held to their tape
 share, atomic groups landing whole or not at all, bounded raw transactions,
 the host's market and orders crossing the edge (venues, requests for quotes,
-caps from the mandate), conversions rounding toward the mandate, and feeds
-decoded in field order with each failure named. `cargo kani -p mtx-kit
+caps from the mandate), conversions rounding toward the mandate, feeds
+read through a bounded, cached reader with each failure named, and each
+watch in `decide::watch` (pools, lending, Phoenix) against `FakeHost` with
+the kit's mainnet fixtures, matching each program's own quote or decoder. `cargo kani -p mtx-kit
 --no-default-features` states the sheet's cap, reduce-only and target
 promises over every own market and any three lines, and the fractions'
 rounding; RFD 0009 records which finish and in how long.
