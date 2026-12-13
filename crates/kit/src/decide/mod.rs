@@ -88,8 +88,9 @@ pub use feeds::{
 pub use market::{
     Account, Book, Clock, DEPTH_MAX, FILLS_MAX, Fees, Fill, LIQUIDITY_MAX, LendingPosition, Level,
     Limits, LiquidityPosition, Market, ORDERS_MAX, OpenOrder, PENDING_MAX, PriceRange, Prices,
-    RFQS_MAX, Rfq, RfqId, Role, SENDS_MAX, SendSource, SendState, SendStatus, Session, Signature,
-    TAPE_MAX, Trade, Trigger, VENUES_MAX, VenueId, VenueInfo, VenueKind, VenueView,
+    REASON_BYTES_MAX, RFQS_MAX, Reason, Rfq, RfqId, Role, SENDS_MAX, SendSource, SendState,
+    SendStatus, Session, Signature, TAPE_MAX, Trade, Trigger, VENUES_MAX, VenueId, VenueInfo,
+    VenueKind, VenueView,
 };
 pub use raw::{
     Bytes, Full, List, RAW_ACCOUNTS_MAX, RAW_DATA_MAX, RAW_FRESH_SIGNERS_MAX, RAW_INSTRUCTIONS_MAX,
@@ -184,6 +185,12 @@ pub trait Strategy {
     ) -> bool {
         let _ = (state, market, feeds, sources);
         false
+    }
+
+    /// After the last step, when the session is over: the last market, if
+    /// there was one, to report on. Nothing is sent any more.
+    fn end(&self, state: &Self::State, last: Option<&Market>) {
+        let _ = (state, last);
     }
 
     /// Decide from the market and the feeds as they are now: fill in the
@@ -289,6 +296,18 @@ impl<S: Strategy> Drive for Driver<S> {
             sources,
         });
         Ok(())
+    }
+
+    /// The strategy's end, with the last market in exact units if it
+    /// converts; a last market that doesn't is no market to report on.
+    fn end(&mut self, last: Option<&crate::Market>) {
+        let Some(started) = self.started.as_ref() else {
+            return;
+        };
+        let last = last
+            .and_then(|market| started.edge.market(market).ok())
+            .map(|(market, _)| market);
+        self.strategy.end(&started.state, last.as_ref());
     }
 
     /// A market with no exact units (a price that isn't a number, a cap out

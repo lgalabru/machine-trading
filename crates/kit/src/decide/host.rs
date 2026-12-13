@@ -36,7 +36,8 @@ struct EdgeVenue {
 /// quotes and the liquidity positions, which the sheet names by place.
 #[derive(Default)]
 pub(crate) struct Names {
-    rfqs: Vec<String>,
+    /// Each request's id and the venue it came from, as the host names them.
+    rfqs: Vec<(String, String)>,
     liquidity: Vec<Vec<String>>,
 }
 
@@ -172,7 +173,11 @@ impl Edge {
             let host = market.venues.iter().find(|view| view.id == venue.name);
             let view = match host {
                 Some(host) => self.view(id, venue, host, names)?,
-                None if index == 0 => own_view(exact, cap_lots(&venue.scale, venue.cap)?),
+                None if index == 0 => own_view(
+                    exact,
+                    cap_lots(&venue.scale, venue.cap)?,
+                    venue.scale == Scale::POOL,
+                ),
                 None => continue,
             };
             for trade in host
@@ -249,6 +254,7 @@ impl Edge {
             orders: Window::of(orders),
             liquidity: Window::of(liquidity),
             lending,
+            pool_units: venue.scale == Scale::POOL,
         })
     }
 
@@ -289,6 +295,7 @@ impl Edge {
                 crate::SendState::Delayed => SendState::Delayed,
                 crate::SendState::Expired => SendState::Expired,
             },
+            reason: send.state.reason().map(super::market::Reason::of_text),
             slot: send.slot,
             fee: send.fee,
             tip: send.tip,
@@ -302,12 +309,16 @@ impl Edge {
     ) -> Result<Window<Rfq, { super::market::RFQS_MAX }>, EdgeError> {
         let mut rfqs = Vec::new();
         for rfq in market.rfqs.iter().take(super::market::RFQS_MAX) {
-            let Some(venue) = self.id(&rfq.venue) else {
-                continue;
-            };
+            // A request board (`rfq:<symbol>`) isn't one of the session's
+            // venues: a request is for the market of its symbol, in that
+            // market's units, or the own market's.
+            let venue = self
+                .id(&rfq.venue)
+                .or_else(|| self.of_symbol(&rfq.venue))
+                .unwrap_or(VenueId::OWN);
             let scale = &self.venues[venue.index()].scale;
             let id = RfqId(names.rfqs.len() as u8);
-            names.rfqs.push(rfq.id.clone());
+            names.rfqs.push((rfq.id.clone(), rfq.venue.clone()));
             rfqs.push(Rfq {
                 id,
                 venue,
@@ -332,6 +343,23 @@ impl Edge {
         })
     }
 
+    /// The venue trading the symbol a request board names (`rfq:SOL` is for
+    /// the session's `…:SOL` market).
+    fn of_symbol(&self, board: &str) -> Option<VenueId> {
+        let symbol = board
+            .rsplit(':')
+            .next()
+            .filter(|symbol| !symbol.is_empty())?;
+        let index = self.venues.iter().position(|venue| {
+            venue
+                .name
+                .split('@')
+                .next()
+                .is_some_and(|name| name.rsplit(':').next() == Some(symbol))
+        })?;
+        VenueId::new(index)
+    }
+
     /// The venue the host names `name`: the own one for an empty name.
     fn id(&self, name: &str) -> Option<VenueId> {
         if name.is_empty() {
@@ -349,8 +377,16 @@ impl Edge {
             let Some(intent) = intent_of(&venue.scale, &line.order, names, line.venue, self) else {
                 continue;
             };
+            let venue_name = match line.order {
+                // An answer goes back to the board the request came from.
+                Order::Respond { rfq, .. } => names
+                    .rfqs
+                    .get(rfq.0 as usize)
+                    .map(|(_, board)| board.clone()),
+                _ => (line.venue != VenueId::OWN).then(|| venue.name.clone()),
+            };
             let options = LineOptions {
-                venue: (line.venue != VenueId::OWN).then(|| venue.name.clone()),
+                venue: venue_name,
                 client_id: line.options.client_id,
                 time_in_force: match line.options.time_in_force {
                     TimeInForce::Gtc => crate::TimeInForce::Gtc,
@@ -485,7 +521,7 @@ fn intent_of(
             ask,
             size,
         } => Intent::Respond {
-            id: names.rfqs.get(rfq.0 as usize)?.clone(),
+            id: names.rfqs.get(rfq.0 as usize)?.0.clone(),
             bid: bid.map(|price| scale.price(price)),
             ask: ask.map(|price| scale.price(price)),
             size: size.map(base),
@@ -504,7 +540,7 @@ fn price_range(scale: &Scale, range: PriceRange) -> crate::PriceRange {
 }
 
 /// The own venue's view, for a session whose market lists no venues.
-fn own_view(market: &Market, cap: Lots) -> VenueView {
+fn own_view(market: &Market, cap: Lots, pool_units: bool) -> VenueView {
     VenueView {
         id: VenueId::OWN,
         best_bid: market.prices.best_bid,
@@ -515,6 +551,7 @@ fn own_view(market: &Market, cap: Lots) -> VenueView {
         orders: Window::new(),
         liquidity: Window::new(),
         lending: None,
+        pool_units,
     }
 }
 

@@ -216,6 +216,9 @@ pub struct VenueView {
     pub liquidity: Window<LiquidityPosition, LIQUIDITY_MAX>,
     /// Its supply and debt there (a lending reserve).
     pub lending: Option<LendingPosition>,
+    /// Whether the venue is in the pools' units ([`Scale::POOL`]), where a
+    /// swap counted in the quote asset converts to lots exactly.
+    pub pool_units: bool,
 }
 
 /// The top of a book, best first.
@@ -326,8 +329,14 @@ pub struct RfqId(pub(crate) u8);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Signature(pub [u8; 64]);
 
-/// What became of an order the previous sheet planned. The host's log
-/// keeps the reasons as text; a strategy reads the outcome.
+/// The most bytes of a send's reason a strategy reads: enough for the
+/// host's short reasons ("cut to the cap", "blockhash expired").
+pub const REASON_BYTES_MAX: usize = 96;
+
+/// A send's reason, as text.
+pub type Reason = super::raw::Bytes<REASON_BYTES_MAX>;
+
+/// What became of an order the previous sheet planned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SendStatus {
     /// The step that planned it.
@@ -338,6 +347,9 @@ pub struct SendStatus {
     pub client_id: Option<u64>,
     pub expires_slot: Option<u64>,
     pub state: SendState,
+    /// Why it failed or wasn't sent, as the host says it, cut to
+    /// [`REASON_BYTES_MAX`] bytes; the host's log keeps the whole text.
+    pub reason: Option<Reason>,
     /// The slot it landed in, its fee in lamports, and its tip.
     pub slot: Option<u64>,
     pub fee: Option<u64>,

@@ -224,6 +224,9 @@ pub enum Refusal {
     BadGroup,
     /// A flash loan outside an atomic group.
     FlashOutsideGroup,
+    /// A swap counted in the quote asset on a venue not in the pools'
+    /// units, where its lots can't be counted exactly.
+    Unsupported,
 }
 
 impl std::fmt::Display for Refusal {
@@ -247,6 +250,9 @@ pub struct Sheet {
     marks: [Option<Ticks>; VENUES_MAX],
     /// Each venue's traded volume on this step's tape, for participation.
     volumes: [u128; VENUES_MAX],
+    /// Whether each venue is in the pools' units, where a quote swap
+    /// converts to lots.
+    pool_units: [bool; VENUES_MAX],
     /// The next atomic group's id, and the group being built.
     next_group: u32,
     group: Option<Group>,
@@ -267,6 +273,10 @@ impl Sheet {
         let mut ledgers = [None; VENUES_MAX];
         let mut marks = [None; VENUES_MAX];
         let mut volumes = [0u128; VENUES_MAX];
+        let mut pool_units = [false; VENUES_MAX];
+        for view in market.venues.iter() {
+            pool_units[view.id.index()] = view.pool_units;
+        }
         ledgers[0] = Some(Ledger::new(
             market.limits.cap,
             market.account.position,
@@ -291,6 +301,7 @@ impl Sheet {
             ledgers,
             marks,
             volumes,
+            pool_units,
             next_group: 1,
             group: None,
         }
@@ -741,6 +752,9 @@ impl<'a> Draft<'a> {
         }
         let base = match amount {
             SwapAmount::Base(lots) => lots,
+            SwapAmount::Quote(_) if !self.sheet.pool_units[self.venue.index()] => {
+                return Err(Refusal::Unsupported);
+            }
             SwapAmount::Quote(atoms) => {
                 let lots =
                     atoms.get() as u128 * QUOTE_ATOMS_TO_LOTS_AT_ONE_TICK / limit.get() as u128;

@@ -45,6 +45,7 @@ fn with_pool(mut market: Market, cap: u64, position: i64) -> Market {
         orders: Window::new(),
         liquidity: Window::new(),
         lending: None,
+        pool_units: true,
     }]);
     market
 }
@@ -951,4 +952,115 @@ fn an_unbounded_cap_is_no_cap_and_wildcards_resolve() {
     };
     let (market, _) = edge.market(&host).unwrap();
     assert_eq!(market.limits.cap, Lots::MAX);
+}
+
+#[test]
+fn a_quote_swap_needs_the_pools_units() {
+    let mut sheet = Sheet::for_market(&market(1_000, 0, 0, 0));
+    let quote = SwapAmount::Quote(QuoteAtoms::new(100).unwrap());
+    assert_eq!(
+        sheet.swap_own(quote),
+        Err(Refusal::Unsupported),
+        "a Phoenix-scaled market"
+    );
+    let mut pooled = Sheet::for_market(&with_pool(market(1_000, 0, 0, 0), u64::MAX >> 2, 0));
+    assert!(
+        pooled
+            .on(venue(1))
+            .swap(Side::Bid, quote, ticks(150))
+            .is_ok()
+    );
+}
+
+impl Sheet {
+    fn swap_own(&mut self, amount: SwapAmount) -> Result<Lots, Refusal> {
+        self.on(VenueId::OWN).swap(Side::Bid, amount, ticks(10_000))
+    }
+}
+
+/// Answers every request at the mark, and keeps how many it saw at the end.
+struct Answers;
+
+impl Strategy for Answers {
+    type State = u8;
+    type Feeds = ();
+
+    fn init(&self, _: &Session) -> (u8, ()) {
+        (0, ())
+    }
+
+    fn decide(&self, _: &u8, market: &Market, _: &(), sheet: &mut Sheet) -> u8 {
+        for rfq in market.rfqs.iter() {
+            let ask = market.prices.mark;
+            let _ = sheet.on(rfq.venue).respond(rfq.id, None, Some(ask), None);
+        }
+        market.rfqs.len() as u8
+    }
+
+    fn end(&self, seen: &u8, last: Option<&Market>) {
+        assert_eq!(*seen, 1);
+        assert!(last.is_some(), "the last market converts");
+    }
+}
+
+#[test]
+fn a_request_from_the_board_is_answered_to_the_board() {
+    let mut session = session();
+    session.venues = vec![crate::VenueInfo {
+        id: "phoenix:perp:SOL".into(),
+        kind: crate::InterfaceKind::Perp,
+        address: None,
+        tradable: true,
+    }];
+    let mut driver = Driver::with_scale(Answers, scale());
+    driver.start(&session).unwrap();
+    let host = crate::Market {
+        mark: 100.0,
+        cap: 1.662,
+        rfqs: vec![crate::Rfq { id: "r-1".into(), venue: "rfq:SOL".into(), side: Some(Side::Bid), size: 0.5, deadline_slot: 3 }],
+        sends: vec![crate::SendStatus {
+            step: 0,
+            source: crate::SendSource::Line(0),
+            venue: String::new(),
+            client_id: None,
+            order: None,
+            expires_slot: None,
+            state: crate::SendState::NotSent("a reason long enough to be cut — past ninety-six bytes it stops, at a character boundary always".into()),
+            slot: None,
+            fee: None,
+            tip: None,
+        }],
+        ..crate::Market::default()
+    };
+    let mut orders = Orders::new();
+    driver.step(&host, &mut orders).unwrap();
+    let lines = orders.into_lines();
+    assert_eq!(
+        lines[0].0,
+        Intent::Respond {
+            id: "r-1".into(),
+            bid: None,
+            ask: Some(100.0),
+            size: None
+        }
+    );
+    assert_eq!(
+        lines[0].1.venue.as_deref(),
+        Some("rfq:SOL"),
+        "the answer goes back to its board"
+    );
+    let (market, _) = host::Edge::session(&session, Some(scale()))
+        .unwrap()
+        .0
+        .market(&host)
+        .unwrap();
+    assert_eq!(
+        market.rfqs.iter().next().unwrap().size.get(),
+        500,
+        "in the SOL market's lots"
+    );
+    let reason = market.sends.iter().next().unwrap().reason.unwrap();
+    assert!(reason.as_str().unwrap().starts_with("a reason long enough"));
+    assert!(reason.as_slice().len() <= REASON_BYTES_MAX);
+    driver.end(Some(&host));
 }

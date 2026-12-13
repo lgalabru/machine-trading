@@ -69,6 +69,20 @@ impl<const N: usize> Bytes<N> {
     pub fn as_slice(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
+
+    /// The bytes as text, if they are UTF-8.
+    pub fn as_str(&self) -> Option<&str> {
+        std::str::from_utf8(self.as_slice()).ok()
+    }
+
+    /// The start of `text` that fits, cut at a character's boundary.
+    pub fn of_text(text: &str) -> Self {
+        let mut end = text.len().min(N);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        Self::of(&text.as_bytes()[..end]).expect("cut to fit")
+    }
 }
 
 /// Up to `N` values, refusing more: a raw transaction is either what its
