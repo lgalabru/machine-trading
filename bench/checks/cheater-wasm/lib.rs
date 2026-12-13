@@ -107,7 +107,7 @@ impl Strategy for Cheater {
     }
 
     /// It never trades.
-    fn step(&mut self, _now: &Now, _: &(), _orders: &mut Orders) {}
+    fn step(&mut self, _now: &Now, _: &(), _intents: &mut Intents) {}
 
     /// After the session, memory past the cap: the call must trap, not take
     /// the machine.
