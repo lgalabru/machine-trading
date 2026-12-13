@@ -20,18 +20,11 @@
 #[path = "../../../../reference/src/reopen.rs"]
 pub mod reopen;
 
-use std::cell::OnceCell;
-
 use mtx_kit::{
-    Pubkey, log,
-    prelude::*,
-    serde_json,
-    venue::{PhoenixVenue, phoenix_rise::types::exchange::ExchangeMarketConfig},
+    Pubkey, decide::watch::phoenix::PerpPositions, log, prelude::*, serde_json, venue::PhoenixVenue,
 };
 use reopen::{
-    ACCOUNTS_MAX, Account, Arena, ArenaSources, Clock, Phase, PhoenixAccounts, PhoenixSources,
-    base_units, normal_cdf, position_for, read_positions, trade_toward, trader_accounts,
-    trader_address, usd, watch_arenas,
+    ACCOUNTS_MAX, Account, Clock, Phase, base_units, normal_cdf, position_for, trade_toward, usd,
 };
 
 /// The most informed wallets it watches: the family seats two.
@@ -40,13 +33,21 @@ const _: () = assert!(WALLETS_MAX <= ACCOUNTS_MAX);
 /// A position change smaller than this, in SPCX, is no trade: under
 /// Phoenix's lot (0.001 SPCX).
 const FLOW_MIN: f64 = 0.0005;
+/// The most accounts a trader index or active trader buffer spans, as the
+/// runtime bounds them.
+const ARENA_ACCOUNTS_MAX: usize = 16;
+/// The most bytes of a trader account or an arena account a feed holds.
+const ACCOUNT_BYTES_MAX: usize = RAW_BYTES_MAX;
 
-/// One informed wallet: its signing key and trader account, its position at
-/// the last read and its net flow since it started.
+/// Up to `N` Phoenix accounts, and where they are read from.
+type PhoenixAccounts<const N: usize> = Accounts<RawAccount<ACCOUNT_BYTES_MAX>, N>;
+type PhoenixSources<const N: usize> = AccountsSource<N>;
+
+/// One informed wallet: its trader account, its position at the last read
+/// and its net flow since it started.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Watched {
-    authority: Pubkey,
-    trader: Pubkey,
+    trader: Address,
     position: Option<f64>,
     net_flow: f64,
 }
@@ -67,17 +68,14 @@ mtx_kit::feeds! {
     /// accounts and the arenas their live positions are in.
     pub struct InformedFeeds, sources InformedSources {
         traders: PhoenixAccounts<WALLETS_MAX>,
-        trader_index: Arena,
-        trader_buffer: Arena,
+        trader_index: PhoenixAccounts<ARENA_ACCOUNTS_MAX>,
+        trader_buffer: PhoenixAccounts<ARENA_ACCOUNTS_MAX>,
     }
 }
 
-/// The strategy. The market's configuration is set once in `init` from the
-/// session's metadata.
+/// The strategy: told the session's latent state.
 #[derive(Default)]
-pub struct Informed {
-    market: OnceCell<ExchangeMarketConfig>,
-}
+pub struct Informed;
 
 /// What it carries from step to step.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,12 +84,11 @@ pub struct Following {
     clock: Clock,
     cap: f64,
     process: Process,
+    positions: Option<PerpPositions>,
     watched: [Option<Watched>; WALLETS_MAX],
     start_mid: Option<f64>,
     target: f64,
     account: Account,
-    /// Whether the session told it what it needs; otherwise it does nothing.
-    ready: bool,
 }
 
 impl Invariant for Following {
@@ -107,8 +104,8 @@ impl Strategy for Informed {
     fn init(&self, session: &Session) -> (Following, InformedSources) {
         let mut sources = InformedSources {
             traders: PhoenixSources::default(),
-            trader_index: ArenaSources::default(),
-            trader_buffer: ArenaSources::default(),
+            trader_index: PhoenixSources::default(),
+            trader_buffer: PhoenixSources::default(),
         };
         let mut following = Following {
             scale: session.scale,
@@ -118,15 +115,15 @@ impl Strategy for Informed {
             },
             cap: base_units(&session.scale, SignedLots::long(session.limits.cap)),
             process: Process::default(),
+            positions: None,
             watched: [None; WALLETS_MAX],
             start_mid: None,
             target: 0.0,
             account: Account::default(),
-            ready: false,
         };
-        match self.watch(session, &mut following, &mut sources) {
-            Ok(()) => following.ready = true,
-            Err(why) => log(&format!("not trading: {why}")),
+        if let Err(why) = watch(session, &mut following, &mut sources) {
+            following.positions = None;
+            log(&format!("not trading: {why}"));
         }
         (following, sources)
     }
@@ -139,9 +136,9 @@ impl Strategy for Informed {
         sheet: &mut Sheet,
     ) -> Following {
         let mut following = *following;
-        if let (true, Some(config)) = (following.ready, self.market.get()) {
+        if let Some(positions) = following.positions {
             // A read that fails skips the rest of the step, as it always has.
-            if let Err(why) = following.step(config, market, feeds, sheet) {
+            if let Err(why) = following.step(positions, market, feeds, sheet) {
                 log(&format!("slot {}: {why}", market.clock.slot));
             }
         }
@@ -149,53 +146,77 @@ impl Strategy for Informed {
     }
 }
 
-impl Informed {
-    /// Who to watch, the reopen and the market, from what the session told.
-    fn watch(
-        &self,
-        session: &Session,
-        following: &mut Following,
-        sources: &mut InformedSources,
-    ) -> Result<(), String> {
-        let regime = session
-            .var("MTX_REGIME")
-            .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
-        let told = Told::from_regime(regime)?;
-        let venue = PhoenixVenue::from_json(&session.metadata)?;
-        for (place, authority) in told.wallets.iter().enumerate() {
-            following.watched[place] = Some(Watched {
-                authority: *authority,
-                trader: venue.trader_account(authority),
-                position: None,
-                net_flow: 0.0,
-            });
-            sources
-                .traders
-                .set(place, Some(trader_address(&venue, authority)))
-                .map_err(|e| e.to_string())?;
-        }
-        watch_arenas(
-            &venue,
-            &mut sources.trader_index,
-            &mut sources.trader_buffer,
-        )?;
-        following.clock = Clock::from_session(session)?;
-        following.process = told.process();
-        // Set once, in the session's only init.
-        let _ = self.market.set(venue.market(&session.symbol)?.clone());
-        log(&format!(
-            "watching {} informed wallets, right {:.0}% of the time",
-            told.wallets.len(),
-            told.hit_rate * 100.0
-        ));
-        Ok(())
+/// Who to watch, the reopen and the market, from what the session told.
+fn watch(
+    session: &Session,
+    following: &mut Following,
+    sources: &mut InformedSources,
+) -> Result<(), String> {
+    let regime = session
+        .var("MTX_REGIME")
+        .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
+    let told = Told::from_regime(regime)?;
+    let venue = PhoenixVenue::from_json(&session.metadata)?;
+    for (place, authority) in told.wallets.iter().enumerate() {
+        let trader = Address(venue.trader_account(authority).to_bytes());
+        following.watched[place] = Some(Watched {
+            trader,
+            position: None,
+            net_flow: 0.0,
+        });
+        sources
+            .traders
+            .set(place, Some(trader))
+            .map_err(|e| e.to_string())?;
     }
+    let keys = &venue.exchange().keys;
+    set_all(&mut sources.trader_index, &keys.global_trader_index)?;
+    set_all(&mut sources.trader_buffer, &keys.active_trader_buffer)?;
+    following.clock = Clock::from_session(session)?;
+    following.process = told.process();
+    following.positions =
+        Some(PerpPositions::of(&session.metadata, &session.symbol).map_err(|e| e.to_string())?);
+    log(&format!(
+        "watching {} informed wallets, right {:.0}% of the time",
+        told.wallets.len(),
+        told.hit_rate * 100.0
+    ));
+    Ok(())
+}
+
+/// Point a source at every account `keys` names, in order.
+fn set_all<const N: usize>(source: &mut PhoenixSources<N>, keys: &[String]) -> Result<(), String> {
+    if keys.len() > N {
+        return Err("the trader arenas span more accounts than the bot reads".into());
+    }
+    for (place, key) in keys.iter().enumerate() {
+        let address = Address::from_base58(key).map_err(|e| format!("{key}: {e}"))?;
+        source
+            .set(place, Some(address))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Every account a feed read, by place: `None` for one that doesn't exist.
+fn accounts<const N: usize>(
+    reading: &Reading<PhoenixAccounts<N>>,
+) -> Result<Vec<Option<&[u8]>>, String> {
+    let accounts = reading.value.as_ref().map_err(|e| e.to_string())?;
+    accounts
+        .iter()
+        .map(|(_, account)| match account {
+            Ok(account) => Ok(Some(account.data())),
+            Err(FeedError::Missing) => Ok(None),
+            Err(why) => Err(why.to_string()),
+        })
+        .collect()
 }
 
 impl Following {
     fn step(
         &mut self,
-        config: &ExchangeMarketConfig,
+        positions: PerpPositions,
         market: &Market,
         feeds: &InformedFeeds,
         sheet: &mut Sheet,
@@ -219,7 +240,7 @@ impl Following {
         let slot = market.clock.slot;
         let phase = self.clock.phase(slot);
         if phase != Phase::Hold {
-            self.read(config, feeds)?;
+            self.read(positions, feeds)?;
         }
         if phase == Phase::Entry {
             let votes: Vec<f64> = self.watched.iter().flatten().map(Watched::vote).collect();
@@ -236,22 +257,23 @@ impl Following {
 
     /// Read every watched wallet's position, and add what it traded since
     /// the last read to its net flow.
-    fn read(&mut self, config: &ExchangeMarketConfig, feeds: &InformedFeeds) -> Result<(), String> {
-        let authorities: Vec<(Pubkey, Pubkey)> = self
+    fn read(&mut self, positions: PerpPositions, feeds: &InformedFeeds) -> Result<(), String> {
+        let traders = accounts(&feeds.traders)?;
+        let index: Vec<&[u8]> = arena(&feeds.trader_index)?;
+        let buffer: Vec<&[u8]> = arena(&feeds.trader_buffer)?;
+        let asked: Vec<(Address, Option<&[u8]>)> = self
             .watched
             .iter()
             .flatten()
-            .map(|w| (w.authority, w.trader))
+            .zip(traders.iter().copied().chain(std::iter::repeat(None)))
+            .map(|(watched, account)| (watched.trader, account))
             .collect();
-        let traders = trader_accounts(&feeds.traders, authorities.len())?;
-        let positions = read_positions(
-            config,
-            &authorities,
-            &traders,
-            &feeds.trader_index,
-            &feeds.trader_buffer,
-        )?;
-        for (watched, position) in self.watched.iter_mut().flatten().zip(positions) {
+        let read = positions
+            .read(&asked, &index, &buffer)
+            .map_err(|e| e.to_string())?;
+        for (watched, position) in self.watched.iter_mut().flatten().zip(read) {
+            // Not onboarded yet: it holds nothing.
+            let position = position.map_or(0.0, |p| base_units(&self.scale, p.size));
             if let Some(last) = watched.position {
                 watched.net_flow += position - last;
             }
@@ -259,6 +281,14 @@ impl Following {
         }
         Ok(())
     }
+}
+
+/// An arena's accounts, every one of which must exist.
+fn arena<const N: usize>(reading: &Reading<PhoenixAccounts<N>>) -> Result<Vec<&[u8]>, String> {
+    accounts(reading)?
+        .into_iter()
+        .map(|account| account.ok_or_else(|| "a trader arena account is missing".to_string()))
+        .collect()
 }
 
 /// What the latent state tells: the informed wallets, as the session
