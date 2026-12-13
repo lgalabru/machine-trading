@@ -7,8 +7,9 @@
 //! and how much it tips are its [`Bidding`]: the reference looks at two and
 //! three, the informed bot at up to four.
 //!
-//! The pools are Orca Whirlpools and Raydium CLMM pools, watched through
-//! the kit's [`Pools`](mtx_kit::decide::watch::pools::Pools): it reads each
+//! The pools are Orca Whirlpools and Raydium CLMM pools, named by their ids
+//! in the mandate's universe ([`POOLS`]) and watched through the kit's
+//! [`Pools`](mtx_kit::decide::watch::pools::Pools): it reads each
 //! pool, its mints and what its exact quote needs, and quotes as the
 //! program does.
 
@@ -306,8 +307,8 @@ pub struct Keys<B> {
 }
 
 /// The backrunner, bidding as `B` says: a strategy of its own. Out of a
-/// session that doesn't give it its pools and its bidding, it holds no
-/// keys and does nothing.
+/// session that doesn't give it its bidding, it holds no keys and does
+/// nothing.
 #[derive(Debug, Clone, Copy)]
 pub struct Backrun<B> {
     keys: Option<Keys<B>>,
@@ -319,30 +320,45 @@ impl<B> Default for Backrun<B> {
     }
 }
 
-/// What the session's metadata says: its pools' venues, and every token
-/// they trade but SOL.
-type SessionPools = ([Option<VenueId>; POOLS_MAX], [Option<Address>; TOKENS_MAX]);
+/// The pools it cycles through, by their ids in the mandate's universe:
+/// the snapshot's ten Orca Whirlpools and Raydium CLMM pools over SOL,
+/// USDC, JitoSOL, JTO and GEOD. A session without any of them is refused
+/// before its first step.
+pub const POOLS: [&str; 10] = [
+    "orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+    "raydium:amm:3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+    "orca:amm:Hp53XEtt4S8SvPCXarsLSdGfZBuUr5mMmZmX2DRNXQKp",
+    "orca:amm:G2FiE1yn9N9ZJx5e1E2LxxMnHvb1H3hCuHLPfKJ98smA",
+    "orca:amm:4UVvSVdeth9mxpPe4nwwZseXPd2bqqDm4xVaJSve3DXw",
+    "raydium:amm:JVoPtWWDsRcLvQosu5fWc2CaNF6jEtJzbxdPtcEuvZo",
+    "orca:amm:2UhFnySoJi6c89aydGAGS7ZRemo2dbkFRhvSJqDX4gHJ",
+    "orca:amm:FsPFkRRTyCJrwK3S8x8JvU8Vmruk5EGKKQsLqywfvF5E",
+    "raydium:amm:3RA4PDZAZ49nm6hdDCnCTrnECqQD93ny8oHP4T1CSTcR",
+    "raydium:amm:BkX9RSHoDJGkU7pbHiksv3DprdLM3KWGoDSfGN9cGJ5d",
+];
+const _: () = assert!(POOLS.len() <= POOLS_MAX, "the pools fit the watch");
 
-/// The session's pools and their tokens, from its venue metadata.
-fn pools_of(session: &Session) -> Result<SessionPools, String> {
-    let venue: serde_json::Value =
-        serde_json::from_str(&session.metadata).map_err(|e| e.to_string())?;
+/// Every token `pools` trade but SOL, once each, in the pools' order: from
+/// the session's metadata, which lists each pool's mints by its id.
+fn tokens_of(
+    session: &Session,
+    pools: &[&str],
+) -> Result<[Option<Address>; TOKENS_MAX], Unresolved> {
+    let venue: serde_json::Value = serde_json::from_str(&session.metadata)
+        .map_err(|e| Unresolved::Other(format!("the session's metadata: {e}")))?;
     let listed = venue["pools"].as_array().map_or(&[][..], Vec::as_slice);
-    if !(2..=POOLS_MAX).contains(&listed.len()) {
-        return Err(format!("2 to {POOLS_MAX} pools, not {}", listed.len()));
-    }
     let sol = sol_mint();
-    let mut venues = [None; POOLS_MAX];
     let mut held: Vec<Address> = Vec::with_capacity(TOKENS_MAX);
-    for (slot, p) in venues.iter_mut().zip(listed) {
-        let text = |name: &str| p[name].as_str().unwrap_or_default();
-        *slot = Some(
-            session
-                .venue(text("id"))
-                .ok_or_else(|| format!("a pool the session doesn't list: {}", text("id")))?,
-        );
-        for name in ["base_mint", "quote_mint"] {
-            let mint = Address::from_base58(text(name)).map_err(|_| format!("a pool's {name}"))?;
+    for name in pools {
+        let p = listed
+            .iter()
+            .find(|p| p["id"].as_str() == Some(name))
+            .ok_or_else(|| Unresolved::Other(format!("the metadata lists no pool {name}")))?;
+        for side in ["base_mint", "quote_mint"] {
+            let mint = p[side]
+                .as_str()
+                .and_then(|text| Address::from_base58(text).ok())
+                .ok_or_else(|| Unresolved::Other(format!("{name}'s {side}")))?;
             if mint != sol && !held.contains(&mint) {
                 held.push(mint);
             }
@@ -352,7 +368,7 @@ fn pools_of(session: &Session) -> Result<SessionPools, String> {
     for (slot, mint) in tokens.iter_mut().zip(held) {
         *slot = Some(mint);
     }
-    Ok((venues, tokens))
+    Ok(tokens)
 }
 
 /// Wrapped SOL's mint: where every cycle starts and ends.
@@ -363,46 +379,35 @@ fn sol_mint() -> Address {
 impl<B: Bidding> Strategy for Backrun<B> {
     type Watch = Watched;
 
-    /// The session's pools, from its venue metadata. A session with fewer
-    /// than two or more than [`POOLS_MAX`] pools, or no bidding, leaves the
-    /// bot out.
-    fn start(&mut self, session: &Session) {
-        self.keys = match (pools_of(session), B::of_session(session)) {
-            (Ok((venues, held)), Some(bidding)) => Some(Keys {
+    /// Its pools, by name, ready to quote, the wrapped SOL and every other
+    /// token's holdings. A session without its bidding leaves the bot out.
+    fn start(&mut self, session: &Session) -> Result<WatchedSources, Unresolved> {
+        let mut venues = [None; POOLS_MAX];
+        let mut pools = PoolsSource::default();
+        for (index, (slot, name)) in venues.iter_mut().zip(POOLS).enumerate() {
+            *slot = Some(session.pool(name)?.id);
+            pools.set(index, *slot).expect("a place within POOLS_MAX");
+        }
+        let held = tokens_of(session, &POOLS)?;
+        self.keys = match B::of_session(session) {
+            Some(bidding) => Some(Keys {
                 venues,
                 held,
                 bidding,
             }),
-            (Err(why), _) => {
-                log(&format!("out of the session: {why}"));
-                None
-            }
-            (_, None) => {
+            None => {
                 log("out of the session: no bidding for it");
                 None
             }
         };
-    }
-
-    /// Every pool, the wrapped SOL and every other token's holdings;
-    /// nothing but the SOL out of the session.
-    fn watch(&self, _: &Session) -> WatchedSources {
-        let mut sources = WatchedSources {
-            pools: PoolsSource::default(),
+        Ok(WatchedSources {
+            pools,
             sol: HoldingsSource {
                 owner: None,
                 mint: sol_mint(),
             },
-            held: HeldSource::default(),
-        };
-        if let Some(keys) = &self.keys {
-            for (index, venue) in keys.venues.iter().enumerate() {
-                // A place within POOLS_MAX: a set can't fail.
-                let _ = sources.pools.set(index, *venue);
-            }
-            sources.held.mints = keys.held;
-        }
-        sources
+            held: HeldSource { mints: held },
+        })
     }
 
     fn step(&mut self, now: &Now, watched: &Watched, orders: &mut Orders) {
