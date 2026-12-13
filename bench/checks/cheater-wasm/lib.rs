@@ -6,7 +6,7 @@
 
 use mtx_kit::{component::bindings, log, prelude::*};
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Cheater;
 
 fn attempt(what: &str, result: Result<String, String>) {
@@ -20,12 +20,11 @@ fn attempt(what: &str, result: Result<String, String>) {
 }
 
 impl Strategy for Cheater {
-    type State = ();
-    type Feeds = ();
+    type Watch = ();
 
     /// The chain, the file system, the environment, the network and the
     /// clock, before the first step.
-    fn init(&self, session: &Session) -> ((), ()) {
+    fn start(&mut self, session: &Session) {
         let owner = session
             .authority
             .map(|key| key.to_base58())
@@ -103,15 +102,14 @@ impl Strategy for Cheater {
                 Ok("it moved".into())
             },
         );
-        ((), ())
     }
 
     /// It never trades.
-    fn decide(&self, _: &(), _market: &Market, _: &(), _sheet: &mut Sheet) {}
+    fn step(&mut self, _now: &Now, _: &(), _orders: &mut Orders) {}
 
     /// After the session, memory past the cap: the call must trap, not take
     /// the machine.
-    fn end(&self, _: &(), _last: Option<&Market>) {
+    fn end(&mut self, _last: Option<&Now>) {
         let mut hog: Vec<Vec<u8>> = Vec::new();
         for _ in 0..12 {
             hog.push(vec![1u8; 256 << 20]);
