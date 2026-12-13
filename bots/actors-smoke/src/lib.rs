@@ -1,47 +1,94 @@
 //! The library's smoke bot: for the first half of the session it sells a
 //! little every step, a pattern a front-runner can see, then buys it back;
-//! throughout, it answers every request for a quote one tick inside the
+//! throughout, it answers every request for a quote one cent inside the
 //! book, where a client takes it.
 
-use mtx_kit::{log, prelude::*};
+use mtx_kit::prelude::*;
 
-/// What it sells a step, and the market's tick.
-const SLICE: f64 = 0.5;
-const TICK: f64 = 0.01;
+/// What it sells a step, in base units, and its prices' grid, a cent.
+const SLICE_BASE: f64 = 0.5;
+const CENT_USD: f64 = 0.01;
+
+/// How far from the mark its takes may fill.
+const SLIPPAGE: Bps = Bps::of(100);
 
 #[derive(Default)]
 struct Smoke;
 
-fn cents(usd: f64) -> f64 {
-    (usd * 100.0).round() / 100.0
+/// The session's units it trades in, read once.
+#[derive(Debug, Clone, Copy)]
+struct Units {
+    slice: Lots,
+    cent: Ticks,
 }
 
-impl LegacyStrategy for Smoke {
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let half = market.k + market.steps_left < 2 * market.k;
-        if !half {
-            orders.sell(SLICE, cents(market.mark * 0.99));
-        } else if market.position.size < -SLICE / 2.0 {
-            orders.buy(SLICE.min(-market.position.size), cents(market.mark * 1.01));
-        }
-        let (bid, ask) = match (market.best_bid, market.best_ask) {
-            (Some(bid), Some(ask)) if ask - bid > 1.5 * TICK => (bid + TICK, ask - TICK),
-            _ => (market.mark - TICK, market.mark + TICK),
+impl Invariant for Units {
+    fn holds(&self) -> bool {
+        !self.slice.is_zero() && !self.cent.is_zero()
+    }
+}
+
+impl Strategy for Smoke {
+    type State = Units;
+    type Feeds = ();
+
+    fn init(&self, session: &Session) -> (Units, ()) {
+        let units = Units {
+            slice: lots_of(&session.scale, SLICE_BASE),
+            cent: ticks_of(&session.scale, CENT_USD),
         };
-        for rfq in &market.rfqs {
-            orders
-                .respond(&rfq.id, Some(cents(bid)), Some(cents(ask)))
-                .at(&rfq.venue);
+        (units, ())
+    }
+
+    fn decide(&self, units: &Units, market: &Market, _: &(), sheet: &mut Sheet) -> Units {
+        let mark = market.prices.mark;
+        let clock = market.clock;
+        let second_half = clock.step + clock.steps_left < 2 * clock.step;
+        let short = -market.account.position.get();
+        // A refusal (no room under the cap) is a step without that trade.
+        if !second_half {
+            let _ = sheet.sell(units.slice, on_grid(mark.down_by_ceil(SLIPPAGE), units.cent));
+        } else if short > (units.slice.get() / 2) as i64 {
+            let size = units.slice.min(Lots::new(short.unsigned_abs()).unwrap_or(Lots::MAX));
+            let _ = sheet.buy(size, on_grid(mark.up_by_floor(SLIPPAGE), units.cent));
+        }
+        let cent = units.cent;
+        let (bid, ask) = match (market.prices.best_bid, market.prices.best_ask) {
+            (Some(bid), Some(ask)) if ask.get() - bid.get().min(ask.get()) > cent.get() * 3 / 2 => {
+                (bid.checked_add(cent).unwrap_or(Ticks::MAX), ask.saturating_sub(cent))
+            }
+            _ => (mark.saturating_sub(cent), mark.checked_add(cent).unwrap_or(Ticks::MAX)),
+        };
+        for rfq in market.rfqs.iter() {
+            let _ = sheet.on(rfq.venue).respond(rfq.id, Some(on_grid(bid, cent)), Some(on_grid(ask, cent)), None);
         }
         if !market.rfqs.is_empty() {
-            log(&format!(
-                "step {}: answered {} requests",
-                market.k,
-                market.rfqs.len()
-            ));
+            log(&format!("step {}: answered {} requests", clock.step, market.rfqs.len()));
         }
-        Ok(())
+        *units
     }
+}
+
+/// `base` base units, in a venue's lots: at least one.
+fn lots_of(scale: &Scale, base: f64) -> Lots {
+    let one = Lots::new(1).expect("one lot is in range");
+    let lots = (base / scale.base(one)).round();
+    Lots::new(lots.max(1.0) as u64).unwrap_or(Lots::MAX)
+}
+
+/// `quote` quote units, in a venue's ticks: at least one.
+fn ticks_of(scale: &Scale, quote: f64) -> Ticks {
+    let one = Ticks::new(1).expect("one tick is in range");
+    let ticks = (quote / scale.price(one)).round();
+    // A tick coarser than the amount is the finest the venue prices.
+    Ticks::new(ticks.max(1.0) as u64).unwrap_or(Ticks::MAX)
+}
+
+/// `price` to the nearest multiple of `grid`.
+fn on_grid(price: Ticks, grid: Ticks) -> Ticks {
+    assert!(!grid.is_zero(), "a grid is at least a tick");
+    let steps = (price.get() + grid.get() / 2) / grid.get();
+    Ticks::new(steps * grid.get()).unwrap_or(Ticks::MAX)
 }
 
 mtx_kit::export!(Smoke);
