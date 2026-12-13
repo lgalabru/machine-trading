@@ -955,7 +955,7 @@ caps from the mandate), conversions rounding toward the mandate, feeds
 read through a bounded, cached reader with each failure named, and each
 watch in `decide::watch` (pools, lending, Phoenix) against `FakeHost` with
 the kit's mainnet fixtures, matching each program's own quote or decoder. `cargo kani -p mtx-kit
---no-default-features` states the sheet's cap, reduce-only and target
+--no-default-features` states the `Orders` cap, reduce-only and target
 promises over every main market and any three lines, and the fractions'
 rounding; RFD 0009 records which finish and in how long.
 
