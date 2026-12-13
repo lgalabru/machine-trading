@@ -38,14 +38,15 @@
 //!     }
 //! }
 //!
-//! // It runs on every host, through the adapter the hosts call.
+//! // The hosts drive it: a component exports it with `mtx_kit::export!(FadeTheDip)`.
 //! let scale = Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap();
 //! let pace = Pace {
 //!     per_step_max: Lots::new(5_000).unwrap(),
 //!     min_trade: Lots::new(1).unwrap(),
 //!     slippage: Bps::new(50).unwrap(),
+//!     ..Pace::default()
 //! };
-//! let mut strategy = Decided::with_scale(FadeTheDip { dip: Bps::new(300).unwrap(), pace }, scale);
+//! let mut driver = Driver::with_scale(FadeTheDip { dip: Bps::new(300).unwrap(), pace }, scale);
 //! ```
 //!
 //! - **Exact units** ([`units`]): [`Lots`], [`SignedLots`], [`Ticks`],
@@ -67,9 +68,12 @@
 
 mod edge;
 mod feeds;
+mod host;
 mod market;
+mod raw;
 mod sheet;
 pub mod units;
+mod window;
 
 #[cfg(kani)]
 mod proofs;
@@ -79,15 +83,27 @@ pub use feeds::{
     AccountData, Address, Decode, FEEDS_MAX, FeedError, Feeds, RAW_BYTES_MAX, RawAccount, Reading,
     Reads, Source, TokenBalance,
 };
-pub use market::{Account, Clock, Limits, Market, Prices, Session};
-pub use sheet::{LINES_MAX, Line, Pace, Placement, Refusal, Sheet};
-pub use units::{
-    Bps, Lots, OutOfRange, QuoteAtoms, SignedLots, SignedQuoteAtoms, Ticks, TokenAtoms,
+pub use market::{
+    Account, Book, Clock, DEPTH_MAX, FILLS_MAX, Fees, Fill, LIQUIDITY_MAX, LendingPosition, Level,
+    Limits, LiquidityPosition, Market, ORDERS_MAX, OpenOrder, PENDING_MAX, PriceRange, Prices,
+    RFQS_MAX, Rfq, RfqId, Role, SENDS_MAX, SendSource, SendState, SendStatus, Session, Signature,
+    TAPE_MAX, Trade, Trigger, VENUES_MAX, VenueId, VenueInfo, VenueKind, VenueView,
 };
+pub use raw::{
+    Bytes, Full, List, RAW_ACCOUNTS_MAX, RAW_DATA_MAX, RAW_FRESH_SIGNERS_MAX, RAW_INSTRUCTIONS_MAX,
+    RAW_MAX, RawDerivation, RawInstruction, RawKey, RawMeta, RawSeed, RawTransaction,
+};
+pub use sheet::{
+    ATOMIC_LINES_MAX, Draft, LINES_MAX, Line, LineOptions, LiquidityShape, Order, Pace, Refusal,
+    Sheet, SwapAmount, TimeInForce,
+};
+pub use units::{
+    Bps, Fraction, Lots, OutOfRange, QuoteAtoms, SignedLots, SignedQuoteAtoms, Ticks, TokenAtoms,
+};
+pub use window::Window;
 
-pub use crate::Side;
-
-use crate::{BotResult, LegacyStrategy, Orders};
+use crate::{BotResult, Orders};
+pub use crate::{Side, TxOptions};
 
 /// What must hold of a strategy's state between steps. The default says
 /// nothing; a strategy that keeps a moving average, a window or a counter
@@ -105,7 +121,20 @@ macro_rules! holds_by_type {
 }
 
 holds_by_type!(
-    (), bool, u8, u16, u32, u64, i64, Lots, SignedLots, Ticks, QuoteAtoms, SignedQuoteAtoms, TokenAtoms, Bps
+    (),
+    bool,
+    u8,
+    u16,
+    u32,
+    u64,
+    i64,
+    Lots,
+    SignedLots,
+    Ticks,
+    QuoteAtoms,
+    SignedQuoteAtoms,
+    TokenAtoms,
+    Bps
 );
 
 impl<T: Invariant> Invariant for Option<T> {
@@ -139,61 +168,97 @@ pub trait Strategy {
     ) -> Self::State;
 }
 
-/// A [`Strategy`] as the hosts call it today (the [`LegacyStrategy`]
-/// interface): the host's market is converted to exact units at each step,
-/// the feeds are read in one batch, and the sheet becomes orders.
-pub struct Decided<S: Strategy> {
+/// How a host drives a strategy through a session: what the component, the
+/// run loop and the benchmark's probes call. A strategy implements
+/// [`Strategy`]; [`Driver`] implements this for it.
+pub trait Drive {
+    /// Once, before the first step.
+    fn start(&mut self, session: &crate::Session) -> BotResult;
+
+    /// Every step: the host's market in, the host's orders out. An error
+    /// skips the step's orders, and the session goes on.
+    fn step(&mut self, market: &crate::Market, orders: &mut Orders) -> BotResult;
+
+    /// After the last step.
+    fn end(&mut self, last: Option<&crate::Market>) {
+        let _ = last;
+    }
+}
+
+/// A [`Strategy`] in a host's session: the host's market is converted to
+/// exact units at each step, the feeds are read in one batch, the strategy
+/// decides, and its sheet becomes the host's orders.
+pub struct Driver<S: Strategy> {
     strategy: S,
-    /// The units, if given rather than read from the session.
+    /// The own market's units, if given rather than read from the session.
     scale: Option<Scale>,
     started: Option<Started<S>>,
 }
 
 /// What a session that started carries.
 struct Started<S: Strategy> {
-    scale: Scale,
+    edge: host::Edge,
     state: S::State,
     sources: <S::Feeds as Feeds>::Sources,
 }
 
-impl<S: Strategy> Decided<S> {
-    /// `strategy`, in the units the session's metadata gives its market
-    /// ([`Scale::of_session`]).
+impl<S: Strategy> Driver<S> {
+    /// `strategy`, in the units the session gives its venues: a Phoenix
+    /// perp's from the venue's metadata, anything else in the pools' units
+    /// ([`Scale::POOL`]).
     pub fn new(strategy: S) -> Self {
-        Decided { strategy, scale: None, started: None }
+        Driver {
+            strategy,
+            scale: None,
+            started: None,
+        }
     }
 
-    /// `strategy`, in the units given.
+    /// `strategy`, with the own market in the units given.
     pub fn with_scale(strategy: S, scale: Scale) -> Self {
-        Decided { strategy, scale: Some(scale), started: None }
+        Driver {
+            strategy,
+            scale: Some(scale),
+            started: None,
+        }
     }
 
     /// The state after the last step, if the session started.
     pub fn state(&self) -> Option<&S::State> {
         self.started.as_ref().map(|started| &started.state)
     }
-}
 
-/// A component builds its strategy with `Default` (`export!(Decided<S>)`).
-impl<S: Strategy + Default> Default for Decided<S> {
-    fn default() -> Self {
-        Decided::new(S::default())
+    pub fn strategy(&self) -> &S {
+        &self.strategy
     }
 }
 
-impl<S: Strategy> LegacyStrategy for Decided<S> {
+/// A component builds its strategy with `Default` (`export!(MyStrategy)`).
+impl<S: Strategy + Default> Default for Driver<S> {
+    fn default() -> Self {
+        Driver::new(S::default())
+    }
+}
+
+impl<S: Strategy> Drive for Driver<S> {
     fn start(&mut self, session: &crate::Session) -> BotResult {
-        let scale = match self.scale {
-            Some(scale) => scale,
-            None => Scale::of_session(session)?,
-        };
-        let session = scale.session(session)?;
+        let (edge, session) = host::Edge::session(session, self.scale)?;
         let (state, sources) = self.strategy.init(&session);
-        assert!(state.holds(), "a strategy's first state keeps its invariant");
+        assert!(
+            state.holds(),
+            "a strategy's first state keeps its invariant"
+        );
         let mut count = 0;
         S::Feeds::addresses(&sources, &mut |_| count += 1);
-        assert!(count <= FEEDS_MAX, "a strategy declares at most FEEDS_MAX feeds");
-        self.started = Some(Started { scale, state, sources });
+        assert!(
+            count <= FEEDS_MAX,
+            "a strategy declares at most FEEDS_MAX feeds"
+        );
+        self.started = Some(Started {
+            edge,
+            state,
+            sources,
+        });
         Ok(())
     }
 
@@ -201,15 +266,20 @@ impl<S: Strategy> LegacyStrategy for Decided<S> {
     /// of range) skips the step, as any step error does. A failed read of
     /// the feeds doesn't: each feed says so, and the strategy decides.
     fn step(&mut self, market: &crate::Market, orders: &mut Orders) -> BotResult {
-        let started = self.started.as_ref().ok_or("a step before the session started")?;
-        let market = started.scale.market(market)?;
+        let started = self
+            .started
+            .as_ref()
+            .ok_or("a step before the session started")?;
+        let (market, names) = started.edge.market(market)?;
         let feeds = read_feeds::<S::Feeds>(&started.sources, market.clock.slot);
         let mut sheet = Sheet::for_market(&market);
-        let next = self.strategy.decide(&started.state, &market, &feeds, &mut sheet);
+        let next = self
+            .strategy
+            .decide(&started.state, &market, &feeds, &mut sheet);
         assert!(next.holds(), "a strategy's state keeps its invariant");
         let started = self.started.as_mut().expect("started above");
         started.state = next;
-        write_orders(&sheet, &started.scale, orders);
+        started.edge.write(&sheet, &names, orders);
         Ok(())
     }
 }
@@ -232,8 +302,12 @@ fn read_feeds<F: Feeds>(sources: &F::Sources, slot: u64) -> F {
         .iter()
         .map(|account| match account {
             None => Ok(None),
-            Some(account) => Address::from_base58(&account.owner)
-                .map(|owner| Some(AccountData { owner, data: &account.data })),
+            Some(account) => Address::from_base58(&account.owner).map(|owner| {
+                Some(AccountData {
+                    owner,
+                    data: &account.data,
+                })
+            }),
         })
         .collect();
     if accounts.len() != names.len() {
@@ -242,35 +316,15 @@ fn read_feeds<F: Feeds>(sources: &F::Sources, slot: u64) -> F {
     F::read(&mut Reads::new(snapshot.slot, &accounts))
 }
 
-/// The sheet's lines as the host's orders, in the same order.
-fn write_orders(sheet: &Sheet, scale: &Scale, orders: &mut Orders) {
-    for line in sheet.lines() {
-        match line {
-            Line::Take { side, size, limit, reduce_only } => {
-                let (size, limit) = (scale.base(size), scale.price(limit));
-                match side {
-                    Side::Bid => orders.buy(size, limit),
-                    Side::Ask => orders.sell(size, limit),
-                };
-                if reduce_only {
-                    orders.reduce_only();
-                }
-            }
-            Line::Rest { side, price, size, placement } => {
-                let (price, size) = (scale.price(price), scale.base(size));
-                match side {
-                    Side::Bid => orders.bid(price, size),
-                    Side::Ask => orders.ask(price, size),
-                };
-                if placement == Placement::PostOnly {
-                    orders.post_only();
-                }
-            }
-            Line::CancelAll => {
-                orders.cancel_all();
-            }
-        }
-    }
+/// Call a strategy's step on a host market you built, without a chain, and
+/// return what it put on the sheet as the host's intents: for tests.
+pub fn step_offline(
+    driver: &mut dyn Drive,
+    market: &crate::Market,
+) -> BotResult<Vec<crate::Intent>> {
+    let mut orders = Orders::new();
+    driver.step(market, &mut orders)?;
+    Ok(orders.into_intents())
 }
 
 #[cfg(test)]

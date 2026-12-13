@@ -1,6 +1,11 @@
-//! Kani proofs of the sheet's promises, over every market and every
+//! Kani proofs of the sheet's promises, over every own market and every
 //! sequence of lines a strategy can add. Run with
 //! `cargo kani -p mtx-kit --no-default-features`.
+//!
+//! The market's lists (venues, tape, statuses) stay empty: the promises are
+//! about a venue's ledger, which only its position, resting orders and cap
+//! set, and symbolic lists would make the solver range over what no promise
+//! reads.
 
 use super::*;
 
@@ -9,28 +14,78 @@ use super::*;
 /// on a ledger already proved to stay in range.
 const OPERATIONS_MAX: usize = 3;
 
-/// Anything a strategy can do to a sheet.
+/// Anything a strategy can do to the own market's ledger.
 #[derive(Clone, Copy, kani::Arbitrary)]
 enum Operation {
-    Take { side: Side, size: Lots, limit: Ticks, reduce_only: bool },
-    Rest { side: Side, price: Ticks, size: Lots, placement: Placement },
-    Quote { bid: Ticks, ask: Ticks, size: Lots },
+    Take {
+        side: Side,
+        size: Lots,
+        limit: Ticks,
+        reduce_only: bool,
+    },
+    Rest {
+        side: Side,
+        price: Ticks,
+        size: Lots,
+        ioc: bool,
+    },
+    Quote {
+        bid: Ticks,
+        ask: Ticks,
+        size: Lots,
+    },
     CancelAll,
-    Target { position: SignedLots, pace: Pace },
+    Swap {
+        side: Side,
+        size: Lots,
+        limit: Ticks,
+    },
+}
+
+/// Any own market: the clock, prices, account and limits symbolic.
+fn any_market() -> Market {
+    Market {
+        clock: kani::any(),
+        prices: kani::any(),
+        account: kani::any(),
+        limits: kani::any(),
+        ..Market::default()
+    }
 }
 
 fn apply(sheet: &mut Sheet, operation: Operation) {
     let before = *sheet;
+    let own = VenueId::OWN;
     let refused = match operation {
-        Operation::Take { side, size, limit, reduce_only } => {
-            let sent = if reduce_only { sheet.reduce(side, size, limit) } else if side == Side::Bid { sheet.buy(size, limit) } else { sheet.sell(size, limit) };
+        Operation::Take {
+            side,
+            size,
+            limit,
+            reduce_only,
+        } => {
+            let draft = if reduce_only {
+                sheet.on(own).reduce_only()
+            } else {
+                sheet.on(own)
+            };
+            let sent = draft.take(side, size, limit);
             if let Ok(sent) = sent {
                 assert!(sent <= size, "a take is cut, never grown");
             }
             sent.is_err()
         }
-        Operation::Rest { side, price, size, placement } => {
-            let sent = if side == Side::Bid { sheet.bid(price, size, placement) } else { sheet.ask(price, size, placement) };
+        Operation::Rest {
+            side,
+            price,
+            size,
+            ioc,
+        } => {
+            let draft = if ioc {
+                sheet.on(own).ioc()
+            } else {
+                sheet.on(own)
+            };
+            let sent = draft.rest(side, price, size);
             if let Ok(sent) = sent {
                 assert!(sent <= size, "a rest is cut, never grown");
             }
@@ -38,64 +93,86 @@ fn apply(sheet: &mut Sheet, operation: Operation) {
         }
         Operation::Quote { bid, ask, size } => sheet.quote(bid, ask, size).is_err(),
         Operation::CancelAll => sheet.cancel_all().is_err(),
-        Operation::Target { position, pace } => sheet.target(position, pace).is_err(),
+        Operation::Swap { side, size, limit } => sheet
+            .on(own)
+            .swap(side, SwapAmount::Base(size), limit)
+            .is_err(),
     };
     if refused {
-        assert!(*sheet == before, "a refused line leaves the sheet as it was");
+        assert!(
+            *sheet == before,
+            "a refused line leaves the sheet as it was"
+        );
     }
 }
 
-/// Whatever the market and whatever the strategy adds, the sheet's worst
-/// case each way never grows past the cap, or past where it started if the
-/// market was already beyond it.
+/// Whatever the market and whatever the strategy adds, the own market's
+/// worst case each way never grows past the cap, or past where it started
+/// if the market was already beyond it.
 #[kani::proof]
 #[kani::unwind(4)]
 fn a_sheet_never_passes_the_cap() {
-    let market: Market = kani::any();
+    let market = any_market();
     let mut sheet = Sheet::for_market(&market);
+    let own = VenueId::OWN;
     let cap = market.limits.cap.get() as i128;
-    let long_bound = cap.max(sheet.worst_long());
-    let short_bound = cap.max(sheet.worst_short());
+    let long_bound = cap.max(sheet.worst_long(own).expect("the own ledger"));
+    let short_bound = cap.max(sheet.worst_short(own).expect("the own ledger"));
     for _ in 0..OPERATIONS_MAX {
         apply(&mut sheet, kani::any());
-        assert!(sheet.worst_long() <= long_bound, "never longer than the cap allows");
-        assert!(sheet.worst_short() <= short_bound, "never shorter than the cap allows");
+        assert!(
+            sheet.worst_long(own).expect("the own ledger") <= long_bound,
+            "never longer than the cap allows"
+        );
+        assert!(
+            sheet.worst_short(own).expect("the own ledger") <= short_bound,
+            "never shorter than the cap allows"
+        );
         assert!(sheet.len() <= LINES_MAX);
     }
 }
 
-/// After any lines, a reduce-only take, filled with every earlier take on
-/// its side and every order resting there, leaves the position on its side
-/// of flat.
+/// A reduce-only take, filled with every earlier take on its side and every
+/// order resting there, leaves the position on its side of flat.
 #[kani::proof]
 #[kani::unwind(3)]
 fn a_reduce_only_take_never_passes_flat() {
-    let market: Market = kani::any();
+    let market = any_market();
     let mut sheet = Sheet::for_market(&market);
     for _ in 0..2 {
         apply(&mut sheet, kani::any());
     }
     let side: Side = kani::any();
-    let before = sheet;
+    let own = VenueId::OWN;
+    let (bought, sold) = taken(&sheet);
+    let start = market.account.position.get() as i128;
+    let position = sheet.position(own).expect("the own ledger");
+    let bids = sheet.worst_long(own).expect("the own ledger") - position;
+    let asks = sheet.worst_short(own).expect("the own ledger") + position;
     if let Ok(sent) = sheet.reduce(side, kani::any(), kani::any()) {
         let sent = sent.get() as i128;
-        let start = market.account.position.get() as i128;
-        let (bought, sold) = taken(&before);
         match side {
-            Side::Bid => assert!(start + bought + before_bids(&before) + sent <= 0),
-            Side::Ask => assert!(start - sold - before_asks(&before) - sent >= 0),
+            Side::Bid => assert!(start + bought + bids + sent <= 0),
+            Side::Ask => assert!(start - sold - asks - sent >= 0),
         }
     }
 }
 
 /// A target never trades past itself, and trades toward it.
 #[kani::proof]
+#[kani::unwind(3)]
 fn a_target_never_passes_itself() {
-    let market: Market = kani::any();
+    let market = any_market();
     let mut sheet = Sheet::for_market(&market);
     let position: SignedLots = kani::any();
     let from = market.account.position.get() as i128;
-    if let Ok(sent) = sheet.target(position, kani::any()) {
+    // One order: slicing repeats the same take on a ledger proved in range.
+    let pace = Pace {
+        slice: None,
+        participation: None,
+        ..kani::any()
+    };
+    if let Ok(sent) = sheet.target(position, pace) {
         let to = position.get() as i128;
         let sent = sent.get() as i128;
         assert!(sent > 0);
@@ -120,11 +197,39 @@ fn a_band_never_rounds_looser() {
     assert!(down <= mark_wide && down * 10_000 >= mark_wide * (10_000 - share_wide));
 }
 
+/// A fraction of an amount rounded down is never more than the exact
+/// product, and rounded up never less; the two differ by at most a lot.
+#[kani::proof]
+fn a_fraction_rounds_the_way_it_says() {
+    let fraction: Fraction = kani::any();
+    let amount: Lots = kani::any();
+    let exact = fraction.bits() as u128 * amount.get() as u128;
+    let scale = 1u128 << units::FRACTION_BITS;
+    let floor = fraction.of_lots_floor(amount).get() as u128;
+    let ceil = fraction.of_lots_ceil(amount).get() as u128;
+    assert!(floor <= ceil && ceil <= floor + 1);
+    if exact / scale <= units::LOTS_MAX as u128 {
+        assert!(floor * scale <= exact && exact < (floor + 1) * scale);
+    }
+}
+
 /// What the sheet's takes bought and sold, from its lines.
 fn taken(sheet: &Sheet) -> (i128, i128) {
     let (mut bought, mut sold) = (0, 0);
     for line in sheet.lines() {
-        if let Line::Take { side, size, .. } = line {
+        let side_size = match line.order {
+            Order::Take { side, size, .. } => Some((side, size)),
+            Order::Swap {
+                side,
+                amount: SwapAmount::Base(size),
+                ..
+            } => Some((side, size)),
+            Order::Rest { side, size, .. } if line.options.time_in_force == TimeInForce::Ioc => {
+                Some((side, size))
+            }
+            _ => None,
+        };
+        if let Some((side, size)) = side_size {
             match side {
                 Side::Bid => bought += size.get() as i128,
                 Side::Ask => sold += size.get() as i128,
@@ -132,13 +237,4 @@ fn taken(sheet: &Sheet) -> (i128, i128) {
         }
     }
     (bought, sold)
-}
-
-/// What rests each way on the sheet: its worst case less its position.
-fn before_bids(sheet: &Sheet) -> i128 {
-    sheet.worst_long() - sheet.position()
-}
-
-fn before_asks(sheet: &Sheet) -> i128 {
-    sheet.worst_short() + sheet.position()
 }

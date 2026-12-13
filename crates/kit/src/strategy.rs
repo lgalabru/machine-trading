@@ -1,40 +1,9 @@
-//! A trading strategy, and what it decides with: write a [`LegacyStrategy`], and
-//! the same code runs as a component the grader calls
-//! (`docs/adr/0003-strategy-lifecycle.md`; feature `component`, built for
-//! `wasm32-wasip2`) and as a process ([`run`](crate::run), feature
-//! `chain`), for practice and tests.
-//!
-//! ```
-//! use mtx_kit::prelude::*;
-//!
-//! #[derive(Default)]
-//! struct FadeTheDip {
-//!     peak: f64,
-//! }
-//!
-//! impl LegacyStrategy for FadeTheDip {
-//!     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-//!         self.peak = self.peak.max(market.mark);
-//!         if market.mark < self.peak * 0.97 {
-//!             orders.target_position(market.cap);
-//!         } else if market.mark >= self.peak {
-//!             orders.target_position(0.0);
-//!         }
-//!         Ok(())
-//!     }
-//! }
-//! ```
-//!
-//! - [`LegacyStrategy::step`] gets a [`Market`]: a plain value with the step, the
-//!   prices, the position and the mandate's room, read for it before the
-//!   call. It fills in [`Orders`], a sheet of intentions such as "be at this
-//!   position" or "quote these prices", which are turned into transactions
-//!   after the call, inside the mandate's position cap ([`plan`]).
-//! - The strategy is synchronous. For what the market doesn't carry, [`rpc`]
-//!   reads the chain as it is at this step: the world waits for the call.
-//! - Because a market is a plain value and a sheet records what it's asked,
-//!   a strategy can be tested without a chain: build markets and call
-//!   [`step_offline`].
+//! The hosts' view of a session: the market and session the grader and the
+//! run loop read, as plain floats; the order sheet ([`Orders`]) they plan;
+//! and the planner ([`plan_sheet`]) that cuts it to the mandate. A strategy
+//! doesn't use these: it implements [`decide::Strategy`](crate::decide::Strategy)
+//! over exact units, and [`decide::Driver`](crate::decide::Driver) converts at
+//! the edge (`docs/adr/0003-strategy-lifecycle.md`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -47,28 +16,7 @@ use crate::Mandate;
 /// whatever it calls.
 pub type BotResult<T = ()> = std::result::Result<T, Box<dyn StdError + Send + Sync>>;
 
-/// A trading strategy. Implement [`LegacyStrategy::step`]; the other hooks are
-/// optional. Synchronous: the world is paused while a hook runs.
-pub trait LegacyStrategy {
-    /// Once, before the first step: the session's clock, mandate and market.
-    fn start(&mut self, session: &Session) -> BotResult {
-        let _ = session;
-        Ok(())
-    }
-
-    /// Every step: decide, from the market as it is now, and fill in the
-    /// order sheet. It is sent when this returns. An error skips this step's
-    /// orders, and the session goes on.
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult;
-
-    /// After the last step, when the session is over. The account is valued
-    /// at the last step: there is nothing left to send.
-    fn end(&mut self, last: Option<&Market>) {
-        let _ = last;
-    }
-}
-
-/// The session, as [`LegacyStrategy::start`] sees it.
+/// The session, as a host reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
     /// Steps in the session, and slots per step.
@@ -536,7 +484,7 @@ fn rpc_backend(method: &str, _params: &str) -> Result<String, String> {
     Err(format!("{method}: no chain to read here"))
 }
 
-/// The market at one step, read for the strategy before [`LegacyStrategy::step`].
+/// The market at one step, read for the strategy before the strategy's step.
 ///
 /// A plain value: tests build their own, with the fields they care about and
 /// `..Market::default()`.
@@ -1188,7 +1136,7 @@ const DEFAULT_OPTIONS: LineOptions = LineOptions {
 
 /// The step's order sheet: what the strategy wants, which the grader (or
 /// the process run loop) cuts to the mandate's cap and sends after
-/// [`LegacyStrategy::step`] returns.
+/// the strategy's step returns.
 ///
 /// Each call adds a line; [`Orders::at`], [`Orders::client_id`],
 /// [`Orders::post_only`], [`Orders::ioc`], [`Orders::reduce_only`],
@@ -2448,30 +2396,6 @@ fn target_slice(missing_abs: f64, execution: &Execution) -> f64 {
 
 fn round_cents(usd: f64) -> f64 {
     (usd * 100.0).round() / 100.0
-}
-
-/// Call a strategy's [`LegacyStrategy::step`] on a market you built, without a
-/// chain, and return what it put on the sheet: for tests.
-///
-/// ```
-/// use mtx_kit::prelude::*;
-///
-/// struct AlwaysLong;
-/// impl LegacyStrategy for AlwaysLong {
-///     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-///         orders.target_position(market.cap);
-///         Ok(())
-///     }
-/// }
-///
-/// let market = Market { mark: 100.0, cap: 70.0, ..Market::default() };
-/// let intents = mtx_kit::step_offline(&mut AlwaysLong, &market).unwrap();
-/// assert!(matches!(intents[0], Intent::Target { position, .. } if position == 70.0));
-/// ```
-pub fn step_offline<S: LegacyStrategy>(strategy: &mut S, market: &Market) -> BotResult<Vec<Intent>> {
-    let mut orders = Orders::new();
-    strategy.step(market, &mut orders)?;
-    Ok(orders.into_intents())
 }
 
 #[cfg(kani)]

@@ -44,4 +44,4 @@ impl Strategy for BuyTheDip {
     }
 }
 
-mtx_kit::export!(Decided<BuyTheDip>);
+mtx_kit::export!(BuyTheDip);

@@ -19,10 +19,10 @@
 /// base units at a million lots each is 2^50, far inside it.
 pub const LOTS_MAX: u64 = 1 << 62;
 
-/// The largest price in ticks: 2^48. A tick of a hundredth of a cent puts
-/// it at 28 billion dollars, and a price times [`BPS_MAX`] plus ten thousand
-/// still fits a `u64`.
-pub const TICKS_MAX: u64 = 1 << 48;
+/// The largest price in ticks: 2^56. A pool's tick is a billionth of the
+/// quote asset, which puts the most at 72 million per base unit; a tick
+/// times [`BPS_MAX`] plus ten thousand still fits a `u128` with room.
+pub const TICKS_MAX: u64 = 1 << 56;
 
 /// The largest amount of money in atoms: 2^62, about 4.6 trillion dollars
 /// in micro-USD.
@@ -220,6 +220,63 @@ impl TokenAtoms {
     }
 }
 
+/// A non-negative ratio in Q32.32 fixed point: `bits / 2^32`. Its scale is
+/// a power of two, so taking a fraction of an amount is a multiply and a
+/// shift, which is exact to reason about and cheap for a proof (a decimal
+/// scale needs a divider). Every product names its rounding.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub struct Fraction(u64);
+
+/// The number of fractional bits in a [`Fraction`].
+pub const FRACTION_BITS: u32 = 32;
+
+impl Fraction {
+    pub const ZERO: Fraction = Fraction(0);
+    pub const ONE: Fraction = Fraction(1 << FRACTION_BITS);
+
+    /// A fraction from its raw bits.
+    pub const fn from_bits(bits: u64) -> Fraction {
+        Fraction(bits)
+    }
+
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+
+    /// `numerator / denominator`, rounded down; `None` for a zero
+    /// denominator or a ratio of 2^32 or more.
+    pub fn ratio_floor(numerator: u64, denominator: u64) -> Option<Fraction> {
+        if denominator == 0 {
+            return None;
+        }
+        let bits = ((numerator as u128) << FRACTION_BITS) / denominator as u128;
+        u64::try_from(bits).ok().map(Fraction)
+    }
+
+    /// This fraction of `lots`, rounded down.
+    pub fn of_lots_floor(self, lots: Lots) -> Lots {
+        Lots::clamped(((self.0 as u128 * lots.0 as u128) >> FRACTION_BITS) as i128)
+    }
+
+    /// This fraction of `lots`, rounded up.
+    pub fn of_lots_ceil(self, lots: Lots) -> Lots {
+        let product = self.0 as u128 * lots.0 as u128;
+        let whole = product >> FRACTION_BITS;
+        let rounded = if product & ((1 << FRACTION_BITS) - 1) == 0 {
+            whole
+        } else {
+            whole + 1
+        };
+        Lots::clamped(rounded.min(LOTS_MAX as u128) as i128)
+    }
+
+    /// Whether it is below one: a health below one is liquidatable.
+    pub fn is_below_one(self) -> bool {
+        self < Fraction::ONE
+    }
+}
+
 /// A share in basis points, from zero to a whole ([`BPS_MAX`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Bps(u16);
@@ -228,7 +285,11 @@ impl Bps {
     pub const ZERO: Bps = Bps(0);
 
     pub const fn new(value: u16) -> Result<Bps, OutOfRange> {
-        if value <= BPS_MAX { Ok(Bps(value)) } else { Err(OutOfRange) }
+        if value <= BPS_MAX {
+            Ok(Bps(value))
+        } else {
+            Err(OutOfRange)
+        }
     }
 
     /// A share written in the code: `const DIP: Bps = Bps::of(100);`. Past a
@@ -295,6 +356,9 @@ mod tests {
         assert_eq!(mark.up_by_floor(band).get(), 10_004);
         // 10,001 · 0.9997 = 9,997.9997: a sell takes at least 9,998.
         assert_eq!(mark.down_by_ceil(band).get(), 9_998);
-        assert_eq!(Ticks::MAX.up_by_floor(Bps::new(BPS_MAX).unwrap()), Ticks::MAX);
+        assert_eq!(
+            Ticks::MAX.up_by_floor(Bps::new(BPS_MAX).unwrap()),
+            Ticks::MAX
+        );
     }
 }

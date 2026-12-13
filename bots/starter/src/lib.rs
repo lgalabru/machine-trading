@@ -33,4 +33,4 @@ impl Strategy for Watcher {
     }
 }
 
-mtx_kit::export!(Decided<Watcher>);
+mtx_kit::export!(Watcher);

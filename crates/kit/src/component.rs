@@ -1,4 +1,4 @@
-//! A [`LegacyStrategy`](crate::Strategy) as a WebAssembly component the grader
+//! A [`Strategy`](crate::Strategy) as a WebAssembly component the grader
 //! calls (feature `component`; `docs/adr/0003-strategy-lifecycle.md`). The world
 //! is `wit/strategy.wit`, `mtx:strategy@0.5.0`; the grader still loads a
 //! component built on 0.4.0 (`wit/0.4.0/strategy.wit`), 0.3.0
@@ -701,7 +701,7 @@ pub(crate) fn send(tx: &raw::RawTransaction) -> Result<raw::RawReceipt, String> 
 
 pub use crate::log;
 
-/// Exports a [`LegacyStrategy`](crate::Strategy) that is `Default` as the
+/// Exports a [`Strategy`](crate::Strategy) that is `Default` as the
 /// component's `start`, `step` and `end`.
 #[macro_export]
 macro_rules! export {
@@ -709,8 +709,8 @@ macro_rules! export {
         struct MtxStrategyComponent;
 
         thread_local! {
-            static MTX_STRATEGY: ::std::cell::RefCell<$strategy> =
-                ::std::cell::RefCell::new(<$strategy as ::std::default::Default>::default());
+            static MTX_STRATEGY: ::std::cell::RefCell<$crate::Driver<$strategy>> =
+                ::std::cell::RefCell::new($crate::Driver::new(<$strategy as ::std::default::Default>::default()));
         }
 
         impl $crate::component::bindings::Guest for MtxStrategyComponent {
@@ -719,7 +719,7 @@ macro_rules! export {
             ) -> ::std::result::Result<(), ::std::string::String> {
                 let session = $crate::component::session(session)?;
                 MTX_STRATEGY.with(|s| {
-                    $crate::LegacyStrategy::start(&mut *s.borrow_mut(), &session).map_err(|e| e.to_string())
+                    $crate::Drive::start(&mut *s.borrow_mut(), &session).map_err(|e| e.to_string())
                 })
             }
 
@@ -732,7 +732,7 @@ macro_rules! export {
                 let market = $crate::component::market(market);
                 let mut orders = $crate::Orders::new();
                 MTX_STRATEGY.with(|s| {
-                    $crate::LegacyStrategy::step(&mut *s.borrow_mut(), &market, &mut orders)
+                    $crate::Drive::step(&mut *s.borrow_mut(), &market, &mut orders)
                         .map_err(|e| e.to_string())
                 })?;
                 Ok(orders.into_lines().into_iter().map($crate::component::intent).collect())
@@ -740,7 +740,7 @@ macro_rules! export {
 
             fn end(last: ::std::option::Option<$crate::component::bindings::mtx::strategy::types::Market>) {
                 let last = last.map($crate::component::market);
-                MTX_STRATEGY.with(|s| $crate::LegacyStrategy::end(&mut *s.borrow_mut(), last.as_ref()))
+                MTX_STRATEGY.with(|s| $crate::Drive::end(&mut *s.borrow_mut(), last.as_ref()))
             }
         }
 

@@ -35,7 +35,9 @@ impl Address {
     /// An address from its base58 text.
     pub fn from_base58(text: &str) -> Result<Address, FeedError> {
         let mut bytes = [0u8; 32];
-        let length = bs58::decode(text).onto(&mut bytes).map_err(|_| FeedError::Undecodable)?;
+        let length = bs58::decode(text)
+            .onto(&mut bytes)
+            .map_err(|_| FeedError::Undecodable)?;
         if length != 32 {
             return Err(FeedError::Undecodable);
         }
@@ -101,7 +103,10 @@ impl<T> std::fmt::Debug for Source<T> {
 impl<T: Decode> Source<T> {
     /// The feed read from the account at `address`.
     pub fn at(address: Address) -> Source<T> {
-        Source { address, value: PhantomData }
+        Source {
+            address,
+            value: PhantomData,
+        }
     }
 
     pub fn address(&self) -> Address {
@@ -131,8 +136,15 @@ impl<T: Copy> Reading<T> {
 #[cfg(kani)]
 impl<T: kani::Arbitrary> kani::Arbitrary for Reading<T> {
     fn any() -> Self {
-        let value = if kani::any() { Ok(kani::any()) } else { Err(kani::any()) };
-        Reading { slot: kani::any(), value }
+        let value = if kani::any() {
+            Ok(kani::any())
+        } else {
+            Err(kani::any())
+        };
+        Reading {
+            slot: kani::any(),
+            value,
+        }
     }
 }
 
@@ -180,12 +192,20 @@ pub struct Reads<'a> {
 impl<'a> Reads<'a> {
     /// The reads of one batch at `slot`, one per source in order.
     pub fn new(slot: u64, accounts: &'a [Result<Option<AccountData<'a>>, FeedError>]) -> Reads<'a> {
-        Reads { slot, accounts: Some(accounts), next: 0 }
+        Reads {
+            slot,
+            accounts: Some(accounts),
+            next: 0,
+        }
     }
 
     /// No reads: every feed is [`FeedError::Unavailable`].
     pub fn unavailable(slot: u64) -> Reads<'a> {
-        Reads { slot, accounts: None, next: 0 }
+        Reads {
+            slot,
+            accounts: None,
+            next: 0,
+        }
     }
 
     /// The next feed, decoded as `T`: each call takes the next read.
@@ -195,7 +215,9 @@ impl<'a> Reads<'a> {
         let value = match self.accounts {
             None => Err(FeedError::Unavailable),
             Some(accounts) => {
-                let account = accounts.get(index).expect("a read for every source, in order");
+                let account = accounts
+                    .get(index)
+                    .expect("a read for every source, in order");
                 match account {
                     Err(error) => Err(*error),
                     Ok(None) => Err(FeedError::Missing),
@@ -203,7 +225,10 @@ impl<'a> Reads<'a> {
                 }
             }
         };
-        Reading { slot: self.slot, value }
+        Reading {
+            slot: self.slot,
+            value,
+        }
     }
 }
 
@@ -211,13 +236,13 @@ impl<'a> Reads<'a> {
 const TOKEN_PROGRAMS: [Address; 2] = [
     // TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA
     Address([
-        6, 221, 246, 225, 215, 101, 161, 147, 217, 203, 225, 70, 206, 235, 121, 172, 28, 180, 133, 237,
-        95, 91, 55, 145, 58, 140, 245, 133, 126, 255, 0, 169,
+        6, 221, 246, 225, 215, 101, 161, 147, 217, 203, 225, 70, 206, 235, 121, 172, 28, 180, 133,
+        237, 95, 91, 55, 145, 58, 140, 245, 133, 126, 255, 0, 169,
     ]),
     // TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb
     Address([
-        6, 221, 246, 225, 238, 117, 143, 222, 24, 66, 93, 188, 228, 108, 205, 218, 182, 26, 252, 77,
-        131, 185, 13, 39, 254, 189, 249, 40, 216, 161, 139, 252,
+        6, 221, 246, 225, 238, 117, 143, 222, 24, 66, 93, 188, 228, 108, 205, 218, 182, 26, 252,
+        77, 131, 185, 13, 39, 254, 189, 249, 40, 216, 161, 139, 252,
     ]),
 ];
 
@@ -272,13 +297,22 @@ impl<const N: usize> RawAccount<N> {
 
 impl<const N: usize> Decode for RawAccount<N> {
     fn decode(owner: &Address, data: &[u8]) -> Result<Self, FeedError> {
-        const { assert!(N <= RAW_BYTES_MAX, "a raw feed holds at most RAW_BYTES_MAX bytes") };
+        const {
+            assert!(
+                N <= RAW_BYTES_MAX,
+                "a raw feed holds at most RAW_BYTES_MAX bytes"
+            )
+        };
         if data.len() > N {
             return Err(FeedError::Undecodable);
         }
         let mut bytes = [0u8; N];
         bytes[..data.len()].copy_from_slice(data);
-        Ok(RawAccount { owner: *owner, length: data.len(), bytes })
+        Ok(RawAccount {
+            owner: *owner,
+            length: data.len(),
+            bytes,
+        })
     }
 }
 

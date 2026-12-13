@@ -1,4 +1,4 @@
-//! A [`LegacyStrategy`] as a process bot: [`run`] answers the grader's turn
+//! A [`Strategy`] as a process bot: [`run`] answers the grader's turn
 //! protocol, reads the market, calls the strategy and sends its sheet.
 //!
 //! A component (feature `component`) doesn't need this: the grader calls it
@@ -8,16 +8,20 @@
 //! ```no_run
 //! use mtx_kit::prelude::*;
 //!
-//! #[derive(Default)]
 //! struct Flat;
 //!
-//! impl LegacyStrategy for Flat {
-//!     fn step(&mut self, _market: &Market, _orders: &mut Orders) -> BotResult {
-//!         Ok(())
+//! impl Strategy for Flat {
+//!     type State = ();
+//!     type Feeds = ();
+//!
+//!     fn init(&self, _session: &Session) -> ((), ()) {
+//!         ((), ())
 //!     }
+//!
+//!     fn decide(&self, _: &(), _market: &Market, _: &(), _sheet: &mut Sheet) {}
 //! }
 //!
-//! fn main() -> BotResult {
+//! fn main() -> mtx_kit::BotResult {
 //!     mtx_kit::run(Flat)
 //! }
 //! ```
@@ -28,8 +32,8 @@ use solana_rpc_client_api::request::RpcRequest;
 use tracing::{info, warn};
 
 use crate::{
-    Action, BotEnv, BotResult, Market, Orders, Planned, SendSource, SendStatus, Session, LegacyStrategy,
-    Trader, Turns, VenueInfo, phoenix_market_address, plan_sheet_with, resting_after, rpc_client,
+    Action, BotEnv, BotResult, Market, Orders, Planned, SendSource, SendStatus, Session, Trader,
+    Turns, VenueInfo, phoenix_market_address, plan_sheet_with, resting_after, rpc_client,
     venue_views,
 };
 
@@ -69,11 +73,11 @@ pub(crate) fn process_rpc(method: &str, params: &str) -> Result<String, String> 
 /// `main`.
 ///
 /// It answers the grader's hello, reads the session, connects to the venue,
-/// and calls [`LegacyStrategy::start`]. Then, every step, it reads the market,
-/// calls [`LegacyStrategy::step`], sends the sheet, and hands the turn back, until
+/// and starts the strategy. Then, every step, it reads the market, has the
+/// strategy decide, sends the sheet, and hands the turn back, until
 /// the grader ends the session. Logs go to standard error, at the level
 /// `RUST_LOG` names.
-pub fn run<S: LegacyStrategy>(strategy: S) -> BotResult {
+pub fn run<S: crate::Strategy>(strategy: S) -> BotResult {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -84,10 +88,10 @@ pub fn run<S: LegacyStrategy>(strategy: S) -> BotResult {
         .worker_threads(2)
         .enable_all()
         .build()?
-        .block_on(session(strategy))
+        .block_on(session(crate::decide::Driver::new(strategy)))
 }
 
-async fn session<S: LegacyStrategy>(mut strategy: S) -> BotResult {
+async fn session(mut strategy: impl crate::decide::Drive) -> BotResult {
     // First: the world waits for the bot's answer to the hello.
     let mut turns = Turns::connect()?;
     let hello = turns.hello().clone();

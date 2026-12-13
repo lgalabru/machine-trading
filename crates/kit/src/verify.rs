@@ -18,25 +18,32 @@
 //! use mtx_kit::prelude::*;
 //! use mtx_kit::verify::{Domain, Rules, check_strategy};
 //!
-//! #[derive(Default)]
 //! struct Careful;
-//! impl LegacyStrategy for Careful {
-//!     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-//!         if market.last || market.drawdown_room() == 0.0 {
-//!             orders.target_position(0.0);
+//! impl Strategy for Careful {
+//!     type State = ();
+//!     type Feeds = ();
+//!
+//!     fn init(&self, _: &Session) -> ((), ()) {
+//!         ((), ())
+//!     }
+//!
+//!     fn decide(&self, _: &(), market: &Market, _: &(), sheet: &mut Sheet) {
+//!         let target = if market.clock.is_last() || market.drawdown_room().is_zero() {
+//!             SignedLots::ZERO
 //!         } else {
-//!             orders.target_position(market.cap / 2.0);
-//!         }
-//!         Ok(())
+//!             SignedLots::long(market.limits.cap.div_floor(2))
+//!         };
+//!         // Already there, or no room: nothing to do this step.
+//!         let _ = sheet.target(target, Pace::default());
 //!     }
 //! }
 //!
 //! let rules = Rules { flat_out_of_drawdown: true, no_new_risk_on_last_step: true, ..Rules::default() };
-//! let report = check_strategy(Careful::default, &Domain::default(), &rules, 7, 200).unwrap();
+//! let report = check_strategy(|| Driver::new(Careful), &Domain::default(), &rules, 7, 200).unwrap();
 //! assert_eq!(report.sheets_checked, 200 * u32::from(Domain::default().steps));
 //! ```
 
-use crate::{AmountUnit, Execution, Intent, LineOptions, Market, Orders, Position, Side, LegacyStrategy};
+use crate::{AmountUnit, Drive, Execution, Intent, LineOptions, Market, Orders, Position, Side};
 
 /// The markets a strategy claims to handle. Every field is a bound.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -180,7 +187,7 @@ pub fn check_sheet(market: &Market, orders: &Orders, rules: &Rules) -> Result<()
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Report {
     pub sheets_checked: u32,
-    /// Steps whose [`LegacyStrategy::step`] returned an error: the session skips
+    /// Steps the driver refused (a market with no exact units): the session skips
     /// their orders, so there is no sheet to check.
     pub step_errors: u32,
 }
@@ -188,6 +195,8 @@ pub struct Report {
 /// Why [`check_strategy`] stopped.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Failure {
+    /// The driver refused to start the session: why.
+    Start(String),
     /// The domain can't be drawn from.
     Domain(DomainError),
     /// More cases than [`CASES_MAX`].
@@ -221,8 +230,8 @@ pub enum DomainError {
 /// drawn from `domain` with `seed`, and check every sheet against `rules`.
 /// The same seed draws the same markets. A panic in the strategy is not
 /// caught: the test that calls this fails with it.
-pub fn check_strategy<S: LegacyStrategy>(
-    mut make: impl FnMut() -> S,
+pub fn check_strategy<D: Drive>(
+    mut make: impl FnMut() -> D,
     domain: &Domain,
     rules: &Rules,
     seed: u64,
@@ -240,6 +249,9 @@ pub fn check_strategy<S: LegacyStrategy>(
     for case in 0..cases {
         let mut strategy = make();
         let cap = random.between(domain.cap_min, domain.cap_max);
+        strategy
+            .start(&session(domain, cap))
+            .map_err(|why| Failure::Start(why.to_string()))?;
         for step in 0..domain.steps {
             let market = draw_market(&mut random, domain, cap, step);
             let mut orders = Orders::new();
@@ -264,6 +276,30 @@ pub fn check_strategy<S: LegacyStrategy>(
         "every step is checked or counted as an error"
     );
     Ok(report)
+}
+
+/// The session a drawn case starts: the domain's steps and limits on one
+/// perp, with no venue metadata (the driver uses the pools' units).
+fn session(domain: &Domain, cap: f64) -> crate::Session {
+    crate::Session {
+        steps: u64::from(domain.steps),
+        slots_per_step: 1,
+        start_slot: 0,
+        end_slot: u64::from(domain.steps),
+        symbol: String::new(),
+        start_mark: domain.mark_usd_min,
+        start_oracle: domain.mark_usd_min,
+        cap,
+        max_drawdown: domain.max_drawdown_usd,
+        mandate: crate::Mandate::perp("phoenix", "VERIFY", cap, domain.max_drawdown_usd),
+        venue: String::new(),
+        authority: String::new(),
+        vars: Vec::new(),
+        seed: 0,
+        venues: Vec::new(),
+        reports: crate::Reports::default(),
+        applies_tx_options: false,
+    }
 }
 
 impl Domain {
@@ -292,6 +328,9 @@ impl Domain {
 /// so a third of the steps have no room left.
 const DRAWDOWN_DRAWN_PAST_LIMIT: f64 = 1.5;
 
+/// The grid drawn positions sit on: a millionth of a base unit.
+const POSITION_GRID_PER_UNIT: f64 = 1e6;
+
 fn draw_market(random: &mut SplitMix64, domain: &Domain, cap: f64, step: u16) -> Market {
     let mark = random.between(domain.mark_usd_min, domain.mark_usd_max);
     let half_spread = mark * random.between(0.0, domain.spread_bps_max) / 20_000.0;
@@ -307,7 +346,10 @@ fn draw_market(random: &mut SplitMix64, domain: &Domain, cap: f64, step: u16) ->
         best_bid: Some(mark - half_spread),
         best_ask: Some(mark + half_spread),
         position: Position {
-            size: random.between(-cap, cap),
+            // Venues hold whole lots: a millionth of a unit is whole in
+            // every venue's lots, the pools' billionths included.
+            size: (random.between(-cap, cap) * POSITION_GRID_PER_UNIT).trunc()
+                / POSITION_GRID_PER_UNIT,
             entry_usd: mark,
         },
         cap,
@@ -900,17 +942,39 @@ mod tests {
 
     /// Buys its whole cap on every step, the last one included.
     struct Reckless;
-    impl crate::LegacyStrategy for Reckless {
-        fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-            orders.target_position(market.cap);
-            Ok(())
+    impl crate::Strategy for Reckless {
+        type State = ();
+        type Feeds = ();
+
+        fn init(&self, _: &crate::decide::Session) -> ((), ()) {
+            ((), ())
+        }
+
+        fn decide(
+            &self,
+            _: &(),
+            market: &crate::decide::Market,
+            _: &(),
+            sheet: &mut crate::decide::Sheet,
+        ) {
+            let cap = crate::decide::SignedLots::long(market.limits.cap);
+            // At the cap already: nothing to do this step.
+            let _ = sheet.target(cap, crate::decide::Pace::default());
         }
     }
 
-    /// Fails every other step.
+    fn reckless() -> crate::Driver<Reckless> {
+        crate::Driver::new(Reckless)
+    }
+
+    /// A host's driver that refuses every other step.
     #[derive(Default)]
     struct Flaky(u32);
-    impl crate::LegacyStrategy for Flaky {
+    impl Drive for Flaky {
+        fn start(&mut self, _: &crate::Session) -> BotResult {
+            Ok(())
+        }
+
         fn step(&mut self, _: &Market, orders: &mut Orders) -> BotResult {
             self.0 += 1;
             if self.0.is_multiple_of(2) {
@@ -928,7 +992,7 @@ mod tests {
             ..Rules::default()
         };
         let domain = Domain::default();
-        let first = check_strategy(|| Reckless, &domain, &rules, 11, 50);
+        let first = check_strategy(reckless, &domain, &rules, 11, 50);
         let Err(Failure::Sheet {
             case,
             step,
@@ -943,7 +1007,7 @@ mod tests {
         assert_eq!(violation, Violation::NewRiskOnLastStep { line: 0 });
         // Its first session already ends long of a drawn position.
         assert_eq!(case, 0);
-        let again = check_strategy(|| Reckless, &domain, &rules, 11, 50);
+        let again = check_strategy(reckless, &domain, &rules, 11, 50);
         assert_eq!(again, first, "the same seed replays");
     }
 

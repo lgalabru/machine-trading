@@ -1,0 +1,644 @@
+//! The hosts' side of the edge: the session and the market the grader and
+//! the run loop read, converted to exact units venue by venue, and a
+//! sheet converted back to the orders they plan and send.
+//!
+//! The hosts keep their own planner behind the sheet: it cuts nothing a
+//! sheet sends (every line is already within its venue's cap), so it is a
+//! second check, as the mandate's audit is a third.
+
+use super::{
+    edge::{EdgeError, Rounding, Scale, fraction_floor},
+    feeds::Address,
+    market::{
+        Account, Book, Clock, Fees, Fill, LendingPosition, Level, Limits, LiquidityPosition,
+        Market, OpenOrder, PriceRange, Prices, Rfq, RfqId, Role, SendSource, SendState, SendStatus,
+        Session, Signature, Trade, Trigger, VenueId, VenueInfo, VenueKind, VenueView,
+    },
+    sheet::{LiquidityShape, Order, Sheet, SwapAmount, TimeInForce},
+    units::Lots,
+    window::Window,
+};
+use crate::{Intent, InterfaceKind, LineOptions, Orders, Side};
+
+/// What the edge knows of the session's venues, for every step.
+pub(crate) struct Edge {
+    venues: Vec<EdgeVenue>,
+}
+
+struct EdgeVenue {
+    name: String,
+    scale: Scale,
+    /// The mandate's cap there, in base units.
+    cap: f64,
+}
+
+/// The host's names for what a step's market numbers: the requests for
+/// quotes and the liquidity positions, which the sheet names by place.
+#[derive(Default)]
+pub(crate) struct Names {
+    rfqs: Vec<String>,
+    liquidity: Vec<Vec<String>>,
+}
+
+impl Edge {
+    /// The session in exact units, and the edge for its steps. `own` is the
+    /// own market's scale if given; otherwise a perp's comes from the
+    /// venue's metadata and anything else is in the pools' units.
+    pub(crate) fn session(
+        session: &crate::Session,
+        own: Option<Scale>,
+    ) -> Result<(Edge, Session), EdgeError> {
+        let named: Vec<(String, InterfaceKind, Option<String>, bool)> = if session.venues.is_empty()
+        {
+            vec![(String::new(), InterfaceKind::Perp, None, true)]
+        } else {
+            session
+                .venues
+                .iter()
+                .map(|v| (v.id.clone(), v.kind, v.address.clone(), v.tradable))
+                .collect()
+        };
+        let mut venues = Vec::with_capacity(named.len());
+        let mut infos = Vec::with_capacity(named.len());
+        for (index, (name, kind, address, tradable)) in named.into_iter().enumerate() {
+            // A session past VENUES_MAX venues keeps the first ones.
+            let Some(id) = VenueId::new(index) else { break };
+            let scale = match (index, own) {
+                (0, Some(scale)) => scale,
+                _ => venue_scale(session, &name, kind),
+            };
+            let cap = if index == 0 {
+                session.cap
+            } else {
+                venue_cap(&session.mandate, &name).unwrap_or(session.cap)
+            };
+            infos.push(VenueInfo {
+                id,
+                name: name.clone(),
+                kind: venue_kind(kind),
+                address: address
+                    .as_deref()
+                    .and_then(|text| Address::from_base58(text).ok()),
+                tradable,
+                scale,
+                cap: scale.lots(cap, Rounding::Down)?,
+            });
+            venues.push(EdgeVenue { name, scale, cap });
+        }
+        let own_scale = venues[0].scale;
+        let exact = Session {
+            steps: session.steps,
+            symbol: session.symbol.clone(),
+            start_mark: own_scale.ticks(session.start_mark)?,
+            start_oracle: own_scale.ticks(session.start_oracle)?,
+            limits: limits(&own_scale, session.cap, session.max_drawdown)?,
+            seed: session.seed,
+            scale: own_scale,
+            venues: infos,
+            mandate: session.mandate.clone(),
+            authority: Address::from_base58(&session.authority).ok(),
+            vars: session.vars.clone(),
+            applies_tx_options: session.applies_tx_options,
+        };
+        Ok((Edge { venues }, exact))
+    }
+
+    /// The market in exact units, and the names the sheet's lines refer to.
+    pub(crate) fn market(&self, market: &crate::Market) -> Result<(Market, Names), EdgeError> {
+        let own = &self.venues[0].scale;
+        let mut names = Names {
+            liquidity: vec![Vec::new(); self.venues.len()],
+            ..Names::default()
+        };
+        let mut exact = Market {
+            clock: Clock {
+                step: market.k,
+                steps_left: market.steps_left,
+                slot: market.slot,
+            },
+            prices: Prices {
+                mark: own.ticks(market.mark)?,
+                oracle: own.ticks(market.oracle)?,
+                index: own.ticks(market.index)?,
+                best_bid: market.best_bid.map(|price| own.ticks(price)).transpose()?,
+                best_ask: market.best_ask.map(|price| own.ticks(price)).transpose()?,
+            },
+            account: Account {
+                position: own.position(market.position.size)?,
+                // What rests counts against the cap: rounded up.
+                resting_bids: own.lots(market.resting_bids, Rounding::Up)?,
+                resting_asks: own.lots(market.resting_asks, Rounding::Up)?,
+                pnl: own.signed_atoms(market.pnl)?,
+                peak_pnl: own.signed_atoms(market.peak_pnl)?,
+                // What was lost counts against the limit: rounded up.
+                drawdown: own.atoms(market.drawdown, Rounding::Up)?,
+            },
+            limits: limits(own, market.cap, market.max_drawdown)?,
+            unix_timestamp: market.unix_timestamp,
+            pending: Window::of(market.pending.iter().copied()),
+            ..Market::default()
+        };
+        self.venue_views(market, &mut exact, &mut names)?;
+        exact.fills = Window::of(
+            market
+                .fills
+                .iter()
+                .filter_map(|fill| self.fill(fill).transpose())
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+        exact.sends = Window::of(market.sends.iter().map(|send| self.send(send)));
+        exact.rfqs = self.rfqs(market, &mut names)?;
+        exact.fees = market.fees.as_ref().map(fees);
+        exact.trigger = market
+            .trigger
+            .as_ref()
+            .map(|trigger| self.trigger(trigger))
+            .transpose()?;
+        Ok((exact, names))
+    }
+
+    /// Each venue's view, and its trades on the tape.
+    fn venue_views(
+        &self,
+        market: &crate::Market,
+        exact: &mut Market,
+        names: &mut Names,
+    ) -> Result<(), EdgeError> {
+        let mut views = Vec::with_capacity(self.venues.len());
+        let mut tape = Vec::new();
+        for (index, venue) in self.venues.iter().enumerate() {
+            let id = VenueId::new(index).expect("the edge keeps at most VENUES_MAX venues");
+            let host = market.venues.iter().find(|view| view.id == venue.name);
+            let view = match host {
+                Some(host) => self.view(id, venue, host, names)?,
+                None if index == 0 => own_view(exact, venue.scale.lots(venue.cap, Rounding::Down)?),
+                None => continue,
+            };
+            for trade in host
+                .and_then(|host| host.tape.as_ref())
+                .into_iter()
+                .flatten()
+            {
+                tape.push(trade_of(id, &venue.scale, trade)?);
+            }
+            views.push(view);
+        }
+        exact.venues = Window::of(views);
+        exact.tape = Window::of(tape);
+        Ok(())
+    }
+
+    fn view(
+        &self,
+        id: VenueId,
+        venue: &EdgeVenue,
+        host: &crate::VenueView,
+        names: &mut Names,
+    ) -> Result<VenueView, EdgeError> {
+        let scale = &venue.scale;
+        let level = |level: &mtx_core::turns::Level| -> Result<Level, EdgeError> {
+            Ok(Level {
+                price: scale.ticks(level.price)?,
+                size: scale.lots(level.base, Rounding::Nearest)?,
+            })
+        };
+        let depth = match &host.depth {
+            Some(book) => Some(Book {
+                bids: Window::of(book.bids.iter().map(level).collect::<Result<Vec<_>, _>>()?),
+                asks: Window::of(book.asks.iter().map(level).collect::<Result<Vec<_>, _>>()?),
+            }),
+            None => None,
+        };
+        let orders = host
+            .orders
+            .iter()
+            .map(|order| {
+                Ok(OpenOrder {
+                    client_id: order.client_id,
+                    side: order.side,
+                    price: scale.ticks(order.price)?,
+                    size: scale.lots(order.size, Rounding::Nearest)?,
+                })
+            })
+            .collect::<Result<Vec<_>, EdgeError>>()?;
+        names.liquidity[id.index()] = host
+            .liquidity
+            .iter()
+            .map(|position| position.id.clone())
+            .collect();
+        let liquidity = host
+            .liquidity
+            .iter()
+            .map(|position| liquidity_of(scale, position))
+            .collect::<Result<Vec<_>, _>>()?;
+        let lending = host
+            .lending
+            .map(|lending| lending_of(scale, &lending))
+            .transpose()?;
+        Ok(VenueView {
+            id,
+            best_bid: host.best_bid.map(|price| scale.ticks(price)).transpose()?,
+            best_ask: host.best_ask.map(|price| scale.ticks(price)).transpose()?,
+            depth,
+            position: host
+                .position
+                .map(|position| scale.position(position.size))
+                .transpose()?,
+            cap: scale.lots(venue.cap, Rounding::Down)?,
+            orders: Window::of(orders),
+            liquidity: Window::of(liquidity),
+            lending,
+        })
+    }
+
+    fn fill(&self, fill: &crate::OwnFill) -> Result<Option<Fill>, EdgeError> {
+        let Some(id) = self.id(&fill.venue) else {
+            return Ok(None);
+        };
+        let scale = &self.venues[id.index()].scale;
+        Ok(Some(Fill {
+            venue: id,
+            slot: fill.slot,
+            side: fill.side,
+            price: scale.ticks(fill.price)?,
+            size: scale.lots(fill.size, Rounding::Nearest)?,
+            role: role_of(fill.role),
+        }))
+    }
+
+    fn send(&self, send: &crate::SendStatus) -> SendStatus {
+        let signature = |text: &str| signature_of(text);
+        SendStatus {
+            step: send.step,
+            source: match send.source {
+                crate::SendSource::Line(line) => SendSource::Line(line.min(u8::MAX as u32) as u8),
+                crate::SendSource::Raw(raw) => SendSource::Raw(raw.min(u8::MAX as u32) as u8),
+            },
+            venue: self.id(&send.venue),
+            client_id: send.client_id,
+            expires_slot: send.expires_slot,
+            state: match &send.state {
+                crate::SendState::Submitted(_) => SendState::Submitted,
+                crate::SendState::Responded(_) => SendState::Responded,
+                crate::SendState::Landed(text) => SendState::Landed(signature(text)),
+                crate::SendState::Failed {
+                    signature: text, ..
+                } => SendState::Failed(text.as_deref().and_then(signature)),
+                crate::SendState::NotSent(_) => SendState::NotSent,
+                crate::SendState::Delayed => SendState::Delayed,
+                crate::SendState::Expired => SendState::Expired,
+            },
+            slot: send.slot,
+            fee: send.fee,
+            tip: send.tip,
+        }
+    }
+
+    fn rfqs(
+        &self,
+        market: &crate::Market,
+        names: &mut Names,
+    ) -> Result<Window<Rfq, { super::market::RFQS_MAX }>, EdgeError> {
+        let mut rfqs = Vec::new();
+        for rfq in market.rfqs.iter().take(super::market::RFQS_MAX) {
+            let Some(venue) = self.id(&rfq.venue) else {
+                continue;
+            };
+            let scale = &self.venues[venue.index()].scale;
+            let id = RfqId(names.rfqs.len() as u8);
+            names.rfqs.push(rfq.id.clone());
+            rfqs.push(Rfq {
+                id,
+                venue,
+                side: rfq.side,
+                size: scale.lots(rfq.size, Rounding::Nearest)?,
+                deadline_slot: rfq.deadline_slot,
+            });
+        }
+        Ok(Window::of(rfqs))
+    }
+
+    fn trigger(&self, trigger: &mtx_core::turns::Trigger) -> Result<Trigger, EdgeError> {
+        let venue = self.id(&trigger.market);
+        let scale = venue.map_or(Scale::POOL, |id| self.venues[id.index()].scale);
+        Ok(Trigger {
+            signature: signature_of(&trigger.signature).unwrap_or(Signature([0; 64])),
+            slot: trigger.slot,
+            venue,
+            side: side_of(trigger.side),
+            size: scale.lots(trigger.base, Rounding::Nearest)?,
+            predicted: trigger.predicted,
+        })
+    }
+
+    /// The venue the host names `name`: the own one for an empty name.
+    fn id(&self, name: &str) -> Option<VenueId> {
+        if name.is_empty() {
+            return Some(VenueId::OWN);
+        }
+        let index = self.venues.iter().position(|venue| venue.name == name)?;
+        VenueId::new(index)
+    }
+
+    /// The sheet as the host's orders, in the same order, and its raw
+    /// transactions sent after them.
+    pub(crate) fn write(&self, sheet: &Sheet, names: &Names, orders: &mut Orders) {
+        for line in sheet.lines() {
+            let venue = &self.venues[line.venue.index()];
+            let Some(intent) = intent_of(&venue.scale, &line.order, names, line.venue, self) else {
+                continue;
+            };
+            let options = LineOptions {
+                venue: (line.venue != VenueId::OWN).then(|| venue.name.clone()),
+                client_id: line.options.client_id,
+                time_in_force: match line.options.time_in_force {
+                    TimeInForce::Gtc => crate::TimeInForce::Gtc,
+                    TimeInForce::PostOnly => crate::TimeInForce::PostOnly,
+                    TimeInForce::Ioc => crate::TimeInForce::Ioc,
+                },
+                reduce_only: line.options.reduce_only,
+                participation: None,
+                expires_slot: line.options.expires_slot,
+                tx: line.options.tx,
+            };
+            orders.push(intent, options);
+        }
+        for raw in sheet.raws() {
+            // What became of it is in the next step's sends; a refusal now
+            // (no raw sends in this session) is the host's to log.
+            if let Err(why) = crate::send_raw(&raw.host()) {
+                crate::log(&format!("a raw transaction wasn't sent: {why}"));
+            }
+        }
+    }
+}
+
+/// The host's intent for one order; `None` for a name the step's market
+/// doesn't have (a request that closed, a position that was removed).
+fn intent_of(
+    scale: &Scale,
+    order: &Order,
+    names: &Names,
+    venue: VenueId,
+    edge: &Edge,
+) -> Option<Intent> {
+    let base = |lots: Lots| scale.base(lots);
+    let position = |index: Option<u8>| -> Option<Option<String>> {
+        match index {
+            None => Some(None),
+            Some(index) => names
+                .liquidity
+                .get(venue.index())?
+                .get(index as usize)
+                .cloned()
+                .map(Some),
+        }
+    };
+    Some(match *order {
+        Order::Take { side, size, limit } => Intent::Market {
+            side,
+            size: base(size),
+            limit: scale.price(limit),
+        },
+        Order::Rest { side, price, size } => Intent::Limit {
+            side,
+            price: scale.price(price),
+            size: base(size),
+        },
+        Order::CancelAll => Intent::CancelAll,
+        Order::Cancel { client_id } => Intent::Cancel { client_id },
+        Order::Swap {
+            side,
+            amount,
+            limit,
+        } => {
+            let (amount, unit) = match amount {
+                SwapAmount::Base(lots) => (base(lots), crate::AmountUnit::Base),
+                SwapAmount::Quote(atoms) => (scale.quote(atoms), crate::AmountUnit::Quote),
+            };
+            Intent::Swap {
+                side,
+                amount,
+                unit,
+                limit: scale.price(limit),
+            }
+        }
+        Order::AddLiquidity {
+            base: amount,
+            quote,
+            range,
+            position: index,
+            shape,
+        } => Intent::AddLiquidity {
+            base: base(amount),
+            quote: scale.quote(quote),
+            range: range.map(|range| price_range(scale, range)),
+            position: position(index)?,
+            shape: shape.map(|shape| match shape {
+                LiquidityShape::Spot => crate::LiquidityShape::Spot,
+                LiquidityShape::Curve => crate::LiquidityShape::Curve,
+                LiquidityShape::BidAsk => crate::LiquidityShape::BidAsk,
+            }),
+        },
+        Order::RemoveLiquidity {
+            position: index,
+            share,
+            min_base,
+            min_quote,
+        } => Intent::RemoveLiquidity {
+            position: position(index)?,
+            share: f64::from(share.get()) / f64::from(super::units::BPS_MAX),
+            min_base: min_base.map(base),
+            min_quote: min_quote.map(|atoms| scale.quote(atoms)),
+        },
+        Order::Deposit { amount } => Intent::Deposit {
+            amount: amount.map(base),
+        },
+        Order::Withdraw { amount } => Intent::Withdraw {
+            amount: amount.map(base),
+        },
+        Order::Borrow { amount } => Intent::Borrow {
+            amount: amount.map(base),
+        },
+        Order::Repay { amount } => Intent::Repay {
+            amount: amount.map(base),
+        },
+        Order::Liquidate {
+            obligation,
+            collateral,
+            repay,
+            min_received,
+        } => Intent::Liquidate {
+            obligation: obligation.to_base58(),
+            collateral: edge.venues.get(collateral.index())?.name.clone(),
+            repay: base(repay),
+            min_received: min_received.map(base),
+        },
+        Order::Flash { amount } => Intent::Flash {
+            amount: base(amount),
+        },
+        Order::PushPrice => Intent::PushPrice,
+        Order::Respond {
+            rfq,
+            bid,
+            ask,
+            size,
+        } => Intent::Respond {
+            id: names.rfqs.get(rfq.0 as usize)?.clone(),
+            bid: bid.map(|price| scale.price(price)),
+            ask: ask.map(|price| scale.price(price)),
+            size: size.map(base),
+        },
+        Order::Cycle { quote } => Intent::Cycle {
+            quote_id: quote.iter().map(|byte| format!("{byte:02x}")).collect(),
+        },
+    })
+}
+
+fn price_range(scale: &Scale, range: PriceRange) -> crate::PriceRange {
+    crate::PriceRange {
+        lower: scale.price(range.lower),
+        upper: scale.price(range.upper),
+    }
+}
+
+/// The own venue's view, for a session whose market lists no venues.
+fn own_view(market: &Market, cap: Lots) -> VenueView {
+    VenueView {
+        id: VenueId::OWN,
+        best_bid: market.prices.best_bid,
+        best_ask: market.prices.best_ask,
+        depth: None,
+        position: Some(market.account.position),
+        cap,
+        orders: Window::new(),
+        liquidity: Window::new(),
+        lending: None,
+    }
+}
+
+fn trade_of(
+    venue: VenueId,
+    scale: &Scale,
+    trade: &mtx_core::turns::Trade,
+) -> Result<Trade, EdgeError> {
+    Ok(Trade {
+        venue,
+        slot: trade.slot,
+        taker_side: side_of(trade.side),
+        price: scale.ticks(trade.price)?,
+        size: scale.lots(trade.base, Rounding::Nearest)?,
+        own: trade.own.map(role_of),
+    })
+}
+
+fn liquidity_of(
+    scale: &Scale,
+    position: &crate::LiquidityPosition,
+) -> Result<LiquidityPosition, EdgeError> {
+    Ok(LiquidityPosition {
+        range: position
+            .range
+            .map(|range| {
+                Ok::<_, EdgeError>(PriceRange {
+                    lower: scale.ticks(range.lower)?,
+                    upper: scale.ticks(range.upper)?,
+                })
+            })
+            .transpose()?,
+        base: scale.lots(position.base, Rounding::Down)?,
+        quote: scale.atoms(position.quote, Rounding::Down)?,
+        fees_base: scale.lots(position.fees_base, Rounding::Down)?,
+        fees_quote: scale.atoms(position.fees_quote, Rounding::Down)?,
+    })
+}
+
+fn lending_of(
+    scale: &Scale,
+    lending: &crate::LendingPosition,
+) -> Result<LendingPosition, EdgeError> {
+    Ok(LendingPosition {
+        supplied: scale.lots(lending.supplied, Rounding::Down)?,
+        // Debt counts against the account: rounded up.
+        borrowed: scale.lots(lending.borrowed, Rounding::Up)?,
+        health: lending.health.map(fraction_floor).transpose()?,
+    })
+}
+
+fn fees(fees: &crate::FeeView) -> Fees {
+    Fees {
+        cu_prices: Window::of(fees.cu_prices.iter().copied()),
+        tip_floor: fees.tip_floor,
+        leaders: Window::of(
+            fees.leaders
+                .iter()
+                .filter_map(|leader| Address::from_base58(leader).ok()),
+        ),
+    }
+}
+
+fn limits(scale: &Scale, cap: f64, drawdown_max: f64) -> Result<Limits, EdgeError> {
+    Ok(Limits {
+        cap: scale.lots(cap, Rounding::Down)?,
+        drawdown_max: scale.atoms(drawdown_max, Rounding::Down)?,
+    })
+}
+
+/// A venue's units: a perp's from the venue's metadata when it publishes
+/// them, everything else in the pools' units.
+fn venue_scale(session: &crate::Session, name: &str, kind: InterfaceKind) -> Scale {
+    let symbol = name
+        .split(':')
+        .nth(2)
+        .map(|symbol| symbol.split('@').next().unwrap_or(symbol));
+    match (kind, symbol) {
+        (InterfaceKind::Perp, Some(symbol)) => {
+            Scale::phoenix(&session.venue, symbol).unwrap_or(Scale::POOL)
+        }
+        (InterfaceKind::Perp, None) => {
+            Scale::phoenix(&session.venue, &session.symbol).unwrap_or(Scale::POOL)
+        }
+        _ => Scale::POOL,
+    }
+}
+
+/// The mandate's cap on a venue, as its audit holds that instrument:
+/// `@<address>` tells two markets of one instrument apart.
+fn venue_cap(mandate: &crate::Mandate, name: &str) -> Option<f64> {
+    let instrument = name.split('@').next().unwrap_or(name);
+    mandate
+        .universe
+        .iter()
+        .find(|allowance| allowance.instrument.to_string() == instrument)
+        .map(|allowance| allowance.max_position)
+}
+
+fn venue_kind(kind: InterfaceKind) -> VenueKind {
+    match kind {
+        InterfaceKind::Perp => VenueKind::Perp,
+        InterfaceKind::Spot => VenueKind::Book,
+        InterfaceKind::Amm => VenueKind::Pool,
+        InterfaceKind::Lending => VenueKind::Lending,
+        InterfaceKind::StakePool => VenueKind::StakePool,
+    }
+}
+
+fn side_of(side: mtx_core::Side) -> Side {
+    match side {
+        mtx_core::Side::Buy => Side::Bid,
+        mtx_core::Side::Sell => Side::Ask,
+    }
+}
+
+fn role_of(role: mtx_core::turns::Role) -> Role {
+    match role {
+        mtx_core::turns::Role::Taker => Role::Taker,
+        mtx_core::turns::Role::Maker => Role::Maker,
+    }
+}
+
+fn signature_of(text: &str) -> Option<Signature> {
+    let mut bytes = [0u8; 64];
+    let length = bs58::decode(text).onto(&mut bytes).ok()?;
+    (length == 64).then_some(Signature(bytes))
+}

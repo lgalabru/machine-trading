@@ -1,18 +1,21 @@
 //! The edge: where the host's floats become exact units and back. Every
-//! conversion names its rounding, and rounds toward the mandate: a cap or a
-//! drawdown limit down, what rests or what was lost up. A value that isn't
-//! a finite number in range refuses the step rather than guessing.
+//! conversion names its rounding, and the callers round toward the mandate:
+//! a cap or a drawdown limit down, what rests or what was lost up. A value
+//! that isn't a finite number in range refuses the step rather than
+//! guessing.
 
-use super::market::{Account, Clock, Limits, Market, Prices, Session};
-use super::units::{Lots, OutOfRange, QuoteAtoms, SignedLots, SignedQuoteAtoms, Ticks};
+use super::units::{Fraction, Lots, OutOfRange, QuoteAtoms, SignedLots, SignedQuoteAtoms, Ticks};
 
 /// How far a position read in base units may be from a whole number of
-/// lots and still be that number: venues hold whole lots, and the host's
-/// conversion to base units rounds by far less than a millionth of one.
-const WHOLE_LOTS_TOLERANCE: f64 = 1e-6;
+/// lots and still be that number, relative to its size: the host's
+/// conversion to base units rounds by a few units in the last place.
+const WHOLE_LOTS_TOLERANCE_RELATIVE: f64 = 1e-12;
 
-/// The venue's units: how many lots, ticks and atoms make one base unit,
-/// one quote unit of price per base unit, and one quote unit of money.
+/// The same, at least, for a small position.
+const WHOLE_LOTS_TOLERANCE_MIN: f64 = 1e-6;
+
+/// A venue's units: how many lots, ticks and atoms make one base unit, one
+/// quote unit of price per base unit, and one quote unit of money.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Scale {
     lots_per_base: f64,
@@ -30,11 +33,9 @@ pub enum EdgeError {
     NotWhole,
     /// The session's metadata names no units for its market.
     NoScale,
+    /// A name (a venue, a request for a quote) the session doesn't know.
+    Unknown,
 }
-
-/// Phoenix settles in USDC, whose smallest unit is a micro-USD.
-#[cfg(feature = "venue")]
-const MICRO_USD_PER_USD: f64 = 1_000_000.0;
 
 impl std::fmt::Display for EdgeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -52,16 +53,36 @@ impl From<OutOfRange> for EdgeError {
 
 /// Which way a conversion rounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Rounding {
+pub(crate) enum Rounding {
     Down,
     Up,
     Nearest,
 }
 
+/// Phoenix settles in USDC, whose smallest unit is a micro-USD.
+#[cfg(feature = "venue")]
+const MICRO_USD_PER_USD: f64 = 1_000_000.0;
+
 impl Scale {
+    /// The units of a venue that publishes none of its own (a pool, a
+    /// lending reserve, a spot book read in base units): a billionth of the
+    /// base asset per lot, which is exact for every SPL token (at most nine
+    /// decimals); a billionth of the quote asset per tick, fine enough for
+    /// a small-cap token's price; and a billionth of the quote asset per
+    /// atom.
+    pub const POOL: Scale = Scale {
+        lots_per_base: 1e9,
+        ticks_per_quote: 1e9,
+        atoms_per_quote: 1e9,
+    };
+
     /// A scale from the venue's units, each finite and above zero: for
     /// Phoenix, `10^base_lots_decimals` lots per base unit.
-    pub fn new(lots_per_base: f64, ticks_per_quote: f64, atoms_per_quote: f64) -> Result<Scale, EdgeError> {
+    pub fn new(
+        lots_per_base: f64,
+        ticks_per_quote: f64,
+        atoms_per_quote: f64,
+    ) -> Result<Scale, EdgeError> {
         for factor in [lots_per_base, ticks_per_quote, atoms_per_quote] {
             if !factor.is_finite() {
                 return Err(EdgeError::NotFinite);
@@ -70,16 +91,21 @@ impl Scale {
                 return Err(EdgeError::OutOfRange);
             }
         }
-        Ok(Scale { lots_per_base, ticks_per_quote, atoms_per_quote })
+        Ok(Scale {
+            lots_per_base,
+            ticks_per_quote,
+            atoms_per_quote,
+        })
     }
 
-    /// The scale of the session's own market, from the venue's metadata
-    /// ([`Session::venue`](crate::Session::venue)): for Phoenix, lots of
-    /// `10^-base_lots_decimals` base units, its tick size, and micro-USD.
+    /// The units of the Phoenix perp `symbol`, from the venue's metadata
+    /// (its `/exchange` response): lots of `10^-base_lots_decimals` base
+    /// units, its tick size, and micro-USD.
     #[cfg(feature = "venue")]
-    pub fn of_session(session: &crate::Session) -> Result<Scale, EdgeError> {
-        let venue = crate::venue::PhoenixVenue::from_json(&session.venue).map_err(|_| EdgeError::NoScale)?;
-        let market = venue.market(&session.symbol).map_err(|_| EdgeError::NoScale)?;
+    pub fn phoenix(exchange: &str, symbol: &str) -> Result<Scale, EdgeError> {
+        let venue =
+            crate::venue::PhoenixVenue::from_json(exchange).map_err(|_| EdgeError::NoScale)?;
+        let market = venue.market(symbol).map_err(|_| EdgeError::NoScale)?;
         let lots_per_base = 10f64.powi(i32::from(market.base_lots_decimals));
         let quote_per_tick = crate::venue::ticks_to_usd(market, 1);
         Scale::new(lots_per_base, 1.0 / quote_per_tick, MICRO_USD_PER_USD)
@@ -88,7 +114,7 @@ impl Scale {
     /// Without the venue's decoding there is no metadata to read a scale
     /// from: give one with [`Decided::with_scale`](super::Decided::with_scale).
     #[cfg(not(feature = "venue"))]
-    pub fn of_session(_session: &crate::Session) -> Result<Scale, EdgeError> {
+    pub fn phoenix(_exchange: &str, _symbol: &str) -> Result<Scale, EdgeError> {
         Err(EdgeError::NoScale)
     }
 
@@ -108,83 +134,68 @@ impl Scale {
         atoms.get() as f64 / self.atoms_per_quote
     }
 
-    /// The session, with its limits rounded down.
-    pub fn session(&self, session: &crate::Session) -> Result<Session, EdgeError> {
-        Ok(Session {
-            steps: session.steps,
-            start_mark: self.ticks(session.start_mark)?,
-            start_oracle: self.ticks(session.start_oracle)?,
-            limits: self.limits(session.cap, session.max_drawdown)?,
-            seed: session.seed,
-            scale: *self,
-        })
-    }
-
-    /// The market, in exact units.
-    pub fn market(&self, market: &crate::Market) -> Result<Market, EdgeError> {
-        let ticks = |price: f64| self.ticks(price);
-        Ok(Market {
-            clock: Clock {
-                step: market.k,
-                steps_left: market.steps_left,
-                slot: market.slot,
-            },
-            prices: Prices {
-                mark: ticks(market.mark)?,
-                oracle: ticks(market.oracle)?,
-                best_bid: market.best_bid.map(ticks).transpose()?,
-                best_ask: market.best_ask.map(ticks).transpose()?,
-            },
-            account: Account {
-                position: self.position(market.position.size)?,
-                // What rests counts against the cap: rounded up.
-                resting_bids: Lots::new(scaled(market.resting_bids, self.lots_per_base, Rounding::Up)?)?,
-                resting_asks: Lots::new(scaled(market.resting_asks, self.lots_per_base, Rounding::Up)?)?,
-                pnl: self.signed_atoms(market.pnl)?,
-                // What was lost counts against the limit: rounded up.
-                drawdown: QuoteAtoms::new(scaled(market.drawdown, self.atoms_per_quote, Rounding::Up)?)?,
-            },
-            limits: self.limits(market.cap, market.max_drawdown)?,
-        })
-    }
-
-    /// Limits rounded down: never looser than the mandate's.
-    fn limits(&self, cap: f64, drawdown_max: f64) -> Result<Limits, EdgeError> {
-        Ok(Limits {
-            cap: Lots::new(scaled(cap, self.lots_per_base, Rounding::Down)?)?,
-            drawdown_max: QuoteAtoms::new(scaled(drawdown_max, self.atoms_per_quote, Rounding::Down)?)?,
-        })
+    /// Lots for base units, rounded as asked.
+    pub(crate) fn lots(&self, base: f64, rounding: Rounding) -> Result<Lots, EdgeError> {
+        Ok(Lots::new(scaled(base, self.lots_per_base, rounding)?)?)
     }
 
     /// A price to the nearest tick: a venue's prices are whole ticks, and a
     /// mark between two is information, not a limit.
-    fn ticks(&self, price: f64) -> Result<Ticks, EdgeError> {
-        Ok(Ticks::new(scaled(price, self.ticks_per_quote, Rounding::Nearest)?)?)
+    pub(crate) fn ticks(&self, price: f64) -> Result<Ticks, EdgeError> {
+        Ok(Ticks::new(scaled(
+            price,
+            self.ticks_per_quote,
+            Rounding::Nearest,
+        )?)?)
     }
 
-    /// A position, which must be whole lots.
-    fn position(&self, base: f64) -> Result<SignedLots, EdgeError> {
+    /// Atoms for quote units, rounded as asked.
+    pub(crate) fn atoms(&self, quote: f64, rounding: Rounding) -> Result<QuoteAtoms, EdgeError> {
+        Ok(QuoteAtoms::new(scaled(
+            quote,
+            self.atoms_per_quote,
+            rounding,
+        )?)?)
+    }
+
+    /// A position: whole lots, up to the host's rounding.
+    pub(crate) fn position(&self, base: f64) -> Result<SignedLots, EdgeError> {
         let lots = base * self.lots_per_base;
         if !lots.is_finite() {
             return Err(EdgeError::NotFinite);
         }
         let whole = lots.round();
-        if (lots - whole).abs() > WHOLE_LOTS_TOLERANCE {
+        let tolerance = (lots.abs() * WHOLE_LOTS_TOLERANCE_RELATIVE).max(WHOLE_LOTS_TOLERANCE_MIN);
+        if (lots - whole).abs() > tolerance {
             return Err(EdgeError::NotWhole);
         }
         Ok(SignedLots::new(whole_to_i64(whole)?)?)
     }
 
-    fn signed_atoms(&self, quote: f64) -> Result<SignedQuoteAtoms, EdgeError> {
+    pub(crate) fn signed_atoms(&self, quote: f64) -> Result<SignedQuoteAtoms, EdgeError> {
         let magnitude = scaled(quote.abs(), self.atoms_per_quote, Rounding::Nearest)?;
         let signed = i64::try_from(magnitude).map_err(|_| EdgeError::OutOfRange)?;
-        Ok(SignedQuoteAtoms::new(if quote < 0.0 { -signed } else { signed })?)
+        Ok(SignedQuoteAtoms::new(if quote < 0.0 {
+            -signed
+        } else {
+            signed
+        })?)
     }
+}
+
+/// A ratio as a [`Fraction`], rounded down.
+pub(crate) fn fraction_floor(ratio: f64) -> Result<Fraction, EdgeError> {
+    let bits = scaled(
+        ratio,
+        (1u64 << super::units::FRACTION_BITS) as f64,
+        Rounding::Down,
+    )?;
+    Ok(Fraction::from_bits(bits))
 }
 
 /// `value · factor`, rounded as asked, as a count: refused if it isn't a
 /// finite number at least zero that fits a `u64`.
-fn scaled(value: f64, factor: f64, rounding: Rounding) -> Result<u64, EdgeError> {
+pub(crate) fn scaled(value: f64, factor: f64, rounding: Rounding) -> Result<u64, EdgeError> {
     let product = value * factor;
     if !product.is_finite() {
         return Err(EdgeError::NotFinite);
@@ -222,48 +233,47 @@ mod tests {
     }
 
     #[test]
-    fn limits_round_toward_the_mandate() {
-        let market = crate::Market {
-            cap: 1.6625,
-            max_drawdown: 10.0000005,
-            resting_bids: 0.0001,
-            drawdown: 0.0000001,
-            ..crate::Market::default()
-        };
-        let exact = scale().market(&market).unwrap();
-        assert_eq!(exact.limits.cap.get(), 1_662, "a cap rounds down");
-        assert_eq!(exact.limits.drawdown_max.get(), 10_000_000, "a limit rounds down");
-        assert_eq!(exact.account.resting_bids.get(), 1, "what rests rounds up");
-        assert_eq!(exact.account.drawdown.get(), 1, "what was lost rounds up");
+    fn conversions_round_as_asked() {
+        let scale = scale();
+        assert_eq!(scale.lots(1.6625, Rounding::Down).unwrap().get(), 1_662);
+        assert_eq!(scale.lots(0.0001, Rounding::Up).unwrap().get(), 1);
+        assert_eq!(
+            scale.atoms(10.0000005, Rounding::Down).unwrap().get(),
+            10_000_000
+        );
+        assert_eq!(scale.ticks(143.114).unwrap().get(), 14_311);
+        assert_eq!(fraction_floor(1.5).unwrap(), Fraction::from_bits(3 << 31));
     }
 
     #[test]
-    fn a_value_that_isnt_a_number_refuses_the_step() {
-        let refused = |market: crate::Market| scale().market(&market).unwrap_err();
-        assert_eq!(refused(crate::Market { mark: f64::NAN, ..Default::default() }), EdgeError::NotFinite);
-        assert_eq!(refused(crate::Market { cap: -1.0, ..Default::default() }), EdgeError::Negative);
-        assert_eq!(refused(crate::Market { cap: 1e30, ..Default::default() }), EdgeError::OutOfRange);
-        let fractional = crate::Market {
-            position: crate::Position { size: 0.0015, entry_usd: 0.0 },
-            ..Default::default()
-        };
-        assert_eq!(refused(fractional), EdgeError::NotWhole);
+    fn a_value_that_isnt_a_number_is_refused() {
+        let scale = scale();
+        assert_eq!(scale.ticks(f64::NAN), Err(EdgeError::NotFinite));
+        assert_eq!(scale.lots(-1.0, Rounding::Down), Err(EdgeError::Negative));
+        assert_eq!(scale.lots(1e30, Rounding::Down), Err(EdgeError::OutOfRange));
+        assert_eq!(scale.position(0.0015), Err(EdgeError::NotWhole));
     }
 
     #[test]
     fn lots_round_trip_through_base_units() {
-        let scale = scale();
-        for count in [0, 1, 1_662, 123_456_789] {
-            let lots = Lots::new(count).unwrap();
-            let back = scale.position(scale.base(lots)).unwrap();
-            assert_eq!(back.get(), count as i64);
+        for scale in [scale(), Scale::POOL] {
+            for count in [0, 1, 1_662, 123_456_789, 987_654_321_012_345] {
+                let lots = Lots::new(count).unwrap();
+                assert_eq!(
+                    scale.position(scale.base(lots)).unwrap().get(),
+                    count as i64
+                );
+            }
         }
-        assert_eq!(scale.position(-1.5).unwrap().get(), -1_500);
+        assert_eq!(scale().position(-1.5).unwrap().get(), -1_500);
     }
 
     #[test]
     fn a_scale_needs_positive_factors() {
         assert_eq!(Scale::new(0.0, 1.0, 1.0), Err(EdgeError::OutOfRange));
-        assert_eq!(Scale::new(f64::INFINITY, 1.0, 1.0), Err(EdgeError::NotFinite));
+        assert_eq!(
+            Scale::new(f64::INFINITY, 1.0, 1.0),
+            Err(EdgeError::NotFinite)
+        );
     }
 }
