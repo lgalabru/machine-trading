@@ -67,6 +67,10 @@ impl Strategy for Probe {
         }
         *units
     }
+
+    fn end(&self, _: &Units, last: Option<&Market>) {
+        log(&format!("end {}", last.map_or(0, |market| market.clock.step)));
+    }
 }
 
 /// Log a line the sheet refused, and why.
