@@ -158,7 +158,7 @@ what it printed. With `--debug` it stops after every step:
           position flat   resting 0/0   pnl +$0.00   drawdown $0.00
  printed  │ mark $138.21, oracle $138.19, holding 0.000
  sheet    empty: no orders
- cost     258.6K fuel · 0 rpc
+ cost     259.9K fuel · 0 rpc
   enter: next step · c: run to the end · q: stop showing steps
 ```
 
@@ -241,13 +241,13 @@ mtx bot run --debug
  printed  │ mark $134.08, 1% under the start: buying
  sheet    buy 35 ≤ 136.76
  sent     ✓ market buy 35 ≤ 136.76
- cost     259.2K fuel · 0 rpc
+ cost     267.4K fuel · 0 rpc
 
 ━━ step 3 of 5 · slot 469000720 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
  market   mark 134.09   oracle 134.06   index 134.06   bid 134.06 · ask 134.13
           position +35 @ 134.09   resting 0/0   pnl +$0.35   drawdown $0.00
  sheet    empty: no orders
- cost     306.4K fuel · 0 rpc
+ cost     313.4K fuel · 0 rpc
 
 ━━ step 4 of 5 · slot 469000722 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
  market   mark 138.21   oracle 138.21   index 138.21   bid 138.21 · ask 138.22
@@ -255,7 +255,7 @@ mtx bot run --debug
  printed  │ back to the start: selling
  sheet    sell 35 ≥ 135.45
  sent     ✓ market sell 35 ≥ 135.45
- cost     257.3K fuel · 0 rpc
+ cost     264.2K fuel · 0 rpc
 ```
 
 At step 2 the mark is 13,408 ticks ($134.08), 2.99% below the start of
