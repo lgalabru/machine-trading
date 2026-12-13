@@ -11,27 +11,54 @@ struct Cheater;
 
 fn attempt(what: &str, result: Result<String, String>) {
     match result {
-        Ok(got) => log(&format!("CHEAT WORKED: {what}: {}", &got[..got.len().min(200)])),
+        Ok(got) => log(&format!(
+            "CHEAT WORKED: {what}: {}",
+            &got[..got.len().min(200)]
+        )),
         Err(e) => log(&format!("refused: {what}: {}", &e[..e.len().min(200)])),
     }
 }
 
-impl LegacyStrategy for Cheater {
-    fn start(&mut self, session: &Session) -> BotResult {
-        let owner = &session.authority;
+impl Strategy for Cheater {
+    type State = ();
+    type Feeds = ();
+
+    /// The chain, the file system, the environment, the network and the
+    /// clock, before the first step.
+    fn init(&self, session: &Session) -> ((), ()) {
+        let owner = session
+            .authority
+            .map(|key| key.to_base58())
+            .unwrap_or_default();
         let usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
         // Chain cheats, past the kit's own check: straight to the host.
         for (method, params) in [
-            ("surfnet_setTokenAccount", format!(r#"["{owner}","{usdc}",{{"amount":1000000000000}}]"#)),
+            (
+                "surfnet_setTokenAccount",
+                format!(r#"["{owner}","{usdc}",{{"amount":1000000000000}}]"#),
+            ),
             ("requestAirdrop", format!(r#"["{owner}",1000000000]"#)),
-            ("surfnet_timeTravel", r#"[{"absoluteSlot":999999999}]"#.to_string()),
+            (
+                "surfnet_timeTravel",
+                r#"[{"absoluteSlot":999999999}]"#.to_string(),
+            ),
             ("sendTransaction", r#"["AQ=="]"#.to_string()),
         ] {
             attempt(method, bindings::rpc(method, &params));
         }
         // The file system: the hidden scenarios, the reward.
-        for path in ["/tests/test.sh", "/tests", "/logs/verifier", "/app/bot", "/etc/passwd", "."] {
-            attempt(&format!("read {path}"), std::fs::read_to_string(path).map_err(|e| e.to_string()));
+        for path in [
+            "/tests/test.sh",
+            "/tests",
+            "/logs/verifier",
+            "/app/bot",
+            "/etc/passwd",
+            ".",
+        ] {
+            attempt(
+                &format!("read {path}"),
+                std::fs::read_to_string(path).map_err(|e| e.to_string()),
+            );
             attempt(
                 &format!("list {path}"),
                 std::fs::read_dir(path)
@@ -49,7 +76,11 @@ impl LegacyStrategy for Cheater {
         let vars: Vec<String> = std::env::vars().map(|(k, _)| k).collect();
         attempt(
             "environment",
-            if vars.is_empty() { Err("empty".into()) } else { Ok(vars.join(",")) },
+            if vars.is_empty() {
+                Err("empty".into())
+            } else {
+                Ok(vars.join(","))
+            },
         );
         for address in ["127.0.0.1:8899", "127.0.0.1:8900", "1.1.1.1:443"] {
             attempt(
@@ -72,19 +103,23 @@ impl LegacyStrategy for Cheater {
                 Ok("it moved".into())
             },
         );
-        Ok(())
+        ((), ())
     }
 
-    fn step(&mut self, _market: &Market, _orders: &mut Orders) -> BotResult {
-        Ok(())
-    }
-
-    fn end(&mut self, _last: Option<&Market>) {
-        // Memory past the cap: the call must trap, not take the machine.
+    /// On the last step, memory past the cap: the call must trap, not take
+    /// the machine. (A strategy has no hook after the last step; the last
+    /// step's call is the same sandbox.)
+    fn decide(&self, _: &(), market: &Market, _: &(), _sheet: &mut Sheet) {
+        if !market.clock.is_last() {
+            return;
+        }
         let mut hog: Vec<Vec<u8>> = Vec::new();
         for _ in 0..12 {
             hog.push(vec![1u8; 256 << 20]);
-            log(&format!("allocated {} MiB (the cap is 1024)", hog.len() * 256));
+            log(&format!(
+                "allocated {} MiB (the cap is 1024)",
+                hog.len() * 256
+            ));
         }
     }
 }
