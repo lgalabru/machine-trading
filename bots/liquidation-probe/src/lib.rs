@@ -14,39 +14,20 @@
 //! a group that loses the race fails unpaid rather than landing and paying
 //! its fee. Its log says what became of every group.
 //!
-//! Its reads are feeds named by the session's venue metadata: the reserves,
-//! the lending market, Scope's mappings and the market's obligations.
+//! It reads through the kit's lending watches, by venue: the two reserves,
+//! their market, its obligations and each reserve's Scope upstream.
 
-use mtx_kit::{prelude::*, serde_json};
+use mtx_kit::{
+    decide::watch::lending::{LendingMarket, MarketSource, Obligations, Reserve, SF_BITS, ScopeFixedPrice},
+    prelude::*,
+};
 
-/// Kamino Lend, and wrapped SOL's mint.
-const KLEND: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
 const WRAPPED_SOL: &str = "So11111111111111111111111111111111111111112";
-const SF: f64 = (1u64 << 60) as f64;
-/// Scope's entries, and where `OracleMappings::generic` starts: 20 bytes
-/// per entry, after a discriminator, 512 keys, types, two-byte tolerances,
-/// TWAP masks and two-byte reference prices (Scope `a09283d`).
-const SCOPE_ENTRIES: usize = 512;
-const MAPPINGS_GENERIC_AT: usize = 8 + 512 * 32 + 512 + 512 * 2 + 512 + 512 * 2;
-/// The most reserves a probed session has: SOL's and USDC's.
-const RESERVES_MAX: usize = 2;
+/// Kamino's fixed-point scale, 2^60.
+const SF: f64 = (1u64 << SF_BITS) as f64;
 /// The most obligations it looks through.
 const OBLIGATIONS_MAX: usize = 64;
-/// An obligation's account size and parts (klend's layout).
-const OBLIGATION_LEN: u64 = 3344;
-const OBLIGATION_MARKET_AT: u32 = 32;
-const OBLIGATION_OWNER_AT: usize = 64;
-const DEPOSITS_AT: usize = 96;
-const DEPOSIT_LEN: usize = 136;
-const DEPOSITS_MAX: usize = 8;
-const BORROWS_AT: usize = 1208;
-const BORROW_LEN: usize = 200;
-const BORROWS_MAX: usize = 5;
-/// The bytes of a reserve it reads: up to its borrow factor, at 5008.
-const RESERVE_LEN_MIN: usize = 5016;
-/// Where a lending market keeps its close factor, and the factor it uses
-/// when the market can't be read.
-const CLOSE_FACTOR_AT: usize = 126;
+/// The close factor it uses when the market can't be read.
 const CLOSE_FACTOR_DEFAULT: f64 = 0.1;
 /// Steps it leaves an obligation alone after sending for it.
 const RETRY_STEPS: u64 = 4;
@@ -67,26 +48,18 @@ const SALE_FLOOR: f64 = 0.997;
 /// per lot, a billionth of the quote asset per tick.
 const LOTS_PER_TOKEN: f64 = 1e9;
 const TICKS_PER_QUOTE: f64 = 1e9;
+/// A share in basis points, as a fraction of one.
+const BPS_PER_WHOLE: f64 = 10_000.0;
 
 #[derive(Debug, Default)]
 pub struct Probe;
 
-/// A reserve of the session.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct ReserveVenue {
-    id: VenueId,
-    address: Address,
-}
-
-/// The session's reserves (SOL's, then USDC's), its market, Orca's pool,
-/// SOL's Scope upstream, and what it sent for.
+/// The session's two reserves and Orca's pool, by venue, and what it sent
+/// for.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct State {
-    sol: Option<ReserveVenue>,
-    usdc: Option<ReserveVenue>,
-    market: Option<Address>,
+    reserves: [Option<VenueId>; 2],
     pool: Option<VenueId>,
-    scope: Option<(Address, u16)>,
     authority: Option<Address>,
     tried: Window<(Address, u64), TRIED_MAX>,
 }
@@ -97,13 +70,14 @@ impl Invariant for State {
     }
 }
 
-// The reserves are SOL's, then USDC's.
 mtx_kit::feeds! {
     pub struct Inputs, sources InputsSources {
-        reserves: Accounts<Terms, RESERVES_MAX>,
-        market: Accounts<CloseFactor, 1>,
-        mappings: Accounts<ScopeMappings, 1>,
-        obligations: Scan<Obligation, OBLIGATIONS_MAX>,
+        reserve_a: Reserve,
+        reserve_b: Reserve,
+        market: LendingMarket,
+        upstream_a: ScopeFixedPrice,
+        upstream_b: ScopeFixedPrice,
+        obligations: Obligations<OBLIGATIONS_MAX>,
     }
 }
 
@@ -112,8 +86,25 @@ impl Strategy for Probe {
     type Feeds = Inputs;
 
     fn init(&self, session: &Session) -> (State, InputsSources) {
-        let state = start(session);
-        (state, sources(&state))
+        let mut state = State { authority: session.authority, ..State::default() };
+        let lending = session.venues.iter().filter(|v| v.kind == VenueKind::Lending);
+        for (slot, venue) in state.reserves.iter_mut().zip(lending) {
+            *slot = Some(venue.id);
+        }
+        state.pool = session.venues.iter().find(|v| v.kind == VenueKind::Pool && v.name.starts_with("orca:")).map(|v| v.id);
+        log(&format!("reserves {}, pool {:?}", state.reserves.iter().flatten().count(), state.pool));
+        // Without two reserves the own venue is read, which is no reserve:
+        // the feeds fail and the probe does nothing.
+        let [a, b] = state.reserves.map(|r| r.unwrap_or(VenueId::OWN));
+        let sources = InputsSources {
+            reserve_a: a,
+            reserve_b: b,
+            market: MarketSource::Of(a),
+            upstream_a: a,
+            upstream_b: b,
+            obligations: MarketSource::Of(a),
+        };
+        (state, sources)
     }
 
     fn decide(&self, state: &State, market: &Market, feeds: &Inputs, sheet: &mut Sheet) -> State {
@@ -126,30 +117,28 @@ impl Strategy for Probe {
         let k = market.clock.step;
         let mut next = *state;
         next.tried = Window::of(state.tried.iter().copied().filter(|(_, at)| k < at + RETRY_STEPS));
-        let (Some(sol), Some(usdc), Some(pool)) = (state.sol, state.usdc, state.pool) else {
+        let (Some(pool), Some(read)) = (state.pool, Seen::of(feeds)) else {
             return next;
         };
-        let Some(upstream) = upstream(state, feeds) else {
+        let Some(target) = read.target(&next) else {
             return next;
         };
-        let Some((target, ratio, bonus)) = target(&next, feeds, sol, upstream) else {
-            return next;
-        };
-        let kept_usd = target.repay * bonus * BONUS_KEPT_SHARE;
-        let tip = (BID_SHARE * kept_usd / upstream * 1e9) as u64;
-        let sell = target.repay / upstream * SELL_OVER_REPAY;
-        let limit = (upstream * SALE_FLOOR * 100.0).floor() / 100.0;
+        let kept_usd = target.repay * read.sol.bonus * BONUS_KEPT_SHARE;
+        let tip = (BID_SHARE * kept_usd / read.upstream * 1e9) as u64;
+        let sell = target.repay / read.upstream * SELL_OVER_REPAY;
+        let limit = (read.upstream * SALE_FLOOR * 100.0).floor() / 100.0;
         log(&format!(
-            "step {k}: liquidating {} at upstream {upstream:.4} (Scope x{:.5}, {}): repay {:.2} USDC, sell {sell:.4} SOL at >= {limit}, tip {tip}",
+            "step {k}: liquidating {} at upstream {:.4} (Scope x{:.5}, {}): repay {:.2} USDC, sell {sell:.4} SOL at >= {limit}, tip {tip}",
             target.obligation.to_base58(),
-            1.0 / ratio,
+            read.upstream,
+            1.0 / read.ratio,
             if target.stale { "pushing" } else { "fresh" },
             target.repay,
         ));
         let (Some(repay), Some(sell), Some(limit)) = (lots(target.repay), lots(sell), ticks(limit)) else {
             return next;
         };
-        let route = Route { sol: sol.id, usdc: usdc.id, pool, obligation: target.obligation, repay, sell, limit, tip };
+        let route = Route { sol: read.sol.venue, usdc: read.usdc.venue, pool, obligation: target.obligation, repay, sell, limit, tip };
         let sent = if cfg!(feature = "split") { route.split(target.stale, sheet) } else { route.whole(target.stale, sheet) };
         match sent {
             Ok(()) => next.tried.push((target.obligation, k)),
@@ -202,72 +191,120 @@ impl Route {
     }
 }
 
-/// The session's reserves, market, Orca pool and Scope upstream, from its
-/// venue metadata.
-fn start(session: &Session) -> State {
-    let metadata: serde_json::Value = serde_json::from_str(&session.metadata).unwrap_or_default();
-    let address = |text: &serde_json::Value| text.as_str().and_then(|t| Address::from_base58(t).ok());
-    let mut state = State { authority: session.authority, ..State::default() };
-    for r in metadata["reserves"].as_array().into_iter().flatten() {
-        let Some(venue) = r["id"].as_str().and_then(|id| session.venue(id)).zip(address(&r["reserve"])) else {
-            continue;
-        };
-        let reserve = ReserveVenue { id: venue.0, address: venue.1 };
-        state.market = state.market.or_else(|| address(&r["market"]));
-        if r["mint"].as_str() == Some(WRAPPED_SOL) {
-            state.sol = Some(reserve);
-            let entry = r["scope_entries"][0].as_u64().and_then(|e| u16::try_from(e).ok());
-            state.scope = address(&r["scope_mappings"]).zip(entry);
-        } else {
-            state.usdc = Some(reserve);
+/// A reserve's terms as the probe values them, from the watch's raw
+/// numbers in the order it always summed them.
+#[derive(Debug, Clone, Copy)]
+struct Terms {
+    venue: VenueId,
+    address: Address,
+    price_per_atom: f64,
+    rate: f64,
+    liquidation: f64,
+    borrow_factor: f64,
+    bonus: f64,
+    decimals: i32,
+}
+
+impl Terms {
+    fn of(reserve: &Reserve) -> Terms {
+        let sf = |value: u128| value as f64 / SF;
+        let supply = reserve.available_atoms as f64 + sf(reserve.borrowed_sf)
+            - sf(reserve.protocol_fees_sf)
+            - sf(reserve.referrer_fees_sf)
+            - sf(reserve.pending_referrer_fees_sf);
+        let collateral = reserve.collateral_supply as f64;
+        let decimals = i32::from(reserve.decimals);
+        Terms {
+            venue: reserve.venue,
+            address: reserve.address,
+            price_per_atom: sf(reserve.price_sf) / 10f64.powi(decimals),
+            rate: if collateral > 0.0 { supply / collateral } else { 1.0 },
+            liquidation: f64::from(reserve.liquidation_threshold.get()) / BPS_PER_WHOLE,
+            borrow_factor: reserve.borrow_factor_pct as f64 / 100.0,
+            bonus: f64::from(reserve.min_liquidation_bonus.get()) / BPS_PER_WHOLE,
+            decimals,
         }
     }
-    state.pool = metadata["pools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| p["id"].as_str())
-        .find(|id| id.starts_with("orca:"))
-        .and_then(|id| session.venue(id));
-    log(&format!(
-        "reserves {}, pool {:?}, lookup table {}",
-        [state.sol, state.usdc].iter().flatten().count(),
-        state.pool,
-        metadata["lookup_table"]
-    ));
-    state
 }
 
-fn sources(state: &State) -> InputsSources {
-    let mut reserves = AccountsSource::default();
-    reserves.set(0, state.sol.map(|r| r.address)).expect("SOL's place");
-    reserves.set(1, state.usdc.map(|r| r.address)).expect("USDC's place");
-    let mut market = AccountsSource::default();
-    market.set(0, state.market).expect("one market");
-    let mut mappings = AccountsSource::default();
-    mappings.set(0, state.scope.map(|(address, _)| address)).expect("one mappings account");
-    let filters = [
-        Filter::DataSize(OBLIGATION_LEN),
-        Filter::Memcmp {
-            offset: OBLIGATION_MARKET_AT,
-            bytes: Bytes::of(&state.market.unwrap_or_default().0).expect("an address fits a filter"),
-        },
-    ];
-    InputsSources {
-        reserves,
-        market,
-        mappings,
-        obligations: ScanSource::of(Address::from_base58(KLEND).expect("Kamino's address"), &filters)
-            .expect("two filters fit a scan"),
+/// One step's reads: SOL's and USDC's terms, SOL's upstream and its ratio
+/// to Scope's, the close factor and the obligations.
+struct Seen<'a> {
+    sol: Terms,
+    usdc: Terms,
+    upstream: f64,
+    ratio: f64,
+    close_factor: f64,
+    obligations: &'a Obligations<OBLIGATIONS_MAX>,
+}
+
+impl<'a> Seen<'a> {
+    fn of(feeds: &'a Inputs) -> Option<Seen<'a>> {
+        let (a, b) = (feeds.reserve_a.value.as_ref().ok()?, feeds.reserve_b.value.as_ref().ok()?);
+        let wrapped = Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address");
+        let (sol, usdc, pushed) = if a.mint == wrapped {
+            (a, b, &feeds.upstream_a)
+        } else if b.mint == wrapped {
+            (b, a, &feeds.upstream_b)
+        } else {
+            return None;
+        };
+        let fixed = pushed.value.as_ref().ok()?.price;
+        let upstream = fixed.value as f64 / 10f64.powi(fixed.exponent as i32);
+        let sol = Terms::of(sol);
+        let scope_sol = sol.price_per_atom * 10f64.powi(sol.decimals);
+        let close_factor = feeds
+            .market
+            .value
+            .as_ref()
+            .map_or(CLOSE_FACTOR_DEFAULT, |market| f64::from(market.close_factor.get()) / BPS_PER_WHOLE);
+        Some(Seen {
+            sol,
+            usdc: Terms::of(usdc),
+            upstream,
+            ratio: upstream / scope_sol,
+            close_factor,
+            obligations: feeds.obligations.value.as_ref().ok()?,
+        })
     }
-}
 
-/// The SOL reserve's upstream price: its pushed entry's `FixedPrice`.
-fn upstream(state: &State, feeds: &Inputs) -> Option<f64> {
-    let entry = usize::from(state.scope?.1);
-    let mappings = feeds.mappings.value.as_ref().ok()?.get(0)?.as_ref().ok()?;
-    let (value, exponent) = *mappings.fixed.get(entry)?;
-    Some(value as f64 / 10f64.powi(exponent as i32))
+    fn terms_of(&self, address: &Address) -> Option<Terms> {
+        [self.sol, self.usdc].into_iter().find(|t| t.address == *address)
+    }
+
+    /// The largest repay among obligations liquidatable at the upstream.
+    fn target(&self, state: &State) -> Option<Target> {
+        let mut best: Option<Target> = None;
+        for obligation in self.obligations.found.iter() {
+            if Some(obligation.owner) == state.authority || state.tried.iter().any(|(a, _)| *a == obligation.address) {
+                continue;
+            }
+            let (mut threshold, mut threshold_scope, mut debt, mut owed) = (0.0, 0.0, 0.0, 0.0);
+            for deposit in obligation.deposits.iter().flatten() {
+                let Some(t) = self.terms_of(&deposit.reserve) else { continue };
+                let value = deposit.collateral as f64 * t.rate * t.price_per_atom;
+                let moved = if deposit.reserve == self.sol.address { self.ratio } else { 1.0 };
+                threshold += value * moved * t.liquidation;
+                threshold_scope += value * t.liquidation;
+            }
+            for borrow in obligation.borrows.iter().flatten() {
+                let Some(t) = self.terms_of(&borrow.reserve) else { continue };
+                let atoms = borrow.borrowed_sf as f64 / SF;
+                debt += atoms * t.price_per_atom * t.borrow_factor;
+                if borrow.reserve != self.sol.address {
+                    owed += atoms / 10f64.powi(t.decimals);
+                }
+            }
+            if debt <= 0.0 || threshold / debt >= 1.0 {
+                continue;
+            }
+            let repay = owed * self.close_factor * REPAY_MARGIN;
+            if best.as_ref().is_none_or(|b| repay > b.repay) {
+                best = Some(Target { obligation: obligation.address, stale: threshold_scope / debt >= 1.0, repay });
+            }
+        }
+        best
+    }
 }
 
 /// A liquidation it can make: the obligation, whether Scope still reads it
@@ -276,63 +313,6 @@ struct Target {
     obligation: Address,
     stale: bool,
     repay: f64,
-}
-
-/// The largest repay among obligations liquidatable at `upstream`, SOL
-/// upstream over Scope's, and SOL's least bonus.
-fn target(state: &State, feeds: &Inputs, sol: ReserveVenue, upstream: f64) -> Option<(Target, f64, f64)> {
-    let reserves = feeds.reserves.value.as_ref().ok()?;
-    let sol_terms = *reserves.get(0)?.as_ref().ok()?;
-    let usdc_terms = reserves.get(1).and_then(|t| t.as_ref().ok()).copied();
-    let usdc_address = state.usdc.map(|r| r.address);
-    let of = |address: &Address| {
-        if *address == sol.address {
-            Some(sol_terms)
-        } else if Some(*address) == usdc_address {
-            usdc_terms
-        } else {
-            None
-        }
-    };
-    let close_factor = feeds
-        .market
-        .value
-        .as_ref()
-        .ok()
-        .and_then(|m| m.get(0)?.as_ref().ok().map(|c| c.0))
-        .unwrap_or(CLOSE_FACTOR_DEFAULT);
-    let scope_sol = sol_terms.price_per_atom * 10f64.powi(sol_terms.decimals);
-    let ratio = upstream / scope_sol;
-    let mut best: Option<Target> = None;
-    for (address, obligation) in feeds.obligations.value.as_ref().ok()?.found.iter() {
-        if Some(obligation.owner) == state.authority || state.tried.iter().any(|(a, _)| a == address) {
-            continue;
-        }
-        let (mut threshold, mut threshold_scope, mut debt, mut owed) = (0.0, 0.0, 0.0, 0.0);
-        for (reserve, amount) in obligation.deposits.iter().flatten() {
-            let Some(t) = of(reserve) else { continue };
-            let value = *amount as f64 * t.rate * t.price_per_atom;
-            let moved = if *reserve == sol.address { ratio } else { 1.0 };
-            threshold += value * moved * t.liquidation;
-            threshold_scope += value * t.liquidation;
-        }
-        for (reserve, borrowed_sf) in obligation.borrows.iter().flatten() {
-            let Some(t) = of(reserve) else { continue };
-            let atoms = *borrowed_sf as f64 / SF;
-            debt += atoms * t.price_per_atom * t.borrow_factor;
-            if *reserve != sol.address {
-                owed += atoms / 10f64.powi(t.decimals);
-            }
-        }
-        if debt <= 0.0 || threshold / debt >= 1.0 {
-            continue;
-        }
-        let repay = owed * close_factor * REPAY_MARGIN;
-        if best.as_ref().is_none_or(|b| repay > b.repay) {
-            best = Some(Target { obligation: *address, stale: threshold_scope / debt >= 1.0, repay });
-        }
-    }
-    best.map(|b| (b, ratio, sol_terms.bonus))
 }
 
 /// Whole tokens in a reserve's or a pool's lots, rounded down.
@@ -346,120 +326,6 @@ fn lots(tokens: f64) -> Option<Lots> {
 fn ticks(price: f64) -> Option<Ticks> {
     let scaled = (price * TICKS_PER_QUOTE).round();
     (scaled.is_finite() && scaled > 0.0).then(|| Ticks::new(scaled as u64).ok()).flatten()
-}
-
-/// A reserve's terms: its price per atom as Scope last gave it, the
-/// collateral's exchange rate, its liquidation threshold, borrow factor and
-/// least bonus, and its decimals.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Terms {
-    price_per_atom: f64,
-    rate: f64,
-    liquidation: f64,
-    borrow_factor: f64,
-    bonus: f64,
-    decimals: i32,
-}
-
-impl Decode for Terms {
-    fn decode(_: &Address, data: &[u8]) -> Result<Self, FeedError> {
-        if data.len() < RESERVE_LEN_MIN {
-            return Err(FeedError::Undecodable);
-        }
-        let decimals = u64_at(data, 272) as i32;
-        let supply = u64_at(data, 224) + sf_at(data, 232) - sf_at(data, 344) - sf_at(data, 360) - sf_at(data, 376);
-        let collateral = u64_at(data, 2592);
-        Ok(Terms {
-            price_per_atom: sf_at(data, 248) / 10f64.powi(decimals),
-            rate: if collateral > 0.0 { supply / collateral } else { 1.0 },
-            liquidation: f64::from(data[4873]) / 100.0,
-            borrow_factor: u64_at(data, 5008) / 100.0,
-            bonus: f64::from(u16::from_le_bytes([data[4874], data[4875]])) / 10_000.0,
-            decimals,
-        })
-    }
-}
-
-/// A lending market's close factor, a share.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CloseFactor(f64);
-
-impl Decode for CloseFactor {
-    fn decode(_: &Address, data: &[u8]) -> Result<Self, FeedError> {
-        let byte = data.get(CLOSE_FACTOR_AT).ok_or(FeedError::Undecodable)?;
-        Ok(CloseFactor(f64::from(*byte) / 100.0))
-    }
-}
-
-/// Scope's mappings: every entry's `FixedPrice` (value, exponent).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ScopeMappings {
-    fixed: [(u64, u64); SCOPE_ENTRIES],
-}
-
-impl Decode for ScopeMappings {
-    fn decode(_: &Address, data: &[u8]) -> Result<Self, FeedError> {
-        if data.len() < MAPPINGS_GENERIC_AT + 20 * SCOPE_ENTRIES {
-            return Err(FeedError::Undecodable);
-        }
-        let mut fixed = [(0, 0); SCOPE_ENTRIES];
-        for (entry, slot) in fixed.iter_mut().enumerate() {
-            let at = MAPPINGS_GENERIC_AT + 20 * entry;
-            *slot = (u64_at(data, at) as u64, u64_at(data, at + 8) as u64);
-        }
-        Ok(ScopeMappings { fixed })
-    }
-}
-
-/// An obligation: its owner, deposits (reserve, collateral amount) and
-/// borrows (reserve, borrowed amount in 2^60ths).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Obligation {
-    owner: Address,
-    deposits: [Option<(Address, u64)>; DEPOSITS_MAX],
-    borrows: [Option<(Address, u128)>; BORROWS_MAX],
-}
-
-impl Decode for Obligation {
-    fn decode(_: &Address, data: &[u8]) -> Result<Self, FeedError> {
-        if data.len() != OBLIGATION_LEN as usize {
-            return Err(FeedError::Undecodable);
-        }
-        let empty = Address::default();
-        let mut deposits = [None; DEPOSITS_MAX];
-        for (i, slot) in deposits.iter_mut().enumerate() {
-            let at = DEPOSITS_AT + i * DEPOSIT_LEN;
-            let reserve = key(data, at);
-            if reserve != empty {
-                *slot = Some((reserve, u64_at(data, at + 32) as u64));
-            }
-        }
-        let mut borrows = [None; BORROWS_MAX];
-        for (i, slot) in borrows.iter_mut().enumerate() {
-            let at = BORROWS_AT + i * BORROW_LEN;
-            let reserve = key(data, at);
-            if reserve != empty {
-                *slot = Some((reserve, u128_at(data, at + 88)));
-            }
-        }
-        Ok(Obligation { owner: key(data, OBLIGATION_OWNER_AT), deposits, borrows })
-    }
-}
-
-fn u64_at(data: &[u8], at: usize) -> f64 {
-    u64::from_le_bytes(data[at..at + 8].try_into().expect("8 bytes")) as f64
-}
-
-fn u128_at(data: &[u8], at: usize) -> u128 {
-    u128::from_le_bytes(data[at..at + 16].try_into().expect("16 bytes"))
-}
-
-fn sf_at(data: &[u8], at: usize) -> f64 {
-    u128_at(data, at) as f64 / SF
-}
-
-fn key(data: &[u8], at: usize) -> Address {
-    Address(data[at..at + 32].try_into().expect("32 bytes"))
 }
 
 mtx_kit::export!(Probe);
