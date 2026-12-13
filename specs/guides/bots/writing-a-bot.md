@@ -24,7 +24,7 @@ starting point; write your reasoning rather than guessing.
 
 ### Starting questions
 
-1. What belongs in start rather than step?
+1. What belongs in `init` rather than `decide`, and what belongs in the state?
 2. Why is a submitted order sheet not a record of completed fills?
 3. What evidence would distinguish a skipped step from a strategy that intentionally stayed flat?
 
@@ -46,9 +46,10 @@ Trace one order from the sheet through the next market observation. Identify the
 
 
 :::glance
-- **You write:** a `Strategy`: what to do at each step
-- **The grader does:** the market reads, sending your orders, signed with the session's key
-- **Your orders are:** intentions, such as "be long 70 SPCX", cut to the mandate's cap
+- **You write:** a `Strategy`: a pure function from its state and the market to orders
+- **It counts:** in whole lots, ticks and atoms, never in floating-point dollars
+- **The grader does:** the market reads, your declared reads, sending your orders, signed with the session's key
+- **Your orders are:** lines on a sheet, each cut to the mandate's cap as you add it
 - **You test:** a strategy as plain Rust, with markets you make up
 - **You practise:** `mtx bot practice`, the grader itself, on practice scenarios
 - **A session breaks on:** a mandate breach, or ending liquidatable
@@ -102,19 +103,29 @@ A strategy that buys a dip and sells at the next high:
 use mtx_kit::prelude::*;
 
 #[derive(Default)]
-struct FadeTheDip {
-    peak: f64,
-}
+struct FadeTheDip;
 
 impl Strategy for FadeTheDip {
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        self.peak = self.peak.max(market.mark);
-        if market.mark < self.peak * 0.97 {
-            orders.target_position(market.cap); // be long the whole cap
-        } else if market.mark >= self.peak {
-            orders.target_position(0.0); // back to flat
+    /// The highest mark seen so far.
+    type State = Ticks;
+    type Feeds = ();
+
+    fn init(&self, session: &Session) -> (Ticks, ()) {
+        (session.start_mark, ())
+    }
+
+    fn decide(&self, peak: &Ticks, market: &Market, _: &(), sheet: &mut Sheet) -> Ticks {
+        let mark = market.prices.mark;
+        let peak = (*peak).max(mark);
+        let cap = SignedLots::long(market.limits.cap);
+        // A refusal (already there, no room under the cap) is a step with
+        // nothing to do.
+        if mark <= peak.down_by_ceil(Bps::of(300)) {
+            let _ = sheet.target(cap, Pace::default()); // be long the whole cap
+        } else if mark >= peak {
+            let _ = sheet.target(SignedLots::ZERO, Pace::default()); // back to flat
         }
-        Ok(())
+        peak
     }
 }
 
@@ -122,20 +133,30 @@ mtx_kit::export!(FadeTheDip);
 ```
 
 `export!` makes the strategy the component; it needs a `Default` strategy,
-which the grader starts from. `step` never sends anything itself. It says
-where it wants to be, and the grader works out the orders after it returns:
+which the grader starts from. The strategy holds no mutable fields: what it
+carries from one step to the next is its **state**, here the peak, which
+`init` sets and `decide` returns. Everything is in the venue's whole units:
+the mark in **ticks** (a cent on SPCX), the cap and positions in **lots** (a
+thousandth of an SPCX), the dip in basis points.
 
-| Step | SPCX | `step` asks for | The grader sends | Position after |
+`decide` never sends anything itself. It adds lines to the sheet, and each
+line is cut to the cap as it is added, so what `target` returns is what will
+be sent, after `decide` returns:
+
+| Step | SPCX | `decide` asks for | The sheet holds | Position after |
 | --- | --- | --- | --- | --- |
 | 10 | $100.00 | flat | nothing: already flat | 0 |
-| 40 | $96.80 | `target_position(70)` | 7 market buys of 10 SPCX, at no more than $98.74 | 70 |
-| 41 | $96.50 | `target_position(70)` | nothing: already there | 70 |
-| 60 | $100.10 | `target_position(0)` | 7 market sells of 10 SPCX, at no less than $98.10 | 0 |
+| 40 | $96.80 | `target(70 SPCX)` | one market buy of 70 SPCX, at no more than $98.73 | 70 |
+| 41 | $96.50 | `target(70 SPCX)` | nothing: already there (the sheet refuses with `AtTarget`) | 70 |
+| 60 | $100.10 | `target(0)` | one market sell of 70 SPCX, at no less than $98.10 | 0 |
 
-The buys and sells come in slices of 10 SPCX, because one order that crosses
-much of the book can exceed a transaction's compute budget, and each one may
-fill up to 2% from the mark ($96.80 × 1.02 = $98.74). Both are the defaults
-of `Execution`, which you can change.
+Each order may fill up to 2% from the mark, rounded to a whole tick the
+tighter way: 9,680 × 1.02 = 9,873.6 ticks, so a buy at no more than 9,873
+($98.73); 10,010 × 0.98 = 9,809.8, so a sell at no less than 9,810
+($98.10). `Pace::default()` trades it all in one order; a `Pace` with a
+`slice` splits a large trade into orders a transaction's compute budget can
+carry, `per_step_max` spreads it over steps, and `participation` holds it to
+a share of the tape.
 
 ## What the grader does
 
@@ -143,166 +164,194 @@ Over one session:
 
 | When | The grader | Your hook |
 | --- | --- | --- |
-| At start | Loads `bot.wasm`, reads the session and its mandate. | `start(&Session)`, optional: read anything you need once. |
-| Every step | Reads the market: the mark, the oracle, the index, the best bid and ask, and your position. Updates its PnL and drawdown estimates. | `step(&Market, &mut Orders)`: decide, and fill in the sheet. |
-| After `step` | Turns the sheet into orders cut to the position cap, sends them in order, and moves the world on. | |
-| At the end | Ends the session after its last step. | `end(Option<&Market>)`, optional. |
+| At start | Loads `bot.wasm`, reads the session and its mandate. | `init(&Session)`: the first state, and where each feed comes from. |
+| Every step | Reads the market in exact units, then your feeds. | `resubscribe` (optional) moves the feeds before the read; `follow` (optional) reads again from what was just read, up to three rounds. |
+| | Hands you the market, the feeds and an empty sheet. | `decide(&State, &Market, &Feeds, &mut Sheet) -> State`: fill in the sheet, return the next state. |
+| After `decide` | Sends the sheet's lines in order, and moves the world on. | |
+| At the end | Ends the session after its last step. | `end(&State, Option<&Market>)`, optional. |
 
-If `step` returns an error, the grader logs it and sends nothing that step;
-the session goes on. If a read fails, it skips the step. What the strategy
-prints (`println!`, `eprintln!`, or `mtx_kit::log`) goes to the session's
-log, up to 1 MiB a call; `mtx bot run` shows it.
+`decide` can't fail: a line the sheet refuses is a step with less to do,
+and the refusal says why (`Refusal::NoRoom`, `AtTarget`, …). If the market
+can't be read in exact units (a price that isn't a number), the grader skips
+the step. If a feed can't be read, the step goes on and the feed says so
+(`FeedError::Unavailable`, `Missing`, …). What the strategy prints
+(`println!`, `eprintln!`, or `log`) goes to the session's log, up to 1 MiB a
+call; `mtx bot run` shows it.
 
-`Session` holds what doesn't change: the clock (`steps`, `start_slot`,
-`end_slot`), the `symbol`, the `mandate` with its `cap` and `max_drawdown`,
-the mark and oracle at the start, the venue's metadata (`venue`: Phoenix's
+`Session` holds what doesn't change: the clock (`steps`, `slots_per_step`,
+`start_slot`, `end_slot`), the `symbol`, the `limits` (the cap and the
+drawdown limit, in lots and atoms) and the full `mandate`, the mark and
+oracle at the start, the `scale` that converts the venue's units to and from
+dollars and base units, every venue as `venues` (`session.venue("phoenix:perp:SPCX")`
+gives its `VenueId`), the venues' metadata as text (`metadata`: Phoenix's
 `/exchange` response, which `mtx_kit::venue::PhoenixVenue` reads), the
-trading key's public key (`authority`), the task's variables
-(`var("MTX_REOPEN_SLOT")` on an off-hours task) and a `seed`.
+trading key (`authority`), what the steps report (`reports`), the task's
+variables (`var("MTX_REOPEN_SLOT")` on an off-hours task) and a `seed`.
+`init` is where names and text become the indices and numbers the state
+keeps.
 
 ## The market
 
-`Market` is a plain value, read before each step:
+`Market` is a plain value, read before each step, in the venue's whole
+units. It holds no text and nothing on the heap: every list has a fixed
+capacity, and says how many entries didn't fit (`dropped()`).
 
 | Field | What it is |
 | --- | --- |
-| `k`, `slot`, `last` | The step (from 0), the chain's slot, and whether it's the last step. |
-| `steps_left`, `slots_left` | How much of the session is left. |
-| `mark`, `oracle` | Phoenix's mark price for SPCX, which values your account, and its oracle price. |
-| `index`, `best_bid`, `best_ask` | Phoenix's index price, and the book's best bid and ask, if it has them: the same read as the mark. |
-| `position` | Your position (`size` in SPCX, positive long, and `entry_usd`). |
-| `cap`, `max_drawdown` | The mandate's position cap (70 SPCX) and drawdown limit. |
-| `resting_bids`, `resting_asks` | What you have resting, in SPCX: every bid and ask the grader placed since your last cancel or quote, filled or not. |
-| `pnl`, `peak_pnl`, `drawdown` | Your PnL since the first step, marked to market, its high and how far below it you are. An estimate: it leaves out fees, funding and slippage, which the grader counts. |
-| `sends` | What became of each order your last sheet planned: its line on the sheet, the venue, your client id, the order as planned, and its state: `Landed` with its signature, `Failed` with the reason (the venue's, or a post-only order that would have crossed) and, for a transaction that ran on chain and failed, its signature, or `NotSent` with why not. Slot, fee and tip are there for sessions that know them. |
-| `notes` | What the grader cut or dropped from your last sheet, and why: the same notes it logs. |
-| `venues` | Each of the session's markets (`Session::venues`, yours first, each with a unique id and its account's address): its best bid and ask, its book and its trades since the last step where the session reports them (`Session::reports`; a reported tape that's empty is a step without trades), your position there, and, as venues arrive, your resting orders, liquidity positions, lending account and the venue's own numbers (`stats`). |
-| `fills` | Your own trades since the last step, from the venues' tapes: empty where the scenario reports no tape, as SPCX's sessions don't. |
-| `tape`, `depth`, `unix_timestamp` | The step's trades and books on every venue, and the world's clock, when the scenario reports them. |
-| `rfqs` | Requests for quotes open at this step, one-sided or two-way: none in today's tasks. |
-| `fees` | The fee market (recent priority fees on the session's hot accounts, the tip floor, the next leaders), in a session with a transaction layer. |
+| `clock` | The step (`step`, from 0), the chain's `slot`, the `steps_left`, and `is_last()`. |
+| `prices` | Phoenix's `mark` (which values your account), `oracle` and `index` in ticks, rounded to the nearest; the book's `best_bid` and `best_ask`, if it has them; and the same three prices finer than a tick (`mark_precise`, …, as `PreciseTicks`), for signals measured in basis points. |
+| `account` | Your `position` (signed lots, positive long), what you have resting (`resting_bids`, `resting_asks`: every bid and ask placed since your last cancel or quote, filled or not), and your `pnl`, `peak_pnl` and `drawdown` in atoms (micro-USD): an estimate that leaves out fees, funding and slippage, which the grader counts. |
+| `limits` | The mandate's cap (70,000 lots: 70 SPCX) and drawdown limit, each rounded the strict way. |
+| `venues` | Each of the session's markets that the step read, yours first, in its own units: its best bid and ask, its book (`depth`) where the session reports it, your position, open orders, liquidity positions and lending account there, and its cap. `market.venue(id)` finds one by its `VenueId`. |
+| `tape`, `fills` | Every trade since the last step on every venue, and your own among them: empty where the scenario reports no tape, as SPCX's sessions don't. |
+| `sends` | What became of each line and raw transaction of your last sheet: its place, venue and client id, its state (`Landed`, `Failed`, `NotSent`, `Delayed`, `Expired`, …) with its signature where it ran, the host's reason as short text (`reason`), and slot, fee and tip where the session knows them. |
+| `rfqs` | Requests for quotes open at this step, one-sided or two-way, each with the id an answer names. |
+| `fees` | The fee market (recent priority fees, the tip floor, the next leaders), in a session with a transaction layer. |
+| `trigger`, `pending` | On a trigger step, the transaction the step ended right behind; on a live step woken by pending intents, the intents. |
+| `unix_timestamp` | The world's clock, when the scenario reports it. |
 
-And three helpers: `room_to_buy()` and `room_to_sell()`, how much more you
-can trade each way before the cap if your resting orders all fill, and
-`drawdown_room()`, how far you are from the drawdown limit on the estimate.
-The room is the grader's own rule (`Allowance::room` in `mtx-core`): what it
-allows, the audit accepts.
+And one helper: `drawdown_room()`, how far you are from the drawdown limit
+on the estimate. The cap needs none: the sheet keeps it.
 
 ## The order sheet
 
-`Orders` records what you want. Everything on it goes out after `step`
-returns, in order:
+`Sheet` holds what you want sent, at most 32 lines and two raw
+transactions. Each method adds a line and returns what it admitted, or
+refuses and adds nothing:
 
-| Call | What the grader sends |
+| Call | What the line is |
 | --- | --- |
-| `target_position(units)` | Market orders toward `units`, in slices, as `Execution::default()` says. |
-| `target_position_with(units, execution)` | The same, paced your way: `max_per_step`, `slice`, `slippage_bps`, `min_trade`. |
-| `quote(bid, ask, size)` | Cancels your resting orders, then rests a bid and an ask of `size`. |
+| `target(position, pace)` | Market orders toward `position` (signed lots), at no worse than the mark moved by `pace.slippage`, paced by `per_step_max`, `slice` and `participation`. |
+| `quote(bid, ask, size)` | Cancels your resting orders, then rests a post-only bid and ask of `size`: three lines. |
 | `buy(size, limit)`, `sell(size, limit)` | A market order, filling no worse than `limit`. |
 | `bid(price, size)`, `ask(price, size)` | A resting order. |
+| `reduce(side, size, limit)` | A market order that only brings the position back toward flat. |
 | `cancel_all()` | Cancels every resting order. |
 
-**The cap is kept for you.** Before anything is sent, the grader cuts the
-sheet so that no fill can take your position past the mandate's cap: it
-counts every order you have resting, and every earlier order on the sheet,
-as filled. A cancel, or a quote, which cancels first, clears what was
-resting:
+These act on your own market. `sheet.on(venue)` gives a **draft** for any of
+the session's venues, with the same calls and the rest: `cancel(client_id)`,
+`swap(side, SwapAmount, limit)`, `add_liquidity`, `remove_liquidity`,
+`deposit`, `withdraw`, `borrow`, `repay`, `liquidate`, `flash`,
+`push_price`, `respond(rfq, bid, ask, size)` and `cycle(digest)`.
 
-| You're at | You ask for | What goes out |
+**The cap is kept as you write.** Each line is cut so that no fill can take
+the venue's position past its cap, counting every order you have resting,
+and every earlier line on the sheet, as filled. A cancel, or a quote, which
+cancels first, clears what was resting. In SPCX, at a cap of 70:
+
+| You're at | You ask for | What the sheet admits |
 | --- | --- | --- |
-| 0 SPCX | `target_position(500)` | buys up to 70, and a warning in the log |
-| +60 SPCX | `quote(99.0, 101.0, 20)` | a bid of 10 (60 + 10 = 70) and an ask of 20 |
-| 0 SPCX | `bid(99.0, 50)` and `bid(98.0, 50)` | bids of 50 and 20 |
-| 0 SPCX, bids of 40 resting | `buy(50, 101.0)` | a market buy of 30 |
-| 0 SPCX | `buy(50, …)`, then `buy(50, …)` | 50, then 20 |
+| 0 SPCX | `target(500 SPCX)` | a buy of 70 |
+| +60 SPCX | `quote($99, $101, 20 SPCX)` | a bid of 10 (60 + 10 = 70) and an ask of 20 |
+| 0 SPCX | `bid($99, 50)`, then `bid($98, 50)` | bids of 50 and 20 |
+| 0 SPCX, bids of 40 resting | `buy(50, $101)` | a market buy of 30 |
+| 0 SPCX | `buy(50, …)`, then `buy(50, …)`, then `buy(…)` | 50, then 20, then `Err(Refusal::NoRoom)` |
 
-Each order is its own transaction. The grader sends them in order and stops
-at the first that fails: the rest of the sheet waits for the next step.
+What a call returns is what goes out: there is no later step that cuts it.
+The grader's own planner still checks every order behind the sheet, as the
+mandate's audit checks the account; on a sheet's lines it has nothing to
+cut. Each order is its own transaction, sent in order; the grader stops at
+the first that fails, and the rest of the sheet waits for the next step.
 
-**Each line can say more.** A call adds a line to the sheet; these change
-the line added last:
+**A draft can say more.** Set options on the draft before the call:
 
-| Call | What it does |
+| Option | What it does |
 | --- | --- |
-| `.post_only()` | A `bid`, `ask` or `quote` that takes nothing. One that would cross the book as it is when it's sent (the world is paused, so that includes your own earlier fills) isn't sent: it comes back `Failed("post-only would cross: not placed")` and doesn't count as resting. |
+| `.post_only()` | A `bid` or `ask` that takes nothing. One that would cross the book as it is when it's sent isn't placed: it comes back `Failed` with the reason. A `quote` is always post-only. |
 | `.ioc()` | A `bid` or `ask` that fills what it can now, at no worse than its price, and rests nothing: a market order bounded by the price. |
-| `.reduce_only()` | The line's orders are cut so that no fill can grow or flip your position, whatever else fills: the sheet's earlier orders that shrink it, and what rests on its side, count as filled; earlier orders that grow it count as not filled. Flat, `bid(…).ioc()` then `sell(5, …).reduce_only()` sells nothing: the buy may not fill. The orders also carry Phoenix's reduce-only flag, so a resting one can't open a position however the book moves. |
-| `.expires(slot)` | A `bid`, `ask` or `quote` rests until `slot` (Phoenix's last valid slot); a response to a request for a quote can be taken until then. |
-| `.participation(share)` | A target trades at most `share` of the venue's volume since the last step. The volume is the venue's tape's: in a session without one, there is none to take a share of, and the target doesn't trade. |
-| `.at(venue)` | The line is for another of `Session::venues` (`openbook:spot:SOL-USDC`). A session trades only its own market for now: a line for another comes back `NotSent`. |
+| `.reduce_only()` | The line is cut so that no fill can grow or flip the position, whatever else fills: the sheet's earlier lines that shrink it, and what rests on its side, count as filled; earlier lines that grow it count as not filled. The orders also carry Phoenix's reduce-only flag. |
+| `.expires(slot)` | A `bid` or `ask` rests until `slot`; an answer to a request for a quote can be taken until then. |
 | `.client_id(id)` | Your own id for the line's orders: in their `sends`, and what `cancel(id)` names. |
-| `.tx(TxOptions { … })` | A priority fee, a tip, a compute limit, a bundle id, a route, retries until a slot. Applied in a session with a transaction layer (`Session::applies_tx_options`), where a send is `delayed` until it lands, fails or expires; accepted and ignored elsewhere. See `specs/reference/tx-layer.md`. |
+| `.tx(TxOptions { … })` | A priority fee, a tip, a compute limit, a bundle id, a `Route`, retries until a slot. Applied in a session with a transaction layer (`Session::applies_tx_options`); accepted and ignored elsewhere. See `specs/reference/tx-layer.md`. |
 
-`orders.bid(99.0, 5.0).post_only()` rests a post-only bid;
-`orders.sell(70.0, 98.0).reduce_only()` sells what you hold, and no more.
-`orders.respond(id, bid, ask)` answers a request for a quote in `rfqs`; no
-task sends requests yet, so it comes back `NotSent`.
+`sheet.on(VenueId::OWN).post_only().client_id(7).bid(price, size)` rests a
+post-only bid with an id; `sheet.reduce(Side::Ask, size, limit)` sells what
+you hold, and no more.
 
-The sheet also takes what the next venues will execute: `cancel(id)`,
-`swap(side, amount, unit, limit)`, `add_liquidity(base, quote, range)`,
-`remove_liquidity(position, share)`, `deposit`, `withdraw`, `borrow`,
-`repay` and `liquidate`, each with `.at(venue)`. A session without an
-executor for one answers it `NotSent("unsupported in this session")`; on
-SPCX today that is all of them. A line the session won't execute counts
-for nothing: it doesn't make room under the cap for the lines after it.
-Where a venue executes them, a swap is cut to the cap like a market
-order, `remove_liquidity(position, 0.0)` collects a position's fees only
-(`Intent::RemoveLiquidity` also takes a minimum of each asset out),
-and a `TxOptions` without `cu_limit` asks for the simulation's units plus
-a margin; `retry_until_slot` sends the same transaction again each slot,
-and signs it again with a new blockhash only once the old one has expired
-and the transaction hasn't landed.
+**A route lands whole or not at all.** `sheet.atomic(tx, |route| { … })`
+puts every line the closure adds in one transaction, sent with `tx`. Inside
+it a line that would be cut is refused instead (`Refusal::WouldCut`): a
+route needs the amounts it was written with. If the closure returns an
+error, or the group breaks a rule (more than eight lines, more than one
+flash loan, none at all), the sheet is exactly as it was before. A `flash`
+loan exists only inside a group, repaid with its fee after the group's last
+line.
 
-For what the sheet can't say, a component can build a transaction itself
-and have the grader sign it: `mtx_kit::send_raw`, the world's `send`
-import, from `step`. A task opts in, and lists the programs raw
-transactions may run, directly or through another program, in the session
-variable `MTX_RAW_PROGRAMS` (comma-separated); every other session refuses
-them all. An instruction names its accounts by address, as the authority,
-as one of the transaction's fresh signers (`Fresh(n)`: keys the grader
-makes for that transaction alone, for accounts that must sign their own
-creation, whose addresses `send` returns), or as one of its derived
-addresses (`Derived(n)`: a PDA from a program and seeds, or an associated
-token account, which may name a fresh signer, as a new position's
-accounts do). `mtx_kit::raw` has the types, and `RawTransaction::check`
-the rules of their shape.
+A pool's and a lending reserve's units are a billionth of the token, for
+amounts and prices alike (`Scale::POOL`): exact for every SPL token, which
+has at most nine decimals. A swap counted in the quote asset
+(`SwapAmount::Quote`) is counted against the cap in base lots at its limit;
+on a venue not in those units it is refused (`Refusal::Unsupported`).
 
-The grader simulates each one at once, against the paused chain, and
-refuses it, with the reason, if it fails, runs a program off the list, or
-writes a Phoenix trader account other than the bot's main one (a
-subaccount it registers or funds, or another trader's), or would leave the
-account breaking its mandate: over its position cap, holding another
-market, or past its drawdown limit. A step may have 16 raw sends
-simulated; the rest are refused, and so is a copy of a send the step
-already took (it would be the same transaction). A task may allow only the
-programs whose effects the grader measures: Phoenix, the system, token,
-associated token and compute budget programs. A refused send queues
-nothing. A taken one goes out after the sheet, in the order taken, once it
-has been checked again against the chain the sheet left; the next step's
-`sends` say what became of it (`SendSource::Raw(id)`, with its signature,
-slot and fee, or `Delayed` where the task's faults held it: it may still
-land, so don't send it again; until it lands, new sends are checked as if
-it had, and two held at once refuse a third). Raw sends in one step don't see each other when they're
-taken, so a transaction that needs an account another creates goes in the
-same transaction or a later step. The planner doesn't count orders a raw
-transaction rests on the book.
+For what the sheet can't say, a component can build a transaction itself:
+`sheet.raw(RawTransaction { … })`, sent and signed by the grader after the
+sheet's orders. Its instructions, accounts and data have fixed capacities
+(four instructions, 24 accounts each, 1,232 bytes of data), and it names
+its accounts by address, as the authority, as one of the transaction's fresh
+signers (`RawKey::Fresh(n)`: keys the grader makes for that transaction
+alone, for accounts that must sign their own creation), or as one of its
+derived addresses (`RawKey::Derived(n)`: a PDA, or an associated token
+account). A task opts in, and lists the programs raw transactions may run in
+the session variable `MTX_RAW_PROGRAMS` (comma-separated); every other
+session refuses them all.
 
-A line with an amount or a price that isn't a number (NaN) isn't sent,
-and a note says so.
+The grader simulates each one against the paused chain and refuses it, with
+the reason, if it fails, runs a program off the list, writes a Phoenix
+trader account other than the bot's main one, or would leave the account
+breaking its mandate: over its position cap, holding another market, or past
+its drawdown limit. What became of it is in the next step's `sends`
+(`SendSource::Raw`, with its signature, slot and fee, or `Delayed` where the
+task's faults held it: it may still land, so don't send it again). Raw
+transactions on one sheet don't see each other, so one that needs an account
+another creates goes in the same transaction or a later step.
 
-For what the market doesn't carry, `mtx_kit::rpc(method, params)` reads the
-chain: synchronously, as it is at this step, for any read in
-`mtx_kit::RPC_METHODS` (accounts, blocks, transactions, signatures,
-simulations). `rpc_account(address)` and `rpc_accounts(&[…])` return
-accounts' data, which `phoenix_rise::accounts` decodes (re-exported as
-`mtx_kit::venue::phoenix_rise`). It can't send: what you trade goes on the
-sheet.
+## Reading the chain: feeds
+
+`decide` can't read the chain: everything it decides from is in its
+arguments, so a step is a pure function, a session replays exactly, and the
+grader knows every read a strategy will make before it makes one. What the
+market doesn't carry, a strategy declares as **feeds**, a struct whose field
+types say what the grader reads and decodes:
+
+```rust
+mtx_kit::feeds! {
+    struct Inputs, sources InputsSources {
+        /// The treasury's USDC.
+        treasury: TokenBalance,
+        /// The chain's clock.
+        clock: ChainClock,
+    }
+}
+```
+
+`init` returns where each comes from (`InputsSources { treasury:
+Source::at(address), clock: Source::at(Address::CLOCK) }`); before every
+step the grader reads them, the accounts in one batch, and `decide` gets an
+`Inputs` whose fields are `Reading`s: the value and the slot it was read at,
+or why there is none (`FeedError::Unavailable`, `Missing`, `WrongOwner`,
+`Undecodable`). `reading.fresh(market.clock.slot, max_age)` refuses a stale
+one.
+
+| Field type | What it reads |
+| --- | --- |
+| `TokenBalance`, `ChainClock`, `RawAccount<N>`, or your own `Decode` type | One account. |
+| `Accounts<T, N>` | Up to `N` accounts, by place. |
+| `Scan<T, N>` | Up to `N` of a program's accounts that match filters (`getProgramAccounts`). |
+| `Holdings` | What an owner holds of one mint, over all its token accounts. |
+| `Signatures<N>`, `Transactions<N>` | An address's newest transactions, and transactions by signature. |
+
+Reads that depend on reads (the tick arrays around a pool's current price,
+the signers of the transactions just listed) go through `follow`: after each
+round, it points the sources at what the reads named and returns `true` to
+read again, up to three rounds in a step. A round reads at most 300 accounts
+and four lists. `resubscribe` moves the sources before the first round, from
+the state.
 
 ## Testing without a chain
 
-A market is a plain value, so a strategy can be tested like any other Rust
-code. `step_offline` runs one `step` on a market you make up and returns the
-sheet; `plan` shows what the grader would send:
+A step is a pure function of plain values, so a strategy is tested like any
+other Rust code: build a market, make the sheet the grader would, call
+`decide`, and read the lines:
 
 ```rust
 #[cfg(test)]
@@ -311,17 +360,29 @@ mod tests {
 
     #[test]
     fn buys_the_dip_up_to_the_cap() {
-        let mut bot = FadeTheDip { peak: 100.0 };
-        let market = Market { mark: 96.8, cap: 70.0, ..Market::default() };
-        let intents = step_offline(&mut bot, &market).unwrap();
-        let (orders, _notes) = plan(&intents, &market);
-        assert_eq!(orders.len(), 7);
-        assert_eq!(orders[0], Action::Market { side: Side::Bid, size: 10.0, limit: 98.74 });
+        // SPCX at $96.80 and a cap of 70 SPCX: ticks of a cent, lots of a thousandth.
+        let market = Market {
+            prices: Prices { mark: Ticks::new(9_680).unwrap(), ..Prices::default() },
+            limits: Limits { cap: Lots::new(70_000).unwrap(), ..Limits::default() },
+            ..Market::default()
+        };
+        let mut sheet = Sheet::for_market(&market);
+        let peak = FadeTheDip.decide(&Ticks::new(10_000).unwrap(), &market, &(), &mut sheet);
+        assert_eq!(peak.get(), 10_000, "the peak stays");
+        let orders: Vec<Order> = sheet.lines().map(|line| line.order).collect();
+        let buy = Order::Take { side: Side::Bid, size: Lots::new(70_000).unwrap(), limit: Ticks::new(9_873).unwrap() };
+        assert_eq!(orders, vec![buy]);
     }
 }
 ```
 
-`cargo test` runs it in a moment, against no chain. Practise for what tests
+`cargo test` runs it in a moment, against no chain. To check what the grader
+would send, in its own floats, drive the strategy as the grader does:
+`Driver::with_scale(strategy, scale)` starts it on a host `Session`, and
+`step_offline(&mut driver, &host_market)` returns the host's orders. And
+since a step is plain data in and out, a strategy's invariants can be proved
+for every market, not only tested on a few, with Kani
+(`docs/rfd/0009-proving-strategy-invariants.md`). Practise for what tests
 can't show: fills, slippage, and the market moving.
 
 ## Practising, checking, packing
@@ -347,22 +408,26 @@ neural network: [a strategy with a trained model](models.md) shows how.
 ### The component
 
 The grader loads `bot.wasm`, a component of the WIT world
-`mtx:strategy@0.2.0` (`crates/kit/wit/strategy.wit`), with `wasmtime`.
-`mtx_kit::export!` writes the binding; another language that builds
-components can implement the world directly. A component built on 0.1.0
-(`crates/kit/wit/0.1.0/strategy.wit`) still loads, and plays as it did: it
-gets 0.1.0's market, and its sheet's lines have no options.
+`mtx:strategy@0.5.0` (`crates/kit/wit/strategy.wit`), with `wasmtime`.
+`mtx_kit::export!` writes the binding, and the kit's `Driver` converts the
+world's market into exact units inside the component and the sheet back
+into the world's orders; another language that builds components can
+implement the world directly. A component built on an older world
+(`crates/kit/wit/0.1.0` to `0.4.0`) still loads, and plays as it did.
 
 - **No files, no environment, no network, and a clock that stands still.**
-  Everything the strategy knows comes through `start`, `step` and `rpc`.
+  Everything the strategy knows comes through its session, the market and
+  its feeds.
   Randomness is seeded from the session: the same session plays the same
   every run.
-- **A budget.** Each call to `start`, `step` or `end` may run ten billion
-  WebAssembly instructions, and the session two billion a step in all
-  (about 0.1 s of computing a step; the references spend at most 75
-  million). Memory may grow to 1 GiB, all of a component's memories
-  together. Past either, the call traps. A step may make 256 `rpc` calls;
-  past that, `rpc` returns an error.
+- **A budget.** Each call into the component (the session's start, each
+  step, the end) may run ten billion WebAssembly instructions, and the
+  session two billion a step in all (about 0.1 s of computing a step;
+  converting the market into exact units costs about 250 thousand). Memory
+  may grow to 1 GiB, all of a component's memories together. Past either,
+  the call traps. A step's feed reads go through the grader's RPC, at most
+  256 calls a step (a batch of a hundred accounts is one); past that, a
+  feed reads as `FeedError::Unavailable`.
 - **A shape.** One component holds at most 8 memories, 32 core instances
   and 16 tables (a million elements in all), and its modules use a single
   memory each (no multi-memory). A Rust component has one memory and about
@@ -371,10 +436,11 @@ gets 0.1.0's market, and its sheet's lines have no options.
   the grader doesn't provide) plays the session without trading. A trap, from a panic or the
   budget, ends the strategy: Wasmtime won't enter it again, so it isn't
   called for the rest of the session, and what it left resting stays.
-  Return an error instead of panicking: an error only skips the step.
-- **Reads only.** `rpc` takes the methods in `mtx_kit::RPC_METHODS`; anything
-  else is an error that doesn't reach the chain. Reads are at `processed`
-  unless they name a commitment.
+  Don't panic: a refused line or a missing feed is a step with less to do,
+  and a panic is the end of the session's trading.
+- **Reads only.** Feeds read with the methods in `mtx_kit::RPC_METHODS`;
+  nothing else reaches the chain. Account reads are at `processed`, and
+  signatures and transactions at `confirmed`.
 - The world waits for the strategy however long it computes: there is no
   wall clock to beat, and a session grades the same on any machine.
 
@@ -440,28 +506,33 @@ An off-hours scenario, whose underlying's market is closed, also sets
 A session on several perp markets also sets `MTX_MARKETS`: the markets
 the session trades, as the mandate names them, `MTX_SYMBOL`'s first:
 `["phoenix:perp:NVDA", "phoenix:perp:SPCX"]`. One cross-margin account
-trades them all. A bot reads it as `session.perp_markets()?`, which gives
+trades them all. A strategy reads it as `PerpMarkets::parse` of
+`session.var(PerpMarkets::VAR)`, and a process bot as
+`session.perp_markets()?`, which gives
 the full list on one market too (the session's own market alone), and
 refuses a list that names a market twice, a market that isn't a perp, or
 one that doesn't start with the session's own market. `MTX_SYMBOL` and
 `MTX_MAX_POSITION` stay the first market's; the mandate lists every market
 with its own cap. A strategy component gets each market in
-`session.venues`, tradable at its address, and sends a line to one with
-`.at("phoenix:perp:<SYMBOL>")`; each step's `market.venues` carries its
-position and top. The grader's planner (`mtx_kit::plan_sheet_under`) cuts
-each market's lines to that market's own cap in the mandate. A process bot
+`session.venues`, tradable at its address, resolves its `VenueId` in `init`
+(`session.venue("phoenix:perp:<SYMBOL>")`) and sends a line to it with
+`sheet.on(venue)`; each step's `market.venues` carries its position and top.
+The sheet cuts each market's lines to that market's own cap in the mandate
+as they are added, and the grader's planner (`mtx_kit::plan_sheet_under`)
+checks them again. A process bot
 on `mtx_kit::run` trades only `MTX_SYMBOL`'s market; to trade the others,
 it reads `MTX_MARKETS` and sends to them itself.
 
 On mainnet, the live runtime can also show **reference venues**: an
-exchange's public book for the market the strategy trades, as a read-only
-venue in `market.venues` named `<source>:spot:<pair>`
-(`coinbase:spot:SOL-USD`), with its best bid and ask and its age in
-milliseconds in `stats` (`age_ms`). It is never in `session.venues` and
-can't be traded: no line goes to it, it holds no position. A quote older
-than two seconds isn't shown at all, so a strategy treats a missing
-reference as no information, not as a price. `mtx_kit::making::venue_mid`
-reads its mid and `Lead` its move over the last slots (`bots/lead-maker`).
+exchange's public book for the market the strategy trades, named
+`<source>:spot:<pair>` (`coinbase:spot:SOL-USD`). A strategy sees a venue
+only through its `VenueId`, its place in `session.venues`, so a reference
+venue reaches it only when the session lists it; it can't be traded, and
+holds no position. A quote older than two seconds isn't shown at all, so a
+strategy treats a missing reference as no information, not as a price.
+`mtx_kit::making::venue_mid` reads its mid and `Lead` its move over the
+last slots (`bots/lead-maker`). The quote's age, which the float interface
+carried in `stats`, isn't part of the market.
 The node's operator turns references on (`control.references`, see
 `specs/reference/sidecar.md`); the grader's scenarios show none.
 
@@ -475,12 +546,14 @@ order to work, says so:
 | `MTX_BROKER_HAIRCUT_BPS` | What a broker charges, in basis points off the scenario's closing price, to trade whatever the order leaves undone. |
 | `MTX_CLOSE_OUT` | Markets whose leftover position a broker closes at the end, and its haircut in basis points: `{"phoenix:perp:SPY": 10.0}`. |
 
-A bot reads them as types: `session.start_positions()?`, `session.order()?`
-(a `SessionOrder` whose `side` is the kit's `Side::Bid` or `Side::Ask`;
-JSON writes them `"buy"` and `"sell"`, as the mandate's `sides` does),
-`session.broker_haircut()?` and `session.close_outs()?`. Each is empty or
-`None` when the session doesn't set it, and an error if the variable doesn't
-read as its type. Markets are named as the mandate names them
+A strategy reads them in `init`, as types: each has its variable's name and
+a parser, so `session.var(SessionOrder::VAR).map(SessionOrder::parse)`
+gives an order (a `SessionOrder` whose `side` is the kit's `Side::Bid` or
+`Side::Ask`; JSON writes them `"buy"` and `"sell"`, as the mandate's `sides`
+does), and `StartPositions`, `BrokerHaircut` and `CloseOuts` read the same
+way. A variable the session doesn't set is `None`, and one that doesn't read
+as its type is an error. A process bot's host session has the shortcuts
+`start_positions()`, `order()`, `broker_haircut()` and `close_outs()`. Markets are named as the mandate names them
 (`<venue>:<kind>:<symbol>`, as in `MTX_ORDER`), so a perp and a spot
 market of one symbol stay apart, and a market named twice is an error.
 
@@ -575,10 +648,10 @@ score, its account, its mandate and its market.
 Close the explanations and answer from memory. Work through each part in order;
 with a tutor, ask for only one part at a time.
 
-Design a debugging checklist for a bot that asks to buy but holds no position on the next step. Cover the observed market, the sheet, cap adjustments, send outcomes, and fills. Explain how you would investigate a step error versus a panic, and what needs a real practice session rather than a chain-free unit test.
+Design a debugging checklist for a bot that asks to buy but holds no position on the next step. Cover the observed market, the sheet, cap adjustments, send outcomes, and fills. Explain how you would investigate a refused line, a skipped step and a panic, and what needs a real practice session rather than a chain-free unit test.
 
 :::check Review the reasoning after attempting the challenge
-Check input and intended order first, then notes for cuts or drops, sends for submission outcomes, and the position for execution evidence. A landed transaction alone does not establish the intended fill. A step error sends nothing for that step; a panic ends the strategy. Unit tests check decisions, while practice exercises execution and session behavior.
+Check input and intended order first, then what the sheet admitted (a refusal, or a line cut to the cap), sends for submission outcomes, and the position for execution evidence. A landed transaction alone does not establish the intended fill. A market that can't be read in exact units skips the step; a panic ends the strategy. Unit tests check decisions, while practice exercises execution and session behavior.
 :::
 
 ## Return and recall
