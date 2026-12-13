@@ -11,29 +11,22 @@ pub mod liquidator;
 use liquidator::{Bidding, Liquidator, MIN_TIP_LAMPORTS, Opportunity};
 use mtx_kit::prelude::*;
 
-struct Least;
+#[derive(Debug, Default)]
+pub struct Least;
 
 impl Bidding for Least {
-    fn tip(&self, found: &Opportunity) -> Option<u64> {
+    type Memory = ();
+
+    fn learn(&self, _session: &Session) {}
+
+    fn tip(&self, _: &(), found: &Opportunity) -> Option<u64> {
         assert!(found.sol_usd > 0.0, "SOL has a price");
         Some(MIN_TIP_LAMPORTS)
     }
 }
 
-#[derive(Default)]
-pub struct MinTip {
-    liquidator: Liquidator,
-}
-
-impl LegacyStrategy for MinTip {
-    fn start(&mut self, session: &Session) -> BotResult {
-        self.liquidator.start(session)
-    }
-
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        self.liquidator.step(market, orders, &Least)
-    }
-}
+/// The rung: the reference's liquidator, tipping the least.
+pub type MinTip = Liquidator<Least>;
 
 #[cfg(target_arch = "wasm32")]
 mtx_kit::export!(MinTip);
