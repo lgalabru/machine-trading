@@ -22,40 +22,50 @@ Each session is drawn from one family, its draws secret:
 
 ## The bot contract
 
-Your bot is a **strategy component**: a WebAssembly component, `/app/bot/bot.wasm`, built for `wasm32-wasip2`. The grader loads it and trades for it: before every step it reads the market and the feeds your strategy declared, calls your strategy with them, and sends the lines your strategy put on its order sheet, signed with the session's key. You write a `Strategy` in Rust on `mtx-kit` (`use mtx_kit::prelude::*;`), and `mtx_kit::export!(YourStrategy)` makes it the component (the interface is the WIT world `mtx:strategy`, in `/opt/mtx/sdk/crates/kit/wit/strategy.wit`, for other languages).
+Your bot is a **strategy component**: a WebAssembly component, `/app/bot/bot.wasm`, built for `wasm32-wasip2`. The grader loads it and trades for it: before every step it reads the market and what your strategy watches, steps your strategy, and sends the lines its orders hold, signed with the session's key. You write a `Strategy` in Rust on `mtx-kit` (`use mtx_kit::prelude::*;`), and `mtx_kit::export!(YourStrategy)` makes it the component (the interface is the WIT world `mtx:strategy`, in `/opt/mtx/sdk/crates/kit/wit/strategy.wit`, for other languages).
 
-A strategy is a pure function: `init(&self, &Session)` returns its first **state** (a fixed-size `Copy` value it carries from step to step) and where its feeds come from; `decide(&self, &State, &Market, &Feeds, &mut Sheet)` fills in the sheet and returns the next state. It can't fail and can't reach out to the chain: everything it decides from is in its arguments. Every quantity is a whole number in the reserves' and pools' units (`Scale::POOL`): amounts in billionths of a token (lamports for SOL; a USDC atom is 1,000 of them), prices in billionths of a USDC a SOL.
+A strategy is a struct that is its own state: a `Copy` value the grader keeps from step to step. `start(&mut self, &Session)` sets it up once; `type Watch` and `watch(&self, &Session)` say what it reads (below); `step(&mut self, now: &Now, watched: &Self::Watch, orders: &mut Orders)` reads what it watches, fills in the step's orders and changes what it keeps; `end(Option<&Now>)` runs after the last step, and `holds()` says what must hold of the struct, checked after every step. A step can't fail and can't reach out to the chain: everything it decides from is in its arguments. `Now` is only the step: where the session is (`step`, `steps_left`, `slot`, `is_last()`), the account's P&L and drawdown, what became of the last orders (`sends`, `fills`) and the step's trigger; everything about a venue is watched. Every quantity is a whole number in the reserves' and pools' units (`Scale::POOL`): a `Size` in billionths of a token (lamports for SOL; a USDC atom is 1,000 of them), a `Price` in billionths of a USDC a SOL, `Money` in billionths of a USDC.
 
-`init` gets the session:
+`start` and `watch` get the session:
 
 | `Session` | Meaning |
 | --- | --- |
 | `steps`, `slots_per_step`, `start_slot`, `end_slot` | The session's clock: its steps, of two slots each, and the slot at which it ends and your account is valued. |
 | `mandate`, `limits` | The session's mandate (below), as `specs/mandate.md` v0.3.0 writes it. |
-| `venues` | The markets your sheet may name: `kamino:money-market:SOL`, `kamino:money-market:USDC` and the two pools, `orca:amm:<address>` and `raydium:amm:<address>`, each with its account. `session.venue(name)` gives a venue's `VenueId`, which the state keeps. |
-| `scale` | The units, and the conversions to and from tokens and prices (`scale.lots(amount, Rounding::Down)`, `scale.ticks(price)`, `scale.base(lots)`, `scale.price(ticks)`), for parameters written in tokens. |
+| `venues` | The markets your orders may name: `kamino:money-market:SOL`, `kamino:money-market:USDC` and the two pools, `orca:amm:<address>` and `raydium:amm:<address>`, each with its account. `session.venue(name)` gives a venue's `VenueId`, which the strategy keeps. |
+| `scale` | The units, and the conversions to and from tokens and prices (`scale.units(tokens)`, `scale.at_price(price)`, `scale.base(size)`, `scale.price(price)`), for parameters written in tokens. |
 | `metadata` | JSON: Kamino Lend's program, each reserve (`id`, `reserve`, `market`, `mint`, `decimals`, `scope_prices`, and for SOL `scope_mappings`, `scope_entries` and `pushed`), each pool (`id`, `address`, `base_mint`, `quote_mint`), and the session's address lookup table (`lookup_table`). `mtx_kit::serde_json` reads it. |
 | `authority` | Your key: it signs your transactions, pays their fees and tips, and owns your token accounts. |
 | `seed` | A seed, for randomness: the same in every run of the session. |
 
 ### Turns
 
-The world moves one step (two slots) at a time. For each step, the grader produces its blocks (where the upstream moves, the keeper's and the liquidators' transactions land, and the pools are moved back), then the liquidators and the keeper send for the next blocks, then your strategy gets its turn, and **the world waits for it**. What your sheet sends enters the same blocks the liquidators' do, ordered by the transaction layer below.
+The world moves one step (two slots) at a time. For each step, the grader produces its blocks (where the upstream moves, the keeper's and the liquidators' transactions land, and the pools are moved back), then the liquidators and the keeper send for the next blocks, then your strategy gets its turn, and **the world waits for it**. What your orders send enters the same blocks the liquidators' do, ordered by the transaction layer below.
 
-`market.sends` says what became of the previous steps' sends (landed, failed or delayed, with the host's reason), and `market.fees` the fee market. `log` writes to your strategy's log.
+`now.sends` says what became of the previous steps' sends (landed, failed or delayed, with the host's reason), and `now.fees` the fee market. `log` writes to your strategy's log.
 
-**Reading the chain: feeds.** A strategy declares what it reads with `mtx_kit::feeds!`, a struct whose field types say what the grader reads; `init` returns where each comes from, and before every step the grader reads them and gives `decide` each as a `Reading`: the value and the slot it was read at, or why there is none. You name a reserve or a pool by its venue; the kit's watches find its account in the session and the accounts it leads to, and decode them:
+**Reading the chain: watches.** A strategy reads beyond the step only through what it watches: `type Watch` names it, and `watch` returns where each part comes from. Several watches go in a `mtx_kit::watches!` struct, whose field types say what the grader reads; before every step the grader reads them and `step` gets each field as a `Reading`: the value and the slot it was read at, or why there is none. You name a reserve or a pool by its venue; the kit's watches find its account in the session and the accounts it leads to, and decode them:
 
 - `decide::watch::lending::Reserve` (source: the reserve's `VenueId`): the reserve's market and mint, its liquidity in the pools' units, Kamino's own 2^60ths beside them (its price as of its last refresh, what it lends, the fees it owes), its liquidation terms (threshold, least bonus, the protocol's share, borrow factor) and its Scope chain.
 - `LendingMarket` (source: `MarketSource::Of(reserve)`): the market's close factor, its least debt closed in full and most liquidated at once, and its elevation groups' thresholds.
 - `Obligations<N>` (source: `MarketSource::Of(reserve)`): up to `N` of the market's obligations, scanned and decoded (owner, elevation group, deposits, borrows), in address order; those that don't fit are counted.
 - `ScopePrice` and `ScopeFixedPrice` (source: the reserve's venue): the dated price Kamino reads at the reserve's next refresh, and the upstream a pushed entry holds in Scope's mappings ahead of it (zero for an entry that isn't pushed). Each reads only the entry the reserve's chain starts at.
-- `decide::watch::pools::Pools` (source: a `PoolsSource`, its pools by place): each pool read so that its program's quote is exact, the Whirlpool's adaptive fee included (`pool.quote_exact_in(way, atoms)`, `pool.sell(lots)`). Its `reach` bounds the read: `Reach { ways: Ways::Selling(mint), arrays_per_way: Some(n) }` reads only what selling that mint needs, `n` tick arrays deep, and a quote that would cross past them is refused (`None`), never a wrong number.
+- `decide::watch::pools::Pools` (source: a `PoolsSource`, its pools by place): each pool read so that its program's quote is exact, the Whirlpool's adaptive fee included (`pool.quote_exact_in(way, atoms)`, `pool.sell(size)`). Its `reach` bounds the read: `Reach { ways: Ways::Selling(mint), arrays_per_way: Some(n) }` reads only what selling that mint needs, `n` tick arrays deep, and a quote that would cross past them is refused (`None`), never a wrong number.
 - `Holdings` (source: `HoldingsSource { owner: None, mint }`): what an owner (`None` is your authority) holds of a mint over all its token accounts: your wrapped SOL.
 - And `ChainClock`, `Accounts<T, N>` and `Scan<T, N>` with your own `Decode` types, for anything else.
 
 ```rust
-mtx_kit::feeds! {
+use mtx_kit::{
+    decide::watch::{
+        lending::{LendingMarket, MarketSource, Obligations, Reserve, ScopeFixedPrice, ScopePrice},
+        pools::{Pools, PoolsSource, Reach, Ways},
+    },
+    prelude::*,
+};
+
+const WRAPPED_SOL: &str = "So11111111111111111111111111111111111111112";
+
+mtx_kit::watches! {
     pub struct Inputs, sources InputsSources {
         sol: Reserve,
         usdc: Reserve,
@@ -68,47 +78,99 @@ mtx_kit::feeds! {
     }
 }
 
-fn sources(session: &Session) -> Option<InputsSources> {
-    let sol = session.venue("kamino:money-market:SOL")?;
-    let usdc = session.venue("kamino:money-market:USDC")?;
-    let wrapped = Address::from_base58("So11111111111111111111111111111111111111112").ok()?;
-    let mut pools = PoolsSource::default();
-    // Only what selling SOL needs, three tick arrays deep.
-    pools.reach = Reach { ways: Ways::Selling(wrapped), arrays_per_way: Some(3) };
-    let venues = session.venues.iter().filter(|venue| venue.kind == VenueKind::Pool);
-    for (index, venue) in venues.enumerate() {
-        pools.set(index, Some(venue.id)).ok()?;
+/// The struct is the state: what it keeps from step to step.
+#[derive(Clone, Copy, Default)]
+pub struct Liquidator {
+    sol: VenueId,
+    usdc: VenueId,
+    pools: [Option<VenueId>; 2],
+}
+
+impl Strategy for Liquidator {
+    type Watch = Inputs;
+
+    fn start(&mut self, session: &Session) {
+        self.sol = session.venue("kamino:money-market:SOL").unwrap_or_default();
+        self.usdc = session.venue("kamino:money-market:USDC").unwrap_or_default();
+        let pools = session.venues.iter().filter(|venue| venue.kind == VenueKind::Pool);
+        for (slot, venue) in self.pools.iter_mut().zip(pools) {
+            *slot = Some(venue.id);
+        }
     }
-    Some(InputsSources {
-        sol,
-        usdc,
-        market: MarketSource::Of(sol),
-        obligations: MarketSource::Of(sol),
-        scope: sol,
-        upstream: sol,
-        pools,
-        wrapped: HoldingsSource { owner: None, mint: wrapped },
-    })
+
+    fn watch(&self, _session: &Session) -> InputsSources {
+        let wrapped = Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address");
+        let mut pools = PoolsSource::default();
+        // Only what selling SOL needs, three tick arrays deep.
+        pools.reach = Reach { ways: Ways::Selling(wrapped), arrays_per_way: Some(3) };
+        for (index, venue) in self.pools.iter().enumerate() {
+            pools.set(index, *venue).expect("two pools fit");
+        }
+        InputsSources {
+            sol: self.sol,
+            usdc: self.usdc,
+            market: MarketSource::Of(self.sol),
+            obligations: MarketSource::Of(self.sol),
+            scope: self.sol,
+            upstream: self.sol,
+            pools,
+            wrapped: HoldingsSource { owner: None, mint: wrapped },
+        }
+    }
+
+    fn step(&mut self, now: &Now, watched: &Inputs, _orders: &mut Orders) {
+        let (Ok(sol), Ok(obligations)) = (&watched.sol.value, &watched.obligations.value) else {
+            return; // A reading that failed says why: nothing to value this step.
+        };
+        log(&format!("step {}: SOL at ${} as Kamino last priced it, {} obligations", now.step, sol.price_sf >> 60, obligations.found.len()));
+        // Value the obligations at the upstream, and liquidate those under water (below).
+    }
 }
 ```
 
-A step's reads are bounded: at most 96 host calls and 600 accounts in all (`READ_CALLS_MAX`, `READ_ACCOUNTS_MAX`), each account read once a step and shared by every feed that reads it. A feed whose reads would go past the budget reads as `FeedError::OverBudget`, and the others are read all the same. A pool's tick arrays are most of a step's accounts: reach only as far as your sales go.
+A step's reads are bounded: at most 96 host calls and 600 accounts in all (`READ_CALLS_MAX`, `READ_ACCOUNTS_MAX`), each account read once a step and shared by every watch that reads it. A field whose reads would go past the budget reads as `FeedError::OverBudget`, and the others are read all the same. A pool's tick arrays are most of a step's accounts: reach only as far as your sales go.
 
-### The order sheet
+### Orders
 
-- `sheet.on(usdc_reserve).liquidate(obligation, sol_reserve, repay, min_received)`: repay `repay` (billionths of a USDC) of someone's obligation and take its SOL collateral at the bonus, at least `min_received` if given (the grader adds the refreshes Kamino needs).
-- `sheet.on(reserve).flash(amount)`: borrow `amount` of the reserve's asset for the atomic group being built, repaid with its fee after the group's last line. Outside a group it is refused.
-- `sheet.on(reserve).push_price()`: Scope's `refresh_price_list` of the reserve's pushed entries, at the head of the transaction.
-- `sheet.on(pool).swap(side, amount, limit)`: `Side::Ask` sells SOL for USDC; `amount` is `SwapAmount::Base(lots)` or `SwapAmount::Quote(atoms)`; `limit` is the worst average price, in billionths of a USDC a SOL, the swap accepts, or it fails.
-- `sheet.on(reserve).deposit`, `withdraw`, `borrow`, `repay`, as on Kamino.
-- **Atomic groups.** `sheet.atomic(Some(TxOptions { tip: Some(lamports), .. }), |route| { route.on(sol).push_price()?; route.on(usdc).flash(..)?; route.on(usdc).liquidate(..)?; route.on(pool).swap(..)?; Ok(()) })` makes the lines one transaction, sent with those options, that lands whole or not at all: a push, a flash borrow, a liquidation and a swap fit in one with the session's lookup table, which the grader compiles them with. A group holds at most eight lines and one flash loan. Inside a group a line that would be cut is refused, and so is the whole group: the sheet is then as it was before.
-- **The transaction layer.** Nothing you send lands on receipt. Sends go into a pool, and each slot a seeded block builder lands what reached its leader, in one order for every send, a bundle or a transaction, yours or a liquidator's: first by the slot it reached the leader in (what reached it earlier goes first, whatever a later send pays), then by what it pays the leader per compute unit it asks for (its priority fee, its tip on a Jito leader and half its base fee, over every unit its transactions request), then by the step it was sent in, then by a seeded coin. In this task the routes add no latency: every send made in one step's turns, yours and the liquidators' alike, reaches the next slot, where the one that pays the most per unit lands first. A bundle lands where its rank puts it, not at the top of the block; only a Jito leader takes one (on any other leader it waits). `TxOptions { tip: Some(lamports), .. }` sends a group (or, through `sheet.on(venue).tx(..)`, a line) as a Jito bundle with that tip, a second transaction behind it that asks for 1,000 compute units; `cu_price` sets a priority fee; `cu_limit` the units asked for (the simulation's, plus a margin, by default). A bundle that fails isn't landed and costs nothing; a transaction that fails on chain pays its fee. At most 64 of your sends may be pending at once. Fees and tips are paid in SOL from your wallet.
+- `orders.on(usdc_reserve).liquidate(obligation, sol_reserve, repay, min_received)`: repay `repay` (billionths of a USDC) of someone's obligation and take its SOL collateral at the bonus, at least `min_received` if given (the grader adds the refreshes Kamino needs).
+- `orders.on(reserve).flash(amount)`: borrow `amount` of the reserve's asset for the atomic group being built, repaid with its fee after the group's last line. Outside a group it is refused.
+- `orders.on(reserve).push_price()`: Scope's `refresh_price_list` of the reserve's pushed entries, at the head of the transaction.
+- `orders.on(pool).swap(side, amount, limit)`: `Side::Ask` sells SOL for USDC; `amount` is `SwapAmount::Base(size)` or `SwapAmount::Quote(money)`; `limit` is the worst average price, in billionths of a USDC a SOL, the swap accepts, or it fails.
+- `orders.on(reserve).deposit`, `withdraw`, `borrow`, `repay`, as on Kamino.
+- **Atomic groups.** `orders.atomic(Some(TxOptions { tip: Some(lamports), .. }), |route| { .. })` makes the lines the closure adds one transaction, sent with those options, that lands whole or not at all: a push, a flash borrow, a liquidation and a swap fit in one with the session's lookup table, which the grader compiles them with. A group holds at most eight lines and one flash loan. Inside a group a line that would be cut is refused, and a refused line refuses the whole group: the orders are then as they were before. Every order method returns a `Placed`, what will be sent or why nothing was: ignore it (the grader logs a refusal), read it with `refused()`, or `checked()` it for a `Result`. The reference's route, in `step`:
+
+```rust
+/// One liquidation as one transaction: a refused line refuses the group,
+/// and the orders are then as they were.
+#[allow(clippy::too_many_arguments)]
+fn liquidate(
+    orders: &mut Orders,
+    (sol, usdc, pool): (VenueId, VenueId, VenueId),
+    obligation: Address,
+    repay: Size,
+    sell: Size,
+    limit: Price,
+    tip: u64,
+) {
+    let tx = TxOptions { tip: Some(tip), ..TxOptions::default() };
+    let group = orders.atomic(Some(tx), |route| {
+        route.on(sol).push_price();
+        route.on(usdc).flash(repay);
+        route.on(usdc).liquidate(obligation, sol, repay, None);
+        route.on(pool).swap(Side::Ask, SwapAmount::Base(sell), limit);
+    });
+    if let Some(refusal) = group.refused() {
+        log(&format!("the group wasn't sent: {refusal}"));
+    }
+}
+```
+- **The transaction layer.** Nothing you send lands on receipt. Sends go into a pool, and each slot a seeded block builder lands what reached its leader, in one order for every send, a bundle or a transaction, yours or a liquidator's: first by the slot it reached the leader in (what reached it earlier goes first, whatever a later send pays), then by what it pays the leader per compute unit it asks for (its priority fee, its tip on a Jito leader and half its base fee, over every unit its transactions request), then by the step it was sent in, then by a seeded coin. In this task the routes add no latency: every send made in one step's turns, yours and the liquidators' alike, reaches the next slot, where the one that pays the most per unit lands first. A bundle lands where its rank puts it, not at the top of the block; only a Jito leader takes one (on any other leader it waits). `TxOptions { tip: Some(lamports), .. }` sends a group (or, through `orders.on(venue).tx(..)`, a line) as a Jito bundle with that tip, a second transaction behind it that asks for 1,000 compute units; `cu_price` sets a priority fee; `cu_limit` the units asked for (the simulation's, plus a margin, by default). A bundle that fails isn't landed and costs nothing; a transaction that fails on chain pays its fee. At most 64 of your sends may be pending at once. Fees and tips are paid in SOL from your wallet.
 
 Rules:
 
 - **No network, no files, no building.** The grader runs in a separate container with no network. It receives only `/app/bot`, minus any `target/` directory, and loads `bot.wasm` as it is: it does not build it. **It grades strategy components only**: an `/app/bot` without a `bot.wasm` can't be graded. Your strategy runs in a sandbox, with no files, no environment, no network and a clock that stands still: everything it knows comes through its session, the market and its feeds.
 - **Strategies have a budget**, counted in WebAssembly instructions: ten billion for any one call into the component (the session's start, each step, the end), and two billion a step for the whole session. A step's feed reads go through the grader's RPC, at most 256 calls a step (a batch of a hundred accounts is one), and memory may grow to 1 GiB. Past the instructions or the memory, the call traps; past the calls, a feed reads as unavailable. **A trap (a panic, or running out of instructions) ends your strategy** for the session. The world waits for your strategy however long it computes, so a session grades the same on any machine.
-- **Reads only.** Feeds read with the methods `mtx_kit::RPC_METHODS` lists (`getMultipleAccounts`, `getProgramAccounts`, `getTokenAccountsByOwner`, `getSignaturesForAddress`, `getTransaction` and a few more); nothing else reaches the chain. Your strategy trades only through its order sheet.
+- **Reads only.** Watches read with the methods `mtx_kit::RPC_METHODS` lists (`getMultipleAccounts`, `getProgramAccounts`, `getTokenAccountsByOwner`, `getSignaturesForAddress`, `getTransaction` and a few more); nothing else reaches the chain. Your strategy trades only through its orders.
 
 ### The mandate
 
@@ -148,7 +210,7 @@ The report also gives your return on capital, your per-session Sharpe ratio, you
 
 ## What's in your environment
 
-- `/app/bot`: a working strategy component that watches the market and never trades: fill in `decide` (and `init`), in `src/lib.rs`. `just build` (its `Justfile`) builds it for `wasm32-wasip2` into `bot.wasm`. **Run `just build` in `/app/bot` after every change.** The grader loads `bot.wasm` as it is.
-- `/opt/mtx/sdk/crates/kit`: the `mtx-kit` crate the starter uses, on `mtx-core` beside it (`crates/core`: the mandate, the turn protocol and the types they share). `Strategy`, `Session`, `Market`, `Sheet`, `feeds!`, the general feeds, `TxOptions` and `export!` are your strategy's interface (`mtx_kit::prelude`); a unit test calls `decide` on a `Market` it builds and a `Sheet::for_market`, without a chain. `mtx_kit::serde_json` parses JSON, `mtx_kit::Pubkey` encodes keys. The lending watches (`mtx_kit::decide::watch::lending`) decode Kamino's reserves, markets and obligations and Scope's prices; the pool watch (`mtx_kit::decide::watch::pools`) the session's Orca and Raydium pools, with the programs' exact quotes. Their sources are in the kit, beside their tests. Builds share a target directory (`$CARGO_TARGET_DIR`) where the SDK's dependencies are already compiled.
+- `/app/bot`: a working strategy component that watches the market and never trades: fill in `step` (and `start` and `watch`), in `src/lib.rs`. `just build` (its `Justfile`) builds it for `wasm32-wasip2` into `bot.wasm`. **Run `just build` in `/app/bot` after every change.** The grader loads `bot.wasm` as it is.
+- `/opt/mtx/sdk/crates/kit`: the `mtx-kit` crate the starter uses, on `mtx-core` beside it (`crates/core`: the mandate, the turn protocol and the types they share). `Strategy`, `Session`, `Now`, `Orders`, `watches!`, the general feeds, the units (`Size`, `Price`, `Money`), `TxOptions` and `export!` are your strategy's interface (`mtx_kit::prelude`); a unit test builds a `Snapshot`, reads the strategy's watch from a `FakeHost` through a `Reader`, and calls `step` with `snapshot.now()` and `Orders::for_snapshot`, without a chain. `mtx_kit::serde_json` parses JSON, `mtx_kit::Pubkey` encodes keys. The lending watches (`mtx_kit::decide::watch::lending`) decode Kamino's reserves, markets and obligations and Scope's prices; the pool watch (`mtx_kit::decide::watch::pools`) the session's Orca and Raydium pools, with the programs' exact quotes. Their sources are in the kit, beside their tests. Builds share a target directory (`$CARGO_TARGET_DIR`) where the SDK's dependencies are already compiled.
 - `mtx-practice`: grades `/app/bot` on the practice scenarios in `/opt/mtx/practice` by the same rules and settings as the hidden scenarios (scoring, each scenario against the reference's and the informed bot's PnL on it), and prints a JSON report: your `reward` (the score), the `scoring` block that explains it, and each session's PnL. Bot logs go to `/tmp/mtx-practice-logs/`. It runs three sessions at a time (`MTX_JOBS=1` for one).
 - `mtx`: the grader itself. `mtx grade --bot /app/bot --snapshot "$MTX_SNAPSHOT" FILE...` plays your bot on scenario files, as `mtx-practice` does for the practice set. There is no way to draw more scenarios from the family: the practice scenarios in `/opt/mtx/practice` are the only ones you have, so the bot has to learn what it can from them.

@@ -124,7 +124,7 @@ and the arbitrageur moves them back each step.
 - **The first move is a coin.** A set is stratified so half its sessions
   open with a falling leg and half with a rising one; later legs fall with
   a chance drawn per session (25 to 80%), memoryless.
-- **Uneven steps.** Price come 1 to 9 slots apart, each the leg's drift
+- **Uneven steps.** Ticks come 1 to 9 slots apart, each the leg's drift
   plus noise (log-normal, median 1.5 bp) and an occasional 20 to 65 bp
   jump; over 200 drawn sessions the tick size is p50 5.5 bp and p90 24 bp
   (mainnet's: 3.6 and 21).
