@@ -668,9 +668,9 @@ pub enum Unresolved {
         expected: VenueKind,
         found: VenueKind,
     },
-    /// The market's mark when the session started isn't reported: the host
-    /// reports it for the task's own market.
-    NoStartMark(String),
+    /// The market's mark or oracle when the session started isn't
+    /// reported: the host reports them for the task's own market.
+    NoStartPrice(String),
     /// The strategy's own reason, for a market it finds some other way
     /// (from the metadata, or a task variable).
     Other(String),
@@ -687,8 +687,8 @@ impl std::fmt::Display for Unresolved {
                 expected,
                 found,
             } => write!(f, "`{name}` is a {found:?} market, not a {expected:?}"),
-            Unresolved::NoStartMark(name) => {
-                write!(f, "the session reports no starting mark for `{name}`")
+            Unresolved::NoStartPrice(name) => {
+                write!(f, "the session reports no starting price for `{name}`")
             }
             Unresolved::Other(why) => f.write_str(why),
         }
@@ -732,7 +732,13 @@ impl VenueInfo {
     /// strategy that measures from where the session began.
     pub fn mark_at_start(&self) -> Result<Price, Unresolved> {
         self.start_mark
-            .ok_or_else(|| Unresolved::NoStartMark(self.name.clone()))
+            .ok_or_else(|| Unresolved::NoStartPrice(self.name.clone()))
+    }
+
+    /// Its oracle when the session started, or why there is none.
+    pub fn oracle_at_start(&self) -> Result<Price, Unresolved> {
+        self.start_oracle
+            .ok_or_else(|| Unresolved::NoStartPrice(self.name.clone()))
     }
 
     /// Size for a size written in base units (`sol.units(0.5)`), rounded
