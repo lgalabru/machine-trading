@@ -34,12 +34,17 @@
 use mtx_kit::{
     decide::watch::{
         lending::{self, LendingMarket, MarketSource, Obligation, Obligations, Reserve, ScopeFixedPrice},
-        pools::{Pool, Pools, PoolsSource, Way},
+        pools::{Pool, Pools, PoolsSource, Reach, Way, Ways},
     },
     prelude::*,
 };
 
 const WRAPPED_SOL: &str = "So11111111111111111111111111111111111111112";
+/// The tick arrays a sale reads ahead of the price: a liquidation seizes a
+/// few SOL to a few hundred, which crosses one or two of a deep pool's
+/// arrays. A larger sale isn't quoted at all, so it is never sent on a
+/// quote that missed a tick.
+const SALE_ARRAYS: u8 = 3;
 /// Kamino's fixed-point scale, 2^60.
 const SF: f64 = (1u64 << lending::SF_BITS) as f64;
 /// The most obligations it values in a step: a session has at most 32
@@ -271,9 +276,15 @@ fn start<M: Copy>(session: &Session, memory: M) -> State<M> {
     }
 }
 
-/// The kit's source for the session's pools, by place.
+/// The kit's source for the session's pools, by place: each read only the
+/// way that sells SOL, [`SALE_ARRAYS`] arrays deep, which is all a sale
+/// quotes.
 fn pools_source(pools: &[Option<VenueId>; POOLS_MAX]) -> PoolsSource {
     let mut source = PoolsSource::default();
+    source.reach = Reach {
+        ways: Ways::Selling(Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address")),
+        arrays_per_way: Some(SALE_ARRAYS),
+    };
     for (index, venue) in pools.iter().enumerate() {
         source.set(index, *venue).expect("POOLS_MAX is within the kit's pools");
     }
