@@ -114,14 +114,14 @@ impl Strategy for Informed {
         }
     }
 
-    fn step(&mut self, now: &Now, watched: &InformedWatch, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, watched: &InformedWatch, intents: &mut Intents) {
         // The task's market comes with the host's step: it is always read.
         let Ok(perp) = watched.perp.value.as_ref() else {
             return;
         };
         if let Some(positions) = self.positions {
             // A read that fails skips the rest of the step, as it always has.
-            if let Err(why) = self.trade(positions, now.slot, perp, watched, orders) {
+            if let Err(why) = self.trade(positions, now.slot, perp, watched, intents) {
                 log(&format!("slot {}: {why}", now.slot));
             }
         }
@@ -135,7 +135,11 @@ impl Strategy for Informed {
 impl Informed {
     /// Who to watch, the reopen and the market, from what the session told,
     /// and where their accounts are.
-    fn told(&mut self, session: &Session, spcx: &VenueInfo) -> Result<InformedSources, String> {
+    fn told(
+        &mut self,
+        session: &Session,
+        spcx: Listed<'_, PerpId>,
+    ) -> Result<InformedSources, String> {
         let regime = session
             .var("MTX_REGIME")
             .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
@@ -164,7 +168,7 @@ impl Informed {
 }
 
 /// The market, and no account yet.
-fn no_sources(spcx: VenueId) -> InformedSources {
+fn no_sources(spcx: PerpId) -> InformedSources {
     InformedSources {
         perp: spcx,
         traders: PhoenixSources::default(),
@@ -231,7 +235,7 @@ impl Informed {
         slot: u64,
         perp: &Perp,
         watched: &InformedWatch,
-        orders: &mut Orders,
+        intents: &mut Intents,
     ) -> Result<(), String> {
         let scale = self.scale;
         let (Some(bid), Some(ask)) = (perp.best_bid, perp.best_ask) else {
@@ -243,7 +247,7 @@ impl Informed {
         let start_mid = *self.start_mid.get_or_insert(mid);
         let held = base_units(&scale, perp.position);
         if self.account.step(usd(&scale, perp.mark_fine), held) {
-            trade_toward(orders, perp, &scale, held, 0.0, mid);
+            trade_toward(intents, perp, &scale, held, 0.0, mid);
             return Ok(());
         }
         let phase = self.clock.phase(slot);
@@ -259,7 +263,7 @@ impl Informed {
             self.target = position_for(expected, self.cap);
         }
         assert!(self.target.abs() <= self.cap);
-        trade_toward(orders, perp, &scale, held, self.target, mid);
+        trade_toward(intents, perp, &scale, held, self.target, mid);
         Ok(())
     }
 
