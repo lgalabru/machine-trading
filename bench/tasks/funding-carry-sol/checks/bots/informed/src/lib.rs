@@ -50,6 +50,8 @@ pub const PACE_SLOTS: u64 = 4;
 pub const REACH: f64 = 0.002;
 pub const MIN_ORDER: f64 = 0.5;
 const SLOT_SECONDS: f64 = 0.25;
+/// The market it trades, as the mandate's universe names it.
+pub const MARKET: &str = "phoenix:perp:SOL";
 
 /// The session's premium process, from `MTX_REGIME`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -192,7 +194,7 @@ fn trade_toward(
             Side::Ask => limit.ceil(),
         };
         // A refusal (no room under the cap) is a step with less to do.
-        let _ = orders.on(VenueId::OWN).take(side, size, limit);
+        let _ = orders.on(perp).take(side, size, limit);
         left -= qty.copysign(left);
     }
 }
@@ -226,8 +228,8 @@ mtx_kit::watches! {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Informed {
     scale: Scale,
-    /// `None` when the session didn't tell it, or its market is outside the
-    /// mandate: it then does nothing.
+    /// `None` when the session didn't tell it, or the mandate has no
+    /// allowance for its market: it then does nothing.
     process: Option<Process>,
     symbol: [u8; SYMBOL_BYTES_MAX],
     symbol_len: usize,
@@ -253,14 +255,14 @@ impl Informed {
 impl Strategy for Informed {
     type Watch = InformedWatch;
 
-    fn start(&mut self, session: &Session) {
-        let scale = session.scale;
-        let instrument = format!("phoenix:perp:{}", session.symbol);
+    fn start(&mut self, session: &Session) -> Result<InformedSources, Unresolved> {
+        let sol = session.perp(MARKET)?;
+        let scale = sol.scale;
         let allowance = session
             .mandate
             .universe
             .iter()
-            .find(|a| a.instrument.to_string() == instrument);
+            .find(|a| a.instrument.to_string() == sol.name);
         let process = match (
             session.var("MTX_REGIME").map(Process::from_regime),
             allowance,
@@ -268,7 +270,7 @@ impl Strategy for Informed {
             (Some(Ok(process)), Some(_)) => Some(process),
             _ => {
                 log(
-                    "not told the session's latent state (MTX_REGIME), or the market is outside the mandate",
+                    "not told the session's latent state (MTX_REGIME), or the market has no allowance in the mandate",
                 );
                 None
             }
@@ -278,10 +280,10 @@ impl Strategy for Informed {
             .and_then(|venue| venue.perp_asset_map().ok())
             .map(|key| Address(key.to_bytes()));
         let mut symbol = [0u8; SYMBOL_BYTES_MAX];
-        let symbol_len = session.symbol.len().min(SYMBOL_BYTES_MAX);
-        symbol[..symbol_len].copy_from_slice(&session.symbol.as_bytes()[..symbol_len]);
-        let session_cap = scale.base(session.limits.cap);
-        let session_drawdown = scale.quote(session.limits.drawdown_max);
+        let symbol_len = sol.symbol.len().min(SYMBOL_BYTES_MAX);
+        symbol[..symbol_len].copy_from_slice(&sol.symbol.as_bytes()[..symbol_len]);
+        let session_cap = scale.base(sol.cap);
+        let session_drawdown = scale.quote(session.drawdown_max);
         *self = Informed {
             scale,
             process: process.filter(|_| asset_map.is_some()),
@@ -301,17 +303,14 @@ impl Strategy for Informed {
             budget_bps: None,
             last_trade_slot: 0,
         };
-    }
-
-    fn watch(&self, _session: &Session) -> InformedSources {
-        InformedSources {
-            perp: VenueId::OWN,
+        Ok(InformedSources {
+            perp: sol.id,
             asset_map: Source::at(self.asset_map),
-        }
+        })
     }
 
     fn step(&mut self, now: &Now, watched: &InformedWatch, orders: &mut Orders) {
-        // The main market comes with the host's step: it is always read.
+        // The task's market comes with the host's step: it is always read.
         let Ok(perp) = watched.perp.value.as_ref() else {
             return;
         };

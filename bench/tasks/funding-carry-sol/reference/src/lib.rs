@@ -58,6 +58,8 @@ pub const CAP_SHARE: f64 = 0.6;
 pub const WARMUP_SLOTS: u64 = 40;
 /// The share of the drawdown limit past which it flattens.
 pub const STOP_SHARE: f64 = 0.6;
+/// The market it trades, as the mandate's universe names it.
+pub const MARKET: &str = "phoenix:perp:SOL";
 /// The market order it trades by, SOL, how often, and how far through the
 /// book it reaches.
 pub const SLICE: f64 = 5.0;
@@ -225,7 +227,7 @@ pub fn trade_toward(
             Side::Ask => limit.ceil(),
         };
         // A refusal (no room under the cap) is a step with less to do.
-        let _ = orders.on(VenueId::OWN).take(side, size, limit);
+        let _ = orders.on(perp).take(side, size, limit);
         left -= qty.copysign(left);
     }
 }
@@ -258,7 +260,7 @@ mtx_kit::watches! {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Carry {
     scale: Scale,
-    /// The session's market symbol, for the PerpAssetMap's entry.
+    /// The market's symbol, for the PerpAssetMap's entry.
     symbol: [u8; SYMBOL_BYTES_MAX],
     symbol_len: usize,
     /// Where the PerpAssetMap is.
@@ -274,9 +276,9 @@ pub struct Carry {
     last_slot: u64,
     last_trade_slot: u64,
     stopped: bool,
-    /// Whether the session is one it can trade: its market in the mandate
-    /// and the venue's metadata readable. Otherwise it watches and does
-    /// nothing.
+    /// Whether the session is one it can trade: its market allowed by the
+    /// mandate and the venue's metadata readable. Otherwise it watches and
+    /// does nothing.
     ready: bool,
 }
 
@@ -289,23 +291,23 @@ impl Carry {
 impl Strategy for Carry {
     type Watch = CarryWatch;
 
-    fn start(&mut self, session: &Session) {
-        let scale = session.scale;
-        let instrument = format!("phoenix:perp:{}", session.symbol);
+    fn start(&mut self, session: &Session) -> Result<CarrySources, Unresolved> {
+        let sol = session.perp(MARKET)?;
+        let scale = sol.scale;
         let allowance = session
             .mandate
             .universe
             .iter()
-            .find(|a| a.instrument.to_string() == instrument);
+            .find(|a| a.instrument.to_string() == sol.name);
         let asset_map = PhoenixVenue::from_json(&session.metadata)
             .ok()
             .and_then(|venue| venue.perp_asset_map().ok())
             .map(|key| Address(key.to_bytes()));
         let mut symbol = [0u8; SYMBOL_BYTES_MAX];
-        let symbol_len = session.symbol.len().min(SYMBOL_BYTES_MAX);
-        symbol[..symbol_len].copy_from_slice(&session.symbol.as_bytes()[..symbol_len]);
-        let session_cap = scale.base(session.limits.cap);
-        let session_drawdown = scale.quote(session.limits.drawdown_max);
+        let symbol_len = sol.symbol.len().min(SYMBOL_BYTES_MAX);
+        symbol[..symbol_len].copy_from_slice(&sol.symbol.as_bytes()[..symbol_len]);
+        let session_cap = scale.base(sol.cap);
+        let session_drawdown = scale.quote(session.drawdown_max);
         let ready = allowance.is_some() && asset_map.is_some();
         if !ready {
             log("the session's market is outside the mandate, or its metadata is unreadable");
@@ -331,17 +333,14 @@ impl Strategy for Carry {
             stopped: false,
             ready,
         };
-    }
-
-    fn watch(&self, _session: &Session) -> CarrySources {
-        CarrySources {
-            perp: VenueId::OWN,
+        Ok(CarrySources {
+            perp: sol.id,
             asset_map: Source::at(self.asset_map),
-        }
+        })
     }
 
     fn step(&mut self, now: &Now, watched: &CarryWatch, orders: &mut Orders) {
-        // The main market comes with the host's step: it is always read.
+        // The task's market comes with the host's step: it is always read.
         let Ok(perp) = watched.perp.value.as_ref() else {
             return;
         };
@@ -457,7 +456,8 @@ mod tests {
         let scale = scale();
         let fine = scale.fine_price(index).unwrap();
         Perp {
-            venue: VenueId::OWN,
+            // The snapshot's own market, first.
+            venue: VenueId::new(0).unwrap(),
             mark: fine.floor(),
             oracle: fine.floor(),
             index: fine.floor(),
