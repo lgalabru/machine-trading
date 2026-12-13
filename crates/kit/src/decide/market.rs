@@ -565,6 +565,14 @@ pub enum SendState {
     Expired,
 }
 
+impl Trigger {
+    /// Whether it traded on `market`: `now.trigger` on one of the pools a
+    /// strategy watches (`trigger.is_on(pool.venue)`).
+    pub fn is_on(&self, market: impl Into<VenueId>) -> bool {
+        self.venue == Some(market.into())
+    }
+}
+
 impl SendState {
     pub fn landed(&self) -> bool {
         matches!(self, SendState::Landed(_))
