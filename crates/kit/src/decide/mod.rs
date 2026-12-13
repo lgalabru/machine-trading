@@ -1,70 +1,50 @@
-//! The strategy interface, built to be proved: [`Strategy`]. Exact units, plain values, a
-//! pure step, and a sheet that keeps the mandate as each line is added
-//! (`docs/rfd/0009-proving-strategy-invariants.md`).
+//! The strategy interface: a [`Strategy`] is a struct that watches the
+//! venues it trades and fills in the step's [`Orders`].
 //!
 //! ```
-//! use mtx_kit::decide::*;
+//! use mtx_kit::prelude::*;
 //!
-//! /// Buys a dip of `dip` below the highest mark seen, sells back at it.
-//! struct FadeTheDip {
-//!     dip: Bps,
-//!     pace: Pace,
+//! /// Buys a 1% dip below where the session started, sells the recovery.
+//! #[derive(Clone, Copy, Default)]
+//! struct BuyTheDip {
+//!     start: Price,
 //! }
 //!
-//! #[derive(Clone, Copy)]
-//! struct Peak(Ticks);
+//! impl Strategy for BuyTheDip {
+//!     // What it watches: the session's main market, a perp.
+//!     type Watch = Perp;
 //!
-//! impl Invariant for Peak {}
-//!
-//! impl Strategy for FadeTheDip {
-//!     type State = Peak;
-//!     type Feeds = ();
-//!
-//!     fn init(&self, _session: &Session) -> (Peak, ()) {
-//!         (Peak(Ticks::ZERO), ())
+//!     fn start(&mut self, session: &Session) {
+//!         self.start = session.start_mark;
 //!     }
 //!
-//!     fn decide(&self, peak: &Peak, market: &Market, _feeds: &(), sheet: &mut Sheet) -> Peak {
-//!         let mark = market.prices.mark;
-//!         let peak = Peak(peak.0.max(mark));
-//!         let cap = SignedLots::new(market.limits.cap.get() as i64).expect("a cap is in range");
-//!         // A refusal (already there, no room) is a step with nothing to do.
-//!         if mark <= peak.0.down_by_ceil(self.dip) {
-//!             let _ = sheet.target(cap, self.pace);
-//!         } else if mark >= peak.0 {
-//!             let _ = sheet.target(SignedLots::ZERO, self.pace);
+//!     fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+//!         if perp.flat() && perp.mark.below(self.start, pct(1)) {
+//!             orders.target(perp.cap.half());
+//!         } else if perp.long() && perp.mark >= self.start {
+//!             orders.target(Position::FLAT);
 //!         }
-//!         peak
 //!     }
 //! }
 //!
-//! // The hosts drive it: a component exports it with `mtx_kit::export!(FadeTheDip)`.
-//! let scale = Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap();
-//! let pace = Pace {
-//!     per_step_max: Lots::new(5_000).unwrap(),
-//!     min_trade: Lots::new(1).unwrap(),
-//!     slippage: Bps::new(50).unwrap(),
-//!     ..Pace::default()
-//! };
-//! let mut driver = Driver::with_scale(FadeTheDip { dip: Bps::new(300).unwrap(), pace }, scale);
+//! // In a bot crate (the kit's `component` feature): mtx_kit::export!(BuyTheDip);
 //! ```
 //!
-//! - **Exact units** ([`units`]): [`Lots`], [`SignedLots`], [`Ticks`],
-//!   [`QuoteAtoms`], [`Bps`], each bounded and a type of its own. Floats
-//!   stay at the edge ([`Scale`]), which rounds toward the mandate.
-//! - **Plain values**: [`Market`] and [`Sheet`] are small `Copy` structs
-//!   with no heap, so Kani ranges over every one of them.
-//! - **Feeds** ([`feeds!`](crate::feeds)): what a strategy reads beyond the
-//!   market, declared once in [`Strategy::init`] and read for every step
-//!   in one batch, typed by field.
-//! - **A pure step**: [`Strategy::decide`] reads the state and the market and
-//!   returns the next state; parameters live in `&self` and don't change.
-//!   It can't fail: a line the sheet refuses is a step with less to do.
-//! - **A sheet that keeps the mandate**: each line is cut to the cap (and a
-//!   reduce-only one to flat) as it is added, and what the method returns
-//!   is what will be sent.
-//! - **An invariant on the state** ([`Invariant`]): checked after every
-//!   step, and what an inductive proof assumes and proves.
+//! - **The struct is the state.** The host keeps it between steps, copies it
+//!   in, and keeps what `step` leaves: a plain value, so a session replays
+//!   exactly and a proof ranges over it.
+//! - **Everything about a venue is watched.** `type Watch` names what the
+//!   strategy reads: a [`Perp`], any [`Venue`], a pool, a lending reserve, a
+//!   market's traders, or several in a [`watches!`](crate::watches) struct.
+//!   The kit reads it before each step, with every follow-up read it needs.
+//! - **Exact units.** [`Size`] and [`Position`] in the venue's lots, [`Price`]
+//!   in its ticks, [`Money`] in the quote asset's smallest unit: whole
+//!   numbers, never floats, printed in human units ([`Perp::show_price`]).
+//! - **Orders keep the mandate.** Each line is cut to its venue's cap as it
+//!   is added; what a method returns is what will be sent, and a refused line
+//!   is logged ([`Placed`]).
+//!
+//! [`watches!`]: crate::watches
 
 mod edge;
 mod feeds;
@@ -83,111 +63,77 @@ mod proofs;
 pub use edge::{EdgeError, Rounding, Scale};
 pub use feeds::{
     Accounts, AccountsSource, Address, AddressSource, BATCH_ACCOUNTS_MAX, ChainAccount, ChainClock,
-    Decode, FEEDS_MAX, FILTER_BYTES_MAX, FILTERS_MAX, FakeHost, Feed, FeedError, Feeds, Filter,
-    Holdings, HoldingsSource, Host, LIST_ACCOUNTS_MAX, ProgramQuery, RAW_BYTES_MAX,
-    READ_ACCOUNTS_MAX, READ_CALLS_MAX, RawAccount, Reader, Reading, Scan, ScanSource,
-    SignatureInfo, Signatures, Signers, Source, TRANSACTION_KEYS_MAX, TokenBalance,
-    TransactionInfo,
+    Decode, FEEDS_MAX, FILTER_BYTES_MAX, FILTERS_MAX, FakeHost, Feed, FeedError, Filter, Holdings,
+    HoldingsSource, Host, LIST_ACCOUNTS_MAX, ProgramQuery, RAW_BYTES_MAX, READ_ACCOUNTS_MAX,
+    READ_CALLS_MAX, RawAccount, Reader, Reading, Scan, ScanSource, SignatureInfo, Signatures,
+    Signers, Source, TRANSACTION_KEYS_MAX, TokenBalance, TransactionInfo, Watch,
 };
 pub use market::{
     Account, Book, Clock, DEPTH_MAX, FILLS_MAX, Fees, Fill, LIQUIDITY_MAX, LendingPosition, Level,
-    Limits, LiquidityPosition, Market, ORDERS_MAX, OpenOrder, PENDING_MAX, PriceRange, Prices,
+    Limits, LiquidityPosition, Now, ORDERS_MAX, OpenOrder, PENDING_MAX, PriceRange, Prices,
     REASON_BYTES_MAX, RFQS_MAX, Reason, Rfq, RfqId, Role, SENDS_MAX, SendSource, SendState,
-    SendStatus, Session, Signature, TAPE_MAX, Trade, Trigger, VENUES_MAX, VenueId, VenueInfo,
-    VenueKind, VenueView,
+    SendStatus, Session, Signature, Snapshot, TAPE_MAX, Trade, Trigger, VENUES_MAX, VenueId,
+    VenueInfo, VenueKind, VenueView,
 };
 pub use raw::{
     Bytes, Full, List, RAW_ACCOUNTS_MAX, RAW_DATA_MAX, RAW_FRESH_SIGNERS_MAX, RAW_INSTRUCTIONS_MAX,
     RAW_MAX, RawDerivation, RawInstruction, RawKey, RawMeta, RawSeed, RawTransaction,
 };
 pub use sheet::{
-    ATOMIC_LINES_MAX, Draft, LINES_MAX, Line, LineOptions, LiquidityShape, Order, Pace, Refusal,
-    Sheet, SwapAmount, TimeInForce,
+    ATOMIC_LINES_MAX, Attempt, Draft, GroupEnd, LINES_MAX, Line, LineOptions, LiquidityShape,
+    Order, Orders, Pace, Placed, Refusal, SwapAmount, TimeInForce,
 };
 pub use units::{
-    Bps, Fraction, Lots, OutOfRange, PreciseTicks, QuoteAtoms, SignedLots, SignedQuoteAtoms, Ticks,
-    TokenAtoms,
+    Bps, FinePrice, Fraction, Money, OutOfRange, Pnl, Position, Price, Size, TokenAmount, bps, pct,
 };
+pub use watch::venue::{Perp, Venue};
 pub use window::Window;
 
-use crate::{BotResult, Orders};
+use crate::{BotResult, Orders as HostOrders};
 pub use crate::{Route, Side, TxOptions};
 
-/// What must hold of a strategy's state between steps. The default says
-/// nothing; a strategy that keeps a moving average, a window or a counter
-/// says what bounds it, and a proof can then start from any state that
-/// holds rather than only from the first.
-pub trait Invariant {
+/// A trading strategy: a struct that is its own state.
+pub trait Strategy: Copy {
+    /// What it watches: [`Perp`] for one perp, [`Venue`] for any venue, a
+    /// pool or lending watch from [`watch`], several in a
+    /// [`watches!`](crate::watches) struct, or `()`.
+    type Watch: Watch;
+
+    /// Where its watch is: by default the session's main market. A
+    /// `watches!` struct names each of its sources here.
+    fn watch(&self, session: &Session) -> <Self::Watch as Watch>::Sources {
+        <Self::Watch as Watch>::main(session)
+            .expect("a strategy that watches several things says where in `watch`")
+    }
+
+    /// Once, before the first step.
+    fn start(&mut self, session: &Session) {
+        let _ = session;
+    }
+
+    /// Every step: read what it watches, fill in the orders, change what it
+    /// keeps.
+    fn step(&mut self, now: &Now, watched: &Self::Watch, orders: &mut Orders);
+
+    /// After the last step: the last step's `Now`, if there was one.
+    fn end(&mut self, last: Option<&Now>) {
+        let _ = last;
+    }
+
+    /// What must hold of the struct between steps: a moving average stays
+    /// finite, a window stays within its capacity. Checked after every step;
+    /// what a proof of one step assumes and proves.
     fn holds(&self) -> bool {
         true
     }
 }
 
-/// Values with nothing more to hold than their type already does.
-macro_rules! holds_by_type {
-    ($($type:ty),*) => { $(impl Invariant for $type {})* };
-}
-
-holds_by_type!(
-    (),
-    bool,
-    u8,
-    u16,
-    u32,
-    u64,
-    i64,
-    Lots,
-    SignedLots,
-    Ticks,
-    QuoteAtoms,
-    SignedQuoteAtoms,
-    TokenAtoms,
-    Bps
-);
-
-impl<T: Invariant> Invariant for Option<T> {
-    fn holds(&self) -> bool {
-        self.as_ref().is_none_or(Invariant::holds)
-    }
-}
-
-/// A trading strategy: a pure function of its state, the market and its
-/// feeds, which fills in the step's sheet and returns its next state.
-pub trait Strategy {
-    /// Everything the strategy carries from one step to the next: fixed
-    /// size, no heap.
-    type State: Copy + Invariant;
-
-    /// What it reads beyond the market ([`feeds!`](crate::feeds)); `()` for
-    /// nothing.
-    type Feeds: Feeds;
-
-    /// The state before the first step, and where each feed comes from.
-    fn init(&self, session: &Session) -> (Self::State, <Self::Feeds as Feeds>::Sources);
-
-    /// After the last step, when the session is over: the last market, if
-    /// there was one, to report on. Nothing is sent any more.
-    fn end(&self, state: &Self::State, last: Option<&Market>) {
-        let _ = (state, last);
-    }
-
-    /// Decide from the market and the feeds as they are now: fill in the
-    /// sheet, and return the state for the next step.
-    fn decide(
-        &self,
-        state: &Self::State,
-        market: &Market,
-        feeds: &Self::Feeds,
-        sheet: &mut Sheet,
-    ) -> Self::State;
-}
-
 /// A [`Strategy`] in a host's session: the host's market is converted to
-/// exact units at each step, the feeds are read in one batch, the strategy
-/// decides, and its sheet becomes the host's orders.
+/// exact units at each step, the watch is read, the strategy steps, and its
+/// orders become the host's.
 pub struct Driver<S: Strategy> {
     strategy: S,
-    /// The own market's units, if given rather than read from the session.
+    /// The main market's units, if given rather than read from the session.
     scale: Option<Scale>,
     started: Option<Started<S>>,
 }
@@ -195,10 +141,9 @@ pub struct Driver<S: Strategy> {
 /// What a session that started carries.
 struct Started<S: Strategy> {
     edge: host::Edge,
-    /// The session as `init` saw it: what feeds resolve venues against.
+    /// The session as `start` saw it: what watches resolve venues against.
     session: Session,
-    state: S::State,
-    sources: <S::Feeds as Feeds>::Sources,
+    sources: <S::Watch as Watch>::Sources,
 }
 
 impl<S: Strategy> Driver<S> {
@@ -213,7 +158,7 @@ impl<S: Strategy> Driver<S> {
         }
     }
 
-    /// `strategy`, with the own market in the units given.
+    /// `strategy`, with the main market in the units given.
     pub fn with_scale(strategy: S, scale: Scale) -> Self {
         Driver {
             strategy,
@@ -222,13 +167,66 @@ impl<S: Strategy> Driver<S> {
         }
     }
 
-    /// The state after the last step, if the session started.
-    pub fn state(&self) -> Option<&S::State> {
-        self.started.as_ref().map(|started| &started.state)
-    }
-
+    /// The strategy as the last step left it.
     pub fn strategy(&self) -> &S {
         &self.strategy
+    }
+
+    /// Once, before the first step: the session in exact units, the
+    /// strategy's start, and where its watch is.
+    pub fn start(&mut self, session: &crate::Session) -> BotResult {
+        let (edge, session) = host::Edge::session(session, self.scale)?;
+        let mut strategy = self.strategy;
+        strategy.start(&session);
+        assert!(
+            strategy.holds(),
+            "a strategy keeps what must hold from its start"
+        );
+        let sources = strategy.watch(&session);
+        self.strategy = strategy;
+        self.started = Some(Started {
+            edge,
+            session,
+            sources,
+        });
+        Ok(())
+    }
+
+    /// Every step: the host's market in, the host's orders out. A market
+    /// with no exact units (a price that isn't a number) or a watch that
+    /// can't be read skips the step, as any step error does.
+    pub fn step(&mut self, market: &crate::Market, orders: &mut HostOrders) -> BotResult {
+        let started = self
+            .started
+            .as_ref()
+            .ok_or("a step before the session started")?;
+        let (snapshot, names) = started.edge.market(market)?;
+        let mut host = rpc::RpcHost;
+        let mut reader =
+            Reader::new(&mut host, &started.session, snapshot.clock.slot).with_snapshot(&snapshot);
+        let watched = <S::Watch as Watch>::read(&started.sources, &mut reader)
+            .map_err(|why| format!("the strategy's watch wasn't read: {why}"))?;
+        let mut sheet = Orders::for_snapshot(&snapshot);
+        let mut strategy = self.strategy;
+        strategy.step(&snapshot.now(), &watched, &mut sheet);
+        assert!(
+            strategy.holds(),
+            "a strategy keeps what must hold after every step"
+        );
+        self.strategy = strategy;
+        started.edge.write(&sheet, &names, orders);
+        Ok(())
+    }
+
+    /// After the last step.
+    pub fn end(&mut self, last: Option<&crate::Market>) {
+        let Some(started) = self.started.as_ref() else {
+            return;
+        };
+        let now = last
+            .and_then(|market| started.edge.market(market).ok())
+            .map(|(snapshot, _)| snapshot.now());
+        self.strategy.end(now.as_ref());
     }
 }
 
@@ -239,70 +237,13 @@ impl<S: Strategy + Default> Default for Driver<S> {
     }
 }
 
-/// What a host calls: the component (`export!`), the run loop (`run`) and
-/// tests ([`step_offline`]).
-impl<S: Strategy> Driver<S> {
-    /// Once, before the first step: the session in exact units, and the
-    /// strategy's first state and sources.
-    pub fn start(&mut self, session: &crate::Session) -> BotResult {
-        let (edge, session) = host::Edge::session(session, self.scale)?;
-        let (state, sources) = self.strategy.init(&session);
-        assert!(
-            state.holds(),
-            "a strategy's first state keeps its invariant"
-        );
-        self.started = Some(Started {
-            edge,
-            session,
-            state,
-            sources,
-        });
-        Ok(())
-    }
-
-    /// The strategy's end, with the last market in exact units if it
-    /// converts; a last market that doesn't is no market to report on.
-    pub fn end(&mut self, last: Option<&crate::Market>) {
-        let Some(started) = self.started.as_ref() else {
-            return;
-        };
-        let last = last
-            .and_then(|market| started.edge.market(market).ok())
-            .map(|(market, _)| market);
-        self.strategy.end(&started.state, last.as_ref());
-    }
-
-    /// A market with no exact units (a price that isn't a number, a cap out
-    /// of range) skips the step, as any step error does. A failed read of
-    /// the feeds doesn't: each feed says so, and the strategy decides.
-    pub fn step(&mut self, market: &crate::Market, orders: &mut Orders) -> BotResult {
-        let started = self
-            .started
-            .as_ref()
-            .ok_or("a step before the session started")?;
-        let (market, names) = started.edge.market(market)?;
-        let mut host = rpc::RpcHost;
-        let mut reader = Reader::new(&mut host, &started.session, market.clock.slot);
-        let feeds = S::Feeds::read(&started.sources, &mut reader);
-        let mut sheet = Sheet::for_market(&market);
-        let next = self
-            .strategy
-            .decide(&started.state, &market, &feeds, &mut sheet);
-        assert!(next.holds(), "a strategy's state keeps its invariant");
-        let started = self.started.as_mut().expect("started above");
-        started.state = next;
-        started.edge.write(&sheet, &names, orders);
-        Ok(())
-    }
-}
-
 /// Call a strategy's step on a host market you built, without a chain, and
-/// return what it put on the sheet as the host's intents: for tests.
+/// return what it sent as the host's intents: for tests.
 pub fn step_offline<S: Strategy>(
     driver: &mut Driver<S>,
     market: &crate::Market,
 ) -> BotResult<Vec<crate::Intent>> {
-    let mut orders = Orders::new();
+    let mut orders = HostOrders::new();
     driver.step(market, &mut orders)?;
     Ok(orders.into_intents())
 }

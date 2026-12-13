@@ -17,7 +17,7 @@
 
 use crate::decide::{
     Address, Bps, Bytes, ChainAccount, FILTER_BYTES_MAX, FILTERS_MAX, Feed, FeedError, Filter,
-    Lots, ProgramQuery, Reader, Ticks, VenueId, VenueKind, Window, units::BPS_MAX,
+    Price, ProgramQuery, Reader, Size, VenueId, VenueKind, Window, units::BPS_MAX,
 };
 
 /// Kamino Lend, `KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD`.
@@ -161,18 +161,18 @@ impl ScopeChain {
 
 impl Reserve {
     /// `atoms` of the reserve's mint in lots, exactly.
-    pub fn lots(&self, atoms: u64) -> Result<Lots, FeedError> {
+    pub fn lots(&self, atoms: u64) -> Result<Size, FeedError> {
         let factor = 10u64.pow(LOT_DECIMALS - u32::from(self.decimals));
         let lots = atoms.checked_mul(factor).ok_or(FeedError::Undecodable)?;
-        Lots::new(lots).map_err(|_| FeedError::Undecodable)
+        Size::new(lots).map_err(|_| FeedError::Undecodable)
     }
 
     /// Its price in the pools' ticks (a billionth of a dollar), rounded
     /// down: what a liquidator values collateral at, never above the
     /// reserve's own.
-    pub fn price_ticks_floor(&self) -> Option<Ticks> {
+    pub fn price_ticks_floor(&self) -> Option<Price> {
         let ticks = self.price_sf.checked_mul(1_000_000_000)? >> SF_BITS;
-        Ticks::new(u64::try_from(ticks).ok()?).ok()
+        Price::new(u64::try_from(ticks).ok()?).ok()
     }
 
     /// The liquidity the collateral is a claim on, in 2^60ths of atoms: what
@@ -487,11 +487,11 @@ pub struct ScopeValue {
 impl ScopeValue {
     /// In the pools' ticks (a billionth of a dollar), rounded down; `None`
     /// past their range or for an exponent no price has.
-    pub fn ticks_floor(&self) -> Option<Ticks> {
+    pub fn ticks_floor(&self) -> Option<Price> {
         let exponent = u32::try_from(self.exponent).ok().filter(|e| *e <= 38)?;
         let scaled =
             u128::from(self.value).checked_mul(1_000_000_000)? / 10u128.checked_pow(exponent)?;
-        Ticks::new(u64::try_from(scaled).ok()?).ok()
+        Price::new(u64::try_from(scaled).ok()?).ok()
     }
 }
 
@@ -780,8 +780,8 @@ pub mod fake {
             end_slot: 1,
             reports: crate::Reports::default(),
             symbol: String::new(),
-            start_mark: crate::decide::Ticks::ZERO,
-            start_oracle: crate::decide::Ticks::ZERO,
+            start_mark: crate::decide::Price::ZERO,
+            start_oracle: crate::decide::Price::ZERO,
             limits: crate::decide::Limits::default(),
             seed: 0,
             scale: crate::decide::Scale::POOL,
@@ -827,7 +827,7 @@ mod tests {
             address,
             tradable: true,
             scale: Scale::POOL,
-            cap: Lots::MAX,
+            cap: Size::MAX,
         }
     }
 

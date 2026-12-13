@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use super::{Address, Feed, FeedError, RAW_BYTES_MAX, Reading};
 use crate::decide::{
-    market::{Session, Signature},
+    market::{Session, Signature, Snapshot},
     window::Window,
 };
 
@@ -79,6 +79,10 @@ pub trait Host {
 pub struct Reader<'a> {
     host: &'a mut dyn Host,
     session: &'a Session,
+    /// What the host already read for this step: the venues' views, which
+    /// [`Venue`](crate::decide::watch::venue::Venue) and
+    /// [`Perp`](crate::decide::watch::venue::Perp) read without a call.
+    snapshot: Option<&'a Snapshot>,
     /// The step's slot: what a reading is dated by when it read no account.
     slot: u64,
     calls_left: u32,
@@ -93,12 +97,24 @@ impl<'a> Reader<'a> {
         Reader {
             host,
             session,
+            snapshot: None,
             slot,
             calls_left: READ_CALLS_MAX,
             accounts_left: READ_ACCOUNTS_MAX,
             cache: BTreeMap::new(),
             oldest: None,
         }
+    }
+
+    /// A reader that also sees what the host read for this step.
+    pub fn with_snapshot(mut self, snapshot: &'a Snapshot) -> Reader<'a> {
+        self.snapshot = Some(snapshot);
+        self
+    }
+
+    /// What the host read for this step, if the reader was given it.
+    pub fn snapshot(&self) -> Option<&'a Snapshot> {
+        self.snapshot
     }
 
     /// The step's slot: what an order's expiry is measured against.

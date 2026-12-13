@@ -7,16 +7,22 @@
 //! # #[cfg(feature = "venue")] {
 //! use mtx_kit::{decide::watch::phoenix::PhoenixTraders, prelude::*};
 //!
-//! mtx_kit::feeds! {
-//!     pub struct Inputs, sources InputsSources {
-//!         traders: PhoenixTraders<32>,
-//!     }
-//! }
+//! // Watch the main market's recent traders.
+//! #[derive(Clone, Copy, Default)]
+//! struct Follow;
 //!
-//! // In decide: who traded since the last few slots, and the biggest of them.
-//! fn biggest_recent(inputs: &Inputs, slot: u64) -> Option<SignedLots> {
-//!     let traders = inputs.traders.fresh_ref(slot, 4).ok()?;
-//!     traders.since(slot.saturating_sub(150)).filter_map(|t| t.position).map(|p| p.size).max_by_key(|s| s.magnitude())
+//! impl Strategy for Follow {
+//!     type Watch = PhoenixTraders<32>;
+//!
+//!     fn step(&mut self, now: &Now, traders: &PhoenixTraders<32>, _orders: &mut Orders) {
+//!         // Who traded in the last 150 slots, and the biggest of them.
+//!         let biggest = traders
+//!             .since(now.slot.saturating_sub(150))
+//!             .filter_map(|trader| trader.position)
+//!             .map(|position| position.size)
+//!             .max_by_key(|size| size.magnitude());
+//!         log(&format!("biggest recent position: {biggest:?}"));
+//!     }
 //! }
 //! # }
 //! ```
@@ -60,7 +66,7 @@ mod traders {
     use super::venue_address_and_symbol;
     use crate::{
         decide::{
-            Address, Feed, FeedError, Reader, SignedLots, Ticks, VenueId, feeds::TransactionInfo,
+            Address, Feed, FeedError, Position, Price, Reader, VenueId, feeds::TransactionInfo,
             window::Window,
         },
         venue::ActiveTraders,
@@ -96,9 +102,9 @@ mod traders {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct TraderPosition {
         /// Positive is long.
-        pub size: SignedLots,
+        pub size: Position,
         /// Phoenix's own entry, rounded down to a tick; `None` when flat.
-        pub entry: Option<Ticks>,
+        pub entry: Option<Price>,
         pub source: PositionSource,
     }
 
@@ -388,14 +394,14 @@ mod traders {
         tick_size: u64,
         source: PositionSource,
     ) -> TraderPosition {
-        let size = SignedLots::new(base_lots).unwrap_or(if base_lots < 0 {
-            SignedLots::short(crate::decide::Lots::MAX)
+        let size = Position::new(base_lots).unwrap_or(if base_lots < 0 {
+            Position::short(crate::decide::Size::MAX)
         } else {
-            SignedLots::long(crate::decide::Lots::MAX)
+            Position::long(crate::decide::Size::MAX)
         });
         let entry = (base_lots != 0 && tick_size > 0).then(|| {
             let per_lot = quote_lots.unsigned_abs() / base_lots.unsigned_abs();
-            Ticks::new(per_lot / tick_size).unwrap_or(Ticks::MAX)
+            Price::new(per_lot / tick_size).unwrap_or(Price::MAX)
         });
         TraderPosition {
             size,
@@ -430,8 +436,8 @@ mod spot {
     use crate::{
         core::{OrderBook, PriceLevel},
         decide::{
-            Address, ChainClock, Decode, Feed, FeedError, Level, Lots, Reader, Rounding, Scale,
-            Ticks, VenueId, window::Window,
+            Address, ChainClock, Decode, Feed, FeedError, Level, Price, Reader, Rounding, Scale,
+            Size, VenueId, window::Window,
         },
         protocols::{
             openbook::v2::{self as openbook, MarketAccount, OpenBookV2Market, book_side_orders},
@@ -451,8 +457,8 @@ mod spot {
         pub bids: Window<Level, SPOT_LEVELS_MAX>,
         pub asks: Window<Level, SPOT_LEVELS_MAX>,
         /// The market's smallest size and price step.
-        pub lot: Lots,
-        pub tick: Ticks,
+        pub lot: Size,
+        pub tick: Price,
     }
 
     /// The program the book belongs to, read from its account's owner.

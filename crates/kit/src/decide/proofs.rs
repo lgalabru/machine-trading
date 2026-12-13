@@ -19,41 +19,41 @@ const OPERATIONS_MAX: usize = 3;
 enum Operation {
     Take {
         side: Side,
-        size: Lots,
-        limit: Ticks,
+        size: Size,
+        limit: Price,
         reduce_only: bool,
     },
     Rest {
         side: Side,
-        price: Ticks,
-        size: Lots,
+        price: Price,
+        size: Size,
         ioc: bool,
     },
     Quote {
-        bid: Ticks,
-        ask: Ticks,
-        size: Lots,
+        bid: Price,
+        ask: Price,
+        size: Size,
     },
     CancelAll,
     Swap {
         side: Side,
-        size: Lots,
-        limit: Ticks,
+        size: Size,
+        limit: Price,
     },
 }
 
 /// Any own market: the clock, prices, account and limits symbolic.
-fn any_market() -> Market {
-    Market {
+fn any_market() -> Snapshot {
+    Snapshot {
         clock: kani::any(),
         prices: kani::any(),
         account: kani::any(),
         limits: kani::any(),
-        ..Market::default()
+        ..Snapshot::default()
     }
 }
 
-fn apply(sheet: &mut Sheet, operation: Operation) {
+fn apply(sheet: &mut Orders, operation: Operation) {
     let before = *sheet;
     let own = VenueId::OWN;
     let refused = match operation {
@@ -69,10 +69,10 @@ fn apply(sheet: &mut Sheet, operation: Operation) {
                 sheet.on(own)
             };
             let sent = draft.take(side, size, limit);
-            if let Ok(sent) = sent {
+            if let Ok(sent) = sent.checked() {
                 assert!(sent <= size, "a take is cut, never grown");
             }
-            sent.is_err()
+            sent.refused().is_some()
         }
         Operation::Rest {
             side,
@@ -86,17 +86,17 @@ fn apply(sheet: &mut Sheet, operation: Operation) {
                 sheet.on(own)
             };
             let sent = draft.rest(side, price, size);
-            if let Ok(sent) = sent {
+            if let Ok(sent) = sent.checked() {
                 assert!(sent <= size, "a rest is cut, never grown");
             }
-            sent.is_err()
+            sent.refused().is_some()
         }
-        Operation::Quote { bid, ask, size } => sheet.quote(bid, ask, size).is_err(),
-        Operation::CancelAll => sheet.cancel_all().is_err(),
+        Operation::Quote { bid, ask, size } => sheet.quote(bid, ask, size).refused().is_some(),
+        Operation::CancelAll => sheet.cancel_all().refused().is_some(),
         Operation::Swap { side, size, limit } => sheet
             .on(own)
             .swap(side, SwapAmount::Base(size), limit)
-            .is_err(),
+            .refused().is_some(),
     };
     if refused {
         assert!(
@@ -113,7 +113,7 @@ fn apply(sheet: &mut Sheet, operation: Operation) {
 #[kani::unwind(34)]
 fn a_sheet_never_passes_the_cap() {
     let market = any_market();
-    let mut sheet = Sheet::for_market(&market);
+    let mut sheet = Orders::for_snapshot(&market);
     let own = VenueId::OWN;
     let cap = market.limits.cap.get() as i128;
     let long_bound = cap.max(sheet.worst_long(own).expect("the own ledger"));
@@ -138,7 +138,7 @@ fn a_sheet_never_passes_the_cap() {
 #[kani::unwind(34)]
 fn a_reduce_only_take_never_passes_flat() {
     let market = any_market();
-    let mut sheet = Sheet::for_market(&market);
+    let mut sheet = Orders::for_snapshot(&market);
     for _ in 0..2 {
         apply(&mut sheet, kani::any());
     }
@@ -149,7 +149,7 @@ fn a_reduce_only_take_never_passes_flat() {
     let position = sheet.position(own).expect("the own ledger");
     let bids = sheet.worst_long(own).expect("the own ledger") - position;
     let asks = sheet.worst_short(own).expect("the own ledger") + position;
-    if let Ok(sent) = sheet.reduce(side, kani::any(), kani::any()) {
+    if let Ok(sent) = sheet.reduce(side, kani::any(), kani::any()).checked() {
         let sent = sent.get() as i128;
         match side {
             Side::Bid => assert!(start + bought + bids + sent <= 0),
@@ -163,8 +163,8 @@ fn a_reduce_only_take_never_passes_flat() {
 #[kani::unwind(34)]
 fn a_target_never_passes_itself() {
     let market = any_market();
-    let mut sheet = Sheet::for_market(&market);
-    let position: SignedLots = kani::any();
+    let mut sheet = Orders::for_snapshot(&market);
+    let position: Position = kani::any();
     let from = market.account.position.get() as i128;
     // One order: slicing repeats the same take on a ledger proved in range.
     let pace = Pace {
@@ -172,7 +172,7 @@ fn a_target_never_passes_itself() {
         participation: None,
         ..kani::any()
     };
-    if let Ok(sent) = sheet.target(position, pace) {
+    if let Ok(sent) = sheet.target_with(position, pace).checked() {
         let to = position.get() as i128;
         let sent = sent.get() as i128;
         assert!(sent > 0);
@@ -188,7 +188,7 @@ fn a_target_never_passes_itself() {
 /// never the wrong way.
 #[kani::proof]
 fn a_band_never_rounds_looser() {
-    let mark: Ticks = kani::any();
+    let mark: Price = kani::any();
     let share: Bps = kani::any();
     let (mark_wide, share_wide) = (mark.get() as u128, share.get() as u128);
     let up = mark.up_by_floor(share).get() as u128;
@@ -202,19 +202,19 @@ fn a_band_never_rounds_looser() {
 #[kani::proof]
 fn a_fraction_rounds_the_way_it_says() {
     let fraction: Fraction = kani::any();
-    let amount: Lots = kani::any();
+    let amount: Size = kani::any();
     let exact = fraction.bits() as u128 * amount.get() as u128;
     let scale = 1u128 << units::FRACTION_BITS;
     let floor = fraction.of_lots_floor(amount).get() as u128;
     let ceil = fraction.of_lots_ceil(amount).get() as u128;
     assert!(floor <= ceil && ceil <= floor + 1);
-    if exact / scale <= units::LOTS_MAX as u128 {
+    if exact / scale <= units::SIZE_MAX as u128 {
         assert!(floor * scale <= exact && exact < (floor + 1) * scale);
     }
 }
 
 /// What the sheet's takes bought and sold, from its lines.
-fn taken(sheet: &Sheet) -> (i128, i128) {
+fn taken(sheet: &Orders) -> (i128, i128) {
     let (mut bought, mut sold) = (0, 0);
     for line in sheet.lines() {
         let side_size = match line.order {

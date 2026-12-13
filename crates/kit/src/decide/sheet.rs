@@ -1,25 +1,26 @@
 //! The order sheet: at most [`LINES_MAX`] lines and [`RAW_MAX`] raw
 //! transactions, each line cut to its venue's cap as it is added, in exact
-//! units. What a method returns is what will be sent.
+//! units. What a method returns ([`Placed`]) is what will be sent; a refused
+//! line adds nothing, and is recorded for the host's log.
 //!
 //! ```
 //! # use mtx_kit::decide::*;
-//! # fn decide(market: &Market, pool: VenueId, sheet: &mut Sheet) -> Result<(), Refusal> {
+//! # fn decide(market: &Snapshot, pool: VenueId, sheet: &mut Orders) {
 //! // On the own market: a post-only bid with a client id.
-//! sheet.on(VenueId::OWN).post_only().client_id(7).bid(market.prices.mark, Lots::new(10).unwrap())?;
-//! // A route that lands whole or not at all.
+//! sheet.on(VenueId::OWN).post_only().client_id(7).bid(market.mark(), Size::new(10).unwrap());
+//! // A route that lands whole or not at all: a refused line refuses it.
 //! sheet.atomic(None, |route| {
-//!     route.on(pool).swap(Side::Ask, SwapAmount::Base(Lots::new(1_000).unwrap()), Ticks::new(150).unwrap())?;
-//!     Ok(())
-//! })?;
-//! # Ok(()) }
+//!     route.on(pool).swap(Side::Ask, SwapAmount::Base(Size::new(1_000).unwrap()), Price::new(150).unwrap());
+//! });
+//! # }
 //! ```
 
 use super::{
     feeds::Address,
-    market::{Market, PriceRange, RfqId, VENUES_MAX, VenueId},
+    market::{PriceRange, RfqId, Snapshot, VENUES_MAX, VenueId},
     raw::{RAW_MAX, RawTransaction},
-    units::{Bps, Lots, QuoteAtoms, SignedLots, Ticks},
+    units::{Bps, Money, Position, Price, Size},
+    window::Window,
 };
 use crate::{Side, TxOptions};
 
@@ -53,14 +54,14 @@ pub enum Order {
     /// Take from the book now, at no worse than `limit`.
     Take {
         side: Side,
-        size: Lots,
-        limit: Ticks,
+        size: Size,
+        limit: Price,
     },
     /// Rest on the book at `price`.
     Rest {
         side: Side,
-        price: Ticks,
-        size: Lots,
+        price: Price,
+        size: Size,
     },
     /// Cancel every resting order.
     CancelAll,
@@ -72,13 +73,13 @@ pub enum Order {
     Swap {
         side: Side,
         amount: SwapAmount,
-        limit: Ticks,
+        limit: Price,
     },
     /// Provide up to `base` and `quote`, over `range` or the whole curve,
     /// to the liquidity position at `position` or a new one.
     AddLiquidity {
-        base: Lots,
-        quote: QuoteAtoms,
+        base: Size,
+        quote: Money,
         range: Option<PriceRange>,
         position: Option<u8>,
         shape: Option<LiquidityShape>,
@@ -87,42 +88,42 @@ pub enum Order {
     RemoveLiquidity {
         position: Option<u8>,
         share: Bps,
-        min_base: Option<Lots>,
-        min_quote: Option<QuoteAtoms>,
+        min_base: Option<Size>,
+        min_quote: Option<Money>,
     },
     /// Supply to a lending reserve (or stake); `None` is everything.
     Deposit {
-        amount: Option<Lots>,
+        amount: Option<Size>,
     },
     Withdraw {
-        amount: Option<Lots>,
+        amount: Option<Size>,
     },
     Borrow {
-        amount: Option<Lots>,
+        amount: Option<Size>,
     },
     Repay {
-        amount: Option<Lots>,
+        amount: Option<Size>,
     },
     /// Repay `repay` of `obligation`'s debt here, and take its collateral
     /// at the reserve `collateral`.
     Liquidate {
         obligation: Address,
         collateral: VenueId,
-        repay: Lots,
-        min_received: Option<Lots>,
+        repay: Size,
+        min_received: Option<Size>,
     },
     /// Borrow for the atomic group, repaid with its fee after the group.
     Flash {
-        amount: Lots,
+        amount: Size,
     },
     /// Refresh the reserve's oracle prices at the head of the transaction.
     PushPrice,
     /// Answer a request for a quote.
     Respond {
         rfq: RfqId,
-        bid: Option<Ticks>,
-        ask: Option<Ticks>,
-        size: Option<Lots>,
+        bid: Option<Price>,
+        ask: Option<Price>,
+        size: Option<Size>,
     },
     /// Execute a host-simulated cycle, by its digest.
     Cycle {
@@ -133,8 +134,8 @@ pub enum Order {
 /// A swap's amount: of the base asset, or of the quote asset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwapAmount {
-    Base(Lots),
-    Quote(QuoteAtoms),
+    Base(Size),
+    Quote(Money),
 }
 
 /// How liquidity spreads over a range of bins.
@@ -174,15 +175,15 @@ pub enum TimeInForce {
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Pace {
     /// The most to trade in one step.
-    pub per_step_max: Lots,
+    pub per_step_max: Size,
     /// Differences smaller than this are left alone.
-    pub min_trade: Lots,
+    pub min_trade: Size,
     /// How far from the mark the orders may fill.
     pub slippage: Bps,
     /// The most each order takes: a larger trade is split into orders of
     /// this size, so none crosses more of the book than a transaction's
     /// compute budget allows. `None` is one order.
-    pub slice: Option<Lots>,
+    pub slice: Option<Size>,
     /// The most of the venue's traded volume on this step's tape to take.
     pub participation: Option<Bps>,
 }
@@ -192,8 +193,8 @@ pub struct Pace {
 impl Default for Pace {
     fn default() -> Self {
         Pace {
-            per_step_max: Lots::MAX,
-            min_trade: Lots::new(1).expect("one lot is in range"),
+            per_step_max: Size::MAX,
+            min_trade: Size::new(1).expect("one lot is in range"),
             slippage: Bps::of(200),
             slice: None,
             participation: None,
@@ -237,17 +238,85 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// What a line came to: what will be sent (a size, or nothing to size), or
+/// why nothing was. A refusal is also recorded on the sheet, and the host logs
+/// it, so a strategy can ignore the value; [`Placed::checked`] gives it back
+/// as a `Result` for one that wants to act on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placed<T = Size>(Result<T, Refusal>);
+
+impl<T> Placed<T> {
+    /// The line's outcome, to use with `?` or `match`.
+    pub fn checked(self) -> Result<T, Refusal> {
+        self.0
+    }
+
+    /// Why nothing was added, if nothing was.
+    pub fn refused(&self) -> Option<Refusal> {
+        self.0.as_ref().err().copied()
+    }
+
+    pub fn is_placed(&self) -> bool {
+        self.0.is_ok()
+    }
+}
+
+/// A line's outcome compares with the `Result` it stands for.
+impl<T: PartialEq> PartialEq<Result<T, Refusal>> for Placed<T> {
+    fn eq(&self, other: &Result<T, Refusal>) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Placed<Size> {
+    /// The size that will be sent: zero if the line was refused.
+    pub fn size(&self) -> Size {
+        self.0.unwrap_or(Size::ZERO)
+    }
+}
+
+/// A line the sheet refused, and where: what the host logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attempt {
+    pub venue: VenueId,
+    pub refusal: Refusal,
+}
+
+/// What an atomic group's builder returns: nothing (a refused line refuses
+/// the group), or a `Result` for a builder that uses `?`.
+pub trait GroupEnd {
+    fn into_result(self) -> Result<(), Refusal>;
+}
+
+impl GroupEnd for () {
+    fn into_result(self) -> Result<(), Refusal> {
+        Ok(())
+    }
+}
+
+impl GroupEnd for Placed<()> {
+    fn into_result(self) -> Result<(), Refusal> {
+        self.0
+    }
+}
+
+impl GroupEnd for Result<(), Refusal> {
+    fn into_result(self) -> Result<(), Refusal> {
+        self
+    }
+}
+
 /// The step's order sheet. Only the host makes one, for the market the step
 /// reads, so its counts of positions and resting orders are the market's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Sheet {
+#[derive(Debug, Clone, Copy)]
+pub struct Orders {
     lines: [Option<Line>; LINES_MAX],
     len: usize,
     raws: [Option<RawTransaction>; RAW_MAX],
     raws_len: usize,
     ledgers: [Option<Ledger>; VENUES_MAX],
     /// Each venue's mark, or its mid, for a target's limits.
-    marks: [Option<Ticks>; VENUES_MAX],
+    marks: [Option<Price>; VENUES_MAX],
     /// Each venue's traded volume on this step's tape, for participation.
     volumes: [u128; VENUES_MAX],
     /// Whether each venue is in the pools' units, where a quote swap
@@ -256,7 +325,29 @@ pub struct Sheet {
     /// The next atomic group's id, and the group being built.
     next_group: u32,
     group: Option<Group>,
+    /// The lines refused this step, for the host's log.
+    refusals: Window<Attempt, LINES_MAX>,
 }
+
+/// Two sheets are equal when they send the same thing and count the same
+/// positions: the log of refused lines, which sends nothing, isn't compared.
+/// "A refused line leaves the sheet as it was" means this.
+impl PartialEq for Orders {
+    fn eq(&self, other: &Self) -> bool {
+        self.lines == other.lines
+            && self.len == other.len
+            && self.raws == other.raws
+            && self.raws_len == other.raws_len
+            && self.ledgers == other.ledgers
+            && self.marks == other.marks
+            && self.volumes == other.volumes
+            && self.pool_units == other.pool_units
+            && self.next_group == other.next_group
+            && self.group == other.group
+    }
+}
+
+impl Eq for Orders {}
 
 /// An atomic group being built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,11 +356,13 @@ struct Group {
     tx: Option<TxOptions>,
     lines: usize,
     flashes: usize,
+    /// The first line the group refused: it refuses the group.
+    refused: Option<Refusal>,
 }
 
-impl Sheet {
+impl Orders {
     /// An empty sheet for `market`.
-    pub fn for_market(market: &Market) -> Sheet {
+    pub fn for_snapshot(market: &Snapshot) -> Orders {
         let mut ledgers = [None; VENUES_MAX];
         let mut marks = [None; VENUES_MAX];
         let mut volumes = [0u128; VENUES_MAX];
@@ -287,13 +380,13 @@ impl Sheet {
         for view in market.venues.iter().filter(|view| view.id != VenueId::OWN) {
             let position = view.position.unwrap_or_default();
             ledgers[view.id.index()] =
-                Some(Ledger::new(view.cap, position, Lots::ZERO, Lots::ZERO));
+                Some(Ledger::new(view.cap, position, Size::ZERO, Size::ZERO));
             marks[view.id.index()] = mid(view.best_bid, view.best_ask);
         }
         for trade in market.tape.iter() {
             volumes[trade.venue.index()] += trade.size.get() as u128;
         }
-        Sheet {
+        Orders {
             lines: [None; LINES_MAX],
             len: 0,
             raws: [None; RAW_MAX],
@@ -304,6 +397,7 @@ impl Sheet {
             pool_units,
             next_group: 1,
             group: None,
+            refusals: Window::new(),
         }
     }
 
@@ -317,56 +411,62 @@ impl Sheet {
     }
 
     /// Buy up to `size` now on the own market, at no more than `limit`.
-    pub fn buy(&mut self, size: Lots, limit: Ticks) -> Result<Lots, Refusal> {
+    pub fn buy(&mut self, size: Size, limit: Price) -> Placed<Size> {
         self.on(VenueId::OWN).buy(size, limit)
     }
 
     /// Sell up to `size` now on the own market, at no less than `limit`.
-    pub fn sell(&mut self, size: Lots, limit: Ticks) -> Result<Lots, Refusal> {
+    pub fn sell(&mut self, size: Size, limit: Price) -> Placed<Size> {
         self.on(VenueId::OWN).sell(size, limit)
     }
 
     /// Take on the own market only what brings the position back toward
     /// flat.
-    pub fn reduce(&mut self, side: Side, size: Lots, limit: Ticks) -> Result<Lots, Refusal> {
+    pub fn reduce(&mut self, side: Side, size: Size, limit: Price) -> Placed<Size> {
         self.on(VenueId::OWN).reduce_only().take(side, size, limit)
     }
 
     /// Rest a bid on the own market.
-    pub fn bid(&mut self, price: Ticks, size: Lots) -> Result<Lots, Refusal> {
+    pub fn bid(&mut self, price: Price, size: Size) -> Placed<Size> {
         self.on(VenueId::OWN).bid(price, size)
     }
 
     /// Rest an ask on the own market.
-    pub fn ask(&mut self, price: Ticks, size: Lots) -> Result<Lots, Refusal> {
+    pub fn ask(&mut self, price: Price, size: Size) -> Placed<Size> {
         self.on(VenueId::OWN).ask(price, size)
     }
 
     /// Cancel the own market's resting orders, then rest a post-only bid and
     /// ask of up to `size` each.
-    pub fn quote(&mut self, bid: Ticks, ask: Ticks, size: Lots) -> Result<(Lots, Lots), Refusal> {
+    pub fn quote(&mut self, bid: Price, ask: Price, size: Size) -> Placed<(Size, Size)> {
         self.on(VenueId::OWN).quote(bid, ask, size)
     }
 
     /// Cancel every resting order on the own market.
-    pub fn cancel_all(&mut self) -> Result<(), Refusal> {
+    pub fn cancel_all(&mut self) -> Placed<()> {
         self.on(VenueId::OWN).cancel_all()
     }
 
     /// Trade toward `position` on the own market.
-    pub fn target(&mut self, position: SignedLots, pace: Pace) -> Result<Lots, Refusal> {
-        self.on(VenueId::OWN).target(position, pace)
+    pub fn target(&mut self, position: impl Into<Position>) -> Placed<Size> {
+        self.on(VenueId::OWN).target(position)
+    }
+
+    /// Trade toward `position` on the own market at `pace`.
+    pub fn target_with(&mut self, position: impl Into<Position>, pace: Pace) -> Placed<Size> {
+        self.on(VenueId::OWN).target_with(position, pace)
     }
 
     /// Build an atomic group: every line `build` adds lands in one
     /// transaction, sent with `tx`, or none does. A line that would be cut
-    /// is refused, and if `build` returns an error, or the group breaks a
-    /// rule ([`Refusal::BadGroup`]), the sheet is as it was before.
-    pub fn atomic(
+    /// is refused, and a refused line, an error from `build`, or a group
+    /// that breaks a rule ([`Refusal::BadGroup`]) leaves the sheet as it was
+    /// before.
+    pub fn atomic<E: GroupEnd>(
         &mut self,
         tx: Option<TxOptions>,
-        build: impl FnOnce(&mut Sheet) -> Result<(), Refusal>,
-    ) -> Result<(), Refusal> {
+        build: impl FnOnce(&mut Orders) -> E,
+    ) -> Placed<()> {
         assert!(self.group.is_none(), "atomic groups don't nest");
         let before = *self;
         self.group = Some(Group {
@@ -374,9 +474,13 @@ impl Sheet {
             tx,
             lines: 0,
             flashes: 0,
+            refused: None,
         });
-        let built = build(self).and_then(|()| {
+        let built = build(self).into_result().and_then(|()| {
             let group = self.group.expect("the group is open while it is built");
+            if let Some(refusal) = group.refused {
+                return Err(refusal);
+            }
             if group.lines == 0 || group.lines > ATOMIC_LINES_MAX || group.flashes > 1 {
                 return Err(Refusal::BadGroup);
             }
@@ -386,26 +490,53 @@ impl Sheet {
             Ok(()) => {
                 self.group = None;
                 self.next_group += 1;
-                Ok(())
+                Placed(Ok(()))
             }
             Err(refusal) => {
                 *self = before;
-                Err(refusal)
+                self.refusals.push(Attempt {
+                    venue: VenueId::OWN,
+                    refusal,
+                });
+                Placed(Err(refusal))
             }
         }
     }
 
     /// Send a raw transaction after the sheet's orders.
-    pub fn raw(&mut self, transaction: RawTransaction) -> Result<(), Refusal> {
-        if transaction.fresh_signers > super::raw::RAW_FRESH_SIGNERS_MAX {
-            return Err(Refusal::Full);
+    pub fn raw(&mut self, transaction: RawTransaction) -> Placed<()> {
+        let result = if transaction.fresh_signers > super::raw::RAW_FRESH_SIGNERS_MAX
+            || self.raws_len == RAW_MAX
+        {
+            Err(Refusal::Full)
+        } else {
+            self.raws[self.raws_len] = Some(transaction);
+            self.raws_len += 1;
+            Ok(())
+        };
+        self.note(VenueId::OWN, result)
+    }
+
+    /// The lines refused this step.
+    pub fn refusals(&self) -> impl Iterator<Item = &Attempt> + '_ {
+        self.refusals.iter()
+    }
+
+    /// Record a line's outcome: a refusal is logged, and refuses the atomic
+    /// group being built.
+    fn note<T>(&mut self, venue: VenueId, result: Result<T, Refusal>) -> Placed<T> {
+        if let Err(refusal) = &result {
+            match self.group.as_mut() {
+                Some(group) => {
+                    group.refused.get_or_insert(*refusal);
+                }
+                None => self.refusals.push(Attempt {
+                    venue,
+                    refusal: *refusal,
+                }),
+            }
         }
-        if self.raws_len == RAW_MAX {
-            return Err(Refusal::Full);
-        }
-        self.raws[self.raws_len] = Some(transaction);
-        self.raws_len += 1;
-        Ok(())
+        Placed(result)
     }
 
     /// The lines, in the order they will be sent.
@@ -488,9 +619,9 @@ impl Sheet {
         &self,
         venue: VenueId,
         side: Side,
-        size: Lots,
+        size: Size,
         reduce_only: bool,
-    ) -> Result<Lots, Refusal> {
+    ) -> Result<Size, Refusal> {
         if size.is_zero() {
             return Err(Refusal::ZeroSize);
         }
@@ -521,9 +652,9 @@ impl Sheet {
 }
 
 /// The mid of a book, rounded down, or whichever side there is.
-fn mid(bid: Option<Ticks>, ask: Option<Ticks>) -> Option<Ticks> {
+fn mid(bid: Option<Price>, ask: Option<Price>) -> Option<Price> {
     match (bid, ask) {
-        (Some(bid), Some(ask)) => Ticks::new((bid.get() + ask.get()) / 2).ok(),
+        (Some(bid), Some(ask)) => Price::new((bid.get() + ask.get()) / 2).ok(),
         (Some(price), None) | (None, Some(price)) => Some(price),
         (None, None) => None,
     }
@@ -531,7 +662,7 @@ fn mid(bid: Option<Ticks>, ask: Option<Ticks>) -> Option<Ticks> {
 
 /// Lines on one venue, with options: `sheet.on(venue).post_only().bid(..)`.
 pub struct Draft<'a> {
-    sheet: &'a mut Sheet,
+    sheet: &'a mut Orders,
     venue: VenueId,
     options: LineOptions,
 }
@@ -569,16 +700,16 @@ impl<'a> Draft<'a> {
         self
     }
 
-    pub fn buy(self, size: Lots, limit: Ticks) -> Result<Lots, Refusal> {
-        self.take(Side::Bid, size, limit)
+    fn buy_inner(self, size: Size, limit: Price) -> Result<Size, Refusal> {
+        self.take_inner(Side::Bid, size, limit)
     }
 
-    pub fn sell(self, size: Lots, limit: Ticks) -> Result<Lots, Refusal> {
-        self.take(Side::Ask, size, limit)
+    fn sell_inner(self, size: Size, limit: Price) -> Result<Size, Refusal> {
+        self.take_inner(Side::Ask, size, limit)
     }
 
     /// Take on `side` now, at no worse than `limit`.
-    pub fn take(self, side: Side, size: Lots, limit: Ticks) -> Result<Lots, Refusal> {
+    fn take_inner(self, side: Side, size: Size, limit: Price) -> Result<Size, Refusal> {
         if limit.is_zero() {
             return Err(Refusal::ZeroPrice);
         }
@@ -596,16 +727,16 @@ impl<'a> Draft<'a> {
         Ok(fitted)
     }
 
-    pub fn bid(self, price: Ticks, size: Lots) -> Result<Lots, Refusal> {
-        self.rest(Side::Bid, price, size)
+    fn bid_inner(self, price: Price, size: Size) -> Result<Size, Refusal> {
+        self.rest_inner(Side::Bid, price, size)
     }
 
-    pub fn ask(self, price: Ticks, size: Lots) -> Result<Lots, Refusal> {
-        self.rest(Side::Ask, price, size)
+    fn ask_inner(self, price: Price, size: Size) -> Result<Size, Refusal> {
+        self.rest_inner(Side::Ask, price, size)
     }
 
     /// Rest on `side` at `price` (or, immediate-or-cancel, take up to it).
-    pub fn rest(self, side: Side, price: Ticks, size: Lots) -> Result<Lots, Refusal> {
+    fn rest_inner(self, side: Side, price: Price, size: Size) -> Result<Size, Refusal> {
         if price.is_zero() {
             return Err(Refusal::ZeroPrice);
         }
@@ -631,7 +762,7 @@ impl<'a> Draft<'a> {
     /// Cancel the venue's resting orders, then rest a post-only bid and ask
     /// of up to `size` each: the sizes admitted. Three lines; a side with no
     /// room is quoted on the other alone.
-    pub fn quote(self, bid: Ticks, ask: Ticks, size: Lots) -> Result<(Lots, Lots), Refusal> {
+    fn quote_inner(self, bid: Price, ask: Price, size: Size) -> Result<(Size, Size), Refusal> {
         if bid >= ask {
             return Err(Refusal::Crossed);
         }
@@ -650,7 +781,7 @@ impl<'a> Draft<'a> {
             venue,
             options,
         }
-        .cancel_all()?;
+        .cancel_all_inner()?;
         let post_only = LineOptions {
             time_in_force: TimeInForce::PostOnly,
             ..options
@@ -661,20 +792,20 @@ impl<'a> Draft<'a> {
             venue,
             options: post_only,
         }
-        .rest(Side::Bid, bid, size)
-        .unwrap_or(Lots::ZERO);
+        .rest_inner(Side::Bid, bid, size)
+        .unwrap_or(Size::ZERO);
         let ask_size = Draft {
             sheet: &mut *sheet,
             venue,
             options: post_only,
         }
-        .rest(Side::Ask, ask, size)
-        .unwrap_or(Lots::ZERO);
+        .rest_inner(Side::Ask, ask, size)
+        .unwrap_or(Size::ZERO);
         Ok((bid_size, ask_size))
     }
 
     /// Cancel every resting order on the venue.
-    pub fn cancel_all(self) -> Result<(), Refusal> {
+    fn cancel_all_inner(self) -> Result<(), Refusal> {
         let venue = self.venue;
         let sheet = self.pass(Order::CancelAll)?;
         let ledger = sheet.ledger_mut(venue);
@@ -685,7 +816,7 @@ impl<'a> Draft<'a> {
 
     /// Cancel the resting order with this client id. Its size stays counted
     /// until a cancel-all: the market doesn't say how much of it is left.
-    pub fn cancel(self, client_id: u64) -> Result<(), Refusal> {
+    fn cancel_inner(self, client_id: u64) -> Result<(), Refusal> {
         self.pass(Order::Cancel { client_id }).map(drop)
     }
 
@@ -694,11 +825,11 @@ impl<'a> Draft<'a> {
     /// `pace.slice`, at no worse than the venue's mark moved by
     /// `pace.slippage` (rounded tighter), cut to the cap. Never past the
     /// target. The size sent in all.
-    pub fn target(self, position: SignedLots, pace: Pace) -> Result<Lots, Refusal> {
+    fn target_inner(self, position: Position, pace: Pace) -> Result<Size, Refusal> {
         let (sheet, venue, options) = (self.sheet, self.venue, self.options);
         let missing = position.wide() - sheet.ledger(venue)?.position;
         let side = if missing > 0 { Side::Bid } else { Side::Ask };
-        let missing_lots = Lots::clamped(missing.abs());
+        let missing_lots = Size::clamped(missing.abs());
         if missing_lots.is_zero() || missing_lots < pace.min_trade {
             return Err(Refusal::AtTarget);
         }
@@ -711,7 +842,7 @@ impl<'a> Draft<'a> {
         if let Some(share) = pace.participation {
             let volume = sheet.volumes[venue.index()];
             let allowed = volume * share.get() as u128 / super::units::BPS_MAX as u128;
-            size = size.min(Lots::clamped(allowed.min(i128::MAX as u128) as i128));
+            size = size.min(Size::clamped(allowed.min(i128::MAX as u128) as i128));
             if size.is_zero() {
                 return Err(Refusal::NoRoom);
             }
@@ -722,7 +853,7 @@ impl<'a> Draft<'a> {
             Side::Ask => mark.down_by_ceil(pace.slippage),
         };
         let slice = pace.slice.filter(|slice| !slice.is_zero()).unwrap_or(size);
-        let mut sent = Lots::ZERO;
+        let mut sent = Size::ZERO;
         // At most LINES_MAX orders: a sheet holds no more.
         for _ in 0..LINES_MAX {
             let left = size.saturating_sub(sent);
@@ -734,7 +865,7 @@ impl<'a> Draft<'a> {
                 venue,
                 options,
             };
-            match draft.take(side, left.min(slice), limit) {
+            match draft.take_inner(side, left.min(slice), limit) {
                 Ok(taken) => {
                     sent = sent
                         .checked_add(taken)
@@ -751,7 +882,7 @@ impl<'a> Draft<'a> {
 
     /// Swap against a pool: counted as a take, a quote amount in base lots
     /// at its limit.
-    pub fn swap(self, side: Side, amount: SwapAmount, limit: Ticks) -> Result<Lots, Refusal> {
+    fn swap_inner(self, side: Side, amount: SwapAmount, limit: Price) -> Result<Size, Refusal> {
         if limit.is_zero() {
             return Err(Refusal::ZeroPrice);
         }
@@ -763,7 +894,7 @@ impl<'a> Draft<'a> {
             SwapAmount::Quote(atoms) => {
                 let lots =
                     atoms.get() as u128 * QUOTE_ATOMS_TO_LOTS_AT_ONE_TICK / limit.get() as u128;
-                Lots::clamped(lots.min(i128::MAX as u128) as i128)
+                Size::clamped(lots.min(i128::MAX as u128) as i128)
             }
         };
         let fitted = self
@@ -775,7 +906,7 @@ impl<'a> Draft<'a> {
             SwapAmount::Quote(atoms) if fitted < base => {
                 let share = atoms.get() as u128 * fitted.get() as u128 / base.get() as u128;
                 SwapAmount::Quote(
-                    QuoteAtoms::new(share as u64).expect("a share of an amount is in range"),
+                    Money::new(share as u64).expect("a share of an amount is in range"),
                 )
             }
             SwapAmount::Quote(atoms) => SwapAmount::Quote(atoms),
@@ -791,10 +922,10 @@ impl<'a> Draft<'a> {
         Ok(fitted)
     }
 
-    pub fn add_liquidity(
+    fn add_liquidity_inner(
         self,
-        base: Lots,
-        quote: QuoteAtoms,
+        base: Size,
+        quote: Money,
         range: Option<PriceRange>,
         position: Option<u8>,
         shape: Option<LiquidityShape>,
@@ -812,12 +943,12 @@ impl<'a> Draft<'a> {
         .map(drop)
     }
 
-    pub fn remove_liquidity(
+    fn remove_liquidity_inner(
         self,
         position: Option<u8>,
         share: Bps,
-        min_base: Option<Lots>,
-        min_quote: Option<QuoteAtoms>,
+        min_base: Option<Size>,
+        min_quote: Option<Money>,
     ) -> Result<(), Refusal> {
         self.pass(Order::RemoveLiquidity {
             position,
@@ -828,28 +959,28 @@ impl<'a> Draft<'a> {
         .map(drop)
     }
 
-    pub fn deposit(self, amount: Option<Lots>) -> Result<(), Refusal> {
+    fn deposit_inner(self, amount: Option<Size>) -> Result<(), Refusal> {
         self.pass(Order::Deposit { amount }).map(drop)
     }
 
-    pub fn withdraw(self, amount: Option<Lots>) -> Result<(), Refusal> {
+    fn withdraw_inner(self, amount: Option<Size>) -> Result<(), Refusal> {
         self.pass(Order::Withdraw { amount }).map(drop)
     }
 
-    pub fn borrow(self, amount: Option<Lots>) -> Result<(), Refusal> {
+    fn borrow_inner(self, amount: Option<Size>) -> Result<(), Refusal> {
         self.pass(Order::Borrow { amount }).map(drop)
     }
 
-    pub fn repay(self, amount: Option<Lots>) -> Result<(), Refusal> {
+    fn repay_inner(self, amount: Option<Size>) -> Result<(), Refusal> {
         self.pass(Order::Repay { amount }).map(drop)
     }
 
-    pub fn liquidate(
+    fn liquidate_inner(
         self,
         obligation: Address,
         collateral: VenueId,
-        repay: Lots,
-        min_received: Option<Lots>,
+        repay: Size,
+        min_received: Option<Size>,
     ) -> Result<(), Refusal> {
         if repay.is_zero() {
             return Err(Refusal::ZeroSize);
@@ -865,7 +996,7 @@ impl<'a> Draft<'a> {
     }
 
     /// Borrow for the atomic group being built.
-    pub fn flash(self, amount: Lots) -> Result<(), Refusal> {
+    fn flash_inner(self, amount: Size) -> Result<(), Refusal> {
         if self.sheet.group.is_none() {
             return Err(Refusal::FlashOutsideGroup);
         }
@@ -875,17 +1006,17 @@ impl<'a> Draft<'a> {
         self.pass(Order::Flash { amount }).map(drop)
     }
 
-    pub fn push_price(self) -> Result<(), Refusal> {
+    fn push_price_inner(self) -> Result<(), Refusal> {
         self.pass(Order::PushPrice).map(drop)
     }
 
     /// Answer a request for a quote.
-    pub fn respond(
+    fn respond_inner(
         self,
         rfq: RfqId,
-        bid: Option<Ticks>,
-        ask: Option<Ticks>,
-        size: Option<Lots>,
+        bid: Option<Price>,
+        ask: Option<Price>,
+        size: Option<Size>,
     ) -> Result<(), Refusal> {
         if let (Some(bid), Some(ask)) = (bid, ask)
             && bid >= ask
@@ -901,24 +1032,385 @@ impl<'a> Draft<'a> {
         .map(drop)
     }
 
-    pub fn cycle(self, quote: [u8; 32]) -> Result<(), Refusal> {
+    fn cycle_inner(self, quote: [u8; 32]) -> Result<(), Refusal> {
         self.pass(Order::Cycle { quote }).map(drop)
     }
 
     /// A line that moves no position the sheet counts, on a venue it knows.
-    fn pass(self, order: Order) -> Result<&'a mut Sheet, Refusal> {
+    fn pass(self, order: Order) -> Result<&'a mut Orders, Refusal> {
         self.sheet.ledger(self.venue)?;
         self.add(order)
     }
 
     /// Add the line: the sheet, for the caller to count it.
-    fn add(self, order: Order) -> Result<&'a mut Sheet, Refusal> {
+    fn add(self, order: Order) -> Result<&'a mut Orders, Refusal> {
         self.sheet.push(Line {
             venue: self.venue,
             order,
             options: self.options,
         })?;
         Ok(self.sheet)
+    }
+
+    pub fn cancel_all(self) -> Placed<()> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .cancel_all_inner();
+        sheet.note(venue, result)
+    }
+
+    pub fn push_price(self) -> Placed<()> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .push_price_inner();
+        sheet.note(venue, result)
+    }
+
+    pub fn buy(self, size: Size, limit: Price) -> Placed<Size> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .buy_inner(size, limit);
+        sheet.note(venue, result)
+    }
+
+    pub fn sell(self, size: Size, limit: Price) -> Placed<Size> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .sell_inner(size, limit);
+        sheet.note(venue, result)
+    }
+
+    pub fn take(self, side: Side, size: Size, limit: Price) -> Placed<Size> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .take_inner(side, size, limit);
+        sheet.note(venue, result)
+    }
+
+    pub fn bid(self, price: Price, size: Size) -> Placed<Size> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .bid_inner(price, size);
+        sheet.note(venue, result)
+    }
+
+    pub fn ask(self, price: Price, size: Size) -> Placed<Size> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .ask_inner(price, size);
+        sheet.note(venue, result)
+    }
+
+    pub fn rest(self, side: Side, price: Price, size: Size) -> Placed<Size> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .rest_inner(side, price, size);
+        sheet.note(venue, result)
+    }
+
+    pub fn quote(self, bid: Price, ask: Price, size: Size) -> Placed<(Size, Size)> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .quote_inner(bid, ask, size);
+        sheet.note(venue, result)
+    }
+
+    pub fn cancel(self, client_id: u64) -> Placed<()> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .cancel_inner(client_id);
+        sheet.note(venue, result)
+    }
+
+    pub fn swap(self, side: Side, amount: SwapAmount, limit: Price) -> Placed<Size> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .swap_inner(side, amount, limit);
+        sheet.note(venue, result)
+    }
+
+    pub fn add_liquidity(
+        self,
+        base: Size,
+        quote: Money,
+        range: Option<PriceRange>,
+        position: Option<u8>,
+        shape: Option<LiquidityShape>,
+    ) -> Placed<()> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .add_liquidity_inner(base, quote, range, position, shape);
+        sheet.note(venue, result)
+    }
+
+    pub fn remove_liquidity(
+        self,
+        position: Option<u8>,
+        share: Bps,
+        min_base: Option<Size>,
+        min_quote: Option<Money>,
+    ) -> Placed<()> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .remove_liquidity_inner(position, share, min_base, min_quote);
+        sheet.note(venue, result)
+    }
+
+    pub fn deposit(self, amount: Option<Size>) -> Placed<()> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .deposit_inner(amount);
+        sheet.note(venue, result)
+    }
+
+    pub fn withdraw(self, amount: Option<Size>) -> Placed<()> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .withdraw_inner(amount);
+        sheet.note(venue, result)
+    }
+
+    pub fn borrow(self, amount: Option<Size>) -> Placed<()> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .borrow_inner(amount);
+        sheet.note(venue, result)
+    }
+
+    pub fn repay(self, amount: Option<Size>) -> Placed<()> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .repay_inner(amount);
+        sheet.note(venue, result)
+    }
+
+    pub fn liquidate(
+        self,
+        obligation: Address,
+        collateral: VenueId,
+        repay: Size,
+        min_received: Option<Size>,
+    ) -> Placed<()> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .liquidate_inner(obligation, collateral, repay, min_received);
+        sheet.note(venue, result)
+    }
+
+    pub fn flash(self, amount: Size) -> Placed<()> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .flash_inner(amount);
+        sheet.note(venue, result)
+    }
+
+    pub fn respond(
+        self,
+        rfq: RfqId,
+        bid: Option<Price>,
+        ask: Option<Price>,
+        size: Option<Size>,
+    ) -> Placed<()> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .respond_inner(rfq, bid, ask, size);
+        sheet.note(venue, result)
+    }
+
+    pub fn cycle(self, quote: [u8; 32]) -> Placed<()> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .cycle_inner(quote);
+        sheet.note(venue, result)
+    }
+
+    /// Trade toward `position` at the kit's pacing ([`Pace::default`]).
+    pub fn target(self, position: impl Into<Position>) -> Placed<Size> {
+        self.target_with(position, Pace::default())
+    }
+
+    /// Trade toward `position` at `pace`.
+    pub fn target_with(self, position: impl Into<Position>, pace: Pace) -> Placed<Size> {
+        let Draft {
+            sheet,
+            venue,
+            options,
+        } = self;
+        let result = Draft {
+            sheet: &mut *sheet,
+            venue,
+            options,
+        }
+        .target_inner(position.into(), pace);
+        sheet.note(venue, result)
     }
 }
 
@@ -940,7 +1432,7 @@ struct Ledger {
 }
 
 impl Ledger {
-    fn new(cap: Lots, position: SignedLots, bids: Lots, asks: Lots) -> Ledger {
+    fn new(cap: Size, position: Position, bids: Size, asks: Size) -> Ledger {
         Ledger {
             cap: cap.wide(),
             position: position.wide(),
@@ -953,24 +1445,24 @@ impl Ledger {
     }
 
     /// How much `side` may still add, every resting order on it filled.
-    fn room(&self, side: Side) -> Lots {
+    fn room(&self, side: Side) -> Size {
         match side {
-            Side::Bid => Lots::clamped(self.cap - self.position - self.bids),
-            Side::Ask => Lots::clamped(self.cap + self.position - self.asks),
+            Side::Bid => Size::clamped(self.cap - self.position - self.bids),
+            Side::Ask => Size::clamped(self.cap + self.position - self.asks),
         }
     }
 
     /// How much a reduce-only order on `side` may trade before it could pass
     /// flat: earlier orders and resting ones on its side filled, none that
     /// grows the position.
-    fn reduce_room(&self, side: Side) -> Lots {
+    fn reduce_room(&self, side: Side) -> Size {
         match side {
-            Side::Bid => Lots::clamped(-(self.start + self.bought + self.bids)),
-            Side::Ask => Lots::clamped(self.start - self.sold - self.asks),
+            Side::Bid => Size::clamped(-(self.start + self.bought + self.bids)),
+            Side::Ask => Size::clamped(self.start - self.sold - self.asks),
         }
     }
 
-    fn fit(&self, side: Side, size: Lots, reduce_only: bool) -> Lots {
+    fn fit(&self, side: Side, size: Size, reduce_only: bool) -> Size {
         let capped = size.min(self.room(side));
         let fitted = if reduce_only {
             capped.min(self.reduce_room(side))
@@ -981,7 +1473,7 @@ impl Ledger {
         fitted
     }
 
-    fn took(&mut self, side: Side, size: Lots) {
+    fn took(&mut self, side: Side, size: Size) {
         match side {
             Side::Bid => {
                 self.position += size.wide();

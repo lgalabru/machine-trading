@@ -1,6 +1,6 @@
 //! What a decision reads: the session once, and the market at every step.
 //!
-//! [`Market`] is small `Copy` values in exact units with fixed capacities,
+//! [`Snapshot`] is small `Copy` values in exact units with fixed capacities,
 //! so a step is a pure function of plain data and a proof can range over
 //! it. [`Session`] is read once, by `init`, and carries the names and text
 //! a strategy resolves there into the indices its state keeps
@@ -9,7 +9,7 @@
 use super::{
     edge::Scale,
     feeds::Address,
-    units::{Fraction, Lots, PreciseTicks, QuoteAtoms, SignedLots, SignedQuoteAtoms, Ticks},
+    units::{FinePrice, Fraction, Money, Pnl, Position, Price, Size},
     window::Window,
 };
 use crate::Side;
@@ -94,10 +94,10 @@ pub enum VenueKind {
 
 /// The market at one step.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Market {
+pub struct Snapshot {
     pub clock: Clock,
     /// The session's own market: its prices, the account there and the
-    /// mandate's limits on it. [`Market::venues`] holds it too, first.
+    /// mandate's limits on it. [`Snapshot::venues`] holds it too, first.
     pub prices: Prices,
     pub account: Account,
     pub limits: Limits,
@@ -120,12 +120,130 @@ pub struct Market {
     pub pending: Window<mtx_core::pending::Pending, PENDING_MAX>,
     /// The world's clock, in Unix seconds, where the session reports it.
     pub unix_timestamp: Option<i64>,
+    /// The own market's units: what [`Snapshot::show`] and
+    /// [`Snapshot::show_price`] print through.
+    pub scale: Scale,
 }
 
-impl Market {
+/// The step a strategy decides in: where the session is, how the account
+/// stands, what became of the last orders, and what happened since. Nothing
+/// venue-specific: a strategy watches the venues it trades ([`Strategy::Watch`](super::Strategy::Watch)).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Now {
+    /// The step, from zero; how many are left after it; the slot the chain
+    /// is at; and the world's clock, in Unix seconds, where the session
+    /// reports it.
+    pub step: u64,
+    pub steps_left: u64,
+    pub slot: u64,
+    pub unix_timestamp: Option<i64>,
+    /// The account's profit and loss since the session started, marked to
+    /// market; its peak; how far it is below it; and the drawdown the
+    /// mandate allows.
+    pub pnl: Pnl,
+    pub peak_pnl: Pnl,
+    pub drawdown: Money,
+    pub drawdown_max: Money,
+    /// What became of every order the previous step sent, and the
+    /// strategy's own fills since.
+    pub sends: Window<SendStatus, SENDS_MAX>,
+    pub fills: Window<Fill, FILLS_MAX>,
+    /// Requests for quotes open now.
+    pub rfqs: Window<Rfq, RFQS_MAX>,
+    /// The fee market, where the session reports it.
+    pub fees: Option<Fees>,
+    /// On a trigger step, the transaction the step ended right behind.
+    pub trigger: Option<Trigger>,
+    /// On a step woken by pending intents, the intents.
+    pub pending: Window<mtx_core::pending::Pending, PENDING_MAX>,
+    /// The main market's units: what money prints through.
+    pub scale: Scale,
+}
+
+impl Now {
+    /// Whether this is the session's last step: what is sent now is the
+    /// last chance to change a position.
+    pub fn is_last(&self) -> bool {
+        self.steps_left == 0
+    }
+
     /// How much further the account may draw down before the mandate's
     /// limit: zero once it is used up.
-    pub fn drawdown_room(&self) -> QuoteAtoms {
+    pub fn drawdown_room(&self) -> Money {
+        self.drawdown_max.saturating_sub(self.drawdown)
+    }
+
+    /// Money as the quote asset writes it, for a log line: `$12.50`.
+    pub fn show_money(&self, money: Money) -> impl std::fmt::Display {
+        self.scale.show_money(money)
+    }
+}
+
+impl Snapshot {
+    /// The step as a strategy sees it.
+    pub(crate) fn now(&self) -> Now {
+        Now {
+            step: self.clock.step,
+            steps_left: self.clock.steps_left,
+            slot: self.clock.slot,
+            unix_timestamp: self.unix_timestamp,
+            pnl: self.account.pnl,
+            peak_pnl: self.account.peak_pnl,
+            drawdown: self.account.drawdown,
+            drawdown_max: self.limits.drawdown_max,
+            sends: self.sends,
+            fills: self.fills,
+            rfqs: self.rfqs,
+            fees: self.fees,
+            trigger: self.trigger,
+            pending: self.pending,
+            scale: self.scale,
+        }
+    }
+
+    /// The own market's mark.
+    pub fn mark(&self) -> Price {
+        self.prices.mark
+    }
+
+    /// The position on the own market.
+    pub fn position(&self) -> Position {
+        self.account.position
+    }
+
+    /// The mandate's cap on the own market, either way.
+    pub fn cap(&self) -> Size {
+        self.limits.cap
+    }
+
+    /// Whether the account holds nothing on the own market.
+    pub fn flat(&self) -> bool {
+        self.account.position == Position::ZERO
+    }
+
+    /// Whether it is long.
+    pub fn long(&self) -> bool {
+        self.account.position > Position::ZERO
+    }
+
+    /// Whether it is short.
+    pub fn short(&self) -> bool {
+        self.account.position < Position::ZERO
+    }
+
+    /// Size as the venue writes them, for a log line: `0.500`.
+    pub fn show(&self, lots: Size) -> impl std::fmt::Display {
+        self.scale.show(lots)
+    }
+
+    /// A price as the venue writes it, for a log line: `$143.11`.
+    pub fn show_price(&self, ticks: Price) -> impl std::fmt::Display {
+        self.scale.show_price(ticks)
+    }
+
+    /// How much further the account may draw down before the mandate's
+    /// limit: zero once it is used up.
+    pub fn drawdown_room(&self) -> Money {
         self.limits
             .drawdown_max
             .saturating_sub(self.account.drawdown)
@@ -163,34 +281,34 @@ impl Clock {
 pub struct Prices {
     /// The mark, which values the account; the oracle; and the venue's
     /// index price.
-    pub mark: Ticks,
-    pub oracle: Ticks,
-    pub index: Ticks,
+    pub mark: Price,
+    pub oracle: Price,
+    pub index: Price,
     /// The book's best bid and ask: `None` for an empty side.
-    pub best_bid: Option<Ticks>,
-    pub best_ask: Option<Ticks>,
+    pub best_bid: Option<Price>,
+    pub best_ask: Option<Price>,
     /// The mark, oracle and index as the venue states them, finer than a
     /// tick: what a strategy measures moves against. The whole-tick fields
     /// above are these rounded to the nearest tick.
-    pub mark_precise: PreciseTicks,
-    pub oracle_precise: PreciseTicks,
-    pub index_precise: PreciseTicks,
+    pub mark_precise: FinePrice,
+    pub oracle_precise: FinePrice,
+    pub index_precise: FinePrice,
 }
 
 /// The strategy's account on the own venue.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Account {
-    pub position: SignedLots,
+    pub position: Position,
     /// What rests on the book each way: every order placed since the last
     /// cancel, counted as if it all fills.
-    pub resting_bids: Lots,
-    pub resting_asks: Lots,
+    pub resting_bids: Size,
+    pub resting_asks: Size,
     /// The profit and loss since the session started, marked to market;
     /// its peak; and how far it is below it.
-    pub pnl: SignedQuoteAtoms,
-    pub peak_pnl: SignedQuoteAtoms,
-    pub drawdown: QuoteAtoms,
+    pub pnl: Pnl,
+    pub peak_pnl: Pnl,
+    pub drawdown: Money,
 }
 
 /// The mandate's limits on the own venue.
@@ -198,9 +316,9 @@ pub struct Account {
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Limits {
     /// The position cap, either way.
-    pub cap: Lots,
+    pub cap: Size,
     /// The drawdown the mandate allows.
-    pub drawdown_max: QuoteAtoms,
+    pub drawdown_max: Money,
 }
 
 /// A venue at one step, in its own units ([`VenueInfo::scale`]).
@@ -209,14 +327,14 @@ pub struct VenueView {
     pub id: VenueId,
     /// The book's best bid and ask, or a pool's prices for a small trade
     /// each way.
-    pub best_bid: Option<Ticks>,
-    pub best_ask: Option<Ticks>,
+    pub best_bid: Option<Price>,
+    pub best_ask: Option<Price>,
     /// The top of the book, best first, where the session reports depth.
     pub depth: Option<Book>,
     /// The strategy's position there, if the session reads it.
-    pub position: Option<SignedLots>,
+    pub position: Option<Position>,
     /// The mandate's cap there, either way.
-    pub cap: Lots,
+    pub cap: Size,
     /// Its orders resting there.
     pub orders: Window<OpenOrder, ORDERS_MAX>,
     /// Its liquidity positions there (a pool).
@@ -226,6 +344,8 @@ pub struct VenueView {
     /// Whether the venue is in the pools' units ([`Scale::POOL`]), where a
     /// swap counted in the quote asset converts to lots exactly.
     pub pool_units: bool,
+    /// The venue's units: what its sizes and prices print through.
+    pub scale: Scale,
 }
 
 /// The top of a book, best first.
@@ -238,8 +358,8 @@ pub struct Book {
 /// A price level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Level {
-    pub price: Ticks,
-    pub size: Lots,
+    pub price: Price,
+    pub size: Size,
 }
 
 /// One of the strategy's orders resting on a book.
@@ -247,17 +367,17 @@ pub struct Level {
 pub struct OpenOrder {
     pub client_id: Option<u64>,
     pub side: Side,
-    pub price: Ticks,
-    /// Lots left.
-    pub size: Lots,
+    pub price: Price,
+    /// Size left.
+    pub size: Size,
 }
 
 /// A price range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct PriceRange {
-    pub lower: Ticks,
-    pub upper: Ticks,
+    pub lower: Price,
+    pub upper: Price,
 }
 
 /// One of the strategy's liquidity positions in a pool: what it holds and
@@ -266,17 +386,17 @@ pub struct PriceRange {
 pub struct LiquidityPosition {
     /// Where it provides liquidity; `None` for the whole curve.
     pub range: Option<PriceRange>,
-    pub base: Lots,
-    pub quote: QuoteAtoms,
-    pub fees_base: Lots,
-    pub fees_quote: QuoteAtoms,
+    pub base: Size,
+    pub quote: Money,
+    pub fees_base: Size,
+    pub fees_quote: Money,
 }
 
 /// The strategy's account at a lending reserve, in the reserve's asset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LendingPosition {
-    pub supplied: Lots,
-    pub borrowed: Lots,
+    pub supplied: Size,
+    pub borrowed: Size,
     /// The obligation's liquidation threshold over its debt: liquidatable
     /// below one. `None` without debt.
     pub health: Option<Fraction>,
@@ -296,8 +416,8 @@ pub struct Trade {
     pub slot: u64,
     /// The taker's side.
     pub taker_side: Side,
-    pub price: Ticks,
-    pub size: Lots,
+    pub price: Price,
+    pub size: Size,
     /// The strategy's part in it, if it had one.
     pub own: Option<Role>,
 }
@@ -309,12 +429,12 @@ pub struct Fill {
     pub slot: u64,
     /// The strategy's side: [`Side::Bid`] bought.
     pub side: Side,
-    pub price: Ticks,
-    pub size: Lots,
+    pub price: Price,
+    pub size: Size,
     pub role: Role,
 }
 
-/// A request for a quote, which [`Sheet::respond`](super::Sheet::respond)
+/// A request for a quote, which [`Orders::respond`](super::Orders::respond)
 /// answers by its id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rfq {
@@ -322,12 +442,12 @@ pub struct Rfq {
     pub venue: VenueId,
     /// The requester's side: [`Side::Bid`] wants to buy. `None` asks both.
     pub side: Option<Side>,
-    pub size: Lots,
+    pub size: Size,
     /// The last slot a response is taken at.
     pub deadline_slot: u64,
 }
 
-/// A request for a quote: its place in [`Market::rfqs`] at this step.
+/// A request for a quote: its place in [`Snapshot::rfqs`] at this step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct RfqId(pub(crate) u8);
@@ -418,7 +538,7 @@ pub struct Trigger {
     /// The trader's side: [`Side::Ask`] sold the base.
     pub side: Side,
     /// Its size, in the venue's lots.
-    pub size: Lots,
+    pub size: Size,
     pub predicted: bool,
 }
 
@@ -438,8 +558,8 @@ pub struct Session {
     /// The market traded, as the venue names it (`SPCX`).
     pub symbol: String,
     /// The mark and the oracle when the session starts.
-    pub start_mark: Ticks,
-    pub start_oracle: Ticks,
+    pub start_mark: Price,
+    pub start_oracle: Price,
     pub limits: Limits,
     /// The same in every run of the session: for a strategy that wants
     /// randomness.
@@ -463,6 +583,23 @@ pub struct Session {
 }
 
 impl Session {
+    /// Size for a size written in base units (`session.units(0.5)`), rounded
+    /// down: for a strategy's own parameters, once, in `start` or `init`.
+    pub fn units(&self, base: f64) -> Size {
+        self.scale.units(base)
+    }
+
+    /// Price for a price written in quote units (`session.at_price(143.11)`).
+    pub fn at_price(&self, price: f64) -> Price {
+        self.scale.at_price(price)
+    }
+
+    /// The session's main market: the one its mandate is about, first in
+    /// [`Session::venues`]. What a watch watches when `watch` isn't written.
+    pub fn main(&self) -> VenueId {
+        VenueId::OWN
+    }
+
     /// The venue the session names `name` (`kamino:money-market:SOL`).
     pub fn venue(&self, name: &str) -> Option<VenueId> {
         self.venues
@@ -493,5 +630,5 @@ pub struct VenueInfo {
     /// Its units.
     pub scale: Scale,
     /// The mandate's cap there, either way.
-    pub cap: Lots,
+    pub cap: Size,
 }

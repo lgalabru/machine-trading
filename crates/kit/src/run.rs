@@ -8,17 +8,13 @@
 //! ```no_run
 //! use mtx_kit::prelude::*;
 //!
+//! #[derive(Clone, Copy)]
 //! struct Flat;
 //!
 //! impl Strategy for Flat {
-//!     type State = ();
-//!     type Feeds = ();
+//!     type Watch = ();
 //!
-//!     fn init(&self, _session: &Session) -> ((), ()) {
-//!         ((), ())
-//!     }
-//!
-//!     fn decide(&self, _: &(), _market: &Market, _: &(), _sheet: &mut Sheet) {}
+//!     fn step(&mut self, _now: &Now, _: &(), _orders: &mut Orders) {}
 //! }
 //!
 //! fn main() -> mtx_kit::BotResult {

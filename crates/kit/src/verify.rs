@@ -18,23 +18,18 @@
 //! use mtx_kit::prelude::*;
 //! use mtx_kit::verify::{Domain, Rules, check_strategy};
 //!
+//! #[derive(Clone, Copy)]
 //! struct Careful;
+//!
 //! impl Strategy for Careful {
-//!     type State = ();
-//!     type Feeds = ();
+//!     type Watch = Perp;
 //!
-//!     fn init(&self, _: &Session) -> ((), ()) {
-//!         ((), ())
-//!     }
-//!
-//!     fn decide(&self, _: &(), market: &Market, _: &(), sheet: &mut Sheet) {
-//!         let target = if market.clock.is_last() || market.drawdown_room().is_zero() {
-//!             SignedLots::ZERO
+//!     fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+//!         if now.is_last() || now.drawdown_room().is_zero() {
+//!             orders.target(Position::FLAT);
 //!         } else {
-//!             SignedLots::long(market.limits.cap.div_floor(2))
-//!         };
-//!         // Already there, or no room: nothing to do this step.
-//!         let _ = sheet.target(target, Pace::default());
+//!             orders.target(perp.cap.half());
+//!         }
 //!     }
 //! }
 //!
@@ -203,7 +198,7 @@ pub enum Failure {
     TooManyCases,
     /// A sheet broke a rule: the case and step it was written at, and the
     /// market it was written for.
-    Sheet {
+    Orders {
         case: u32,
         step: u16,
         market: Box<Market>,
@@ -261,7 +256,7 @@ pub fn check_strategy<S: crate::Strategy>(
             }
             report.sheets_checked += 1;
             if let Err(violation) = check_sheet(&market, &orders, rules) {
-                return Err(Failure::Sheet {
+                return Err(Failure::Orders {
                     case,
                     step,
                     market: Box::new(market),
@@ -941,25 +936,19 @@ mod tests {
     }
 
     /// Buys its whole cap on every step, the last one included.
+    #[derive(Clone, Copy)]
     struct Reckless;
     impl crate::Strategy for Reckless {
-        type State = ();
-        type Feeds = ();
+        type Watch = crate::decide::Perp;
 
-        fn init(&self, _: &crate::decide::Session) -> ((), ()) {
-            ((), ())
-        }
-
-        fn decide(
-            &self,
-            _: &(),
-            market: &crate::decide::Market,
-            _: &(),
-            sheet: &mut crate::decide::Sheet,
+        fn step(
+            &mut self,
+            _: &crate::decide::Now,
+            perp: &crate::decide::Perp,
+            orders: &mut crate::decide::Orders,
         ) {
-            let cap = crate::decide::SignedLots::long(market.limits.cap);
-            // At the cap already: nothing to do this step.
-            let _ = sheet.target(cap, crate::decide::Pace::default());
+            // At the cap already: the line is refused, and logged.
+            orders.target(perp.cap);
         }
     }
 
@@ -968,16 +957,12 @@ mod tests {
     }
 
     /// Does nothing: a strategy whose every step converts and decides.
+    #[derive(Clone, Copy)]
     struct Idle;
     impl crate::Strategy for Idle {
-        type State = ();
-        type Feeds = ();
+        type Watch = ();
 
-        fn init(&self, _: &crate::decide::Session) -> ((), ()) {
-            ((), ())
-        }
-
-        fn decide(&self, _: &(), _: &crate::decide::Market, _: &(), _: &mut crate::decide::Sheet) {}
+        fn step(&mut self, _: &crate::decide::Now, _: &(), _: &mut crate::decide::Orders) {}
     }
 
     #[test]
@@ -988,7 +973,7 @@ mod tests {
         };
         let domain = Domain::default();
         let first = check_strategy(reckless, &domain, &rules, 11, 50);
-        let Err(Failure::Sheet {
+        let Err(Failure::Orders {
             case,
             step,
             market,

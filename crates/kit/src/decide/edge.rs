@@ -4,9 +4,7 @@
 //! that isn't a finite number in range refuses the step rather than
 //! guessing.
 
-use super::units::{
-    Fraction, Lots, OutOfRange, PreciseTicks, QuoteAtoms, SignedLots, SignedQuoteAtoms, Ticks,
-};
+use super::units::{FinePrice, Fraction, Money, OutOfRange, Pnl, Position, Price, Size};
 
 /// How far a position read in base units may be from a whole number of
 /// lots and still be that number, relative to its size: the host's
@@ -23,6 +21,34 @@ pub struct Scale {
     lots_per_base: f64,
     ticks_per_quote: f64,
     atoms_per_quote: f64,
+}
+
+/// The pools' units, the most general: what a market built in a test has.
+impl Default for Scale {
+    fn default() -> Self {
+        Scale::POOL
+    }
+}
+
+/// Size or ticks printed in the venue's own units, for a log line.
+struct Shown {
+    value: f64,
+    decimals: usize,
+    dollars: bool,
+}
+
+impl std::fmt::Display for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let sign = if self.dollars { "$" } else { "" };
+        write!(f, "{sign}{:.*}", self.decimals, self.value)
+    }
+}
+
+/// The decimals that show one step of a unit: three for lots of a
+/// thousandth, two for ticks of a cent.
+fn decimals_of(steps_per_unit: f64) -> usize {
+    // A scale is at most a billion steps a unit: nine decimals.
+    (steps_per_unit.log10().ceil().max(0.0) as usize).min(9)
 }
 
 /// Why a host value has no exact unit.
@@ -120,32 +146,81 @@ impl Scale {
         Err(EdgeError::NoScale)
     }
 
+    /// Size in base units, for a log line.
+    pub fn show(&self, lots: Size) -> impl std::fmt::Display {
+        Shown {
+            value: self.base(lots),
+            decimals: decimals_of(self.lots_per_base),
+            dollars: false,
+        }
+    }
+
+    /// A price in quote units, for a log line.
+    pub fn show_price(&self, ticks: Price) -> impl std::fmt::Display {
+        Shown {
+            value: self.price(ticks),
+            decimals: decimals_of(self.ticks_per_quote),
+            dollars: true,
+        }
+    }
+
+    /// Money in quote units, for a log line.
+    pub fn show_money(&self, money: Money) -> impl std::fmt::Display {
+        Shown {
+            value: self.quote(money),
+            decimals: decimals_of(self.atoms_per_quote).min(2),
+            dollars: true,
+        }
+    }
+
+    /// Size for base units written in the strategy (a size, a threshold),
+    /// rounded down; a value that isn't a finite number at least zero is
+    /// none, and one past what lots count is the most.
+    pub fn units(&self, base: f64) -> Size {
+        match self.lots(base, Rounding::Down) {
+            Ok(lots) => lots,
+            Err(EdgeError::OutOfRange) => Size::MAX,
+            Err(_) => Size::ZERO,
+        }
+    }
+
+    /// Price for a price written in the strategy, to the nearest tick; a
+    /// value that isn't a finite number at least zero is none, and one past
+    /// what ticks count is the most.
+    pub fn at_price(&self, price: f64) -> Price {
+        match self.ticks(price) {
+            Ok(ticks) => ticks,
+            Err(EdgeError::OutOfRange) => Price::MAX,
+            Err(_) => Price::ZERO,
+        }
+    }
+
     /// Base units for lots, as the venue reads them back: dividing, so the
     /// venue's rounding to lots recovers the count exactly.
-    pub fn base(&self, lots: Lots) -> f64 {
+    pub fn base(&self, lots: Size) -> f64 {
         lots.get() as f64 / self.lots_per_base
     }
 
     /// The price, in quote units per base unit, of `ticks`.
-    pub fn price(&self, ticks: Ticks) -> f64 {
+    pub fn price(&self, ticks: Price) -> f64 {
         ticks.get() as f64 / self.ticks_per_quote
     }
 
     /// Money in quote units for atoms.
-    pub fn quote(&self, atoms: QuoteAtoms) -> f64 {
+    pub fn quote(&self, atoms: Money) -> f64 {
         atoms.get() as f64 / self.atoms_per_quote
     }
 
-    /// Lots for base units, rounded as asked: a strategy's own parameters,
+    /// Size for base units, rounded as asked: a strategy's own parameters,
     /// written in base units, converted once in `init`.
-    pub fn lots(&self, base: f64, rounding: Rounding) -> Result<Lots, EdgeError> {
-        Ok(Lots::new(scaled(base, self.lots_per_base, rounding)?)?)
+    pub fn lots(&self, base: f64, rounding: Rounding) -> Result<Size, EdgeError> {
+        Ok(Size::new(scaled(base, self.lots_per_base, rounding)?)?)
     }
 
     /// A price to the nearest tick: a venue's prices are whole ticks, and a
     /// mark between two is information, not a limit.
-    pub fn ticks(&self, price: f64) -> Result<Ticks, EdgeError> {
-        Ok(Ticks::new(scaled(
+    pub fn ticks(&self, price: f64) -> Result<Price, EdgeError> {
+        Ok(Price::new(scaled(
             price,
             self.ticks_per_quote,
             Rounding::Nearest,
@@ -154,7 +229,7 @@ impl Scale {
 
     /// A price finer than a tick, rounded to the nearest of its fixed-point
     /// steps.
-    pub fn precise_ticks(&self, price: f64) -> Result<PreciseTicks, EdgeError> {
+    pub fn fine_price(&self, price: f64) -> Result<FinePrice, EdgeError> {
         let ticks = price * self.ticks_per_quote;
         if !ticks.is_finite() {
             return Err(EdgeError::NotFinite);
@@ -162,25 +237,21 @@ impl Scale {
         if ticks < 0.0 {
             return Err(EdgeError::Negative);
         }
-        let bits = (ticks * (1u64 << super::units::PRECISE_BITS) as f64).round();
+        let bits = (ticks * (1u64 << super::units::FINE_BITS) as f64).round();
         // 2^120 is exact in f64; the bound is far below it.
         if bits >= 1.329_227_995_784_916e36 {
             return Err(EdgeError::OutOfRange);
         }
-        Ok(PreciseTicks::from_bits(bits as u128)?)
+        Ok(FinePrice::from_bits(bits as u128)?)
     }
 
     /// Atoms for quote units, rounded as asked.
-    pub fn atoms(&self, quote: f64, rounding: Rounding) -> Result<QuoteAtoms, EdgeError> {
-        Ok(QuoteAtoms::new(scaled(
-            quote,
-            self.atoms_per_quote,
-            rounding,
-        )?)?)
+    pub fn atoms(&self, quote: f64, rounding: Rounding) -> Result<Money, EdgeError> {
+        Ok(Money::new(scaled(quote, self.atoms_per_quote, rounding)?)?)
     }
 
     /// A position: whole lots, up to the host's rounding.
-    pub fn position(&self, base: f64) -> Result<SignedLots, EdgeError> {
+    pub fn position(&self, base: f64) -> Result<Position, EdgeError> {
         let lots = base * self.lots_per_base;
         if !lots.is_finite() {
             return Err(EdgeError::NotFinite);
@@ -190,17 +261,13 @@ impl Scale {
         if (lots - whole).abs() > tolerance {
             return Err(EdgeError::NotWhole);
         }
-        Ok(SignedLots::new(whole_to_i64(whole)?)?)
+        Ok(Position::new(whole_to_i64(whole)?)?)
     }
 
-    pub(crate) fn signed_atoms(&self, quote: f64) -> Result<SignedQuoteAtoms, EdgeError> {
+    pub(crate) fn signed_atoms(&self, quote: f64) -> Result<Pnl, EdgeError> {
         let magnitude = scaled(quote.abs(), self.atoms_per_quote, Rounding::Nearest)?;
         let signed = i64::try_from(magnitude).map_err(|_| EdgeError::OutOfRange)?;
-        Ok(SignedQuoteAtoms::new(if quote < 0.0 {
-            -signed
-        } else {
-            signed
-        })?)
+        Ok(Pnl::new(if quote < 0.0 { -signed } else { signed })?)
     }
 }
 
@@ -249,7 +316,7 @@ mod tests {
     use super::*;
 
     fn scale() -> Scale {
-        // Lots of a thousandth, ticks of a cent, micro-USD.
+        // Size of a thousandth, ticks of a cent, micro-USD.
         Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap()
     }
 
@@ -279,7 +346,7 @@ mod tests {
     fn lots_round_trip_through_base_units() {
         for scale in [scale(), Scale::POOL] {
             for count in [0, 1, 1_662, 123_456_789, 987_654_321_012_345] {
-                let lots = Lots::new(count).unwrap();
+                let lots = Size::new(count).unwrap();
                 assert_eq!(
                     scale.position(scale.base(lots)).unwrap().get(),
                     count as i64

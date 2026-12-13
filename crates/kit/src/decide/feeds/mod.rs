@@ -20,6 +20,8 @@
 
 use std::marker::PhantomData;
 
+use super::market::Session;
+
 mod kinds;
 mod reader;
 
@@ -212,41 +214,78 @@ impl<T: Decode> Feed for T {
     }
 }
 
-/// A strategy's feeds: a struct [`feeds!`](crate::feeds) writes. `()` for
-/// none.
-pub trait Feeds: Sized {
-    /// Where each feed comes from: a source per field.
+/// What a strategy watches: one venue's watch ([`Perp`](crate::decide::watch::venue::Perp),
+/// [`Venue`](crate::decide::watch::venue::Venue), a pool…), several in a
+/// [`watches!`](crate::watches) struct, or `()` for nothing. Read before
+/// every step; a single watch that can't be read skips the step, a
+/// `watches!` struct hands each field its own [`Reading`].
+pub trait Watch: Sized {
+    /// Where it is read from: a venue, or a struct of sources.
     type Sources: Copy;
 
-    /// Every feed, read through `reader`, in field order.
-    fn read(sources: &Self::Sources, reader: &mut Reader<'_>) -> Self;
+    /// What it watches when the strategy doesn't say: the session's main
+    /// market, for a watch of a venue; nothing to name, for `()`. A
+    /// `watches!` struct has no default: its strategy writes `watch`.
+    fn main(session: &Session) -> Option<Self::Sources> {
+        let _ = session;
+        None
+    }
 
-    /// Every account the feeds know they read, for one batch up front.
-    fn prefetch(sources: &Self::Sources, visit: &mut dyn FnMut(Address));
+    fn read(sources: &Self::Sources, reader: &mut Reader<'_>) -> Result<Self, FeedError>;
+
+    /// Every account it knows it reads, for one batch up front.
+    fn prefetch(sources: &Self::Sources, visit: &mut dyn FnMut(Address)) {
+        let _ = (sources, visit);
+    }
 }
 
-impl Feeds for () {
+impl Watch for () {
     type Sources = ();
 
-    fn read(_: &(), _: &mut Reader<'_>) {}
+    fn main(_: &Session) -> Option<()> {
+        Some(())
+    }
 
-    fn prefetch(_: &(), _: &mut dyn FnMut(Address)) {}
+    fn read(_: &(), _: &mut Reader<'_>) -> Result<(), FeedError> {
+        Ok(())
+    }
 }
 
-/// Declare a strategy's feeds: a struct of [`Reading`]s handed to `decide`,
-/// a struct of [`Source`]s returned by `init`, and the [`Feeds`] glue.
+/// A watch of one venue, by its id: the main market by default.
+impl<F: Feed<Source = crate::decide::market::VenueId>> Watch for F {
+    type Sources = crate::decide::market::VenueId;
+
+    fn main(session: &Session) -> Option<crate::decide::market::VenueId> {
+        Some(session.main())
+    }
+
+    fn read(
+        source: &crate::decide::market::VenueId,
+        reader: &mut Reader<'_>,
+    ) -> Result<Self, FeedError> {
+        F::read(source, reader)
+    }
+
+    fn prefetch(source: &crate::decide::market::VenueId, visit: &mut dyn FnMut(Address)) {
+        F::prefetch(source, visit);
+    }
+}
+
+/// Declare what a strategy watches when it is more than one thing: a struct
+/// of [`Reading`]s handed to `step`, a struct of where each comes from,
+/// returned by `watch`, and the [`Watch`] glue.
 ///
 /// ```
 /// use mtx_kit::decide::*;
 ///
-/// mtx_kit::feeds! {
+/// mtx_kit::watches! {
 ///     pub struct Inputs, sources InputsSources {
 ///         treasury: TokenBalance,
 ///     }
 /// }
 /// ```
 #[macro_export]
-macro_rules! feeds {
+macro_rules! watches {
     (
         $(#[$meta:meta])*
         $vis:vis struct $name:ident, sources $sources:ident {
@@ -270,15 +309,18 @@ macro_rules! feeds {
             "a strategy declares at most FEEDS_MAX feeds"
         );
 
-        impl $crate::decide::Feeds for $name {
+        impl $crate::decide::Watch for $name {
             type Sources = $sources;
 
-            fn read(sources: &$sources, reader: &mut $crate::decide::Reader<'_>) -> Self {
+            fn read(
+                sources: &$sources,
+                reader: &mut $crate::decide::Reader<'_>,
+            ) -> ::std::result::Result<Self, $crate::decide::FeedError> {
                 let mut known = ::std::vec::Vec::new();
-                <Self as $crate::decide::Feeds>::prefetch(sources, &mut |address| known.push(address));
+                <Self as $crate::decide::Watch>::prefetch(sources, &mut |address| known.push(address));
                 // A prefetch that fails leaves each feed to read, and fail, on its own.
                 let _ = reader.accounts(&known);
-                $name { $($field: reader.reading::<$kind>(&sources.$field),)* }
+                Ok($name { $($field: reader.reading::<$kind>(&sources.$field),)* })
             }
 
             fn prefetch(sources: &$sources, visit: &mut dyn FnMut($crate::decide::Address)) {

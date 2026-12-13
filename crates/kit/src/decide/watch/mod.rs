@@ -9,3 +9,4 @@
 pub mod lending;
 pub mod phoenix;
 pub mod pools;
+pub mod venue;

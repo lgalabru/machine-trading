@@ -1,15 +1,15 @@
 //! Exact units: every quantity a decision reads or writes is a whole number
 //! of the venue's smallest step, in a type of its own.
 //!
-//! - [`Lots`]: a base quantity, never negative (an order's size, a cap).
-//! - [`SignedLots`]: a position, positive long.
-//! - [`Ticks`]: a price.
-//! - [`QuoteAtoms`] and [`SignedQuoteAtoms`]: money, in the quote asset's
+//! - [`Size`]: a base quantity, never negative (an order's size, a cap).
+//! - [`Position`]: a position, positive long.
+//! - [`Price`]: a price.
+//! - [`Money`] and [`Pnl`]: money, in the quote asset's
 //!   smallest unit (a micro-USD for USDC).
 //! - [`Bps`]: a share, in basis points.
 //!
-//! Each value is bounded by construction ([`LOTS_MAX`], [`TICKS_MAX`],
-//! [`ATOMS_MAX`], [`BPS_MAX`]), so every sum the kit makes of a few of them
+//! Each value is bounded by construction ([`SIZE_MAX`], [`PRICE_MAX`],
+//! [`MONEY_MAX`], [`BPS_MAX`]), so every sum the kit makes of a few of them
 //! fits in an `i128` and nothing overflows. Mixing them is a type error;
 //! there is no conversion from `f64` here: [`Scale`](super::Scale) does that
 //! at the edge, naming its rounding.
@@ -17,16 +17,16 @@
 /// The largest count of lots: 2^62, so that a sum of three, signed, fits an
 /// `i128` with room to spare and a position still fits an `i64`. A billion
 /// base units at a million lots each is 2^50, far inside it.
-pub const LOTS_MAX: u64 = 1 << 62;
+pub const SIZE_MAX: u64 = 1 << 62;
 
 /// The largest price in ticks: 2^56. A pool's tick is a billionth of the
 /// quote asset, which puts the most at 72 million per base unit; a tick
 /// times [`BPS_MAX`] plus ten thousand still fits a `u128` with room.
-pub const TICKS_MAX: u64 = 1 << 56;
+pub const PRICE_MAX: u64 = 1 << 56;
 
 /// The largest amount of money in atoms: 2^62, about 4.6 trillion dollars
 /// in micro-USD.
-pub const ATOMS_MAX: u64 = 1 << 62;
+pub const MONEY_MAX: u64 = 1 << 62;
 
 /// A whole share, in basis points.
 pub const BPS_MAX: u16 = 10_000;
@@ -129,60 +129,76 @@ macro_rules! signed_unit {
 
 unsigned_unit!(
     /// A base quantity in the venue's lots, never negative.
-    Lots,
-    LOTS_MAX
+    Size,
+    SIZE_MAX
 );
 unsigned_unit!(
     /// A price in the venue's ticks.
-    Ticks,
-    TICKS_MAX
+    Price,
+    PRICE_MAX
 );
 unsigned_unit!(
     /// Money in the quote asset's smallest unit.
-    QuoteAtoms,
-    ATOMS_MAX
+    Money,
+    MONEY_MAX
 );
 signed_unit!(
     /// A position in lots: positive is long.
-    SignedLots,
-    Lots,
-    LOTS_MAX
+    Position,
+    Size,
+    SIZE_MAX
 );
 signed_unit!(
     /// Money that can be lost: a profit and loss, in atoms.
-    SignedQuoteAtoms,
-    QuoteAtoms,
-    ATOMS_MAX
+    Pnl,
+    Money,
+    MONEY_MAX
 );
 
-impl Lots {
+/// A long position of these lots: `sheet.target(cap.half())` goes long half
+/// the cap.
+impl From<Size> for Position {
+    fn from(lots: Size) -> Position {
+        Position::long(lots)
+    }
+}
+
+impl Size {
+    /// Half, rounded down.
+    pub fn half(self) -> Size {
+        self.div_floor(2)
+    }
+
     /// This many lots split `parts` ways, rounded down: half a cap is
     /// `cap.div_floor(2)`.
-    pub fn div_floor(self, parts: u64) -> Lots {
+    pub fn div_floor(self, parts: u64) -> Size {
         assert!(parts > 0, "a split is into at least one part");
-        Lots(self.0 / parts)
+        Size(self.0 / parts)
     }
 
     pub(crate) fn wide(self) -> i128 {
         self.0 as i128
     }
 
-    /// Lots from a wide intermediate: zero below zero, the most above it.
-    pub(crate) fn clamped(value: i128) -> Lots {
-        Lots(clamp(value, LOTS_MAX))
+    /// Size from a wide intermediate: zero below zero, the most above it.
+    pub(crate) fn clamped(value: i128) -> Size {
+        Size(clamp(value, SIZE_MAX))
     }
 }
 
-impl SignedLots {
+impl Position {
+    /// No position: what a target to close is.
+    pub const FLAT: Position = Position::ZERO;
+
     /// A long position of `lots`.
-    pub const fn long(lots: Lots) -> SignedLots {
-        // Lots and SignedLots share their bound, so it fits.
-        SignedLots(lots.0 as i64)
+    pub const fn long(lots: Size) -> Position {
+        // Size and Position share their bound, so it fits.
+        Position(lots.0 as i64)
     }
 
     /// A short position of `lots`.
-    pub const fn short(lots: Lots) -> SignedLots {
-        SignedLots(-(lots.0 as i64))
+    pub const fn short(lots: Size) -> Position {
+        Position(-(lots.0 as i64))
     }
 
     pub(crate) fn wide(self) -> i128 {
@@ -205,14 +221,14 @@ fn clamp(value: i128, max: u64) -> u64 {
 /// program counts it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
-pub struct TokenAtoms(u64);
+pub struct TokenAmount(u64);
 
-impl TokenAtoms {
-    pub const ZERO: TokenAtoms = TokenAtoms(0);
+impl TokenAmount {
+    pub const ZERO: TokenAmount = TokenAmount(0);
 
     /// Every `u64` is an amount; `Result` keeps the units' one way to build.
-    pub const fn new(value: u64) -> Result<TokenAtoms, OutOfRange> {
-        Ok(TokenAtoms(value))
+    pub const fn new(value: u64) -> Result<TokenAmount, OutOfRange> {
+        Ok(TokenAmount(value))
     }
 
     pub const fn get(self) -> u64 {
@@ -255,12 +271,12 @@ impl Fraction {
     }
 
     /// This fraction of `lots`, rounded down.
-    pub fn of_lots_floor(self, lots: Lots) -> Lots {
-        Lots::clamped(((self.0 as u128 * lots.0 as u128) >> FRACTION_BITS) as i128)
+    pub fn of_lots_floor(self, lots: Size) -> Size {
+        Size::clamped(((self.0 as u128 * lots.0 as u128) >> FRACTION_BITS) as i128)
     }
 
     /// This fraction of `lots`, rounded up.
-    pub fn of_lots_ceil(self, lots: Lots) -> Lots {
+    pub fn of_lots_ceil(self, lots: Size) -> Size {
         let product = self.0 as u128 * lots.0 as u128;
         let whole = product >> FRACTION_BITS;
         let rounded = if product & ((1 << FRACTION_BITS) - 1) == 0 {
@@ -268,7 +284,7 @@ impl Fraction {
         } else {
             whole + 1
         };
-        Lots::clamped(rounded.min(LOTS_MAX as u128) as i128)
+        Size::clamped(rounded.min(SIZE_MAX as u128) as i128)
     }
 
     /// Whether it is below one: a health below one is liquidatable.
@@ -282,16 +298,16 @@ impl Fraction {
 /// index), which a strategy compares in basis points and which rounding to
 /// whole ticks would move by up to half a tick.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PreciseTicks(u128);
+pub struct FinePrice(u128);
 
-/// The fractional bits of a [`PreciseTicks`].
-pub const PRECISE_BITS: u32 = 32;
+/// The fractional bits of a [`FinePrice`].
+pub const FINE_BITS: u32 = 32;
 
-impl PreciseTicks {
-    /// A price from its raw bits, if it is within [`TICKS_MAX`] ticks.
-    pub fn from_bits(bits: u128) -> Result<PreciseTicks, OutOfRange> {
-        if bits <= (TICKS_MAX as u128) << PRECISE_BITS {
-            Ok(PreciseTicks(bits))
+impl FinePrice {
+    /// A price from its raw bits, if it is within [`PRICE_MAX`] ticks.
+    pub fn from_bits(bits: u128) -> Result<FinePrice, OutOfRange> {
+        if bits <= (PRICE_MAX as u128) << FINE_BITS {
+            Ok(FinePrice(bits))
         } else {
             Err(OutOfRange)
         }
@@ -302,20 +318,20 @@ impl PreciseTicks {
     }
 
     /// The whole ticks at or below it.
-    pub fn floor(self) -> Ticks {
-        Ticks((self.0 >> PRECISE_BITS) as u64)
+    pub fn floor(self) -> Price {
+        Price((self.0 >> FINE_BITS) as u64)
     }
 
     /// The whole ticks at or above it.
-    pub fn ceil(self) -> Ticks {
-        let whole = self.0 >> PRECISE_BITS;
-        let fraction = self.0 & ((1u128 << PRECISE_BITS) - 1);
-        Ticks::clamped(if fraction == 0 { whole } else { whole + 1 })
+    pub fn ceil(self) -> Price {
+        let whole = self.0 >> FINE_BITS;
+        let fraction = self.0 & ((1u128 << FINE_BITS) - 1);
+        Price::clamped(if fraction == 0 { whole } else { whole + 1 })
     }
 
     /// How far `self` is above `other`, in basis points, rounded toward
     /// zero; negative below. `None` against a zero price.
-    pub fn bps_from(self, other: PreciseTicks) -> Option<i64> {
+    pub fn bps_from(self, other: FinePrice) -> Option<i64> {
         if other.0 == 0 {
             return None;
         }
@@ -325,19 +341,30 @@ impl PreciseTicks {
     }
 }
 
-impl From<Ticks> for PreciseTicks {
-    fn from(ticks: Ticks) -> Self {
-        PreciseTicks((ticks.0 as u128) << PRECISE_BITS)
+impl From<Price> for FinePrice {
+    fn from(ticks: Price) -> Self {
+        FinePrice((ticks.0 as u128) << FINE_BITS)
     }
 }
 
 #[cfg(kani)]
-impl kani::Arbitrary for PreciseTicks {
+impl kani::Arbitrary for FinePrice {
     fn any() -> Self {
         let bits: u128 = kani::any();
-        kani::assume(bits <= (TICKS_MAX as u128) << PRECISE_BITS);
-        PreciseTicks(bits)
+        kani::assume(bits <= (PRICE_MAX as u128) << FINE_BITS);
+        FinePrice(bits)
     }
+}
+
+/// A share in whole percent: `pct(1)` is 1%, a hundred basis points.
+pub const fn pct(percent: u16) -> Bps {
+    assert!(percent <= 100, "a share is at most a whole");
+    Bps(percent * 100)
+}
+
+/// A share in basis points: `bps(50)` is 0.5%.
+pub const fn bps(basis_points: u16) -> Bps {
+    Bps::of(basis_points)
 }
 
 /// A share in basis points, from zero to a whole ([`BPS_MAX`]).
@@ -376,24 +403,36 @@ impl kani::Arbitrary for Bps {
     }
 }
 
-impl Ticks {
-    /// Ticks from a wide intermediate: zero below zero, the most above it.
-    fn clamped(value: u128) -> Ticks {
-        Ticks(clamp(value.min(TICKS_MAX as u128) as i128, TICKS_MAX))
+impl Price {
+    /// Whether this price is at least `share` below `reference`: a dip of
+    /// at least that much. The threshold rounds toward the reference, so
+    /// rounding never makes a smaller move count.
+    pub fn below(self, reference: Price, share: Bps) -> bool {
+        self <= reference.down_by_ceil(share)
+    }
+
+    /// Whether this price is at least `share` above `reference`.
+    pub fn above(self, reference: Price, share: Bps) -> bool {
+        self >= reference.up_by_floor(share)
+    }
+
+    /// Price from a wide intermediate: zero below zero, the most above it.
+    fn clamped(value: u128) -> Price {
+        Price(clamp(value.min(PRICE_MAX as u128) as i128, PRICE_MAX))
     }
 
     /// This price moved up by `share`, rounded down: a buy's limit, which
     /// rounding never loosens.
-    pub fn up_by_floor(self, share: Bps) -> Ticks {
+    pub fn up_by_floor(self, share: Bps) -> Price {
         let scaled = self.0 as u128 * (BPS_MAX as u128 + share.0 as u128) / BPS_MAX as u128;
-        Ticks::clamped(scaled)
+        Price::clamped(scaled)
     }
 
     /// This price moved down by `share`, rounded up: a sell's limit, which
     /// rounding never loosens.
-    pub fn down_by_ceil(self, share: Bps) -> Ticks {
+    pub fn down_by_ceil(self, share: Bps) -> Price {
         let numerator = self.0 as u128 * (BPS_MAX as u128 - share.0 as u128);
-        Ticks::clamped(numerator.div_ceil(BPS_MAX as u128))
+        Price::clamped(numerator.div_ceil(BPS_MAX as u128))
     }
 }
 
@@ -403,25 +442,25 @@ mod tests {
 
     #[test]
     fn units_refuse_what_is_out_of_range() {
-        assert!(Lots::new(LOTS_MAX).is_ok());
-        assert_eq!(Lots::new(LOTS_MAX + 1), Err(OutOfRange));
-        assert_eq!(Ticks::new(TICKS_MAX + 1), Err(OutOfRange));
-        assert_eq!(SignedLots::new(i64::MIN), Err(OutOfRange));
+        assert!(Size::new(SIZE_MAX).is_ok());
+        assert_eq!(Size::new(SIZE_MAX + 1), Err(OutOfRange));
+        assert_eq!(Price::new(PRICE_MAX + 1), Err(OutOfRange));
+        assert_eq!(Position::new(i64::MIN), Err(OutOfRange));
         assert_eq!(Bps::new(BPS_MAX + 1), Err(OutOfRange));
-        assert_eq!(Lots::MAX.checked_add(Lots::new(1).unwrap()), None);
+        assert_eq!(Size::MAX.checked_add(Size::new(1).unwrap()), None);
     }
 
     #[test]
     fn a_band_never_rounds_looser() {
-        let mark = Ticks::new(10_001).unwrap();
+        let mark = Price::new(10_001).unwrap();
         let band = Bps::new(3).unwrap();
         // 10,001 · 1.0003 = 10,004.0003: a buy may pay 10,004, not 10,005.
         assert_eq!(mark.up_by_floor(band).get(), 10_004);
         // 10,001 · 0.9997 = 9,997.9997: a sell takes at least 9,998.
         assert_eq!(mark.down_by_ceil(band).get(), 9_998);
         assert_eq!(
-            Ticks::MAX.up_by_floor(Bps::new(BPS_MAX).unwrap()),
-            Ticks::MAX
+            Price::MAX.up_by_floor(Bps::new(BPS_MAX).unwrap()),
+            Price::MAX
         );
     }
 }

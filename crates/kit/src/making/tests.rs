@@ -3,16 +3,16 @@ use proptest::prelude::*;
 use super::*;
 use crate::decide::{Line, Order, Role, TimeInForce, Window};
 
-fn ticks(count: u64) -> Ticks {
-    Ticks::new(count).unwrap()
+fn ticks(count: u64) -> Price {
+    Price::new(count).unwrap()
 }
 
-fn lots(count: u64) -> Lots {
-    Lots::new(count).unwrap()
+fn lots(count: u64) -> Size {
+    Size::new(count).unwrap()
 }
 
-fn held(count: i64) -> SignedLots {
-    SignedLots::new(count).unwrap()
+fn held(count: i64) -> Position {
+    Position::new(count).unwrap()
 }
 
 fn mid(bid: u64, ask: u64) -> Mid {
@@ -260,14 +260,14 @@ fn past_the_cap_only_the_way_back_is_quoted() {
 
 #[test]
 fn place_cancels_then_rests_post_only() {
-    let market = Market {
+    let market = crate::decide::Snapshot {
         limits: crate::decide::Limits {
             cap: lots(10_000),
             ..Default::default()
         },
-        ..Market::default()
+        ..crate::decide::Snapshot::default()
     };
-    let mut sheet = Sheet::for_market(&market);
+    let mut sheet = crate::decide::Orders::for_snapshot(&market);
     place(
         &mut sheet,
         Quotes {
@@ -282,28 +282,29 @@ fn place_cancels_then_rests_post_only() {
 }
 
 #[test]
-fn a_venue_mid_is_found_by_place() {
+fn a_venue_mid_needs_both_sides() {
     let reference = crate::decide::VenueView {
         id: VenueId::new(1).unwrap(),
         best_bid: Some(ticks(69_040)),
         best_ask: Some(ticks(69_060)),
         depth: None,
         position: None,
-        cap: Lots::ZERO,
+        cap: Size::ZERO,
         orders: Window::new(),
         liquidity: Window::new(),
         lending: None,
         pool_units: false,
-    };
-    let market = Market {
-        venues: Window::of([reference]),
-        ..Market::default()
+        scale: crate::decide::Scale::POOL,
     };
     assert_eq!(
-        venue_mid(&market, VenueId::new(1).unwrap()),
+        venue_mid(&crate::decide::Venue(reference)),
         Some(mid(69_040, 69_060))
     );
-    assert_eq!(venue_mid(&market, VenueId::new(2).unwrap()), None);
+    let one_sided = crate::decide::VenueView {
+        best_ask: None,
+        ..reference
+    };
+    assert_eq!(venue_mid(&crate::decide::Venue(one_sided)), None);
 }
 
 #[test]
@@ -339,7 +340,7 @@ fn own_taker_trades_are_left_out() {
 fn a_turn_in_the_flow_turns_the_pull_at_once() {
     let mut guard = Guard::new(GuardConfig {
         threshold_ppm: 600_000,
-        volume_min: Lots::ZERO,
+        volume_min: Size::ZERO,
         hold_slots: 10,
     });
     let buying = Some(Flow {
@@ -364,7 +365,7 @@ fn the_book_makers_cases_hold() {
         best_bid: ticks(bid),
         best_ask: ticks(ask),
         oracle: ticks((bid + ask) / 2),
-        held: SignedLots::ZERO,
+        held: Position::ZERO,
         cap: lots(1_000),
         momentum_ppm: 0,
     };

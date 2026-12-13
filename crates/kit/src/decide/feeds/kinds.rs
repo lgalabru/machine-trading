@@ -9,7 +9,7 @@ use super::{
     Address, Decode, FILTERS_MAX, Feed, FeedError, Filter, ProgramQuery, RAW_BYTES_MAX, Reader,
     SignatureInfo,
 };
-use crate::decide::{units::TokenAtoms, window::Window};
+use crate::decide::{units::TokenAmount, window::Window};
 
 /// The sysvar program, which owns the clock.
 const SYSVAR_PROGRAM: Address = Address([
@@ -78,7 +78,7 @@ const TOKEN_PROGRAMS: [Address; 2] = [
 pub struct TokenBalance {
     pub mint: Address,
     pub owner: Address,
-    pub amount: TokenAtoms,
+    pub amount: TokenAmount,
 }
 
 /// A token account's fixed part: mint, owner, amount, and the rest of the
@@ -101,7 +101,7 @@ impl Decode for TokenBalance {
         Ok(TokenBalance {
             mint: address(0..32),
             owner: address(32..64),
-            amount: TokenAtoms::new(amount).expect("token atoms span every u64"),
+            amount: TokenAmount::new(amount).expect("token atoms span every u64"),
         })
     }
 }
@@ -311,7 +311,7 @@ impl<T: Decode + Copy, const N: usize> Feed for Scan<T, N> {
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Holdings {
     /// The total, saturating at `u64::MAX`.
-    pub amount: TokenAtoms,
+    pub amount: TokenAmount,
     /// How many token accounts hold it.
     pub accounts: u32,
 }
@@ -339,7 +339,7 @@ impl Feed for Holdings {
             total = total.saturating_add(balance.amount.get());
         }
         Ok(Holdings {
-            amount: TokenAtoms::new(total).expect("token atoms span every u64"),
+            amount: TokenAmount::new(total).expect("token atoms span every u64"),
             accounts: u32::try_from(found.len()).unwrap_or(u32::MAX),
         })
     }

@@ -2,7 +2,7 @@
 //! signs and sends after the sheet's orders, in a session that enables raw
 //! sends. Every part has a fixed capacity, so a raw transaction is a plain
 //! value like the rest of the sheet; what became of it is in the next
-//! step's [`Market::sends`](super::Market::sends), as a
+//! step's [`Snapshot::sends`](super::Snapshot::sends), as a
 //! [`SendSource::Raw`](super::SendSource::Raw).
 
 use super::feeds::Address;

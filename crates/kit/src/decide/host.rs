@@ -11,14 +11,14 @@ use super::{
     feeds::Address,
     market::{
         Account, Book, Clock, Fees, Fill, LendingPosition, Level, Limits, LiquidityPosition,
-        Market, OpenOrder, PriceRange, Prices, Rfq, RfqId, Role, SendSource, SendState, SendStatus,
-        Session, Signature, Trade, Trigger, VenueId, VenueInfo, VenueKind, VenueView,
+        OpenOrder, PriceRange, Prices, Rfq, RfqId, Role, SendSource, SendState, SendStatus,
+        Session, Signature, Snapshot, Trade, Trigger, VenueId, VenueInfo, VenueKind, VenueView,
     },
-    sheet::{LiquidityShape, Order, Sheet, SwapAmount, TimeInForce},
-    units::{Lots, QuoteAtoms},
+    sheet::{LiquidityShape, Order, Orders, SwapAmount, TimeInForce},
+    units::{Money, Size},
     window::Window,
 };
-use crate::{Intent, InterfaceKind, LineOptions, Orders, Side};
+use crate::{Intent, InterfaceKind, LineOptions, Orders as HostOrders, Side};
 
 /// What the edge knows of the session's venues, for every step.
 pub(crate) struct Edge {
@@ -110,13 +110,13 @@ impl Edge {
     }
 
     /// The market in exact units, and the names the sheet's lines refer to.
-    pub(crate) fn market(&self, market: &crate::Market) -> Result<(Market, Names), EdgeError> {
+    pub(crate) fn market(&self, market: &crate::Market) -> Result<(Snapshot, Names), EdgeError> {
         let own = &self.venues[0].scale;
         let mut names = Names {
             liquidity: vec![Vec::new(); self.venues.len()],
             ..Names::default()
         };
-        let mut exact = Market {
+        let mut exact = Snapshot {
             clock: Clock {
                 step: market.k,
                 steps_left: market.steps_left,
@@ -128,9 +128,9 @@ impl Edge {
                 index: own.ticks(market.index)?,
                 best_bid: market.best_bid.map(|price| own.ticks(price)).transpose()?,
                 best_ask: market.best_ask.map(|price| own.ticks(price)).transpose()?,
-                mark_precise: own.precise_ticks(market.mark)?,
-                oracle_precise: own.precise_ticks(market.oracle)?,
-                index_precise: own.precise_ticks(market.index)?,
+                mark_precise: own.fine_price(market.mark)?,
+                oracle_precise: own.fine_price(market.oracle)?,
+                index_precise: own.fine_price(market.index)?,
             },
             account: Account {
                 position: own.position(market.position.size)?,
@@ -145,7 +145,8 @@ impl Edge {
             limits: limits(own, market.cap, market.max_drawdown)?,
             unix_timestamp: market.unix_timestamp,
             pending: Window::of(market.pending.iter().copied()),
-            ..Market::default()
+            scale: *own,
+            ..Snapshot::default()
         };
         self.venue_views(market, &mut exact, &mut names)?;
         exact.fills = Window::of(
@@ -170,7 +171,7 @@ impl Edge {
     fn venue_views(
         &self,
         market: &crate::Market,
-        exact: &mut Market,
+        exact: &mut Snapshot,
         names: &mut Names,
     ) -> Result<(), EdgeError> {
         let mut views = Vec::with_capacity(self.venues.len());
@@ -262,6 +263,7 @@ impl Edge {
             liquidity: Window::of(liquidity),
             lending,
             pool_units: venue.scale == Scale::POOL,
+            scale: venue.scale,
         })
     }
 
@@ -378,7 +380,7 @@ impl Edge {
 
     /// The sheet as the host's orders, in the same order, and its raw
     /// transactions sent after them.
-    pub(crate) fn write(&self, sheet: &Sheet, names: &Names, orders: &mut Orders) {
+    pub(crate) fn write(&self, sheet: &Orders, names: &Names, orders: &mut HostOrders) {
         for line in sheet.lines() {
             let venue = &self.venues[line.venue.index()];
             let Some(intent) = intent_of(&venue.scale, &line.order, names, line.venue, self) else {
@@ -407,6 +409,21 @@ impl Edge {
             };
             orders.push(intent, options);
         }
+        for attempt in sheet.refusals() {
+            let venue = self
+                .venues
+                .get(attempt.venue.index())
+                .map_or("", |venue| venue.name.as_str());
+            crate::log(&format!(
+                "the sheet refused a line on {}: {:?}",
+                if venue.is_empty() {
+                    "the own market"
+                } else {
+                    venue
+                },
+                attempt.refusal
+            ));
+        }
         for raw in sheet.raws() {
             // What became of it is in the next step's sends; a refusal now
             // (no raw sends in this session) is the host's to log.
@@ -426,7 +443,7 @@ fn intent_of(
     venue: VenueId,
     edge: &Edge,
 ) -> Option<Intent> {
-    let base = |lots: Lots| scale.base(lots);
+    let base = |lots: Size| scale.base(lots);
     let position = |index: Option<u8>| -> Option<Option<String>> {
         match index {
             None => Some(None),
@@ -547,7 +564,7 @@ fn price_range(scale: &Scale, range: PriceRange) -> crate::PriceRange {
 }
 
 /// The own venue's view, for a session whose market lists no venues.
-fn own_view(market: &Market, cap: Lots, pool_units: bool) -> VenueView {
+fn own_view(market: &Snapshot, cap: Size, pool_units: bool) -> VenueView {
     VenueView {
         id: VenueId::OWN,
         best_bid: market.prices.best_bid,
@@ -559,6 +576,7 @@ fn own_view(market: &Market, cap: Lots, pool_units: bool) -> VenueView {
         liquidity: Window::new(),
         lending: None,
         pool_units,
+        scale: market.scale,
     }
 }
 
@@ -627,20 +645,18 @@ fn limits(scale: &Scale, cap: f64, drawdown_max: f64) -> Result<Limits, EdgeErro
         cap: cap_lots(scale, cap)?,
         // An unbounded limit, or one past what atoms count, is the most.
         drawdown_max: match scale.atoms(drawdown_max, Rounding::Down) {
-            Err(EdgeError::NotFinite | EdgeError::OutOfRange) if drawdown_max > 0.0 => {
-                QuoteAtoms::MAX
-            }
+            Err(EdgeError::NotFinite | EdgeError::OutOfRange) if drawdown_max > 0.0 => Money::MAX,
             converted => converted?,
         },
     })
 }
 
 /// A cap in lots, rounded down: an unbounded one (a wildcard allowance's
-/// `max_position`), or one past what lots can count, is [`Lots::MAX`],
+/// `max_position`), or one past what lots can count, is [`Size::MAX`],
 /// which no sum of a sheet's lines reaches.
-fn cap_lots(scale: &Scale, cap: f64) -> Result<Lots, EdgeError> {
+fn cap_lots(scale: &Scale, cap: f64) -> Result<Size, EdgeError> {
     match scale.lots(cap, Rounding::Down) {
-        Err(EdgeError::NotFinite | EdgeError::OutOfRange) if cap > 0.0 => Ok(Lots::MAX),
+        Err(EdgeError::NotFinite | EdgeError::OutOfRange) if cap > 0.0 => Ok(Size::MAX),
         converted => converted,
     }
 }

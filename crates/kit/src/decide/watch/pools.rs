@@ -18,9 +18,9 @@
 //!
 //! Every pool also reads the clock and both mints. The value quotes exactly
 //! what the program would move, in atoms or in the pools' units
-//! (`Scale::POOL`: a billionth of a token per [`Lots`] and per
-//! [`QuoteAtoms`], a billionth of the quote token per base unit per
-//! [`Ticks`]), and names the mints, vaults and token programs a route needs.
+//! (`Scale::POOL`: a billionth of a token per [`Size`] and per
+//! [`Money`], a billionth of the quote token per base unit per
+//! [`Price`]), and names the mints, vaults and token programs a route needs.
 //! Each kind is built with its `*-venue` feature.
 
 #![cfg(any(
@@ -45,8 +45,8 @@ use crate::protocols::pumpswap;
 use crate::protocols::raydium::clmm;
 use crate::{
     decide::{
-        Address, ChainAccount, ChainClock, Decode, Feed, FeedError, Lots, QuoteAtoms, Reader,
-        Ticks, VenueId,
+        Address, ChainAccount, ChainClock, Decode, Feed, FeedError, Money, Price, Reader, Size,
+        VenueId,
     },
     token,
 };
@@ -1019,17 +1019,17 @@ impl Pool {
 
     /// What selling `base` gives, in the pools' units: the base rounded
     /// down to whole atoms of the token, the quote exact.
-    pub fn sell(&self, base: Lots) -> Option<QuoteAtoms> {
+    pub fn sell(&self, base: Size) -> Option<Money> {
         let atoms = atoms_of(base.get(), self.decimals[0])?;
         let out = self.quote_exact_in(Way::BaseIn, atoms)?;
-        QuoteAtoms::new(units_of(out, self.decimals[1])?).ok()
+        Money::new(units_of(out, self.decimals[1])?).ok()
     }
 
     /// What buying with `quote` gives, in the pools' units.
-    pub fn buy(&self, quote: QuoteAtoms) -> Option<Lots> {
+    pub fn buy(&self, quote: Money) -> Option<Size> {
         let atoms = atoms_of(quote.get(), self.decimals[1])?;
         let out = self.quote_exact_in(Way::QuoteIn, atoms)?;
-        Lots::new(units_of(out, self.decimals[0])?).ok()
+        Size::new(units_of(out, self.decimals[0])?).ok()
     }
 
     /// The pool's price before fees, in quote units a base unit.
@@ -1066,12 +1066,12 @@ impl Pool {
 
     /// The pool's price before fees in the pools' ticks, rounded to the
     /// nearest; `None` past their range.
-    pub fn price(&self) -> Option<Ticks> {
+    pub fn price(&self) -> Option<Price> {
         let ticks = (self.mid() * TICKS_PER_QUOTE).round();
         if !(ticks >= 0.0 && ticks < u64::MAX as f64) {
             return None;
         }
-        Ticks::new(ticks as u64).ok()
+        Price::new(ticks as u64).ok()
     }
 
     /// The fee a swap pays now, a fraction of what goes in: the static rate,
@@ -1418,7 +1418,7 @@ mod tests {
             .quote_exact_in(Way::BaseIn, one)
             .expect("a unit of base quotes");
         let lots =
-            Lots::new(units_of(one, pool.decimals[0]).expect("at most nine decimals")).unwrap();
+            Size::new(units_of(one, pool.decimals[0]).expect("at most nine decimals")).unwrap();
         let sold = pool.sell(lots).expect("the same sale in the pools' units");
         assert_eq!(sold.get(), units_of(out, pool.decimals[1]).unwrap());
         let back = pool.buy(sold).expect("buying back");

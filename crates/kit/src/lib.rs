@@ -190,5 +190,5 @@ mod bot {
 
 /// What a strategy needs: `use mtx_kit::prelude::*;`.
 pub mod prelude {
-    pub use crate::{decide::*, feeds, log};
+    pub use crate::{decide::*, log, watches};
 }

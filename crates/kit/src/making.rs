@@ -32,7 +32,7 @@
 
 use crate::{
     Side,
-    decide::{Lots, Market, Sheet, SignedLots, Ticks, Trade, VenueId},
+    decide::{Orders, Position, Price, Size, Trade, Venue, VenueId},
 };
 
 /// A whole share in parts per million: a basis point is 100 ppm.
@@ -73,12 +73,12 @@ impl Default for TouchConfig {
 /// The book, the oracle and the position at a step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct View {
-    pub best_bid: Ticks,
-    pub best_ask: Ticks,
-    pub oracle: Ticks,
+    pub best_bid: Price,
+    pub best_ask: Price,
+    pub oracle: Price,
     /// What is held, and the cap it is measured against.
-    pub held: SignedLots,
-    pub cap: Lots,
+    pub held: Position,
+    pub cap: Size,
     /// The mid's move over the strategy's momentum window, in ppm.
     pub momentum_ppm: i64,
 }
@@ -97,8 +97,8 @@ impl View {
 /// Where to quote: `None` for a side not quoted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Targets {
-    pub bid: Option<Ticks>,
-    pub ask: Option<Ticks>,
+    pub bid: Option<Price>,
+    pub ask: Option<Price>,
 }
 
 impl Targets {
@@ -168,8 +168,8 @@ fn basis_is_wide(view: &View, config: &TouchConfig) -> bool {
 
 /// A price pushed past the book's end, kept at its end: a step back of any
 /// size never wraps a quote to the other side.
-fn ticks_clamped(price: i128) -> Ticks {
-    Ticks::new(price.clamp(1, Ticks::MAX.get() as i128) as u64).expect("clamped into range")
+fn ticks_clamped(price: i128) -> Price {
+    Price::new(price.clamp(1, Price::MAX.get() as i128) as u64).expect("clamped into range")
 }
 
 /// The takers' recent flow: the share of their volume that bought, in ppm
@@ -178,7 +178,7 @@ fn ticks_clamped(price: i128) -> Ticks {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Flow {
     pub share_ppm: i64,
-    pub volume: Lots,
+    pub volume: Size,
 }
 
 /// The takers' flow on `venue` in the `window_slots` up to and including
@@ -209,7 +209,7 @@ pub fn taker_flow<'a>(
     }
     Some(Flow {
         share_ppm: (signed * PPM_WHOLE as i128 / volume) as i64,
-        volume: Lots::new(volume.min(Lots::MAX.get() as i128) as u64).expect("clamped into range"),
+        volume: Size::new(volume.min(Size::MAX.get() as i128) as u64).expect("clamped into range"),
     })
 }
 
@@ -230,7 +230,7 @@ pub struct GuardConfig {
     /// of the volume one way.
     pub threshold_ppm: i64,
     /// Less volume than this says nothing.
-    pub volume_min: Lots,
+    pub volume_min: Size,
     /// How long a pull holds after the flow last passed the threshold.
     pub hold_slots: u64,
 }
@@ -293,7 +293,7 @@ pub struct Mid(u64);
 
 impl Mid {
     /// The mid of a book with both sides, if it isn't crossed.
-    pub fn of(bid: Ticks, ask: Ticks) -> Option<Mid> {
+    pub fn of(bid: Price, ask: Price) -> Option<Mid> {
         (!bid.is_zero() && ask >= bid).then(|| Mid(bid.get() + ask.get()))
     }
 
@@ -304,10 +304,9 @@ impl Mid {
     }
 }
 
-/// The mid of a venue's book this step, if it has both sides.
-pub fn venue_mid(market: &Market, venue: VenueId) -> Option<Mid> {
-    let view = market.venue(venue)?;
-    Mid::of(view.best_bid?, view.best_ask?)
+/// The mid of a watched venue's book, if it has both sides.
+pub fn venue_mid(venue: &Venue) -> Option<Mid> {
+    Mid::of(venue.0.best_bid?, venue.0.best_ask?)
 }
 
 /// The most mids [`Lead`] keeps: a mid per step at least a slot apart, so a
@@ -455,18 +454,18 @@ impl Requote {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sizing {
     /// Each quote's size.
-    pub size: Lots,
+    pub size: Size,
     /// The position cap.
-    pub cap: Lots,
+    pub cap: Size,
     /// A quote under this isn't sent.
-    pub size_min: Lots,
+    pub size_min: Size,
 }
 
 /// What to rest: each side's price and size, `None` for a side not quoted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Quotes {
-    pub bid: Option<(Ticks, Lots)>,
-    pub ask: Option<(Ticks, Lots)>,
+    pub bid: Option<(Price, Size)>,
+    pub ask: Option<(Price, Size)>,
 }
 
 /// `targets` sized against the cap. A strategy sees its position a step
@@ -474,15 +473,15 @@ pub struct Quotes {
 /// the quote resting on a side may have filled unseen: each side's size
 /// leaves room for that one, and no unseen fill and new fill together can
 /// take the position past the cap.
-pub fn quotes(targets: Targets, held: SignedLots, sizing: Sizing) -> Quotes {
+pub fn quotes(targets: Targets, held: Position, sizing: Sizing) -> Quotes {
     let (cap, held, in_flight) = (
         sizing.cap.get() as i128,
         held.get() as i128,
         sizing.size.get() as i128,
     );
     let room =
-        |room: i128| Lots::new(room.clamp(0, Lots::MAX.get() as i128) as u64).expect("clamped");
-    let side = |price: Option<Ticks>, room: Lots| {
+        |room: i128| Size::new(room.clamp(0, Size::MAX.get() as i128) as u64).expect("clamped");
+    let side = |price: Option<Price>, room: Size| {
         let size = sizing.size.min(room);
         price
             .filter(|_| size >= sizing.size_min && !size.is_zero())
@@ -507,13 +506,13 @@ pub fn quotes(targets: Targets, held: SignedLots, sizing: Sizing) -> Quotes {
 
 /// Cancel what rests on the own market and rest `quotes`, post-only. A side
 /// the sheet refuses (no room under the cap) is a quote on the other alone.
-pub fn place(sheet: &mut Sheet, quotes: Quotes) {
-    let _ = sheet.cancel_all();
+pub fn place(orders: &mut Orders, quotes: Quotes) {
+    orders.cancel_all();
     if let Some((bid, size)) = quotes.bid {
-        let _ = sheet.on(VenueId::OWN).post_only().bid(bid, size);
+        orders.on(VenueId::OWN).post_only().bid(bid, size);
     }
     if let Some((ask, size)) = quotes.ask {
-        let _ = sheet.on(VenueId::OWN).post_only().ask(ask, size);
+        orders.on(VenueId::OWN).post_only().ask(ask, size);
     }
 }
 
