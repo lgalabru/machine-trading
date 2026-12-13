@@ -55,10 +55,11 @@ use crate::{
 /// has twelve (`backrun-thin-pools`).
 pub const POOLS_MAX: usize = 12;
 
-/// Raydium tick arrays a quote may need either way: a large swap on a thin
-/// pool crosses a few of its 60-tick arrays, and the backrun tasks read
-/// this many (`bench/tasks/backrun-*`).
-pub const CLMM_ARRAYS_EACH_WAY: usize = 16;
+/// Raydium tick arrays a full read reaches each way: a large swap on a thin
+/// pool crosses a few of its 60-tick arrays. The backrun tasks read 16 and
+/// grade the same, session by session, with 8 (2026-12-13); a quote that
+/// would cross further is refused, not misquoted.
+pub const CLMM_ARRAYS_EACH_WAY: usize = 8;
 
 /// DLMM bin arrays read each side of the active one: what one swap may
 /// walk (`dlmm::SWAP_BIN_ARRAYS_MAX` in all).
@@ -90,6 +91,9 @@ pub struct Pool {
     pub address: Address,
     /// The program that owns the pool.
     pub program: Address,
+    /// Whether it was read to quote [`Way::BaseIn`] and [`Way::QuoteIn`]
+    /// ([`Reach`]): a way it wasn't is never quoted.
+    pub quotable: [bool; 2],
     /// The base and the quote token, their vaults, the token programs that
     /// own them, and their decimals.
     pub mints: [Address; 2],
@@ -138,20 +142,76 @@ pub enum PoolKind {
     },
 }
 
-impl Feed for Pool {
-    type Source = VenueId;
+/// Which swaps a strategy quotes through a pool: both, or only the ones
+/// that sell a mint (the pool's base or quote, whichever it is). A pool
+/// that doesn't trade the mint reads with no swap to quote.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Ways {
+    #[default]
+    Both,
+    Selling(Address),
+}
 
-    fn read(venue: &VenueId, reader: &mut Reader<'_>) -> Result<Pool, FeedError> {
-        let info = reader
-            .session()
-            .venues
-            .get(venue.index())
-            .ok_or(FeedError::Missing)?;
-        let address = info.address.ok_or(FeedError::Missing)?;
+/// How far a pool's read reaches: the swaps it quotes, and the most tick or
+/// bin arrays it reads each way (`None` is the kind's default: a CLMM
+/// pool's [`CLMM_ARRAYS_EACH_WAY`], a DLMM pair's three beyond the active
+/// one). A Whirlpool reads the arrays its program walks, three at most,
+/// whatever the bound. A quote that would cross past what was read is
+/// refused (`None`), never a wrong number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reach {
+    pub ways: Ways,
+    pub arrays_per_way: Option<u8>,
+}
+
+impl Reach {
+    /// The full read: both ways, the kinds' defaults.
+    pub const FULL: Reach = Reach {
+        ways: Ways::Both,
+        arrays_per_way: None,
+    };
+
+    /// Which of [`Way::BaseIn`] and [`Way::QuoteIn`] a pool trading
+    /// `mints` quotes.
+    fn quotable(&self, mints: &[Address; 2]) -> [bool; 2] {
+        match self.ways {
+            Ways::Both => [true, true],
+            Ways::Selling(mint) => [mint == mints[0], mint == mints[1]],
+        }
+    }
+}
+
+/// Where a [`Pool`] reads from: its venue, and how far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolSource {
+    pub venue: VenueId,
+    pub reach: Reach,
+}
+
+impl From<VenueId> for PoolSource {
+    /// The full read of `venue`.
+    fn from(venue: VenueId) -> PoolSource {
+        PoolSource {
+            venue,
+            reach: Reach::FULL,
+        }
+    }
+}
+
+impl Feed for Pool {
+    type Source = PoolSource;
+
+    fn read(source: &PoolSource, reader: &mut Reader<'_>) -> Result<Pool, FeedError> {
+        let address = venue_address(reader, source.venue)?;
+        // The pool and the clock in one batch, then all the pool account
+        // names in another: the reads below find them fetched. A batch that
+        // fails leaves each read to fail on its own and say why.
+        let _ = reader.accounts(&[address, Address::CLOCK]);
         let account = reader.account(address)?.ok_or(FeedError::Missing)?;
+        let _ = reader.accounts(&known_needs(address, &account, &source.reach));
         let clock = read_clock(reader)?;
         let program = account.owner;
-        let read = read_kind(reader, address, &account, &clock)?;
+        let read = read_kind(reader, address, &account, &clock, &source.reach)?;
         let mints = reader.accounts(&read.mints)?;
         let mut decimals = [0u8; 2];
         let mut token_programs = [Address::default(); 2];
@@ -163,9 +223,10 @@ impl Feed for Pool {
             token_programs[index] = mint.owner;
         }
         Ok(Pool {
-            venue: *venue,
+            venue: source.venue,
             address,
             program,
+            quotable: source.reach.quotable(&read.mints),
             mints: read.mints,
             vaults: read.vaults,
             token_programs,
@@ -174,6 +235,16 @@ impl Feed for Pool {
             kind: read.kind,
         })
     }
+}
+
+/// The venue's account, as the session names it.
+fn venue_address(reader: &Reader<'_>, venue: VenueId) -> Result<Address, FeedError> {
+    let info = reader
+        .session()
+        .venues
+        .get(venue.index())
+        .ok_or(FeedError::Missing)?;
+    info.address.ok_or(FeedError::Missing)
 }
 
 /// What a program's read gives: its state and the tokens it trades.
@@ -189,19 +260,20 @@ fn read_kind(
     address: Address,
     account: &ChainAccount,
     clock: &ChainClock,
+    reach: &Reach,
 ) -> Result<Read, FeedError> {
     let owner = pubkey(account.owner);
     #[cfg(feature = "orca-whirlpool-venue")]
     if owner == whirlpool::PROGRAM_ID {
-        return read_whirlpool(reader, address, &account.data);
+        return read_whirlpool(reader, address, &account.data, reach);
     }
     #[cfg(feature = "raydium-clmm-venue")]
     if owner == clmm::PROGRAM_ID {
-        return read_clmm(reader, address, &account.data);
+        return read_clmm(reader, address, &account.data, reach);
     }
     #[cfg(feature = "meteora-dlmm-venue")]
     if owner == dlmm::PROGRAM_ID {
-        return read_dlmm(reader, address, &account.data, clock);
+        return read_dlmm(reader, address, &account.data, clock, reach);
     }
     #[cfg(feature = "meteora-damm-v2-venue")]
     if owner == damm_v2::PROGRAM_ID {
@@ -211,8 +283,166 @@ fn read_kind(
     if owner == pumpswap::PROGRAM_ID {
         return read_pumpswap(reader, &account.data);
     }
-    let _ = (reader, address, clock, owner);
+    let _ = (reader, address, clock, owner, reach);
     Err(FeedError::WrongOwner)
+}
+
+/// What a pool's quote needs that its own account names, given the reach:
+/// the accounts a read fetches in its second stage, the mints included.
+/// [`Pools`] fetches every pool's in one batch; the read fetches the same.
+fn known_needs(address: Address, account: &ChainAccount, reach: &Reach) -> Vec<Address> {
+    let owner = pubkey(account.owner);
+    let data = &account.data;
+    #[cfg(feature = "orca-whirlpool-venue")]
+    if owner == whirlpool::PROGRAM_ID
+        && let Ok(pool) = whirlpool::Whirlpool::decode(data)
+    {
+        let mints = [
+            address_of(&pool.token_mint_a),
+            address_of(&pool.token_mint_b),
+        ];
+        let mut needs = whirlpool_needs(address, &pool, reach.quotable(&mints));
+        needs.extend(mints);
+        return needs;
+    }
+    #[cfg(feature = "raydium-clmm-venue")]
+    if owner == clmm::PROGRAM_ID
+        && let Ok(pool) = clmm::Pool::decode(data)
+    {
+        let mut needs = clmm_config_needs(address, &pool).to_vec();
+        needs.extend([
+            address_of(&pool.token_mint_0),
+            address_of(&pool.token_mint_1),
+        ]);
+        return needs;
+    }
+    #[cfg(feature = "meteora-dlmm-venue")]
+    if owner == dlmm::PROGRAM_ID
+        && let Ok(pair) = dlmm::LbPair::decode(data)
+    {
+        let mints = [
+            address_of(&pair.token_x_mint),
+            address_of(&pair.token_y_mint),
+        ];
+        let indexes = dlmm_indexes(&pair, reach, reach.quotable(&mints));
+        let mut needs: Vec<Address> = dlmm_needs(address, &indexes);
+        needs.extend(mints);
+        return needs;
+    }
+    #[cfg(feature = "meteora-damm-v2-venue")]
+    if owner == damm_v2::PROGRAM_ID
+        && let Ok(pool) = damm_v2::Pool::decode(&owner, data)
+    {
+        let [mint_a, mint_b] = pool.mints().map(|mint| address_of(&mint));
+        let [vault_a, vault_b] = pool.vaults().map(|vault| address_of(&vault));
+        return vec![mint_a, mint_b, vault_a, vault_b];
+    }
+    #[cfg(feature = "pumpswap-venue")]
+    if owner == pumpswap::PROGRAM_ID
+        && let Ok(pool) = pumpswap::Pool::decode(data)
+    {
+        let mut needs = pumpswap_needs(&pool).to_vec();
+        needs.extend([address_of(&pool.base_mint), address_of(&pool.quote_mint)]);
+        return needs;
+    }
+    let _ = (address, data, reach, owner);
+    Vec::new()
+}
+
+/// What a pool's quote needs once its second stage is read: a CLMM pool's
+/// tick arrays, which its bitmap extension locates. `reader` holds the
+/// extension by then, so this reads nothing new.
+fn later_needs(
+    reader: &mut Reader<'_>,
+    address: Address,
+    account: &ChainAccount,
+    reach: &Reach,
+) -> Vec<Address> {
+    #[cfg(feature = "raydium-clmm-venue")]
+    if pubkey(account.owner) == clmm::PROGRAM_ID
+        && let Ok(pool) = clmm::Pool::decode(&account.data)
+        && let Ok(extension) = clmm_extension(reader, address, &pool)
+    {
+        let mints = [
+            address_of(&pool.token_mint_0),
+            address_of(&pool.token_mint_1),
+        ];
+        let starts = clmm_starts(&pool, extension.as_deref(), reach, reach.quotable(&mints))
+            .unwrap_or_default();
+        return clmm_array_needs(address, &starts);
+    }
+    let _ = (reader, address, account, reach);
+    Vec::new()
+}
+
+/// A kind of account a pool's program derives from the pool's address
+/// (and an index): what [`derived`] keys its memo by.
+#[cfg(any(
+    feature = "orca-whirlpool-venue",
+    feature = "raydium-clmm-venue",
+    feature = "meteora-dlmm-venue"
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Derived {
+    #[cfg(feature = "orca-whirlpool-venue")]
+    WhirlpoolArray,
+    #[cfg(feature = "orca-whirlpool-venue")]
+    WhirlpoolOracle,
+    #[cfg(feature = "raydium-clmm-venue")]
+    ClmmArray,
+    #[cfg(feature = "raydium-clmm-venue")]
+    ClmmExtension,
+    #[cfg(feature = "meteora-dlmm-venue")]
+    DlmmArray,
+}
+
+/// The most derived addresses remembered: twelve pools' arrays both ways,
+/// many times over. Past it the memo starts again, so it stays bounded.
+#[cfg(any(
+    feature = "orca-whirlpool-venue",
+    feature = "raydium-clmm-venue",
+    feature = "meteora-dlmm-venue"
+))]
+const DERIVED_MAX: usize = 4_096;
+
+#[cfg(any(
+    feature = "orca-whirlpool-venue",
+    feature = "raydium-clmm-venue",
+    feature = "meteora-dlmm-venue"
+))]
+thread_local! {
+    /// Derived addresses already found. A program-derived address costs a
+    /// hash per bump tried, a heavy cost in a component, and a pool's
+    /// arrays, extension and oracle are the same address every step; a
+    /// strategy runs on one thread, so this is a memo of a pure function.
+    static DERIVED_ADDRESSES: std::cell::RefCell<std::collections::BTreeMap<(Derived, Address, i64), Address>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// The address `derive` finds from `pool` for `what` at `index`, found once.
+#[cfg(any(
+    feature = "orca-whirlpool-venue",
+    feature = "raydium-clmm-venue",
+    feature = "meteora-dlmm-venue"
+))]
+fn derived(
+    what: Derived,
+    pool: Address,
+    index: i64,
+    derive: impl FnOnce(&Pubkey) -> Pubkey,
+) -> Address {
+    DERIVED_ADDRESSES.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if let Some(found) = memo.get(&(what, pool, index)) {
+            return *found;
+        }
+        if memo.len() >= DERIVED_MAX {
+            memo.clear();
+        }
+        let found = address_of(&derive(&pubkey(pool)));
+        memo.insert((what, pool, index), found);
+        found
+    })
 }
 
 fn read_clock(reader: &mut Reader<'_>) -> Result<ChainClock, FeedError> {
@@ -220,34 +450,83 @@ fn read_clock(reader: &mut Reader<'_>) -> Result<ChainClock, FeedError> {
     ChainClock::decode(&account.owner, &account.data)
 }
 
-/// A Whirlpool's tick arrays either way from its tick, and its oracle.
+/// The tick arrays a Whirlpool's quote walks each way it quotes, each once,
+/// with their starts; and its oracle when its fee is adaptive. A static
+/// pool's fee needs no oracle.
+#[cfg(feature = "orca-whirlpool-venue")]
+fn whirlpool_starts(
+    address: Address,
+    pool: &whirlpool::Whirlpool,
+    quotable: [bool; 2],
+) -> Vec<(i32, Address)> {
+    let mut starts: Vec<(i32, Address)> = Vec::new();
+    let directions = [
+        whirlpool::SwapDirection::AToB,
+        whirlpool::SwapDirection::BToA,
+    ];
+    for (direction, quoted) in directions.into_iter().zip(quotable) {
+        if !quoted {
+            continue;
+        }
+        for start in whirlpool::tick_array_start_indexes(pool, direction) {
+            let at = derived(Derived::WhirlpoolArray, address, i64::from(start), |key| {
+                whirlpool::ix::tick_array_address(key, start)
+            });
+            if !starts.contains(&(start, at)) {
+                starts.push((start, at));
+            }
+        }
+    }
+    starts
+}
+
+#[cfg(feature = "orca-whirlpool-venue")]
+fn whirlpool_needs(
+    address: Address,
+    pool: &whirlpool::Whirlpool,
+    quotable: [bool; 2],
+) -> Vec<Address> {
+    let mut needs: Vec<Address> = whirlpool_starts(address, pool, quotable)
+        .iter()
+        .map(|(_, at)| *at)
+        .collect();
+    if pool.is_adaptive_fee_tier() {
+        needs.push(derived(
+            Derived::WhirlpoolOracle,
+            address,
+            0,
+            whirlpool::ix::oracle_address,
+        ));
+    }
+    needs
+}
+
+/// A Whirlpool's tick arrays for the ways it quotes, and an adaptive
+/// pool's oracle.
 #[cfg(feature = "orca-whirlpool-venue")]
 fn read_whirlpool(
     reader: &mut Reader<'_>,
     address: Address,
     data: &[u8],
+    reach: &Reach,
 ) -> Result<Read, FeedError> {
     let pool = whirlpool::Whirlpool::decode(data).map_err(|_| FeedError::Undecodable)?;
     let key = pubkey(address);
-    let mut starts: Vec<(i32, Pubkey)> = Vec::new();
-    for direction in [
-        whirlpool::SwapDirection::AToB,
-        whirlpool::SwapDirection::BToA,
-    ] {
-        for found in whirlpool::tick_array_addresses(&key, &pool, direction) {
-            if !starts.contains(&found) {
-                starts.push(found);
-            }
-        }
-    }
-    let mut keys: Vec<Address> = starts.iter().map(|(_, at)| address_of(at)).collect();
-    keys.push(address_of(&whirlpool::ix::oracle_address(&key)));
-    let mut found = reader.accounts(&keys)?;
-    let oracle = match found.pop().flatten() {
-        Some(account) => Some(Box::new(
-            whirlpool::Oracle::decode(&account.data).map_err(|_| FeedError::Undecodable)?,
-        )),
-        None => None,
+    let mints = [
+        address_of(&pool.token_mint_a),
+        address_of(&pool.token_mint_b),
+    ];
+    let quotable = reach.quotable(&mints);
+    let starts = whirlpool_starts(address, &pool, quotable);
+    let mut found = reader.accounts(&whirlpool_needs(address, &pool, quotable))?;
+    let oracle = match pool.is_adaptive_fee_tier() {
+        true => match found.pop().flatten() {
+            Some(account) => Some(Box::new(
+                whirlpool::Oracle::decode(&account.data).map_err(|_| FeedError::Undecodable)?,
+            )),
+            None => None,
+        },
+        false => None,
     };
     let mut arrays = Vec::with_capacity(starts.len());
     for ((start, _), account) in starts.iter().zip(found) {
@@ -260,10 +539,7 @@ fn read_whirlpool(
         });
     }
     Ok(Read {
-        mints: [
-            address_of(&pool.token_mint_a),
-            address_of(&pool.token_mint_b),
-        ],
+        mints,
         vaults: [
             address_of(&pool.token_vault_a),
             address_of(&pool.token_vault_b),
@@ -276,59 +552,111 @@ fn read_whirlpool(
     })
 }
 
-/// A Raydium pool's config, bitmap extension and the initialized tick
-/// arrays a swap either way enters first. An array the bitmap lists but no
-/// account holds was closed since; a quote that needs it says so.
+/// A CLMM pool's fee configuration and bitmap extension.
 #[cfg(feature = "raydium-clmm-venue")]
-fn read_clmm(reader: &mut Reader<'_>, address: Address, data: &[u8]) -> Result<Read, FeedError> {
-    let pool = clmm::Pool::decode(data).map_err(|_| FeedError::Undecodable)?;
-    let key = pubkey(address);
-    let [config, extension]: [Option<ChainAccount>; 2] = reader
-        .accounts(&[
-            address_of(&pool.amm_config),
-            address_of(&clmm::ix::bitmap_extension_address(&key)),
-        ])?
-        .try_into()
-        .map_err(|_| FeedError::Undecodable)?;
-    let config = config.ok_or(FeedError::Missing)?;
-    let config = clmm::AmmConfig::decode(&config.data).map_err(|_| FeedError::Undecodable)?;
-    let extension = match extension {
-        Some(account) => Some(Box::new(
+fn clmm_config_needs(address: Address, pool: &clmm::Pool) -> [Address; 2] {
+    [
+        address_of(&pool.amm_config),
+        derived(
+            Derived::ClmmExtension,
+            address,
+            0,
+            clmm::ix::bitmap_extension_address,
+        ),
+    ]
+}
+
+/// A CLMM pool's bitmap extension, if it has one.
+#[cfg(feature = "raydium-clmm-venue")]
+fn clmm_extension(
+    reader: &mut Reader<'_>,
+    address: Address,
+    pool: &clmm::Pool,
+) -> Result<Option<Box<clmm::BitmapExtension>>, FeedError> {
+    match reader.account(clmm_config_needs(address, pool)[1])? {
+        Some(account) => Ok(Some(Box::new(
             clmm::BitmapExtension::decode(&account.data).map_err(|_| FeedError::Undecodable)?,
-        )),
-        None => None,
-    };
+        ))),
+        None => Ok(None),
+    }
+}
+
+/// The initialized tick arrays a CLMM swap enters first, each way it
+/// quotes, up to the reach's bound each way, each once.
+#[cfg(feature = "raydium-clmm-venue")]
+fn clmm_starts(
+    pool: &clmm::Pool,
+    extension: Option<&clmm::BitmapExtension>,
+    reach: &Reach,
+    quotable: [bool; 2],
+) -> Result<Vec<i32>, FeedError> {
+    let each_way = reach
+        .arrays_per_way
+        .map_or(CLMM_ARRAYS_EACH_WAY, usize::from)
+        .clamp(1, clmm::TICK_ARRAYS_MAX);
     let mut starts: Vec<i32> = Vec::new();
-    for direction in [
+    let directions = [
         clmm::SwapDirection::ZeroForOne,
         clmm::SwapDirection::OneForZero,
-    ] {
-        let found = clmm::tick_arrays_in_direction(
-            &pool,
-            extension.as_deref(),
-            direction,
-            CLMM_ARRAYS_EACH_WAY,
-        )
-        .map_err(|_| FeedError::Undecodable)?;
+    ];
+    for (direction, quoted) in directions.into_iter().zip(quotable) {
+        if !quoted {
+            continue;
+        }
+        let found = clmm::tick_arrays_in_direction(pool, extension, direction, each_way)
+            .map_err(|_| FeedError::Undecodable)?;
         for start in found {
             if !starts.contains(&start) {
                 starts.push(start);
             }
         }
     }
-    let keys: Vec<Address> = starts
+    Ok(starts)
+}
+
+#[cfg(feature = "raydium-clmm-venue")]
+fn clmm_array_needs(address: Address, starts: &[i32]) -> Vec<Address> {
+    starts
         .iter()
-        .map(|start| address_of(&clmm::ix::tick_array_address(&key, *start)))
-        .collect();
-    let mut arrays = Vec::with_capacity(keys.len());
-    for account in reader.accounts(&keys)?.into_iter().flatten() {
+        .map(|start| {
+            derived(Derived::ClmmArray, address, i64::from(*start), |key| {
+                clmm::ix::tick_array_address(key, *start)
+            })
+        })
+        .collect()
+}
+
+/// A Raydium pool's config, bitmap extension and the initialized tick
+/// arrays a swap each way it quotes enters first. An array the bitmap lists
+/// but no account holds was closed since; a quote that needs it says so.
+#[cfg(feature = "raydium-clmm-venue")]
+fn read_clmm(
+    reader: &mut Reader<'_>,
+    address: Address,
+    data: &[u8],
+    reach: &Reach,
+) -> Result<Read, FeedError> {
+    let pool = clmm::Pool::decode(data).map_err(|_| FeedError::Undecodable)?;
+    let config = reader
+        .account(clmm_config_needs(address, &pool)[0])?
+        .ok_or(FeedError::Missing)?;
+    let config = clmm::AmmConfig::decode(&config.data).map_err(|_| FeedError::Undecodable)?;
+    let extension = clmm_extension(reader, address, &pool)?;
+    let mints = [
+        address_of(&pool.token_mint_0),
+        address_of(&pool.token_mint_1),
+    ];
+    let starts = clmm_starts(&pool, extension.as_deref(), reach, reach.quotable(&mints))?;
+    let mut arrays = Vec::with_capacity(starts.len());
+    for account in reader
+        .accounts(&clmm_array_needs(address, &starts))?
+        .into_iter()
+        .flatten()
+    {
         arrays.push(clmm::TickArray::decode(&account.data).map_err(|_| FeedError::Undecodable)?);
     }
     Ok(Read {
-        mints: [
-            address_of(&pool.token_mint_0),
-            address_of(&pool.token_mint_1),
-        ],
+        mints,
         vaults: [
             address_of(&pool.token_vault_0),
             address_of(&pool.token_vault_1),
@@ -342,7 +670,44 @@ fn read_clmm(reader: &mut Reader<'_>, address: Address, data: &[u8]) -> Result<R
     })
 }
 
-/// A DLMM pair's bin arrays around the active bin, and its mints' transfer
+/// The bin arrays a DLMM swap may walk each way it quotes: the active one,
+/// and up to the reach's bound below it (selling X walks down) and above
+/// it (selling Y walks up).
+#[cfg(feature = "meteora-dlmm-venue")]
+fn dlmm_indexes(pair: &dlmm::LbPair, reach: &Reach, quotable: [bool; 2]) -> Vec<i64> {
+    let each_side = reach
+        .arrays_per_way
+        .map_or(DLMM_BIN_ARRAYS_EACH_SIDE, i64::from);
+    let active = dlmm::bin_array_index(pair.active_id);
+    let low = if quotable[0] {
+        active - each_side
+    } else {
+        active
+    };
+    let high = if quotable[1] {
+        active + each_side
+    } else {
+        active
+    };
+    if !(quotable[0] || quotable[1]) {
+        return Vec::new();
+    }
+    (low..=high).collect()
+}
+
+#[cfg(feature = "meteora-dlmm-venue")]
+fn dlmm_needs(address: Address, indexes: &[i64]) -> Vec<Address> {
+    indexes
+        .iter()
+        .map(|index| {
+            derived(Derived::DlmmArray, address, *index, |key| {
+                dlmm::ix::bin_array_address(key, *index)
+            })
+        })
+        .collect()
+}
+
+/// A DLMM pair's bin arrays for the ways it quotes, and its mints' transfer
 /// fees; a mint whose extensions a swap can't honour is refused.
 #[cfg(feature = "meteora-dlmm-venue")]
 fn read_dlmm(
@@ -350,16 +715,20 @@ fn read_dlmm(
     address: Address,
     data: &[u8],
     clock: &ChainClock,
+    reach: &Reach,
 ) -> Result<Read, FeedError> {
     let pair = dlmm::LbPair::decode(data).map_err(|_| FeedError::Undecodable)?;
     let key = pubkey(address);
-    let indexes = dlmm::bin_arrays_around(&pair, DLMM_BIN_ARRAYS_EACH_SIDE);
-    let keys: Vec<Address> = indexes
-        .iter()
-        .map(|index| address_of(&dlmm::ix::bin_array_address(&key, *index)))
-        .collect();
+    let mints = [
+        address_of(&pair.token_x_mint),
+        address_of(&pair.token_y_mint),
+    ];
+    let indexes = dlmm_indexes(&pair, reach, reach.quotable(&mints));
     let mut arrays = Vec::with_capacity(indexes.len());
-    for (index, account) in indexes.iter().zip(reader.accounts(&keys)?) {
+    for (index, account) in indexes
+        .iter()
+        .zip(reader.accounts(&dlmm_needs(address, &indexes))?)
+    {
         arrays.push(match account {
             Some(account) => {
                 let array =
@@ -372,10 +741,6 @@ fn read_dlmm(
             None => dlmm::BinArray::empty(key, *index),
         });
     }
-    let mints = [
-        address_of(&pair.token_x_mint),
-        address_of(&pair.token_y_mint),
-    ];
     let [x, y] = swappable_mints(reader, &mints)?;
     let epoch = clock.epoch;
     Ok(Read {
@@ -444,6 +809,17 @@ fn read_damm_v2(
     })
 }
 
+/// A PumpSwap pool's global config, fee schedule and vaults.
+#[cfg(feature = "pumpswap-venue")]
+fn pumpswap_needs(pool: &pumpswap::Pool) -> [Address; 4] {
+    [
+        address_of(&pumpswap::ix::global_config_address()),
+        address_of(&pumpswap::ix::fee_config_address()),
+        address_of(&pool.pool_base_token_account),
+        address_of(&pool.pool_quote_token_account),
+    ]
+}
+
 /// A PumpSwap pool's config, fee schedule, vault balances and base mint
 /// supply; a pool or mint a v2 trade can't go through is refused.
 #[cfg(feature = "pumpswap-venue")]
@@ -455,12 +831,7 @@ fn read_pumpswap(reader: &mut Reader<'_>, data: &[u8]) -> Result<Read, FeedError
         address_of(&pool.pool_base_token_account),
         address_of(&pool.pool_quote_token_account),
     ];
-    let found = reader.accounts(&[
-        address_of(&pumpswap::ix::global_config_address()),
-        address_of(&pumpswap::ix::fee_config_address()),
-        vaults[0],
-        vaults[1],
-    ])?;
+    let found = reader.accounts(&pumpswap_needs(&pool))?;
     let found: Vec<ChainAccount> = found
         .into_iter()
         .collect::<Option<Vec<_>>>()
@@ -522,9 +893,15 @@ fn token_amount(account: &ChainAccount) -> Result<u64, FeedError> {
 
 impl Pool {
     /// The atoms out for `amount` atoms in, exactly as the program would
-    /// move them; `None` when the pool can't take all of it.
+    /// move them; `None` when the pool can't take all of it, or when the
+    /// swap is a way the read didn't reach or would cross past the arrays
+    /// it read.
     pub fn quote_exact_in(&self, way: Way, amount: u64) -> Option<u64> {
-        if amount == 0 {
+        let quoted = match way {
+            Way::BaseIn => self.quotable[0],
+            Way::QuoteIn => self.quotable[1],
+        };
+        if amount == 0 || !quoted {
             return None;
         }
         match &self.kind {
@@ -809,10 +1186,12 @@ impl Pools {
     }
 }
 
-/// Where [`Pools`] read from: up to [`POOLS_MAX`] venues, by place.
+/// Where [`Pools`] read from: up to [`POOLS_MAX`] venues, by place, each
+/// as far as one [`Reach`] says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PoolsSource {
     venues: [Option<VenueId>; POOLS_MAX],
+    pub reach: Reach,
 }
 
 impl PoolsSource {
@@ -831,12 +1210,47 @@ impl PoolsSource {
 impl Feed for Pools {
     type Source = PoolsSource;
 
-    /// Each pool on its own: one that can't be read says why, and the
-    /// others are read all the same.
+    /// Every pool's reads in stages, each one batch for all the pools: the
+    /// pools and the clock; then what each pool account names (configs,
+    /// extensions, arrays, oracles, vaults, mints); then a CLMM pool's tick
+    /// arrays, which its extension locates. Each pool then reads from what
+    /// was fetched; one that can't be read says why, and the others are
+    /// read all the same.
     fn read(source: &PoolsSource, reader: &mut Reader<'_>) -> Result<Pools, FeedError> {
+        let addresses: Vec<(usize, Address)> = source
+            .venues
+            .iter()
+            .enumerate()
+            .filter_map(|(index, venue)| Some((index, venue_address(reader, (*venue)?).ok()?)))
+            .collect();
+        let mut first: Vec<Address> = addresses.iter().map(|(_, address)| *address).collect();
+        first.push(Address::CLOCK);
+        // A batch that fails leaves each pool to read, and fail, on its own.
+        let accounts: Vec<Option<ChainAccount>> = reader.accounts(&first).unwrap_or_default();
+        let found: Vec<(Address, ChainAccount)> = addresses
+            .iter()
+            .zip(accounts)
+            .filter_map(|((_, address), account)| Some((*address, account?)))
+            .collect();
+        let second: Vec<Address> = found
+            .iter()
+            .flat_map(|(address, account)| known_needs(*address, account, &source.reach))
+            .collect();
+        let _ = reader.accounts(&second);
+        let mut third = Vec::new();
+        for (address, account) in &found {
+            third.extend(later_needs(reader, *address, account, &source.reach));
+        }
+        let _ = reader.accounts(&third);
         let mut items = Vec::with_capacity(POOLS_MAX);
         for venue in &source.venues {
-            items.push(venue.map(|venue| <Pool as Feed>::read(&venue, reader)));
+            items.push(venue.map(|venue| {
+                let pool = PoolSource {
+                    venue,
+                    reach: source.reach,
+                };
+                <Pool as Feed>::read(&pool, reader)
+            }));
         }
         Ok(Pools { items })
     }
@@ -980,7 +1394,10 @@ mod tests {
 
     fn read(host: &mut FakeHost, session: &Session, venue: usize) -> Result<Pool, FeedError> {
         let venue = VenueId::new(venue).expect("a venue in range");
-        <Pool as Feed>::read(&venue, &mut Reader::new(host, session, 77))
+        <Pool as Feed>::read(
+            &PoolSource::from(venue),
+            &mut Reader::new(host, session, 77),
+        )
     }
 
     /// A SOL/USDC fixture, with the clock and the two mints it lacks.
@@ -1031,8 +1448,8 @@ mod tests {
         let session = session(&[Some(address)]);
         let pool = read(&mut host, &session, 0).expect("the pool reads");
         assert_eq!(
-            host.calls, 4,
-            "the pool, the clock, its arrays and oracle, the mints"
+            host.calls, 2,
+            "the pool and the clock, then its arrays and mints (a static fee reads no oracle)"
         );
         assert_eq!(pool.mints, [key(SOL_MINT), key(USDC_MINT)]);
         assert_eq!(pool.decimals, [9, 6]);
@@ -1086,8 +1503,8 @@ mod tests {
         let session = session(&[Some(address)]);
         let pool = read(&mut host, &session, 0).expect("the pool reads");
         assert_eq!(
-            host.calls, 5,
-            "the pool, the clock, config and extension, arrays, mints"
+            host.calls, 3,
+            "the pool and the clock, then config, extension and mints, then the arrays"
         );
         let PoolKind::RaydiumClmm {
             pool: state,
@@ -1290,6 +1707,185 @@ mod tests {
         assert_eq!(read(&mut no_mint, &session, 0), Err(FeedError::Missing));
         host.accounts.remove(&Address::CLOCK);
         assert_eq!(read(&mut host, &session, 0), Err(FeedError::Missing));
+    }
+
+    /// A read that reaches only `ways`, `arrays` deep.
+    #[cfg(any(
+        feature = "orca-whirlpool-venue",
+        feature = "raydium-clmm-venue",
+        feature = "meteora-dlmm-venue"
+    ))]
+    fn read_reaching(
+        host: &mut FakeHost,
+        session: &Session,
+        ways: Ways,
+        arrays: Option<u8>,
+    ) -> Result<Pool, FeedError> {
+        let source = PoolSource {
+            venue: VenueId::new(0).expect("a venue in range"),
+            reach: Reach {
+                ways,
+                arrays_per_way: arrays,
+            },
+        };
+        <Pool as Feed>::read(&source, &mut Reader::new(host, session, 77))
+    }
+
+    #[cfg(feature = "orca-whirlpool-venue")]
+    #[test]
+    fn a_reach_that_sells_one_mint_quotes_that_way_alone() {
+        let (address, host) = sol_usdc("orca-whirlpool-sol-usdc");
+        let session = session(&[Some(address)]);
+        let full = read(&mut host.clone(), &session, 0).expect("the full read");
+        let mut selling = host.clone();
+        let pool = read_reaching(&mut selling, &session, Ways::Selling(key(SOL_MINT)), None)
+            .expect("the read selling SOL");
+        assert_eq!(pool.quotable, [true, false], "SOL is the Whirlpool's base");
+        let sol = 40_000_000_000;
+        assert_eq!(
+            pool.quote_exact_in(Way::BaseIn, sol),
+            full.quote_exact_in(Way::BaseIn, sol),
+            "a way it reached quotes as the full read does"
+        );
+        assert_eq!(
+            pool.quote_exact_in(Way::QuoteIn, 1_000_000),
+            None,
+            "never the other way"
+        );
+        let full_arrays = |pool: &Pool| match &pool.kind {
+            PoolKind::Whirlpool { arrays, .. } => arrays.len(),
+            #[allow(unreachable_patterns)]
+            _ => unreachable!("a Whirlpool"),
+        };
+        assert!(
+            full_arrays(&pool) < full_arrays(&full),
+            "one way reads fewer arrays"
+        );
+        let mut elsewhere = host.clone();
+        let other = read_reaching(
+            &mut elsewhere,
+            &session,
+            Ways::Selling(Address([7; 32])),
+            None,
+        )
+        .expect("a pool that doesn't trade the mint still reads");
+        assert_eq!(other.quotable, [false, false]);
+        assert_eq!(other.quote_exact_in(Way::BaseIn, sol), None);
+        assert_eq!(full_arrays(&other), 0, "and reads no arrays");
+    }
+
+    #[cfg(feature = "raydium-clmm-venue")]
+    #[test]
+    fn a_bounded_reach_refuses_what_crosses_past_it_and_quotes_the_rest_exactly() {
+        let (address, host) = sol_usdc("raydium-clmm-sol-usdc");
+        let session = session(&[Some(address)]);
+        let full = read(&mut host.clone(), &session, 0).expect("the full read");
+        let mut bounded = host.clone();
+        let pool =
+            read_reaching(&mut bounded, &session, Ways::Both, Some(1)).expect("one array a way");
+        let arrays = |pool: &Pool| match &pool.kind {
+            PoolKind::RaydiumClmm { arrays, .. } => arrays.len(),
+            #[allow(unreachable_patterns)]
+            _ => unreachable!("a CLMM pool"),
+        };
+        assert!(arrays(&pool) <= 2 && arrays(&pool) < arrays(&full));
+        // Doubling sizes until the bounded read refuses: every size it
+        // quotes is the full read's number, and it refuses one the full
+        // read can quote, rather than inventing one.
+        let mut sol = 1_000_000u64;
+        let mut refused = false;
+        for _ in 0..40 {
+            match pool.quote_exact_in(Way::BaseIn, sol) {
+                Some(out) => assert_eq!(Some(out), full.quote_exact_in(Way::BaseIn, sol)),
+                None => {
+                    assert!(
+                        full.quote_exact_in(Way::BaseIn, sol).is_some(),
+                        "the full read reaches further"
+                    );
+                    refused = true;
+                    break;
+                }
+            }
+            sol = sol.saturating_mul(2);
+        }
+        assert!(refused, "a large enough sale crosses past one array");
+    }
+
+    #[cfg(feature = "meteora-dlmm-venue")]
+    // Built with one kind, the enum has one variant and the `else`
+    // can't be reached; with several it can.
+    #[allow(irrefutable_let_patterns)]
+    #[test]
+    fn a_dlmm_reach_reads_the_bins_the_swap_walks() {
+        let (address, accounts) = fixture("meteora-dlmm-pair");
+        let session = session(&[Some(address)]);
+        let full = read(&mut host(accounts.clone()), &session, 0).expect("the full read");
+        let x = full.mints[0];
+        let pool = read_reaching(&mut host(accounts), &session, Ways::Selling(x), Some(2))
+            .expect("selling X, two arrays down");
+        let PoolKind::MeteoraDlmm { pair, bins, .. } = &pool.kind else {
+            panic!("a DLMM pair");
+        };
+        let active = dlmm::bin_array_index(pair.active_id);
+        let indexes: Vec<i64> = bins.arrays.iter().map(|array| array.index).collect();
+        assert_eq!(
+            indexes,
+            vec![active - 2, active - 1, active],
+            "down from the active bin"
+        );
+        let amount = 10u64.pow(u32::from(pool.decimals[0]));
+        assert_eq!(
+            pool.quote_exact_in(Way::BaseIn, amount),
+            full.quote_exact_in(Way::BaseIn, amount)
+        );
+        assert_eq!(pool.quote_exact_in(Way::QuoteIn, 1), None);
+    }
+
+    #[cfg(all(feature = "orca-whirlpool-venue", feature = "raydium-clmm-venue"))]
+    #[test]
+    fn pools_read_in_three_batches_however_many_there_are() {
+        let (whirl, mut accounts) = fixture("orca-whirlpool-sol-usdc");
+        let (clmm, more) = fixture("raydium-clmm-sol-usdc");
+        accounts.extend(more);
+        accounts.insert(Address::CLOCK, clock(77));
+        accounts.insert(key(SOL_MINT), mint(9));
+        accounts.insert(key(USDC_MINT), mint(6));
+        let session = session(&[Some(whirl), Some(clmm)]);
+        let mut source = PoolsSource::default();
+        source.set(0, VenueId::new(0)).unwrap();
+        source.set(1, VenueId::new(1)).unwrap();
+        let mut together = host(accounts.clone());
+        let pools =
+            <Pools as Feed>::read(&source, &mut Reader::new(&mut together, &session, 77)).unwrap();
+        assert!(matches!(pools.get(0), Some(Ok(_))) && matches!(pools.get(1), Some(Ok(_))));
+        assert_eq!(
+            together.calls, 3,
+            "pools and clock; what they name; the CLMM pool's arrays"
+        );
+        let mut alone = host(accounts.clone());
+        for venue in 0..2 {
+            read(&mut alone, &session, venue).unwrap();
+        }
+        assert!(
+            together.calls < alone.calls,
+            "fewer calls than one pool at a time"
+        );
+        source.reach = Reach {
+            ways: Ways::Selling(key(SOL_MINT)),
+            arrays_per_way: Some(3),
+        };
+        let mut selling = host(accounts);
+        let read =
+            <Pools as Feed>::read(&source, &mut Reader::new(&mut selling, &session, 77)).unwrap();
+        for (_, pool) in read.iter() {
+            let pool = pool.as_ref().expect("each pool reads");
+            let sold = pool.tokens(Way::BaseIn).0 == key(SOL_MINT);
+            assert_eq!(
+                pool.quotable,
+                [sold, !sold],
+                "the way that sells SOL, alone"
+            );
+        }
     }
 
     #[test]
