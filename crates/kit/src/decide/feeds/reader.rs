@@ -101,6 +101,11 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The step's slot: what an order's expiry is measured against.
+    pub fn slot(&self) -> u64 {
+        self.slot
+    }
+
     /// The session: its venues, their addresses and units, and its metadata.
     pub fn session(&self) -> &Session {
         self.session
