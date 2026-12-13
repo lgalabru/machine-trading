@@ -1,11 +1,11 @@
 //! What the reference and the informed bot share: following the account's
 //! value to halt past a drawdown, moving the position toward a target in
-//! market orders a transaction can hold, and the session's units as floats
-//! for a model that thinks in dollars and shares. The informed bot includes
-//! this file (`#[path]`), so the two trade with the same mechanics and
-//! differ only in what sets the target.
+//! market orders a transaction can hold, and reading the session's exact
+//! units as dollars and shares for a model that thinks in them. The
+//! informed bot includes this file (`#[path]`), so the two trade with the
+//! same mechanics and differ only in what sets the target.
 
-use mtx_kit::prelude::*;
+use mtx_kit::{decide::units::PRECISE_BITS, prelude::*};
 
 /// Shares one market order carries: one that crosses much of the book
 /// doesn't fit a transaction's compute budget.
@@ -19,61 +19,22 @@ const LIMIT_SHARE: f64 = 0.02;
 /// The most market orders one step sends: [`MAX_STEP_TRADE`] in slices.
 const SLICES_MAX: u32 = 4;
 
-/// The session's units as floats: the model reads dollars and shares, the
-/// sheet takes lots and ticks. A size rounds down to whole lots and a limit
-/// to the nearest tick, as the venue would.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Units {
-    base_per_lot: f64,
-    quote_per_tick: f64,
-}
-
-impl Units {
-    pub fn of(scale: &Scale) -> Units {
-        let one_lot = Lots::new(1).expect("one lot is in range");
-        let one_tick = Ticks::new(1).expect("one tick is in range");
-        Units {
-            base_per_lot: scale.base(one_lot),
-            quote_per_tick: scale.price(one_tick),
-        }
-    }
-
-    /// A price in dollars.
-    pub fn usd(&self, price: Ticks) -> f64 {
-        price.get() as f64 * self.quote_per_tick
-    }
-
-    /// A position in shares.
-    pub fn shares(&self, position: SignedLots) -> f64 {
-        position.get() as f64 * self.base_per_lot
-    }
-
-    /// Shares as whole lots, rounded down; nothing for what isn't a size.
-    pub fn lots(&self, shares: f64) -> Lots {
-        let lots = (shares / self.base_per_lot + LOTS_ROUNDING).floor();
-        if !(lots.is_finite() && lots >= 0.0) {
-            return Lots::ZERO;
-        }
-        Lots::new(lots as u64).unwrap_or(Lots::MAX)
-    }
-
-    /// A price in dollars to the nearest tick.
-    pub fn ticks(&self, usd: f64) -> Ticks {
-        let ticks = (usd / self.quote_per_tick).round();
-        if !(ticks.is_finite() && ticks >= 0.0) {
-            return Ticks::ZERO;
-        }
-        Ticks::new(ticks as u64).unwrap_or(Ticks::MAX)
-    }
-
-    pub fn holds(&self) -> bool {
-        self.base_per_lot > 0.0 && self.quote_per_tick > 0.0
+/// A position in shares.
+pub fn shares(scale: &Scale, position: SignedLots) -> f64 {
+    let magnitude = scale.base(position.magnitude());
+    if position.get() < 0 {
+        -magnitude
+    } else {
+        magnitude
     }
 }
 
-/// How far below a whole lot a size divided by the lot's size may land and
-/// still be that lot: the division of two decimal floats.
-const LOTS_ROUNDING: f64 = 1e-9;
+/// A precise price in dollars: the mark, the oracle or the index between
+/// ticks, as the venue reads them.
+pub fn usd(scale: &Scale, price: PreciseTicks) -> f64 {
+    let one_tick = Ticks::new(1).expect("one tick is in range");
+    price.bits() as f64 / (1u128 << PRECISE_BITS) as f64 * scale.price(one_tick)
+}
 
 /// The account's value as the strategy follows it, from the mark and the
 /// position: a halt once it has fallen `halt_usd` below its peak.
@@ -110,19 +71,32 @@ impl Account {
 }
 
 /// Market orders moving the position from `held` toward `target`, by up to
-/// [`MAX_STEP_TRADE`] this step, in slices of [`SLICE`].
-pub fn toward(sheet: &mut Sheet, units: &Units, held: f64, target: f64, mark: f64) {
+/// [`MAX_STEP_TRADE`] this step, in slices of [`SLICE`]: whole shares, so
+/// whole lots, at a limit to the nearest tick.
+pub fn toward(sheet: &mut Sheet, scale: &Scale, held: f64, target: f64, mark: f64) {
     assert!(mark > 0.0);
     let mut missing = (target - held).clamp(-MAX_STEP_TRADE, MAX_STEP_TRADE);
     let mut slices = 0;
     while missing.abs() >= 1.0 {
         let size = missing.abs().floor().min(SLICE);
-        let lots = units.lots(size);
+        let share = if missing > 0.0 {
+            1.0 + LIMIT_SHARE
+        } else {
+            1.0 - LIMIT_SHARE
+        };
+        // A whole number of shares at a positive price always converts; a
+        // session whose units can't hold them trades nothing.
+        let (Ok(lots), Ok(limit)) = (
+            scale.lots(size, Rounding::Down),
+            scale.ticks(round_cents(mark * share)),
+        ) else {
+            return;
+        };
         // A refusal (no room under the cap) is a step with less to do.
         let _ = if missing > 0.0 {
-            sheet.buy(lots, units.ticks(round_cents(mark * (1.0 + LIMIT_SHARE))))
+            sheet.buy(lots, limit)
         } else {
-            sheet.sell(lots, units.ticks(round_cents(mark * (1.0 - LIMIT_SHARE))))
+            sheet.sell(lots, limit)
         };
         missing -= size.copysign(missing);
         slices += 1;

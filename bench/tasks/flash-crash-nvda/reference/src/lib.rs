@@ -44,7 +44,7 @@
 pub mod rider;
 
 use mtx_kit::prelude::*;
-use rider::{Account, Units, toward};
+use rider::{Account, shares, toward, usd};
 
 /// A displacement from the calm mean, in percent of the start, that starts
 /// a move.
@@ -145,7 +145,7 @@ pub struct Reference;
 /// What it carries from step to step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rider {
-    units: Units,
+    scale: Scale,
     cap: f64,
     start_mark: f64,
     calm: Ring<CALM_STEPS>,
@@ -167,7 +167,7 @@ pub struct Rider {
 
 impl Invariant for Rider {
     fn holds(&self) -> bool {
-        self.units.holds()
+        self.scale.price(Ticks::new(1).expect("one tick")) > 0.0
             && self.cap >= 0.0
             && self.start_mark > 0.0
             && [-1.0, 0.0, 1.0].contains(&self.direction)
@@ -182,11 +182,11 @@ impl Strategy for Reference {
     type Feeds = ();
 
     fn init(&self, session: &Session) -> (Rider, ()) {
-        let units = Units::of(&session.scale);
+        let scale = session.scale;
         let rider = Rider {
-            units,
-            cap: units.shares(SignedLots::long(session.limits.cap)),
-            start_mark: units.usd(session.start_mark),
+            scale,
+            cap: shares(&scale, SignedLots::long(session.limits.cap)),
+            start_mark: scale.price(session.start_mark),
             calm: Ring::default(),
             phase: Phase::Calm,
             origin_pct: 0.0,
@@ -214,10 +214,10 @@ impl Strategy for Reference {
 
 impl Rider {
     fn step(&mut self, market: &Market, sheet: &mut Sheet) {
-        let units = self.units;
+        let scale = self.scale;
         let (mark, held) = (
-            units.usd(market.prices.mark),
-            units.shares(market.account.position),
+            usd(&scale, market.prices.mark_precise),
+            shares(&scale, market.account.position),
         );
         if mark <= 0.0 {
             return;
@@ -245,7 +245,7 @@ impl Rider {
         if (target - held).abs() >= 1.0 {
             self.since_own_trade = 0;
         }
-        toward(sheet, &units, held, target, mark);
+        toward(sheet, &scale, held, target, mark);
     }
 
     /// The tape, read off the book: how far net taking walked the book's
@@ -259,11 +259,11 @@ impl Rider {
             self.premium_bps.clear();
             return None;
         };
-        let units = self.units;
+        let scale = self.scale;
         let (bid, ask, index) = (
-            units.usd(bid),
-            units.usd(ask),
-            units.usd(market.prices.index),
+            scale.price(bid),
+            scale.price(ask),
+            usd(&scale, market.prices.index_precise),
         );
         if index <= 0.0 || ask < bid {
             self.premium_bps.clear();
@@ -363,12 +363,37 @@ mod tests {
     }
 
     #[test]
-    fn units_round_sizes_down_and_prices_to_the_tick() {
-        let units = Units::of(&Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap());
-        assert_eq!(units.lots(10.0).get(), 10_000);
-        assert_eq!(units.lots(0.0009).get(), 0);
-        assert_eq!(units.lots(f64::NAN), Lots::ZERO);
-        assert_eq!(units.ticks(143.114).get(), 14_311);
-        assert_eq!(units.shares(SignedLots::new(-1_500).unwrap()), -1.5);
+    fn the_model_reads_shares_and_precise_dollars() {
+        let scale = Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap();
+        assert_eq!(shares(&scale, SignedLots::new(-1_500).unwrap()), -1.5);
+        let index = scale.precise_ticks(143.1137).unwrap();
+        assert!(
+            (usd(&scale, index) - 143.1137).abs() < 1e-9,
+            "between ticks, as read"
+        );
+    }
+
+    #[test]
+    fn a_step_toward_the_target_is_whole_shares_in_slices() {
+        let scale = Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap();
+        let market = Market {
+            limits: Limits {
+                cap: Lots::new(70_000).unwrap(),
+                ..Limits::default()
+            },
+            ..Market::default()
+        };
+        let mut sheet = Sheet::for_market(&market);
+        toward(&mut sheet, &scale, 0.0, 70.0, 160.0);
+        let sizes: Vec<Order> = sheet.lines().map(|line| line.order).collect();
+        let take = |lots| Order::Take {
+            side: Side::Bid,
+            size: Lots::new(lots).unwrap(),
+            limit: Ticks::new(16_320).unwrap(),
+        };
+        assert_eq!(
+            sizes,
+            vec![take(10_000), take(10_000), take(10_000), take(5_000)]
+        );
     }
 }
