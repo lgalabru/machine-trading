@@ -180,8 +180,9 @@ impl Now {
 }
 
 impl Snapshot {
-    /// The step as a strategy sees it.
-    pub(crate) fn now(&self) -> Now {
+    /// The step as a strategy sees it: what the driver hands `step`, and
+    /// what a test that builds its own snapshot steps a strategy with.
+    pub fn now(&self) -> Now {
         Now {
             step: self.clock.step,
             steps_left: self.clock.steps_left,

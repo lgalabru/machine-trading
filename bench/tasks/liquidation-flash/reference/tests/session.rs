@@ -8,7 +8,7 @@ use base64::Engine;
 use mtx_bot_liquidation_flash::{Reference, liquidator::Inputs};
 use mtx_kit::{
     decide::{
-        Address, ChainAccount, Clock, FakeHost, Line, Money, Now, Order, Orders, Pnl, Reader, Scale,
+        Address, ChainAccount, Clock, FakeHost, Line, Order, Orders, Reader, Scale,
         Session, Side, Size, Snapshot, Strategy, VenueId, VenueInfo, VenueKind, VenueView, Watch,
         Window,
         watch::lending::{self, fake},
@@ -145,25 +145,7 @@ fn step(host: &mut FakeHost, pool: Address) -> Vec<Line> {
         venues: Window::of([view(0), view(1), view(2)]),
         ..Snapshot::default()
     };
-    // The kit builds a step's `Now` from its snapshot; a test outside the
-    // kit writes its own.
-    let now = Now {
-        step: 3,
-        steps_left: 10,
-        slot,
-        unix_timestamp: None,
-        pnl: Pnl::ZERO,
-        peak_pnl: Pnl::ZERO,
-        drawdown: Money::ZERO,
-        drawdown_max: Money::ZERO,
-        sends: Window::new(),
-        fills: Window::new(),
-        rfqs: Window::new(),
-        fees: None,
-        trigger: None,
-        pending: Window::new(),
-        scale: Scale::POOL,
-    };
+    let now = snapshot.now();
     let mut reader = Reader::new(host, &session, slot);
     let watched = <Inputs as Watch>::read(&sources, &mut reader).expect("a watches! struct always reads");
     drop(reader);
