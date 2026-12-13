@@ -585,14 +585,14 @@ fn feeds_are_read_in_field_order_and_typed() {
     let balance = token_account(1_500);
     let raw = [7u8; 4];
     let accounts = [
-        Ok(Some(AccountData {
+        Ok(Read::Account(Some(AccountData {
             owner: token,
             data: &balance,
-        })),
-        Ok(Some(AccountData {
+        }))),
+        Ok(Read::Account(Some(AccountData {
             owner: Address([9; 32]),
             data: &raw,
-        })),
+        }))),
     ];
     let inputs = Inputs::read(&mut Reads::new(42, &accounts));
     let treasury = inputs.treasury.value.unwrap();
@@ -608,14 +608,14 @@ fn a_feed_says_why_it_has_no_value() {
     let short = [0u8; 10];
     let long = [0u8; 9];
     let accounts = [
-        Ok(Some(AccountData {
+        Ok(Read::Account(Some(AccountData {
             owner: token,
             data: &short,
-        })),
-        Ok(Some(AccountData {
+        }))),
+        Ok(Read::Account(Some(AccountData {
             owner: token,
             data: &long,
-        })),
+        }))),
     ];
     let inputs = Inputs::read(&mut Reads::new(1, &accounts));
     assert_eq!(
@@ -630,11 +630,11 @@ fn a_feed_says_why_it_has_no_value() {
     );
 
     let accounts = [
-        Ok(Some(AccountData {
+        Ok(Read::Account(Some(AccountData {
             owner: Address([3; 32]),
             data: &token_account(1),
-        })),
-        Ok(None),
+        }))),
+        Ok(Read::Account(None)),
     ];
     let inputs = Inputs::read(&mut Reads::new(1, &accounts));
     assert_eq!(inputs.treasury.value, Err(FeedError::WrongOwner));
@@ -666,8 +666,14 @@ fn sources_list_their_addresses_in_field_order() {
         raw: Source::at(Address([2; 32])),
     };
     let mut seen = Vec::new();
-    Inputs::addresses(&sources, &mut |address| seen.push(address));
-    assert_eq!(seen, vec![Address([1; 32]), Address([2; 32])]);
+    Inputs::requests(&sources, &mut |request| seen.push(request));
+    assert_eq!(
+        seen,
+        vec![
+            Request::Account(Address([1; 32])),
+            Request::Account(Address([2; 32]))
+        ]
+    );
     assert_eq!(
         Address::from_base58(&Address([1; 32]).to_base58()),
         Ok(Address([1; 32]))
@@ -720,4 +726,84 @@ fn a_failed_read_reaches_the_strategy_instead_of_skipping_the_step() {
     };
     step_offline(&mut driver, &host).unwrap();
     assert_eq!(driver.state(), Some(&Some(FeedError::Unavailable)));
+}
+
+/// A test decoder: the first byte of an account, which must be non-zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Flag(u8);
+
+impl Decode for Flag {
+    fn decode(_: &Address, data: &[u8]) -> Result<Self, FeedError> {
+        match data.first() {
+            Some(&byte) if byte != 0 => Ok(Flag(byte)),
+            _ => Err(FeedError::Undecodable),
+        }
+    }
+}
+
+crate::feeds! {
+    struct Scanned, sources ScannedSources {
+        flags: Scan<Flag, 2>,
+        clock: ChainClock,
+    }
+}
+
+#[test]
+fn a_scan_decodes_what_it_can_and_counts_the_rest() {
+    let (one, two, zero, three) = ([1u8], [2u8], [0u8], [3u8]);
+    let owner = Address([5; 32]);
+    let found = [
+        (Address([1; 32]), AccountData { owner, data: &one }),
+        (Address([2; 32]), AccountData { owner, data: &zero }),
+        (Address([3; 32]), AccountData { owner, data: &two }),
+        (
+            Address([4; 32]),
+            AccountData {
+                owner,
+                data: &three,
+            },
+        ),
+    ];
+    let mut clock = vec![0u8; 40];
+    clock[0..8].copy_from_slice(&42u64.to_le_bytes());
+    clock[32..40].copy_from_slice(&1_700_000_000i64.to_le_bytes());
+    let sysvar = Address::from_base58("Sysvar1111111111111111111111111111111111111").unwrap();
+    let reads = [
+        Ok(Read::Program(&found)),
+        Ok(Read::Account(Some(AccountData {
+            owner: sysvar,
+            data: &clock,
+        }))),
+    ];
+    let scanned = Scanned::read(&mut Reads::new(9, &reads));
+    let flags = scanned.flags.value.unwrap();
+    let kept: Vec<(Address, Flag)> = flags.found.iter().copied().collect();
+    assert_eq!(
+        kept,
+        vec![(Address([1; 32]), Flag(1)), (Address([3; 32]), Flag(2))]
+    );
+    assert_eq!(flags.found.dropped(), 1, "the fourth didn't fit");
+    assert_eq!(flags.undecodable, 1);
+    let chain = scanned.clock.value.unwrap();
+    assert_eq!((chain.slot, chain.unix_timestamp), (42, 1_700_000_000));
+    assert_eq!(
+        Address::CLOCK.to_base58(),
+        "SysvarC1ock11111111111111111111111111111111"
+    );
+}
+
+#[test]
+fn a_scan_source_holds_at_most_its_filters() {
+    let program = Address([6; 32]);
+    let size = Filter::DataSize(165);
+    assert!(ScanSource::<Flag, 2>::of(program, &[size; FILTERS_MAX]).is_ok());
+    assert_eq!(
+        ScanSource::<Flag, 2>::of(program, &[size; FILTERS_MAX + 1]),
+        Err(FeedError::Undecodable)
+    );
+    let source = ScanSource::<Flag, 2>::of(program, &[size]).unwrap();
+    let Request::Program(query) = <Scan<Flag, 2> as Feed>::request(&source) else {
+        panic!("a scan is a program request")
+    };
+    assert_eq!(query.filters, [Some(size), None, None]);
 }

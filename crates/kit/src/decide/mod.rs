@@ -80,8 +80,9 @@ mod proofs;
 
 pub use edge::{EdgeError, Scale};
 pub use feeds::{
-    AccountData, Address, Decode, FEEDS_MAX, FeedError, Feeds, RAW_BYTES_MAX, RawAccount, Reading,
-    Reads, Source, TokenBalance,
+    AccountData, Address, ChainClock, Decode, FEEDS_MAX, FILTER_BYTES_MAX, FILTERS_MAX, Feed,
+    FeedError, Feeds, Filter, ProgramQuery, RAW_BYTES_MAX, RawAccount, Read, Reading, Reads,
+    Request, Scan, ScanSource, Source, TokenBalance,
 };
 pub use market::{
     Account, Book, Clock, DEPTH_MAX, FILLS_MAX, Fees, Fill, LIQUIDITY_MAX, LendingPosition, Level,
@@ -156,6 +157,18 @@ pub trait Strategy {
 
     /// The state before the first step, and where each feed comes from.
     fn init(&self, session: &Session) -> (Self::State, <Self::Feeds as Feeds>::Sources);
+
+    /// Before each step's reads, move the sources the state says to watch
+    /// now: the tick arrays around a pool's price, the obligations found
+    /// last step. Pure, like `decide`; the default keeps them as they are.
+    fn resubscribe(
+        &self,
+        state: &Self::State,
+        market: &Market,
+        sources: &mut <Self::Feeds as Feeds>::Sources,
+    ) {
+        let _ = (state, market, sources);
+    }
 
     /// Decide from the market and the feeds as they are now: fill in the
     /// sheet, and return the state for the next step.
@@ -249,7 +262,7 @@ impl<S: Strategy> Drive for Driver<S> {
             "a strategy's first state keeps its invariant"
         );
         let mut count = 0;
-        S::Feeds::addresses(&sources, &mut |_| count += 1);
+        S::Feeds::requests(&sources, &mut |_| count += 1);
         assert!(
             count <= FEEDS_MAX,
             "a strategy declares at most FEEDS_MAX feeds"
@@ -271,7 +284,10 @@ impl<S: Strategy> Drive for Driver<S> {
             .as_ref()
             .ok_or("a step before the session started")?;
         let (market, names) = started.edge.market(market)?;
-        let feeds = read_feeds::<S::Feeds>(&started.sources, market.clock.slot);
+        let mut sources = started.sources;
+        self.strategy
+            .resubscribe(&started.state, &market, &mut sources);
+        let feeds = read_feeds::<S::Feeds>(&sources, market.clock.slot);
         let mut sheet = Sheet::for_market(&market);
         let next = self
             .strategy
@@ -279,27 +295,63 @@ impl<S: Strategy> Drive for Driver<S> {
         assert!(next.holds(), "a strategy's state keeps its invariant");
         let started = self.started.as_mut().expect("started above");
         started.state = next;
+        started.sources = sources;
         started.edge.write(&sheet, &names, orders);
         Ok(())
     }
 }
 
-/// Every feed, read in one batch through the host's RPC.
+/// The most program scans one step reads: each is a `getProgramAccounts`
+/// call, the slowest read there is.
+pub const SCANS_MAX: usize = 4;
+
+/// The most accounts one scan may answer with before it is refused as too
+/// broad: a lending market's obligations number in the hundreds.
+pub const SCAN_ACCOUNTS_MAX: usize = 1_024;
+
+/// The most bytes a host's answer may carry, as for an account snapshot.
+const ANSWER_BYTES_MAX: usize = 8 * 1024 * 1024;
+
+/// A scan's accounts as the host read them: `(address, owner, data)`.
+type Scanned = Vec<(Address, Address, Vec<u8>)>;
+
+/// Every feed: the accounts in one batch, each scan in its own call.
 fn read_feeds<F: Feeds>(sources: &F::Sources, slot: u64) -> F {
-    let mut addresses: Vec<String> = Vec::with_capacity(FEEDS_MAX);
-    F::addresses(sources, &mut |address| addresses.push(address.to_base58()));
-    if addresses.is_empty() {
-        return F::read(&mut Reads::new(slot, &[]));
-    }
-    let names: Vec<&str> = addresses.iter().map(String::as_str).collect();
-    let snapshot = match crate::rpc_account_snapshot(&names) {
-        Ok(snapshot) => snapshot,
-        // The read failed as a whole: every feed says so.
-        Err(_) => return F::read(&mut Reads::unavailable(slot)),
-    };
-    let accounts: Vec<Result<Option<AccountData<'_>>, FeedError>> = snapshot
-        .accounts
+    let mut requests: Vec<Request> = Vec::with_capacity(FEEDS_MAX);
+    F::requests(sources, &mut |request| requests.push(request));
+    let accounts: Vec<String> = requests
         .iter()
+        .filter_map(|request| match request {
+            Request::Account(address) => Some(address.to_base58()),
+            Request::Program(_) => None,
+        })
+        .collect();
+    let snapshot = if accounts.is_empty() {
+        None
+    } else {
+        let names: Vec<&str> = accounts.iter().map(String::as_str).collect();
+        match crate::rpc_account_snapshot(&names) {
+            Ok(snapshot) if snapshot.accounts.len() == names.len() => Some(snapshot),
+            // The batch failed as a whole: every feed says so.
+            _ => return F::read(&mut Reads::unavailable(slot)),
+        }
+    };
+    let mut scans_left = SCANS_MAX;
+    let scanned: Vec<Result<Scanned, FeedError>> = requests
+        .iter()
+        .filter_map(|request| match request {
+            Request::Program(query) if scans_left > 0 => {
+                scans_left -= 1;
+                Some(scan(query))
+            }
+            // Past SCANS_MAX scans in a step: the rest aren't read.
+            Request::Program(_) => Some(Err(FeedError::Unavailable)),
+            Request::Account(_) => None,
+        })
+        .collect();
+    let owners: Vec<Result<Option<AccountData<'_>>, FeedError>> = snapshot
+        .iter()
+        .flat_map(|snapshot| snapshot.accounts.iter())
         .map(|account| match account {
             None => Ok(None),
             Some(account) => Address::from_base58(&account.owner).map(|owner| {
@@ -310,10 +362,85 @@ fn read_feeds<F: Feeds>(sources: &F::Sources, slot: u64) -> F {
             }),
         })
         .collect();
-    if accounts.len() != names.len() {
-        return F::read(&mut Reads::unavailable(slot));
+    let programs: Vec<Result<Vec<(Address, AccountData<'_>)>, FeedError>> = scanned
+        .iter()
+        .map(|found| {
+            found.as_ref().map_err(|error| *error).map(|found| {
+                found
+                    .iter()
+                    .map(|(address, owner, data)| {
+                        (
+                            *address,
+                            AccountData {
+                                owner: *owner,
+                                data,
+                            },
+                        )
+                    })
+                    .collect()
+            })
+        })
+        .collect();
+    let (mut account_reads, mut program_reads) = (owners.iter(), programs.iter());
+    let reads: Vec<Result<Read<'_>, FeedError>> = requests
+        .iter()
+        .map(|request| match request {
+            Request::Account(_) => account_reads
+                .next()
+                .expect("a read per account")
+                .map(Read::Account),
+            Request::Program(_) => match program_reads.next().expect("a read per scan") {
+                Ok(found) => Ok(Read::Program(found)),
+                Err(error) => Err(*error),
+            },
+        })
+        .collect();
+    let read_slot = snapshot.as_ref().map_or(slot, |snapshot| snapshot.slot);
+    F::read(&mut Reads::new(read_slot, &reads))
+}
+
+/// One program scan through the host's RPC: `(address, owner, data)` in
+/// address order, so the same chain reads the same way every time.
+fn scan(query: &ProgramQuery) -> Result<Scanned, FeedError> {
+    let filters: Vec<serde_json::Value> = query
+        .filters
+        .iter()
+        .flatten()
+        .map(|filter| match filter {
+            Filter::DataSize(size) => serde_json::json!({ "dataSize": size }),
+            Filter::Memcmp { offset, bytes } => serde_json::json!({
+                "memcmp": { "offset": offset, "bytes": bs58::encode(bytes.as_slice()).into_string() }
+            }),
+        })
+        .collect();
+    let params = serde_json::json!([query.program.to_base58(), { "encoding": "base64", "filters": filters }]);
+    let answer = crate::rpc("getProgramAccounts", &params.to_string())
+        .map_err(|_| FeedError::Unavailable)?;
+    if answer.len() > ANSWER_BYTES_MAX {
+        return Err(FeedError::Unavailable);
     }
-    F::read(&mut Reads::new(snapshot.slot, &accounts))
+    let answer: serde_json::Value =
+        serde_json::from_str(&answer).map_err(|_| FeedError::Undecodable)?;
+    let listed = answer
+        .as_array()
+        .or_else(|| answer["value"].as_array())
+        .ok_or(FeedError::Undecodable)?;
+    if listed.len() > SCAN_ACCOUNTS_MAX {
+        return Err(FeedError::Unavailable);
+    }
+    let mut found = Vec::with_capacity(listed.len());
+    for entry in listed {
+        let address = Address::from_base58(entry["pubkey"].as_str().unwrap_or_default())?;
+        let owner = Address::from_base58(entry["account"]["owner"].as_str().unwrap_or_default())?;
+        let encoded = entry["account"]["data"][0]
+            .as_str()
+            .ok_or(FeedError::Undecodable)?;
+        let data = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+            .map_err(|_| FeedError::Undecodable)?;
+        found.push((address, owner, data));
+    }
+    found.sort_by_key(|(address, _, _)| *address);
+    Ok(found)
 }
 
 /// Call a strategy's step on a host market you built, without a chain, and
