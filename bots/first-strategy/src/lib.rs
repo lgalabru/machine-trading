@@ -11,7 +11,7 @@
 //!
 //! (`specs/guides/bots/first-strategy.md` walks through it.)
 
-use mtx_kit::{decide::*, log};
+use mtx_kit::prelude::*;
 
 /// How far below the start the mark must fall before buying.
 const DIP: Bps = Bps::of(100);
