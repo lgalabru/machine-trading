@@ -30,20 +30,15 @@ const REPAY_SHARE: f64 = 0.2;
 /// A share in basis points, as a fraction of one.
 const BPS_PER_WHOLE: f64 = 10_000.0;
 
-#[derive(Debug, Default)]
-pub struct Probe;
-
-/// The session's reserves, collateral first and debt second, and the
-/// probe's own authority.
+/// The probe: the session's reserves, collateral first and debt second,
+/// and its own authority.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct State {
+pub struct Probe {
     reserves: [Option<VenueId>; 2],
     authority: Option<Address>,
 }
 
-impl Invariant for State {}
-
-mtx_kit::feeds! {
+mtx_kit::watches! {
     pub struct Inputs, sources InputsSources {
         collateral: Reserve,
         debt: Reserve,
@@ -52,61 +47,58 @@ mtx_kit::feeds! {
 }
 
 impl Strategy for Probe {
-    type State = State;
-    type Feeds = Inputs;
+    type Watch = Inputs;
 
-    fn init(&self, session: &Session) -> (State, InputsSources) {
-        let mut state = State { authority: session.authority, ..State::default() };
+    fn start(&mut self, session: &Session) {
+        self.authority = session.authority;
         let lending = session.venues.iter().filter(|v| v.kind == VenueKind::Lending);
-        for (slot, venue) in state.reserves.iter_mut().zip(lending) {
+        for (slot, venue) in self.reserves.iter_mut().zip(lending) {
             *slot = Some(venue.id);
         }
-        log(&format!("reserves: {}", state.reserves.iter().flatten().count()));
-        // A session without two reserves reads the own venue, which is no
-        // reserve: its feeds fail and the probe does nothing.
-        let [collateral, debt] = state.reserves.map(|r| r.unwrap_or(VenueId::OWN));
-        let sources = InputsSources { collateral, debt, obligations: MarketSource::Of(collateral) };
-        (state, sources)
+        log(&format!("reserves: {}", self.reserves.iter().flatten().count()));
     }
 
-    fn decide(&self, state: &State, market: &Market, feeds: &Inputs, sheet: &mut Sheet) -> State {
-        for send in market.sends.iter() {
+    /// A session without two reserves watches the own venue, which is no
+    /// reserve: its readings fail and the probe does nothing.
+    fn watch(&self, _session: &Session) -> InputsSources {
+        let [collateral, debt] = self.reserves.map(|r| r.unwrap_or(VenueId::OWN));
+        InputsSources { collateral, debt, obligations: MarketSource::Of(collateral) }
+    }
+
+    fn step(&mut self, now: &Now, feeds: &Inputs, orders: &mut Orders) {
+        for send in now.sends.iter() {
             log(&format!("step {}: {:?} at {:?}: {:?}", send.step, send.source, send.venue, send.state));
         }
-        let [Some(collateral), Some(debt)] = state.reserves else {
-            return *state;
+        let [Some(collateral), Some(debt)] = self.reserves else {
+            return;
         };
-        if let Some(view) = market.venue(debt) {
-            log(&format!("step {}: lending {:?}", market.clock.step, view.lending));
-        }
         let tokens = |count: u64| Size::new(count * LOTS_PER_TOKEN).expect("a few tokens fit in lots");
-        // A refusal is a line the log shows missing; the probe goes on.
-        match market.clock.step {
+        // A refusal is a line the host logs as missing; the probe goes on.
+        match now.step {
             0 => {
-                let _ = sheet.on(collateral).deposit(Some(tokens(DEPOSIT_TOKENS)));
-                return *state;
+                orders.on(collateral).deposit(Some(tokens(DEPOSIT_TOKENS)));
+                return;
             }
             1 => {
-                let _ = sheet.on(debt).borrow(Some(tokens(BORROW_TOKENS)));
-                return *state;
+                orders.on(debt).borrow(Some(tokens(BORROW_TOKENS)));
+                return;
             }
             k if k > 2 && k % PROBE_EVERY_STEPS == 0 => {
                 log(&format!("step {k}: probing a 1 USDC borrow"));
-                let _ = sheet.on(debt).borrow(Some(tokens(PROBE_TOKENS)));
+                orders.on(debt).borrow(Some(tokens(PROBE_TOKENS)));
             }
             k if k > 2 && k % PROBE_EVERY_STEPS == 1 => {
-                let _ = sheet.on(debt).repay(Some(tokens(PROBE_TOKENS)));
+                orders.on(debt).repay(Some(tokens(PROBE_TOKENS)));
             }
             _ => {}
         }
-        if let Some((obligation, take, owed)) = liquidatable(state, feeds) {
-            log(&format!("step {}: liquidating {}, {owed:.2} owed", market.clock.step, obligation.to_base58()));
+        if let Some((obligation, take, owed)) = liquidatable(self, feeds) {
+            log(&format!("step {}: liquidating {}, {owed:.2} owed", now.step, obligation.to_base58()));
             let repay = (owed * REPAY_SHARE * LOTS_PER_TOKEN as f64).floor();
             if let Ok(repay) = Size::new(repay as u64) {
-                let _ = sheet.on(debt).liquidate(obligation, take, repay, None);
+                orders.on(debt).liquidate(obligation, take, repay, None);
             }
         }
-        *state
     }
 }
 
@@ -145,11 +137,11 @@ impl Terms {
 /// The first obligation of someone else's below health 1, in address
 /// order: its address, the reserve to take collateral at, and its debt in
 /// the debt asset's units (a dollar).
-fn liquidatable(state: &State, feeds: &Inputs) -> Option<(Address, VenueId, f64)> {
+fn liquidatable(probe: &Probe, feeds: &Inputs) -> Option<(Address, VenueId, f64)> {
     let reserves = [feeds.collateral.value.as_ref().ok().map(Terms::of), feeds.debt.value.as_ref().ok().map(Terms::of)];
     let of = |address: &Address| reserves.iter().flatten().find(|t| t.address == *address).copied();
     for obligation in feeds.obligations.value.as_ref().ok()?.found.iter() {
-        if Some(obligation.owner) == state.authority {
+        if Some(obligation.owner) == probe.authority {
             continue;
         }
         let (mut threshold, mut debt) = (0.0, 0.0);

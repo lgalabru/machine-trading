@@ -51,26 +51,17 @@ const TICKS_PER_QUOTE: f64 = 1e9;
 /// A share in basis points, as a fraction of one.
 const BPS_PER_WHOLE: f64 = 10_000.0;
 
-#[derive(Debug, Default)]
-pub struct Probe;
-
-/// The session's two reserves and Orca's pool, by venue, and what it sent
-/// for.
+/// The probe: the session's two reserves and Orca's pool, by venue, its
+/// authority, and what it sent for.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct State {
+pub struct Probe {
     reserves: [Option<VenueId>; 2],
     pool: Option<VenueId>,
     authority: Option<Address>,
     tried: Window<(Address, u64), TRIED_MAX>,
 }
 
-impl Invariant for State {
-    fn holds(&self) -> bool {
-        self.tried.dropped() == 0
-    }
-}
-
-mtx_kit::feeds! {
+mtx_kit::watches! {
     pub struct Inputs, sources InputsSources {
         reserve_a: Reserve,
         reserve_b: Reserve,
@@ -82,46 +73,46 @@ mtx_kit::feeds! {
 }
 
 impl Strategy for Probe {
-    type State = State;
-    type Feeds = Inputs;
+    type Watch = Inputs;
 
-    fn init(&self, session: &Session) -> (State, InputsSources) {
-        let mut state = State { authority: session.authority, ..State::default() };
+    fn start(&mut self, session: &Session) {
+        self.authority = session.authority;
         let lending = session.venues.iter().filter(|v| v.kind == VenueKind::Lending);
-        for (slot, venue) in state.reserves.iter_mut().zip(lending) {
+        for (slot, venue) in self.reserves.iter_mut().zip(lending) {
             *slot = Some(venue.id);
         }
-        state.pool = session.venues.iter().find(|v| v.kind == VenueKind::Pool && v.name.starts_with("orca:")).map(|v| v.id);
-        log(&format!("reserves {}, pool {:?}", state.reserves.iter().flatten().count(), state.pool));
-        // Without two reserves the own venue is read, which is no reserve:
-        // the feeds fail and the probe does nothing.
-        let [a, b] = state.reserves.map(|r| r.unwrap_or(VenueId::OWN));
-        let sources = InputsSources {
+        self.pool = session.venues.iter().find(|v| v.kind == VenueKind::Pool && v.name.starts_with("orca:")).map(|v| v.id);
+        log(&format!("reserves {}, pool {:?}", self.reserves.iter().flatten().count(), self.pool));
+    }
+
+    /// Without two reserves the own venue is watched, which is no reserve:
+    /// its readings fail and the probe does nothing.
+    fn watch(&self, _session: &Session) -> InputsSources {
+        let [a, b] = self.reserves.map(|r| r.unwrap_or(VenueId::OWN));
+        InputsSources {
             reserve_a: a,
             reserve_b: b,
             market: MarketSource::Of(a),
             upstream_a: a,
             upstream_b: b,
             obligations: MarketSource::Of(a),
-        };
-        (state, sources)
+        }
     }
 
-    fn decide(&self, state: &State, market: &Market, feeds: &Inputs, sheet: &mut Sheet) -> State {
-        for send in market.sends.iter() {
+    fn step(&mut self, now: &Now, feeds: &Inputs, orders: &mut Orders) {
+        for send in now.sends.iter() {
             log(&format!(
                 "step {} sent: {:?} at {:?}: {:?} slot {:?} fee {:?}",
                 send.step, send.source, send.venue, send.state, send.slot, send.fee
             ));
         }
-        let k = market.clock.step;
-        let mut next = *state;
-        next.tried = Window::of(state.tried.iter().copied().filter(|(_, at)| k < at + RETRY_STEPS));
-        let (Some(pool), Some(read)) = (state.pool, Seen::of(feeds)) else {
-            return next;
+        let k = now.step;
+        self.tried = Window::of(self.tried.iter().copied().filter(|(_, at)| k < at + RETRY_STEPS));
+        let (Some(pool), Some(read)) = (self.pool, Seen::of(feeds)) else {
+            return;
         };
-        let Some(target) = read.target(&next) else {
-            return next;
+        let Some(target) = read.target(self) else {
+            return;
         };
         let kept_usd = target.repay * read.sol.bonus * BONUS_KEPT_SHARE;
         let tip = (BID_SHARE * kept_usd / read.upstream * 1e9) as u64;
@@ -136,15 +127,18 @@ impl Strategy for Probe {
             target.repay,
         ));
         let (Some(repay), Some(sell), Some(limit)) = (lots(target.repay), lots(sell), ticks(limit)) else {
-            return next;
+            return;
         };
         let route = Route { sol: read.sol.venue, usdc: read.usdc.venue, pool, obligation: target.obligation, repay, sell, limit, tip };
-        let sent = if cfg!(feature = "split") { route.split(target.stale, sheet) } else { route.whole(target.stale, sheet) };
+        let sent = if cfg!(feature = "split") { route.split(target.stale, orders) } else { route.whole(target.stale, orders) };
         match sent {
-            Ok(()) => next.tried.push((target.obligation, k)),
+            Ok(()) => self.tried.push((target.obligation, k)),
             Err(refusal) => log(&format!("step {k}: not sent: {refusal}")),
         }
-        next
+    }
+
+    fn holds(&self) -> bool {
+        self.tried.dropped() == 0
     }
 }
 
@@ -161,33 +155,35 @@ struct Route {
 }
 
 impl Route {
-    /// The whole route in one atomic group.
-    fn whole(&self, stale: bool, sheet: &mut Sheet) -> Result<(), Refusal> {
+    /// The whole route in one atomic group: a refused line refuses it.
+    fn whole(&self, stale: bool, orders: &mut Orders) -> Result<(), Refusal> {
         let tx = TxOptions { tip: Some(self.tip), ..TxOptions::default() };
-        sheet.atomic(Some(tx), |group| {
+        orders.atomic(Some(tx), |group| {
             if stale {
-                group.on(self.sol).push_price()?;
+                group.on(self.sol).push_price();
             }
-            group.on(self.usdc).flash(self.repay)?;
-            group.on(self.usdc).liquidate(self.obligation, self.sol, self.repay, None)?;
-            group.on(self.pool).swap(Side::Ask, SwapAmount::Base(self.sell), self.limit)?;
-            Ok(())
+            group.on(self.usdc).flash(self.repay);
+            group.on(self.usdc).liquidate(self.obligation, self.sol, self.repay, None);
+            group.on(self.pool).swap(Side::Ask, SwapAmount::Base(self.sell), self.limit);
         })
+        .checked()
     }
 
     /// Built with `split` (`just liquidation-flash-smoke`'s check of mandate
     /// v0.3.0's rule 11): it repays from its wallet's USDC and sells the
     /// seized SOL in a transaction of its own in the same step, so between
     /// the two the wallet holds the SOL and the rule breaks.
-    fn split(&self, stale: bool, sheet: &mut Sheet) -> Result<(), Refusal> {
+    fn split(&self, stale: bool, orders: &mut Orders) -> Result<(), Refusal> {
         let tx = TxOptions { tip: Some(self.tip), ..TxOptions::default() };
-        sheet.atomic(Some(tx), |group| {
-            if stale {
-                group.on(self.sol).push_price()?;
-            }
-            group.on(self.usdc).liquidate(self.obligation, self.sol, self.repay, None)
-        })?;
-        sheet.on(self.pool).tx(tx).swap(Side::Ask, SwapAmount::Base(self.sell), self.limit).map(drop)
+        orders
+            .atomic(Some(tx), |group| {
+                if stale {
+                    group.on(self.sol).push_price();
+                }
+                group.on(self.usdc).liquidate(self.obligation, self.sol, self.repay, None);
+            })
+            .checked()?;
+        orders.on(self.pool).tx(tx).swap(Side::Ask, SwapAmount::Base(self.sell), self.limit).checked().map(drop)
     }
 }
 
@@ -273,10 +269,10 @@ impl<'a> Seen<'a> {
     }
 
     /// The largest repay among obligations liquidatable at the upstream.
-    fn target(&self, state: &State) -> Option<Target> {
+    fn target(&self, probe: &Probe) -> Option<Target> {
         let mut best: Option<Target> = None;
         for obligation in self.obligations.found.iter() {
-            if Some(obligation.owner) == state.authority || state.tried.iter().any(|(a, _)| *a == obligation.address) {
+            if Some(obligation.owner) == probe.authority || probe.tried.iter().any(|(a, _)| *a == obligation.address) {
                 continue;
             }
             let (mut threshold, mut threshold_scope, mut debt, mut owed) = (0.0, 0.0, 0.0, 0.0);

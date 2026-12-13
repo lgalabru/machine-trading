@@ -11,7 +11,7 @@ pub mod liquidator;
 use liquidator::{Bidding, Liquidator, MIN_TIP_LAMPORTS, Opportunity};
 use mtx_kit::prelude::*;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Least;
 
 impl Bidding for Least {

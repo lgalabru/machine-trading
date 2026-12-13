@@ -163,7 +163,7 @@ impl Rivals {
 }
 
 /// Bids against the rivals the session's latent state names.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ToldRivals;
 
 impl Bidding for ToldRivals {

@@ -8,8 +8,9 @@ use base64::Engine;
 use mtx_bot_liquidation_flash::{Reference, liquidator::Inputs};
 use mtx_kit::{
     decide::{
-        Address, ChainAccount, Clock, FakeHost, Feeds, Invariant, Line, Size, Market, Order, Reader,
-        Scale, Session, Sheet, Side, Strategy, VenueId, VenueInfo, VenueKind, VenueView, Window,
+        Address, ChainAccount, Clock, FakeHost, Line, Money, Now, Order, Orders, Pnl, Reader, Scale,
+        Session, Side, Size, Snapshot, Strategy, VenueId, VenueInfo, VenueKind, VenueView, Watch,
+        Window,
         watch::lending::{self, fake},
     },
     serde_json,
@@ -119,11 +120,12 @@ fn with_pool(host: &mut FakeHost) -> Address {
 }
 
 /// One step of the reference against `host`, with the pool at `pool`: its
-/// sheet's lines.
+/// orders' lines.
 fn step(host: &mut FakeHost, pool: Address) -> Vec<Line> {
-    let strategy = Reference::default();
+    let mut strategy = Reference::default();
     let session = session(pool);
-    let (state, sources) = strategy.init(&session);
+    strategy.start(&session);
+    let sources = strategy.watch(&session);
     let slot = host.slot;
     let view = |index| VenueView {
         id: VenueId::new(index).expect("a venue"),
@@ -136,19 +138,39 @@ fn step(host: &mut FakeHost, pool: Address) -> Vec<Line> {
         liquidity: Window::new(),
         lending: None,
         pool_units: true,
+        scale: Scale::POOL,
     };
-    let market = Market {
+    let snapshot = Snapshot {
         clock: Clock { step: 3, steps_left: 10, slot },
         venues: Window::of([view(0), view(1), view(2)]),
-        ..Market::default()
+        ..Snapshot::default()
+    };
+    // The kit builds a step's `Now` from its snapshot; a test outside the
+    // kit writes its own.
+    let now = Now {
+        step: 3,
+        steps_left: 10,
+        slot,
+        unix_timestamp: None,
+        pnl: Pnl::ZERO,
+        peak_pnl: Pnl::ZERO,
+        drawdown: Money::ZERO,
+        drawdown_max: Money::ZERO,
+        sends: Window::new(),
+        fills: Window::new(),
+        rfqs: Window::new(),
+        fees: None,
+        trigger: None,
+        pending: Window::new(),
+        scale: Scale::POOL,
     };
     let mut reader = Reader::new(host, &session, slot);
-    let feeds = Inputs::read(&sources, &mut reader);
+    let watched = <Inputs as Watch>::read(&sources, &mut reader).expect("a watches! struct always reads");
     drop(reader);
-    let mut sheet = Sheet::for_market(&market);
-    let next = strategy.decide(&state, &market, &feeds, &mut sheet);
-    assert!(next.holds());
-    sheet.lines().collect()
+    let mut orders = Orders::for_snapshot(&snapshot);
+    strategy.step(&now, &watched, &mut orders);
+    assert!(strategy.holds());
+    orders.lines().collect()
 }
 
 #[test]
