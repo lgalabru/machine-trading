@@ -239,28 +239,31 @@ code and one network. It shows the plumbing, not an edge.
 
 A call to `start`, `step` or `end` may run ten billion WebAssembly
 instructions, and a session two billion a step in all. Measured with `mtx
-grade` on two generated flash-crash sessions (272 and 360 steps), features
-included, in millions of instructions:
+grade --evidence-only` on two generated flash-crash sessions (`mtx scenario
+generate --family flash-crash --count 2 --seed 1`: 175 and 220 steps),
+features included, in millions of instructions:
 
-| Strategy | Largest call | All calls, a step | `bot.wasm` |
-| --- | --- | --- | --- |
-| The starter, which prints a line | 0.05 | 0.01 | 0.3 MB |
-| Network, 8-32-32-1, 8 features (`bots/examples/candle-mlp`) | 0.13 | 0.09 | 1.2 MB |
-| Network, 8-64-64-64-1, weights drawn at random in `start` | 4.6 | 0.22 | 1.2 MB |
-| 280 trees, 17,080 nodes, 8 features | 5.1 | 0.10 | 0.9 MB |
-| 1,900 trees, 188,082 nodes, 46 features | 52 | 0.73 | 6.3 MB |
-| **The budget** | **10,000** | **2,000** | |
+| Strategy | Largest call | All calls, a step | Steps alone | `bot.wasm` |
+| --- | --- | --- | --- | --- |
+| The starter, which prints a line | 9.7 | 0.33 | 0.28 | 0.7 MB |
+| Network, 8-32-32-1, 8 features (`bots/examples/candle-mlp`) | 9.8 | 0.42 | 0.37 | 1.6 MB |
+| Network, 8-64-64-64-1, weights drawn at random in `start` | 9.9 | 0.50 | 0.45 | 1.3 MB |
+| 1,900 trees, 188,082 nodes, 46 features | 62 | 1.2 | 0.89 | 6.7 MB |
+| **The budget** | **10,000** | **2,000** | | |
 
 The largest call is `turns.fuel_max_call` in the grader's report, and the
-last column but one is `turns.fuel_used` over the session's steps (`mtx bot
-practice --json`). For trees the largest call is `start`, where
-`Trees::from_bytes` checks every node, once; their steps alone cost 0.08
-and 0.55 million. Drawing a network's weights at random works in the
-sandbox too (the randomness is the session's), though a strategy has no
-use for an untrained network.
+next column is `turns.fuel_used` over the session's steps (`mtx bot
+practice --json` reports both); steps alone leave out that largest call.
+For every strategy here the largest call is `start`: the kit reads the
+session's venue metadata for its units there, about 9.7 million for every
+strategy, and the trees' `Trees::from_bytes` checks every node, once. The
+1,900 trees are `crates/kit/tests/fixtures/carry-trees.bin`, fed the
+candle example's eight features repeated to 46. Drawing a network's
+weights at random works in the sandbox too (the randomness is the
+session's), though a strategy has no use for an untrained network.
 
-The largest model here spends 0.04% of a step's budget. The budget is not
-what limits a model: the data is.
+The largest model here spends 0.06% of a step's budget, and its `start`
+0.6% of a call's. The budget is not what limits a model: the data is.
 
 ## Where it goes wrong
 
