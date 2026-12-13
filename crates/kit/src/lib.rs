@@ -153,10 +153,10 @@ pub use strategy::{
     LendingAction, LendingPosition, LineOptions, LiquidityPosition, LiquidityShape,
     MAX_TARGET_ORDERS, Market, OpenOrder, Orders, OwnFill, Planned, PoolAction, Position,
     PriceRange, RPC_METHODS, Reports, Rfq, RfqAction, Role, Route, RpcAccountSnapshot,
-    RpcSnapshotAccount, SESSION_VARS, SendSource, SendState, SendStatus, Session, Side,
-    TimeInForce, TxOptions, VenueInfo, VenueView, log, phoenix_market_address, plan, plan_sheet,
-    plan_sheet_under, plan_sheet_with, resting_after, rpc, rpc_account, rpc_account_snapshot,
-    rpc_accounts, venue_views,
+    RpcSnapshotAccount, SESSION_VARS, SNAPSHOT_ACCOUNT_BYTES_MAX, SendSource, SendState,
+    SendStatus, Session, Side, TimeInForce, TxOptions, VenueInfo, VenueView, log,
+    phoenix_market_address, plan, plan_sheet, plan_sheet_under, plan_sheet_with, resting_after,
+    rpc, rpc_account, rpc_account_snapshot, rpc_accounts, venue_views,
 };
 
 #[cfg(feature = "phoenix")]

@@ -392,6 +392,14 @@ pub struct RpcSnapshotAccount {
     pub data: Vec<u8>,
 }
 
+/// The largest account a snapshot reads: Phoenix's perp asset map is
+/// 1.6 MB and a market's orderbook 1.2 MB; Solana's own limit is 10 MiB.
+pub const SNAPSHOT_ACCOUNT_BYTES_MAX: usize = 4 * 1024 * 1024;
+
+/// The largest snapshot answer: a batch with a few of the largest accounts,
+/// base64 (a third larger), in JSON.
+const SNAPSHOT_ANSWER_BYTES_MAX: usize = 32 * 1024 * 1024;
+
 /// Read at most 100 accounts from one bank, preserving its context slot.
 pub fn rpc_account_snapshot(addresses: &[&str]) -> Result<RpcAccountSnapshot, String> {
     if addresses.is_empty() || addresses.len() > 100 {
@@ -408,9 +416,8 @@ pub fn rpc_account_snapshot(addresses: &[&str]) -> Result<RpcAccountSnapshot, St
 }
 
 fn decode_account_snapshot(answer: &str, expected: usize) -> Result<RpcAccountSnapshot, String> {
-    // 100 ordinary pool/tick accounts fit comfortably; reject large arbitrary accounts.
-    if answer.len() > 8 * 1024 * 1024 {
-        return Err("account snapshot response exceeds 8 MiB".into());
+    if answer.len() > SNAPSHOT_ANSWER_BYTES_MAX {
+        return Err("account snapshot response exceeds 32 MiB".into());
     }
     let answer: serde_json::Value =
         serde_json::from_str(answer).map_err(|_| "invalid snapshot JSON")?;
@@ -429,8 +436,8 @@ fn decode_account_snapshot(answer: &str, expected: usize) -> Result<RpcAccountSn
         let account = match account_data(value)? {
             None => None,
             Some(data) => {
-                if data.len() > 256 * 1024 {
-                    return Err("snapshot account exceeds 256 KiB".into());
+                if data.len() > SNAPSHOT_ACCOUNT_BYTES_MAX {
+                    return Err("snapshot account exceeds 4 MiB".into());
                 }
                 let owner = value["owner"]
                     .as_str()
@@ -3579,6 +3586,6 @@ mod snapshot_tests {
         ] {
             assert!(decode_account_snapshot(raw, 1).is_err());
         }
-        assert!(decode_account_snapshot(&" ".repeat(8 * 1024 * 1024 + 1), 1).is_err());
+        assert!(decode_account_snapshot(&" ".repeat(SNAPSHOT_ANSWER_BYTES_MAX + 1), 1).is_err());
     }
 }

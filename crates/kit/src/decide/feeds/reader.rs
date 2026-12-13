@@ -150,7 +150,12 @@ impl<'a> Reader<'a> {
                 return Err(FeedError::Undecodable);
             }
             for (address, account) in batch.iter().zip(found) {
-                let account = account.filter(|account| account.data.len() <= RAW_BYTES_MAX);
+                // The host refuses an account past its limit, which is ours.
+                assert!(
+                    account
+                        .as_ref()
+                        .is_none_or(|account| account.data.len() <= RAW_BYTES_MAX)
+                );
                 self.cache.insert(*address, (slot, account));
             }
             self.accounts_left -= batch.len() as u32;

@@ -31,10 +31,11 @@ pub use reader::*;
 /// bounded by [`READ_CALLS_MAX`] and [`READ_ACCOUNTS_MAX`] in all.
 pub const FEEDS_MAX: usize = 32;
 
-/// The largest account a feed reads: a spot book's market account is a few
-/// hundred kilobytes; feeds are read by reference, so a megabyte bounds one
-/// without copying it.
-pub const RAW_BYTES_MAX: usize = 1 << 20;
+/// The largest account a feed reads: the host's own limit
+/// ([`SNAPSHOT_ACCOUNT_BYTES_MAX`](crate::SNAPSHOT_ACCOUNT_BYTES_MAX)), which
+/// Phoenix's 1.6 MB perp asset map fits. Feeds are read by reference, so it
+/// bounds an account without copying it.
+pub const RAW_BYTES_MAX: usize = crate::SNAPSHOT_ACCOUNT_BYTES_MAX;
 
 /// A Solana account address.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
