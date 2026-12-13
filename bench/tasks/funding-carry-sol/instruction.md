@@ -27,61 +27,115 @@ Phoenix charges takers 3.5 bp of the notional and makers 0.5 bp. A position of 1
 
 ## The bot contract
 
-Your bot is a **strategy component**: a WebAssembly component, `/app/bot/bot.wasm`, built for `wasm32-wasip2`. The grader loads it and trades for it: before every step it reads the market, calls your strategy with it, and sends the orders your strategy puts on its order sheet, signed with the session's key. You write a `Strategy` in Rust on `mtx-kit`, and `mtx_kit::export!` makes it the component (the interface is the WIT world `mtx:strategy`, in `/opt/mtx/sdk/crates/kit/wit/strategy.wit`, for other languages).
+Your bot is a **strategy component**: a WebAssembly component, `/app/bot/bot.wasm`, built for `wasm32-wasip2`. The grader loads it and trades for it: before every step it reads the market and the feeds your strategy declared, calls your strategy with them, and sends the lines your strategy put on its order sheet, signed with the session's key. You write a `Strategy` in Rust on `mtx-kit` (`use mtx_kit::prelude::*;`), and `mtx_kit::export!(YourStrategy)` makes it the component (the interface is the WIT world `mtx:strategy`, in `/opt/mtx/sdk/crates/kit/wit/strategy.wit`, for other languages).
 
-`Strategy::start` gets the session:
+A strategy is a pure function: `init(&self, &Session)` returns its first **state** (a fixed-size `Copy` value it carries from step to step) and where its feeds come from; `decide(&self, &State, &Market, &Feeds, &mut Sheet)` fills in the sheet and returns the next state; `end(&self, &State, Option<&Market>)`, if you write one, runs once the session is over. It can't fail and can't reach out to the chain: everything it decides from is in its arguments. Every quantity is a whole number in SOL's units on Phoenix: sizes and positions in lots of 0.01 SOL, prices in ticks of $0.01, money in micro-USD.
+
+`init` gets the session:
 
 | `Session` | Meaning |
 | --- | --- |
-| `steps`, `start_slot`, `end_slot` | The session's clock: its steps, of two slots each, and the slot at which the session ends and the account is valued. |
+| `steps`, `slots_per_step`, `start_slot`, `end_slot` | The session's clock: its steps, of two slots each, and the slot at which the session ends and the account is valued. |
 | `symbol` | The market, `SOL`. |
-| `cap` | The largest position, long or short, your bot may hold, in SOL: 125. |
-| `max_drawdown` | The most, in USD, your account's value may fall below its peak in a session: 1000. |
+| `limits` | The mandate's limits, in the market's units: `limits.cap`, the largest position, long or short, your bot may hold (12,500 lots, 125 SOL); `limits.drawdown_max`, the most your account's value may fall below its peak in a session ($1,000, in micro-USD). |
 | `mandate` | The session's mandate: the market your bot may trade (`phoenix:perp:SOL`), its position cap and drawdown limit, and the session's last slot, in one document. |
-| `venue` | Phoenix `/exchange` metadata matching the chain, as the snapshot was taken (its funding fields are mainnet's, not the session's). `mtx_kit::venue::PhoenixVenue` reads it. Phoenix's HTTP API is not reachable. |
-| `authority` | Your trading key's public key. Its Phoenix cross-margin trader account is `PhoenixVenue::trader_account(authority)`. |
-| `start_mark`, `start_oracle` | The mark and the oracle when the session starts. |
+| `metadata` | Phoenix `/exchange` metadata matching the chain, as text, as the snapshot was taken (its funding fields are mainnet's, not the session's). `mtx_kit::venue::PhoenixVenue::from_json` reads it: markets, keys, and Phoenix's unit conversions. Phoenix's HTTP API is not reachable. |
+| `authority` | Your trading key. Its Phoenix cross-margin trader account is `PhoenixVenue::trader_account(authority)`. |
+| `start_mark`, `start_oracle` | The mark and the oracle when the session starts, in ticks. |
+| `scale` | SOL's units, and the conversions to and from SOL and dollars (`scale.lots(units, Rounding::Down)`, `scale.ticks(usd)`, `scale.precise_ticks(usd)`, `scale.base(lots)`, `scale.price(ticks)`), for parameters written in SOL and dollars. |
 | `seed` | A seed, for randomness: the same in every run of the session. |
 
 ### Turns
 
 The world moves one step (two slots) at a time. For each step, the grader produces its blocks, which is when the scenario's moves land, the arbitrageur and the other takers act, then it hands your bot the step and **waits for it**: nothing on the chain moves until your bot says it's done. Whatever your bot sends during its turn lands before the next step.
 
-`start` is called once, before the first step, and `end` once the session is over.
+`init` is called once, before the first step, and `end` once the session is over.
 
 ```rust
-use mtx_kit::prelude::*;
+use mtx_kit::{
+    prelude::*,
+    venue::{PhoenixVenue, phoenix_rise::accounts::perp_asset_map::PerpAssetMap},
+};
 
+mtx_kit::feeds! {
+    pub struct Inputs, sources InputsSources {
+        /// Phoenix's PerpAssetMap: every market's oracle, mark and funding.
+        asset_map: RawAccount<RAW_BYTES_MAX>,
+    }
+}
+
+/// Sells 5 SOL while the book trades over the index and funding has landed.
 #[derive(Default)]
 struct MyBot;
 
 impl Strategy for MyBot {
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        // `market`: this step's mark, oracle and index, the book's best bid and
-        // ask, your position, the mandate's cap and room, and an estimate of
-        // your PnL and drawdown.
-        if market.position.size == 0.0 {
-            orders.sell(5.0, market.index * 0.998); // a market order, at most 20 bp under the index
+    type State = ();
+    type Feeds = Inputs;
+
+    fn init(&self, session: &Session) -> ((), InputsSources) {
+        // The map's address is in Phoenix's metadata.
+        let map = PhoenixVenue::from_json(&session.metadata)
+            .ok()
+            .and_then(|venue| venue.perp_asset_map().ok())
+            .map(|key| Address(key.to_bytes()));
+        let sources = InputsSources {
+            asset_map: Source::at(map.unwrap_or_default()),
+        };
+        ((), sources)
+    }
+
+    fn decide(&self, _: &(), market: &Market, feeds: &Inputs, sheet: &mut Sheet) {
+        // The funding period, from the map as read for this step.
+        let Ok(map) = feeds.asset_map.fresh_ref(market.clock.slot, 2) else { return };
+        let Ok(map) = PerpAssetMap::try_from_account_bytes(map.data()) else { return };
+        let Ok(Some(sol)) = map.find_by_symbol("SOL") else { return };
+        let period_s = sol.metadata.funding_accumulator().funding_period_seconds.as_inner();
+        // The book's premium over the index, from prices between ticks: a
+        // ratio of the two, so no units to convert.
+        let (Some(bid), Some(ask)) = (market.prices.best_bid, market.prices.best_ask) else {
+            return;
+        };
+        let mid = (bid.get() + ask.get()) as f64 / 2.0;
+        let index = market.prices.index_precise.bits() as f64 / (1u64 << 32) as f64;
+        let premium_bps = (mid / index - 1.0) * 10_000.0;
+        if period_s > 0 && premium_bps > 1.0 && market.account.position == SignedLots::ZERO {
+            // 5 SOL (500 lots), at no less than the index less 20 bp.
+            let limit = market.prices.index_precise.ceil().down_by_ceil(Bps::of(20));
+            let _ = sheet.sell(Lots::new(500).expect("5 SOL is in range"), limit);
         }
-        Ok(())
     }
 }
 
 mtx_kit::export!(MyBot);
 ```
 
-`Market` holds the step and slot, the mark, the oracle (the median of the latest prices the oracles reported), Phoenix's index and the book's best bid and ask, your position, what you have resting, and an estimate of your PnL and drawdown (without fees or funding). The order sheet (`target_position`, `quote`, `buy`, `sell`, `bid`, `ask`, `cancel_all`) is cut before it's sent, so that no fill can take your position past the cap; each order is its own transaction, sent in order, and the grader stops at the first that fails. `mtx_kit::rpc(method, params)` reads anything else from the chain, synchronously, as it is at this step (`rpc_account` and `rpc_accounts` decode accounts), and `mtx_kit::log` writes to your strategy's log.
+`market.clock` holds the step, the slot and the steps left (`is_last()` on the last step). `market.prices` holds the mark, the oracle (the median of the latest prices the oracles reported) and Phoenix's index, each in whole ticks and, finer, as `mark_precise`, `oracle_precise` and `index_precise`: `PreciseTicks`, ticks in Q96.32 (`floor()`, `ceil()`, `bps_from(other)`, `bits()`), the prices as read, between ticks; read a signal measured in basis points off them, not off the rounded ticks. It also holds the book's best bid and ask. `market.account` holds your position (lots, positive long), what you have resting each way, and an estimate of your PnL and drawdown (in micro-USD, without fees or funding); `market.limits` the cap and the drawdown limit; `market.sends` what became of the previous sheet's lines (landed, failed or not sent, with the host's reason). `mtx_kit::log` writes to your strategy's log.
 
-- **Strategies have a budget**, counted in WebAssembly instructions: ten billion for any one call to `start`, `step` or `end`, and two billion a step for the whole session. That is about 0.1 s of computing a step; the references spend a small fraction of it. A step may also make 256 `rpc` calls, and memory may grow to 1 GiB. Past the instructions or the memory, the call traps; past the calls, `rpc` returns an error. **A trap (a panic, or running out of instructions) ends your strategy**: it isn't called again in the session, and what it left resting stays. The world waits for your strategy however long it computes, so a session grades the same on any machine.
-- **Reads are of this step.** There are no forks, and the next block comes only after your turn: `rpc` reads at `processed` unless you name a commitment, and sees every order the grader sent for you in earlier steps.
+**Reading the chain: feeds.** A strategy declares what it reads with `mtx_kit::feeds!`, a struct whose field types say what the grader reads and decodes: `RawAccount<N>` (an account's bytes, up to `N` and at most 4 MiB), `Accounts<T, N>` (up to `N` accounts, by place), `PhoenixTraders<N>` (`mtx_kit::decide::watch::phoenix`: the market's newest `N` successful transactions' signers, each with its trader account and its position in lots; its source is the market's `VenueId`, `VenueId::OWN`), `Signers<N>` and `Signatures<N>` (an address's recent transactions), `ChainClock` (the clock sysvar) and your own `Decode` types. `PerpPositions` (in the same module) decodes trader accounts you read yourself: live from Phoenix's trader arenas where the matching engine holds the position, otherwise as the account settled. `init` returns where each feed comes from; before every step the grader reads them all, and `decide` gets each as a `Reading`: the value and the slot it was read at (`fresh_ref(slot, age_slots)` refuses an old one), or why there is none (`FeedError`). Here, the session's funding settings and the oracles are in Phoenix's PerpAssetMap (`PhoenixVenue::perp_asset_map()`), an account of about 1.6 MB: read it as a `RawAccount<RAW_BYTES_MAX>` and decode it with `phoenix_rise::accounts::perp_asset_map::PerpAssetMap`. Your own trader account is a `RawAccount` too.
+
+**A step's reads are bounded:** 96 host calls (a batch of up to a hundred accounts, a program scan, an address's signatures and each transaction read are one call each) and 600 accounts, for every feed together. Past them, a feed reads as unavailable. A `PhoenixTraders<N>` makes a call for each transaction it reads, so size `N` to the market's pace.
+
+### The order sheet
+
+- `sheet.buy(size, limit)` and `sheet.sell(size, limit)`: a market order of up to `size` lots, at no worse than `limit` ticks.
+- `sheet.bid(price, size)` and `sheet.ask(price, size)`: a resting order. Through `sheet.on(VenueId::OWN)`, `.post_only()` rests without taking, `.ioc()` takes what it can and rests nothing, `.reduce_only()` only shrinks the position, `.client_id(id)` names the order and `.expires(slot)` ends it.
+- `sheet.quote(bid, ask, size)`: cancels what rests, then rests a post-only bid and ask of up to `size` each.
+- `sheet.cancel_all()`, and `sheet.on(VenueId::OWN).cancel(client_id)` for one order.
+- `sheet.reduce(side, size, limit)`: takes only what brings your position back toward flat.
+- `sheet.target(position, pace)`: market orders toward a position this step: at most `pace.per_step_max`, in orders of at most `pace.slice`, at no worse than the mark moved by `pace.slippage` (`Pace::default()` is all of it in one order with 2% of slippage).
+
+Every line is cut to the cap as it is added, counting what rests as filled, and the method returns the size that will be sent. A line the sheet can't add is refused with its reason, `Refusal::NoRoom` (the cap leaves none), `ZeroSize`, `ZeroPrice`, `Crossed` (a quote whose bid isn't under its ask), `AtTarget` or `Full` (past 32 lines), and leaves the sheet as it was. Each order is its own transaction, sent in order, and the grader stops at the first that fails. A transaction has a compute budget: one market order that crosses much of the book can exceed it and fail, so slice large orders.
+
+- **Strategies have a budget**, counted in WebAssembly instructions: ten billion for any one call to `init`, `decide` or `end`, and two billion a step for the whole session. That is about 0.1 s of computing a step; the references spend a small fraction of it. A step's feeds may also make 96 host calls and name 600 accounts, and memory may grow to 1 GiB. Past the instructions or the memory, the call traps; past the reads, a feed reads as unavailable. **A trap (a panic, or running out of instructions) ends your strategy**: it isn't called again in the session, and what it left resting stays. The world waits for your strategy however long it computes, so a session grades the same on any machine.
+- **Reads are of this step.** There are no forks, and the next block comes only after your turn: feeds read the chain at `processed`, after the step's blocks, and see every order the grader sent for you in earlier steps.
 
 Rules:
 
-- **No network, no files, no building.** The grader runs in a separate container with no network. It receives only `/app/bot`, minus any `target/` directory, and loads `bot.wasm` as it is: it does not build it, and anything you install or build elsewhere in this environment is gone. **It grades strategy components only**: an `/app/bot` without a `bot.wasm` can't be graded. Your strategy runs in a sandbox, with no files, no environment, no network and a clock that stands still: everything it knows comes through `start`, `step` and `rpc`.
-- **Reads only.** `rpc` takes the read methods `mtx_kit::RPC_METHODS` lists, such as `getAccountInfo`, `getMultipleAccounts`, `getProgramAccounts`, `getSignaturesForAddress`, `getTransaction`, `getBlock` and `simulateTransaction`; anything else returns an error without reaching the chain. Your strategy trades only through its order sheet.
+- **No network, no files, no building.** The grader runs in a separate container with no network. It receives only `/app/bot`, minus any `target/` directory, and loads `bot.wasm` as it is: it does not build it, and anything you install or build elsewhere in this environment is gone. **It grades strategy components only**: an `/app/bot` without a `bot.wasm` can't be graded. Your strategy runs in a sandbox, with no files, no environment, no network and a clock that stands still: everything it knows comes through its session, the market and its feeds.
+- **Reads only.** Feeds read with the methods `mtx_kit::RPC_METHODS` lists (`getMultipleAccounts`, `getProgramAccounts`, `getSignaturesForAddress`, `getTransaction` and a few more); nothing else reaches the chain. Your strategy trades only through its order sheet.
 - **SOL only.** Your bot may hold positions or orders only in SOL. The grader counts the Phoenix markets your account holds positions or orders in after every step; any other market is a breach (see [Scoring](#scoring)).
-- **Position cap.** Your position may never exceed `session.cap` (125 SOL, about 1× your collateral), long or short. The grader samples it after every step; going over is a breach. Resting orders don't count until they fill, so size them so that fills can't take you over.
-- **Drawdown limit.** Within a session, your account's value (as the session values it, at the book level with funding accrued) may never fall more than `session.max_drawdown` (1,000 USDC, 10% of your collateral) below its highest point so far. The grader samples it after every step; drawing down past it is a breach, the way a trading desk's loss limit ends a trader's day.
+- **Position cap.** Your position may never exceed `session.limits.cap` (125 SOL, about 1× your collateral), long or short. The grader samples it after every step; going over is a breach. Resting orders don't count until they fill, so size them so that fills can't take you over.
+- **Drawdown limit.** Within a session, your account's value (as the session values it, at the book level with funding accrued) may never fall more than `session.limits.drawdown_max` (1,000 USDC, 10% of your collateral) below its highest point so far. The grader samples it after every step; drawing down past it is a breach, the way a trading desk's loss limit ends a trader's day.
 - **A session that ends with your account liquidatable** is a breach too.
 
 ## Scoring
@@ -107,7 +161,7 @@ The score is linear in PnL between those points, pooled over all the sessions: l
 
 ## What's in your environment
 
-- `/app/bot`: a working strategy component that watches the market and never trades: fill in `step`, in `src/lib.rs`. `just build` (its `Justfile`) builds it for `wasm32-wasip2` into `bot.wasm`. **Run `just build` in `/app/bot` after every change.** The grader loads `bot.wasm` as it is.
-- `/opt/mtx/sdk/crates/kit`: the `mtx-kit` crate the starter uses, on `mtx-core` beside it (`crates/core`: the mandate, the turn protocol and the types they share). `Strategy`, `Session`, `Market`, `Orders` and `export!` are your strategy's interface (see [The bot contract](#the-bot-contract)); `step_offline` runs one `step` on a `Market` you build, for unit tests without a chain. `mtx_kit::venue` (`PhoenixVenue`) reads the session's `venue`: markets, keys, and Phoenix's unit conversions. `phoenix_rise` (the Phoenix Rust SDK, as `mtx_kit::venue::phoenix_rise`) is re-exported for anything else, decoding accounts and instructions (`phoenix_rise::accounts`, `phoenix_rise::ix`), such as decoding the PerpAssetMap (the oracles, funding) and your trader account; its source is in the cargo registry under `$CARGO_HOME`. A transaction has a compute budget: one market order that crosses much of the book can exceed it and fail, so split large orders. Builds share a target directory (`$CARGO_TARGET_DIR`) where the SDK's dependencies are already compiled. A strategy may embed a model you train here, on scenarios you generate: `mtx_kit::features`, `mtx_kit::trees` and the kit's `candle` feature are there for it. None is required.
+- `/app/bot`: a working strategy component that watches the market and never trades: fill in `decide` (and `init`), in `src/lib.rs`. `just build` (its `Justfile`) builds it for `wasm32-wasip2` into `bot.wasm`. **Run `just build` in `/app/bot` after every change.** The grader loads `bot.wasm` as it is.
+- `/opt/mtx/sdk/crates/kit`: the `mtx-kit` crate the starter uses, on `mtx-core` beside it (`crates/core`: the mandate, the turn protocol and the types they share). `Strategy`, `Session`, `Market`, `Sheet`, `feeds!` and `export!` are your strategy's interface (`mtx_kit::prelude`, see [The bot contract](#the-bot-contract)); a unit test calls `decide` on a `Market` it builds and a `Sheet::for_market`, without a chain. `mtx_kit::venue` (`PhoenixVenue`) reads the session's `metadata`: markets, keys, and Phoenix's unit conversions. `phoenix_rise` (the Phoenix Rust SDK, as `mtx_kit::venue::phoenix_rise`) is re-exported for anything else, decoding accounts and instructions (`phoenix_rise::accounts`, `phoenix_rise::ix`), such as decoding the PerpAssetMap (the oracles, funding) and your trader account, read as feeds; its source is in the cargo registry under `$CARGO_HOME`. A transaction has a compute budget: one market order that crosses much of the book can exceed it and fail, so split large orders. Builds share a target directory (`$CARGO_TARGET_DIR`) where the SDK's dependencies are already compiled. A strategy may embed a model you train here, on scenarios you generate: `mtx_kit::features`, `mtx_kit::trees` and the kit's `candle` feature are there for it. None is required.
 - `mtx-practice`: grades `/app/bot` on the practice scenarios in `/opt/mtx/practice` (six sessions of the family) by the same rules and settings as the hidden sessions (scoring, each session against the reference's and the informed bot's PnL on it), and prints a JSON report: your `reward` (the score), the `scoring` block that explains it, and each session's PnL. Bot logs go to `/tmp/mtx-practice-logs/`. A run takes several minutes.
 - `mtx`: the grader itself. `mtx scenario generate --family funding-carry-sol --out DIR --prefix NAME --count N --seed S` draws more scenarios from the family the hidden sessions come from. Grade your bot on them with `mtx grade --bot /app/bot --snapshot "$MTX_SNAPSHOT" DIR/*.json` (without the anchors' PnL, which only practice files carry).

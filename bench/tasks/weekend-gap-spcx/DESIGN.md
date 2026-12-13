@@ -105,8 +105,9 @@ What position to hold into the reopen.
 
 **The calculation chain:** the makers' mid against the starting mark (the
 weekend's move) → the expected gap, (0.78 − 1) × the move → each wallet
-that trades in the last stretch, its net flow (`getSignaturesForAddress` /
-`getTransaction`, or its Phoenix position) → which ones look informed
+that trades in the last stretch, its net flow (the kit's
+`PhoenixTraders` watch on the market: its signers and their Phoenix
+positions) → which ones look informed
 (they keep one direction for the whole stretch; a decoy turns) → the odds
 of an up or down open → the position, sized by the gap expected over the
 open's spread, entered after the makers' last re-price.
