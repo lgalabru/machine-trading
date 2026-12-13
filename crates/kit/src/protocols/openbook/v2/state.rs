@@ -348,7 +348,9 @@ pub(crate) mod testing {
     }
 
     /// An open orders account of `owner` on `market`: `asks_base_lots` and
-    /// `base_free_native`, `bids_quote_lots` and `quote_free_native`.
+    /// `base_free_native`, `bids_quote_lots` and `quote_free_native`. For
+    /// the trader's and the meter's tests, which the chain half builds.
+    #[cfg(feature = "openbook-v2")]
     pub(crate) fn open_orders_bytes(
         owner: &Pubkey,
         market: &Pubkey,
@@ -368,7 +370,8 @@ pub(crate) mod testing {
         d
     }
 
-    /// An `OpenOrdersIndexer` listing `addresses`.
+    /// An `OpenOrdersIndexer` listing `addresses`, for the same tests.
+    #[cfg(feature = "openbook-v2")]
     pub(crate) fn indexer_bytes(addresses: &[Pubkey]) -> Vec<u8> {
         let mut d = OPEN_ORDERS_INDEXER_DISCRIMINATOR.to_vec();
         d.push(255);
