@@ -24,7 +24,8 @@ use mtx_kit::{
     Pubkey, decide::watch::phoenix::PerpPositions, log, prelude::*, serde_json, venue::PhoenixVenue,
 };
 use reopen::{
-    ACCOUNTS_MAX, Account, Clock, Phase, base_units, normal_cdf, position_for, trade_toward, usd,
+    ACCOUNTS_MAX, Account, Clock, MARKET, Phase, base_units, normal_cdf, position_for,
+    trade_toward, usd,
 };
 
 /// The most informed wallets it watches: the family seats two.
@@ -94,30 +95,27 @@ pub struct Informed {
 impl Strategy for Informed {
     type Watch = InformedWatch;
 
-    fn start(&mut self, session: &Session) {
+    fn start(&mut self, session: &Session) -> Result<InformedSources, Unresolved> {
+        let spcx = session.perp(MARKET)?;
         *self = Informed {
-            scale: session.scale,
-            cap: base_units(&session.scale, Position::long(session.limits.cap)),
+            scale: spcx.scale,
+            cap: base_units(&spcx.scale, Position::long(spcx.cap)),
             ..Informed::default()
         };
-        if let Err(why) = self.told(session) {
-            self.positions = None;
-            log(&format!("not trading: {why}"));
+        // A session that doesn't tell it what it needs is one it sits out,
+        // watching the market alone.
+        match self.told(session, spcx) {
+            Ok(sources) => Ok(sources),
+            Err(why) => {
+                self.positions = None;
+                log(&format!("not trading: {why}"));
+                Ok(no_sources(spcx.id))
+            }
         }
-    }
-
-    fn watch(&self, session: &Session) -> InformedSources {
-        let mut sources = no_sources();
-        if self.positions.is_some() {
-            // `start` read the same metadata and found the arenas in bounds:
-            // a failure here is a bug, not a session to sit out.
-            sources_of(self, session, &mut sources).expect("the arenas `start` checked");
-        }
-        sources
     }
 
     fn step(&mut self, now: &Now, watched: &InformedWatch, orders: &mut Orders) {
-        // The main market comes with the host's step: it is always read.
+        // The task's market comes with the host's step: it is always read.
         let Ok(perp) = watched.perp.value.as_ref() else {
             return;
         };
@@ -135,8 +133,9 @@ impl Strategy for Informed {
 }
 
 impl Informed {
-    /// Who to watch, the reopen and the market, from what the session told.
-    fn told(&mut self, session: &Session) -> Result<(), String> {
+    /// Who to watch, the reopen and the market, from what the session told,
+    /// and where their accounts are.
+    fn told(&mut self, session: &Session, spcx: &VenueInfo) -> Result<InformedSources, String> {
         let regime = session
             .var("MTX_REGIME")
             .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
@@ -149,25 +148,25 @@ impl Informed {
                 net_flow: 0.0,
             });
         }
-        // Where the accounts are, checked here so that `watch` can't fail.
-        sources_of(self, session, &mut no_sources())?;
+        let mut sources = no_sources(spcx.id);
+        sources_of(self, session, &mut sources)?;
         self.clock = Clock::from_session(session)?;
         self.process = told.process();
         self.positions =
-            Some(PerpPositions::of(&session.metadata, &session.symbol).map_err(|e| e.to_string())?);
+            Some(PerpPositions::of(&session.metadata, &spcx.symbol).map_err(|e| e.to_string())?);
         log(&format!(
             "watching {} informed wallets, right {:.0}% of the time",
             told.wallets.len(),
             told.hit_rate * 100.0
         ));
-        Ok(())
+        Ok(sources)
     }
 }
 
-/// The main market, and no account yet.
-fn no_sources() -> InformedSources {
+/// The market, and no account yet.
+fn no_sources(spcx: VenueId) -> InformedSources {
     InformedSources {
-        perp: VenueId::OWN,
+        perp: spcx,
         traders: PhoenixSources::default(),
         trader_index: PhoenixSources::default(),
         trader_buffer: PhoenixSources::default(),
@@ -244,7 +243,7 @@ impl Informed {
         let start_mid = *self.start_mid.get_or_insert(mid);
         let held = base_units(&scale, perp.position);
         if self.account.step(usd(&scale, perp.mark_fine), held) {
-            trade_toward(orders, &scale, held, 0.0, mid);
+            trade_toward(orders, perp, &scale, held, 0.0, mid);
             return Ok(());
         }
         let phase = self.clock.phase(slot);
@@ -260,7 +259,7 @@ impl Informed {
             self.target = position_for(expected, self.cap);
         }
         assert!(self.target.abs() <= self.cap);
-        trade_toward(orders, &scale, held, self.target, mid);
+        trade_toward(orders, perp, &scale, held, self.target, mid);
         Ok(())
     }
 

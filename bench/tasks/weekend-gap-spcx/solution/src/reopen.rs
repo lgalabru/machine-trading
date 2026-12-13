@@ -31,6 +31,8 @@ pub const EXPECTED_GAP_MIN_PCT: f64 = 0.08;
 /// Past this drawdown, in USD, it closes and stops: under the 1,000 limit,
 /// with room for the close.
 pub const HALT_DRAWDOWN_USD: f64 = 600.0;
+/// The market it trades, as the mandate's universe names it.
+pub const MARKET: &str = "phoenix:perp:SPCX";
 
 /// Market orders of at most this many shares (one order that crosses much
 /// of the book doesn't fit a transaction's compute budget), at most this
@@ -153,7 +155,14 @@ impl Account {
 /// Market orders toward `target`, in slices, at most [`MAX_STEP_TRADE`] a
 /// turn: sizes to the nearest lot and limits to the tick on the order's
 /// side, as the trader rounds them.
-pub fn trade_toward(orders: &mut Orders, scale: &Scale, position: f64, target: f64, mid: f64) {
+pub fn trade_toward(
+    orders: &mut Orders,
+    perp: &Perp,
+    scale: &Scale,
+    position: f64,
+    target: f64,
+    mid: f64,
+) {
     assert!(mid > 0.0 && target.is_finite());
     let mut left = (target - position).clamp(-MAX_STEP_TRADE, MAX_STEP_TRADE);
     let mut slices = 0;
@@ -176,7 +185,7 @@ pub fn trade_toward(orders: &mut Orders, scale: &Scale, position: f64, target: f
             Side::Ask => limit.ceil(),
         };
         // A refusal (no room under the cap) is a step with less to do.
-        let _ = orders.on(VenueId::OWN).take(side, lots, limit);
+        let _ = orders.on(perp).take(side, lots, limit);
         left -= size * left.signum();
         slices += 1;
         assert!(slices <= (MAX_STEP_TRADE / SLICE).ceil() as u32 + 1);

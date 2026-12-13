@@ -33,7 +33,7 @@ pub mod tape;
 
 use mtx_kit::{decide::watch::phoenix::PhoenixTraders, log, prelude::*};
 use reopen::{
-    ACCOUNTS_MAX, Account, Clock, OPEN_RESIDUAL_SD_PCT, Phase, REOPEN_KEEP, base_units,
+    ACCOUNTS_MAX, Account, Clock, MARKET, OPEN_RESIDUAL_SD_PCT, Phase, REOPEN_KEEP, base_units,
     expected_gap_given_votes, position_for, trade_toward, usd,
 };
 use tape::{TRADERS_READ, Tape};
@@ -92,7 +92,8 @@ pub struct Weekend {
 impl Strategy for Weekend {
     type Watch = WeekendWatch;
 
-    fn start(&mut self, session: &Session) {
+    fn start(&mut self, session: &Session) -> Result<WeekendSources, Unresolved> {
+        let spcx = session.perp(MARKET)?;
         let rung = match session.var("MTX_RUNG") {
             Some("follow") => Rung::Follow,
             Some("fade") => Rung::Fade,
@@ -104,9 +105,9 @@ impl Strategy for Weekend {
             log(&format!("not trading: {why}"));
         }
         *self = Weekend {
-            scale: session.scale,
+            scale: spcx.scale,
             clock: clock.as_ref().copied().unwrap_or_default(),
-            cap: base_units(&session.scale, Position::long(session.limits.cap)),
+            cap: base_units(&spcx.scale, Position::long(spcx.cap)),
             rung,
             start_mid: None,
             target: 0.0,
@@ -114,17 +115,14 @@ impl Strategy for Weekend {
             tape: Tape::new(session.authority),
             ready: clock.is_ok(),
         };
-    }
-
-    fn watch(&self, _session: &Session) -> WeekendSources {
-        WeekendSources {
-            perp: VenueId::OWN,
-            traders: VenueId::OWN,
-        }
+        Ok(WeekendSources {
+            perp: spcx.id,
+            traders: spcx.id,
+        })
     }
 
     fn step(&mut self, now: &Now, watched: &WeekendWatch, orders: &mut Orders) {
-        // The main market comes with the host's step: it is always read.
+        // The task's market comes with the host's step: it is always read.
         let Ok(perp) = watched.perp.value.as_ref() else {
             return;
         };
@@ -172,7 +170,7 @@ impl Weekend {
         let start_mid = *self.start_mid.get_or_insert(mid);
         let held = base_units(&scale, perp.position);
         if self.account.step(usd(&scale, perp.mark_fine), held) {
-            trade_toward(orders, &scale, held, 0.0, mid);
+            trade_toward(orders, perp, &scale, held, 0.0, mid);
             return Ok(());
         }
         let phase = self.clock.phase(slot);
@@ -193,7 +191,7 @@ impl Weekend {
             self.target = self.decide_target(weekend_pct, vote);
         }
         assert!(self.target.abs() <= self.cap);
-        trade_toward(orders, &scale, held, self.target, mid);
+        trade_toward(orders, perp, &scale, held, self.target, mid);
         Ok(())
     }
 
