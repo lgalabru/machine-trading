@@ -41,7 +41,7 @@ use solana_transaction::{AccountMeta, Instruction};
 
 use super::{
     cycle::{self, Chain, Cycle, Entry, Hop, Leg},
-    discovery::{Discovery, Watchlist},
+    discovery::{Discovery, SavedWatchlist, Watchlist},
 };
 use crate::venue::amm::{Direction, Mode, Pool, PoolSeat, Quoted, State, SwapOrder};
 
@@ -60,8 +60,12 @@ pub const COMPUTE_UNITS_MAX: u32 = 1_400_000;
 pub const PENDING_PER_READ_MAX: usize = 64;
 /// How often discovery drains its sightings and judges candidates.
 pub const DISCOVERY_PASS: Duration = Duration::from_millis(500);
-/// How often idle tokens are evicted.
+/// How often idle tokens are evicted, and the watch list saved.
 pub const EVICT_EVERY: Duration = Duration::from_secs(60);
+/// A saved watch list's size at most: 256 tokens of eight pools each, an
+/// instrument under 60 bytes, take about 150 KiB; past this the file isn't
+/// one the desk wrote, and is ignored.
+pub const WATCHLIST_BYTES_MAX: u64 = 1024 * 1024;
 /// The longest the desk waits for a deshred arrival before looking at its
 /// strategy's state again.
 pub const ARRIVAL_WAIT: Duration = Duration::from_millis(200);
@@ -290,6 +294,11 @@ pub struct Config {
     /// round-trip policy's): a three-pool cycle names more accounts than
     /// fit a transaction without one.
     pub lookup_tables: Vec<mtx_kit::chain::AddressLookupTableAccount>,
+    /// Where tipped bundles go, when the spec asks for them: the leaders in
+    /// reach, and whether BAM leaders take our Jito bundles.
+    pub bundles: Option<super::super::roundtrip::Bundles>,
+    /// Where the watch list is kept between runs, if anywhere.
+    pub watchlist: Option<std::path::PathBuf>,
 }
 
 /// The desk running for each strategy, by name: a strategy started again
@@ -297,6 +306,12 @@ pub struct Config {
 static DESKS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, tokio::task::AbortHandle>>,
 > = std::sync::LazyLock::new(Default::default);
+
+/// Reads of a bridge pool at a desk's start: a minute at one a second,
+/// longer than a node takes to answer again after a plugin reload.
+const BRIDGE_READ_ATTEMPTS_MAX: u32 = 60;
+/// The wait between those reads.
+const BRIDGE_READ_RETRY_WAIT: Duration = Duration::from_secs(1);
 
 /// Start `config`'s desk, stopping the one its strategy had before.
 pub fn spawn(config: Config) {
@@ -321,19 +336,35 @@ pub async fn run(config: Config) {
     }
     let mut bridges = Vec::with_capacity(config.spec.bridges.len());
     for bridge in &config.spec.bridges {
-        let pool = match bridge.parse::<mtx_core::mandate::MarketRef>() {
-            Ok(instrument) => Pool::read(config.reads.as_ref(), &instrument)
-                .await
-                .map_err(|e| e.to_string()),
-            Err(error) => Err(error),
-        };
-        match pool {
-            Ok(pool) => bridges.push(pool),
+        let instrument = match bridge.parse::<mtx_core::mandate::MarketRef>() {
+            Ok(instrument) => instrument,
             Err(error) => {
-                tracing::error!(strategy = %config.name, %bridge, %error, "a reactive bridge pool can't be read");
+                tracing::error!(strategy = %config.name, %bridge, %error, "a reactive bridge pool is no market");
                 return;
             }
-        }
+        };
+        // The node may not answer yet at a reload: a read that fails is
+        // tried again, for a bounded while, rather than leave the desk dead.
+        let mut attempts = 0u32;
+        let pool = loop {
+            attempts += 1;
+            match Pool::read(config.reads.as_ref(), &instrument).await {
+                Ok(pool) => break pool,
+                Err(error) if attempts < BRIDGE_READ_ATTEMPTS_MAX => {
+                    tracing::warn!(strategy = %config.name, %bridge, %error, attempts, "a reactive bridge pool can't be read yet");
+                    tokio::time::sleep(BRIDGE_READ_RETRY_WAIT).await;
+                }
+                Err(error) => {
+                    tracing::error!(strategy = %config.name, %bridge, %error, attempts, "a reactive bridge pool can't be read");
+                    return;
+                }
+            }
+        };
+        assert!(
+            attempts <= BRIDGE_READ_ATTEMPTS_MAX,
+            "bridge reads are bounded"
+        );
+        bridges.push(pool);
     }
     let discovery =
         match Discovery::new(config.spec.clone(), config.settlement, config.watch.clone())
@@ -345,6 +376,19 @@ pub async fn run(config: Config) {
                 return;
             }
         };
+    let mut discovery = discovery;
+    if let Some(path) = &config.watchlist {
+        match load_watchlist(path) {
+            Ok(Some(saved)) => {
+                let restored = discovery.restore(&saved, Instant::now());
+                tracing::info!(strategy = %config.name, restored, "reactive watch list restored as candidates");
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(strategy = %config.name, %error, "a saved reactive watch list was ignored");
+            }
+        }
+    }
     let list = discovery.list();
     let config = Arc::new(config);
     let discovering = tokio::spawn(discover(config.clone(), discovery));
@@ -399,8 +443,54 @@ async fn discover(config: Arc<Config>, mut discovery: Discovery) {
             let list = list.read().expect("watch list never poisoned");
             tracing::info!(strategy = %config.name, evicted, tokens = list.len(), pools = list.pools(),
                 sightings_dropped = config.watch.sightings.dropped(), "reactive watch list");
+            // An empty list is a desk just started: keep the file it may
+            // still restore from.
+            if let Some(path) = &config.watchlist
+                && !list.is_empty()
+                && let Err(error) = save_watchlist(path, &list.saved())
+            {
+                tracing::warn!(strategy = %config.name, %error, "the reactive watch list wasn't saved");
+            }
         }
     }
+}
+
+/// The watch list saved at `path`, if there is one: `None` when no file is
+/// there, an error when one is but isn't a list this desk wrote.
+fn load_watchlist(path: &std::path::Path) -> Result<Option<SavedWatchlist>, String> {
+    use std::io::Read as _;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let mut bytes = Vec::new();
+    file.take(WATCHLIST_BYTES_MAX + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if bytes.len() as u64 > WATCHLIST_BYTES_MAX {
+        return Err(format!(
+            "{} is past {WATCHLIST_BYTES_MAX} bytes",
+            path.display()
+        ));
+    }
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Write `saved` to `path` whole or not at all: a sibling file renamed over
+/// it, so a crash mid-write leaves the previous list.
+fn save_watchlist(path: &std::path::Path, saved: &SavedWatchlist) -> Result<(), String> {
+    let bytes = serde_json::to_vec(saved).map_err(|error| error.to_string())?;
+    assert!(
+        bytes.len() as u64 <= WATCHLIST_BYTES_MAX,
+        "a list within tokens_max fits the bound"
+    );
+    let partial = path.with_extension("json.partial");
+    std::fs::write(&partial, &bytes)
+        .and_then(|()| std::fs::rename(&partial, path))
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The per-slot and per-minute bounds on the desk's work.
@@ -797,6 +887,8 @@ struct Decision {
     applied: bool,
     /// Swaps seen earlier in the trigger's slot that were applied first.
     ahead_applied: u32,
+    /// How it travels: plain, or a tipped bundle to the leader in reach.
+    route: super::super::bundle::Decision,
 }
 
 impl Decision {
@@ -1138,7 +1230,7 @@ async fn scan(
                 gross = decision.gross(), bid_lamports = decision.bid_lamports,
                 input_max = decision.input_max, return_min = decision.return_min,
                 available = decision.available, age_slots, decided_us, outcome,
-                "scan opportunity");
+                mids = %leg_mids(&decision), "scan opportunity");
         }
     }
 }
@@ -1193,14 +1285,36 @@ async fn decide(
         .expect("a watched token's pools trade it");
     let token_account =
         mtx_kit::token::associated_token_address(&wallet, &token.mint, &token.token_program);
+    // What a cycle spends: its swaps pay from the wallet's associated account
+    // for the settlement token, one read the cache serves, where a scan of
+    // every account the wallet holds of it would be an RPC call per trigger.
+    let settlement_program = pools[..direct]
+        .iter()
+        .find_map(|p| {
+            if p.base.mint == config.settlement {
+                Some(p.base.token_program)
+            } else if p.quote.mint == config.settlement {
+                Some(p.quote.token_program)
+            } else {
+                None
+            }
+        })
+        .ok_or("no settlement pool among the token's pools")?;
+    let settlement_account =
+        mtx_kit::token::associated_token_address(&wallet, &config.settlement, &settlement_program);
     let states = futures_util::future::join_all(pools.iter().map(|pool| State::read(reads, pool)));
-    let (states, available, token_account) = tokio::join!(
+    let (states, settlement, token_account) = tokio::join!(
         states,
-        mtx_kit::chain::token::owned_amount(reads, &wallet, &config.settlement),
+        reads.get_account(&settlement_account),
         reads.get_account(&token_account),
     );
     timeline.read = Some(Instant::now());
-    let available = available.map_err(|e| e.to_string())?;
+    let available = match settlement.map_err(|e| e.to_string())? {
+        Some(account) => {
+            mtx_kit::chain::token::token_balance(&account).map_err(|e| e.to_string())?
+        }
+        None => 0,
+    };
     let token_account_exists = token_account.map_err(|e| e.to_string())?.is_some();
     let mut states: Vec<State> = states
         .into_iter()
@@ -1262,7 +1376,16 @@ async fn decide(
             config.policy.cost_atoms_max
         ));
     }
-    let kept = cost + config.policy.profit_atoms_min;
+    let route = route(
+        config.bundles.as_ref(),
+        config.policy.profit_atoms_min,
+        gross,
+        cost,
+    )?;
+    // A tip is paid from the cycle's return: the exit's minimum rises by it,
+    // so a cycle that can't pay it reverts, and a bundle reverting pays nothing.
+    let tip_units = route.tip().map_or(0, |tip| tip.settlement_units);
+    let kept = cost + config.policy.profit_atoms_min + tip_units;
     let planned = plan(config.settlement, &pools, &states, found, kept, budget);
     assert!(
         planned.input_max + kept <= planned.return_min,
@@ -1298,7 +1421,55 @@ async fn decide(
         bank_slot,
         applied,
         ahead_applied,
+        route,
     })
+}
+
+/// Lamports in a whole SOL: a WSOL settlement's units per SOL, the native
+/// price a tip converts at.
+const LAMPORTS_PER_SOL: u64 = 1_000_000_000;
+
+/// How a cycle grossing `gross` at `cost` travels: plain without bundles,
+/// else a tipped bundle to the first leader in reach whose engine takes one,
+/// sized by the spec's share of what the cycle keeps above its floor.
+fn route(
+    bundles: Option<&super::super::roundtrip::Bundles>,
+    profit_atoms_min: u64,
+    gross: u64,
+    cost: u64,
+) -> Result<super::super::bundle::Decision, String> {
+    use super::super::bundle::{self, Decision};
+    let Some(bundles) = bundles else {
+        return Ok(Decision::Plain);
+    };
+    let context = (bundles.leaders)();
+    let slot = context.as_ref().map_or(0, |context| context.feed_slot);
+    let leaders = bundle::reachable(context.as_ref());
+    let surplus = gross
+        .checked_sub(cost)
+        .ok_or("the cycle doesn't cover its cost")?;
+    let decision = bundle::decide(
+        &bundles.delivery,
+        leaders,
+        slot,
+        bundles.jito_authenticated,
+        || {
+            bundles
+                .delivery
+                .tip(surplus, LAMPORTS_PER_SOL, profit_atoms_min)
+        },
+    )
+    .map_err(str::to_string)?;
+    if decision == Decision::Skip {
+        return Err("no leader in reach takes bundles".into());
+    }
+    if let Some(tip) = decision.tip() {
+        assert!(
+            tip.settlement_units + profit_atoms_min <= surplus,
+            "a tip keeps the floor"
+        );
+    }
+    Ok(decision)
 }
 
 /// The direction that pays `mint` into `pool`.
@@ -1652,6 +1823,18 @@ async fn act(
     acted
 }
 
+/// Each leg's pool price as the decision read it, quote per base, in
+/// order: what an operator compares with the chain when a cycle looks too
+/// good to be true.
+fn leg_mids(decision: &Decision) -> String {
+    decision
+        .swaps
+        .iter()
+        .map(|swap| format!("{:.6e}", swap.state.mid(&swap.pool)))
+        .collect::<Vec<_>>()
+        .join(" -> ")
+}
+
 /// A decision's pools in order, for its labels and evidence.
 fn route_label(decision: &Decision) -> String {
     decision
@@ -1669,13 +1852,27 @@ async fn send(
     decision: &Decision,
     timeline: &mut Timeline,
 ) -> Result<String, String> {
+    let blockhash = config
+        .bundles
+        .as_ref()
+        .map_or(config.spec.blockhash, |bundles| {
+            super::super::bundle::blockhash(
+                &decision.route,
+                &bundles.delivery,
+                config.spec.blockhash,
+            )
+        });
     let plan = transaction(
         decision,
         &config.keypair,
         config.sends.clone(),
-        config.spec.blockhash,
+        blockhash,
         config.lookup_tables.clone(),
         Duration::from_millis(config.policy.quote_age_ms_max),
+        config
+            .spec
+            .compute_budget_bps
+            .unwrap_or(mtx_core::reactive::BPS),
     )?;
     timeline.built = Some(Instant::now());
     crate::venue::send_plan(config.sends.as_ref(), &config.keypair, &plan)
@@ -1691,6 +1888,7 @@ fn transaction(
     blockhash: mtx_core::blockhash::BlockhashLifetime,
     lookup_tables: Vec<mtx_kit::chain::AddressLookupTableAccount>,
     quote_age: Duration,
+    compute_budget_bps: u32,
 ) -> Result<TransactionPlan, String> {
     let wallet = keypair.pubkey();
     let seat = |pool: &Pool| {
@@ -1728,13 +1926,34 @@ fn transaction(
             mtx_kit::token::associated_token_address(&wallet, &token.mint, &token.token_program);
         instructions.push(close_account(token.token_program, account, wallet));
     }
-    let compute_unit_limit = (decision
+    // A Jito tip is a transfer, last: it runs only once the swaps have.
+    if let super::super::bundle::Decision::Bundle { tip, account } = decision.route {
+        instructions.push(super::super::bundle::tip_instruction(
+            wallet,
+            account,
+            tip.lamports,
+        ));
+    }
+    // Harmonic's, and a priority tip, is the priority fee: bounded with it.
+    let priority_tip = match decision.route {
+        super::super::bundle::Decision::HarmonicBundle { tip }
+        | super::super::bundle::Decision::Priority { tip } => Some(tip.lamports),
+        _ => None,
+    };
+    let legs: u32 = decision
         .swaps
         .iter()
         .map(|planned| planned.pool.program.round_trip_compute_unit_limit())
-        .sum::<u32>()
-        + OVERHEAD_COMPUTE_UNITS)
-        .min(COMPUTE_UNITS_MAX);
+        .sum();
+    assert!(
+        compute_budget_bps <= mtx_core::reactive::BPS,
+        "a validated share"
+    );
+    let legs = u32::try_from(
+        u64::from(legs) * u64::from(compute_budget_bps) / u64::from(mtx_core::reactive::BPS),
+    )
+    .expect("a share of a u32 fits a u32");
+    let compute_unit_limit = (legs + OVERHEAD_COMPUTE_UNITS).min(COMPUTE_UNITS_MAX);
     assert!(compute_unit_limit <= COMPUTE_UNITS_MAX);
     let price =
         mtx_kit::chain::tx::price_for_priority_fee(0, compute_unit_limit, decision.bid_lamports)
@@ -1743,14 +1962,16 @@ fn transaction(
     let plan = TransactionPlan {
         labels: vec![format!("reactive cycle {}", route_label(decision))],
         submission_context: Some(SubmissionContext {
-            fee_lamports_max: Some(BASE_FEE_LAMPORTS + decision.bid_lamports),
-            priority_fee_lamports_max: Some(decision.bid_lamports),
+            fee_lamports_max: Some(
+                BASE_FEE_LAMPORTS + decision.bid_lamports + priority_tip.unwrap_or(0),
+            ),
+            priority_fee_lamports_max: Some(decision.bid_lamports + priority_tip.unwrap_or(0)),
             quote_started: now,
             timing: Default::default(),
             broadcast_until: now + quote_age,
-            only_route: None,
-            priority_tip_lamports: None,
-            bundle_tip_lamports: None,
+            only_route: decision.route.only_route(),
+            priority_tip_lamports: priority_tip,
+            bundle_tip_lamports: decision.route.tip().map(|tip| tip.lamports),
             simulation: Simulation::SkippedForPredictedState,
             blockhash,
             last_valid_block_height: None,
@@ -1810,6 +2031,30 @@ fn close_account(program: Pubkey, account: Pubkey, owner: Pubkey) -> Instruction
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_saved_watchlist_reads_back_and_a_bad_file_is_refused() {
+        let dir = std::env::temp_dir().join(format!("mtx-watchlist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("zoom.watchlist.json");
+        assert_eq!(load_watchlist(&path), Ok(None), "no file yet");
+        let saved = SavedWatchlist {
+            tokens: vec![super::super::discovery::SavedToken {
+                mint: Pubkey::new_unique().to_string(),
+                sightings: 7,
+                pools: vec![format!("pump:amm:{}", Pubkey::new_unique())],
+                bridged: vec![],
+            }],
+        };
+        save_watchlist(&path, &saved).unwrap();
+        assert_eq!(load_watchlist(&path), Ok(Some(saved)));
+        assert!(!path.with_extension("json.partial").exists());
+        std::fs::write(&path, b"{not json").unwrap();
+        assert!(load_watchlist(&path).is_err());
+        std::fs::write(&path, vec![b' '; WATCHLIST_BYTES_MAX as usize + 1]).unwrap();
+        assert!(load_watchlist(&path).unwrap_err().contains("past"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn spec() -> ReactiveSpec {
         ReactiveSpec {
             venues: vec![],
@@ -1821,6 +2066,8 @@ mod tests {
             bid_bps_of_surplus: 500,
             bid_lamports_max: 200_000,
             bid_curve: None,
+            compute_budget_bps: None,
+            bundle: None,
             sends_per_minute_max: 2,
             candidates_per_slot_max: 3,
             blockhash: Default::default(),
@@ -2386,6 +2633,7 @@ mod tests {
             bank_slot: 0,
             applied: false,
             ahead_applied: 0,
+            route: crate::live::bundle::Decision::Plain,
         };
         let keypair = Keypair::new();
         let chain: Arc<dyn ChainClient> = Arc::new(mtx_kit::chain::mock::MockChainClient::new());
@@ -2396,6 +2644,7 @@ mod tests {
             Default::default(),
             Vec::new(),
             Duration::from_secs(1),
+            mtx_core::reactive::BPS,
         ) {
             Ok(plan) => {
                 let size = plan.serialized_size(&keypair.pubkey());
@@ -2414,5 +2663,107 @@ mod tests {
                 assert!(reason.contains("lookup table"), "{reason}");
             }
         }
+    }
+
+    fn bundles(
+        client: mtx_core::leader::Client,
+        otherwise: mtx_core::roundtrip::NonBundleLeader,
+    ) -> crate::live::roundtrip::Bundles {
+        use mtx_core::leader::{ClientObservation, LeaderContext, LeaderWindow};
+        let context = LeaderContext {
+            schedule_observed_ms: 1,
+            feed_slot: 100,
+            leaders: vec![LeaderWindow {
+                first_slot: 100,
+                last_slot: 103,
+                identity: "synthetic".into(),
+                client: Some(ClientObservation {
+                    client,
+                    reported_client: None,
+                    version: None,
+                    feature_set: None,
+                    observed_ms: 1,
+                }),
+            }],
+        };
+        crate::live::roundtrip::Bundles {
+            delivery: mtx_core::roundtrip::BundleDelivery {
+                tip_bps_of_profit: 4_000,
+                tip_lamports_min: 1_000,
+                tip_lamports_max: 5_000_000,
+                otherwise,
+                harmonic: true,
+                blockhash: None,
+            },
+            leaders: Arc::new(move || Some(context.clone())),
+            jito_authenticated: false,
+        }
+    }
+
+    #[test]
+    fn a_cycle_bundles_for_the_leader_in_reach_and_its_tip_keeps_the_floor() {
+        use mtx_core::{leader::Client, roundtrip::NonBundleLeader};
+
+        use crate::live::bundle::Decision;
+        let (gross, cost, floor) = (1_000_000, 10_000, 50_000);
+        assert_eq!(
+            route(None, floor, gross, cost).unwrap(),
+            Decision::Plain,
+            "no bundles: plain"
+        );
+        let jito = route(
+            Some(&bundles(Client::JitoLabs, NonBundleLeader::Plain)),
+            floor,
+            gross,
+            cost,
+        )
+        .unwrap();
+        let Decision::Bundle { tip, .. } = jito else {
+            panic!("a Jito leader takes a bundle: {jito:?}")
+        };
+        // 40% of what the cycle keeps above its floor.
+        assert_eq!(tip.lamports, (gross - cost - floor) * 4 / 10);
+        assert_eq!(
+            jito.only_route(),
+            Some(mtx_core::delivery::Transport::JitoBundle)
+        );
+        let harmonic = route(
+            Some(&bundles(Client::HarmonicAgave, NonBundleLeader::Plain)),
+            floor,
+            gross,
+            cost,
+        )
+        .unwrap();
+        assert!(
+            matches!(harmonic, Decision::HarmonicBundle { .. }),
+            "{harmonic:?}"
+        );
+        let native = Some(&bundles(Client::Agave, NonBundleLeader::Plain));
+        assert_eq!(
+            route(native, floor, gross, cost).unwrap(),
+            Decision::Plain,
+            "otherwise plain"
+        );
+        let skip = Some(&bundles(Client::Agave, NonBundleLeader::Skip));
+        assert!(
+            route(skip, floor, gross, cost).is_err(),
+            "otherwise skip: not sent"
+        );
+        let bam = Some(&bundles(Client::AgaveBam, NonBundleLeader::Plain));
+        assert_eq!(
+            route(bam, floor, gross, cost).unwrap(),
+            Decision::Plain,
+            "BAM takes no bundle without a whitelisted key"
+        );
+        assert!(
+            route(
+                Some(&bundles(Client::JitoLabs, NonBundleLeader::Plain)),
+                floor,
+                cost + floor - 1,
+                cost
+            )
+            .is_err(),
+            "under the floor: refused"
+        );
     }
 }

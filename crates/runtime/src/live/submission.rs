@@ -124,33 +124,105 @@ impl Endpoint {
             .send()
             .await
             .map_err(|_| "submission HTTP request failed")?;
-        if !response.status().is_success() {
+        let status = response.status();
+        let bytes = read_bounded(&mut response).await?;
+        if !status.is_success() {
+            // The refusal's reason, from a closed set: the provider's own
+            // words are never echoed into logs or journals.
             return Err(format!(
-                "submission HTTP status {}",
-                response.status().as_u16()
+                "submission HTTP status {}: {}",
+                status.as_u16(),
+                Refusal::of(&bytes).describe()
             ));
         }
-        if response
-            .content_length()
-            .is_some_and(|size| size > BODY_BYTES_MAX as u64)
-        {
+        Ok(bytes)
+    }
+}
+
+/// Read a reply up to [`BODY_BYTES_MAX`]; larger is refused.
+async fn read_bounded(response: &mut reqwest::Response) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|size| size > BODY_BYTES_MAX as u64)
+    {
+        return Err("submission response exceeds limit".into());
+    }
+    let mut bytes = Vec::with_capacity(256);
+    for _ in 0..CHUNKS_MAX {
+        let chunk = response
+            .chunk()
+            .await
+            .map_err(|_| "submission response failed")?;
+        let Some(chunk) = chunk else {
+            return Ok(bytes);
+        };
+        if chunk.len() > BODY_BYTES_MAX.saturating_sub(bytes.len()) {
             return Err("submission response exceeds limit".into());
         }
-        let mut bytes = Vec::with_capacity(256);
-        for _ in 0..CHUNKS_MAX {
-            let chunk = response
-                .chunk()
-                .await
-                .map_err(|_| "submission response failed")?;
-            let Some(chunk) = chunk else {
-                return Ok(bytes);
-            };
-            if chunk.len() > BODY_BYTES_MAX.saturating_sub(bytes.len()) {
-                return Err("submission response exceeds limit".into());
-            }
-            bytes.extend_from_slice(&chunk);
+        bytes.extend_from_slice(&chunk);
+    }
+    Err("submission response chunk limit exceeded".into())
+}
+
+/// Why a provider refused a submission, read from its JSON-RPC error
+/// message. A closed set, so an operator can tell a stale blockhash from a
+/// rate limit without the provider's text reaching the journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// The transaction's blockhash had expired, or was about to, by the
+    /// provider's own view of the chain.
+    ExpiredBlockhash,
+    /// The transaction already landed, or the bundle was already sent.
+    AlreadyProcessed,
+    /// The bundle pays no tip the provider accepts.
+    Tip,
+    /// The provider throttled this sender.
+    RateLimited,
+    /// The provider couldn't read the transaction.
+    Malformed,
+    /// A message none of the above matches, or no JSON-RPC error at all.
+    Unclassified,
+}
+
+impl Refusal {
+    fn of(bytes: &[u8]) -> Self {
+        let Ok(reply) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+            return Self::Unclassified;
+        };
+        let Some(message) = reply
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(serde_json::Value::as_str)
+        else {
+            return Self::Unclassified;
+        };
+        let message = message.to_ascii_lowercase();
+        if message.contains("blockhash") {
+            Self::ExpiredBlockhash
+        } else if message.contains("already processed")
+            || message.contains("already been processed")
+        {
+            Self::AlreadyProcessed
+        } else if message.contains("tip") {
+            Self::Tip
+        } else if message.contains("rate limit") || message.contains("congested") {
+            Self::RateLimited
+        } else if message.contains("deserialize") || message.contains("decode") {
+            Self::Malformed
+        } else {
+            Self::Unclassified
         }
-        Err("submission response chunk limit exceeded".into())
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::ExpiredBlockhash => "expired blockhash",
+            Self::AlreadyProcessed => "already processed",
+            Self::Tip => "tip refused",
+            Self::RateLimited => "rate limited",
+            Self::Malformed => "malformed transaction",
+            Self::Unclassified => "unclassified refusal",
+        }
     }
 }
 
@@ -367,6 +439,47 @@ mod tests {
         let refused = serde_json::json!({"jsonrpc":"2.0","id":1,"error":{"message":"secret"}});
         let error = bundle_acknowledgment(&serde_json::to_vec(&refused).unwrap()).unwrap_err();
         assert!(!error.contains("secret"), "provider text is never echoed");
+    }
+
+    #[test]
+    fn a_refusal_is_named_from_a_closed_set_never_echoed() {
+        let refusal = |message: &str| {
+            Refusal::of(
+                &serde_json::to_vec(
+                    &serde_json::json!({"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":message}}),
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!(
+            refusal("bundle contains an expired blockhash"),
+            Refusal::ExpiredBlockhash
+        );
+        assert_eq!(
+            refusal("Network congested. Endpoint is globally rate limited."),
+            Refusal::RateLimited
+        );
+        assert_eq!(
+            refusal("Failed to deserialize packet of size 3: failed to deserialize transaction"),
+            Refusal::Malformed
+        );
+        assert_eq!(refusal("secret"), Refusal::Unclassified);
+        assert_eq!(Refusal::of(b"<html>secret</html>"), Refusal::Unclassified);
+        assert_eq!(Refusal::of(b"{}"), Refusal::Unclassified);
+    }
+
+    #[tokio::test]
+    async fn a_refused_bundle_says_why() {
+        let body = serde_json::json!({"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bundle contains an expired blockhash"}}).to_string();
+        let response = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (endpoint, task) = peer_for("sendBundle", response, vec![4, 5, 6]).await;
+        let error = endpoint.send_bundle(&[4, 5, 6]).await.unwrap_err();
+        assert_eq!(error, "submission HTTP status 400: expired blockhash");
+        task.await.unwrap();
     }
 
     #[tokio::test]

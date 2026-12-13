@@ -187,6 +187,7 @@ fn serve(
         Ok(Reply::Error { error }) => return Err(error.to_string()),
         Ok(
             Reply::Markets { .. }
+            | Reply::Spec { .. }
             | Reply::Risk { .. }
             | Reply::Executions { .. }
             | Reply::RouterSent { .. },

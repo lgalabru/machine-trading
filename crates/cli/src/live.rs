@@ -57,6 +57,24 @@ pub enum LiveCommand {
     /// The markets the runtime watches without trading them
     /// (`control.watch`): tick, lot, fees.
     Markets,
+    /// The spec a strategy was added with, as the runtime keeps it, as JSON.
+    Spec { name: String },
+    /// Bring the runtime to committed strategy definitions
+    /// (`*.strategy.json`, `mtx_core::reconcile`): add what's missing,
+    /// upgrade a changed build, replace a changed mandate. A strategy
+    /// whose spec changed otherwise is replaced, ending it, only with
+    /// `--replace`; one running without a definition is left alone.
+    Apply {
+        /// Definition files, or directories of them.
+        #[arg(required = true)]
+        definitions: Vec<PathBuf>,
+        /// Print the plan and send nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Allow replacing a strategy: it ends and its state is forgotten.
+        #[arg(long)]
+        replace: bool,
+    },
     /// Stop stepping a strategy, or every one. Its resting orders are
     /// cancelled and its position kept, unless told otherwise.
     Pause {
@@ -171,6 +189,14 @@ pub fn run(socket: &Path, command: LiveCommand, json: bool) -> Result<()> {
     if let LiveCommand::Latency { events, seconds } = &command {
         return latency(socket, events, *seconds, json);
     }
+    if let LiveCommand::Apply {
+        definitions,
+        dry_run,
+        replace,
+    } = &command
+    {
+        return crate::apply::apply(socket, definitions, *dry_run, *replace);
+    }
     let request = to_request(command)?;
     let reply = mtx_core::control::request(socket, &request)
         .with_context(|| format!("the runtime at {}", socket.display()))?;
@@ -217,6 +243,17 @@ pub fn run(socket: &Path, command: LiveCommand, json: bool) -> Result<()> {
                     );
                 }
             }
+            Ok(())
+        }
+        Reply::Spec {
+            strategy,
+            component_sha256,
+        } => {
+            let both = serde_json::json!({
+                "strategy": strategy,
+                "component_sha256": component_sha256,
+            });
+            println!("{}", serde_json::to_string_pretty(&both)?);
             Ok(())
         }
         Reply::Error { error } => bail!("the runtime refused: {error}"),
@@ -531,9 +568,11 @@ fn to_request(command: LiveCommand) -> Result<Command> {
     Ok(match command {
         LiveCommand::Status => Command::Status,
         LiveCommand::Markets => Command::Markets,
+        LiveCommand::Spec { name } => Command::Spec { name },
         LiveCommand::Watch { .. } | LiveCommand::Latency { .. } => {
             unreachable!("reads events, sends no command")
         }
+        LiveCommand::Apply { .. } => unreachable!("an apply sends its plan's commands itself"),
         LiveCommand::Pause {
             name,
             keep_orders,

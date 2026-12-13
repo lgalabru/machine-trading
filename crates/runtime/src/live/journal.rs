@@ -42,13 +42,13 @@ use super::{
 use crate::desk::{StepObserver, StepTrace};
 
 /// A journal past this is moved aside to `<name>.1` and started again: at
-/// about 1.5 KB a step and 2.5 steps a second, a day of steps, and one
-/// day kept before it.
-const JOURNAL_BYTES_MAX: u64 = 512 * 1024 * 1024;
+/// about 1.5 KB a step and about 5 steps a second (a step a ~210 ms slot),
+/// a day of steps, and one day kept before it.
+const JOURNAL_BYTES_MAX: u64 = 768 * 1024 * 1024;
 
-/// The markout horizons, in slots: about 1, 10 and 60 seconds at 400 ms a
-/// slot.
-const MARKOUT_SLOTS: [u64; 3] = [3, 25, 150];
+/// The markout horizons, in slots: about 1, 10 and 60 seconds at mainnet's
+/// slot time (about 210 ms, measured December 2026).
+const MARKOUT_SLOTS: [u64; 3] = [5, 48, 285];
 
 /// Orders resting in the paper book at most: a quoting strategy has two;
 /// past this the oldest go, as if cancelled.
@@ -497,9 +497,9 @@ fn side_name(side: Side) -> &'static str {
 
 fn horizon_name(slots: u64) -> &'static str {
     match slots {
-        3 => "1s",
-        25 => "10s",
-        150 => "60s",
+        5 => "1s",
+        48 => "10s",
+        285 => "60s",
         _ => unreachable!("a horizon not in MARKOUT_SLOTS: {slots}"),
     }
 }
@@ -1410,17 +1410,22 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        assert!(markouts(book.step(103, 0, top(99.0, 101.0), &[], &[])).is_empty());
+        // The fill was at slot 101: each horizon counts from there.
+        let [first, second, third] = MARKOUT_SLOTS;
+        assert!(markouts(book.step(100 + first, 0, top(99.0, 101.0), &[], &[])).is_empty());
         // Mid 100.5, bought at 99.5: up about 100 bps.
-        let at_1s = markouts(book.step(104, 0, top(100.0, 101.0), &[], &[]));
+        let at_1s = markouts(book.step(101 + first, 0, top(100.0, 101.0), &[], &[]));
         assert_eq!(at_1s.len(), 1);
-        assert_eq!(at_1s[0].0, 3);
+        assert_eq!(at_1s[0].0, first);
         assert!((at_1s[0].1 - 100.5).abs() < 0.1);
         // A gap past both later horizons marks both, and nothing after.
-        let late = markouts(book.step(300, 0, top(98.0, 99.0), &[], &[]));
-        assert_eq!(late.iter().map(|m| m.0).collect::<Vec<_>>(), vec![25, 150]);
+        let late = markouts(book.step(101 + third, 0, top(98.0, 99.0), &[], &[]));
+        assert_eq!(
+            late.iter().map(|m| m.0).collect::<Vec<_>>(),
+            vec![second, third]
+        );
         assert!(late.iter().all(|m| m.1 < 0.0));
-        assert!(markouts(book.step(400, 0, top(98.0, 99.0), &[], &[])).is_empty());
+        assert!(markouts(book.step(201 + third, 0, top(98.0, 99.0), &[], &[])).is_empty());
     }
 
     #[test]

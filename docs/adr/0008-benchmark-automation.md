@@ -1,7 +1,7 @@
 # ADR 0008: Benchmark automation
 
 Status: accepted · Living design
-Updated: 2026-12-05
+Updated: 2026-12-11
 
 ## Scope and decision
 
@@ -17,8 +17,10 @@ attempt counts and private evaluation seed. A version plan names source release,
 benchmark label, documentation packages and explicit leaderboard files.
 Semantic tags are independent of registry revision counters.
 
-The historical source `17.0.0` maps to benchmark `0.17.0` and documentation packages
-`0.17.1`. New benchmark and source versions match. A documentation-only package
+Benchmark and source versions match. Release 0.17.0 was first published as
+`17.0.0` by mistake and was renamed on 2026-12-11. Its Harbor revision keeps
+`17.0.0` as a second tag, and the review page sends `#/@17.0.0/` addresses to
+`#/@0.17.0/`. Documentation package `0.17.1` describes the 0.17.0 run. A documentation-only package
 must not relabel existing measured runs or imply that another evaluation occurred.
 
 ## Admit workers before model calls

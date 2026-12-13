@@ -1,0 +1,27 @@
+[package]
+name = "mtx-mcp"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+description = "mtx's tools for coding agents, over the Model Context Protocol"
+
+[features]
+# The task-authoring tools: an interview and a checklist over a checkout,
+# behind the `TaskAuthoring` port the CLI implements. Host-side only.
+author = []
+
+[dependencies]
+mtx-core.workspace = true
+mtx-grader.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+# The tests drive each tool through a real client over an in-memory pipe.
+rmcp = { workspace = true, features = ["client"] }
+uuid.workspace = true

@@ -37,7 +37,7 @@ KEEP_BYTES = 4 * 1024 * 1024
 TAIL_BYTES = 256 * 1024
 # Harbor's trial names: `<task>__<7 letters and digits>`.
 TRIAL = re.compile(r"[a-z0-9][a-z0-9-]{0,63}__[A-Za-z0-9]{1,16}(?:__retry_[0-9]{1,3}|__setup_retry)?")
-# More than four times the observed 17.0.0 traffic, including begin/end records.
+# More than four times the observed 0.17.0 traffic, including begin/end records.
 EVENTS_MAX = 500000
 LINE_BYTES_MAX = 8192
 LEDGER_BYTES_MAX = 512 << 20

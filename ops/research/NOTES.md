@@ -926,7 +926,7 @@ adaptation targets the model designing strategies through the harness, using
 permitted design trajectories. Private operator trajectories and derived
 weights remain outside the public repository.
 
-## Benchmark 17.0.0 post-mortem (2026-12-04)
+## Benchmark 0.17.0 post-mortem (2026-12-04)
 
 The run finished with 525 scored attempts across 15 models and seven tasks.
 All 525 trajectories were recovered. This does not mean evidence capture worked
@@ -994,7 +994,7 @@ resumable publication, immutable static-export caching and stage-specific ETA.
 Do not describe the next release as fully automated until those closure criteria
 have evidence. Existing graceful drain and resume operate per managed job.
 
-## Benchmark 17.0.0 result insights (2026-12-04)
+## Benchmark 0.17.0 result insights (2026-12-04)
 
 Sources are the [Harbor leaderboard](https://hub.harborframework.com/orgs/solana-foundation/datasets/machine-trading)
 and the immutable [result archive](https://huggingface.co/datasets/solana-foundation/machine-trading-results/tree/c48b87468f2189283debbd41a9281cb83a65c230/17.0.0).

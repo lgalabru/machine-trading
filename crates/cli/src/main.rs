@@ -29,6 +29,8 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod acp;
 #[cfg(feature = "generate")]
 mod anchors;
+#[cfg(all(feature = "host", unix))]
+mod apply;
 #[cfg(feature = "host")]
 mod author;
 #[cfg(feature = "generate")]
@@ -50,7 +52,7 @@ mod live;
 mod lookup_table;
 #[cfg(feature = "generate")]
 mod market_cal;
-#[cfg(feature = "generate")]
+#[cfg(feature = "bot-tools")]
 mod mcp;
 mod notice;
 #[cfg(feature = "host")]
@@ -164,10 +166,28 @@ enum Command {
         )]
         ladder_parallel: usize,
     },
-    /// Serve the task-authoring tools over MCP (stdio), for Claude Code:
-    /// task_new (an interview with forms), task_status, task_guide, task_list.
-    #[cfg(feature = "generate")]
-    Mcp,
+    /// Serve mtx's tools for coding agents over MCP (stdio). `author`
+    /// (the default where tasks can be authored): create_task (an interview
+    /// with forms), get_task_status, get_step_guide, list_tasks. `bot`: a task's
+    /// practice scenarios and mandates, and what practice runs' sessions did
+    /// (list_scenarios, get_scenario, list_sessions, get_session_steps).
+    #[cfg(feature = "bot-tools")]
+    Mcp {
+        /// Which tools to serve.
+        #[arg(long, value_enum, default_value_t = mcp::Toolset::default())]
+        tools: mcp::Toolset,
+        /// bot: the task's practice scenarios.
+        #[arg(long, env = "MTX_PRACTICE_DIR", default_value = "/opt/mtx/practice")]
+        practice: PathBuf,
+        /// bot: where practice grades write their sessions
+        /// (`mtx grade --details`).
+        #[arg(
+            long,
+            env = "MTX_PRACTICE_DETAILS",
+            default_value = "/tmp/mtx-practice/details"
+        )]
+        details: PathBuf,
+    },
     /// A Claude Code agent speaking ACP on stdio: what mtx itself starts to
     /// talk to Claude Code (the studio's composer, `scenario new`). It drives
     /// the `claude` command, with no Node adapter.
@@ -382,7 +402,7 @@ enum Command {
         /// The grade's report (`mtx grade --report`).
         report: PathBuf,
         /// The grade's detail files (`mtx grade --details`; default:
-        /// `sessions` beside the report, as the verifier writes them).
+        /// `list_sessions` beside the report, as the verifier writes them).
         #[arg(long)]
         details: Option<PathBuf>,
         /// Write the new report here.
@@ -1147,9 +1167,13 @@ async fn run() -> Result<()> {
     let quiet_stdout = interactive && std::io::stdout().is_terminal();
 
     let output = match cli.command {
-        #[cfg(feature = "generate")]
-        Command::Mcp => {
-            mcp::serve(authoring::repo_root()).await?;
+        #[cfg(feature = "bot-tools")]
+        Command::Mcp {
+            tools,
+            practice,
+            details,
+        } => {
+            mcp::serve(tools, practice, details).await?;
             return Ok(());
         }
         // Served above, before the arguments were parsed.
@@ -2102,10 +2126,10 @@ async fn run() -> Result<()> {
             String::new()
         }
         #[cfg(feature = "host")]
-        #[cfg(feature = "host")]
         Command::LookupTable(command) => {
             serde_json::to_string_pretty(&lookup_table::run(command).await?)?
         }
+        #[cfg(feature = "host")]
         Command::Wallet(command) => {
             let (report, shortfall) = wallet::run(command).await?;
             let output = serde_json::to_string_pretty(&report)?;
@@ -2425,7 +2449,7 @@ fn set_anchors(scenarios: &mut [Scenario], path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Write the anchors `scenarios` carry into the anchors file at `path`
+/// Write the anchors `list_scenarios` carry into the anchors file at `path`
 /// (see [`set_anchors`]), keeping what it holds for any anchor they don't.
 #[cfg(feature = "generate")]
 fn save_anchors<'a>(path: &Path, scenarios: impl Iterator<Item = &'a Scenario>) -> Result<()> {
@@ -2710,6 +2734,7 @@ mod tests {
                 "codex-acp",
                 "grade",
                 "live",
+                "lookup-table",
                 "prediction",
                 "rescore",
                 "scenario",

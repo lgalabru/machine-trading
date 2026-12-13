@@ -177,7 +177,7 @@ pub const LABEL_BYTES_MAX: usize = mtx_core::pending::PENDING_FILTER_LABEL_BYTES
 /// Steps one strategy is woken for in a slot at most, beside its banked
 /// one. Two lets a strategy answer the first large intent of a slot and one
 /// more; past that, it waits for its schedule. A step is a few milliseconds
-/// of a 400 ms slot, so this bounds a flood's cost to a strategy at a few
+/// of a ~210 ms slot, so this bounds a flood's cost to a strategy at a few
 /// per cent of its time.
 pub const PENDING_WAKES_PER_SLOT_MAX: u32 = 2;
 /// Intents decoded from one read of the feed at most. A slot of the

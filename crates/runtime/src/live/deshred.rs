@@ -57,7 +57,16 @@ struct Ring {
     next: u64,
     /// Each transaction with when it reached the ring.
     transactions: VecDeque<(std::time::Instant, DeshredTransaction)>,
+    /// The signatures pushed lately, oldest first: a transaction the shred
+    /// reader told of comes again from the validator, and a desk must act on
+    /// it once.
+    recent: VecDeque<[u8; 64]>,
+    recent_set: std::collections::HashSet<[u8; 64]>,
 }
+
+/// Signatures remembered to drop a repeat: twice the ring, longer than a
+/// validator's copy trails the shred reader's.
+const RECENT_SIGNATURES_MAX: usize = 2 * DESHRED_TRANSACTIONS_MAX;
 
 /// What a reader got since its cursor.
 #[derive(Debug, Default)]
@@ -83,6 +92,18 @@ impl Deshreds {
         let Ok(mut ring) = self.ring.lock() else {
             return;
         };
+        if !ring.recent_set.insert(transaction.signature) {
+            return;
+        }
+        ring.recent.push_back(transaction.signature);
+        if ring.recent.len() > RECENT_SIGNATURES_MAX {
+            let oldest = ring.recent.pop_front().expect("a non-empty queue");
+            ring.recent_set.remove(&oldest);
+        }
+        assert!(
+            ring.recent.len() <= RECENT_SIGNATURES_MAX,
+            "repeats are bounded"
+        );
         if ring.transactions.len() == DESHRED_TRANSACTIONS_MAX {
             ring.transactions.pop_front();
         }
@@ -146,7 +167,14 @@ mod tests {
     fn transaction(slot: u64) -> DeshredTransaction {
         DeshredTransaction {
             slot,
-            signature: [0; 64],
+            // Each its own: a repeat is dropped.
+            signature: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let mut signature = [0u8; 64];
+                let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                signature[..8].copy_from_slice(&n.to_le_bytes());
+                signature
+            },
             account_keys: vec![[1; 32]],
             instructions: Vec::new(),
             shreds: None,
@@ -207,5 +235,21 @@ mod tests {
         let waited =
             tokio::time::timeout(std::time::Duration::from_millis(20), ring.arrival()).await;
         assert!(waited.is_err(), "no push since: nothing to wake for");
+    }
+
+    #[test]
+    fn a_transaction_told_twice_is_kept_once() {
+        let deshreds = Deshreds::default();
+        let first = transaction(9);
+        deshreds.push(first.clone());
+        deshreds.push(first.clone());
+        let (read, next) = deshreds.since(Some(0));
+        assert_eq!(
+            (read.transactions.len(), next),
+            (1, 1),
+            "the shred reader's, then the validator's"
+        );
+        deshreds.push(transaction(9));
+        assert_eq!(deshreds.since(Some(0)).0.transactions.len(), 2);
     }
 }

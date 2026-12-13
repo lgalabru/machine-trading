@@ -18,6 +18,7 @@
 pub mod blockhash;
 pub mod bot;
 pub mod bundle;
+pub mod cached_reads;
 pub mod delivery;
 pub mod deshred;
 pub mod events;
@@ -44,6 +45,7 @@ pub mod sender;
 pub mod session;
 pub mod setup;
 pub mod shadow;
+pub mod shredtap;
 pub mod sources;
 pub mod stopping;
 pub mod strategies;
@@ -121,6 +123,10 @@ pub struct Config {
     /// `--geyser-plugin-always-enabled`), not only a plugin reload.
     #[serde(default)]
     pub deshred: Option<DeshredConfig>,
+    /// Transactions a process reading shreds itself sends
+    /// ([`shredtap`]), ahead of the validator's own deshred feed.
+    #[serde(default)]
+    pub shredtap: Option<shredtap::ShredtapConfig>,
 }
 
 /// The deshred feed's options.
@@ -461,6 +467,9 @@ fn run(
             FeedEvent::Slot { slot, status, .. } => {
                 events.applied();
                 events.applied_slot(slot);
+                if status == mtx_core::feed::SlotStatus::Processed {
+                    events.slot_processed(slot);
+                }
                 // Rooted blocks are what a blockhash lifetime picks from.
                 if status == mtx_core::feed::SlotStatus::Rooted {
                     slots.blockhash.rooted(slot);
@@ -958,6 +967,7 @@ mod tests {
             control: None,
             telemetry: None,
             deshred: None,
+            shredtap: None,
         };
         assert!(config.readers().unwrap_err().contains("at most"));
     }

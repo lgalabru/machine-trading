@@ -26,7 +26,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_committed_release_has_a_single_version_plan(self):
         plans = inventory()
         plan = next(p for p in plans if p.benchmark_version == '0.17.0')
-        self.assertEqual((plan.source_version, plan.environment_version), ('17.0.0', '0.17.1'))
+        self.assertEqual((plan.source_version, plan.environment_version), ('0.17.0', '0.17.1'))
         release = json.loads(plan.manifest().read_text())
         expected = expected_scores(release)
         self.assertEqual(len(expected), 15)

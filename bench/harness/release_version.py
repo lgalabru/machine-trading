@@ -1,4 +1,4 @@
-"""Normalize the one historical archive alias before checking release policy."""
+"""Decide from a release version whether its workers need a canary."""
 import re
 import sys
 
@@ -6,8 +6,7 @@ import sys
 def requires_worker_canary(version):
     if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is None:
         raise ValueError('Release version must be X.Y.Z')
-    normalized = '0.17.0' if version == '17.0.0' else version
-    return tuple(map(int, normalized.split('.'))) >= (0, 18, 0)
+    return tuple(map(int, version.split('.'))) >= (0, 18, 0)
 
 
 if __name__ == '__main__':

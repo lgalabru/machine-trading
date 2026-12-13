@@ -23,6 +23,7 @@ end-to-end flow and its limits before changing an implementation detail.
 | [0010: Studio research loop](adr/0010-studio-research-loop.md) | Workspace, composer, validation, execution/display and local access boundaries |
 | [0011: Prediction market support](adr/0011-prediction-market-support.md) | Product semantics, Forecast choice/coupling, executor and viewer, extension work and end-to-end tests |
 | [0012: Perpetual support](adr/0012-perpetual-support.md) | Product semantics, Phoenix choice/coupling, simulation/live boundaries, second-venue work and Studio tests |
+| [0013: Agent tools over MCP](adr/0013-agent-tools-over-mcp.md) | The `mtx mcp` toolsets (task authoring, bot development), their crate boundary, typing, errors, elicitation, limits and what the bot tools may show |
 
 Start with methodology for **what a score means**, evaluation lifecycle for
 **how one artifact is assessed**, and benchmark automation for **how a run is
@@ -48,7 +49,8 @@ feature and target conditions still apply.
 | `mtx-kit` | `core` | Strategy SDK and venue/chain adapters; no grader or application dependency |
 | `mtx-runtime` | `core`, `kit` | Component hosting and execution authority; no benchmark or UI dependency |
 | `mtx-grader` | `core`, `kit`, `runtime` | Simulation, evaluation and evidence; no CLI dependency |
-| `mtx-cli` | `core`, `grader`, optional `kit`, `acp` | User-facing composition, commands and Studio |
+| `mtx-mcp` | `core`, `grader` | MCP tools for coding agents: protocol, schemas and errors over library code; no CLI dependency (task authoring arrives through a port) |
+| `mtx-cli` | `core`, `grader`, `mcp`, optional `kit`, `acp` | User-facing composition, commands and Studio |
 | `mtx-geyser` | `core`, `runtime` | Validator integration; no grader or CLI dependency |
 
 A new abstraction belongs at the lowest layer that can express it without
@@ -124,7 +126,7 @@ resolve its questions.
 | --- | --- |
 | [0001: Venue parity](rfd/0001-venue-execution-parity.md) | What evidence admits another funded venue? |
 | [0002: Leader-aware delivery](rfd/0002-leader-aware-delivery.md) | Which routing changes measurably improve finalized landing? |
-| [0003: Research harness](rfd/0003-strategy-research-harness.md) | Which tools and loop changes improve held-out strategy quality? |
+| [0003: Research harness](rfd/0003-strategy-research-harness.md) | Tool interface adopted in ADR 0013; open: which tools and loop changes improve held-out strategy quality? |
 | [0004: Task evidence](rfd/0004-task-evidence-lifecycle.md) | How does readiness survive, or become stale after, a revision? |
 | [0005: Competition formats](rfd/0005-competition-formats.md) | Which event should we build and what fairness rules does it require? |
 | [0006: Operator intake and routes](rfd/0006-operator-intake-and-routes.md) | Adopted in ADR 0003; open: can a non-geyser source send account writes safely? |

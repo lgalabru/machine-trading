@@ -8,7 +8,7 @@ All checked-in benchmark tasks select headline scoring and declare informed anch
 
 ## The idea in one minute
 
-A bot trades a task-defined set of short sessions. In source release `17.0.0`,
+A bot trades a task-defined set of short sessions. In release `0.17.0`,
 five tasks use 72 sessions; thin-pool backruns and liquidations use 144. We want one number that says how good it is. Three bots define the scale:
 
 - **Doing nothing** (the `nop` bot) scores **0**.

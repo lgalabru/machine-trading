@@ -107,6 +107,13 @@ pub struct BundleDelivery {
     /// is dropped, unpaid, if its transaction reverts.
     #[serde(default)]
     pub harmonic: bool,
+    /// The blockhash a bundled cycle is signed on, in place of the
+    /// strategy's own. A block engine holds a bundle for the next leader
+    /// that takes it, which may be several slots away, and refuses one whose
+    /// blockhash expires first; a bundle that lands late and reverts costs
+    /// nothing, so it can afford a longer life than a plain send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blockhash: Option<crate::blockhash::BlockhashLifetime>,
 }
 
 /// A candidate's delivery when no leader in reach takes bundles.
@@ -143,6 +150,11 @@ impl BundleDelivery {
             || self.tip_lamports_min > self.tip_lamports_max
         {
             return Err("bundle tip bounds must be within 1000..=10000000 lamports, min <= max");
+        }
+        if let Some(blockhash) = self.blockhash
+            && blockhash.validate().is_err()
+        {
+            return Err("bundle blockhash.expires_within must be 2 to 150 blocks");
         }
         Ok(())
     }
@@ -461,6 +473,7 @@ mod tests {
             tip_lamports_max: 100_000,
             otherwise: NonBundleLeader::Skip,
             harmonic: false,
+            blockhash: None,
         }
     }
 

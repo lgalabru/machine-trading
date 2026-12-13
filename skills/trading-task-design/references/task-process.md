@@ -1,6 +1,6 @@
 # The complete task contract
 
-Start here before `task_new`. A task is a reproducible test of a trading
+Start here before `create_task`. A task is a reproducible test of a trading
 decision plus the teaching material and execution contracts needed to
 interpret its score. Copying a task folder is only scaffolding.
 

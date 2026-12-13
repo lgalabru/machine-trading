@@ -9,7 +9,7 @@ here is on the node; a sidecar runs on the same machine.
 
 | | What | Where |
 | --- | --- | --- |
-| **Commands** | add, upgrade, pause, resume, mandate, remove, kill, status: one JSON line each way, as many commands as a connection likes, refusals with a code | the control socket, `control.socket`; `mtx_core::control` |
+| **Commands** | add, upgrade, pause, resume, mandate, remove, kill, status, spec: one JSON line each way, as many commands as a connection likes, refusals with a code | the control socket, `control.socket`; `mtx_core::control` |
 | **Events** | everything that happens, pushed as it happens: a hello, then slots, steps, paper fills and markouts, trades, pauses, commands | the event socket, `control.events`; `mtx_core::events` |
 | **Journals** | each strategy's steps, shadow sends and paper fills, in full | `<control.logs>/<name>.{steps,shadow,fills}.jsonl`; `crates/runtime/src/live/journal.rs` |
 | **Telemetry** | logs, traces and metrics | OTLP to `telemetry.otlp_endpoint`, a JSON log at `telemetry.log`; `ops/grafana` |
@@ -215,7 +215,7 @@ on the same host, a sidecar reads its own delay off it) and an `event`.
 | `fate` | what became of a transaction a live strategy sent without waiting (over the TPU) | strategy, signature, landed, slot, the chain's error, microseconds from the send |
 | `delivery` | one stage of a live send's delivery: prepared, an attempt started or finished, first observed, the observation summary | strategy, signature, and the stage's `trace`; an attempt's `transport` is `tpu`, `rpc`, `independent_rpc`, `jito`, or `{"operator": n}` for the operator's route at index `n` (`docs/rfd/0006`) |
 | `paper_fill` | a shadow strategy's order filled on paper | model (`through`, `touch`), side, price, size, maker or taker, edge at the mid, paper position |
-| `markout` | a paper fill, 3, 25 and 150 slots on | model, fill slot, horizon, bps (positive: the market went its way) |
+| `markout` | a paper fill, 5, 48 and 285 slots on (about 1, 10 and 60 s) | model, fill slot, horizon, bps (positive: the market went its way) |
 | `trade` | a trade on a market a strategy runs on, as the validator ran it | symbol, slot, taker's side, price, size |
 | `paused` | the enforcer paused a strategy | strategy, `mandate` or `feed`, why |
 | `command` | a command that changes something was done or refused | the command (an enum), and the refusal (`code`, `error`) if it was |
@@ -402,13 +402,24 @@ the code, a person reads the error. A code a newer runtime adds reads as
   reactive round trips*):
   `"reactive": {"venues": [], "tokens_max": 16, "pools_per_token_max": 4, "depth_probe_lamports": 100000000, "round_trip_loss_bps_max": 300, "idle_seconds_max": 3600, "bid_bps_of_surplus": 500, "bid_lamports_max": 200000, "sends_per_minute_max": 6, "candidates_per_slot_max": 32}`.
   `venues` names `pump`, `meteora` (DAMM v2), `meteora-dlmm`, `orca`,
-  `raydium`, all five when empty. Bounds: `tokens_max` 1–64,
+  `raydium`, all five when empty. Bounds: `tokens_max` 1–256,
   `pools_per_token_max` 2–6, `depth_probe_lamports` at least 1,000,000,
   `round_trip_loss_bps_max` 1–10,000, `idle_seconds_max` up to a day,
   `bid_bps_of_surplus` up to 10,000, `sends_per_minute_max` 1–60,
   `bid_curve` (none) `{"threshold_lamports": 10000000, "bps_above": 3000}`:
   the surplus above the threshold is bid at `bps_above` (the base share to
   5,000) instead of the base share; threshold 1 to 1,000,000,000,
+  `compute_budget_bps` (none: 10,000) 2,000–10,000: the share of each
+  venue's round-trip compute budget a cycle requests, overhead aside, so its
+  bid buys priority per unit it uses rather than per unit of the worst case,
+  `bundle` (none) `{"tip_bps_of_profit": 4000, "tip_lamports_min": 1000,
+  "tip_lamports_max": 2500000, "otherwise": "plain", "harmonic": true}`
+  (the `pools.bundle` shape): send each cycle as a tipped, revert-protected
+  bundle to the first leader in reach whose engine takes one (Jito; BAM
+  with a whitelisted block-engine key; Harmonic when `harmonic`), the tip a
+  share of what the cycle keeps above its profit floor, paid only if it
+  lands; `otherwise` says what a cycle does when no such leader is in reach
+  (`skip`, `plain`, `priority`). WSOL settlement only,
   `candidates_per_slot_max` 1–256. `unmodelled_triggers`
   (`ignore_disjoint`): what to do with a trigger whose transaction also
   calls a program no decoder models. `ignore_disjoint` acts on it, applying
@@ -499,6 +510,13 @@ the code, a person reads the error. A code a newer runtime adds reads as
   ceiling, the fee cost and `profit_atoms_min`, converted at
   `priority.native_price_settlement_units_max`, then clamped to
   `[tip_lamports_min, tip_lamports_max]` (1,000 to 10,000,000 lamports).
+  `blockhash` (none: the strategy's own) is the blockhash lifetime a
+  bundled cycle is signed on, in the strategy `blockhash` shape, e.g.
+  `{"kind": "expires_within", "blocks": 20}`. A block engine refuses a
+  bundle whose blockhash expires before the next leader that takes it,
+  often several slots away, and a late bundle that reverts costs nothing,
+  so a bundle can live longer than a plain send; plain and priority sends
+  keep the strategy's.
   The exit swap's minimum return is raised by the tip's cost before
   signing, so the bundle lands only if the trade clears its floor and the
   tip; a candidate whose quote can't cover that is refused. A bundle is
@@ -557,6 +575,46 @@ the code, a person reads the error. A code a newer runtime adds reads as
 - An answer can be lost (the sidecar dies mid-command). Read `status` and
   decide from what the runtime has; never resend blind. The desired state
   (`control.state`) is what the runtime restores after a restart.
+- `{"command":"spec","name":…}` answers `{"reply":"spec","strategy":…,
+  "component_sha256":…}`: the `add` the strategy runs under, as the
+  desired state keeps it (`run` false while its operator holds it, a
+  replaced mandate in place), and the SHA-256 of its component. It changes
+  nothing.
+
+### Committed definitions
+
+An operator who keeps strategies under version control writes one
+definition per strategy, `<name>.strategy.json`:
+
+```json
+{
+  "strategy": { "name": "…", "component": "/var/lib/mtx/components/<sha256>.wasm", "mandate": {…}, "keypair": "…", "symbol": "SOL", "slots_per_step": 1, "run": true, "pools": {…} },
+  "component_sha256": "<sha256 of the component>",
+  "fee_budget_lamports": 20000000
+}
+```
+
+`strategy` is exactly an `add`. `mtx live apply <files or directories>`
+(`mtx_core::reconcile`, `crates/cli/src/apply.rs`) checks each component
+against its hash, asks the runtime for every strategy's `spec`, and sends
+the least disruptive commands that bring it to the definitions:
+
+| The runtime has | Apply sends |
+| --- | --- |
+| no strategy of that name | `add` |
+| the same spec, another build | `upgrade` |
+| the same spec and build but its mandate | `mandate` |
+| a spec that differs otherwise (pools, key, market, shadow…) | `remove` then `add`, only with `--replace`: it ends the strategy and forgets its state |
+| a strategy with no definition | nothing: removing it is the operator's act |
+
+`run` is compared nowhere: a strategy its operator or the enforcer paused
+stays paused, and a definition's `run` applies when it is added.
+`fee_budget_lamports` is compared with the runtime's fee budget and a
+difference reported, never written: a budget changes through
+`risk_configure`, a capital decision of its own. `--dry-run` prints the
+plan and sends nothing. A sidecar links the same planner
+(`mtx_core::reconcile::plan`) and applies it on its own, for instance when
+it starts.
 
 ### What a strategy made
 

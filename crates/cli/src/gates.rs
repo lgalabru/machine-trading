@@ -2261,7 +2261,7 @@ mod tests {
     fn every_shipped_task_solution_exports() {
         let root = authoring::repo_root();
         for t in authoring::list(&root) {
-            let name = t["name"].as_str().unwrap();
+            let name = t.name.as_str();
             let c = solution_exports_component(&root, name);
             assert_eq!(c.status, Status::Pass, "{name}: {}", c.detail);
         }

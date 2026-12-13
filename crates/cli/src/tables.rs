@@ -240,7 +240,6 @@ configs:
     out.push_str(include_str!("../../../bench/cards/header.md"));
     out.push_str(include_str!("../../../bench/cards/results.md"));
     if let Some((version, release)) = releases.first() {
-        let version = public_version(version);
         out.push_str(&format!(
             "## Leaderboard: {version}\n\nRecorded task scores, with attempt counts in parentheses. Normalized scores use a 0–1 scale; historical skill ratios carry ×.\n\n"
         ));
@@ -254,7 +253,7 @@ configs:
         let store = &release["store"];
         out.push_str(&format!(
             "| {} | {} | {} | [review]({SITE}#/@{version}/) | [`release.tar`](https://huggingface.co/datasets/{}/blob/{}/{}) ({:.0} MB) |\n",
-            public_version(version),
+            version,
             release["ran_at"].as_str().map_or("", |s| s.get(..10).unwrap_or(s)),
             release["trials"],
             store["repo"].as_str().unwrap_or_default(),
@@ -266,10 +265,6 @@ configs:
     out.push_str(&format!(
         "
 ## What a release holds
-
-The public release **0.17.0** was originally uploaded under `17.0.0`.
-Its archive paths, raw version fields and existing review URLs retain that
-identifier so published evidence and links remain valid.
 
 `<version>/release.tar` is everything the review site shows for that
 release: each run's result and verifier report, every session step by step,
@@ -284,15 +279,6 @@ How a run is set up, graded and published: [specs/reference/development.md]({GIT
 "
     ));
     Ok(out)
-}
-
-// Preserve immutable artifact addresses while correcting the public release label.
-fn public_version(version: &str) -> &str {
-    if version == "17.0.0" {
-        "0.17.0"
-    } else {
-        version
-    }
 }
 
 /// Each task's recorded model scores as a Markdown table: a row per model,
@@ -342,20 +328,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn current_release_card_has_all_scores_and_correct_public_version() {
+    fn current_release_card_has_all_scores() {
         let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/results/17.0.0/release.json");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/results/0.17.0/release.json");
         let temporary = std::env::temp_dir().join(format!("mtx-card-{}", uuid::Uuid::new_v4()));
-        let release = temporary.join("17.0.0");
+        let release = temporary.join("0.17.0");
         std::fs::create_dir_all(&release).expect("release directory");
         std::fs::copy(fixture, release.join("release.json")).expect("copy committed fixture");
         let card = card(&temporary).expect("committed release manifest must render");
         assert!(card.contains("## Leaderboard: 0.17.0"));
         assert!(card.contains("| 0.17.0 |"));
-        assert!(
-            card.contains("#/@17.0.0/"),
-            "existing review links stay valid"
-        );
+        assert!(card.contains("#/@0.17.0/"));
         let leaderboard = card
             .split("## Releases")
             .next()
@@ -366,7 +349,6 @@ mod tests {
             leaderboard.contains(" 0.00 (5) |"),
             "zero is a score, not missing data"
         );
-        assert_eq!(public_version("0.14.0"), "0.14.0");
         std::fs::remove_dir_all(temporary).expect("remove temporary fixture");
     }
 

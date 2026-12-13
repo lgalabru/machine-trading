@@ -99,6 +99,9 @@ fn log_extensions(sources: usize, routes: usize, senders: usize) {
 
 #[derive(Debug)]
 struct Running {
+    /// Stopped before the feed is let go, or its sender would keep the
+    /// runtime's feed open through an unload.
+    shredtap: Option<mtx_runtime::live::shredtap::Listener>,
     feed: FeedSender,
     runtime: Runtime,
     /// The deshred feed's options, if the configuration asks for it.
@@ -128,8 +131,17 @@ impl GeyserPlugin for MtxGeyser {
                 Config::load(path).map_err(|msg| GeyserPluginError::ConfigFileReadError { msg })?;
             let extensions = self.extensions(path).map_err(custom)?;
             let deshred = config.deshred;
+            let shredtap_config = config.shredtap.clone();
             let (runtime, feed) = Runtime::start_with(config, extensions).map_err(custom)?;
+            // The shred reader is an early source only: a socket that can't
+            // bind leaves the validator's deshred feed, said why.
+            let shredtap = shredtap_config.and_then(|tap| {
+                mtx_runtime::live::shredtap::Listener::start(&tap, feed.clone())
+                    .inspect_err(|error| eprintln!("mtx-geyser: shred reader socket: {error}"))
+                    .ok()
+            });
             self.running = Some(Running {
+                shredtap,
                 feed,
                 runtime,
                 deshred,
@@ -142,9 +154,16 @@ impl GeyserPlugin for MtxGeyser {
     /// finishes what it was handed, so its journal is whole.
     fn on_unload(&mut self) {
         // Not loaded (a load that failed): nothing runs, nothing to stop.
-        let Some(Running { feed, runtime, .. }) = self.running.take() else {
+        let Some(Running {
+            shredtap,
+            feed,
+            runtime,
+            ..
+        }) = self.running.take()
+        else {
             return;
         };
+        drop(shredtap);
         drop(feed);
         runtime.join();
     }

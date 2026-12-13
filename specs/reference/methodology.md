@@ -20,7 +20,7 @@ Published trajectories reveal completed sessions, so these must not be treated
 as an unseen test set for a later tuned strategy. New evaluations need fresh
 private draws. The design is recorded in [ADR 0006](../../docs/adr/0006-benchmark-methodology.md).
 
-The current source release `17.0.0`, publicly labeled `0.17.0`, has seven tasks.
+The current release `0.17.0` has seven tasks.
 Five draw 72 sessions per candidate. `backrun-thin-pools` and `liquidation-flash`
 draw 144. Anchor sessions add verification work; a trial is not one simulation.
 The checked-in `bench/tasks/*/tests/test.sh` scripts define these counts.

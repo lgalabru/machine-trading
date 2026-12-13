@@ -508,6 +508,12 @@ impl ExecutionGuard for Guard {
                 quoted_return_atoms,
             };
             let raised = apply_bundle(&mut authorized, decision, self.wallet, exit)?;
+            let context = authorized
+                .submission_context
+                .as_mut()
+                .expect("validated roundtrip context");
+            context.blockhash =
+                super::bundle::blockhash(&decision, &bundles.delivery, context.blockhash);
             // The raised minimum only tightens the route the policy admitted.
             policy.check(
                 Bounds {
@@ -1318,6 +1324,7 @@ mod tests {
             tip_lamports_max: 100_000,
             otherwise: mtx_core::roundtrip::NonBundleLeader::Skip,
             harmonic: false,
+            blockhash: None,
         };
         let price = 200_000_000;
         assert!(

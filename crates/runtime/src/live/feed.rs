@@ -136,8 +136,8 @@ pub fn banked(status: mtx_core::feed::SlotStatus) -> bool {
     )
 }
 
-/// Slots whose times are kept: a few minutes of 400 ms slots, more than a
-/// step ever looks back.
+/// Slots whose times are kept: about two minutes of ~210 ms slots, more
+/// than a step ever looks back.
 pub const SLOT_CLOCKS_MAX: usize = 512;
 
 /// When the validator told the plugin of each recent slot's stages (its
@@ -415,6 +415,11 @@ pub struct FeedProgress {
     /// applied.
     notified_slot: Arc<AtomicU64>,
     applied_slot: Arc<AtomicU64>,
+    /// The newest slot the runtime has applied as processed (replayed, the
+    /// heaviest fork's newest): every account write of it is in the cache,
+    /// since a slot's writes reach the feed before its processed status, and
+    /// the node's RPC answers at it.
+    processed_slot: Arc<AtomicU64>,
     clocks: Arc<SlotClocks>,
 }
 
@@ -425,6 +430,12 @@ impl FeedProgress {
     /// The newest slot the runtime has applied.
     pub fn newest_applied_slot(&self) -> u64 {
         self.applied_slot.load(Ordering::Acquire)
+    }
+
+    /// The newest slot the runtime has applied as processed: the cache
+    /// holds that slot's state of every watched account.
+    pub fn newest_processed_slot(&self) -> u64 {
+        self.processed_slot.load(Ordering::Acquire)
     }
 
     /// When recent slots were told of and applied.
@@ -496,6 +507,14 @@ impl FeedReceiver {
             .applied(slot, std::time::Instant::now());
     }
 
+    /// Say a processed status of `slot` is applied: the cache holds every
+    /// write of it.
+    pub fn slot_processed(&self, slot: u64) {
+        self.progress
+            .processed_slot
+            .fetch_max(slot, Ordering::Release);
+    }
+
     /// A handle on how far the runtime has got, for another thread.
     pub fn progress(&self) -> FeedProgress {
         self.progress.clone()
@@ -528,6 +547,7 @@ pub fn channel(watch: Arc<Watch>) -> (FeedSender, FeedReceiver) {
                 dropped,
                 notified_slot,
                 applied_slot: Arc::new(AtomicU64::new(0)),
+                processed_slot: Arc::new(AtomicU64::new(0)),
                 clocks,
             },
         },
@@ -548,9 +568,20 @@ pub struct AccountCache {
 #[derive(Debug, Clone)]
 struct Held {
     owner: Address,
+    lamports: u64,
     slot: u64,
     write_version: u64,
     data: Arc<Vec<u8>>,
+}
+
+/// One cached account, its bytes shared with the cache.
+#[derive(Debug, Clone)]
+pub struct CachedAccount {
+    pub owner: Address,
+    pub lamports: u64,
+    /// The slot of the write it is.
+    pub slot: u64,
+    pub data: Arc<Vec<u8>>,
 }
 
 /// Accounts a read decodes: the cache under its lock, or a [`Snapshot`]
@@ -595,6 +626,7 @@ impl AccountCache {
             write.address,
             Held {
                 owner: write.owner,
+                lamports: write.lamports,
                 slot: write.slot,
                 write_version: write.write_version,
                 // The write's bytes move in: no copy.
@@ -642,6 +674,18 @@ impl AccountCache {
         }
     }
 
+    /// The account as its latest write left it, its bytes shared, not
+    /// copied: what a read-through client serves
+    /// ([`super::cached_reads::CachedReads`]).
+    pub fn account(&self, address: &Address) -> Option<CachedAccount> {
+        self.accounts.get(address).map(|held| CachedAccount {
+            owner: held.owner,
+            lamports: held.lamports,
+            slot: held.slot,
+            data: held.data.clone(),
+        })
+    }
+
     /// The slot of the account's latest write.
     pub fn slot(&self, address: &Address) -> Option<u64> {
         self.accounts.get(address).map(|held| held.slot)
@@ -667,7 +711,14 @@ mod tests {
     fn deshredded(slot: u64, keys: Vec<Address>) -> mtx_core::feed::DeshredTransaction {
         mtx_core::feed::DeshredTransaction {
             slot,
-            signature: [7; 64],
+            // Each its own: a repeat is dropped.
+            signature: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let mut signature = [0u8; 64];
+                let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                signature[..8].copy_from_slice(&n.to_le_bytes());
+                signature
+            },
             account_keys: keys,
             instructions: Vec::new(),
             shreds: Some((0, 32)),

@@ -17,6 +17,7 @@ mtx-grader = { path = "crates/grader" }
 mtx-kit = { path = "crates/kit" }
 mtx-runtime = { path = "crates/runtime" }
 mtx-acp = { path = "crates/acp" }
+mtx-mcp = { path = "crates/mcp" }
 
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
@@ -42,6 +43,10 @@ surfpool-sdk = { git = "https://github.com/solana-foundation/surfpool", rev = "2
 surfpool-core = { git = "https://github.com/solana-foundation/surfpool", rev = "2d45b5a7a515212ab2263027006983a2ab38a66e" }
 surfpool-types = { git = "https://github.com/solana-foundation/surfpool", rev = "2d45b5a7a515212ab2263027006983a2ab38a66e" }
 reqwest = { version = "0.12", default-features = false }
+# The MCP server (`mtx-mcp`): the protocol, and the JSON Schemas its tools'
+# arguments and results publish.
+rmcp = { version = "3.8", default-features = false, features = ["server", "macros", "transport-io", "elicitation"] }
+schemars = "1"
 thiserror = "2"
 libc = "0.2"
 tokio = { version = "1", features = ["full"] }

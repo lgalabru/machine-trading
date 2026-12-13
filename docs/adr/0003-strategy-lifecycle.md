@@ -211,6 +211,40 @@ remain subject to their explicitly reserved capabilities, balances and faults.
 Pause or kill cannot recall an already-submitted transaction. Cancellation,
 flattening and removal must not be treated as interchangeable outcomes.
 
+### Committed definitions and apply
+
+The runtime's desired state (`control.state`) is what it restores after a
+restart, but it is the runtime's record, written by whoever sent commands
+last: a strategy edited by hand on one node and never written down
+anywhere else is one disk away from lost, and two operators' intents can
+silently drift. A **definition** (`mtx_core::reconcile::Definition`) is the
+operator's record instead: the `add`, the component's SHA-256, and the fee
+budget its operator approved, in a file they keep under version control.
+
+**Apply** (`mtx_core::reconcile::plan`, `mtx live apply`) is a pure
+comparison of definitions with what the runtime answers to `spec`, which
+picks per strategy the least disruptive command: `add`, `upgrade` (same
+spec, new build, state kept), `mandate` (only the mandate changed), or a
+`remove` and `add` that ends the strategy, sent only when its operator
+allows it. The rules that keep apply safe to run at any time, at every
+sidecar start:
+
+- **It never decides whether a strategy runs.** `run` is excluded from the
+  comparison. The holds of [Running, holding and stopping](#running-holding-and-stopping)
+  are the operator's and the enforcer's, and an apply that resumed what a
+  breach paused would undo the mandate.
+- **It never writes a fee budget.** Budgets are a capital decision
+  (`docs/adr/0004-mandate-and-authority.md`): a definition's budget is
+  checked against the runtime's and a difference reported.
+- **It leaves undefined strategies alone.** One added by hand keeps running.
+- **It runs only the bytes it names.** The component at the definition's
+  path must hash to its `component_sha256` before anything is sent, and the
+  runtime reports the hash of what it loaded (`status.component`, `spec`).
+
+Building components belongs to the operator's CI: a definition names a
+build by its hash, so the same file reviews the same code on every host.
+The control contract is in the [sidecar reference](../../specs/reference/sidecar.md#committed-definitions).
+
 ## Confirmation, accounting and recovery
 
 A transport acknowledgement is not finality; a timeout is not nonlanding.
@@ -218,6 +252,28 @@ Bounded retries reuse the identical signed transaction. Finalized receipts
 reconcile reservations. Unknown outcomes retain them until supported evidence
 establishes a terminal outcome. Duplicate receipts are idempotent; conflicting
 or corrupted evidence stops recovery rather than silently resetting accounting.
+
+### Blockhash lifetimes
+
+The recent blockhash a transaction is signed on decides, to the block, how
+long it may land. Agave accepts a transaction while its blockhash is at most
+150 entries behind the processing bank's newest, and a bank registers its own
+blockhash after its transactions, so a transaction signed on the blockhash of
+the block at height `h` can land in blocks `h + 1` through `h + 151`
+(`mtx_core::blockhash::last_valid_block_height`). RPC's
+`lastValidBlockHeight` reports `h + 150`, one short; mtx uses the processing
+rule because it is the bound past which a transaction provably can't land.
+
+A strategy chooses a lifetime (`BlockhashLifetime`): the newest blockhash
+(`latest`, about a minute), one that leaves exactly `blocks` blocks after the
+newest the runtime has seen (`expires_within`, 2 to 150), or a fixed last
+height (`expires_by`). A time-sensitive send, such as a reactive cycle, uses
+`expires_within` so a send that missed its slot expires instead of landing
+late on a moved pool. The runtime keeps the validator's recent blockhashes
+with their exact heights from the plugin's block notifications
+(`live::blockhash`), picking only rooted blocks for an older lifetime, and
+falls back to RPC when its newest is stale. The recorded last valid height is
+what the expiry watch and `risk_reconcile_expired` prove nonlanding against.
 
 Checkpoints preserve cumulative budgets. Renewing a time window does not renew
 money authority. Supported inventory profiles persist lot transitions and
@@ -554,7 +610,12 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    at most `round_trip_loss_bps_max`. Passing tokens join a bounded watch
    list (`tokens_max`, least recently seen evicted, idle ones dropped after
    `idle_seconds_max`) and their pools the plugin's watch set, so the deshred
-   feed carries their swaps, with no strategy restart.
+   feed carries their swaps, with no strategy restart. The list is saved
+   each minute to `<logs>/<name>.watchlist.json` (each token's pools by
+   instrument and its sightings, busiest first). A desk that starts again
+   (a reload, an upgrade, the strategy added again) takes it back as
+   candidates, judged again before any is watched. A restart therefore costs
+   seconds of discovery, not the hours a list takes to grow from sightings.
 2. **Reaction.** On each deshred arrival, `live::reactive::desk` decodes the
    pending swaps through watched pools and decides once per *transaction*:
    it reads the token's pools at the newest bank and, when that bank hasn't
@@ -974,6 +1035,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | SDK and component host | [`kit`](../../crates/kit/src/lib.rs), [`host`](../../crates/runtime/src/host.rs) |
 | Strategy interface | [`decide`](../../crates/kit/src/decide/mod.rs) (trait, `Driver`), [`units`](../../crates/kit/src/decide/units.rs), [`market`](../../crates/kit/src/decide/market.rs), [`sheet`](../../crates/kit/src/decide/sheet.rs), [`feeds`](../../crates/kit/src/decide/feeds/mod.rs) and [`watch`](../../crates/kit/src/decide/watch/mod.rs), [`edge`](../../crates/kit/src/decide/edge.rs) and [`host`](../../crates/kit/src/decide/host.rs) (conversion), [`proofs`](../../crates/kit/src/decide/proofs.rs) |
 | Live control and strategy hosting | [`control`](../../crates/core/src/control.rs), [`strategies`](../../crates/runtime/src/live/strategies.rs) |
+| Committed definitions and apply | [`reconcile`](../../crates/core/src/reconcile.rs) (plan), [`apply`](../../crates/cli/src/apply.rs) (`mtx live apply`), `spec` in [`strategies`](../../crates/runtime/src/live/strategies.rs) |
 | Blockhash lifetimes | [`blockhash`](../../crates/core/src/blockhash.rs) (rule, lifetime), [`live::blockhash`](../../crates/runtime/src/live/blockhash.rs) (ring), [`ChainClient::blockhash_for`](../../crates/kit/src/chain/client.rs), [`GuardedChain`](../../crates/runtime/src/live/risk/transport.rs), [`expiry`](../../crates/kit/src/chain/expiry.rs), [`expiry_watch`](../../crates/runtime/src/live/risk/expiry_watch.rs) |
 | Pool reads on one bank | [`FreshReads`](../../crates/kit/src/chain/client.rs), [`pooldesk`](../../crates/runtime/src/live/pooldesk.rs) (`FreshComponentReads`), [`PoolSeat::reading`](../../crates/runtime/src/venue/amm.rs) |
 | Same-slot reactive round trips | [`reactive`](../../crates/core/src/reactive.rs) (spec), [`live::reactive`](../../crates/runtime/src/live/reactive/mod.rs) (`sightings`, `discovery`, `cycle`, `desk`, `outcomes`, `reliability`) |

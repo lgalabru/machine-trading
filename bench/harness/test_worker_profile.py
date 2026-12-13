@@ -9,8 +9,8 @@ from release_version import requires_worker_canary
 
 
 class ProfileTests(unittest.TestCase):
-    def test_canary_version_policy_handles_corrected_version(self):
-        for version in ['0.14.0', '0.17.0', '0.17.1', '17.0.0']:
+    def test_canary_version_policy(self):
+        for version in ['0.14.0', '0.17.0', '0.17.1']:
             self.assertFalse(requires_worker_canary(version))
         for version in ['0.18.0', '0.19.0', '1.0.0']:
             self.assertTrue(requires_worker_canary(version))

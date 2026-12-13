@@ -24,23 +24,23 @@ class ReleaseTests(unittest.TestCase):
                 "package": {"name": name, "org": {"name": org}},
                 "content_hash": task["digest"].removeprefix("sha256:"),
             }})
-        remote = {"tags": ["17.0.0"], "version": "17.0.0", "tasks": tasks}
+        remote = {"tags": ["0.17.0"], "version": "0.17.0", "tasks": tasks}
         with patch.object(release.subprocess, "run") as run:
             run.return_value = SimpleNamespace(stdout=json.dumps(remote))
-            self.assertEqual(release.published(ROOT, "17.0.0"), remote)
+            self.assertEqual(release.published(ROOT, "0.17.0"), remote)
             remote["version"] = "16.0.0"
             run.return_value = SimpleNamespace(stdout=json.dumps(remote))
-            self.assertEqual(release.published(ROOT, "17.0.0"), remote)
+            self.assertEqual(release.published(ROOT, "0.17.0"), remote)
             remote["tags"] = ["0.18.0"]
             run.return_value = SimpleNamespace(stdout=json.dumps(remote))
             self.assertEqual(release.published(ROOT, "0.18.0"), remote)
             with self.assertRaisesRegex(ValueError, "tag missing"):
-                release.published(ROOT, "17.0.0")
-            remote["tags"] = ["17.0.0"]
+                release.published(ROOT, "0.17.0")
+            remote["tags"] = ["0.17.0"]
             remote["tasks"][0]["task_version"]["content_hash"] = "0" * 64
             run.return_value = SimpleNamespace(stdout=json.dumps(remote))
             with self.assertRaisesRegex(ValueError, "digests"):
-                release.published(ROOT, "17.0.0")
+                release.published(ROOT, "0.17.0")
 
     def test_current_release_and_mismatched_metadata(self):
         paths = ["bench/release.toml", "crates/cli/Cargo.toml", "Justfile", "rust-toolchain",

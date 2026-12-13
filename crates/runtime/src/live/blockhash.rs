@@ -26,7 +26,7 @@ use mtx_core::blockhash::{BlockhashLifetime, last_valid_block_height};
 use solana_transaction::Hash;
 
 /// How long a blockhash the plugin told of is used as the newest: well
-/// inside its 150 blocks (about 60 s), so a transaction signed on it still
+/// inside its 150 blocks (about 32 s at ~210 ms slots), so a transaction signed on it still
 /// lands after a few slots in flight.
 pub const FRESH_FOR: Duration = Duration::from_secs(20);
 /// Blocks kept: the 151 a lifetime can reach back to, twice over for forks
