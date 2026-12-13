@@ -26,22 +26,27 @@ research evidence. Neither authorizes live funds or proves a held-out score.
 
 ## The strategy interface
 
-A strategy is a struct that is its own state. It watches the venues it
-trades and fills in the step's orders, which keep the mandate as each line
-is added (`mtx_kit::Strategy`, [`decide`](../../crates/kit/src/decide/mod.rs)):
+A strategy is a struct that is its own state. It names the markets it
+trades, watches them, and fills in the step's orders, which keep the
+mandate as each line is added (`mtx_kit::Strategy`,
+[`decide`](../../crates/kit/src/decide/mod.rs)):
 
 ```rust
 #[derive(Clone, Copy, Default)]
 struct BuyTheDip { start: Price }
 
 impl Strategy for BuyTheDip {
-    type Watch = Perp;                       // the session's main market, by default
-    fn start(&mut self, session: &Session) { self.start = session.start_mark; }
+    type Watch = Perp;
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        let sol = session.perp("phoenix:perp:SOL")?;   // named in the mandate's universe
+        self.start = sol.mark_at_start()?;
+        Ok(sol.id)                                      // where the watch is
+    }
     fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
         if perp.flat() && perp.mark.below(self.start, pct(1)) {
-            orders.target(perp.cap.half());
+            orders.on(perp).target(perp.cap.half());
         } else if perp.long() && perp.mark >= self.start {
-            orders.target(Position::FLAT);
+            orders.on(perp).target(Position::FLAT);
         }
     }
 }
@@ -52,12 +57,22 @@ mtx_kit::export!(BuyTheDip);
   and keeps what `step` leaves; `holds` says what must hold of it and is
   checked after every step. It is a plain `Copy` value, so a session replays
   exactly and a proof of one step ranges over every value of it.
-- **Everything about a venue is watched.** `type Watch` names what the
+- **A strategy names its markets.** The mandate's universe says what may
+  be traded; the strategy says what it trades. `start` finds each market by
+  its id there (`session.market`, or `perp`, `pool`, `reserve`, `book`,
+  which also check its kind), keeps what it needs of the market's
+  `VenueInfo` (symbol, units, cap, starting mark and oracle), and returns
+  where its watch is. A market the session doesn't have is an `Unresolved`
+  error: the host ends the session before its first step, with that reason.
+  Every order names its market too (`orders.on(perp)`). Nothing about a
+  market is implied by the task, so a strategy on several markets reads
+  like one on one; `session.task_market()` is there for strategies meant to
+  run on any task (the starter, the probes).
+- **Everything about a market is watched.** `type Watch` names what the
   strategy reads: a `Perp` (mark, oracle and index, also finer than a tick,
   the book, the account's position, resting orders and cap there), any
   `Venue`, a pool, a lending reserve, a market's traders, or several in a
-  `watches!` struct. With no `watch` method a strategy watches the session's
-  main market. How a kind is read belongs to the kit, not the strategy: a
+  `watches!` struct. How a kind is read belongs to the kit, not the strategy: a
   `Feed` reads through a `Reader`, as many reads as it needs, one depending
   on the last (a pool reads its state, then the tick arrays around its
   price), bounded per step (`READ_CALLS_MAX`, `READ_ACCOUNTS_MAX`), cached,
@@ -111,7 +126,17 @@ Two intermediate shapes were tried and dropped the same day. A pure
 correct but hard to read; and strategies computing their own follow-up reads
 (`resubscribe`, `follow`) put each venue's reading in every strategy that
 used it. The struct-as-state step and kit-owned watches keep the same
-guarantees with less to learn.
+guarantees with less to learn. Its first version still took its market from
+the task: `Session` carried one symbol, starting mark, cap and scale, a
+watch defaulted to the task's market, and `orders.buy` went there. That
+left a strategy unable to say what it traded and a second market nowhere to
+keep its facts, so markets became named and per-market facts moved onto
+each market's `VenueInfo`.
+
+Known gaps: the host reports a mark, oracle and index for the task's own
+perp only; another perp's `Perp` gives its book's mid for all three, and
+funding is read from venue-specific watches. A venue whose perp is not
+Phoenix's needs a host adapter that fills the same `Perp`.
 
 ## Component interface compatibility
 
@@ -956,7 +981,7 @@ read through a bounded, cached reader with each failure named, and each
 watch in `decide::watch` (pools, lending, Phoenix) against `FakeHost` with
 the kit's mainnet fixtures, matching each program's own quote or decoder. `cargo kani -p mtx-kit
 --no-default-features` states the `Orders` cap, reduce-only and target
-promises over every main market and any three lines, and the fractions'
+promises over every market and any three lines, and the fractions'
 rounding; RFD 0009 records which finish and in how long.
 
 Test component traps and resource limits; composed holds and refused resumes;
