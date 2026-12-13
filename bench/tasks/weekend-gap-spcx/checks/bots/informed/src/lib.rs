@@ -63,27 +63,27 @@ impl Watched {
     }
 }
 
-mtx_kit::feeds! {
-    /// What it reads beyond the market: the informed wallets' trader
-    /// accounts and the arenas their live positions are in.
-    pub struct InformedFeeds, sources InformedSources {
+mtx_kit::watches! {
+    /// What it reads: the market, the informed wallets' trader accounts and
+    /// the arenas their live positions are in.
+    pub struct InformedWatch, sources InformedSources {
+        perp: Perp,
         traders: PhoenixAccounts<WALLETS_MAX>,
         trader_index: PhoenixAccounts<ARENA_ACCOUNTS_MAX>,
         trader_buffer: PhoenixAccounts<ARENA_ACCOUNTS_MAX>,
     }
 }
 
-/// The strategy: told the session's latent state.
-#[derive(Default)]
-pub struct Informed;
-
-/// What it carries from step to step.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Following {
+/// The strategy, told the session's latent state, and what it carries from
+/// step to step.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Informed {
     scale: Scale,
     clock: Clock,
     cap: f64,
     process: Process,
+    /// How positions on the market are read; `None` when the session didn't
+    /// tell it what it needs, and it does nothing.
     positions: Option<PerpPositions>,
     watched: [Option<Watched>; WALLETS_MAX],
     start_mid: Option<f64>,
@@ -91,96 +91,108 @@ pub struct Following {
     account: Account,
 }
 
-impl Invariant for Following {
+impl Strategy for Informed {
+    type Watch = InformedWatch;
+
+    fn start(&mut self, session: &Session) {
+        *self = Informed {
+            scale: session.scale,
+            cap: base_units(&session.scale, Position::long(session.limits.cap)),
+            ..Informed::default()
+        };
+        if let Err(why) = self.told(session) {
+            self.positions = None;
+            log(&format!("not trading: {why}"));
+        }
+    }
+
+    fn watch(&self, session: &Session) -> InformedSources {
+        let mut sources = no_sources();
+        if self.positions.is_some() {
+            // `start` read the same metadata and found the arenas in bounds:
+            // a failure here is a bug, not a session to sit out.
+            sources_of(self, session, &mut sources).expect("the arenas `start` checked");
+        }
+        sources
+    }
+
+    fn step(&mut self, now: &Now, watched: &InformedWatch, orders: &mut Orders) {
+        // The main market comes with the host's step: it is always read.
+        let Ok(perp) = watched.perp.value.as_ref() else {
+            return;
+        };
+        if let Some(positions) = self.positions {
+            // A read that fails skips the rest of the step, as it always has.
+            if let Err(why) = self.trade(positions, now.slot, perp, watched, orders) {
+                log(&format!("slot {}: {why}", now.slot));
+            }
+        }
+    }
+
     fn holds(&self) -> bool {
         self.cap >= 0.0 && self.target.abs() <= self.cap && self.account.holds()
     }
 }
 
-impl Strategy for Informed {
-    type State = Following;
-    type Feeds = InformedFeeds;
-
-    fn init(&self, session: &Session) -> (Following, InformedSources) {
-        let mut sources = InformedSources {
-            traders: PhoenixSources::default(),
-            trader_index: PhoenixSources::default(),
-            trader_buffer: PhoenixSources::default(),
-        };
-        let mut following = Following {
-            scale: session.scale,
-            clock: Clock {
-                start_slot: 0,
-                reopen_slot: 0,
-            },
-            cap: base_units(&session.scale, Position::long(session.limits.cap)),
-            process: Process::default(),
-            positions: None,
-            watched: [None; WALLETS_MAX],
-            start_mid: None,
-            target: 0.0,
-            account: Account::default(),
-        };
-        if let Err(why) = watch(session, &mut following, &mut sources) {
-            following.positions = None;
-            log(&format!("not trading: {why}"));
+impl Informed {
+    /// Who to watch, the reopen and the market, from what the session told.
+    fn told(&mut self, session: &Session) -> Result<(), String> {
+        let regime = session
+            .var("MTX_REGIME")
+            .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
+        let told = Told::from_regime(regime)?;
+        let venue = PhoenixVenue::from_json(&session.metadata)?;
+        for (place, authority) in told.wallets.iter().enumerate() {
+            self.watched[place] = Some(Watched {
+                trader: Address(venue.trader_account(authority).to_bytes()),
+                position: None,
+                net_flow: 0.0,
+            });
         }
-        (following, sources)
-    }
-
-    fn decide(
-        &self,
-        following: &Following,
-        market: &Market,
-        feeds: &InformedFeeds,
-        sheet: &mut Sheet,
-    ) -> Following {
-        let mut following = *following;
-        if let Some(positions) = following.positions {
-            // A read that fails skips the rest of the step, as it always has.
-            if let Err(why) = following.step(positions, market, feeds, sheet) {
-                log(&format!("slot {}: {why}", market.clock.slot));
-            }
-        }
-        following
+        // Where the accounts are, checked here so that `watch` can't fail.
+        sources_of(self, session, &mut no_sources())?;
+        self.clock = Clock::from_session(session)?;
+        self.process = told.process();
+        self.positions =
+            Some(PerpPositions::of(&session.metadata, &session.symbol).map_err(|e| e.to_string())?);
+        log(&format!(
+            "watching {} informed wallets, right {:.0}% of the time",
+            told.wallets.len(),
+            told.hit_rate * 100.0
+        ));
+        Ok(())
     }
 }
 
-/// Who to watch, the reopen and the market, from what the session told.
-fn watch(
+/// The main market, and no account yet.
+fn no_sources() -> InformedSources {
+    InformedSources {
+        perp: VenueId::OWN,
+        traders: PhoenixSources::default(),
+        trader_index: PhoenixSources::default(),
+        trader_buffer: PhoenixSources::default(),
+    }
+}
+
+/// Where the watched wallets' trader accounts are, and the arenas their live
+/// positions are in, from the session's metadata.
+fn sources_of(
+    informed: &Informed,
     session: &Session,
-    following: &mut Following,
     sources: &mut InformedSources,
 ) -> Result<(), String> {
-    let regime = session
-        .var("MTX_REGIME")
-        .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
-    let told = Told::from_regime(regime)?;
-    let venue = PhoenixVenue::from_json(&session.metadata)?;
-    for (place, authority) in told.wallets.iter().enumerate() {
-        let trader = Address(venue.trader_account(authority).to_bytes());
-        following.watched[place] = Some(Watched {
-            trader,
-            position: None,
-            net_flow: 0.0,
-        });
-        sources
-            .traders
-            .set(place, Some(trader))
-            .map_err(|e| e.to_string())?;
+    for (place, watched) in informed.watched.iter().enumerate() {
+        if let Some(watched) = watched {
+            sources
+                .traders
+                .set(place, Some(watched.trader))
+                .map_err(|e| e.to_string())?;
+        }
     }
+    let venue = PhoenixVenue::from_json(&session.metadata)?;
     let keys = &venue.exchange().keys;
     set_all(&mut sources.trader_index, &keys.global_trader_index)?;
     set_all(&mut sources.trader_buffer, &keys.active_trader_buffer)?;
-    following.clock = Clock::from_session(session)?;
-    following.process = told.process();
-    following.positions =
-        Some(PerpPositions::of(&session.metadata, &session.symbol).map_err(|e| e.to_string())?);
-    log(&format!(
-        "watching {} informed wallets, right {:.0}% of the time",
-        told.wallets.len(),
-        told.hit_rate * 100.0
-    ));
     Ok(())
 }
 
@@ -213,34 +225,31 @@ fn accounts<const N: usize>(
         .collect()
 }
 
-impl Following {
-    fn step(
+impl Informed {
+    fn trade(
         &mut self,
         positions: PerpPositions,
-        market: &Market,
-        feeds: &InformedFeeds,
-        sheet: &mut Sheet,
+        slot: u64,
+        perp: &Perp,
+        watched: &InformedWatch,
+        orders: &mut Orders,
     ) -> Result<(), String> {
         let scale = self.scale;
-        let (Some(bid), Some(ask)) = (market.prices.best_bid, market.prices.best_ask) else {
+        let (Some(bid), Some(ask)) = (perp.best_bid, perp.best_ask) else {
             return Ok(());
         };
         let (bid, ask) = (scale.price(bid), scale.price(ask));
         assert!(bid > 0.0 && ask >= bid);
         let mid = 0.5 * (bid + ask);
         let start_mid = *self.start_mid.get_or_insert(mid);
-        let held = base_units(&scale, market.account.position);
-        if self
-            .account
-            .step(usd(&scale, market.prices.mark_precise), held)
-        {
-            trade_toward(sheet, &scale, held, 0.0, mid);
+        let held = base_units(&scale, perp.position);
+        if self.account.step(usd(&scale, perp.mark_fine), held) {
+            trade_toward(orders, &scale, held, 0.0, mid);
             return Ok(());
         }
-        let slot = market.clock.slot;
         let phase = self.clock.phase(slot);
         if phase != Phase::Hold {
-            self.read(positions, feeds)?;
+            self.read(positions, watched)?;
         }
         if phase == Phase::Entry {
             let votes: Vec<f64> = self.watched.iter().flatten().map(Watched::vote).collect();
@@ -251,13 +260,13 @@ impl Following {
             self.target = position_for(expected, self.cap);
         }
         assert!(self.target.abs() <= self.cap);
-        trade_toward(sheet, &scale, held, self.target, mid);
+        trade_toward(orders, &scale, held, self.target, mid);
         Ok(())
     }
 
     /// Read every watched wallet's position, and add what it traded since
     /// the last read to its net flow.
-    fn read(&mut self, positions: PerpPositions, feeds: &InformedFeeds) -> Result<(), String> {
+    fn read(&mut self, positions: PerpPositions, feeds: &InformedWatch) -> Result<(), String> {
         let traders = accounts(&feeds.traders)?;
         let index: Vec<&[u8]> = arena(&feeds.trader_index)?;
         let buffer: Vec<&[u8]> = arena(&feeds.trader_buffer)?;
