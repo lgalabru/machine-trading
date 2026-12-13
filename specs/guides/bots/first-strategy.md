@@ -84,22 +84,27 @@ use mtx_kit::prelude::*;
 struct Printer;
 
 impl Strategy for Printer {
-    // What it watches: the session's main market, a perp.
+    // What it watches: one perp.
     type Watch = Perp;
 
-    /// Once, before the first step: what doesn't change in the session.
-    fn start(&mut self, session: &Session) {
-        let scale = session.scale;
+    /// Once, before the first step: which market it watches, and what
+    /// doesn't change in the session.
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        // The task's own market: the printer runs on any task, to show what
+        // it is. A strategy written for one market names it instead
+        // (`session.perp("phoenix:perp:SPCX")?`).
+        let perp = session.task_market();
         println!(
             "{} for {} steps, from slot {} to {}",
-            session.symbol, session.steps, session.start_slot, session.end_slot
+            perp.symbol, session.steps, session.start_slot, session.end_slot
         );
         println!(
             "the mark starts at {}; I may hold up to {} {} either way",
-            scale.show_price(session.start_mark),
-            scale.show(session.limits.cap),
-            session.symbol
+            perp.show_price(perp.mark_at_start()?),
+            perp.show(perp.cap),
+            perp.symbol
         );
+        Ok(perp.id)
     }
 
     /// Every step: what it watches, as it is now, and empty orders.
@@ -123,8 +128,13 @@ mtx_kit::export!(Printer);
 A strategy is a struct, and the struct is its **state**: what it carries
 from one step to the next. It is `Copy`, a plain value the grader keeps
 between steps; this one carries nothing. `type Watch` says what it reads at
-every step: here a `Perp`, the session's main market. `start` runs once,
-with the `Session`: what doesn't change. `step` runs at every step, with
+every step: here a `Perp`, a perpetual future. `start` runs once, with the
+`Session`: what doesn't change. It says which market the strategy watches,
+and returns it: the printer takes the task's own (`session.task_market()`),
+because it is meant to run on any task, and the market's `VenueInfo` gives
+its symbol, starting mark and cap. `start` returns a `Result`: a market the
+session doesn't have refuses the session before its first step, and the `?`
+on `mark_at_start()` passes that on. `step` runs at every step, with
 `Now` (where the session is, and what became of the last orders), the `Perp`
 as it is then, and empty `Orders`. It can't fail, and it can't reach out to
 the chain: everything it decides from is in its arguments. `end`, which this
@@ -197,17 +207,24 @@ struct BuyTheDip {
 impl Strategy for BuyTheDip {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) {
-        self.start = session.start_mark;
+    // Which perp: the tutorial's, named as the mandate's universe writes
+    // it. A session without it is refused before the first step.
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        let spcx = session.perp("phoenix:perp:SPCX")?;
+        self.start = spcx.mark_at_start()?;
+        Ok(spcx.id)
     }
 
     fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
         if perp.flat() && perp.mark.below(self.start, pct(1)) {
-            log(&format!("mark {}, 1% under the start: buying", perp.show_price(perp.mark)));
-            orders.target(perp.cap.half());
+            log(&format!(
+                "mark {}, 1% under the start: buying",
+                perp.show_price(perp.mark)
+            ));
+            orders.on(perp).target(perp.cap.half());
         } else if perp.long() && perp.mark >= self.start {
             log("back to the start: selling");
-            orders.target(Position::FLAT);
+            orders.on(perp).target(Position::FLAT);
         }
     }
 }
@@ -215,15 +232,21 @@ impl Strategy for BuyTheDip {
 mtx_kit::export!(BuyTheDip);
 ```
 
-The strategy's state is its one field: the starting mark, in ticks, set
-once in `start` and kept by the grader from step to step. The dip is 1%,
+This one is written for one market, so it names it: `session.perp("phoenix:perp:SPCX")`
+finds SPCX's perp in the mandate's universe, the list of what the session
+may trade, and checks it is a perp. On a task without it, the `?` refuses the
+session before its first step, rather than letting a dip buyer for SPCX
+trade something else. The strategy's state is its one field: SPCX's
+starting mark, in ticks, set once in `start` and kept by the grader from
+step to step. The dip is 1%,
 `pct(1)` (100 basis points), and `perp.mark.below(self.start, pct(1))` asks
 whether the mark is at least 1% under the start, with the threshold rounded
 toward the start: the rounding never makes the strategy buy sooner than it
 says.
 
-It doesn't send orders. `orders.target(perp.cap.half())` says where it wants
-to be, and the orders turn that into a market order, cut to the cap as it is
+It doesn't send orders. `orders.on(perp).target(perp.cap.half())` says
+where it wants to be on that perp (every order names its market), and the
+orders turn that into a market order, cut to the cap as it is
 added: what it returns is what will be sent. A plain `target` trades it all
 in one order, at no worse than 2% from the mark; `target_with` takes a
 `Pace` to spread it out. If the cap leaves no room, the line is refused,

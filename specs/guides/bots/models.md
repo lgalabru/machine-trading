@@ -159,10 +159,12 @@ impl Default for Model {
 impl Strategy for Model {
     type Watch = Perp;
 
-    fn start(&mut self, _session: &Session) {
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
         TREES.get_or_init(|| {
             Trees::from_bytes(include_bytes!("../model.bin")).expect("model.bin is checked when it is exported")
         });
+        // The perp it was trained for, as the mandate's universe names it.
+        Ok(session.perp("phoenix:perp:SPCX")?.id)
     }
 
     fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
@@ -176,10 +178,10 @@ impl Strategy for Model {
         let Some(trees) = TREES.get() else { return };
         match trees.predict(&[momentum, stretch]) {
             Ok(prediction) if prediction > 0.0 => {
-                orders.target(perp.cap);
+                orders.on(perp).target(perp.cap);
             }
             Ok(_) => {
-                orders.target(Position::FLAT);
+                orders.on(perp).target(Position::FLAT);
             }
             Err(why) => log(&format!("no prediction: {why}")),
         }
