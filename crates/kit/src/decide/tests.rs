@@ -834,6 +834,7 @@ fn a_scan_source_holds_at_most_its_filters() {
 
 crate::feeds! {
     struct Many, sources ManySources {
+        /// The tick arrays, by place.
         arrays: Accounts<Flag, 4>,
         held: Holdings,
     }

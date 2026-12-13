@@ -728,19 +728,19 @@ macro_rules! feeds {
     (
         $(#[$meta:meta])*
         $vis:vis struct $name:ident, sources $sources:ident {
-            $($field:ident : $kind:ty),* $(,)?
+            $($(#[doc = $doc:expr])* $field:ident : $kind:ty),* $(,)?
         }
     ) => {
         $(#[$meta])*
         #[derive(Debug, Clone, PartialEq)]
         $vis struct $name {
-            $(pub $field: $crate::decide::Reading<$kind>,)*
+            $($(#[doc = $doc])* pub $field: $crate::decide::Reading<$kind>,)*
         }
 
         /// Where each of the feeds comes from.
         #[derive(Debug, Clone, Copy, PartialEq)]
         $vis struct $sources {
-            $(pub $field: <$kind as $crate::decide::Feed>::Source,)*
+            $($(#[doc = $doc])* pub $field: <$kind as $crate::decide::Feed>::Source,)*
         }
 
         const _: () = assert!(
