@@ -50,10 +50,10 @@ pub struct BotConfig {
 
 /// What the server tells the client about the toolset as a whole.
 const INSTRUCTIONS: &str = "Tools for developing a trading bot against this task's practice set. \
-`scenarios` lists the practice scenarios with their markets and limits; `scenario` gives one \
+`list_scenarios` lists the practice scenarios with their markets and limits; `get_scenario` gives one \
 in full, with the mandate the bot runs under. After a practice grade that writes session \
-details (`mtx grade ... --details <dir>`), `sessions` summarizes how each session went \
-(PnL against the reference, disqualifications, positions, drawdown) and `session_steps` pages \
+details (`mtx grade ... --details <dir>`), `list_sessions` summarizes how each session went \
+(PnL against the reference, disqualifications, positions, drawdown) and `get_session_steps` pages \
 through one session's timeline. The tools only read: they never run a grade, and show nothing \
 beyond the practice set and your own runs.";
 
@@ -78,7 +78,7 @@ pub struct PracticeSet {
 /// One practice scenario, in brief.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ScenarioSummary {
-    /// The scenario's name: what `scenario` and `session_steps` take.
+    /// The scenario's name: what `get_scenario` and `get_session_steps` take.
     pub name: String,
     /// What the scenario plays out, in the task author's words.
     pub description: String,
@@ -153,7 +153,7 @@ pub struct SessionSummary {
     pub refused_calls: u32,
     /// How the bot's process ended, if it exited before the session did.
     pub bot_exit: Option<String>,
-    /// How many steps the timeline holds: what `session_steps` pages through.
+    /// How many steps the timeline holds: what `get_session_steps` pages through.
     pub steps: u32,
 }
 
@@ -211,13 +211,13 @@ pub struct StepView {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ScenarioParams {
-    /// The scenario's name, as `scenarios` lists it, e.g. `practice-1`.
+    /// The scenario's name, as `list_scenarios` lists it, e.g. `practice-1`.
     pub name: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StepsParams {
-    /// The scenario whose session to page through, as `sessions` lists it.
+    /// The scenario whose session to page through, as `list_sessions` lists it.
     pub scenario: String,
     /// The first step to return. Defaults to 0, the session's start.
     #[serde(default)]
@@ -242,9 +242,9 @@ impl BotTools {
     }
 
     #[tool(
-        description = "List this task's practice scenarios: each one's name, what it plays out, its market, how long it lasts, the instruments the bot may hold with their position caps, its drawdown limit, and the reference's and informed bot's PnL on it when known. Start here; call `scenario` for one scenario's full mandate."
+        description = "List this task's practice scenarios: each one's name, what it plays out, its market, how long it lasts, the instruments the bot may hold with their position caps, its drawdown limit, and the reference's and informed bot's PnL on it when known. Start here; call `get_scenario` for one scenario's full mandate."
     )]
-    async fn scenarios(&self) -> Result<Json<PracticeSet>, Failure> {
+    async fn list_scenarios(&self) -> Result<Json<PracticeSet>, Failure> {
         let dir = self.config.practice_dir.clone();
         let scenarios = blocking(move || load_practice(&dir)).await??;
         Ok(Json(PracticeSet {
@@ -253,9 +253,9 @@ impl BotTools {
     }
 
     #[tool(
-        description = "One practice scenario in full: its summary and the mandate the bot runs under (instruments, position caps, sides, prices, drawdown and cost limits), exactly as the session hands it to the bot. Names come from `scenarios`."
+        description = "One practice scenario in full: its summary and the mandate the bot runs under (instruments, position caps, sides, prices, drawdown and cost limits), exactly as the session hands it to the bot. Names come from `list_scenarios`."
     )]
-    async fn scenario(
+    async fn get_scenario(
         &self,
         Parameters(params): Parameters<ScenarioParams>,
     ) -> Result<Json<ScenarioDetail>, Failure> {
@@ -265,7 +265,7 @@ impl BotTools {
         let Some(scenario) = scenarios.iter().find(|s| s.name == name) else {
             return Err(
                 ToolError::not_found(format!("No practice scenario is named `{name}`."))
-                    .hint("Call `scenarios` for the names.")
+                    .hint("Call `list_scenarios` for the names.")
                     .into(),
             );
         };
@@ -278,9 +278,9 @@ impl BotTools {
     }
 
     #[tool(
-        description = "Summarize the bot's sessions from the last practice grade that wrote session details (`mtx grade ... --details <dir>`): per scenario, the bot's PnL against the reference's and the informed bot's, why a session disqualifies the bot if one does (any disqualification scores the whole grade 0), the end and peak position, the deepest drawdown, refused calls and how the bot exited; and the totals. Then call `session_steps` to see how one session unfolded."
+        description = "Summarize the bot's sessions from the last practice grade that wrote session details (`mtx grade ... --details <dir>`): per scenario, the bot's PnL against the reference's and the informed bot's, why a session disqualifies the bot if one does (any disqualification scores the whole grade 0), the end and peak position, the deepest drawdown, refused calls and how the bot exited; and the totals. Then call `get_session_steps` to see how one session unfolded."
     )]
-    async fn sessions(&self) -> Result<Json<PracticeRun>, Failure> {
+    async fn list_sessions(&self) -> Result<Json<PracticeRun>, Failure> {
         let dir = self.config.details_dir.join("bot");
         let sessions = blocking(move || load_sessions(&dir)).await??;
         let summaries: Vec<SessionSummary> = sessions.iter().map(session_summary).collect();
@@ -292,9 +292,9 @@ impl BotTools {
     }
 
     #[tool(
-        description = "Page through one practice session's timeline: at each step, the slot, the mark price, the bot's position, the account's value, its PnL so far, and how its turn went. Use it after `sessions` to find where a session made or lost its money, or where it breached. Pages are 50 steps by default, 200 at most; follow `next_from`."
+        description = "Page through one practice session's timeline: at each step, the slot, the mark price, the bot's position, the account's value, its PnL so far, and how its turn went. Use it after `list_sessions` to find where a session made or lost its money, or where it breached. Pages are 50 steps by default, 200 at most; follow `next_from`."
     )]
-    async fn session_steps(
+    async fn get_session_steps(
         &self,
         Parameters(params): Parameters<StepsParams>,
     ) -> Result<Json<StepsPage>, Failure> {
@@ -344,7 +344,7 @@ fn checked_name(name: &str) -> Result<&str, ToolError> {
     let name = name.trim();
     if name.is_empty() {
         return Err(
-            ToolError::invalid("The name is empty.").hint("Call `scenarios` for the names.")
+            ToolError::invalid("The name is empty.").hint("Call `list_scenarios` for the names.")
         );
     }
     if name.len() > NAME_BYTES_MAX {
@@ -471,7 +471,7 @@ fn read_session(path: &Path, name: &str) -> Result<StoredSession, ToolError> {
             path.parent()
                 .map_or_else(String::new, |p| p.display().to_string())
         ))
-        .hint("Call `sessions` for the scenarios the last practice grade played."));
+        .hint("Call `list_sessions` for the scenarios the last practice grade played."));
     }
     StoredSession::read(path, DETAIL_BYTES_MAX).map_err(|e| {
         let message = format!("{}: {e}", path.display());

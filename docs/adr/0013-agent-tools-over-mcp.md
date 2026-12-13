@@ -52,6 +52,10 @@ not attempted here: MCP cannot enforce a loop.
 
 ### Conventions every tool follows
 
+- **Named verb then noun.** `list_` returns many items, `get_` one, `create_`
+  writes; any other verb must say what it does as plainly. The verb comes
+  first because it is what a model chooses a tool by; clients already
+  prefix the server's name, which groups a toolset's tools.
 - **Typed both ways.** Arguments derive `JsonSchema` and `Deserialize`;
   results derive `JsonSchema` and `Serialize` and return as `Json<T>`, so
   clients get an output schema and structured content. Closed sets are enums.
@@ -90,17 +94,17 @@ measured: such runs are a separate track, never mixed into a model's headline.
 ## End-to-end flow
 
 **Author:** Claude Code starts `mtx mcp` (author is the default in a host
-build) → `task_new` interviews the author through up to three forms →
-the CLI's port validates and scaffolds `bench/tasks/<name>` → `task_status`
-returns the checklist with the next step → `task_guide` returns its procedure.
+build) → `create_task` interviews the author through up to three forms →
+the CLI's port validates and scaffolds `bench/tasks/<name>` → `get_task_status`
+returns the checklist with the next step → `get_step_guide` returns its procedure.
 
 **Bot:** the client starts `mtx mcp --tools bot` with the practice directory
 and a details directory (`--practice`, `--details`, or `MTX_PRACTICE_DIR` and
 `MTX_PRACTICE_DETAILS`) → the agent grades practice with `--details` pointing
 there, so the grader writes one detail file per session → the agent calls
-`scenarios` and `scenario` for the set and its mandates, `sessions` for the
+`list_scenarios` and `get_scenario` for the set and its mandates, `list_sessions` for the
 run's outcomes (PnL, the reference's, disqualification, positions, drawdown,
-refused calls), and `session_steps` to page through one session's timeline.
+refused calls), and `get_session_steps` to page through one session's timeline.
 `mtx-practice` does not pass `--details` yet: see the gaps below.
 
 ## Dependencies and extension boundaries

@@ -19,7 +19,7 @@ pub const SCENARIOS_MAX: usize = 256;
 /// a wide margin for multi-market sessions.
 pub const DETAIL_BYTES_MAX: u64 = 64 * 1024 * 1024;
 
-/// The most steps one `session_steps` page returns. A step is about 200
+/// The most steps one `get_session_steps` page returns. A step is about 200
 /// bytes of JSON, so a full page stays near 40 KB of a model's context.
 pub const STEPS_PER_PAGE_MAX: u32 = 200;
 

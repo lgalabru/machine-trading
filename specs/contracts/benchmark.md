@@ -12,7 +12,7 @@
 
 `guide_for(TaskStep)` is exhaustive. The CLI accepts dotted names such as
 `mtx task guide implementation.reference-strategy`. CLI help enumerates them.
-MCP `task_guide` accepts `{"step":{"phase":"implementation","step":"reference-strategy"}}`.
+MCP `get_step_guide` accepts `{"step":{"phase":"implementation","step":"reference-strategy"}}`.
 Status `id` fields use the same phase/step object; gate IDs use dotted names.
 Unknown steps and phase/step mismatches are rejected. These replace the old
 flat names; `anchor`, `anchors`, `verify` and `deployment` are not aliases.

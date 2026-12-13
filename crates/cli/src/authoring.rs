@@ -190,7 +190,7 @@ impl TaskSpec {
                     "`name` is `{name}`: it must be lowercase words joined by hyphens, the skill then the instrument, as in `funding-squeeze-spcx`."
                 ));
             } else if root.join("bench/tasks").join(name).exists() {
-                out.push(format!("`name` is `{name}`, but bench/tasks/{name} already exists: pick another, or run task_status on it."));
+                out.push(format!("`name` is `{name}`, but bench/tasks/{name} already exists: pick another, or run get_task_status on it."));
             } else if tasks::load(root).is_ok_and(|ts| {
                 ts.iter()
                     .any(|t| t.reference.package == format!("mtx-bot-{}", family_of(name)))
@@ -1107,7 +1107,7 @@ pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
     if !dir.join("task.toml").is_file() {
         let known = list(root).into_iter().map(|t| t.name).collect::<Vec<_>>();
         bail!(
-            "no task `{task}` in bench/tasks (tasks: {}). Create one with task_new.",
+            "no task `{task}` in bench/tasks (tasks: {}). Create one with create_task.",
             known.join(", ")
         );
     }

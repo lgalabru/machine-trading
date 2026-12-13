@@ -293,7 +293,7 @@ async fn the_interview_asks_three_forms_then_scaffolds() {
     let author = Author::new(true, vec![basics("shocks"), skill(), mandate()]);
     let asked = author.asked.clone();
     let (client, fake) = connect(author).await;
-    let result = ok(call(&client, "task_new", json!({})).await);
+    let result = ok(call(&client, "create_task", json!({})).await);
     assert_eq!(result["outcome"], "created");
     assert_eq!(result["scaffolded"]["task"], "funding-squeeze-spcx");
     assert_eq!(result["status"]["next"]["id"], "reference");
@@ -320,7 +320,7 @@ async fn only_the_forms_with_missing_answers_are_asked() {
         "name": "funding-squeeze-spcx", "title": "t", "summary": "s", "base": "shocks",
         "thesis": "th", "wins": "w", "loses": "l", "regimes": "r",
     });
-    let result = ok(call(&client, "task_new", arguments).await);
+    let result = ok(call(&client, "create_task", arguments).await);
     assert_eq!(result["outcome"], "created");
     assert_eq!(asked.lock().unwrap().len(), 1, "only the mandate form");
     client.cancel().await.unwrap();
@@ -329,7 +329,7 @@ async fn only_the_forms_with_missing_answers_are_asked() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_declined_form_stops_the_interview_and_writes_nothing() {
     let (client, fake) = connect(Author::new(true, vec![basics("shocks"), Reply::Decline])).await;
-    let result = ok(call(&client, "task_new", json!({})).await);
+    let result = ok(call(&client, "create_task", json!({})).await);
     assert_eq!(result["outcome"], "cancelled");
     assert!(fake.scaffolded.lock().unwrap().is_empty());
     client.cancel().await.unwrap();
@@ -338,7 +338,7 @@ async fn a_declined_form_stops_the_interview_and_writes_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_outside_its_set_is_a_tool_error() {
     let (client, fake) = connect(Author::new(true, vec![basics("momentum")])).await;
-    let result = call(&client, "task_new", json!({})).await;
+    let result = call(&client, "create_task", json!({})).await;
     assert_eq!(result.is_error, Some(true));
     let body = result.structured_content.unwrap();
     assert_eq!(body["kind"], "invalid_argument");
@@ -352,7 +352,7 @@ async fn without_forms_the_open_questions_come_back_for_the_agent_to_ask() {
     let (client, fake) = connect(Author::new(false, vec![])).await;
     let result = ok(call(
         &client,
-        "task_new",
+        "create_task",
         json!({ "name": "funding-squeeze-spcx" }),
     )
     .await);
@@ -378,14 +378,19 @@ async fn status_guide_and_list_are_typed() {
     names.sort_unstable();
     assert_eq!(
         names,
-        ["task_guide", "task_list", "task_new", "task_status"]
+        [
+            "create_task",
+            "get_step_guide",
+            "get_task_status",
+            "list_tasks"
+        ]
     );
     for tool in &tools {
         let output = tool.output_schema.as_ref().expect("an output schema");
         assert_eq!(output.get("type"), Some(&json!("object")), "{}", tool.name);
     }
     // The step type's schema reaches the client: the guide takes only real steps.
-    let guide = tools.iter().find(|t| t.name == "task_guide").unwrap();
+    let guide = tools.iter().find(|t| t.name == "get_step_guide").unwrap();
     assert!(
         serde_json::to_string(&*guide.input_schema)
             .unwrap()
@@ -394,19 +399,19 @@ async fn status_guide_and_list_are_typed() {
 
     let status = ok(call(
         &client,
-        "task_status",
+        "get_task_status",
         json!({ "task": "funding-squeeze-spcx" }),
     )
     .await);
     assert_eq!(status["steps"][0]["state"], "done");
-    let guide = ok(call(&client, "task_guide", json!({ "step": "reference" })).await);
+    let guide = ok(call(&client, "get_step_guide", json!({ "step": "reference" })).await);
     assert_eq!(guide["guide"], "Write the reference bot.");
-    let list = ok(call(&client, "task_list", json!({})).await);
+    let list = ok(call(&client, "list_tasks", json!({})).await);
     assert_eq!(list["tasks"][0]["family"], "funding-squeeze");
 
-    let unknown = call(&client, "task_status", json!({ "task": "nope" })).await;
+    let unknown = call(&client, "get_task_status", json!({ "task": "nope" })).await;
     assert_eq!(unknown.structured_content.unwrap()["kind"], "not_found");
-    let path = call(&client, "task_status", json!({ "task": "../etc" })).await;
+    let path = call(&client, "get_task_status", json!({ "task": "../etc" })).await;
     assert_eq!(path.structured_content.unwrap()["kind"], "invalid_argument");
     client.cancel().await.unwrap();
 }
@@ -416,7 +421,7 @@ async fn a_step_that_does_not_exist_is_refused_naming_the_real_ones() {
     let (client, _fake) = connect(Author::new(false, vec![])).await;
     // An argument outside the schema comes back to the model as a visible
     // tool error that names what it takes, so it can correct the call.
-    let result = call(&client, "task_guide", json!({ "step": "publish" })).await;
+    let result = call(&client, "get_step_guide", json!({ "step": "publish" })).await;
     assert_eq!(result.is_error, Some(true));
     let text = &result.content[0].as_text().expect("a message").text;
     assert!(

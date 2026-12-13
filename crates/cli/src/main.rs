@@ -166,10 +166,10 @@ enum Command {
         ladder_parallel: usize,
     },
     /// Serve mtx's tools for coding agents over MCP (stdio). `author`
-    /// (the default where tasks can be authored): task_new (an interview
-    /// with forms), task_status, task_guide, task_list. `bot`: a task's
+    /// (the default where tasks can be authored): create_task (an interview
+    /// with forms), get_task_status, get_step_guide, list_tasks. `bot`: a task's
     /// practice scenarios and mandates, and what practice runs' sessions did
-    /// (scenarios, scenario, sessions, session_steps).
+    /// (list_scenarios, get_scenario, list_sessions, get_session_steps).
     Mcp {
         /// Which tools to serve.
         #[arg(long, value_enum, default_value_t = mcp::Toolset::default())]
@@ -400,7 +400,7 @@ enum Command {
         /// The grade's report (`mtx grade --report`).
         report: PathBuf,
         /// The grade's detail files (`mtx grade --details`; default:
-        /// `sessions` beside the report, as the verifier writes them).
+        /// `list_sessions` beside the report, as the verifier writes them).
         #[arg(long)]
         details: Option<PathBuf>,
         /// Write the new report here.
@@ -2446,7 +2446,7 @@ fn set_anchors(scenarios: &mut [Scenario], path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Write the anchors `scenarios` carry into the anchors file at `path`
+/// Write the anchors `list_scenarios` carry into the anchors file at `path`
 /// (see [`set_anchors`]), keeping what it holds for any anchor they don't.
 #[cfg(feature = "generate")]
 fn save_anchors<'a>(path: &Path, scenarios: impl Iterator<Item = &'a Scenario>) -> Result<()> {

@@ -151,7 +151,7 @@ mod author {
             {
                 return Err(
                     ToolError::not_found(format!("No task `{task}` is in bench/tasks."))
-                        .hint("Call `task_list` for the tasks, or `task_new` to create one."),
+                        .hint("Call `list_tasks` for the tasks, or `create_task` to create one."),
                 );
             }
             let steps = authoring::status(&self.root, task)

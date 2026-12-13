@@ -87,7 +87,12 @@ async fn every_tool_publishes_typed_arguments_and_an_object_result() {
     names.sort_unstable();
     assert_eq!(
         names,
-        ["scenario", "scenarios", "session_steps", "sessions"]
+        [
+            "get_scenario",
+            "get_session_steps",
+            "list_scenarios",
+            "list_sessions"
+        ]
     );
     for tool in &tools {
         let output = tool
@@ -106,7 +111,10 @@ async fn every_tool_publishes_typed_arguments_and_an_object_result() {
             tool.name
         );
     }
-    let steps = tools.iter().find(|t| t.name == "session_steps").unwrap();
+    let steps = tools
+        .iter()
+        .find(|t| t.name == "get_session_steps")
+        .unwrap();
     let properties = &steps.input_schema["properties"];
     // Doc comments become the schema's descriptions.
     assert!(
@@ -127,7 +135,7 @@ async fn every_tool_publishes_typed_arguments_and_an_object_result() {
 #[tokio::test]
 async fn scenarios_lists_the_practice_set_with_its_limits() {
     let client = real().await;
-    let set = ok(call(&client, "scenarios", json!({})).await);
+    let set = ok(call(&client, "list_scenarios", json!({})).await);
     let scenarios = set["scenarios"].as_array().unwrap();
     let files = std::fs::read_dir(practice_dir()).unwrap().count();
     assert_eq!(scenarios.len(), files);
@@ -151,9 +159,9 @@ async fn scenarios_lists_the_practice_set_with_its_limits() {
 #[tokio::test]
 async fn scenario_gives_the_mandate_as_the_bot_receives_it() {
     let client = real().await;
-    let set = ok(call(&client, "scenarios", json!({})).await);
+    let set = ok(call(&client, "list_scenarios", json!({})).await);
     let name = set["scenarios"][0]["name"].as_str().unwrap().to_string();
-    let detail = ok(call(&client, "scenario", json!({ "name": name })).await);
+    let detail = ok(call(&client, "get_scenario", json!({ "name": name })).await);
     assert_eq!(detail["name"], name.as_str());
     let mandate = &detail["mandate"];
     assert!(mandate["universe"].is_array());
@@ -166,10 +174,17 @@ async fn scenario_gives_the_mandate_as_the_bot_receives_it() {
 #[tokio::test]
 async fn scenario_refuses_unknown_names_and_paths() {
     let client = real().await;
-    let unknown = failed(call(&client, "scenario", json!({ "name": "no-such-scenario" })).await);
+    let unknown = failed(
+        call(
+            &client,
+            "get_scenario",
+            json!({ "name": "no-such-scenario" }),
+        )
+        .await,
+    );
     assert_eq!(unknown["kind"], "not_found");
-    assert!(unknown["hint"].as_str().unwrap().contains("scenarios"));
-    let path = failed(call(&client, "scenario", json!({ "name": "../../secret" })).await);
+    assert!(unknown["hint"].as_str().unwrap().contains("list_scenarios"));
+    let path = failed(call(&client, "get_scenario", json!({ "name": "../../secret" })).await);
     assert_eq!(path["kind"], "invalid_argument");
     client.cancel().await.unwrap();
 }
@@ -177,7 +192,7 @@ async fn scenario_refuses_unknown_names_and_paths() {
 #[tokio::test]
 async fn sessions_reports_outcomes_and_disqualifications_by_the_grades_rule() {
     let client = real().await;
-    let run = ok(call(&client, "sessions", json!({})).await);
+    let run = ok(call(&client, "list_sessions", json!({})).await);
     let sessions = run["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 2);
     let calm = &sessions[0];
@@ -212,10 +227,10 @@ async fn without_a_practice_run_the_tools_say_how_to_get_one() {
         details_dir: empty.join("details"),
     })
     .await;
-    let sessions = failed(call(&client, "sessions", json!({})).await);
+    let sessions = failed(call(&client, "list_sessions", json!({})).await);
     assert_eq!(sessions["kind"], "not_available");
     assert!(sessions["hint"].as_str().unwrap().contains("--details"));
-    let scenarios = failed(call(&client, "scenarios", json!({})).await);
+    let scenarios = failed(call(&client, "list_scenarios", json!({})).await);
     assert_eq!(scenarios["kind"], "not_available");
     client.cancel().await.unwrap();
 }
@@ -223,7 +238,7 @@ async fn without_a_practice_run_the_tools_say_how_to_get_one() {
 #[tokio::test]
 async fn session_steps_pages_through_a_timeline() {
     let client = real().await;
-    let first = ok(call(&client, "session_steps", json!({ "scenario": "calm" })).await);
+    let first = ok(call(&client, "get_session_steps", json!({ "scenario": "calm" })).await);
     assert_eq!(first["total_steps"], 120);
     assert_eq!(first["from"], 0);
     assert_eq!(first["steps"].as_array().unwrap().len(), 50);
@@ -232,7 +247,7 @@ async fn session_steps_pages_through_a_timeline() {
 
     let last = ok(call(
         &client,
-        "session_steps",
+        "get_session_steps",
         json!({ "scenario": "calm", "from": 100, "limit": 200 }),
     )
     .await);
@@ -245,7 +260,7 @@ async fn session_steps_pages_through_a_timeline() {
 
     let end = ok(call(
         &client,
-        "session_steps",
+        "get_session_steps",
         json!({ "scenario": "calm", "from": 120 }),
     )
     .await);
@@ -260,7 +275,7 @@ async fn session_steps_refuses_what_it_cannot_page() {
         let error = failed(
             call(
                 &client,
-                "session_steps",
+                "get_session_steps",
                 json!({ "scenario": "calm", "limit": limit }),
             )
             .await,
@@ -271,15 +286,22 @@ async fn session_steps_refuses_what_it_cannot_page() {
     let past = failed(
         call(
             &client,
-            "session_steps",
+            "get_session_steps",
             json!({ "scenario": "calm", "from": 121 }),
         )
         .await,
     );
     assert_eq!(past["kind"], "invalid_argument");
-    let missing = failed(call(&client, "session_steps", json!({ "scenario": "volatile" })).await);
+    let missing = failed(
+        call(
+            &client,
+            "get_session_steps",
+            json!({ "scenario": "volatile" }),
+        )
+        .await,
+    );
     assert_eq!(missing["kind"], "not_found");
-    assert!(missing["hint"].as_str().unwrap().contains("sessions"));
+    assert!(missing["hint"].as_str().unwrap().contains("list_sessions"));
     client.cancel().await.unwrap();
 }
 
@@ -293,7 +315,7 @@ async fn a_malformed_detail_file_is_unreadable_not_a_crash() {
         details_dir: dir.clone(),
     })
     .await;
-    let error = failed(call(&client, "sessions", json!({})).await);
+    let error = failed(call(&client, "list_sessions", json!({})).await);
     assert_eq!(error["kind"], "unreadable");
     assert!(
         error["message"]

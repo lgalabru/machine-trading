@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn a_tool_error_is_a_visible_typed_result_not_a_protocol_error() {
-        let error = ToolError::not_found("no scenario `x`").hint("Call `scenarios`.");
+        let error = ToolError::not_found("no scenario `x`").hint("Call `list_scenarios`.");
         let Ok(CallToolResponse::Complete(result)) = error.into_call_tool_result() else {
             panic!("a tool error is a complete tool result");
         };
@@ -139,7 +139,7 @@ mod tests {
         let body = result.structured_content.expect("a typed body");
         assert_eq!(body["kind"], "not_found");
         assert_eq!(body["message"], "no scenario `x`");
-        assert_eq!(body["hint"], "Call `scenarios`.");
+        assert_eq!(body["hint"], "Call `list_scenarios`.");
         // Clients without structured content read the same body as text.
         let text = &result.content[0].as_text().expect("text").text;
         assert!(text.contains("not_found"));

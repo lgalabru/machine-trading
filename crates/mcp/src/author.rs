@@ -30,10 +30,10 @@ use crate::{
 
 /// What the author tools need from the code that owns task authoring.
 pub trait TaskAuthoring: Send + Sync + 'static {
-    /// `task_new`'s arguments: everything the interview collects. Every field
+    /// `create_task`'s arguments: everything the interview collects. Every field
     /// may be left out; the interview asks for what's missing.
     type Spec: Default + DeserializeOwned + JsonSchema + Send + 'static;
-    /// An authoring step's id, as `task_status` reports it and `task_guide`
+    /// An authoring step's id, as `get_task_status` reports it and `get_step_guide`
     /// takes it.
     type Step: Copy + Serialize + DeserializeOwned + JsonSchema + Send + Sync + 'static;
 
@@ -59,7 +59,7 @@ pub trait TaskAuthoring: Send + Sync + 'static {
 /// A specification field still empty, and how to ask for it.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Question {
-    /// The `task_new` argument it fills.
+    /// The `create_task` argument it fills.
     pub field: &'static str,
     /// The question to put to the author.
     pub ask: &'static str,
@@ -107,7 +107,7 @@ impl StepState {
 /// One step of a task's road to publication.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct StepView<S> {
-    /// The step: what `task_guide` takes.
+    /// The step: what `get_step_guide` takes.
     pub id: S,
     /// The step's title.
     pub title: String,
@@ -207,20 +207,20 @@ impl Form {
 
 // --- Results -------------------------------------------------------------
 
-/// How `task_new` ended.
+/// How `create_task` ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NewOutcome {
     /// The task is scaffolded: see `scaffolded` and `status`.
     Created,
     /// Answers are missing or wrong: see `problems` and `questions`, ask the
-    /// author, then call `task_new` again with every answer.
+    /// author, then call `create_task` again with every answer.
     NeedsAnswers,
     /// The author stopped the interview; nothing was written.
     Cancelled,
 }
 
-/// What `task_new` did.
+/// What `create_task` did.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NewTask<S> {
     pub outcome: NewOutcome,
@@ -265,20 +265,20 @@ pub struct TaskList {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TaskParams {
-    /// The task's id, a directory in bench/tasks, as in market-making-cbrs. `task_list` lists them.
+    /// The task's id, a directory in bench/tasks, as in market-making-cbrs. `list_tasks` lists them.
     pub task: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(bound(deserialize = "S: DeserializeOwned"))]
 pub struct GuideParams<S> {
-    /// The authoring step as a phase and step object, exactly as `task_status` returns it. For example: {phase: implementation, step: reference-strategy}.
+    /// The authoring step as a phase and step object, exactly as `get_task_status` returns it. For example: {phase: implementation, step: reference-strategy}.
     pub step: S,
 }
 
 // --- Tools ---------------------------------------------------------------
 
-const INSTRUCTIONS: &str = "Guides the making of a machine-trading task. Start with `task_new` (it interviews the author), then call `task_status` after every step and follow `next`; `task_guide` explains a step. The trading-task-design skill has the reasoning behind each.";
+const INSTRUCTIONS: &str = "Guides the making of a machine-trading task. Start with `create_task` (it interviews the author), then call `get_task_status` after every step and follow `next`; `get_step_guide` explains a step. The trading-task-design skill has the reasoning behind each.";
 
 /// The author toolset's server, over an implementation of the port.
 pub struct AuthorTools<A: TaskAuthoring> {
@@ -312,7 +312,7 @@ impl<A: TaskAuthoring> AuthorTools<A> {
     #[tool(
         description = "Start a new trading task, guided. Interviews the author with forms for whatever the arguments leave out: the task's id, title and one-line summary, which existing task to start from, the skill thesis, what wins and what loses, how scenarios vary, the position cap and loss limit. Then scaffolds bench/tasks/<name> and its reference bot, and returns the task's checklist with the next step. Without form support it returns `questions`: ask the author those, then call again with every answer."
     )]
-    async fn task_new(
+    async fn create_task(
         &self,
         peer: Peer<RoleServer>,
         Parameters(mut spec): Parameters<A::Spec>,
@@ -363,7 +363,7 @@ impl<A: TaskAuthoring> AuthorTools<A> {
     #[tool(
         description = "Where a task stands on its way to publication: each step (design record, scenario family, reference bot, image anchor, practice set, instruction, README, CI and dataset, lint, image checks) as done, todo or manual, read from the task's files, with what to do next. Call it after every step."
     )]
-    async fn task_status(
+    async fn get_task_status(
         &self,
         Parameters(params): Parameters<TaskParams>,
     ) -> Result<Json<TaskStatus<A::Step>>, Failure> {
@@ -377,7 +377,7 @@ impl<A: TaskAuthoring> AuthorTools<A> {
     #[tool(
         description = "The procedure for one step of making a task, from the trading-task-design skill, with where it goes deeper. Steps are grouped into definition, implementation, evaluation and publication. Deployment evidence is separate."
     )]
-    async fn task_guide(
+    async fn get_step_guide(
         &self,
         Parameters(params): Parameters<GuideParams<A::Step>>,
     ) -> Result<Json<StepGuide<A::Step>>, Failure> {
@@ -388,7 +388,7 @@ impl<A: TaskAuthoring> AuthorTools<A> {
     }
 
     #[tool(description = "The repository's tasks, with their versions and scenario families.")]
-    async fn task_list(&self) -> Result<Json<TaskList>, Failure> {
+    async fn list_tasks(&self) -> Result<Json<TaskList>, Failure> {
         let tasks = self.blocking(|authoring| authoring.tasks()).await?;
         Ok(Json(TaskList { tasks }))
     }
@@ -449,7 +449,7 @@ async fn ask(peer: &Peer<RoleServer>, form: Form) -> Result<Option<Answer>, Fail
                     ELICITATION_TIMEOUT.as_secs()
                 ),
             )
-            .hint("Call `task_new` again when the author is there, or with every answer as arguments.")
+            .hint("Call `create_task` again when the author is there, or with every answer as arguments.")
             .into())
         }
         Err(ElicitationError::ParseError { error, .. }) => Err(ToolError::invalid(format!(
@@ -484,7 +484,7 @@ fn checked_task(task: &str) -> Result<&str, ToolError> {
         Err(ToolError::invalid(format!(
             "`{task}` isn't a task id: ids are lowercase words and digits joined by hyphens."
         ))
-        .hint("Call `task_list` for the ids."))
+        .hint("Call `list_tasks` for the ids."))
     }
 }
 

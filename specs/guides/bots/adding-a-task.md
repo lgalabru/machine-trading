@@ -18,7 +18,7 @@ rules introduced by this page.
 
 Run authoring on Linux: canonical scenario fingerprints are Linux-only.
 Use `mtx task new --help` from a development build with the `generate` feature
-(the default). `mtx mcp` offers the same interview through `task_new`.
+(the default). `mtx mcp` offers the same interview through `create_task`.
 
 | Base | Copies | Appropriate starting point |
 | --- | --- | --- |

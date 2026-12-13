@@ -350,7 +350,7 @@ deployment are separate evidence dimensions proposed in
 It's guided. In Claude Code, in this repository, ask for a new task: the
 `mtx` MCP server (`.mcp.json`; `just install mtx` first) interviews you
 with forms, scaffolds the task and its reference crate, then reports what's
-left after every step (`task_status`). From a terminal: `mtx task new`
+left after every step (`get_task_status`). From a terminal: `mtx task new`
 (every answer is a flag), `mtx task status <name>`, `mtx task guide <step>`.
 
 A task is one folder, `bench/tasks/<name>/`:
