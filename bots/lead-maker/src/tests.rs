@@ -20,7 +20,11 @@ fn ticks(count: u64) -> Ticks {
 }
 
 fn watching() -> Watching {
-    Watching::new(Lots::new(CAP).unwrap(), LOTS_PER_UNIT, Some(reference()))
+    Watching::new(
+        Lots::new(CAP).unwrap(),
+        Lots::new(LOTS_PER_UNIT).unwrap(),
+        Some(reference()),
+    )
 }
 
 /// Phoenix's book at 69.00/69.01, and the reference's mid in cents, a cent
@@ -36,6 +40,7 @@ fn market(slot: u64, reference_mid_cents: Option<u64>) -> Market {
         orders: Window::new(),
         liquidity: Window::new(),
         lending: None,
+        pool_units: false,
     });
     Market {
         clock: Clock {
@@ -103,7 +108,11 @@ fn an_exchange_move_pulls_the_side_it_runs_into() {
 #[test]
 fn without_a_reference_it_quotes_both_sides() {
     assert_eq!(sides(&mut watching(), &market(100, None)).len(), 2);
-    let unknown = Watching::new(Lots::new(CAP).unwrap(), LOTS_PER_UNIT, None);
+    let unknown = Watching::new(
+        Lots::new(CAP).unwrap(),
+        Lots::new(LOTS_PER_UNIT).unwrap(),
+        None,
+    );
     assert_eq!(sides(&mut { unknown }, &market(100, Some(6_900))).len(), 2);
 }
 

@@ -25,7 +25,10 @@ impl Strategy for Printer {
     /// Once, before the first step: what doesn't change in the session.
     fn init(&self, session: &Session) -> (Units, ()) {
         let scale = session.scale;
-        println!("{} for {} steps", session.symbol, session.steps);
+        println!(
+            "{} for {} steps, from slot {} to {}",
+            session.symbol, session.steps, session.start_slot, session.end_slot
+        );
         println!(
             "the mark starts at {:.2}; I may hold up to {} {} either way",
             scale.price(session.start_mark),

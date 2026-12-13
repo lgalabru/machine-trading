@@ -16,7 +16,9 @@
 //! side the move runs into is pulled (the asks when the exchange rose) and
 //! held [`LEAD_HOLD_SLOTS`]: about the time Phoenix takes to catch up.
 //! Without a reference (none configured, or its stream stale) it quotes as
-//! the flow maker.
+//! the flow maker. The reference must be one of the session's venues: a
+//! venue's id is its place in the session, so a book the runtime shows in
+//! the market but doesn't list in the session isn't seen.
 //!
 //! Everything it does is `mtx_kit::making`'s, composed here.
 
@@ -46,7 +48,7 @@ const SIZE_MIN: Lots = match Lots::new(1) {
 /// The takers' guard, as the flow maker's (`bots/flow-maker`).
 const FLOW_WINDOW_SLOTS: u64 = 8;
 const FLOW_THRESHOLD_PPM: i64 = 600_000;
-const FLOW_VOLUME_MIN_UNITS: u64 = 1;
+const FLOW_VOLUME_MIN_UNITS: f64 = 1.0;
 const FLOW_HOLD_SLOTS: u64 = 8;
 
 /// The reference: Coinbase's SOL-USD book, as the runtime names it.
@@ -89,10 +91,9 @@ impl Invariant for Watching {
 }
 
 impl Watching {
-    /// Quoting half the cap a side, minding the takers in the session's
-    /// lots, and watching `reference` if the session has it.
-    pub fn new(cap: Lots, lots_per_unit: u64, reference: Option<VenueId>) -> Self {
-        let volume_min = FLOW_VOLUME_MIN_UNITS.saturating_mul(lots_per_unit);
+    /// Quoting half the cap a side, minding at least `volume_min` of taker
+    /// volume, and watching `reference` if the session has it.
+    pub fn new(cap: Lots, volume_min: Lots, reference: Option<VenueId>) -> Self {
         Watching {
             sizing: Sizing {
                 size: cap.div_floor(QUOTE_PARTS_OF_CAP),
@@ -103,7 +104,7 @@ impl Watching {
             requote: Requote::new(REQUOTE_SLOTS),
             flow: Guard::new(GuardConfig {
                 threshold_ppm: FLOW_THRESHOLD_PPM,
-                volume_min: Lots::new(volume_min).unwrap_or(Lots::MAX),
+                volume_min,
                 hold_slots: FLOW_HOLD_SLOTS,
             }),
             reference,
@@ -125,7 +126,14 @@ impl Strategy for LeadMaker {
 
     fn init(&self, session: &Session) -> (Watching, ()) {
         let reference = session.venue(REFERENCE);
-        let watching = Watching::new(session.limits.cap, lots_per_unit(&session.scale), reference);
+        let watching = Watching::new(
+            session.limits.cap,
+            session
+                .scale
+                .lots(FLOW_VOLUME_MIN_UNITS, Rounding::Nearest)
+                .unwrap_or(Lots::MAX),
+            reference,
+        );
         log(&format!(
             "quoting off the book, minding the takers and {REFERENCE} ({}): cap {} lots, pull on \
              a {LEAD_PPM} ppm move over {LEAD_WINDOW_SLOTS} slots, for {LEAD_HOLD_SLOTS}",
@@ -179,14 +187,6 @@ impl Strategy for LeadMaker {
         }
         next
     }
-}
-
-/// The session's lots per base unit. The kit's scale converts lots to base
-/// units only, so this inverts one lot, once, at the start.
-fn lots_per_unit(scale: &Scale) -> u64 {
-    let one_lot = scale.base(SIZE_MIN);
-    assert!(one_lot > 0.0, "a lot is a positive amount");
-    (1.0 / one_lot).round() as u64
 }
 
 #[cfg(target_arch = "wasm32")]

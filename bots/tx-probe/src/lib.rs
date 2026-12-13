@@ -93,15 +93,13 @@ impl Strategy for Probe {
 
     fn init(&self, session: &Session) -> (Size, ()) {
         log(&format!(
-            "applies tx options {}",
-            session.applies_tx_options
+            "applies tx options {}, fee reports {}",
+            session.applies_tx_options, session.reports.fees
         ));
-        let one_lot = session
+        let size = session
             .scale
-            .base(Lots::new(1).expect("one lot is in range"));
-        assert!(one_lot > 0.0, "a lot is a positive amount");
-        let size =
-            Lots::new((SIZE_UNITS / one_lot).round() as u64).expect("a probe's size is in range");
+            .lots(SIZE_UNITS, Rounding::Nearest)
+            .expect("a probe's size is in range");
         (Size(size), ())
     }
 
@@ -129,14 +127,17 @@ fn log_sends(market: &Market) {
             SendSource::Line(n) => format!("line {n}"),
             SendSource::Raw(n) => format!("raw {n}"),
         };
+        let reason = sent.reason.as_ref().map_or(String::new(), |reason| {
+            String::from_utf8_lossy(reason.as_slice()).into_owned()
+        });
         let state = match sent.state {
-            SendState::Submitted => "submitted",
-            SendState::Responded => "responded",
-            SendState::Landed(_) => "landed",
-            SendState::Failed(_) => "failed",
-            SendState::NotSent => "not sent",
-            SendState::Delayed => "delayed",
-            SendState::Expired => "expired",
+            SendState::Submitted => "submitted".to_string(),
+            SendState::Responded => "responded".to_string(),
+            SendState::Landed(_) => "landed".to_string(),
+            SendState::Failed(_) => format!("failed ({reason})"),
+            SendState::NotSent => format!("not sent ({reason})"),
+            SendState::Delayed => "delayed".to_string(),
+            SendState::Expired => "expired".to_string(),
         };
         log(&format!(
             "step {} {source}: {state}, slot {:?}, fee {:?}, tip {:?}",

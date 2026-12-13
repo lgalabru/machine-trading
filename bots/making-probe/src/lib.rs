@@ -58,11 +58,16 @@ impl Strategy for Probe {
     type Feeds = ();
 
     fn init(&self, session: &Session) -> (Sizes, ()) {
-        let lots_per_unit = lots_per_unit(&session.scale);
+        let lots = |units| {
+            session
+                .scale
+                .lots(units, Rounding::Nearest)
+                .expect("a probe's size is in range")
+        };
         let sizes = Sizes {
-            size: lots_of(lots_per_unit, SIZE_UNITS),
-            one_sided_turn: lots_of(lots_per_unit, ONE_SIDED_TURN_UNITS),
-            lots_per_unit,
+            size: lots(SIZE_UNITS),
+            one_sided_turn: lots(ONE_SIDED_TURN_UNITS),
+            lots_per_unit: lots(1.0).get(),
         };
         (sizes, ())
     }
@@ -114,18 +119,6 @@ fn reservation(oracle: Ticks, held: SignedLots, lots_per_unit: u64) -> Ticks {
         / (10_000 * lots_per_unit as i128);
     let price = (oracle.get() as i128 - shift).max(1);
     Ticks::new(price.min(Ticks::MAX.get() as i128) as u64).expect("clamped into range")
-}
-
-/// The session's lots per base unit. The kit's scale converts lots to base
-/// units only, so the probe inverts one lot once, at the start.
-fn lots_per_unit(scale: &Scale) -> u64 {
-    let one_lot = scale.base(Lots::new(1).expect("one lot is in range"));
-    assert!(one_lot > 0.0, "a lot is a positive amount");
-    (1.0 / one_lot).round() as u64
-}
-
-fn lots_of(lots_per_unit: u64, units: f64) -> Lots {
-    Lots::new((units * lots_per_unit as f64).round() as u64).expect("a probe's size is in range")
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -19,7 +19,7 @@ fn lots(count: u64) -> Lots {
 }
 
 fn minding() -> Minding {
-    Minding::new(lots(CAP), LOTS_PER_UNIT)
+    Minding::new(lots(CAP), lots(LOTS_PER_UNIT))
 }
 
 /// A taker's trade of `units` SOL.

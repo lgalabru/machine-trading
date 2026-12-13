@@ -61,7 +61,7 @@ const FLOW_WINDOW_SLOTS: u64 = 8;
 /// 6% of fills follow any trade, so the guard moves the mean by about
 /// 0.02 bp. Most bad fills are hit by the very trade that moves the price.
 pub const GUARD_THRESHOLD_PPM: i64 = 600_000;
-const GUARD_VOLUME_MIN_UNITS: u64 = 1;
+const GUARD_VOLUME_MIN_UNITS: f64 = 1.0;
 const GUARD_HOLD_SLOTS: u64 = 8;
 
 /// The strategy.
@@ -86,10 +86,9 @@ impl Invariant for Minding {
 }
 
 impl Minding {
-    /// Quoting half the cap a side, with the guard's volume in the
-    /// session's lots.
-    pub fn new(cap: Lots, lots_per_unit: u64) -> Self {
-        let volume_min = GUARD_VOLUME_MIN_UNITS.saturating_mul(lots_per_unit);
+    /// Quoting half the cap a side, pulling on at least `volume_min` of
+    /// taker volume.
+    pub fn new(cap: Lots, volume_min: Lots) -> Self {
         Minding {
             sizing: Sizing {
                 size: cap.div_floor(QUOTE_PARTS_OF_CAP),
@@ -100,7 +99,7 @@ impl Minding {
             requote: Requote::new(REQUOTE_SLOTS),
             guard: Guard::new(GuardConfig {
                 threshold_ppm: GUARD_THRESHOLD_PPM,
-                volume_min: Lots::new(volume_min).unwrap_or(Lots::MAX),
+                volume_min,
                 hold_slots: GUARD_HOLD_SLOTS,
             }),
             pulled: None,
@@ -113,7 +112,13 @@ impl Strategy for FlowMaker {
     type Feeds = ();
 
     fn init(&self, session: &Session) -> (Minding, ()) {
-        let minding = Minding::new(session.limits.cap, lots_per_unit(&session.scale));
+        let minding = Minding::new(
+            session.limits.cap,
+            session
+                .scale
+                .lots(GUARD_VOLUME_MIN_UNITS, Rounding::Nearest)
+                .unwrap_or(Lots::MAX),
+        );
         log(&format!(
             "quoting off the book, minding the takers: cap {} lots, size {} lots, pull past \
              {GUARD_THRESHOLD_PPM} ppm of {GUARD_VOLUME_MIN_UNITS} unit over \
@@ -168,14 +173,6 @@ fn log_pull(slot: u64, pull: Pull, flow: Option<Flow>) {
         format!("{:+} ppm of {} lots", flow.share_ppm, flow.volume.get())
     });
     log(&format!("slot {slot}: {side} (takers {takers})"));
-}
-
-/// The session's lots per base unit. The kit's scale converts lots to base
-/// units only, so this inverts one lot, once, at the start.
-fn lots_per_unit(scale: &Scale) -> u64 {
-    let one_lot = scale.base(SIZE_MIN);
-    assert!(one_lot > 0.0, "a lot is a positive amount");
-    (1.0 / one_lot).round() as u64
 }
 
 #[cfg(target_arch = "wasm32")]
