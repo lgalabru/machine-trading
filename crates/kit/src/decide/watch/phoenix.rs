@@ -24,7 +24,9 @@
 #[cfg(all(feature = "phoenix-v1-venue", feature = "openbook-v2-venue"))]
 pub use spot::{SPOT_LEVELS_MAX, SpotBook, SpotProgram};
 #[cfg(feature = "venue")]
-pub use traders::{PhoenixTrader, PhoenixTraders, PositionSource, TRADERS_MAX, TraderPosition};
+pub use traders::{
+    PerpPositions, PhoenixTrader, PhoenixTraders, PositionSource, TRADERS_MAX, TraderPosition,
+};
 
 /// The perp market's address and symbol, from the session's venue: the
 /// symbol is the third part of its name (`phoenix:perp:SOL`), before any
@@ -132,6 +134,82 @@ mod traders {
                 .filter_map(|trader| trader.position)
                 .map(|position| position.size.get() as i128)
                 .sum()
+        }
+    }
+
+    /// How to read traders' positions on one perp market from Phoenix's
+    /// accounts, as [`PhoenixTraders`] reads them: live from the trader
+    /// arenas where the matching engine holds them, otherwise as the trader
+    /// account settled. A small `Copy` value, built once in `init` from the
+    /// session's metadata, so a strategy that reads accounts it names itself
+    /// (told wallets) keeps it in its state.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct PerpPositions {
+        asset_id: u32,
+        tick_size: u64,
+    }
+
+    impl PerpPositions {
+        /// The decoder for `symbol`'s perp in the venue's metadata.
+        pub fn of(metadata: &str, symbol: &str) -> Result<PerpPositions, FeedError> {
+            let config = market_config(metadata, symbol)?;
+            Ok(PerpPositions {
+                asset_id: config.asset_id,
+                tick_size: config.tick_size,
+            })
+        }
+
+        /// Each trader account's position, in order: `traders` pairs a trader
+        /// account's address with its bytes (`None` for one that doesn't
+        /// exist yet, which holds nothing). `index` and `buffer` are every
+        /// account of the trader index and the active trader buffer.
+        pub fn read(
+            &self,
+            traders: &[(Address, Option<&[u8]>)],
+            index: &[&[u8]],
+            buffer: &[&[u8]],
+        ) -> Result<Vec<Option<TraderPosition>>, FeedError> {
+            let active =
+                ActiveTraders::decode(index, buffer).map_err(|_| FeedError::Undecodable)?;
+            let live = |trader: &Address| {
+                let held = active.position(&Pubkey::new_from_array(trader.0), self.asset_id)?;
+                Some(position(
+                    held.base_lot_position.as_inner(),
+                    held.virtual_quote_lot_position.as_inner(),
+                    self.tick_size,
+                    PositionSource::Live,
+                ))
+            };
+            traders
+                .iter()
+                .map(|(address, account)| match (live(address), account) {
+                    (Some(position), _) => Ok(Some(position)),
+                    (None, Some(data)) => self.settled(data).map(Some),
+                    (None, None) => Ok(None),
+                })
+                .collect()
+        }
+
+        /// The position a trader account settled at: flat if it holds none
+        /// on this market.
+        fn settled(&self, data: &[u8]) -> Result<TraderPosition, FeedError> {
+            let trader =
+                Trader::try_from_account_bytes(data).map_err(|_| FeedError::Undecodable)?;
+            let held = trader
+                .positions()
+                .find(|(asset, _)| *asset == u64::from(self.asset_id))
+                .map(|(_, held)| held.to_position());
+            Ok(held.map_or(
+                position(0, 0, self.tick_size, PositionSource::Settled),
+                |held| {
+                    position(
+                        held.base_lot_position.as_inner(),
+                        held.virtual_quote_lot_position.as_inner(),
+                        self.tick_size,
+                        PositionSource::Settled,
+                    )
+                },
+            ))
         }
     }
 
@@ -749,6 +827,37 @@ mod traders_tests {
             watched.since(105).count(),
             1,
             "only b's oldest transaction is at or after 105"
+        );
+    }
+
+    #[test]
+    fn perp_positions_read_live_or_settled_as_the_watch_does() {
+        let sample = load();
+        let ((live, lots), idle) = traders(&sample);
+        let positions = PerpPositions::of(&sample.metadata, "SOL").unwrap();
+        let read = positions
+            .read(
+                &[(live, None), (idle, None)],
+                &[sample.index.1.as_slice()],
+                &[sample.buffer.1.as_slice()],
+            )
+            .unwrap();
+        let held = read[0].expect("held live");
+        assert_eq!((held.size.get(), held.source), (lots, PositionSource::Live));
+        assert_eq!(
+            read[1], None,
+            "no live position and no account: nothing known"
+        );
+        assert!(PerpPositions::of(&sample.metadata, "NOPE").is_err());
+        let refused = positions.read(
+            &[(idle, Some(&[0u8; 8][..]))],
+            &[sample.index.1.as_slice()],
+            &[sample.buffer.1.as_slice()],
+        );
+        assert_eq!(
+            refused,
+            Err(FeedError::Undecodable),
+            "an account that isn't a trader"
         );
     }
 

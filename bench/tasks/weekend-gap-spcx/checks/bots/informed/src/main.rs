@@ -3,7 +3,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> mtx_kit::BotResult {
-    mtx_kit::run(mtx_bot_weekend_gap_spcx_informed::Informed::default())
+    mtx_kit::run(mtx_bot_weekend_gap_spcx_informed::Informed)
 }
 
 // The component is the library: a wasm build has no process to run.

@@ -462,7 +462,7 @@ impl Flow {
         regime: &str,
         venue: &PhoenixVenue,
         symbol: &str,
-        traders: &mut AccountsSource<RawAccount<ACCOUNT_BYTES_MAX>, WALLETS_MAX>,
+        traders: &mut AccountsSource<WALLETS_MAX>,
     ) -> Result<Self, String> {
         let latent: serde_json::Value = serde_json::from_str(regime).map_err(|e| e.to_string())?;
         // A market whose takers know nothing (CBRS's) seats no informed
