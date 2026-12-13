@@ -14,8 +14,9 @@
 //! a group that loses the race fails unpaid rather than landing and paying
 //! its fee. Its log says what became of every group.
 //!
-//! It reads through the kit's lending watches, by venue: the two reserves,
-//! their market, its obligations and each reserve's Scope upstream.
+//! It names its markets by their ids in the mandate's universe, and reads
+//! through the kit's lending watches: the two reserves, their market, its
+//! obligations and each reserve's Scope upstream.
 
 use mtx_kit::{
     decide::watch::lending::{LendingMarket, MarketSource, Obligations, Reserve, SF_BITS, ScopeFixedPrice},
@@ -50,8 +51,12 @@ const LOTS_PER_TOKEN: f64 = 1e9;
 const TICKS_PER_QUOTE: f64 = 1e9;
 /// A share in basis points, as a fraction of one.
 const BPS_PER_WHOLE: f64 = 10_000.0;
+/// Its markets, by their ids in the mandate's universe: SOL's and USDC's
+/// reserves, and Orca's SOL/USDC Whirlpool, which it sells through.
+const RESERVES: [&str; 2] = ["kamino:money-market:SOL", "kamino:money-market:USDC"];
+const POOL: &str = "orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE";
 
-/// The probe: the session's two reserves and Orca's pool, by venue, its
+/// The probe: its two reserves and Orca's pool, by venue, its
 /// authority, and what it sent for.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Probe {
@@ -75,28 +80,23 @@ mtx_kit::watches! {
 impl Strategy for Probe {
     type Watch = Inputs;
 
-    fn start(&mut self, session: &Session) {
+    /// Its two reserves and Orca's pool, by name: a session without any of
+    /// them is refused before its first step.
+    fn start(&mut self, session: &Session) -> Result<InputsSources, Unresolved> {
         self.authority = session.authority;
-        let lending = session.venues.iter().filter(|v| v.kind == VenueKind::Lending);
-        for (slot, venue) in self.reserves.iter_mut().zip(lending) {
-            *slot = Some(venue.id);
-        }
-        self.pool = session.venues.iter().find(|v| v.kind == VenueKind::Pool && v.name.starts_with("orca:")).map(|v| v.id);
-        log(&format!("reserves {}, pool {:?}", self.reserves.iter().flatten().count(), self.pool));
-    }
-
-    /// Without two reserves the own venue is watched, which is no reserve:
-    /// its readings fail and the probe does nothing.
-    fn watch(&self, _session: &Session) -> InputsSources {
-        let [a, b] = self.reserves.map(|r| r.unwrap_or(VenueId::OWN));
-        InputsSources {
+        let a = session.reserve(RESERVES[0])?.id;
+        let b = session.reserve(RESERVES[1])?.id;
+        self.reserves = [Some(a), Some(b)];
+        self.pool = Some(session.pool(POOL)?.id);
+        log(&format!("reserves {}, {}, pool {POOL}", RESERVES[0], RESERVES[1]));
+        Ok(InputsSources {
             reserve_a: a,
             reserve_b: b,
             market: MarketSource::Of(a),
             upstream_a: a,
             upstream_b: b,
             obligations: MarketSource::Of(a),
-        }
+        })
     }
 
     fn step(&mut self, now: &Now, feeds: &Inputs, orders: &mut Orders) {
