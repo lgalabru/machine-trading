@@ -191,11 +191,7 @@ impl Strategy for Maker {
 
     fn start(&mut self, session: &Session) -> Result<MakerSources, Unresolved> {
         let cbrs = session.perp(MARKET)?;
-        let start_oracle = cbrs.start_oracle.ok_or_else(|| {
-            Unresolved::Other(format!(
-                "the session reports no starting oracle for `{MARKET}`"
-            ))
-        })?;
+        let start_oracle = cbrs.oracle_at_start()?;
         let cap = session
             .mandate
             .universe
