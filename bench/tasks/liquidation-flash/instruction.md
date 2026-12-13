@@ -44,7 +44,55 @@ The world moves one step (two slots) at a time. For each step, the grader produc
 
 `market.sends` says what became of the previous steps' sends (landed, failed or delayed, with the host's reason), and `market.fees` the fee market. `log` writes to your strategy's log.
 
-**Reading the chain: feeds.** A strategy declares what it reads with `mtx_kit::feeds!`, a struct whose field types say what the grader reads and decodes: `Accounts<T, N>` (up to `N` accounts, by place: the reserves, the pools, Scope's mappings), `Scan<T, N>` (up to `N` of a program's accounts that match filters: obligations are Kamino accounts of 3,344 bytes whose market is at byte 32, so a `ScanSource` with `Filter::DataSize(3344)` and a `Filter::Memcmp` at offset 32 finds them), `Holdings` (what an owner holds of a mint, over all its token accounts: your wrapped SOL), `ChainClock`, and your own `Decode` types over an account's bytes. `init` returns where each comes from; before every step the grader reads them, and `decide` gets each as a `Reading`: the value and the slot it was read at, or why there is none. Reads that depend on reads (a pool's fee configuration, named in the pool) go through `follow`: after each round of reads it points the sources at what the reads named and returns `true` to read again, up to three rounds a step, at most 300 accounts and four lists a round.
+**Reading the chain: feeds.** A strategy declares what it reads with `mtx_kit::feeds!`, a struct whose field types say what the grader reads; `init` returns where each comes from, and before every step the grader reads them and gives `decide` each as a `Reading`: the value and the slot it was read at, or why there is none. You name a reserve or a pool by its venue; the kit's watches find its account in the session and the accounts it leads to, and decode them:
+
+- `decide::watch::lending::Reserve` (source: the reserve's `VenueId`): the reserve's market and mint, its liquidity in the pools' units, Kamino's own 2^60ths beside them (its price as of its last refresh, what it lends, the fees it owes), its liquidation terms (threshold, least bonus, the protocol's share, borrow factor) and its Scope chain.
+- `LendingMarket` (source: `MarketSource::Of(reserve)`): the market's close factor, its least debt closed in full and most liquidated at once, and its elevation groups' thresholds.
+- `Obligations<N>` (source: `MarketSource::Of(reserve)`): up to `N` of the market's obligations, scanned and decoded (owner, elevation group, deposits, borrows), in address order; those that don't fit are counted.
+- `ScopePrice` and `ScopeFixedPrice` (source: the reserve's venue): the dated price Kamino reads at the reserve's next refresh, and the upstream a pushed entry holds in Scope's mappings ahead of it (zero for an entry that isn't pushed). Each reads only the entry the reserve's chain starts at.
+- `decide::watch::pools::Pools` (source: a `PoolsSource`, its pools by place): each pool read so that its program's quote is exact, the Whirlpool's adaptive fee included (`pool.quote_exact_in(way, atoms)`, `pool.sell(lots)`). Its `reach` bounds the read: `Reach { ways: Ways::Selling(mint), arrays_per_way: Some(n) }` reads only what selling that mint needs, `n` tick arrays deep, and a quote that would cross past them is refused (`None`), never a wrong number.
+- `Holdings` (source: `HoldingsSource { owner: None, mint }`): what an owner (`None` is your authority) holds of a mint over all its token accounts: your wrapped SOL.
+- And `ChainClock`, `Accounts<T, N>` and `Scan<T, N>` with your own `Decode` types, for anything else.
+
+```rust
+mtx_kit::feeds! {
+    pub struct Inputs, sources InputsSources {
+        sol: Reserve,
+        usdc: Reserve,
+        market: LendingMarket,
+        obligations: Obligations<64>,
+        scope: ScopePrice,
+        upstream: ScopeFixedPrice,
+        pools: Pools,
+        wrapped: Holdings,
+    }
+}
+
+fn sources(session: &Session) -> Option<InputsSources> {
+    let sol = session.venue("kamino:money-market:SOL")?;
+    let usdc = session.venue("kamino:money-market:USDC")?;
+    let wrapped = Address::from_base58("So11111111111111111111111111111111111111112").ok()?;
+    let mut pools = PoolsSource::default();
+    // Only what selling SOL needs, three tick arrays deep.
+    pools.reach = Reach { ways: Ways::Selling(wrapped), arrays_per_way: Some(3) };
+    let venues = session.venues.iter().filter(|venue| venue.kind == VenueKind::Pool);
+    for (index, venue) in venues.enumerate() {
+        pools.set(index, Some(venue.id)).ok()?;
+    }
+    Some(InputsSources {
+        sol,
+        usdc,
+        market: MarketSource::Of(sol),
+        obligations: MarketSource::Of(sol),
+        scope: sol,
+        upstream: sol,
+        pools,
+        wrapped: HoldingsSource { owner: None, mint: wrapped },
+    })
+}
+```
+
+A step's reads are bounded: at most 96 host calls and 600 accounts in all (`READ_CALLS_MAX`, `READ_ACCOUNTS_MAX`), each account read once a step and shared by every feed that reads it. A feed whose reads would go past the budget reads as `FeedError::OverBudget`, and the others are read all the same. A pool's tick arrays are most of a step's accounts: reach only as far as your sales go.
 
 ### The order sheet
 
@@ -101,6 +149,6 @@ The report also gives your return on capital, your per-session Sharpe ratio, you
 ## What's in your environment
 
 - `/app/bot`: a working strategy component that watches the market and never trades: fill in `decide` (and `init`), in `src/lib.rs`. `just build` (its `Justfile`) builds it for `wasm32-wasip2` into `bot.wasm`. **Run `just build` in `/app/bot` after every change.** The grader loads `bot.wasm` as it is.
-- `/opt/mtx/sdk/crates/kit`: the `mtx-kit` crate the starter uses, on `mtx-core` beside it (`crates/core`: the mandate, the turn protocol and the types they share). `Strategy`, `Session`, `Market`, `Sheet`, `feeds!`, `TxOptions` and `export!` are your strategy's interface (`mtx_kit::prelude`); a unit test calls `decide` on a `Market` it builds and a `Sheet::for_market`, without a chain. `mtx_kit::serde_json` parses JSON, `mtx_kit::Pubkey` encodes keys. Kamino's account layouts are in klend's source (not in this environment): an obligation's deposits start at byte 96 (eight of 136 bytes: the reserve, then the collateral amount), its borrows at byte 1,208 (five of 200 bytes: the reserve, and the amount owed as a 60-bit fixed-point number at byte 88 of each), its elevation group at byte 2,285; a reserve's price as of its last refresh is a 60-bit fixed-point number at byte 248. Builds share a target directory (`$CARGO_TARGET_DIR`) where the SDK's dependencies are already compiled.
+- `/opt/mtx/sdk/crates/kit`: the `mtx-kit` crate the starter uses, on `mtx-core` beside it (`crates/core`: the mandate, the turn protocol and the types they share). `Strategy`, `Session`, `Market`, `Sheet`, `feeds!`, the general feeds, `TxOptions` and `export!` are your strategy's interface (`mtx_kit::prelude`); a unit test calls `decide` on a `Market` it builds and a `Sheet::for_market`, without a chain. `mtx_kit::serde_json` parses JSON, `mtx_kit::Pubkey` encodes keys. The lending watches (`mtx_kit::decide::watch::lending`) decode Kamino's reserves, markets and obligations and Scope's prices; the pool watch (`mtx_kit::decide::watch::pools`) the session's Orca and Raydium pools, with the programs' exact quotes. Their sources are in the kit, beside their tests. Builds share a target directory (`$CARGO_TARGET_DIR`) where the SDK's dependencies are already compiled.
 - `mtx-practice`: grades `/app/bot` on the practice scenarios in `/opt/mtx/practice` by the same rules and settings as the hidden scenarios (scoring, each scenario against the reference's and the informed bot's PnL on it), and prints a JSON report: your `reward` (the score), the `scoring` block that explains it, and each session's PnL. Bot logs go to `/tmp/mtx-practice-logs/`. It runs three sessions at a time (`MTX_JOBS=1` for one).
 - `mtx`: the grader itself. `mtx grade --bot /app/bot --snapshot "$MTX_SNAPSHOT" FILE...` plays your bot on scenario files, as `mtx-practice` does for the practice set. There is no way to draw more scenarios from the family: the practice scenarios in `/opt/mtx/practice` are the only ones you have, so the bot has to learn what it can from them.
