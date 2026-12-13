@@ -304,11 +304,9 @@ impl Mid {
     }
 }
 
-/// The mid of a venue's book this step, if it has both sides. Found by id:
-/// a venue the host has no view of this step is missing from the list, so
-/// a place in it isn't a venue's id.
+/// The mid of a venue's book this step, if it has both sides.
 pub fn venue_mid(market: &Market, venue: VenueId) -> Option<Mid> {
-    let view = market.venues.iter().find(|view| view.id == venue)?;
+    let view = market.venue(venue)?;
     Mid::of(view.best_bid?, view.best_ask?)
 }
 

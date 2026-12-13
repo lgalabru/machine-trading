@@ -293,6 +293,7 @@ fn a_venue_mid_is_found_by_place() {
         orders: Window::new(),
         liquidity: Window::new(),
         lending: None,
+        pool_units: false,
     };
     let market = Market {
         venues: Window::of([reference]),
