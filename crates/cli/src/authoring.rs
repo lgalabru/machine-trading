@@ -1,4 +1,5 @@
-//! Guided task authoring: what `mtx task` and the `mtx mcp` tools share.
+//! Guided task authoring: what `mtx task` and the `mtx mcp` author tools
+//! share (the tools reach it through `mtx_mcp::author::TaskAuthoring`).
 //!
 //! A new task goes through the same steps every time (see the
 //! `trading-task-design` skill): a thesis and a design record, a scenario
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
+use mtx_mcp::author::TaskSummary;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -188,7 +190,7 @@ impl TaskSpec {
                     "`name` is `{name}`: it must be lowercase words joined by hyphens, the skill then the instrument, as in `funding-squeeze-spcx`."
                 ));
             } else if root.join("bench/tasks").join(name).exists() {
-                out.push(format!("`name` is `{name}`, but bench/tasks/{name} already exists: pick another, or run task_status on it."));
+                out.push(format!("`name` is `{name}`, but bench/tasks/{name} already exists: pick another, or run get_task_status on it."));
             } else if tasks::load(root).is_ok_and(|ts| {
                 ts.iter()
                     .any(|t| t.reference.package == format!("mtx-bot-{}", family_of(name)))
@@ -1039,25 +1041,9 @@ impl std::fmt::Display for TaskStep {
     }
 }
 
-/// File checks are distinct from reviews that require external evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum StepState {
-    Done,
-    Todo,
-    Manual,
-}
-
-#[cfg(test)]
-impl StepState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Done => "done",
-            Self::Todo => "todo",
-            Self::Manual => "manual",
-        }
-    }
-}
+/// File checks are distinct from reviews that require external evidence:
+/// the MCP tools' type, so the CLI and the tools report the same states.
+pub use mtx_mcp::author::StepState;
 
 /// One step of a task's road to publication. Done means the file check
 /// passed; it is not a benchmark or deployment maturity claim.
@@ -1119,12 +1105,9 @@ fn strategy_sources(bot_dir: &Path) -> Vec<String> {
 pub fn status(root: &Path, task: &str) -> Result<Vec<Step>> {
     let dir = root.join("bench/tasks").join(task);
     if !dir.join("task.toml").is_file() {
-        let known = list(root)
-            .iter()
-            .map(|t| t["name"].as_str().unwrap_or("").to_string())
-            .collect::<Vec<_>>();
+        let known = list(root).into_iter().map(|t| t.name).collect::<Vec<_>>();
         bail!(
-            "no task `{task}` in bench/tasks (tasks: {}). Create one with task_new.",
+            "no task `{task}` in bench/tasks (tasks: {}). Create one with create_task.",
             known.join(", ")
         );
     }
@@ -1725,8 +1708,8 @@ pub fn next(steps: &[Step]) -> Option<&Step> {
         .or_else(|| steps.iter().find(|s| s.state == StepState::Manual))
 }
 
-/// Every task, with how far along it is.
-pub fn list(root: &Path) -> Vec<Value> {
+/// Every task, with its version and scenario family.
+pub fn list(root: &Path) -> Vec<TaskSummary> {
     let mut names: Vec<String> = std::fs::read_dir(root.join("bench/tasks"))
         .into_iter()
         .flatten()
@@ -1746,7 +1729,11 @@ pub fn list(root: &Path) -> Vec<Value> {
                 });
             let family =
                 meta_of(root, &name).map_or_else(|_| family_of(&name), |t| t.mtx.generator);
-            json!({ "name": name, "version": version, "family": family })
+            TaskSummary {
+                name,
+                version,
+                family,
+            }
         })
         .collect()
 }

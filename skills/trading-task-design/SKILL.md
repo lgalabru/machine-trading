@@ -74,25 +74,25 @@ them from the repository's `.mcp.json` (run `just install mtx` once):
 
 | Tool (MCP) | CLI | What it does |
 | --- | --- | --- |
-| `task_new` | `mtx task new --name … --base shocks\|making\|arbitrage …` | Interviews the author with forms (what the task is, the skill it measures, the mandate), then scaffolds `bench/tasks/<name>` from the closest task, its `reference/` crate, and the lists that name the task (`mtx task sync`) |
-| `task_status` | `mtx task status <name>` | Each step to publication as done, todo or manual, read from the files, with the next action |
-| `task_guide` | `mtx task guide <step>` | The procedure for one step, and where this skill goes deeper |
-| `task_list` | `mtx task list` | The tasks and their families |
+| `create_task` | `mtx task new --name … --base shocks\|making\|arbitrage …` | Interviews the author with forms (what the task is, the skill it measures, the mandate), then scaffolds `bench/tasks/<name>` from the closest task, its `reference/` crate, and the lists that name the task (`mtx task sync`) |
+| `get_task_status` | `mtx task status <name>` | Each step to publication as done, todo or manual, read from the files, with the next action |
+| `get_step_guide` | `mtx task guide <step>` | The procedure for one step, and where this skill goes deeper |
+| `list_tasks` | `mtx task list` | The tasks and their families |
 
 The loop:
 
-1. **Complete the support and guide review, then call `task_new` only when a supported base fits.** Don't invent answers for the author: the forms ask
-   them. Without form support, `task_new` returns `questions`: ask the
+1. **Complete the support and guide review, then call `create_task` only when a supported base fits.** Don't invent answers for the author: the forms ask
+   them. Without form support, `create_task` returns `questions`: ask the
    author those, then call again with every answer. Push back on a thesis
    that doesn't say what earns.
-2. **Call `task_status`, do its `next`, repeat.** After every step. The
+2. **Call `get_task_status`, do its `next`, repeat.** After every step. The
    steps follow this skill's procedure: design record, scenario family,
    reference bot, image anchor, practice set, instruction, README, CI and
    dataset, lint, then the checks on the image and real agents.
-3. **Use `task_guide` for the step at hand**, and the sections below for
+3. **Use `get_step_guide` for the step at hand**, and the sections below for
    the reasoning behind it.
 
-`task_status` uses typed step IDs and `done`, `todo`, `manual` states. `done`
+`get_task_status` uses typed step IDs and `done`, `todo`, `manual` states. `done`
 means the file check passed, not that the task is evaluated or deployed.
 Definition coverage and evaluation reviews remain manual and require recorded
 evidence; the tool cannot verify them from file presence. Authoring is grouped
@@ -102,7 +102,7 @@ phase/step object returned by status. Deployment evidence is separate.
 
 The scaffold starts the task as a copy of its base (`shocks`:
 flash-crash-nvda, `making`: market-making-cbrs), grading on the base's
-family until the task's own exists; `task_status` keeps that visible.
+family until the task's own exists; `get_task_status` keeps that visible.
 
 ## Operating procedure
 

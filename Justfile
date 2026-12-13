@@ -1223,12 +1223,15 @@ network-probe task:
     bench/checks/network/probe.sh {{tasks}}/{{task}}
 
 # The agent's `mtx` (`--no-default-features`: no generators, none of the
-# host's commands) lints and passes its tests, and so does the build between
+# host's commands) lints and passes its tests, with and without the bot
+# tools a benchmark track may build in (`bot-tools`), and so does the build between
 # it and the default (`host` without `generate`), which nothing ships and
 # which would otherwise rot. CI runs the same lines.
 agent-build-check:
     cargo clippy -p mtx-cli --no-default-features --all-targets -- -D warnings
     cargo test -p mtx-cli --no-default-features
+    cargo clippy -p mtx-cli --no-default-features --features bot-tools --all-targets -- -D warnings
+    cargo test -p mtx-cli --no-default-features --features bot-tools mcp::
     cargo clippy -p mtx-cli --no-default-features --features host --all-targets -- -D warnings
     cargo test -p mtx-cli --no-default-features --features host
 

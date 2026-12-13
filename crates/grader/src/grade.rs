@@ -1116,6 +1116,30 @@ pub struct StoredTimeline {
 }
 
 impl StoredSession {
+    /// A detail file as [`GradeOptions::detail_dir`] writes it, gzipped:
+    /// refused when it inflates past `max_bytes`, so a reader holds a
+    /// bounded amount of it in memory.
+    pub fn read(path: &Path, max_bytes: u64) -> Result<Self> {
+        use std::io::Read;
+        let file = std::fs::File::open(path).map_err(io_error(path))?;
+        let mut json = Vec::new();
+        // One byte past the limit tells a file at the limit from one over it.
+        flate2::read::GzDecoder::new(file)
+            .take(max_bytes.saturating_add(1))
+            .read_to_end(&mut json)
+            .map_err(io_error(path))?;
+        if json.len() as u64 > max_bytes {
+            return Err(Error::Io {
+                path: path.to_path_buf(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::FileTooLarge,
+                    format!("inflates past {max_bytes} bytes"),
+                ),
+            });
+        }
+        Ok(serde_json::from_slice(&json)?)
+    }
+
     /// The session's report, its timeline's steps back in it, and its
     /// scenario.
     pub fn into_parts(self) -> (SessionReport, Scenario) {
@@ -1498,7 +1522,10 @@ fn traded(session: &SessionReport) -> bool {
         })
 }
 
-fn disqualification(session: &SessionReport) -> Option<String> {
+/// Why a session disqualifies its bot, if it does: a refused call, a breach
+/// of its mandate, or an account left liquidatable. The grade's rule, which
+/// the detail files and the bot tools report as they find it.
+pub fn disqualification(session: &SessionReport) -> Option<String> {
     if !session.refused_calls.is_empty() {
         Some(format!(
             "called methods bots may not use: {}",

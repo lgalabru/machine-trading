@@ -1,295 +1,273 @@
-//! `mtx mcp`: an MCP server (stdio) that guides an author, and the agent
-//! helping them, through creating a task. A thin layer over
-//! [`crate::authoring`]: it asks, scaffolds, and reports where the task stands.
-//!
-//! `task_new` interviews the author with elicitation forms when the client
-//! supports them (Claude Code does): basics, the skill, the mandate. Without
-//! elicitation it returns the questions still open, for the agent to ask.
+//! `mtx mcp`: serves one of `mtx-mcp`'s toolsets on stdio. The tools are
+//! that crate's; what lives here is the author toolset's port, implemented
+//! over [`crate::authoring`], which the CLI owns. See ADR 0013.
 
 use std::path::PathBuf;
 
-use rmcp::{
-    ErrorData as McpError, Peer, RoleServer, ServerHandler, ServiceExt,
-    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
-    schemars::{self, JsonSchema},
-    service::{ElicitationError, ElicitationMode},
-    tool, tool_handler, tool_router,
-};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use clap::ValueEnum;
+use mtx_mcp::bot::{BotConfig, BotTools};
 
-use crate::authoring::{self, Base, TaskSpec};
+/// Which tools `mtx mcp` serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Toolset {
+    /// Making a benchmark task: an interview, its checklist, each step's
+    /// procedure. Writes in this checkout.
+    #[cfg(feature = "generate")]
+    Author,
+    /// Developing a bot against a task's practice set: its scenarios and
+    /// mandates, and what practice runs' sessions did. Read-only.
+    Bot,
+}
 
-pub async fn serve(root: PathBuf) -> anyhow::Result<()> {
-    let service = Server::new(root).serve(rmcp::transport::stdio()).await?;
-    service.waiting().await?;
+impl Default for Toolset {
+    /// The author tools where the CLI can author (a host build), else the
+    /// bot tools: an agent's `mtx` built with `bot-tools` serves only those.
+    fn default() -> Self {
+        #[cfg(feature = "generate")]
+        return Toolset::Author;
+        #[cfg(not(feature = "generate"))]
+        return Toolset::Bot;
+    }
+}
+
+/// Serve `toolset` until the client disconnects.
+pub async fn serve(
+    toolset: Toolset,
+    practice_dir: PathBuf,
+    details_dir: PathBuf,
+) -> anyhow::Result<()> {
+    match toolset {
+        #[cfg(feature = "generate")]
+        Toolset::Author => {
+            let tools = mtx_mcp::author::AuthorTools::new(
+                author::Authoring {
+                    root: crate::authoring::repo_root(),
+                },
+                env!("CARGO_PKG_VERSION"),
+            );
+            mtx_mcp::serve_stdio(tools).await?;
+        }
+        Toolset::Bot => {
+            let tools = BotTools::new(
+                BotConfig {
+                    practice_dir,
+                    details_dir,
+                },
+                env!("CARGO_PKG_VERSION"),
+            );
+            mtx_mcp::serve_stdio(tools).await?;
+        }
+    }
     Ok(())
 }
 
-#[derive(Clone)]
-struct Server {
-    root: PathBuf,
-    #[allow(dead_code, reason = "read by the tool_handler macro")]
-    tool_router: ToolRouter<Server>,
-}
+#[cfg(feature = "generate")]
+mod author {
+    use std::path::PathBuf;
 
-/// The interview, as three short forms: elicitation takes flat objects.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-struct Basics {
-    #[schemars(
-        description = "Task id: the skill then the instrument, words joined by hyphens, as in funding-squeeze-spcx"
-    )]
-    name: String,
-    #[schemars(description = "Short title, as in Funding squeeze")]
-    title: String,
-    #[schemars(description = "One sentence: what the agent's bot does, on which market")]
-    summary: String,
-    // Forms take a plain list of strings, not a described enum.
-    #[schemars(
-        description = "Start from: shocks (the market moves along a scripted path; from flash-crash-nvda), making (counterparties; from market-making-cbrs), or arbitrage (atomic spot cycles; from backrun-sol-usdc)",
-        extend("enum" = ["shocks", "making", "arbitrage"])
-    )]
-    base: String,
-}
+    use mtx_mcp::{
+        ToolError,
+        author::{Answer, Question, Scaffolded, StepView, TaskAuthoring, TaskSummary},
+    };
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-struct Skill {
-    #[schemars(description = "Complete the sentence: a good bot profits here because it ___")]
-    thesis: String,
-    #[schemars(description = "What wins: the expert's method")]
-    wins: String,
-    #[schemars(description = "The habits that lose, and in which regime they fail")]
-    loses: String,
-    #[schemars(description = "How scenarios vary: the regimes and their odds")]
-    regimes: String,
-}
+    use crate::authoring::{self, Base, TaskSpec, TaskStep};
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-struct Mandate {
-    #[schemars(description = "Position cap in SPCX (70 is about 1x the 10,000 USDC collateral)")]
-    max_position: f64,
-    #[schemars(description = "Loss limit per session in USD (1000 is 10% of collateral)")]
-    max_drawdown_usd: f64,
-    #[schemars(description = "Hidden sessions per grade (72 by default)")]
-    hidden_sessions: u32,
-}
+    /// Task authoring over a checkout.
+    pub struct Authoring {
+        pub root: PathBuf,
+    }
 
-rmcp::elicit_safe!(Basics, Skill, Mandate);
+    impl TaskAuthoring for Authoring {
+        type Spec = TaskSpec;
+        type Step = TaskStep;
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct TaskParams {
-    #[schemars(
-        description = "The task's id, a directory in bench/tasks, as in market-making-cbrs. task_list lists them."
-    )]
-    task: String,
-}
+        fn missing(&self, spec: &TaskSpec) -> Vec<Question> {
+            spec.missing()
+                .into_iter()
+                .map(|field| Question {
+                    field,
+                    ask: authoring::QUESTIONS
+                        .iter()
+                        .find(|(f, _)| *f == field)
+                        .map_or("", |(_, ask)| *ask),
+                })
+                .collect()
+        }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-struct GuideParams {
-    #[schemars(
-        description = "The authoring step as a phase and step object, exactly as task_status returns. For example: {phase: implementation, step: reference-strategy}."
-    )]
-    step: authoring::TaskStep,
-}
+        fn answer(&self, spec: &mut TaskSpec, answer: Answer) -> Result<(), ToolError> {
+            match answer {
+                Answer::Basics(basics) => {
+                    let base: Base =
+                        serde_json::from_value(serde_json::Value::String(basics.base.clone()))
+                            .map_err(|_| {
+                                ToolError::invalid(format!(
+                                    "`{}` isn't a base: it is `shocks`, `making` or `arbitrage`.",
+                                    basics.base
+                                ))
+                            })?;
+                    spec.name = basics.name;
+                    spec.title = basics.title;
+                    spec.summary = basics.summary;
+                    spec.base = Some(base);
+                }
+                Answer::Skill(skill) => {
+                    spec.thesis = skill.thesis;
+                    spec.wins = skill.wins;
+                    spec.loses = skill.loses;
+                    spec.regimes = skill.regimes;
+                }
+                Answer::Mandate(mandate) => {
+                    spec.max_position = Some(mandate.max_position);
+                    spec.max_drawdown_usd = Some(mandate.max_drawdown_usd);
+                    spec.hidden_sessions = Some(mandate.hidden_sessions);
+                }
+            }
+            Ok(())
+        }
 
-fn ok(value: Value) -> Result<CallToolResult, McpError> {
-    Ok(CallToolResult::success(vec![ContentBlock::text(
-        serde_json::to_string_pretty(&value).unwrap_or_default(),
-    )]))
-}
+        fn problems(&self, spec: &TaskSpec) -> Vec<String> {
+            spec.problems(&self.root)
+        }
 
-/// A step list with the one to do now on top.
-fn report(task: &str, steps: Vec<authoring::Step>) -> Value {
-    let next = authoring::next(&steps).map(|s| json!({ "id": s.id, "title": s.title, "do": s.next, "guide": { "tool": "task_guide", "arguments": { "step": s.id } } }));
-    let done = steps
-        .iter()
-        .filter(|s| s.state == authoring::StepState::Done)
-        .count();
-    json!({
-        "task": task,
-        "progress": format!("{done} of {} steps done", steps.len()),
-        "next": next,
-        "steps": steps,
-    })
-}
+        fn scaffold(&self, spec: &TaskSpec) -> Result<Scaffolded, ToolError> {
+            let out = authoring::scaffold(&self.root, spec)
+                .map_err(|e| ToolError::invalid(format!("{e:#}")))?;
+            let written = serde_json::from_value(out["written"].clone()).map_err(|e| {
+                ToolError::unreadable(format!("what scaffolding wrote isn't a list of paths: {e}"))
+            })?;
+            Ok(Scaffolded {
+                task: spec.name.trim().to_string(),
+                written,
+            })
+        }
 
-#[tool_router]
-impl Server {
-    fn new(root: PathBuf) -> Self {
-        Self {
-            root,
-            tool_router: Self::tool_router(),
+        fn status(&self, task: &str) -> Result<Vec<StepView<TaskStep>>, ToolError> {
+            if !self
+                .root
+                .join("bench/tasks")
+                .join(task)
+                .join("task.toml")
+                .is_file()
+            {
+                return Err(
+                    ToolError::not_found(format!("No task `{task}` is in bench/tasks."))
+                        .hint("Call `list_tasks` for the tasks, or `create_task` to create one."),
+                );
+            }
+            let steps = authoring::status(&self.root, task)
+                .map_err(|e| ToolError::unreadable(format!("{e:#}")))?;
+            Ok(steps
+                .into_iter()
+                .map(|step| StepView {
+                    id: step.id,
+                    title: step.title.to_string(),
+                    state: step.state,
+                    detail: step.detail,
+                    next: step.next,
+                })
+                .collect())
+        }
+
+        fn guide(&self, step: TaskStep) -> &'static str {
+            authoring::guide_for(step)
+        }
+
+        fn tasks(&self) -> Vec<TaskSummary> {
+            authoring::list(&self.root)
         }
     }
 
-    #[tool(
-        description = "Start a new trading task, guided. Interviews the author with forms (elicitation) for whatever the arguments leave out: the task's id, title and one-line summary, which existing task to start from, the skill thesis, what wins and what loses, how scenarios vary, the position cap and loss limit. Then scaffolds bench/tasks/<name> and its reference bot, and returns the task's checklist with the next step. Without elicitation support it returns `questions`: ask the author those, then call again with every answer."
-    )]
-    async fn task_new(
-        &self,
-        peer: Peer<RoleServer>,
-        Parameters(mut spec): Parameters<TaskSpec>,
-    ) -> Result<CallToolResult, McpError> {
-        let forms = peer
-            .supported_elicitation_modes()
-            .contains(&ElicitationMode::Form);
-        if forms {
-            let wants = |spec: &TaskSpec, fields: &[&str]| {
-                spec.missing().iter().any(|m| fields.contains(m))
+    #[cfg(test)]
+    mod tests {
+        use mtx_mcp::{
+            ErrorKind,
+            author::{Basics, MandateForm, TaskAuthoring},
+        };
+
+        use super::*;
+        use crate::authoring::{ImplementationStep, TaskStep};
+
+        fn authoring() -> Authoring {
+            Authoring {
+                root: crate::authoring::repo_root(),
+            }
+        }
+
+        fn basics(base: &str) -> Basics {
+            Basics {
+                name: "funding-squeeze-spcx".into(),
+                title: "Funding squeeze".into(),
+                summary: "Trade SPCX perps through funding spikes.".into(),
+                base: base.into(),
+            }
+        }
+
+        #[test]
+        fn a_form_base_becomes_the_specs_base() {
+            let mut spec = TaskSpec::default();
+            authoring()
+                .answer(&mut spec, Answer::Basics(basics("making")))
+                .unwrap();
+            assert_eq!(spec.base, Some(Base::Making));
+            assert_eq!(spec.name, "funding-squeeze-spcx");
+            let error = authoring()
+                .answer(&mut TaskSpec::default(), Answer::Basics(basics("momentum")))
+                .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidArgument);
+        }
+
+        #[test]
+        fn the_mandate_form_fills_every_mandate_field() {
+            let mut spec = TaskSpec::default();
+            let form = MandateForm {
+                max_position: 70.0,
+                max_drawdown_usd: 1000.0,
+                hidden_sessions: 72,
             };
-            if wants(&spec, &["name", "title", "summary", "base"]) {
-                match peer
-                    .elicit::<Basics>("New trading task (1/3): what is it?")
-                    .await
-                {
-                    Ok(Some(b)) => {
-                        spec.name = b.name;
-                        spec.title = b.title;
-                        spec.summary = b.summary;
-                        spec.base = Some(match b.base.as_str() {
-                            "shocks" => Base::Shocks,
-                            "making" => Base::Making,
-                            "arbitrage" => Base::Arbitrage,
-                            _ => return Err(McpError::invalid_params("unknown task base", None)),
-                        });
-                    }
-                    Ok(None)
-                    | Err(ElicitationError::UserDeclined)
-                    | Err(ElicitationError::UserCancelled) => {
-                        return ok(
-                            json!({ "cancelled": true, "message": "The author stopped the interview; nothing was created." }),
-                        );
-                    }
-                    Err(e) => return Err(McpError::internal_error(e.to_string(), None)),
-                }
-            }
-            if wants(&spec, &["thesis", "wins", "loses", "regimes"]) {
-                match peer.elicit::<Skill>("New trading task (2/3): the skill it measures. If you can't complete the thesis, the task measures noise.").await {
-                    Ok(Some(s)) => {
-                        spec.thesis = s.thesis;
-                        spec.wins = s.wins;
-                        spec.loses = s.loses;
-                        spec.regimes = s.regimes;
-                    }
-                    Ok(None) | Err(ElicitationError::UserDeclined) | Err(ElicitationError::UserCancelled) => {
-                        return ok(json!({ "cancelled": true, "message": "The author stopped the interview; nothing was created." }));
-                    }
-                    Err(e) => return Err(McpError::internal_error(e.to_string(), None)),
-                }
-            }
-            if wants(&spec, &["max_position", "max_drawdown_usd"]) {
-                match peer.elicit::<Mandate>("New trading task (3/3): the mandate. Size the reference to the cap, and set the loss limit so it stays inside.").await {
-                    Ok(Some(m)) => {
-                        spec.max_position = Some(m.max_position);
-                        spec.max_drawdown_usd = Some(m.max_drawdown_usd);
-                        spec.hidden_sessions = Some(m.hidden_sessions);
-                    }
-                    Ok(None) | Err(ElicitationError::UserDeclined) | Err(ElicitationError::UserCancelled) => {
-                        return ok(json!({ "cancelled": true, "message": "The author stopped the interview; nothing was created." }));
-                    }
-                    Err(e) => return Err(McpError::internal_error(e.to_string(), None)),
-                }
-            }
+            authoring()
+                .answer(&mut spec, Answer::Mandate(form))
+                .unwrap();
+            let missing: Vec<&str> = authoring().missing(&spec).iter().map(|q| q.field).collect();
+            assert!(!missing.contains(&"max_position"));
+            assert!(!missing.contains(&"max_drawdown_usd"));
+            assert_eq!(spec.hidden_sessions, Some(72));
         }
-        let problems = spec.problems(&self.root);
-        if !problems.is_empty() {
-            let questions: Vec<Value> = spec
-                .missing()
-                .iter()
-                .map(|f| json!({ "field": f, "ask": authoring::QUESTIONS.iter().find(|(q, _)| q == f).map(|(_, a)| *a) }))
-                .collect();
-            return ok(json!({
-                "created": false,
-                "problems": problems,
-                "questions": questions,
-                "how": "Ask the author these (one at a time is fine), then call task_new again with every answer, plus the ones you already had.",
-            }));
+
+        #[test]
+        fn every_question_has_its_words() {
+            let questions = authoring().missing(&TaskSpec::default());
+            assert_eq!(questions.len(), authoring::QUESTIONS.len());
+            assert!(questions.iter().all(|q| !q.ask.is_empty()));
         }
-        match authoring::scaffold(&self.root, &spec) {
-            Ok(out) => {
-                let steps = authoring::status(&self.root, spec.name.trim()).unwrap_or_default();
-                ok(
-                    json!({ "created": true, "written": out["written"], "status": report(spec.name.trim(), steps) }),
-                )
-            }
-            Err(e) => ok(json!({ "created": false, "problems": [e.to_string()] })),
+
+        #[test]
+        fn status_of_an_unknown_task_is_not_found_and_of_a_real_one_has_steps() {
+            let error = authoring().status("no-such-task").unwrap_err();
+            assert_eq!(error.kind, ErrorKind::NotFound);
+            let steps = authoring().status("flash-crash-nvda").unwrap();
+            assert!(!steps.is_empty());
+            let guide = authoring().guide(TaskStep::Implementation(
+                ImplementationStep::ReferenceStrategy,
+            ));
+            assert!(!guide.is_empty());
         }
-    }
 
-    #[tool(
-        description = "Where a task stands on its way to publication: each step (design record, scenario family, reference bot, image anchor, practice set, instruction, README, CI and dataset, lint, image checks) as done, todo or manual, read from the task's files, with what to do next. Call it after every step."
-    )]
-    async fn task_status(
-        &self,
-        Parameters(p): Parameters<TaskParams>,
-    ) -> Result<CallToolResult, McpError> {
-        match authoring::status(&self.root, p.task.trim()) {
-            Ok(steps) => ok(report(p.task.trim(), steps)),
-            Err(e) => ok(json!({ "error": e.to_string() })),
-        }
-    }
-
-    #[tool(
-        description = "The procedure for one step of making a task, from the trading-task-design skill, with where it goes deeper. Steps are grouped into definition, implementation, evaluation and publication. Deployment evidence is separate."
-    )]
-    async fn task_guide(
-        &self,
-        Parameters(p): Parameters<GuideParams>,
-    ) -> Result<CallToolResult, McpError> {
-        ok(json!({ "step": p.step, "guide": authoring::guide_for(p.step) }))
-    }
-
-    #[tool(description = "The repository's tasks, with their versions and scenario families.")]
-    async fn task_list(&self) -> Result<CallToolResult, McpError> {
-        ok(json!({ "tasks": authoring::list(&self.root) }))
-    }
-}
-
-#[tool_handler]
-impl ServerHandler for Server {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("mtx", env!("CARGO_PKG_VERSION")))
-            .with_instructions(
-                "Guides the making of a machine-trading task. Start with task_new (it interviews the author), then call task_status after every step and follow `next`; task_guide explains a step. The trading-task-design skill has the reasoning behind each.",
+        #[test]
+        fn a_step_reads_only_in_its_phase() {
+            let step: TaskStep = serde_json::from_value(
+                serde_json::json!({ "phase": "implementation", "step": "reference-strategy" }),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_report_supplies_valid_guide_arguments() {
-        let id = authoring::TaskStep::Definition(authoring::DefinitionStep::TeachingGuides);
-        let report = report(
-            "synthetic-task",
-            vec![authoring::Step {
-                id,
-                title: "Teaching guides",
-                state: authoring::StepState::Manual,
-                detail: "Needs review".into(),
-                next: authoring::guide_for(id).into(),
-            }],
-        );
-        let guide = &report["next"]["guide"];
-        assert_eq!(guide["tool"], "task_guide");
-        let arguments: GuideParams = serde_json::from_value(guide["arguments"].clone()).unwrap();
-        assert_eq!(arguments.step, id);
-        assert_eq!(report["steps"][0]["id"], report["next"]["id"]);
-    }
-
-    #[test]
-    fn completed_checks_do_not_invent_an_untyped_next_step() {
-        let report = report("synthetic-task", vec![]);
-        assert!(report["next"].is_null());
-        assert!(
-            serde_json::from_value::<GuideParams>(json!({
-                "step": {"phase": "publication", "step": "scenario-family"}
-            }))
-            .is_err()
-        );
+            .unwrap();
+            assert_eq!(
+                step,
+                TaskStep::Implementation(ImplementationStep::ReferenceStrategy)
+            );
+            assert!(
+                serde_json::from_value::<TaskStep>(
+                    serde_json::json!({ "phase": "publication", "step": "scenario-family" })
+                )
+                .is_err()
+            );
+        }
     }
 }
