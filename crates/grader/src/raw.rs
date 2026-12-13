@@ -2870,51 +2870,57 @@ mod tests {
             log.contains(&format!("programs \"{SYSTEM},{TOKEN},{ASSOCIATED_TOKEN}\"")),
             "{log}"
         );
+        // Raw sends are sheet values: each goes on the sheet, and the host
+        // takes or refuses it after the step, logging why it refused one,
+        // in sheet order. Nothing is sent from `init`, and a seed past 32
+        // bytes can't be written at all.
+        for written in [
+            "create",
+            "pay",
+            "unlisted",
+            "cpi",
+            "drain",
+            "as another",
+            "too big",
+            "not an address",
+            "empty",
+            "create again",
+        ] {
+            let step = line(written);
+            assert!(
+                step.starts_with(&format!("{written}: on the sheet at step ")),
+                "{step}"
+            );
+        }
+        let refused: Vec<&str> = log
+            .lines()
+            .filter_map(|l| l.strip_prefix("a raw transaction wasn't sent: "))
+            .collect();
         assert_eq!(
-            line("in start"),
-            r#"in start: Err("raw sends go out from `step` only")"#
+            refused.len(),
+            7,
+            "every send but the three allowed is refused:\n{log}"
         );
-        assert!(
-            line("create").starts_with("create: Ok(RawReceipt { id: 0,"),
-            "{log}"
-        );
-        assert!(
-            line("pay").starts_with("pay: Ok(RawReceipt { id: 1,"),
-            "{log}"
-        );
-        assert!(line("unlisted").contains("isn't a program this session's raw sends may run"));
-        assert!(line("cpi").starts_with("cpi: Err("), "{}", line("cpi"));
-        assert!(
-            line("drain").contains("over the $50 limit"),
-            "{}",
-            line("drain")
-        );
-        assert!(
-            line("as another").contains("can't sign"),
-            "{}",
-            line("as another")
-        );
-        assert!(
-            line("too big").contains("a transaction is at most 1232"),
-            "{}",
-            line("too big")
-        );
-        assert!(line("not an address").contains("is not a base58 address"));
-        assert!(
-            line("long seed").contains("a seed of 33 bytes"),
-            "{}",
-            line("long seed")
-        );
-        assert_eq!(line("empty"), r#"empty: Err("no instructions")"#);
-        assert!(line("create again").starts_with("create again: Ok(RawReceipt { id: 0,"));
-        assert_ne!(
-            line("create").split("fresh_signers").nth(1),
-            line("create again").split("fresh_signers").nth(1)
-        );
+        for (index, why) in [
+            (0, "isn't a program this session's raw sends may run"),
+            (2, "over the $50 limit"),
+            (3, "can't sign"),
+            (4, "a transaction is at most 1232"),
+            (5, "is not a base58 address"),
+            (6, "no instructions"),
+        ] {
+            assert!(
+                refused[index].contains(why),
+                "refusal {index}: {}",
+                refused[index]
+            );
+        }
+        // What the host took is in the next step's sends, numbered among the
+        // sends it took that step: `create again` is the only one at step 4.
         for taken in [
             "raw 0 of step 0: Landed(",
             "raw 1 of step 0: Landed(",
-            "raw 0 of step 1: Landed(",
+            "raw 0 of step 4: Landed(",
         ] {
             assert!(log.contains(taken), "no {taken:?} in\n{log}");
         }
