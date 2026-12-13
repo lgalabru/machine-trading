@@ -200,3 +200,26 @@ built for every target the kit builds for:
   rounding (12 `to_ceil`, 12 `to_floor` in klend). Solanalib models it at
   the spec layer (`Numeric/Fraction.lean`).
 
+
+**2026-12-13, later.** The proofs on the shipped sheet (`decide/proofs.rs`,
+unwound past its 32 lines), on an Apple-silicon laptop:
+
+- `a_target_never_passes_itself` found a real bug in 345 s: a target paced
+  to zero lots a step returned `Ok(0)`, a success that sent nothing. It is
+  now a refusal (`Refusal::ZeroSize`).
+- `a_reduce_only_take_never_passes_flat`, after two arbitrary lines, ran
+  CBMC out of memory after 12 minutes of symbolic execution: no answer, no
+  counterexample. Next: one arbitrary line before it, or Kani's function
+  contracts on `Ledger::fit` so the sheet's other paths aren't re-explored.
+- `a_fraction_rounds_the_way_it_says` timed out at 40 minutes: a symbolic
+  64 × 64-bit product is, like division, a large circuit.
+- `a_band_never_rounds_looser` timed out at 30 minutes on the decimal
+  division, as on the first sheet.
+- `a_sheet_never_passes_the_cap`: unresolved when the migration was opened
+  for review.
+
+The lesson stands and sharpens: integer ledgers prove in seconds when the
+harness reaches them directly (the spike), and the sheet's surrounding
+machinery (copies of a 32-line array, every order kind's path) is what
+costs. Proving the sheet whole needs contracts per function, not one
+harness over everything.
