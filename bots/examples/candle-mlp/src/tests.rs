@@ -106,7 +106,7 @@ fn a_mark_that_is_not_finite_skips_the_step_and_changes_nothing() {
     }
     assert!(step_offline(&mut bot, &market_at(f64::NAN)).is_err());
     // The bad mark left no trace: both now see the same features.
-    let features = |bot: &Driver<CandleMlp>| bot.state().unwrap().inputs.unwrap().features();
+    let features = |bot: &Driver<CandleMlp>| bot.strategy().inputs.unwrap().features();
     assert_eq!(features(&bot), features(&twin));
 }
 
