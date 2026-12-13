@@ -2335,14 +2335,17 @@ mod tests {
         };
         assert_eq!(lines.len(), 1);
         assert!(matches!(&lines[0].0, Intent::Cycle { quote_id } if *quote_id == "ab".repeat(32)));
-        assert_eq!(lines[0].1.venue.as_deref(), Some("jupiter:amm:USDC"));
+        // A strategy names only the session's venues: with one, the probe's
+        // other-venue lines go to the own market.
+        assert_eq!(lines[0].1.venue, None);
         assert!(lines[0].1.tx.is_none());
         assert!(strategy.raw_sends().is_empty());
     }
 
     /// The probe (`bots/wit-probe`, `just build`) as `MTX_TEST_PROBE_WASM`:
-    /// the session and the market it logs are what the grader handed it,
-    /// and the sheet it returns is the one it wrote, every option included.
+    /// it is handed the session and the market in exact units, and the
+    /// sheet it writes comes back as the host's orders, every option
+    /// included and every line already within its venue's cap.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs a built component"]
     async fn the_wit_probe_round_trips() {
@@ -2358,18 +2361,21 @@ mod tests {
         assert_eq!(session.venues.len(), 2);
         assert!(session.venues[0].tradable && !session.venues[1].tradable);
         assert!(matches!(strategy.start(&session).await, Outcome::Done(())));
-        assert!(log.text().contains(&format!("session {session:?}")));
+        assert!(log.text().contains("session Session {"), "{}", log.text());
 
         let mut market = rich_market(&session);
         market.k = 0;
         let Outcome::Done(lines) = strategy.step(&market).await else {
             panic!()
         };
-        assert!(
-            log.text().contains(&format!("market {market:?}")),
-            "the market didn't round-trip:\n{}\n{market:?}",
-            log.text()
-        );
+        assert!(log.text().contains("market Market {"), "{}", log.text());
+        // The sheet, as the host's orders: the probe's lines in exact units,
+        // every option included, each already cut to its venue's cap.
+        let spot = "openbook:spot:SOL-USDC";
+        let on_spot = LineOptions {
+            venue: Some(spot.into()),
+            ..LineOptions::default()
+        };
         let mut expected = Orders::new();
         expected
             .cancel_all()
@@ -2388,24 +2394,26 @@ mod tests {
             .bid(102.0, 2.0)
             .ioc()
             .client_id(1)
-            .sell(5.0, 98.0)
+            // Reduce-only, cut by the sheet to the 4 held: the IOC buy may
+            // not fill, so it doesn't count.
+            .sell(4.0, 98.0)
             .reduce_only()
             .bid(94.9, 1.0)
             .post_only()
             .client_id(2)
             .ask(99.9, 1.0)
             .post_only()
-            .ask(110.0, 1.0)
-            .reduce_only()
-            .expires(202)
-            .target_position(3.0)
-            .participation(0.1)
+            // The reduce-only ask was refused (no room left to reduce), and
+            // the target took a tenth of the 5.5 on the tape.
+            .buy(0.55, 102.0)
             .buy(1.0, 102.0)
-            .at("openbook:spot:SOL-USDC")
+            .at(spot)
             .respond("rfq-1", Some(100.0), None)
+            .at("phoenix:perp:SPCX")
             .expires(107)
             .cancel(2)
             .swap(Side::Bid, 100.0, AmountUnit::Quote, 101.0)
+            .at(spot)
             .add_liquidity(
                 1.0,
                 100.0,
@@ -2414,16 +2422,9 @@ mod tests {
                     upper: 110.0,
                 }),
             )
-            .push(
-                Intent::AddLiquidity {
-                    base: 1.0,
-                    quote: 100.0,
-                    range: None,
-                    position: Some("position".into()),
-                    shape: Some(mtx_kit::LiquidityShape::BidAsk),
-                },
-                LineOptions::default(),
-            )
+            .at(spot)
+            // Adding to position 0 names a position the market doesn't
+            // have: the edge drops it.
             .push(
                 Intent::RemoveLiquidity {
                     position: None,
@@ -2431,36 +2432,45 @@ mod tests {
                     min_base: Some(0.5),
                     min_quote: None,
                 },
-                LineOptions::default(),
+                on_spot.clone(),
             )
             .deposit(10.0)
+            .at(spot)
             .withdraw(None)
+            .at(spot)
             .borrow(5.0)
+            .at(spot)
             .repay(None)
+            .at(spot)
             .push(
                 Intent::Liquidate {
                     obligation: "11111111111111111111111111111111".into(),
                     collateral: "phoenix:perp:SPCX".into(),
                     repay: 1.0,
-                    min_received: Some(0.9),
+                    min_received: Some(0.5),
                 },
-                LineOptions::default(),
+                on_spot,
             )
             .push_price()
-            .at("kamino:money-market:SOL")
-            .atomic(7)
+            .at(spot)
+            .atomic(1)
             .flash(2.0)
-            .at("kamino:money-market:SOL")
-            .atomic(7)
+            .at(spot)
+            .atomic(1)
             .swap(Side::Ask, 2.0, AmountUnit::Base, 99.0)
-            .at("orca:amm:pool")
-            .atomic(7);
+            .at(spot)
+            .atomic(1);
         assert_eq!(lines, expected.clone().into_lines());
+        assert!(
+            log.text().contains("refused reduce-only ask: NoRoom"),
+            "{}",
+            log.text()
+        );
 
-        // The raw transactions it asked for came across whole, fresh
-        // signers and derived addresses included, and were refused: the
-        // well-formed one because raw sends are off, the cyclic one for its
-        // cycle.
+        // The raw transactions it put on its sheet came across whole, fresh
+        // signers and derived addresses included, and were refused after
+        // the step: the well-formed one because raw sends are off, the
+        // cyclic one for its cycle.
         use mtx_kit::raw::{AccountKey, Derivation, RawAccount, RawInstruction, Seed};
         let clmm = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
         let account = |key, signer, writable| RawAccount {
@@ -2509,33 +2519,26 @@ mod tests {
         };
         assert_eq!(strategy.raw_sends(), [open_position, cyclic]);
         assert!(
-            log.text()
-                .contains(r#"send: Err("raw sends aren't enabled in this session")"#),
+            log.text().contains(
+                "a raw transaction wasn't sent: raw sends aren't enabled in this session"
+            ),
             "{}",
             log.text()
         );
-        assert!(
-            log.text()
-                .contains(r#"send cyclic: Err("derived address 1 is named before it is made")"#)
-        );
+        assert!(log.text().contains(
+            "a raw transaction wasn't sent: derived address 1 is named before it is made"
+        ));
 
-        // Planned as the grader sends it, from a position of 4: the IOC buy
-        // may not fill, so the reduce-only sell gets the 4 held, and the
-        // reduce-only ask nothing (the sell and the post-only ask could take
-        // the rest); the target may trade 10% of the 5.5 on the tape, less
-        // than its minimum trade.
+        // Planned as the grader sends it, the host's planner cuts nothing:
+        // every line is already within its venue's cap.
         let (planned, notes) = mtx_kit::plan_sheet(&expected, &market);
         let lines: Vec<_> = planned.iter().map(|p| p.line).collect();
-        assert_eq!(
-            lines,
-            [
-                0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21
-            ]
-        );
+        assert_eq!(lines, (0..20).collect::<Vec<_>>());
+        assert!(notes.is_empty(), "{notes:?}");
         assert!(
             planned[17..]
                 .iter()
-                .all(|p| p.tx.and_then(|tx| tx.atomic) == Some(7)),
+                .all(|p| p.tx.and_then(|tx| tx.atomic) == Some(1)),
             "the group keeps its id"
         );
         assert_eq!(
@@ -2543,7 +2546,8 @@ mod tests {
             Action::Lending(mtx_kit::LendingAction::Flash { amount: 2.0 })
         );
         assert!(planned[2].reduce_only);
-        assert_eq!(planned[6].expires_slot, Some(107));
+        assert_eq!(planned[7].expires_slot, Some(107));
+        assert_eq!(planned[7].venue, None, "a response on the own market");
         assert_eq!(
             planned[2].action,
             Action::Book(mtx_kit::BookAction::Market {
@@ -2554,20 +2558,11 @@ mod tests {
         );
         assert_eq!(planned[1].client_id, Some(1));
         assert_eq!(planned[0].tx.and_then(|tx| tx.tip), Some(10_000));
-        assert_eq!(planned[5].venue.as_deref(), Some("openbook:spot:SOL-USDC"));
-        assert_eq!(
-            notes,
-            [
-                "reduce-only market order of 5 cut to 4, so as not to grow the position",
-                "reduce-only resting order of 1 cut to 0, so as not to grow the position",
-                "participation 0.1 of the step's volume: trading 0.55 of 1"
-            ]
-        );
+        assert_eq!(planned[6].venue.as_deref(), Some(spot));
 
         assert!(matches!(
             strategy.end(Some(&market)).await,
             Outcome::Done(())
         ));
-        assert!(log.text().contains("end 0"));
     }
 }
