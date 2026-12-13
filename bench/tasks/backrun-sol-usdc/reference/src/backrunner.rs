@@ -6,7 +6,8 @@
 //! thing the reference and the informed bot do differently.
 //!
 //! The pools are Orca's Whirlpool and Raydium's CLMM pool, both SOL/USDC
-//! (SOL has 9 decimals and USDC 6), watched through the kit's
+//! (SOL has 9 decimals and USDC 6), named by their ids in the mandate's
+//! universe ([`POOLS`]) and watched through the kit's
 //! [`Pools`](mtx_kit::decide::watch::pools::Pools): it reads each pool and
 //! what its exact quote needs, and quotes as the program does.
 
@@ -14,7 +15,6 @@ use mtx_kit::{
     decide::watch::pools::{Pool, Pools, PoolsSource, Way},
     log,
     prelude::*,
-    serde_json,
 };
 
 /// The share of the profit it expects that the reference tips: what
@@ -169,9 +169,22 @@ pub struct Keys<B> {
     pub bidding: B,
 }
 
+/// The pools it cycles through, by their ids in the mandate's universe:
+/// Orca's Whirlpool and Raydium's CLMM pool. A session without either is
+/// refused before its first step.
+pub const POOLS: [&str; 2] = [
+    "orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+    "raydium:amm:3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+];
+/// The pools' base and quote, wrapped SOL and USDC, by their mints.
+pub const MINTS: [&str; 2] = [
+    "So11111111111111111111111111111111111111112",
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+];
+
 /// The backrunner, bidding as `B` says: a strategy of its own. Out of a
-/// session that doesn't give it two pools and its bidding, it holds no
-/// keys and does nothing.
+/// session that doesn't give it its bidding, it holds no keys and does
+/// nothing.
 #[derive(Debug, Clone, Copy)]
 pub struct Backrun<B> {
     keys: Option<Keys<B>>,
@@ -183,76 +196,42 @@ impl<B> Default for Backrun<B> {
     }
 }
 
-/// The session's two pools and their mints, from its venue metadata.
-fn pools_of(session: &Session) -> Result<([VenueId; 2], [Address; 2]), String> {
-    let venue: serde_json::Value =
-        serde_json::from_str(&session.metadata).map_err(|e| e.to_string())?;
-    let mut venues = Vec::with_capacity(2);
-    for p in venue["pools"].as_array().into_iter().flatten() {
-        let id = p["id"].as_str().unwrap_or_default();
-        venues.push(
-            session
-                .venue(id)
-                .ok_or_else(|| format!("a pool the session doesn't list: {id}"))?,
-        );
-    }
-    let venues: [VenueId; 2] = venues.try_into().map_err(|found: Vec<VenueId>| {
-        format!("two pools to cycle through, not {}", found.len())
-    })?;
-    let mint = |name: &str| {
-        let text = venue["pools"][0][name]
-            .as_str()
-            .ok_or_else(|| format!("the pools' {name}"))?;
-        Address::from_base58(text).map_err(|_| format!("the pools' {name}"))
-    };
-    Ok((venues, [mint("base_mint")?, mint("quote_mint")?]))
-}
-
 impl<B: Bidding> Strategy for Backrun<B> {
     type Watch = Watched;
 
-    /// The session's pools, from its venue metadata. A session that names
-    /// fewer or more than two, or no bidding, leaves the bot out.
-    fn start(&mut self, session: &Session) {
-        self.keys = match (pools_of(session), B::of_session(session)) {
-            (Ok((venues, mints)), Some(bidding)) => Some(Keys {
+    /// Its two pools, by name, ready to quote, and both mints' holdings. A
+    /// session without its bidding leaves the bot out.
+    fn start(&mut self, session: &Session) -> Result<WatchedSources, Unresolved> {
+        let venues = [session.pool(POOLS[0])?.id, session.pool(POOLS[1])?.id];
+        let mints = MINTS.map(|text| Address::from_base58(text).expect("a mint's address"));
+        let mut pools = PoolsSource::default();
+        for (index, venue) in venues.iter().enumerate() {
+            pools
+                .set(index, Some(*venue))
+                .expect("two places, within the watch's twelve");
+        }
+        self.keys = match B::of_session(session) {
+            Some(bidding) => Some(Keys {
                 venues,
                 mints,
                 bidding,
             }),
-            (Err(why), _) => {
-                log(&format!("out of the session: {why}"));
-                None
-            }
-            (_, None) => {
+            None => {
                 log("out of the session: no bidding for it");
                 None
             }
         };
-    }
-
-    /// Both pools and both mints' holdings; nothing out of the session.
-    fn watch(&self, _: &Session) -> WatchedSources {
-        let mut sources = WatchedSources {
-            pools: PoolsSource::default(),
+        Ok(WatchedSources {
+            pools,
             sol: HoldingsSource {
                 owner: None,
-                mint: Address::default(),
+                mint: mints[0],
             },
             usdc: HoldingsSource {
                 owner: None,
-                mint: Address::default(),
+                mint: mints[1],
             },
-        };
-        if let Some(keys) = &self.keys {
-            for (index, venue) in keys.venues.iter().enumerate() {
-                // Two places, within the watch's twelve: a set can't fail.
-                let _ = sources.pools.set(index, Some(*venue));
-            }
-            sources.sol.mint = keys.mints[0];
-            sources.usdc.mint = keys.mints[1];
-        }
-        sources
+        })
     }
 
     fn step(&mut self, now: &Now, watched: &Watched, orders: &mut Orders) {

@@ -4,7 +4,7 @@
 //! the market it finds below health 1, from the accounts as the keeper
 //! last refreshed them. Its log says what became of every line.
 //!
-//! It reads through the kit's lending watches: the session's two reserves
+//! It reads through the kit's lending watches: its two reserves, by name
 //! (the collateral first, the debt second) and their market's obligations.
 
 use mtx_kit::{
@@ -29,8 +29,11 @@ const PROBE_EVERY_STEPS: u64 = 25;
 const REPAY_SHARE: f64 = 0.2;
 /// A share in basis points, as a fraction of one.
 const BPS_PER_WHOLE: f64 = 10_000.0;
+/// The reserves it lends on, by their ids in the mandate's universe: the
+/// collateral, SPCX, and the debt, USDC.
+const RESERVES: [&str; 2] = ["kamino:money-market:SPCX-BACKPACK", "kamino:money-market:USDC-BACKPACK"];
 
-/// The probe: the session's reserves, collateral first and debt second,
+/// The probe: its reserves, collateral first and debt second,
 /// and its own authority.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Probe {
@@ -49,19 +52,14 @@ mtx_kit::watches! {
 impl Strategy for Probe {
     type Watch = Inputs;
 
-    /// The session's reserves, whatever they are named: a probe, run on
-    /// whichever lending session its check names. A session without two
-    /// watches the task's own market, which is no reserve: its readings
-    /// fail and the probe does nothing.
+    /// Its two reserves, by name: a session without either is refused
+    /// before its first step.
     fn start(&mut self, session: &Session) -> Result<InputsSources, Unresolved> {
         self.authority = session.authority;
-        let lending = session.venues.iter().filter(|v| v.kind == VenueKind::Lending);
-        for (slot, venue) in self.reserves.iter_mut().zip(lending) {
-            *slot = Some(venue.id);
-        }
-        log(&format!("reserves: {}", self.reserves.iter().flatten().count()));
-        let own = session.task_market().id;
-        let [collateral, debt] = self.reserves.map(|r| r.unwrap_or(own));
+        let collateral = session.reserve(RESERVES[0])?.id;
+        let debt = session.reserve(RESERVES[1])?.id;
+        self.reserves = [Some(collateral), Some(debt)];
+        log(&format!("reserves: {}, {}", RESERVES[0], RESERVES[1]));
         Ok(InputsSources { collateral, debt, obligations: MarketSource::Of(collateral) })
     }
 

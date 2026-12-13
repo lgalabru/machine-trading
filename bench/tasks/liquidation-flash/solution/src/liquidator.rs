@@ -21,11 +21,13 @@
 //! obligation is in one) against debt at its borrow factor (1 in e-mode),
 //! SOL at the upstream price.
 //!
-//! It reads through the kit's lending watches, by venue: the two reserves,
-//! their lending market, the market's obligations, and the upstream each
-//! reserve's Scope entry holds; the pools it sells through, read and
-//! quoted by the kit exactly as their programs swap (a Whirlpool's adaptive
-//! fee included); and the wrapped SOL it holds. The valuation is the
+//! It names its markets by their ids in the mandate's universe
+//! ([`RESERVES`], [`POOLS`]), and reads through the kit's lending watches:
+//! the two reserves, their lending market, the market's obligations, and
+//! the upstream each reserve's Scope entry holds; the pools it sells
+//! through, read and quoted by the kit exactly as their programs swap (a
+//! Whirlpool's adaptive fee included); and the wrapped SOL it holds. The
+//! valuation is the
 //! research's arithmetic in `f64`, over the watches' raw numbers in the
 //! order it always summed them; a sale is priced by the pool's exact quote
 //! of the lamports it sends. What its orders send is in the venues' exact
@@ -174,28 +176,28 @@ impl<B: Bidding + Default> Default for Liquidator<B> {
     fn default() -> Self {
         Liquidator {
             bidding: B::default(),
-            state: State {
-                ready: false,
-                reserves: [VenueId::OWN; 2],
-                pools: [None; POOLS_MAX],
-                authority: None,
-                tried: Window::new(),
-                memory: B::Memory::default(),
-            },
+            state: State { authority: None, tried: Window::new(), memory: B::Memory::default() },
         }
     }
 }
 
-/// What the liquidator carries from step to step: the session's reserves
-/// and pools, by venue, what its bidding learned, and the obligations it
-/// sent for.
+/// The reserves it liquidates on, by their ids in the mandate's universe:
+/// SOL's, whose collateral it seizes, and USDC's, which it flash borrows
+/// and repays.
+pub const RESERVES: [&str; 2] = ["kamino:money-market:SOL", "kamino:money-market:USDC"];
+/// The pools it sells what it seizes through, by their ids: Orca's
+/// Whirlpool and Raydium's CLMM pool, both SOL/USDC.
+pub const POOLS: [&str; 2] = [
+    "orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+    "raydium:amm:3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+];
+const _: () = assert!(POOLS.len() <= POOLS_MAX, "the pools fit the watch");
+
+/// What the liquidator carries from step to step: what its bidding
+/// learned, and the obligations it sent for. Its markets are in its
+/// watch's sources.
 #[derive(Debug, Clone, Copy)]
 pub struct State<M: Copy> {
-    /// The session holds two reserves and a pool: otherwise it does
-    /// nothing.
-    ready: bool,
-    reserves: [VenueId; 2],
-    pools: [Option<VenueId>; POOLS_MAX],
     authority: Option<Address>,
     /// Obligations it sent for, and the step it did.
     tried: Window<(Address, u64), TRIED_MAX>,
@@ -220,30 +222,29 @@ mtx_kit::watches! {
 impl<B: Bidding + Copy> Strategy for Liquidator<B> {
     type Watch = Inputs;
 
-    fn start(&mut self, session: &Session) {
-        self.state = start(session, self.bidding.learn(session));
-    }
-
-    /// Its reserves, their market and obligations, SOL's upstream, the
-    /// pools as far as a sale of SOL reaches, and the wrapped SOL it holds.
-    fn watch(&self, _session: &Session) -> InputsSources {
-        let [a, b] = self.state.reserves;
-        InputsSources {
+    /// Its reserves and pools, by name: the reserves, their market and
+    /// obligations, SOL's upstream, the pools as far as a sale of SOL
+    /// reaches, and the wrapped SOL it holds.
+    fn start(&mut self, session: &Session) -> Result<InputsSources, Unresolved> {
+        let [a, b] = [session.reserve(RESERVES[0])?.id, session.reserve(RESERVES[1])?.id];
+        let mut pools = [None; POOLS_MAX];
+        for (slot, name) in pools.iter_mut().zip(POOLS) {
+            *slot = Some(session.pool(name)?.id);
+        }
+        self.state = State { authority: session.authority, tried: Window::new(), memory: self.bidding.learn(session) };
+        Ok(InputsSources {
             reserve_a: a,
             reserve_b: b,
             market: MarketSource::Of(a),
             upstream_a: a,
             upstream_b: b,
-            pools: pools_source(&self.state.pools),
+            pools: pools_source(&pools),
             obligations: MarketSource::Of(a),
             wrapped: HoldingsSource { owner: None, mint: Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address") },
-        }
+        })
     }
 
     fn step(&mut self, now: &Now, feeds: &Inputs, orders: &mut Orders) {
-        if !self.state.ready {
-            return;
-        }
         let k = now.step;
         self.state.tried = Window::of(self.state.tried.iter().copied().filter(|(_, at)| k < at + RETRY_STEPS));
         let state = self.state;
@@ -267,31 +268,6 @@ impl<B: Bidding + Copy> Strategy for Liquidator<B> {
     /// never needs more than it holds.
     fn holds(&self) -> bool {
         self.state.tried.dropped() == 0
-    }
-}
-
-/// The session's two reserves and its pools, by venue.
-fn start<M: Copy>(session: &Session, memory: M) -> State<M> {
-    let reserves: Vec<VenueId> = session.venues.iter().filter(|v| v.kind == VenueKind::Lending).map(|v| v.id).collect();
-    let mut pools = [None; POOLS_MAX];
-    let found = session.venues.iter().filter(|v| v.kind == VenueKind::Pool);
-    for (slot, pool) in pools.iter_mut().zip(found) {
-        *slot = Some(pool.id);
-    }
-    let ready = reserves.len() == 2 && pools[0].is_some();
-    log(&format!(
-        "reserves {}, pools {}{}",
-        reserves.len(),
-        pools.iter().flatten().count(),
-        if ready { "" } else { ": not two reserves and a pool, so nothing to do" }
-    ));
-    State {
-        ready,
-        reserves: [reserves.first().copied().unwrap_or_default(), reserves.get(1).copied().unwrap_or_default()],
-        pools,
-        authority: session.authority,
-        tried: Window::new(),
-        memory,
     }
 }
 
