@@ -163,7 +163,7 @@ mtx_kit::watches! {
 /// the mints they trade, and how it bids.
 #[derive(Debug, Clone, Copy)]
 pub struct Keys<B> {
-    pub venues: [VenueId; 2],
+    pub venues: [PoolId; 2],
     /// Wrapped SOL and USDC: the pools' base and quote.
     pub mints: [Address; 2],
     pub bidding: B,
@@ -234,9 +234,9 @@ impl<B: Bidding> Strategy for Backrun<B> {
         })
     }
 
-    fn step(&mut self, now: &Now, watched: &Watched, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, watched: &Watched, intents: &mut Intents) {
         if let Some(keys) = &self.keys {
-            step(keys, now, watched, orders);
+            step(keys, now, watched, intents);
         }
     }
 
@@ -256,7 +256,7 @@ fn read_pools(watched: &Watched) -> Option<[&Pool; 2]> {
 
 /// On a trigger step, the best cycle, tipped as the bidding says, as one
 /// atomic group; nothing on any other step.
-fn step<B: Bidding>(keys: &Keys<B>, now: &Now, watched: &Watched, orders: &mut Orders) {
+fn step<B: Bidding>(keys: &Keys<B>, now: &Now, watched: &Watched, intents: &mut Intents) {
     for send in now
         .sends
         .iter()
@@ -324,7 +324,7 @@ fn step<B: Bidding>(keys: &Keys<B>, now: &Now, watched: &Watched, orders: &mut O
         return;
     }
     let held_usdc = watched.usdc.value.map_or(0, |held| held.amount.get());
-    match send(keys, cycle, tip_lamports, held_usdc, orders) {
+    match send(keys, cycle, tip_lamports, held_usdc, intents) {
         Ok(()) => log(&format!(
             "step {k} (slot {}): {traded}, gap {gap_bps:.1} bp: {:.3} SOL into pool {} then {}, profit {profit:.5} SOL, tip {tip_sol:.5}",
             now.slot,
@@ -333,7 +333,7 @@ fn step<B: Bidding>(keys: &Keys<B>, now: &Now, watched: &Watched, orders: &mut O
             cycle.low,
         )),
         Err(refusal) => log(&format!(
-            "step {k}: the orders refused the cycle: {refusal}"
+            "step {k}: the intents refused the cycle: {refusal}"
         )),
     }
 }
@@ -353,7 +353,7 @@ fn send<B>(
     cycle: Cycle,
     tip_lamports: u64,
     held_atoms: u64,
-    orders: &mut Orders,
+    intents: &mut Intents,
 ) -> Result<(), Refusal> {
     assert!(cycle.sol_out > cycle.sol_in, "a cycle that profits");
     let (sol, usdc) = (
@@ -379,7 +379,7 @@ fn send<B>(
     };
     let (high, low) = (keys.venues[cycle.high], keys.venues[cycle.low]);
     // A refused swap refuses the group: both land, or neither is sent.
-    orders
+    intents
         .atomic(Some(tx), |route| {
             route
                 .on(high)
@@ -391,7 +391,7 @@ fn send<B>(
         .checked()
 }
 
-/// USDC atoms as the orders' money (a billionth of a USDC).
+/// USDC atoms as the intents' money (a billionth of a USDC).
 fn money(usdc_atoms: u64) -> Result<Money, Refusal> {
     let atoms = usdc_atoms
         .checked_mul(SHEET_ATOMS_PER_USDC_ATOM)

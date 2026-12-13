@@ -301,7 +301,7 @@ impl Feed for Held {
 /// tokens it may hold between cycles, and how it bids.
 #[derive(Debug, Clone, Copy)]
 pub struct Keys<B> {
-    pub venues: [Option<VenueId>; POOLS_MAX],
+    pub venues: [Option<PoolId>; POOLS_MAX],
     pub held: [Option<Address>; TOKENS_MAX],
     pub bidding: B,
 }
@@ -410,9 +410,9 @@ impl<B: Bidding> Strategy for Backrun<B> {
         })
     }
 
-    fn step(&mut self, now: &Now, watched: &Watched, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, watched: &Watched, intents: &mut Intents) {
         if let Some(keys) = &self.keys {
-            step(keys, now, watched, orders);
+            step(keys, now, watched, intents);
         }
     }
 
@@ -463,7 +463,7 @@ fn decimals(pool: &Pool, token: &Address) -> u8 {
 
 /// On a trigger step, the best cycle of at most the bidding's legs, tipped
 /// as it says, as one atomic group; nothing on any other step.
-fn step<B: Bidding>(keys: &Keys<B>, now: &Now, watched: &Watched, orders: &mut Orders) {
+fn step<B: Bidding>(keys: &Keys<B>, now: &Now, watched: &Watched, intents: &mut Intents) {
     for send in now
         .sends
         .iter()
@@ -520,14 +520,14 @@ fn step<B: Bidding>(keys: &Keys<B>, now: &Now, watched: &Watched, orders: &mut O
         now.slot,
         found.cycle.sol_in() as f64 / 1e9,
     ));
-    if let Err(refusal) = send(keys, watched, &pools, &found.cycle, tip_lamports, orders) {
+    if let Err(refusal) = send(keys, watched, &pools, &found.cycle, tip_lamports, intents) {
         log(&format!(
-            "step {k}: the orders refused the cycle: {refusal}"
+            "step {k}: the intents refused the cycle: {refusal}"
         ));
     }
 }
 
-/// A token's atoms in the orders' pool units (billionths).
+/// A token's atoms in the intents' pool units (billionths).
 fn pool_atoms(atoms: u64, decimals: u8) -> Result<u64, Refusal> {
     let shift = POOL_DECIMALS.checked_sub(decimals).ok_or(Refusal::Full)?;
     atoms
@@ -558,7 +558,7 @@ fn send<B>(
     pools: &[&Pool],
     cycle: &Cycle,
     tip_lamports: u64,
-    orders: &mut Orders,
+    intents: &mut Intents,
 ) -> Result<(), Refusal> {
     assert!(cycle.sol_out() > cycle.sol_in(), "a cycle that profits");
     assert_eq!(cycle.amounts.len(), cycle.legs.len() + 1);
@@ -567,7 +567,7 @@ fn send<B>(
         ..TxOptions::default()
     };
     // A refused leg refuses the group: every leg lands, or none is sent.
-    orders
+    intents
         .atomic(Some(tx), |route| {
             for (n, leg) in cycle.legs.iter().enumerate() {
                 send_leg(
@@ -599,7 +599,7 @@ fn send_leg<B>(
     cycle: &Cycle,
     n: usize,
     tip_lamports: u64,
-    route: &mut Orders,
+    route: &mut Intents,
 ) -> Result<(), Refusal> {
     let leg = cycle.legs[n];
     let last = n == cycle.legs.len() - 1;

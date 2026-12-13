@@ -116,7 +116,7 @@ whoever is there.
 | Graph | ten pools over five tokens; cycles of two and three legs | lists every simple cycle through SOL once | the venue metadata's mints |
 | Fee gate | 1 to 100 bp a pool | the product of prices after fees, before any sizing | the pools' fee rates |
 | Size | profit is concave in the size through every curve | the optimum on chained exact quotes | the kit's quotes |
-| Chaining | each line spends what its amount says | each leg spends exactly what the one before was quoted to give, at that quote | the orders' atomic groups |
+| Chaining | each line spends what its amount says | each leg spends exactly what the one before was quoted to give, at that quote | the intents' atomic groups |
 | Cycle size | a trigger's move is cut, pool by pool, where the best cycle it opens on the snapshot reaches about 2 SOL of gross profit; below the cap the research's log-normal is untouched | sizes every cycle on the chained exact quotes, as any other | the moved pool and the kit's quotes, the step it opens |
 | Bid | rivals tip a share of the best cycle they can see, or pay a priority fee; every send in the slot ranks by its pay per requested unit, a tip and a fee alike; most sessions hold one that reaches every trigger's slot | bids just over the rivals who reach the slot and see the cycle, per unit, the least where nobody does | rivals' landed transactions, fees and tips, on chain: who took the last trigger's cycle, in its slot, for what |
 | Limits | the seat compares a limit and an amount exactly | a limit of a dozen significant digits | the seat's refusal, in `now.sends` |
