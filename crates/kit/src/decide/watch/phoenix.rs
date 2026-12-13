@@ -169,14 +169,10 @@ mod traders {
             index: &[&[u8]],
             buffer: &[&[u8]],
         ) -> Result<Vec<Option<TraderPosition>>, FeedError> {
-            let index = GlobalTraderIndex::try_from_account_buffers(index.iter().copied())
-                .map_err(|_| FeedError::Undecodable)?;
-            let buffer = ActiveTraderBuffer::try_from_account_buffers(buffer.iter().copied())
-                .map_err(|_| FeedError::Undecodable)?;
+            let active =
+                ActiveTraders::decode(index, buffer).map_err(|_| FeedError::Undecodable)?;
             let live = |trader: &Address| {
-                let node = index.index(&Pubkey::new_from_array(trader.0))?;
-                let id = TraderPositionId::new(NodePointer::new(node), self.asset_id);
-                let held = buffer.get_position(&id)?.position;
+                let held = active.position(&Pubkey::new_from_array(trader.0), self.asset_id)?;
                 Some(position(
                     held.base_lot_position.as_inner(),
                     held.virtual_quote_lot_position.as_inner(),
