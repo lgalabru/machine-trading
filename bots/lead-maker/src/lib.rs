@@ -152,14 +152,14 @@ impl Strategy for LeadMaker {
         ));
         Ok(WatchedSources {
             perp: sol.id,
-            tape: sol.id,
+            tape: sol.id.venue(),
             // Without the reference its watch reads the perp, and
             // `has_reference` keeps it from being taken for one.
-            reference: reference.map_or(sol.id, |reference| reference.id),
+            reference: reference.map_or(sol.id.venue(), |reference| reference.id),
         })
     }
 
-    fn step(&mut self, now: &Now, watched: &Watched, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, watched: &Watched, intents: &mut Intents) {
         let Ok(perp) = &watched.perp.value else {
             return;
         };
@@ -192,7 +192,7 @@ impl Strategy for LeadMaker {
             .without(by_lead);
         let quotes = quotes(targets, perp.position, self.sizing);
         if self.requote.due(now.slot, quotes) {
-            place(orders, perp, quotes);
+            place(intents, perp, quotes);
         }
     }
 

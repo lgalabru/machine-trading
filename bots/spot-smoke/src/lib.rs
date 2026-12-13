@@ -27,11 +27,12 @@ const ANY_BUY_SHARE_ABOVE_MARK: Bps = pct(100);
 const BOOKS_MAX: usize = 2;
 
 mtx_kit::watches! {
-    /// The task's own market, where it trades, and the book of each spot market
-    /// the session names. A session with fewer books reads the first again,
-    /// which the reader serves from its cache.
+    /// The task's own spot market, where it trades, its mark, and the book
+    /// of each spot market the session names. A session with fewer books
+    /// reads the first again, which the reader serves from its cache.
     pub struct Watched, sources WatchedSources {
-        market: Perp,
+        market: Venue,
+        mark: Reference,
         first: SpotBook,
         second: SpotBook,
     }
@@ -44,18 +45,21 @@ pub struct SpotSmoke {
     one: Size,
     tenth: Size,
     any_sell: Price,
-    books: [Option<VenueId>; BOOKS_MAX],
+    /// The task's own spot market, where it trades.
+    own: Option<BookId>,
+    books: [Option<BookId>; BOOKS_MAX],
     sent: bool,
 }
 
 impl Strategy for SpotSmoke {
     type Watch = Watched;
 
-    // The task's own market: a smoke bot, run on whichever spot session
-    // its check names.
+    // The task's own market, a spot book: a smoke bot, run on whichever
+    // spot session its check names.
     fn start(&mut self, session: &Session) -> Result<WatchedSources, Unresolved> {
-        let own = session.task_market();
-        self.books = spot_venues(session);
+        let own = session.book(&session.task_market().name)?;
+        self.own = Some(own.id);
+        self.books = spot_books(session)?;
         let names: Vec<&str> = session
             .venues
             .iter()
@@ -70,33 +74,37 @@ impl Strategy for SpotSmoke {
         self.any_sell = own.at_price(ANY_SELL_PRICE);
         let first = self.books[0].unwrap_or(own.id);
         Ok(WatchedSources {
-            market: own.id,
+            market: own.id.venue(),
+            mark: (),
             first,
             second: self.books[1].unwrap_or(first),
         })
     }
 
-    fn step(&mut self, now: &Now, watched: &Watched, orders: &mut Orders) {
-        let Ok(market) = &watched.market.value else {
+    fn step(&mut self, now: &Now, watched: &Watched, intents: &mut Intents) {
+        let (Some(book), Ok(Venue(market)), Ok(mark)) =
+            (self.own, &watched.market.value, &watched.mark.value)
+        else {
             return;
         };
-        self.log_step(now, market, watched);
+        let mark = mark.price;
+        self.log_step(now, market, mark, watched);
         if cfg!(feature = "rest") {
-            self.rest(now, market, orders);
+            self.rest(now, book, market, mark, intents);
             return;
         }
         if self.sent {
             return;
         }
         self.sent = true;
-        let any_buy = market.mark.up_by_floor(ANY_BUY_SHARE_ABOVE_MARK);
+        let any_buy = mark.up_by_floor(ANY_BUY_SHARE_ABOVE_MARK);
         // The grader refuses what the mandate forbids: that is what this probes.
         if cfg!(feature = "accumulate") {
-            orders.on(market).buy(self.one, any_buy);
+            intents.on(book).buy(self.one, any_buy);
         } else {
-            orders.on(market).sell(self.one, self.any_sell);
+            intents.on(book).sell(self.one, self.any_sell);
             if cfg!(feature = "buy") {
-                orders.on(market).buy(self.tenth, any_buy);
+                intents.on(book).buy(self.tenth, any_buy);
             }
         }
     }
@@ -109,7 +117,14 @@ impl Strategy for SpotSmoke {
 impl SpotSmoke {
     /// The `rest` probe: a post-only bid at the best bid on each of the
     /// first steps, then a cancel.
-    fn rest(&self, now: &Now, market: &Perp, orders: &mut Orders) {
+    fn rest(
+        &self,
+        now: &Now,
+        book: BookId,
+        market: &VenueView,
+        mark: Price,
+        intents: &mut Intents,
+    ) {
         for sent in now.sends.iter() {
             let reason = sent
                 .reason
@@ -123,14 +138,14 @@ impl SpotSmoke {
         if now.step < REST_STEPS {
             let price = market
                 .best_bid
-                .unwrap_or(market.mark.down_by_ceil(REST_BELOW_MARK));
-            orders.on(market).post_only().bid(price, self.tenth);
+                .unwrap_or(mark.down_by_ceil(REST_BELOW_MARK));
+            intents.on(book).post_only().bid(price, self.tenth);
         } else if now.step == REST_STEPS {
-            orders.on(market).cancel_all();
+            intents.on(book).cancel_all();
         }
     }
 
-    fn log_step(&self, now: &Now, market: &Perp, watched: &Watched) {
+    fn log_step(&self, now: &Now, market: &VenueView, mark: Price, watched: &Watched) {
         let tops: Vec<String> = self
             .books
             .iter()
@@ -149,7 +164,7 @@ impl SpotSmoke {
         log(&format!(
             "step {}: price {} bid {:?} ask {:?} position {:?} pnl {:?} books [{}]",
             now.step,
-            market.show_price(market.mark),
+            market.scale.show_price(mark),
             market.best_bid,
             market.best_ask,
             market.position,
@@ -160,16 +175,16 @@ impl SpotSmoke {
 }
 
 /// The session's spot markets, the first BOOKS_MAX of them.
-fn spot_venues(session: &Session) -> [Option<VenueId>; BOOKS_MAX] {
+fn spot_books(session: &Session) -> Result<[Option<BookId>; BOOKS_MAX], Unresolved> {
     let mut books = [None; BOOKS_MAX];
     let spot = session
         .venues
         .iter()
         .filter(|venue| venue.kind == VenueKind::Book);
     for (slot, venue) in books.iter_mut().zip(spot) {
-        *slot = Some(venue.id);
+        *slot = Some(session.book(&venue.name)?.id);
     }
-    books
+    Ok(books)
 }
 
 #[cfg(target_arch = "wasm32")]

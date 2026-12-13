@@ -18,11 +18,11 @@ impl Strategy for Printer {
 
     /// Once, before the first step: which market it watches, and what
     /// doesn't change in the session.
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
-        // The task's own market: the printer runs on any task, to show what
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        // The task's own market: the printer runs on any perp task, to show what
         // it is. A strategy written for one market names it instead
         // (`session.perp("phoenix:perp:SPCX")?`).
-        let perp = session.task_market();
+        let perp = session.task_perp()?;
         println!(
             "{} for {} steps, from slot {} to {}",
             perp.symbol, session.steps, session.start_slot, session.end_slot
@@ -36,8 +36,8 @@ impl Strategy for Printer {
         Ok(perp.id)
     }
 
-    /// Every step: what it watches, as it is now, and empty orders.
-    fn step(&mut self, now: &Now, perp: &Perp, _orders: &mut Orders) {
+    /// Every step: what it watches, as it is now, and no intents.
+    fn step(&mut self, now: &Now, perp: &Perp, _intents: &mut Intents) {
         let sign = if perp.short() { "-" } else { "" };
         println!(
             "mark {}, oracle {}, holding {sign}{}",

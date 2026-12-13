@@ -25,22 +25,22 @@ impl Strategy for BuyTheDip {
 
     // Which perp: the tutorial's, named as the mandate's universe writes
     // it. A session without it is refused before the first step.
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
         let spcx = session.perp("phoenix:perp:SPCX")?;
         self.start = spcx.mark_at_start()?;
         Ok(spcx.id)
     }
 
-    fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
         if perp.flat() && perp.mark.below(self.start, pct(1)) {
             log(&format!(
                 "mark {}, 1% under the start: buying",
                 perp.show_price(perp.mark)
             ));
-            orders.on(perp).target(perp.cap.half());
+            intents.on(perp).target(perp.cap.half());
         } else if perp.long() && perp.mark >= self.start {
             log("back to the start: selling");
-            orders.on(perp).target(Position::FLAT);
+            intents.on(perp).target(Position::FLAT);
         }
     }
 }

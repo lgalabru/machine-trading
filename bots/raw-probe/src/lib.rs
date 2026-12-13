@@ -47,7 +47,7 @@ impl Strategy for Probe {
         Ok(())
     }
 
-    fn step(&mut self, now: &Now, _: &(), orders: &mut Orders) {
+    fn step(&mut self, now: &Now, _: &(), intents: &mut Intents) {
         for sent in now.sends.iter() {
             if let SendSource::Raw(id) = sent.source {
                 let reason = sent.reason.as_ref().map(|reason| reason.as_str());
@@ -60,7 +60,7 @@ impl Strategy for Probe {
         let step = now.step;
         for (what, transaction) in battery(step) {
             let written = transaction.and_then(|transaction| {
-                orders
+                intents
                     .raw(transaction)
                     .checked()
                     .map_err(|refused| format!("{refused:?}"))

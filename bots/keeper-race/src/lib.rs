@@ -24,20 +24,20 @@ impl Strategy for BuyAndCut {
 
     // The task's own perp: a smoke bot, run on whichever perp its check
     // names.
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
-        let perp = session.task_market();
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        let perp = session.task_perp()?;
         self.start = perp.mark_at_start()?;
         Ok(perp.id)
     }
 
-    fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
         if self.cut {
             return;
         }
         if perp.flat() && perp.mark.below(self.start, DIP) {
-            orders.on(perp).target(perp.cap.half());
+            intents.on(perp).target(perp.cap.half());
         } else if perp.long() && perp.mark.below(self.start, CUT) {
-            orders.on(perp).target(perp.cap.div_floor(8));
+            intents.on(perp).target(perp.cap.div_floor(8));
             self.cut = true;
         }
     }

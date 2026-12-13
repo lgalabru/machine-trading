@@ -19,22 +19,20 @@ impl Strategy for Desk {
 
     // The task's own perp: a check's bot, run on whichever perp its check
     // names.
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
-        let perp = session.task_market();
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        let perp = session.task_perp()?;
         self.cent = at_least_a_tick(perp.at_price(CENT_USD));
         Ok(perp.id)
     }
 
-    fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, perp: &Perp, intents: &mut Intents) {
         let bid = on_grid(perp.mark.saturating_sub(self.cent), self.cent);
         let ask = on_grid(
             perp.mark.checked_add(self.cent).unwrap_or(Price::MAX),
             self.cent,
         );
         for rfq in now.rfqs.iter() {
-            orders
-                .on(rfq.venue)
-                .respond(rfq.id, Some(bid), Some(ask), None);
+            intents.on(rfq).respond(Some(bid), Some(ask), None);
         }
     }
 

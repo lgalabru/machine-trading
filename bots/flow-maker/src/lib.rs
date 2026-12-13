@@ -129,11 +129,11 @@ impl Strategy for FlowMaker {
         ));
         Ok(BookedSources {
             perp: sol.id,
-            tape: sol.id,
+            tape: sol.id.venue(),
         })
     }
 
-    fn step(&mut self, now: &Now, booked: &Booked, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, booked: &Booked, intents: &mut Intents) {
         let Ok(perp) = &booked.perp.value else {
             return;
         };
@@ -167,7 +167,7 @@ impl Strategy for FlowMaker {
         let targets = touch_targets(&view, &TouchConfig::default()).without(pull);
         let quotes = quotes(targets, perp.position, self.sizing);
         if self.requote.due(now.slot, quotes) {
-            place(orders, perp, quotes);
+            place(intents, perp, quotes);
         }
     }
 

@@ -35,8 +35,8 @@ impl Strategy for Probe {
     type Watch = Perp;
 
     // The task's own perp: a probe, run on whichever perp its check names.
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
-        let perp = session.task_market();
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        let perp = session.task_perp()?;
         log(&format!(
             "applies tx options {}, fee reports {}",
             session.applies_tx_options, session.reports.fees
@@ -45,7 +45,7 @@ impl Strategy for Probe {
         Ok(perp.id)
     }
 
-    fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, perp: &Perp, intents: &mut Intents) {
         log_sends(now);
         if let Some(fees) = &now.fees
             && matches!(now.step, 0 | 25)
@@ -58,14 +58,14 @@ impl Strategy for Probe {
                 fees.leaders.len()
             ));
         }
-        self.send_for_step(now, perp, orders);
+        self.send_for_step(now, perp, intents);
     }
 }
 
 impl Probe {
     /// The step's probe. Every line is small and inside the cap; a refusal
     /// is logged.
-    fn send_for_step(&self, now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn send_for_step(&self, now: &Now, perp: &Perp, intents: &mut Intents) {
         let (size, here) = (self.size, perp.venue);
         let (buy, sell) = (
             perp.mark.up_by_floor(LIMIT_BAND),
@@ -74,11 +74,11 @@ impl Probe {
         match now.step {
             // As sent: no price, the kit's limit.
             1 => {
-                orders.on(here).buy(size, buy);
+                intents.on(here).buy(size, buy);
             }
             // A price, and a limit from the simulation.
             2 => {
-                orders
+                intents
                     .on(here)
                     .tx(TxOptions {
                         cu_price: Some(50_000),
@@ -97,12 +97,12 @@ impl Probe {
                     }),
                     ..options()
                 };
-                orders.on(here).tx(bundle).buy(size, buy);
-                orders.on(here).tx(bundle).sell(size, sell);
+                intents.on(here).tx(bundle).buy(size, buy);
+                intents.on(here).tx(bundle).sell(size, sell);
             }
             // A bundle whose second transaction fails on chain: neither lands.
             5 => {
-                orders
+                intents
                     .on(here)
                     .tx(TxOptions {
                         bundle: Some(1),
@@ -110,7 +110,7 @@ impl Probe {
                         ..options()
                     })
                     .buy(size, buy);
-                orders
+                intents
                     .on(here)
                     .tx(TxOptions {
                         bundle: Some(1),
@@ -121,7 +121,7 @@ impl Probe {
             }
             // One that lands and fails: too few compute units. It pays.
             6 => {
-                orders
+                intents
                     .on(here)
                     .tx(TxOptions {
                         cu_limit: Some(2_000),
@@ -136,25 +136,25 @@ impl Probe {
                     bundle: Some(3),
                     ..options()
                 };
-                orders
+                intents
                     .on(here)
                     .tx(TxOptions {
                         tip: Some(40_000),
                         ..bundle
                     })
                     .buy(size, buy);
-                send_own_usdc_account(orders, bundle, "step 8");
+                send_own_usdc_account(intents, bundle, "step 8");
             }
             // In the spike: the cheap one waits and expires, the one over the
             // floor lands.
             22 => {
-                orders.on(here).buy(size, buy);
+                intents.on(here).buy(size, buy);
                 let over = TxOptions {
                     cu_price: Some(OVER_THE_FLOOR),
                     cu_limit: Some(400_000),
                     ..options()
                 };
-                orders.on(here).tx(over).sell(size, sell);
+                intents.on(here).tx(over).sell(size, sell);
             }
             // Cheap again, retried until well after the spike: signed again
             // once its blockhash expires, and landed once.
@@ -163,13 +163,13 @@ impl Probe {
                     retry_until_slot: Some(now.slot + 300),
                     ..options()
                 };
-                orders.on(here).tx(retried).buy(size, buy);
+                intents.on(here).tx(retried).buy(size, buy);
             }
             // The last step's bundled raw send still goes.
             _ if now.is_last() => {
-                orders.on(here).target(Position::FLAT);
+                intents.on(here).target(Position::FLAT);
                 send_own_usdc_account(
-                    orders,
+                    intents,
                     TxOptions {
                         bundle: Some(5),
                         tip: Some(10_000),
@@ -255,9 +255,9 @@ fn own_usdc_account(tx: TxOptions) -> Result<RawTransaction, Full> {
 
 /// Queue the raw send; the host sends it after the orders, and its fate is
 /// in a later step's sends.
-fn send_own_usdc_account(orders: &mut Orders, tx: TxOptions, at: &str) {
+fn send_own_usdc_account(intents: &mut Intents, tx: TxOptions, at: &str) {
     match own_usdc_account(tx) {
-        Ok(raw) => log(&format!("raw at {at}: {:?}", orders.raw(raw).checked())),
+        Ok(raw) => log(&format!("raw at {at}: {:?}", intents.raw(raw).checked())),
         Err(full) => log(&format!("raw at {at}: {full}")),
     }
 }

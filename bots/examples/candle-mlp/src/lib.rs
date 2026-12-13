@@ -66,7 +66,7 @@ struct CandleMlp {
 impl Strategy for CandleMlp {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
         // The perp it trades, as the practice scenarios' universe names it.
         let spcx = session.perp("phoenix:perp:SPCX")?;
         match Inputs::new() {
@@ -79,7 +79,7 @@ impl Strategy for CandleMlp {
         Ok(spcx.id)
     }
 
-    fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
         let (Some(model), Some(inputs)) = (model(), self.inputs.as_mut()) else {
             log("no network or no features: holding");
             return;
@@ -95,7 +95,7 @@ impl Strategy for CandleMlp {
             return;
         };
         match model.predict(&features) {
-            Ok(prediction) => rebalance(prediction, perp, orders),
+            Ok(prediction) => rebalance(prediction, perp, intents),
             Err(why) => log(&format!("no prediction: {why}")),
         }
     }
@@ -103,7 +103,7 @@ impl Strategy for CandleMlp {
 
 /// Hold a share of the cap in proportion to `prediction`, when the change
 /// is worth a trade.
-fn rebalance(prediction: f64, perp: &Perp, orders: &mut Orders) {
+fn rebalance(prediction: f64, perp: &Perp, intents: &mut Intents) {
     // The share of the cap to hold: long when a rise is predicted.
     let share = (prediction / PREDICTION_AT_CAP).clamp(-1.0, 1.0);
     let cap = perp.cap.get() as f64;
@@ -113,7 +113,7 @@ fn rebalance(prediction: f64, perp: &Perp, orders: &mut Orders) {
     // Sized from the cap, so it works on a market of any unit size.
     if (target - held).unsigned_abs() as f64 >= cap * REBALANCE_SHARE_MIN {
         println!("predicted {prediction:.3}: target {target} lots");
-        orders
+        intents
             .on(perp)
             .target(Position::new(target).expect("a share of the cap is in range"));
     }

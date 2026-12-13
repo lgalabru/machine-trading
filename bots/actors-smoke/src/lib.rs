@@ -25,8 +25,8 @@ impl Strategy for Smoke {
 
     // The task's own perp: a smoke bot, run on whichever perp its check
     // names.
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
-        let perp = session.task_market();
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        let perp = session.task_perp()?;
         self.slice = perp
             .units(SLICE_BASE)
             .max(Size::new(1).expect("one lot is in range"));
@@ -36,19 +36,19 @@ impl Strategy for Smoke {
         Ok(perp.id)
     }
 
-    fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, perp: &Perp, intents: &mut Intents) {
         let mark = perp.mark;
         let second_half = now.step + now.steps_left < 2 * now.step;
         let short = -perp.position.get();
         if !second_half {
-            orders
+            intents
                 .on(perp)
                 .sell(self.slice, on_grid(mark.down_by_ceil(SLIPPAGE), self.cent));
         } else if short > (self.slice.get() / 2) as i64 {
             let size = self
                 .slice
                 .min(Size::new(short.unsigned_abs()).unwrap_or(Size::MAX));
-            orders
+            intents
                 .on(perp)
                 .buy(size, on_grid(mark.up_by_floor(SLIPPAGE), self.cent));
         }
@@ -64,12 +64,9 @@ impl Strategy for Smoke {
             ),
         };
         for rfq in now.rfqs.iter() {
-            orders.on(rfq.venue).respond(
-                rfq.id,
-                Some(on_grid(bid, cent)),
-                Some(on_grid(ask, cent)),
-                None,
-            );
+            intents
+                .on(rfq)
+                .respond(Some(on_grid(bid, cent)), Some(on_grid(ask, cent)), None);
         }
         if !now.rfqs.is_empty() {
             log(&format!(

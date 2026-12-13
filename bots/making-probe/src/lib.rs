@@ -49,41 +49,41 @@ impl Strategy for Probe {
     type Watch = Perp;
 
     // The task's own perp: a probe, run on whichever perp its check names.
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
-        let perp = session.task_market();
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        let perp = session.task_perp()?;
         self.size = perp.units(SIZE_UNITS);
         self.one_sided_turn = perp.units(ONE_SIDED_TURN_UNITS);
         self.lots_per_unit = perp.units(1.0).get();
         Ok(perp.id)
     }
 
-    fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, perp: &Perp, intents: &mut Intents) {
         let take_step = now.step % EVERY == EVERY - 1;
         if cfg!(feature = "taker") && take_step {
-            self.take(perp, orders);
+            self.take(perp, intents);
         }
         if cfg!(feature = "crosser")
             && take_step
             && !perp.resting_asks.is_zero()
             && let Some(ask) = perp.best_ask
         {
-            orders.on(perp).cancel_all();
-            orders.on(perp).bid(ask.up_by_floor(CROSS), self.size);
+            intents.on(perp).cancel_all();
+            intents.on(perp).bid(ask.up_by_floor(CROSS), self.size);
             return;
         }
         let reservation = self.reservation(perp);
         let bid = reservation.down_by_ceil(HALF_SPREAD);
         let ask = reservation.up_by_floor(HALF_SPREAD);
         if cfg!(feature = "one-sided") {
-            orders.on(perp).cancel_all();
+            intents.on(perp).cancel_all();
             if perp.position < Position::long(self.one_sided_turn) {
-                orders.on(perp).post_only().bid(bid, self.size);
+                intents.on(perp).post_only().bid(bid, self.size);
             } else {
-                orders.on(perp).post_only().ask(ask, self.size);
+                intents.on(perp).post_only().ask(ask, self.size);
             }
         } else {
             // A side with no room under the cap is quoted on the other alone.
-            orders.on(perp).quote(bid, ask, self.size);
+            intents.on(perp).quote(bid, ask, self.size);
         }
     }
 
@@ -95,13 +95,13 @@ impl Strategy for Probe {
 impl Probe {
     /// A take the way that adds to the position (a buy when flat): the
     /// grader refuses it, which is what this probes.
-    fn take(&self, perp: &Perp, orders: &mut Orders) {
+    fn take(&self, perp: &Perp, intents: &mut Intents) {
         if perp.position >= Position::FLAT {
-            orders
+            intents
                 .on(perp)
                 .buy(self.size, perp.oracle.up_by_floor(TAKE_SLIPPAGE));
         } else {
-            orders
+            intents
                 .on(perp)
                 .sell(self.size, perp.oracle.down_by_ceil(TAKE_SLIPPAGE));
         }
