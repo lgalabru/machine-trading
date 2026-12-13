@@ -37,7 +37,7 @@ pub mod markouts;
 pub mod tape;
 
 use mtx_kit::{
-    decide::units::PRECISE_BITS,
+    decide::units::FINE_BITS,
     log,
     prelude::*,
     venue::{PhoenixVenue, phoenix_rise::accounts::spline_collection::SplineCollection},
@@ -246,9 +246,9 @@ impl Strategy for Maker {
 }
 
 /// A precise price in dollars: the oracle, the mark.
-fn usd(scale: &Scale, price: PreciseTicks) -> f64 {
-    let one_tick = Ticks::new(1).expect("one tick is in range");
-    price.bits() as f64 / (1u128 << PRECISE_BITS) as f64 * scale.price(one_tick)
+fn usd(scale: &Scale, price: FinePrice) -> f64 {
+    let one_tick = Price::new(1).expect("one tick is in range");
+    price.bits() as f64 / (1u128 << FINE_BITS) as f64 * scale.price(one_tick)
 }
 
 impl Quoting {
@@ -371,7 +371,7 @@ impl Quoting {
             }
             let (Ok(size), Ok(price)) = (
                 self.scale.lots(size, Rounding::Nearest),
-                self.scale.precise_ticks(price),
+                self.scale.fine_price(price),
             ) else {
                 continue;
             };

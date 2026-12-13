@@ -113,7 +113,7 @@ impl Strategy for Informed {
                 start_slot: 0,
                 reopen_slot: 0,
             },
-            cap: base_units(&session.scale, SignedLots::long(session.limits.cap)),
+            cap: base_units(&session.scale, Position::long(session.limits.cap)),
             process: Process::default(),
             positions: None,
             watched: [None; WALLETS_MAX],

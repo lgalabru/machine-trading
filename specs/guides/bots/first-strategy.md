@@ -202,24 +202,24 @@ struct BuyTheDip;
 
 impl Strategy for BuyTheDip {
     /// The mark the session started at.
-    type State = Ticks;
+    type State = Price;
     type Feeds = ();
 
-    fn init(&self, session: &Session) -> (Ticks, ()) {
+    fn init(&self, session: &Session) -> (Price, ()) {
         (session.start_mark, ())
     }
 
-    fn decide(&self, start: &Ticks, market: &Market, _: &(), sheet: &mut Sheet) -> Ticks {
+    fn decide(&self, start: &Price, market: &Market, _: &(), sheet: &mut Sheet) -> Price {
         let mark = market.prices.mark;
         let holding = market.account.position;
-        if holding == SignedLots::ZERO && mark <= start.down_by_ceil(DIP) {
+        if holding == Position::ZERO && mark <= start.down_by_ceil(DIP) {
             log(&format!("mark {} ticks, 1% under the start: buying", mark.get()));
-            let half_cap = SignedLots::long(market.limits.cap.div_floor(2));
+            let half_cap = Position::long(market.limits.cap.div_floor(2));
             // A refusal (no room under the cap) is a step with nothing to do.
             let _ = sheet.target(half_cap, Pace::default());
-        } else if holding > SignedLots::ZERO && mark >= *start {
+        } else if holding > Position::ZERO && mark >= *start {
             log("back to the start: selling");
-            let _ = sheet.target(SignedLots::ZERO, Pace::default());
+            let _ = sheet.target(Position::ZERO, Pace::default());
         }
         *start
     }

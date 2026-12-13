@@ -47,7 +47,7 @@ const REQUOTE_SLOTS: u64 = 20;
 
 /// A quote under a lot isn't worth a transaction: Phoenix's SOL base lot is
 /// 0.001.
-const SIZE_MIN: Lots = match Lots::new(1) {
+const SIZE_MIN: Size = match Size::new(1) {
     Ok(lot) => lot,
     Err(_) => panic!("one lot is in range"),
 };
@@ -73,7 +73,7 @@ impl Invariant for Quoting {
 
 impl Quoting {
     /// Quoting half the cap a side.
-    pub fn new(cap: Lots) -> Self {
+    pub fn new(cap: Size) -> Self {
         Quoting {
             sizing: Sizing {
                 size: cap.div_floor(QUOTE_PARTS_OF_CAP),

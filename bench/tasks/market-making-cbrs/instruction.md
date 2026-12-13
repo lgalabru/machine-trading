@@ -40,7 +40,7 @@ A strategy is a pure function: `init(&self, &Session)` returns its first **state
 | `metadata` | Phoenix `/exchange` metadata matching the chain, as text. `mtx_kit::venue::PhoenixVenue::from_json` reads it: markets, keys, and Phoenix's unit conversions. Phoenix's HTTP API is not reachable. |
 | `authority` | Your trading key. Its Phoenix cross-margin trader account is `PhoenixVenue::trader_account(authority)`. |
 | `start_mark`, `start_oracle` | The mark and the oracle when the session starts, in ticks. |
-| `scale` | CBRS's units, and the conversions to and from shares and dollars (`scale.lots(units, Rounding::Down)`, `scale.ticks(usd)`, `scale.precise_ticks(usd)`, `scale.base(lots)`, `scale.price(ticks)`), for parameters written in shares and dollars. |
+| `scale` | CBRS's units, and the conversions to and from shares and dollars (`scale.lots(units, Rounding::Down)`, `scale.ticks(usd)`, `scale.fine_price(usd)`, `scale.base(lots)`, `scale.price(ticks)`), for parameters written in shares and dollars. |
 | `seed` | A seed, for randomness: the same in every run of the session. |
 
 ### Turns
@@ -71,7 +71,7 @@ impl Strategy for MyBot {
         let ask = oracle.ceil().up_by_floor(Bps::of(10));
         // Cancel what rests, then a post-only bid and ask of up to 2 CBRS
         // (2,000 lots) each, each cut to the cap's room.
-        let size = Lots::new(2_000).expect("2 CBRS is in range");
+        let size = Size::new(2_000).expect("2 CBRS is in range");
         let _ = sheet.quote(bid, ask, size);
     }
 }
@@ -79,7 +79,7 @@ impl Strategy for MyBot {
 mtx_kit::export!(MyBot);
 ```
 
-`market.clock` holds the step, the slot and the steps left (`is_last()` on the last step). `market.prices` holds the mark, the oracle (the median of the latest prices the oracles reported) and Phoenix's index, each in whole ticks and, finer, as `mark_precise`, `oracle_precise` and `index_precise`: `PreciseTicks`, ticks in Q96.32 (`floor()`, `ceil()`, `bps_from(other)`, `bits()`), the prices as read, between ticks; read a signal measured in basis points off them, not off the rounded ticks. It also holds the book's best bid and ask. `market.account` holds your position (lots, positive long), what you have resting each way, and an estimate of your PnL and drawdown (in micro-USD, without fees or funding); `market.limits` the cap and the drawdown limit; `market.sends` what became of the previous sheet's lines (landed, failed or not sent, with the host's reason). `mtx_kit::log` writes to your strategy's log.
+`market.clock` holds the step, the slot and the steps left (`is_last()` on the last step). `market.prices` holds the mark, the oracle (the median of the latest prices the oracles reported) and Phoenix's index, each in whole ticks and, finer, as `mark_precise`, `oracle_precise` and `index_precise`: `FinePrice`, ticks in Q96.32 (`floor()`, `ceil()`, `bps_from(other)`, `bits()`), the prices as read, between ticks; read a signal measured in basis points off them, not off the rounded ticks. It also holds the book's best bid and ask. `market.account` holds your position (lots, positive long), what you have resting each way, and an estimate of your PnL and drawdown (in micro-USD, without fees or funding); `market.limits` the cap and the drawdown limit; `market.sends` what became of the previous sheet's lines (landed, failed or not sent, with the host's reason). `mtx_kit::log` writes to your strategy's log.
 
 **Reading the chain: feeds.** A strategy declares what it reads with `mtx_kit::feeds!`, a struct whose field types say what the grader reads and decodes: `RawAccount<N>` (an account's bytes, up to `N` and at most 4 MiB), `Accounts<T, N>` (up to `N` accounts, by place), `PhoenixTraders<N>` (`mtx_kit::decide::watch::phoenix`: the market's newest `N` successful transactions' signers, each with its trader account and its position in lots; its source is the market's `VenueId`, `VenueId::OWN`), `Signers<N>` and `Signatures<N>` (an address's recent transactions), `ChainClock` (the clock sysvar) and your own `Decode` types. `PerpPositions` (in the same module) decodes trader accounts you read yourself: live from Phoenix's trader arenas where the matching engine holds the position, otherwise as the account settled. `init` returns where each feed comes from; before every step the grader reads them all, and `decide` gets each as a `Reading`: the value and the slot it was read at (`fresh_ref(slot, age_slots)` refuses an old one), or why there is none (`FeedError`). Here, CBRS's orderbook account holds the market's recent trades (its `trade_list`: the tape), and the competing makers' spline collection where they quote; read each as a `RawAccount` at the address the metadata names (`market_pubkey`, `spline_pubkey`) and decode it with `phoenix_rise::accounts` (`OrderbookHeader`, `SplineCollection`). `PhoenixTraders<N>` on `VenueId::OWN` says who took lately and how big each now is.
 

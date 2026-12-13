@@ -8,7 +8,7 @@ use base64::Engine;
 use mtx_bot_liquidation_flash::{Reference, liquidator::Inputs};
 use mtx_kit::{
     decide::{
-        Address, ChainAccount, Clock, FakeHost, Feeds, Invariant, Line, Lots, Market, Order, Reader,
+        Address, ChainAccount, Clock, FakeHost, Feeds, Invariant, Line, Size, Market, Order, Reader,
         Scale, Session, Sheet, Side, Strategy, VenueId, VenueInfo, VenueKind, VenueView, Window,
         watch::lending::{self, fake},
     },
@@ -39,7 +39,7 @@ fn key(text: &str) -> Address {
 
 fn venue(index: usize, name: &str, kind: VenueKind, address: Option<Address>) -> VenueInfo {
     let id = VenueId::new(index).expect("a venue");
-    VenueInfo { id, name: name.into(), kind, address, tradable: true, scale: Scale::POOL, cap: Lots::MAX }
+    VenueInfo { id, name: name.into(), kind, address, tradable: true, scale: Scale::POOL, cap: Size::MAX }
 }
 
 /// SOL's and USDC's reserves, and a pool at `pool`.
@@ -131,7 +131,7 @@ fn step(host: &mut FakeHost, pool: Address) -> Vec<Line> {
         best_ask: None,
         depth: None,
         position: None,
-        cap: Lots::MAX,
+        cap: Size::MAX,
         orders: Window::new(),
         liquidity: Window::new(),
         lending: None,

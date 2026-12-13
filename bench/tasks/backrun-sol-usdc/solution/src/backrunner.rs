@@ -373,9 +373,9 @@ fn send<B>(
     let buy_limit = usdc / (sol + tip_sol + FEE_SOL);
     assert!(sell_limit > 0.0 && buy_limit > 0.0);
     let sell_ticks =
-        Ticks::new((sell_limit * TICKS_PER_USDC).floor() as u64).map_err(|_| Refusal::ZeroPrice)?;
+        Price::new((sell_limit * TICKS_PER_USDC).floor() as u64).map_err(|_| Refusal::ZeroPrice)?;
     let buy_ticks =
-        Ticks::new((buy_limit * TICKS_PER_USDC).ceil() as u64).map_err(|_| Refusal::ZeroPrice)?;
+        Price::new((buy_limit * TICKS_PER_USDC).ceil() as u64).map_err(|_| Refusal::ZeroPrice)?;
     let sold = quote_atoms(cycle.usdc)?;
     let spent = quote_atoms(cycle.usdc.saturating_add(held_atoms))?;
     let tx = TxOptions {
@@ -395,9 +395,9 @@ fn send<B>(
 }
 
 /// USDC atoms as the sheet's quote atoms (a billionth of a USDC).
-fn quote_atoms(usdc_atoms: u64) -> Result<QuoteAtoms, Refusal> {
+fn quote_atoms(usdc_atoms: u64) -> Result<Money, Refusal> {
     let atoms = usdc_atoms
         .checked_mul(SHEET_ATOMS_PER_USDC_ATOM)
         .ok_or(Refusal::Full)?;
-    QuoteAtoms::new(atoms).map_err(|_| Refusal::Full)
+    Money::new(atoms).map_err(|_| Refusal::Full)
 }

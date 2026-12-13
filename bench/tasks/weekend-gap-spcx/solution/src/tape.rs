@@ -24,7 +24,7 @@ const SIGNERS_MAX: usize = 64;
 struct Signer {
     authority: Address,
     first_slot: u64,
-    position: Option<SignedLots>,
+    position: Option<Position>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -88,7 +88,7 @@ impl Tape {
     /// The signers whose first trade came at `from_slot` or later, at most
     /// `most` of them, earliest first, with their positions (`None` for one
     /// never read: it holds nothing as far as is known).
-    pub fn late(&self, from_slot: u64, most: usize) -> Vec<(Address, Option<SignedLots>)> {
+    pub fn late(&self, from_slot: u64, most: usize) -> Vec<(Address, Option<Position>)> {
         let mut late: Vec<&Signer> = self.signers[..self.len]
             .iter()
             .flatten()
@@ -118,7 +118,7 @@ mod tests {
             first_slot,
             trader: None,
             position: lots.map(|lots| TraderPosition {
-                size: SignedLots::new(lots).unwrap(),
+                size: Position::new(lots).unwrap(),
                 entry: None,
                 source: PositionSource::Live,
             }),
@@ -145,12 +145,12 @@ mod tests {
         tape.observe(&seen(&[trader(2, 580, None)]));
         assert_eq!(
             tape.late(550, 8),
-            vec![(Address([2; 32]), Some(SignedLots::new(-3_000).unwrap()))]
+            vec![(Address([2; 32]), Some(Position::new(-3_000).unwrap()))]
         );
         assert_eq!(tape.late(0, 8).len(), 2, "its own key is left out");
         assert_eq!(
             tape.late(0, 8)[0].1,
-            Some(SignedLots::new(7_000).unwrap()),
+            Some(Position::new(7_000).unwrap()),
             "the last position read"
         );
         assert!(tape.late(600, 8).is_empty());

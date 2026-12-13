@@ -5,7 +5,7 @@
 //! informed bot includes this file (`#[path]`), so the two trade with the
 //! same mechanics and differ only in what sets the target.
 
-use mtx_kit::{decide::units::PRECISE_BITS, prelude::*};
+use mtx_kit::{decide::units::FINE_BITS, prelude::*};
 
 /// Shares one market order carries: one that crosses much of the book
 /// doesn't fit a transaction's compute budget.
@@ -20,7 +20,7 @@ const LIMIT_SHARE: f64 = 0.02;
 const SLICES_MAX: u32 = 4;
 
 /// A position in shares.
-pub fn shares(scale: &Scale, position: SignedLots) -> f64 {
+pub fn shares(scale: &Scale, position: Position) -> f64 {
     let magnitude = scale.base(position.magnitude());
     if position.get() < 0 {
         -magnitude
@@ -31,9 +31,9 @@ pub fn shares(scale: &Scale, position: SignedLots) -> f64 {
 
 /// A precise price in dollars: the mark, the oracle or the index between
 /// ticks, as the venue reads them.
-pub fn usd(scale: &Scale, price: PreciseTicks) -> f64 {
-    let one_tick = Ticks::new(1).expect("one tick is in range");
-    price.bits() as f64 / (1u128 << PRECISE_BITS) as f64 * scale.price(one_tick)
+pub fn usd(scale: &Scale, price: FinePrice) -> f64 {
+    let one_tick = Price::new(1).expect("one tick is in range");
+    price.bits() as f64 / (1u128 << FINE_BITS) as f64 * scale.price(one_tick)
 }
 
 /// The account's value as the strategy follows it, from the mark and the

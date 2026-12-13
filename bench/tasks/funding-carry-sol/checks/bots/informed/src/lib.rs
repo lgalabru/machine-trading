@@ -23,7 +23,7 @@
 //! when anyone trades.
 
 use mtx_kit::{
-    decide::units::PRECISE_BITS,
+    decide::units::FINE_BITS,
     log,
     prelude::*,
     serde_json,
@@ -139,9 +139,9 @@ pub const ASSET_MAP_BYTES_MAX: usize = RAW_BYTES_MAX;
 const SYMBOL_BYTES_MAX: usize = 16;
 
 /// A price between ticks in dollars: the index, the mark.
-fn usd(scale: &Scale, price: PreciseTicks) -> f64 {
-    let one_tick = Ticks::new(1).expect("one tick is in range");
-    price.bits() as f64 / (1u128 << PRECISE_BITS) as f64 * scale.price(one_tick)
+fn usd(scale: &Scale, price: FinePrice) -> f64 {
+    let one_tick = Price::new(1).expect("one tick is in range");
+    price.bits() as f64 / (1u128 << FINE_BITS) as f64 * scale.price(one_tick)
 }
 
 /// The book's premium over the index, bp.
@@ -182,7 +182,7 @@ fn trade_toward(
         };
         let (Ok(size), Ok(limit)) = (
             scale.lots(qty, Rounding::Nearest),
-            scale.precise_ticks(price * reach),
+            scale.fine_price(price * reach),
         ) else {
             // A size or a price the units can't hold: nothing to send.
             return;
@@ -366,7 +366,7 @@ impl Told {
             self.stopped = true;
         }
         let loss =
-            -(market.account.pnl.get() as f64) * scale.quote(QuoteAtoms::new(1).expect("an atom"));
+            -(market.account.pnl.get() as f64) * scale.quote(Money::new(1).expect("an atom"));
         if let Some(budget_bps) = self.budget_bps
             && held != 0.0
             && loss > budget_usd(budget_bps, self.cap, mark)

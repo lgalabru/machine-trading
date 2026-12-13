@@ -40,7 +40,7 @@ const MOMENTUM_STEPS: usize = 3;
 const REQUOTE_SLOTS: u64 = 20;
 
 /// Phoenix's SOL base lot.
-const SIZE_MIN: Lots = match Lots::new(1) {
+const SIZE_MIN: Size = match Size::new(1) {
     Ok(lot) => lot,
     Err(_) => panic!("one lot is in range"),
 };
@@ -93,7 +93,7 @@ impl Invariant for Watching {
 impl Watching {
     /// Quoting half the cap a side, minding at least `volume_min` of taker
     /// volume, and watching `reference` if the session has it.
-    pub fn new(cap: Lots, volume_min: Lots, reference: Option<VenueId>) -> Self {
+    pub fn new(cap: Size, volume_min: Size, reference: Option<VenueId>) -> Self {
         Watching {
             sizing: Sizing {
                 size: cap.div_floor(QUOTE_PARTS_OF_CAP),
@@ -112,7 +112,7 @@ impl Watching {
             // Any call from the lead pulls: the guard only holds it.
             leading: Guard::new(GuardConfig {
                 threshold_ppm: PPM_WHOLE,
-                volume_min: Lots::ZERO,
+                volume_min: Size::ZERO,
                 hold_slots: LEAD_HOLD_SLOTS,
             }),
             pulled: None,
@@ -131,7 +131,7 @@ impl Strategy for LeadMaker {
             session
                 .scale
                 .lots(FLOW_VOLUME_MIN_UNITS, Rounding::Nearest)
-                .unwrap_or(Lots::MAX),
+                .unwrap_or(Size::MAX),
             reference,
         );
         log(&format!(

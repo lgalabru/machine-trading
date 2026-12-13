@@ -18,7 +18,7 @@ struct BuyAndCut;
 /// and then holds what is left.
 #[derive(Clone, Copy)]
 struct Watch {
-    start_mark: Ticks,
+    start_mark: Price,
     cut: bool,
 }
 
@@ -43,13 +43,13 @@ impl Strategy for BuyAndCut {
         let mark = market.prices.mark;
         let held = market.account.position;
         let cap = market.limits.cap;
-        if held == SignedLots::ZERO && mark <= watch.start_mark.down_by_ceil(DIP) {
+        if held == Position::ZERO && mark <= watch.start_mark.down_by_ceil(DIP) {
             // A refusal (no room under the cap) is a step with nothing to do.
-            let _ = sheet.target(SignedLots::long(cap.div_floor(2)), Pace::default());
+            let _ = sheet.target(Position::long(cap.div_floor(2)), Pace::default());
             return *watch;
         }
-        if held > SignedLots::ZERO && mark <= watch.start_mark.down_by_ceil(CUT) {
-            let _ = sheet.target(SignedLots::long(cap.div_floor(8)), Pace::default());
+        if held > Position::ZERO && mark <= watch.start_mark.down_by_ceil(CUT) {
+            let _ = sheet.target(Position::long(cap.div_floor(8)), Pace::default());
             return Watch {
                 cut: true,
                 ..*watch

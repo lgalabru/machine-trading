@@ -10,12 +10,12 @@ use super::*;
 const LOTS_PER_UNIT: u64 = 1_000;
 const CAP: u64 = 100;
 
-fn ticks(count: u64) -> Ticks {
-    Ticks::new(count).unwrap()
+fn ticks(count: u64) -> Price {
+    Price::new(count).unwrap()
 }
 
-fn lots(count: u64) -> Lots {
-    Lots::new(count).unwrap()
+fn lots(count: u64) -> Size {
+    Size::new(count).unwrap()
 }
 
 fn minding() -> Minding {
@@ -48,7 +48,7 @@ fn market(slot: u64, tape: Vec<Trade>, held: i64) -> Market {
             ..Prices::default()
         },
         account: Account {
-            position: SignedLots::new(held).unwrap(),
+            position: Position::new(held).unwrap(),
             ..Account::default()
         },
         limits: Limits {
@@ -61,7 +61,7 @@ fn market(slot: u64, tape: Vec<Trade>, held: i64) -> Market {
 }
 
 /// The resting orders a step sent, after which `state` is the next state.
-fn rests(state: &mut Minding, market: &Market) -> Vec<(Side, Ticks, Lots)> {
+fn rests(state: &mut Minding, market: &Market) -> Vec<(Side, Price, Size)> {
     let mut sheet = Sheet::for_market(market);
     *state = FlowMaker.decide(state, market, &(), &mut sheet);
     sheet

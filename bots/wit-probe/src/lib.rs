@@ -26,7 +26,7 @@ struct Probe;
 #[derive(Debug, Clone, Copy)]
 pub struct Units {
     /// One base unit of the own market, in its lots.
-    pub base: Lots,
+    pub base: Size,
     /// The venue the probe's other-venue lines go to.
     pub other: VenueId,
 }
@@ -43,8 +43,8 @@ impl Strategy for Probe {
 
     fn init(&self, session: &Session) -> (Units, ()) {
         log(&format!("session {session:?}"));
-        let one = Lots::new(1).expect("one lot is in range");
-        let base = Lots::new((1.0 / session.scale.base(one)).round().max(1.0) as u64).unwrap_or(Lots::MAX);
+        let one = Size::new(1).expect("one lot is in range");
+        let base = Size::new((1.0 / session.scale.base(one)).round().max(1.0) as u64).unwrap_or(Size::MAX);
         let other = session.venues.get(1).map_or(VenueId::OWN, |venue| venue.id);
         (Units { base, other }, ())
     }
@@ -60,7 +60,7 @@ impl Strategy for Probe {
             3 => reduce_only_and_on_another_venue(units, market, sheet),
             4 => {
                 note("cancel all", sheet.cancel_all());
-                note("flat", sheet.target(SignedLots::ZERO, Pace::default()));
+                note("flat", sheet.target(Position::ZERO, Pace::default()));
             }
             5 => note("cycle", sheet.on(units.other).cycle([0xab; 32])),
             _ => {}
@@ -81,12 +81,12 @@ fn note<T>(what: &str, added: Result<T, Refusal>) {
 }
 
 /// `count` base units, in lots.
-fn base(units: &Units, count: u64) -> Lots {
-    Lots::new(units.base.get().saturating_mul(count)).unwrap_or(Lots::MAX)
+fn base(units: &Units, count: u64) -> Size {
+    Size::new(units.base.get().saturating_mul(count)).unwrap_or(Size::MAX)
 }
 
 /// `price` moved down by `share`, of the mark: a level below the book.
-fn below(price: Ticks, mark: Ticks, share: Bps) -> Ticks {
+fn below(price: Price, mark: Price, share: Bps) -> Price {
     price.saturating_sub(mark.saturating_sub(mark.down_by_ceil(share)))
 }
 
@@ -119,7 +119,7 @@ pub fn first_sheet(units: &Units, market: &Market, sheet: &mut Sheet) {
     note("reduce-only ask", sheet.on(own).reduce_only().expires(expiry).ask(mark.up_by_floor(Bps::of(1_000)), base(units, 1)));
     // No tape in a perp session: no volume to take a share of.
     let share = Pace { participation: Some(Bps::of(1_000)), ..Pace::default() };
-    note("participating target", sheet.target(SignedLots::long(base(units, 3)), share));
+    note("participating target", sheet.target(Position::long(base(units, 3)), share));
     every_other_kind(units, market, sheet);
 }
 
@@ -134,7 +134,7 @@ fn every_other_kind(units: &Units, market: &Market, sheet: &mut Sheet) {
     note("cancel by id", sheet.on(VenueId::OWN).cancel(2));
     // A hundred quote units, in the pools' atoms (a billionth each): the
     // unit the sheet counts a quote swap in.
-    let quote = QuoteAtoms::new(QUOTE_UNITS_IN_POOL_ATOMS * 100).expect("a hundred quote units is in range");
+    let quote = Money::new(QUOTE_UNITS_IN_POOL_ATOMS * 100).expect("a hundred quote units is in range");
     note("quote swap", sheet.on(other).swap(Side::Bid, SwapAmount::Quote(quote), mark.up_by_floor(Bps::of(100))));
     let range = PriceRange { lower: mark.down_by_ceil(Bps::of(1_000)), upper: mark.up_by_floor(Bps::of(1_000)) };
     note("add liquidity", sheet.on(other).add_liquidity(base(units, 1), quote, Some(range), None, None));

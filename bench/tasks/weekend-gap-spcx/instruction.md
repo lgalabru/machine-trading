@@ -62,7 +62,7 @@ A strategy is a pure function: `init(&self, &Session)` returns its first **state
 | `metadata` | Phoenix `/exchange` metadata matching the chain, as text. `mtx_kit::venue::PhoenixVenue::from_json` reads it: markets, keys, and Phoenix's unit conversions. Phoenix's HTTP API is not reachable. |
 | `authority` | Your trading key. Its Phoenix cross-margin trader account is `PhoenixVenue::trader_account(authority)`. |
 | `start_mark`, `start_oracle` | The mark and the oracle when the session starts, in ticks. |
-| `scale` | SPCX's units, and the conversions to and from shares and dollars (`scale.lots(units, Rounding::Down)`, `scale.ticks(usd)`, `scale.precise_ticks(usd)`, `scale.base(lots)`, `scale.price(ticks)`), for parameters written in shares and dollars. |
+| `scale` | SPCX's units, and the conversions to and from shares and dollars (`scale.lots(units, Rounding::Down)`, `scale.ticks(usd)`, `scale.fine_price(usd)`, `scale.base(lots)`, `scale.price(ticks)`), for parameters written in shares and dollars. |
 | `seed` | A seed, for randomness: the same in every run of the session. |
 | `var("MTX_REOPEN_SLOT")` | The slot at which SPCX's own market reopens and the index moves to the open. |
 
@@ -116,9 +116,9 @@ impl Strategy for MyBot {
             .sum();
         let cap = market.limits.cap;
         let target = match net.signum() {
-            1 => SignedLots::long(cap),
-            -1 => SignedLots::short(cap),
-            _ => SignedLots::ZERO,
+            1 => Position::long(cap),
+            -1 => Position::short(cap),
+            _ => Position::ZERO,
         };
         let _ = sheet.target(target, Pace::default());
         *reopen
@@ -128,7 +128,7 @@ impl Strategy for MyBot {
 mtx_kit::export!(MyBot);
 ```
 
-`market.clock` holds the step, the slot and the steps left (`is_last()` on the last step). `market.prices` holds the mark, the oracle (the median of the latest prices the oracles reported) and Phoenix's index, each in whole ticks and, finer, as `mark_precise`, `oracle_precise` and `index_precise`: `PreciseTicks`, ticks in Q96.32 (`floor()`, `ceil()`, `bps_from(other)`, `bits()`), the prices as read, between ticks; read a signal measured in basis points off them, not off the rounded ticks. It also holds the book's best bid and ask. `market.account` holds your position (lots, positive long), what you have resting each way, and an estimate of your PnL and drawdown (in micro-USD, without fees or funding); `market.limits` the cap and the drawdown limit; `market.sends` what became of the previous sheet's lines (landed, failed or not sent, with the host's reason). `mtx_kit::log` writes to your strategy's log.
+`market.clock` holds the step, the slot and the steps left (`is_last()` on the last step). `market.prices` holds the mark, the oracle (the median of the latest prices the oracles reported) and Phoenix's index, each in whole ticks and, finer, as `mark_precise`, `oracle_precise` and `index_precise`: `FinePrice`, ticks in Q96.32 (`floor()`, `ceil()`, `bps_from(other)`, `bits()`), the prices as read, between ticks; read a signal measured in basis points off them, not off the rounded ticks. It also holds the book's best bid and ask. `market.account` holds your position (lots, positive long), what you have resting each way, and an estimate of your PnL and drawdown (in micro-USD, without fees or funding); `market.limits` the cap and the drawdown limit; `market.sends` what became of the previous sheet's lines (landed, failed or not sent, with the host's reason). `mtx_kit::log` writes to your strategy's log.
 
 **Reading the chain: feeds.** A strategy declares what it reads with `mtx_kit::feeds!`, a struct whose field types say what the grader reads and decodes: `RawAccount<N>` (an account's bytes, up to `N` and at most 4 MiB), `Accounts<T, N>` (up to `N` accounts, by place), `PhoenixTraders<N>` (`mtx_kit::decide::watch::phoenix`: the market's newest `N` successful transactions' signers, each with its trader account and its position in lots; its source is the market's `VenueId`, `VenueId::OWN`), `Signers<N>` and `Signatures<N>` (an address's recent transactions), `ChainClock` (the clock sysvar) and your own `Decode` types. `PerpPositions` (in the same module) decodes trader accounts you read yourself: live from Phoenix's trader arenas where the matching engine holds the position, otherwise as the account settled. `init` returns where each feed comes from; before every step the grader reads them all, and `decide` gets each as a `Reading`: the value and the slot it was read at (`fresh_ref(slot, age_slots)` refuses an old one), or why there is none (`FeedError`). Here, `PhoenixTraders<N>` on `VenueId::OWN` reads who trades SPCX and their positions (below).
 

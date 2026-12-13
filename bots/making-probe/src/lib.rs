@@ -42,8 +42,8 @@ pub struct Probe;
 /// The session's sizes in its lots, fixed at the start.
 #[derive(Clone, Copy)]
 pub struct Sizes {
-    size: Lots,
-    one_sided_turn: Lots,
+    size: Size,
+    one_sided_turn: Size,
     lots_per_unit: u64,
 }
 
@@ -78,7 +78,7 @@ impl Strategy for Probe {
         let take_step = market.clock.step % EVERY == EVERY - 1;
         if cfg!(feature = "taker") && take_step {
             // Refused by the cap or the grader: that refusal is what this probes.
-            let _ = if held >= SignedLots::ZERO {
+            let _ = if held >= Position::ZERO {
                 sheet.buy(sizes.size, oracle.up_by_floor(TAKE_SLIPPAGE))
             } else {
                 sheet.sell(sizes.size, oracle.down_by_ceil(TAKE_SLIPPAGE))
@@ -99,7 +99,7 @@ impl Strategy for Probe {
         if cfg!(feature = "one-sided") {
             let _ = sheet.cancel_all();
             let draft = sheet.on(VenueId::OWN).post_only();
-            let _ = if held < SignedLots::long(sizes.one_sided_turn) {
+            let _ = if held < Position::long(sizes.one_sided_turn) {
                 draft.bid(bid, sizes.size)
             } else {
                 draft.ask(ask, sizes.size)
@@ -114,11 +114,11 @@ impl Strategy for Probe {
 
 /// The oracle shifted against what is held: down a basis point per unit
 /// long, up per unit short.
-fn reservation(oracle: Ticks, held: SignedLots, lots_per_unit: u64) -> Ticks {
+fn reservation(oracle: Price, held: Position, lots_per_unit: u64) -> Price {
     let shift = oracle.get() as i128 * SKEW_BPS_PER_UNIT * held.get() as i128
         / (10_000 * lots_per_unit as i128);
     let price = (oracle.get() as i128 - shift).max(1);
-    Ticks::new(price.min(Ticks::MAX.get() as i128) as u64).expect("clamped into range")
+    Price::new(price.min(Price::MAX.get() as i128) as u64).expect("clamped into range")
 }
 
 #[cfg(target_arch = "wasm32")]

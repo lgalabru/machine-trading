@@ -40,7 +40,7 @@ trait Strategy {
 }
 ```
 
-- **Exact units.** Quantities are `Lots`, prices `Ticks`, money `QuoteAtoms`,
+- **Exact units.** Quantities are `Size`, prices `Price`, money `Money`,
   shares `Bps` and ratios `Fraction` (Q32.32), each a bounded type of its
   own, so no sum of a sheet's lines overflows an `i128` and mixing units is
   a compile error. A Phoenix perp's lots and ticks come from the venue's

@@ -167,7 +167,7 @@ pub struct Rider {
 
 impl Invariant for Rider {
     fn holds(&self) -> bool {
-        self.scale.price(Ticks::new(1).expect("one tick")) > 0.0
+        self.scale.price(Price::new(1).expect("one tick")) > 0.0
             && self.cap >= 0.0
             && self.start_mark > 0.0
             && [-1.0, 0.0, 1.0].contains(&self.direction)
@@ -185,7 +185,7 @@ impl Strategy for Reference {
         let scale = session.scale;
         let rider = Rider {
             scale,
-            cap: shares(&scale, SignedLots::long(session.limits.cap)),
+            cap: shares(&scale, Position::long(session.limits.cap)),
             start_mark: scale.price(session.start_mark),
             calm: Ring::default(),
             phase: Phase::Calm,
@@ -365,8 +365,8 @@ mod tests {
     #[test]
     fn the_model_reads_shares_and_precise_dollars() {
         let scale = Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap();
-        assert_eq!(shares(&scale, SignedLots::new(-1_500).unwrap()), -1.5);
-        let index = scale.precise_ticks(143.1137).unwrap();
+        assert_eq!(shares(&scale, Position::new(-1_500).unwrap()), -1.5);
+        let index = scale.fine_price(143.1137).unwrap();
         assert!(
             (usd(&scale, index) - 143.1137).abs() < 1e-9,
             "between ticks, as read"
@@ -378,7 +378,7 @@ mod tests {
         let scale = Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap();
         let market = Market {
             limits: Limits {
-                cap: Lots::new(70_000).unwrap(),
+                cap: Size::new(70_000).unwrap(),
                 ..Limits::default()
             },
             ..Market::default()
@@ -388,8 +388,8 @@ mod tests {
         let sizes: Vec<Order> = sheet.lines().map(|line| line.order).collect();
         let take = |lots| Order::Take {
             side: Side::Bid,
-            size: Lots::new(lots).unwrap(),
-            limit: Ticks::new(16_320).unwrap(),
+            size: Size::new(lots).unwrap(),
+            limit: Price::new(16_320).unwrap(),
         };
         assert_eq!(
             sizes,

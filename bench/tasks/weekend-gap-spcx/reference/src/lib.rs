@@ -121,7 +121,7 @@ impl Strategy for Weekend {
                 start_slot: 0,
                 reopen_slot: 0,
             }),
-            cap: base_units(&session.scale, SignedLots::long(session.limits.cap)),
+            cap: base_units(&session.scale, Position::long(session.limits.cap)),
             rung,
             start_mid: None,
             target: 0.0,

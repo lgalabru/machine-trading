@@ -276,13 +276,13 @@ fn send(keys: &Keys, cycle: Cycle, tip_sol: f64, sheet: &mut Sheet) -> Result<()
     let sell_limit = usdc * (1.0 - 1e-9) / sol;
     let buy_limit = usdc / (sol + tip_sol + FEE_SOL);
     let sell_ticks =
-        Ticks::new((sell_limit * TICKS_PER_USDC).floor() as u64).map_err(|_| Refusal::ZeroPrice)?;
+        Price::new((sell_limit * TICKS_PER_USDC).floor() as u64).map_err(|_| Refusal::ZeroPrice)?;
     let buy_ticks =
-        Ticks::new((buy_limit * TICKS_PER_USDC).ceil() as u64).map_err(|_| Refusal::ZeroPrice)?;
+        Price::new((buy_limit * TICKS_PER_USDC).ceil() as u64).map_err(|_| Refusal::ZeroPrice)?;
     let atoms = cycle
         .usdc
         .checked_mul(SHEET_ATOMS_PER_USDC_ATOM)
-        .and_then(|atoms| QuoteAtoms::new(atoms).ok())
+        .and_then(|atoms| Money::new(atoms).ok())
         .ok_or(Refusal::Full)?;
     let tx = TxOptions {
         tip: Some((tip_sol * SOL_ATOMS) as u64),

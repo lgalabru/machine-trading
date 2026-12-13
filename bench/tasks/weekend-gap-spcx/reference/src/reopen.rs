@@ -5,7 +5,7 @@
 //! The informed bot includes this file (`#[path]`), so the two differ only
 //! in whose trades they read and how far they trust them.
 
-use mtx_kit::{decide::units::PRECISE_BITS, log, prelude::*};
+use mtx_kit::{decide::units::FINE_BITS, log, prelude::*};
 
 /// How much of the weekend's move the reopen keeps, and the spread of the
 /// open around that, in percent: the instruction's numbers, from 21
@@ -106,7 +106,7 @@ pub fn expected_gap_pct(weekend_pct: f64) -> f64 {
 }
 
 /// A position in base units.
-pub fn base_units(scale: &Scale, position: SignedLots) -> f64 {
+pub fn base_units(scale: &Scale, position: Position) -> f64 {
     let magnitude = scale.base(position.magnitude());
     if position.get() < 0 {
         -magnitude
@@ -116,9 +116,9 @@ pub fn base_units(scale: &Scale, position: SignedLots) -> f64 {
 }
 
 /// A precise price in dollars: the mark between ticks.
-pub fn usd(scale: &Scale, price: PreciseTicks) -> f64 {
-    let one_tick = Ticks::new(1).expect("one tick is in range");
-    price.bits() as f64 / (1u128 << PRECISE_BITS) as f64 * scale.price(one_tick)
+pub fn usd(scale: &Scale, price: FinePrice) -> f64 {
+    let one_tick = Price::new(1).expect("one tick is in range");
+    price.bits() as f64 / (1u128 << FINE_BITS) as f64 * scale.price(one_tick)
 }
 
 /// Its account's value at the mark, its peak and whether it has halted.
@@ -166,7 +166,7 @@ pub fn trade_toward(sheet: &mut Sheet, scale: &Scale, position: f64, target: f64
         };
         let (Ok(lots), Ok(limit)) = (
             scale.lots(size, Rounding::Nearest),
-            scale.precise_ticks(mid * reach),
+            scale.fine_price(mid * reach),
         ) else {
             // A size or a price the units can't hold: nothing to send.
             return;

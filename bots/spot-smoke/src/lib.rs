@@ -42,9 +42,9 @@ pub struct SpotSmoke;
 /// and whether it has sent its one trade.
 #[derive(Clone, Copy)]
 pub struct Smoke {
-    one: Lots,
-    tenth: Lots,
-    any_sell: Ticks,
+    one: Size,
+    tenth: Size,
+    any_sell: Price,
     books: [Option<VenueId>; BOOKS_MAX],
     sent: bool,
 }

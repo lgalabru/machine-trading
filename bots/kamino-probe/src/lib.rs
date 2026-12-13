@@ -79,7 +79,7 @@ impl Strategy for Probe {
         if let Some(view) = market.venue(debt) {
             log(&format!("step {}: lending {:?}", market.clock.step, view.lending));
         }
-        let tokens = |count: u64| Lots::new(count * LOTS_PER_TOKEN).expect("a few tokens fit in lots");
+        let tokens = |count: u64| Size::new(count * LOTS_PER_TOKEN).expect("a few tokens fit in lots");
         // A refusal is a line the log shows missing; the probe goes on.
         match market.clock.step {
             0 => {
@@ -102,7 +102,7 @@ impl Strategy for Probe {
         if let Some((obligation, take, owed)) = liquidatable(state, feeds) {
             log(&format!("step {}: liquidating {}, {owed:.2} owed", market.clock.step, obligation.to_base58()));
             let repay = (owed * REPAY_SHARE * LOTS_PER_TOKEN as f64).floor();
-            if let Ok(repay) = Lots::new(repay as u64) {
+            if let Ok(repay) = Size::new(repay as u64) {
                 let _ = sheet.on(debt).liquidate(obligation, take, repay, None);
             }
         }

@@ -15,14 +15,14 @@ fn reference() -> VenueId {
     VenueId::new(1).unwrap()
 }
 
-fn ticks(count: u64) -> Ticks {
-    Ticks::new(count).unwrap()
+fn ticks(count: u64) -> Price {
+    Price::new(count).unwrap()
 }
 
 fn watching() -> Watching {
     Watching::new(
-        Lots::new(CAP).unwrap(),
-        Lots::new(LOTS_PER_UNIT).unwrap(),
+        Size::new(CAP).unwrap(),
+        Size::new(LOTS_PER_UNIT).unwrap(),
         Some(reference()),
     )
 }
@@ -36,7 +36,7 @@ fn market(slot: u64, reference_mid_cents: Option<u64>) -> Market {
         best_ask: Some(ticks(2 * mid + 1)),
         depth: None,
         position: None,
-        cap: Lots::ZERO,
+        cap: Size::ZERO,
         orders: Window::new(),
         liquidity: Window::new(),
         lending: None,
@@ -55,7 +55,7 @@ fn market(slot: u64, reference_mid_cents: Option<u64>) -> Market {
         },
         account: Account::default(),
         limits: Limits {
-            cap: Lots::new(CAP).unwrap(),
+            cap: Size::new(CAP).unwrap(),
             ..Limits::default()
         },
         venues: Window::of(views),
@@ -109,8 +109,8 @@ fn an_exchange_move_pulls_the_side_it_runs_into() {
 fn without_a_reference_it_quotes_both_sides() {
     assert_eq!(sides(&mut watching(), &market(100, None)).len(), 2);
     let unknown = Watching::new(
-        Lots::new(CAP).unwrap(),
-        Lots::new(LOTS_PER_UNIT).unwrap(),
+        Size::new(CAP).unwrap(),
+        Size::new(LOTS_PER_UNIT).unwrap(),
         None,
     );
     assert_eq!(sides(&mut { unknown }, &market(100, Some(6_900))).len(), 2);

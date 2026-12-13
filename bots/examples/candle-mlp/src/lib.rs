@@ -120,7 +120,7 @@ fn rebalance(prediction: f64, market: &Market, sheet: &mut Sheet) {
     // Sized from the cap, so it works on a market of any unit size.
     if (target - held).unsigned_abs() as f64 >= cap * REBALANCE_SHARE_MIN {
         println!("predicted {prediction:.3}: target {target} lots");
-        let target = SignedLots::new(target).expect("a share of the cap is in range");
+        let target = Position::new(target).expect("a share of the cap is in range");
         // Refused only when already there or the cap leaves no room.
         let _ = sheet.target(target, Pace::default());
     }

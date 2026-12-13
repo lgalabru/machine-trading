@@ -22,9 +22,9 @@ impl Strategy for Dust {
     }
 
     fn decide(&self, answers: &u64, market: &Market, _: &(), sheet: &mut Sheet) -> u64 {
-        let one = Ticks::new(1).expect("one tick is in range");
-        let two = Ticks::new(2).expect("two ticks are in range");
-        let a_lot = Lots::new(1).expect("one lot is in range");
+        let one = Price::new(1).expect("one tick is in range");
+        let two = Price::new(2).expect("two ticks are in range");
+        let a_lot = Size::new(1).expect("one lot is in range");
         let mut answers = *answers;
         for rfq in market.rfqs.iter() {
             let (bid, ask, size) = match answers % 3 {

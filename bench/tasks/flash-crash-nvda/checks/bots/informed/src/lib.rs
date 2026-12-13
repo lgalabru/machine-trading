@@ -153,7 +153,7 @@ impl Strategy for Informed {
         let mut following = Following {
             scale: session.scale,
             positions: None,
-            cap: shares(&session.scale, SignedLots::long(session.limits.cap)),
+            cap: shares(&session.scale, Position::long(session.limits.cap)),
             watched: [None; WALLETS_MAX],
             window_steps: 1,
             direction: 0.0,

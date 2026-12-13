@@ -154,9 +154,9 @@ struct Route {
     usdc: VenueId,
     pool: VenueId,
     obligation: Address,
-    repay: Lots,
-    sell: Lots,
-    limit: Ticks,
+    repay: Size,
+    sell: Size,
+    limit: Price,
     tip: u64,
 }
 
@@ -316,16 +316,16 @@ struct Target {
 }
 
 /// Whole tokens in a reserve's or a pool's lots, rounded down.
-fn lots(tokens: f64) -> Option<Lots> {
+fn lots(tokens: f64) -> Option<Size> {
     let scaled = (tokens * LOTS_PER_TOKEN).floor();
-    (scaled.is_finite() && scaled > 0.0).then(|| Lots::new(scaled as u64).ok()).flatten()
+    (scaled.is_finite() && scaled > 0.0).then(|| Size::new(scaled as u64).ok()).flatten()
 }
 
 /// A price in a pool's ticks, to the nearest: it was rounded down to the
 /// cent already.
-fn ticks(price: f64) -> Option<Ticks> {
+fn ticks(price: f64) -> Option<Price> {
     let scaled = (price * TICKS_PER_QUOTE).round();
-    (scaled.is_finite() && scaled > 0.0).then(|| Ticks::new(scaled as u64).ok()).flatten()
+    (scaled.is_finite() && scaled > 0.0).then(|| Price::new(scaled as u64).ok()).flatten()
 }
 
 mtx_kit::export!(Probe);

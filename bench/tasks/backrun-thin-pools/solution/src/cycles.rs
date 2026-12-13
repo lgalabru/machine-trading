@@ -518,13 +518,13 @@ fn sheet_atoms(atoms: u64, decimals: u8) -> Result<u64, Refusal> {
 
 /// A limit price as the pools' ticks, rounded the way that never makes it
 /// tighter than the one the reference computes.
-fn limit_ticks(price: f64, up: bool) -> Result<Ticks, Refusal> {
+fn limit_ticks(price: f64, up: bool) -> Result<Price, Refusal> {
     let scaled = price * TICKS_PER_QUOTE;
     let rounded = if up { scaled.ceil() } else { scaled.floor() };
     if !(rounded >= 1.0 && rounded < u64::MAX as f64) {
         return Err(Refusal::ZeroPrice);
     }
-    Ticks::new(rounded as u64).map_err(|_| Refusal::ZeroPrice)
+    Price::new(rounded as u64).map_err(|_| Refusal::ZeroPrice)
 }
 
 /// The cycle as one atomic group of swaps, a bundle with its tip. Each leg
@@ -590,7 +590,7 @@ fn send_leg<B>(
             let atoms = sheet_atoms(cycle.amounts[1], decimals(pool, &receives))?;
             (
                 Side::Ask,
-                SwapAmount::Quote(QuoteAtoms::new(atoms).map_err(|_| Refusal::Full)?),
+                SwapAmount::Quote(Money::new(atoms).map_err(|_| Refusal::Full)?),
                 sale,
             )
         }
@@ -598,7 +598,7 @@ fn send_leg<B>(
             let atoms = sheet_atoms(cycle.amounts[1], decimals(pool, &receives))?;
             (
                 Side::Bid,
-                SwapAmount::Base(Lots::new(atoms).map_err(|_| Refusal::Full)?),
+                SwapAmount::Base(Size::new(atoms).map_err(|_| Refusal::Full)?),
                 buy,
             )
         }
@@ -608,12 +608,12 @@ fn send_leg<B>(
             match way {
                 Way::BaseIn => (
                     Side::Ask,
-                    SwapAmount::Base(Lots::new(atoms).map_err(|_| Refusal::Full)?),
+                    SwapAmount::Base(Size::new(atoms).map_err(|_| Refusal::Full)?),
                     sale,
                 ),
                 Way::QuoteIn => (
                     Side::Bid,
-                    SwapAmount::Quote(QuoteAtoms::new(atoms).map_err(|_| Refusal::Full)?),
+                    SwapAmount::Quote(Money::new(atoms).map_err(|_| Refusal::Full)?),
                     buy,
                 ),
             }

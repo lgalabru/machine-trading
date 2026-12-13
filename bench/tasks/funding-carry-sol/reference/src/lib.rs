@@ -29,7 +29,7 @@
 //! scored against.
 
 use mtx_kit::{
-    decide::units::PRECISE_BITS,
+    decide::units::FINE_BITS,
     log,
     prelude::*,
     venue::{PhoenixVenue, phoenix_rise::accounts::perp_asset_map::PerpAssetMap},
@@ -170,9 +170,9 @@ pub fn read_funding(data: &[u8], symbol: &str) -> Result<Option<FundingClock>, S
 }
 
 /// A price between ticks in dollars: the index, the mark.
-fn usd(scale: &Scale, price: PreciseTicks) -> f64 {
-    let one_tick = Ticks::new(1).expect("one tick is in range");
-    price.bits() as f64 / (1u128 << PRECISE_BITS) as f64 * scale.price(one_tick)
+fn usd(scale: &Scale, price: FinePrice) -> f64 {
+    let one_tick = Price::new(1).expect("one tick is in range");
+    price.bits() as f64 / (1u128 << FINE_BITS) as f64 * scale.price(one_tick)
 }
 
 /// The book's premium over the index, bp, from the best bid and ask.
@@ -215,7 +215,7 @@ pub fn trade_toward(
         };
         let (Ok(size), Ok(limit)) = (
             scale.lots(qty, Rounding::Nearest),
-            scale.precise_ticks(price * reach),
+            scale.fine_price(price * reach),
         ) else {
             // A size or a price the units can't hold: nothing to send.
             return;
@@ -457,12 +457,12 @@ mod tests {
             prices: Prices {
                 best_bid: Some(scale.ticks(bid).unwrap()),
                 best_ask: Some(scale.ticks(ask).unwrap()),
-                index_precise: scale.precise_ticks(index).unwrap(),
-                mark_precise: scale.precise_ticks(index).unwrap(),
+                index_precise: scale.fine_price(index).unwrap(),
+                mark_precise: scale.fine_price(index).unwrap(),
                 ..Prices::default()
             },
             limits: Limits {
-                cap: Lots::new(10_000).unwrap(),
+                cap: Size::new(10_000).unwrap(),
                 ..Limits::default()
             },
             ..Market::default()
@@ -485,8 +485,8 @@ mod tests {
         // The mid less 0.2%, 99.80998, rounded up for a sell.
         let sell = |lots| Order::Take {
             side: Side::Ask,
-            size: Lots::new(lots).unwrap(),
-            limit: Ticks::new(99_810).unwrap(),
+            size: Size::new(lots).unwrap(),
+            limit: Price::new(99_810).unwrap(),
         };
         assert_eq!(orders, vec![sell(500), sell(500), sell(200)]);
         let mut sheet = Sheet::for_market(&market);

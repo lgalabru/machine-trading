@@ -30,7 +30,7 @@ struct Probe;
 
 /// Its order size in the session's lots.
 #[derive(Clone, Copy)]
-struct Size(Lots);
+struct Size(Size);
 
 impl Invariant for Size {}
 
@@ -148,7 +148,7 @@ fn log_sends(market: &Market) {
 
 /// The step's probe. Every line is small and inside the cap; a refusal is
 /// logged by the host as a line that wasn't sent.
-fn send_for_step(size: Lots, market: &Market, sheet: &mut Sheet) {
+fn send_for_step(size: Size, market: &Market, sheet: &mut Sheet) {
     let mark = market.prices.mark;
     let (buy, sell) = (mark.up_by_floor(LIMIT_BAND), mark.down_by_ceil(LIMIT_BAND));
     let own = VenueId::OWN;
@@ -243,7 +243,7 @@ fn send_for_step(size: Lots, market: &Market, sheet: &mut Sheet) {
         }
         // The last step's bundled raw send still goes.
         _ if market.clock.is_last() => {
-            let flat = sheet.target(SignedLots::ZERO, Pace::default()).map(drop);
+            let flat = sheet.target(Position::ZERO, Pace::default()).map(drop);
             send_own_usdc_account(
                 sheet,
                 TxOptions {

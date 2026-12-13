@@ -107,23 +107,23 @@ struct FadeTheDip;
 
 impl Strategy for FadeTheDip {
     /// The highest mark seen so far.
-    type State = Ticks;
+    type State = Price;
     type Feeds = ();
 
-    fn init(&self, session: &Session) -> (Ticks, ()) {
+    fn init(&self, session: &Session) -> (Price, ()) {
         (session.start_mark, ())
     }
 
-    fn decide(&self, peak: &Ticks, market: &Market, _: &(), sheet: &mut Sheet) -> Ticks {
+    fn decide(&self, peak: &Price, market: &Market, _: &(), sheet: &mut Sheet) -> Price {
         let mark = market.prices.mark;
         let peak = (*peak).max(mark);
-        let cap = SignedLots::long(market.limits.cap);
+        let cap = Position::long(market.limits.cap);
         // A refusal (already there, no room under the cap) is a step with
         // nothing to do.
         if mark <= peak.down_by_ceil(Bps::of(300)) {
             let _ = sheet.target(cap, Pace::default()); // be long the whole cap
         } else if mark >= peak {
-            let _ = sheet.target(SignedLots::ZERO, Pace::default()); // back to flat
+            let _ = sheet.target(Position::ZERO, Pace::default()); // back to flat
         }
         peak
     }
@@ -199,7 +199,7 @@ capacity, and says how many entries didn't fit (`dropped()`).
 | Field | What it is |
 | --- | --- |
 | `clock` | The step (`step`, from 0), the chain's `slot`, the `steps_left`, and `is_last()`. |
-| `prices` | Phoenix's `mark` (which values your account), `oracle` and `index` in ticks, rounded to the nearest; the book's `best_bid` and `best_ask`, if it has them; and the same three prices finer than a tick (`mark_precise`, …, as `PreciseTicks`), for signals measured in basis points. |
+| `prices` | Phoenix's `mark` (which values your account), `oracle` and `index` in ticks, rounded to the nearest; the book's `best_bid` and `best_ask`, if it has them; and the same three prices finer than a tick (`mark_precise`, …, as `FinePrice`), for signals measured in basis points. |
 | `account` | Your `position` (signed lots, positive long), what you have resting (`resting_bids`, `resting_asks`: every bid and ask placed since your last cancel or quote, filled or not), and your `pnl`, `peak_pnl` and `drawdown` in atoms (micro-USD): an estimate that leaves out fees, funding and slippage, which the grader counts. |
 | `limits` | The mandate's cap (70,000 lots: 70 SPCX) and drawdown limit, each rounded the strict way. |
 | `venues` | Each of the session's markets that the step read, yours first, in its own units: its best bid and ask, its book (`depth`) where the session reports it, your position, open orders, liquidity positions and lending account there, and its cap. `market.venue(id)` finds one by its `VenueId`. |
@@ -373,15 +373,15 @@ mod tests {
     fn buys_the_dip_up_to_the_cap() {
         // SPCX at $96.80 and a cap of 70 SPCX: ticks of a cent, lots of a thousandth.
         let market = Market {
-            prices: Prices { mark: Ticks::new(9_680).unwrap(), ..Prices::default() },
-            limits: Limits { cap: Lots::new(70_000).unwrap(), ..Limits::default() },
+            prices: Prices { mark: Price::new(9_680).unwrap(), ..Prices::default() },
+            limits: Limits { cap: Size::new(70_000).unwrap(), ..Limits::default() },
             ..Market::default()
         };
         let mut sheet = Sheet::for_market(&market);
-        let peak = FadeTheDip.decide(&Ticks::new(10_000).unwrap(), &market, &(), &mut sheet);
+        let peak = FadeTheDip.decide(&Price::new(10_000).unwrap(), &market, &(), &mut sheet);
         assert_eq!(peak.get(), 10_000, "the peak stays");
         let orders: Vec<Order> = sheet.lines().map(|line| line.order).collect();
-        let buy = Order::Take { side: Side::Bid, size: Lots::new(70_000).unwrap(), limit: Ticks::new(9_873).unwrap() };
+        let buy = Order::Take { side: Side::Bid, size: Size::new(70_000).unwrap(), limit: Price::new(9_873).unwrap() };
         assert_eq!(orders, vec![buy]);
     }
 }
