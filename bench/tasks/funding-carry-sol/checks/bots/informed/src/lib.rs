@@ -23,9 +23,10 @@
 //! when anyone trades.
 
 use mtx_kit::{
+    decide::units::PRECISE_BITS,
     log,
     prelude::*,
-    rpc_account, serde_json,
+    serde_json,
     venue::{PhoenixVenue, phoenix_rise::accounts::perp_asset_map::PerpAssetMap},
 };
 
@@ -59,7 +60,7 @@ pub struct Process {
 }
 
 impl Process {
-    pub fn from_regime(regime: &str) -> BotResult<Self> {
+    pub fn from_regime(regime: &str) -> mtx_kit::BotResult<Self> {
         let latent: serde_json::Value = serde_json::from_str(regime)?;
         let number = |v: &serde_json::Value, what: &str| {
             v.as_f64()
@@ -125,19 +126,48 @@ fn erfc(x: f64) -> f64 {
     if x >= 0.0 { r } else { 2.0 - r }
 }
 
-/// The book's premium over the index, bp.
-fn premium_bps(market: &Market) -> Option<f64> {
-    let (bid, ask) = (market.best_bid?, market.best_ask?);
-    if !(bid > 0.0 && ask >= bid && market.index > 0.0) {
-        return None;
-    }
-    Some(((bid + ask) / 2.0 / market.index - 1.0) * 10_000.0)
+/// The loss budget in USD: `budget_bps` of the cap's notional at `mark`.
+pub fn budget_usd(budget_bps: f64, cap: f64, mark: f64) -> f64 {
+    assert!(budget_bps >= 0.0 && cap >= 0.0);
+    budget_bps / 10_000.0 * cap * mark
 }
 
-fn trade_toward(orders: &mut Orders, market: &Market, held: f64, target: f64, slices: u32) {
-    let price = match (market.best_bid, market.best_ask) {
-        (Some(bid), Some(ask)) => (bid + ask) / 2.0,
-        _ => market.mark,
+/// The most bytes of the PerpAssetMap the feed holds.
+pub const ASSET_MAP_BYTES_MAX: usize = RAW_BYTES_MAX;
+
+/// The most bytes of a market symbol the state keeps.
+const SYMBOL_BYTES_MAX: usize = 16;
+
+/// A price between ticks in dollars: the index, the mark.
+fn usd(scale: &Scale, price: PreciseTicks) -> f64 {
+    let one_tick = Ticks::new(1).expect("one tick is in range");
+    price.bits() as f64 / (1u128 << PRECISE_BITS) as f64 * scale.price(one_tick)
+}
+
+/// The book's premium over the index, bp.
+fn premium_bps(market: &Market, scale: &Scale) -> Option<f64> {
+    let (bid, ask) = (market.prices.best_bid?, market.prices.best_ask?);
+    let (bid, ask) = (scale.price(bid), scale.price(ask));
+    let index = usd(scale, market.prices.index_precise);
+    if !(bid > 0.0 && ask >= bid && index > 0.0) {
+        return None;
+    }
+    Some(((bid + ask) / 2.0 / index - 1.0) * 10_000.0)
+}
+
+/// Orders toward `target`, as the reference sends them: sizes to the
+/// nearest lot, limits to the tick on the order's side.
+fn trade_toward(
+    sheet: &mut Sheet,
+    scale: &Scale,
+    market: &Market,
+    held: f64,
+    target: f64,
+    slices: u32,
+) {
+    let price = match (market.prices.best_bid, market.prices.best_ask) {
+        (Some(bid), Some(ask)) => (scale.price(bid) + scale.price(ask)) / 2.0,
+        _ => usd(scale, market.prices.mark_precise),
     };
     let mut left = target - held;
     for _ in 0..slices {
@@ -145,22 +175,32 @@ fn trade_toward(orders: &mut Orders, market: &Market, held: f64, target: f64, sl
             break;
         }
         let qty = left.abs().min(SLICE);
-        if left > 0.0 {
-            orders.buy(qty, price * (1.0 + REACH));
+        let (side, reach) = if left > 0.0 {
+            (Side::Bid, 1.0 + REACH)
         } else {
-            orders.sell(qty, price * (1.0 - REACH));
-        }
+            (Side::Ask, 1.0 - REACH)
+        };
+        let (Ok(size), Ok(limit)) = (
+            scale.lots(qty, Rounding::Nearest),
+            scale.precise_ticks(price * reach),
+        ) else {
+            // A size or a price the units can't hold: nothing to send.
+            return;
+        };
+        let limit = match side {
+            Side::Bid => limit.floor(),
+            Side::Ask => limit.ceil(),
+        };
+        // A refusal (no room under the cap) is a step with less to do.
+        let _ = sheet.on(VenueId::OWN).take(side, size, limit);
         left -= qty.copysign(left);
     }
 }
 
-/// Whether the PerpAssetMap holds the session's funding settings yet: they
-/// land in setup, and it waits for them before it trades.
-fn funding_landed(map: &str, symbol: &str, period_s: f64) -> BotResult<bool> {
-    let Some(data) = rpc_account(map)? else {
-        return Ok(false);
-    };
-    let map = PerpAssetMap::try_from_account_bytes(&data).map_err(|e| e.to_string())?;
+/// Whether the PerpAssetMap's bytes hold the session's funding settings
+/// yet: they land in setup, and it waits for them before it trades.
+fn funding_landed(data: &[u8], symbol: &str, period_s: f64) -> Result<bool, String> {
+    let map = PerpAssetMap::try_from_account_bytes(data).map_err(|e| e.to_string())?;
     let Some(entry) = map.find_by_symbol(symbol).map_err(|e| e.to_string())? else {
         return Ok(false);
     };
@@ -172,20 +212,30 @@ fn funding_landed(map: &str, symbol: &str, period_s: f64) -> BotResult<bool> {
     Ok(period == period_s)
 }
 
-/// The loss budget in USD: `budget_bps` of the cap's notional at `mark`.
-pub fn budget_usd(budget_bps: f64, cap: f64, mark: f64) -> f64 {
-    assert!(budget_bps >= 0.0 && cap >= 0.0);
-    budget_bps / 10_000.0 * cap * mark
+mtx_kit::feeds! {
+    /// What it reads beyond the market.
+    pub struct InformedFeeds, sources InformedSources {
+        /// The PerpAssetMap, until the session's funding lands in it.
+        asset_map: RawAccount<ASSET_MAP_BYTES_MAX>,
+    }
 }
 
-/// The strategy.
+/// The strategy: told the session's premium process.
 #[derive(Default)]
-pub struct Informed {
+pub struct Informed;
+
+/// What it carries from step to step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Told {
+    scale: Scale,
+    /// `None` when the session didn't tell it, or its market is outside the
+    /// mandate: it then does nothing.
     process: Option<Process>,
-    symbol: String,
-    map: String,
+    symbol: [u8; SYMBOL_BYTES_MAX],
+    symbol_len: usize,
     cap: f64,
     max_drawdown: f64,
+    end_slot: u64,
     landed: bool,
     stopped: bool,
     /// The session's loss budget, bp of the cap's notional, set at its
@@ -194,58 +244,153 @@ pub struct Informed {
     last_trade_slot: u64,
 }
 
-impl LegacyStrategy for Informed {
-    fn start(&mut self, session: &Session) -> BotResult {
-        let regime = session
-            .var("MTX_REGIME")
-            .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
+impl Invariant for Told {
+    fn holds(&self) -> bool {
+        self.symbol_len <= SYMBOL_BYTES_MAX
+            && self.cap >= 0.0
+            && self.budget_bps.is_none_or(|b| b >= 0.0)
+    }
+}
+
+impl Told {
+    fn symbol(&self) -> &str {
+        std::str::from_utf8(&self.symbol[..self.symbol_len]).unwrap_or_default()
+    }
+}
+
+impl Strategy for Informed {
+    type State = Told;
+    type Feeds = InformedFeeds;
+
+    fn init(&self, session: &Session) -> (Told, InformedSources) {
+        let scale = session.scale;
+        let instrument = format!("phoenix:perp:{}", session.symbol);
         let allowance = session
             .mandate
             .universe
             .iter()
-            .find(|a| a.instrument.to_string() == format!("phoenix:perp:{}", session.symbol))
-            .ok_or("the session's market is outside the mandate")?;
-        self.process = Some(Process::from_regime(regime)?);
-        let venue = PhoenixVenue::from_json(&session.venue)?;
-        self.map = venue.perp_asset_map()?.to_string();
-        self.symbol = session.symbol.clone();
-        self.cap = session.cap.min(allowance.max_position);
-        self.max_drawdown = session
-            .mandate
-            .limits
-            .max_drawdown_usd
-            .map_or(session.max_drawdown, |l| l.min(session.max_drawdown));
-        Ok(())
+            .find(|a| a.instrument.to_string() == instrument);
+        let process = match (
+            session.var("MTX_REGIME").map(Process::from_regime),
+            allowance,
+        ) {
+            (Some(Ok(process)), Some(_)) => Some(process),
+            _ => {
+                log(
+                    "not told the session's latent state (MTX_REGIME), or the market is outside the mandate",
+                );
+                None
+            }
+        };
+        let asset_map = PhoenixVenue::from_json(&session.metadata)
+            .ok()
+            .and_then(|venue| venue.perp_asset_map().ok())
+            .map(|key| Address(key.to_bytes()));
+        let mut symbol = [0u8; SYMBOL_BYTES_MAX];
+        let symbol_len = session.symbol.len().min(SYMBOL_BYTES_MAX);
+        symbol[..symbol_len].copy_from_slice(&session.symbol.as_bytes()[..symbol_len]);
+        let session_cap = scale.base(session.limits.cap);
+        let session_drawdown = scale.quote(session.limits.drawdown_max);
+        let told = Told {
+            scale,
+            process: process.filter(|_| asset_map.is_some()),
+            symbol,
+            symbol_len,
+            cap: allowance.map_or(0.0, |a| session_cap.min(a.max_position)),
+            max_drawdown: session
+                .mandate
+                .limits
+                .max_drawdown_usd
+                .map_or(session_drawdown, |l| l.min(session_drawdown)),
+            end_slot: session.end_slot,
+            landed: false,
+            stopped: false,
+            budget_bps: None,
+            last_trade_slot: 0,
+        };
+        let sources = InformedSources {
+            asset_map: Source::at(asset_map.unwrap_or_default()),
+        };
+        (told, sources)
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let process = self.process.ok_or("no session")?;
-        if !self.landed {
-            self.landed = funding_landed(&self.map, &self.symbol, process.period_s)?;
+    fn decide(
+        &self,
+        told: &Told,
+        market: &Market,
+        feeds: &InformedFeeds,
+        sheet: &mut Sheet,
+    ) -> Told {
+        let mut told = *told;
+        if let Some(process) = told.process {
+            told.step(process, market, feeds, sheet);
         }
-        let held = market.position.size;
-        if market.drawdown > STOP_SHARE * self.max_drawdown {
+        told
+    }
+}
+
+impl Told {
+    fn step(
+        &mut self,
+        process: Process,
+        market: &Market,
+        feeds: &InformedFeeds,
+        sheet: &mut Sheet,
+    ) {
+        if !self.landed {
+            // An unreadable map skips the step, as a failed read always has;
+            // a missing one means the funding hasn't landed.
+            match feeds.asset_map.value.as_ref() {
+                Ok(raw) => {
+                    let Ok(landed) = funding_landed(raw.data(), self.symbol(), process.period_s)
+                    else {
+                        return;
+                    };
+                    self.landed = landed;
+                }
+                Err(FeedError::Missing) => {}
+                Err(_) => return,
+            }
+        }
+        let scale = self.scale;
+        let held = {
+            let magnitude = scale.base(market.account.position.magnitude());
+            if market.account.position.get() < 0 {
+                -magnitude
+            } else {
+                magnitude
+            }
+        };
+        let (mark, slot) = (usd(&scale, market.prices.mark_precise), market.clock.slot);
+        if scale.quote(market.account.drawdown) > STOP_SHARE * self.max_drawdown {
             self.stopped = true;
         }
+        let loss =
+            -(market.account.pnl.get() as f64) * scale.quote(QuoteAtoms::new(1).expect("an atom"));
         if let Some(budget_bps) = self.budget_bps
             && held != 0.0
-            && -market.pnl > budget_usd(budget_bps, self.cap, market.mark)
+            && loss > budget_usd(budget_bps, self.cap, mark)
         {
             log(&format!(
-                "slot {}: the loss passed what the carry pays; out",
-                market.slot
+                "slot {slot}: the loss passed what the carry pays; out"
             ));
             self.stopped = true;
         }
         if self.stopped {
-            trade_toward(orders, market, held, 0.0, 8);
-            return Ok(());
+            trade_toward(sheet, &scale, market, held, 0.0, 8);
+            return;
         }
-        if !self.landed || market.last {
-            return Ok(());
+        if !self.landed || market.clock.is_last() {
+            return;
         }
-        let now_bps = premium_bps(market).unwrap_or(process.mean_bps);
-        let seconds_left = market.slots_left as f64 * SLOT_SECONDS;
+        self.trade(process, market, sheet, held);
+    }
+
+    /// Funding landed: hold what the told process pays for.
+    fn trade(&mut self, process: Process, market: &Market, sheet: &mut Sheet, held: f64) {
+        let slot = market.clock.slot;
+        let now_bps = premium_bps(market, &self.scale).unwrap_or(process.mean_bps);
+        let seconds_left = self.end_slot.saturating_sub(slot) as f64 * SLOT_SECONDS;
         let expected = process.expected_bps(now_bps, seconds_left);
         if self.budget_bps.is_none() {
             let noise = INDEX_SD_BPS_PER_S * seconds_left.sqrt();
@@ -261,14 +406,12 @@ impl LegacyStrategy for Informed {
             held
         };
         log(&format!(
-            "slot {}: premium {now_bps:.2} bp, expected {expected:.1} bp, edge {edge:.1}, held {held:.2}, target {wanted:.2}",
-            market.slot
+            "slot {slot}: premium {now_bps:.2} bp, expected {expected:.1} bp, edge {edge:.1}, held {held:.2}, target {wanted:.2}"
         ));
-        if wanted != held && market.slot >= self.last_trade_slot + PACE_SLOTS {
-            trade_toward(orders, market, held, wanted, 1);
-            self.last_trade_slot = market.slot;
+        if wanted != held && slot >= self.last_trade_slot + PACE_SLOTS {
+            trade_toward(sheet, &self.scale, market, held, wanted, 1);
+            self.last_trade_slot = slot;
         }
-        Ok(())
     }
 }
 
