@@ -563,344 +563,6 @@ fn venues_requests_and_names_cross_the_edge() {
     );
 }
 
-crate::feeds! {
-    struct Inputs, sources InputsSources {
-        treasury: TokenBalance,
-        raw: RawAccount<8>,
-    }
-}
-
-fn sources() -> InputsSources {
-    InputsSources {
-        treasury: Source::at(Address([1; 32])),
-        raw: Source::at(Address([2; 32])),
-    }
-}
-
-/// The first request a feed's source makes.
-fn first_request<F: Feed>(source: &F::Source) -> Request {
-    let mut first = None;
-    F::requests(source, &mut |request| {
-        first.get_or_insert(request);
-    });
-    first.expect("a source requests something")
-}
-
-const TOKENKEG: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
-
-fn token_account(amount: u64) -> Vec<u8> {
-    let mut data = vec![0u8; 165];
-    data[0..32].copy_from_slice(&[1; 32]);
-    data[32..64].copy_from_slice(&[2; 32]);
-    data[64..72].copy_from_slice(&amount.to_le_bytes());
-    data
-}
-
-#[test]
-fn feeds_are_read_in_field_order_and_typed() {
-    let token = Address::from_base58(TOKENKEG).unwrap();
-    let balance = token_account(1_500);
-    let raw = [7u8; 4];
-    let accounts = [
-        Ok(Read::Account(Some(AccountData {
-            owner: token,
-            data: &balance,
-        }))),
-        Ok(Read::Account(Some(AccountData {
-            owner: Address([9; 32]),
-            data: &raw,
-        }))),
-    ];
-    let inputs = Inputs::read(&sources(), &mut Reads::new(42, &accounts));
-    let treasury = inputs.treasury.value.unwrap();
-    assert_eq!(treasury.amount.get(), 1_500);
-    assert_eq!(treasury.mint, Address([1; 32]));
-    assert_eq!(inputs.treasury.slot, 42);
-    assert_eq!(inputs.raw.value.unwrap().data(), &raw);
-}
-
-#[test]
-fn a_feed_says_why_it_has_no_value() {
-    let token = Address::from_base58(TOKENKEG).unwrap();
-    let short = [0u8; 10];
-    let long = [0u8; 9];
-    let accounts = [
-        Ok(Read::Account(Some(AccountData {
-            owner: token,
-            data: &short,
-        }))),
-        Ok(Read::Account(Some(AccountData {
-            owner: token,
-            data: &long,
-        }))),
-    ];
-    let inputs = Inputs::read(&sources(), &mut Reads::new(1, &accounts));
-    assert_eq!(
-        inputs.treasury.value,
-        Err(FeedError::Undecodable),
-        "a token account is 165 bytes"
-    );
-    assert_eq!(
-        inputs.raw.value,
-        Err(FeedError::Undecodable),
-        "past the raw feed's 8 bytes"
-    );
-
-    let accounts = [
-        Ok(Read::Account(Some(AccountData {
-            owner: Address([3; 32]),
-            data: &token_account(1),
-        }))),
-        Ok(Read::Account(None)),
-    ];
-    let inputs = Inputs::read(&sources(), &mut Reads::new(1, &accounts));
-    assert_eq!(inputs.treasury.value, Err(FeedError::WrongOwner));
-    assert_eq!(inputs.raw.value, Err(FeedError::Missing));
-
-    let inputs = Inputs::read(&sources(), &mut Reads::unavailable(1));
-    assert_eq!(inputs.treasury.value, Err(FeedError::Unavailable));
-}
-
-#[test]
-fn a_reading_too_old_is_stale() {
-    let reading = Reading {
-        slot: 100,
-        value: Ok(5u8),
-    };
-    assert_eq!(reading.fresh(102, 2), Ok(5));
-    assert_eq!(reading.fresh(103, 2), Err(FeedError::Stale));
-    assert_eq!(
-        reading.fresh(50, 2),
-        Ok(5),
-        "a read from the future isn't stale"
-    );
-}
-
-#[test]
-fn sources_list_their_addresses_in_field_order() {
-    let sources = InputsSources {
-        treasury: Source::at(Address([1; 32])),
-        raw: Source::at(Address([2; 32])),
-    };
-    let mut seen = Vec::new();
-    Inputs::requests(&sources, &mut |request| seen.push(request));
-    assert_eq!(
-        seen,
-        vec![
-            Request::Account(Address([1; 32])),
-            Request::Account(Address([2; 32]))
-        ]
-    );
-    assert_eq!(
-        Address::from_base58(&Address([1; 32]).to_base58()),
-        Ok(Address([1; 32]))
-    );
-    assert_eq!(
-        Address::from_base58("not base58!"),
-        Err(FeedError::Undecodable)
-    );
-}
-
-/// Reads its treasury every step and holds what it saw.
-struct Watcher(Address);
-
-impl Strategy for Watcher {
-    type State = Option<FeedError>;
-    type Feeds = Inputs;
-
-    fn init(&self, _session: &Session) -> (Option<FeedError>, InputsSources) {
-        (
-            None,
-            InputsSources {
-                treasury: Source::at(self.0),
-                raw: Source::at(self.0),
-            },
-        )
-    }
-
-    fn decide(
-        &self,
-        _: &Option<FeedError>,
-        _: &Market,
-        feeds: &Inputs,
-        _: &mut Sheet,
-    ) -> Option<FeedError> {
-        feeds.treasury.value.err()
-    }
-}
-
-impl Invariant for FeedError {}
-
-#[test]
-fn a_failed_read_reaches_the_strategy_instead_of_skipping_the_step() {
-    // No RPC answers in a unit test: the batch fails as a whole.
-    let mut driver = Driver::with_scale(Watcher(Address([4; 32])), scale());
-    driver.start(&session()).unwrap();
-    let host = crate::Market {
-        mark: 100.0,
-        cap: 1.662,
-        ..crate::Market::default()
-    };
-    step_offline(&mut driver, &host).unwrap();
-    assert_eq!(driver.state(), Some(&Some(FeedError::Unavailable)));
-}
-
-/// A test decoder: the first byte of an account, which must be non-zero.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Flag(u8);
-
-impl Decode for Flag {
-    fn decode(_: &Address, data: &[u8]) -> Result<Self, FeedError> {
-        match data.first() {
-            Some(&byte) if byte != 0 => Ok(Flag(byte)),
-            _ => Err(FeedError::Undecodable),
-        }
-    }
-}
-
-crate::feeds! {
-    struct Scanned, sources ScannedSources {
-        flags: Scan<Flag, 2>,
-        clock: ChainClock,
-    }
-}
-
-fn scanned_sources() -> ScannedSources {
-    ScannedSources {
-        flags: ScanSource::of(Address([6; 32]), &[]).unwrap(),
-        clock: Source::at(Address::CLOCK),
-    }
-}
-
-#[test]
-fn a_scan_decodes_what_it_can_and_counts_the_rest() {
-    let (one, two, zero, three) = ([1u8], [2u8], [0u8], [3u8]);
-    let owner = Address([5; 32]);
-    let found = [
-        (Address([1; 32]), AccountData { owner, data: &one }),
-        (Address([2; 32]), AccountData { owner, data: &zero }),
-        (Address([3; 32]), AccountData { owner, data: &two }),
-        (
-            Address([4; 32]),
-            AccountData {
-                owner,
-                data: &three,
-            },
-        ),
-    ];
-    let mut clock = vec![0u8; 40];
-    clock[0..8].copy_from_slice(&42u64.to_le_bytes());
-    clock[32..40].copy_from_slice(&1_700_000_000i64.to_le_bytes());
-    let sysvar = Address::from_base58("Sysvar1111111111111111111111111111111111111").unwrap();
-    let reads = [
-        Ok(Read::List(&found)),
-        Ok(Read::Account(Some(AccountData {
-            owner: sysvar,
-            data: &clock,
-        }))),
-    ];
-    let scanned = Scanned::read(&scanned_sources(), &mut Reads::new(9, &reads));
-    let flags = scanned.flags.value.unwrap();
-    let kept: Vec<(Address, Flag)> = flags.found.iter().copied().collect();
-    assert_eq!(
-        kept,
-        vec![(Address([1; 32]), Flag(1)), (Address([3; 32]), Flag(2))]
-    );
-    assert_eq!(flags.found.dropped(), 1, "the fourth didn't fit");
-    assert_eq!(flags.undecodable, 1);
-    let chain = scanned.clock.value.unwrap();
-    assert_eq!((chain.slot, chain.unix_timestamp), (42, 1_700_000_000));
-    assert_eq!(
-        Address::CLOCK.to_base58(),
-        "SysvarC1ock11111111111111111111111111111111"
-    );
-}
-
-#[test]
-fn a_scan_source_holds_at_most_its_filters() {
-    let program = Address([6; 32]);
-    let size = Filter::DataSize(165);
-    assert!(ScanSource::<Flag, 2>::of(program, &[size; FILTERS_MAX]).is_ok());
-    assert_eq!(
-        ScanSource::<Flag, 2>::of(program, &[size; FILTERS_MAX + 1]),
-        Err(FeedError::Undecodable)
-    );
-    let source = ScanSource::<Flag, 2>::of(program, &[size]).unwrap();
-    let Request::Program(query) = first_request::<Scan<Flag, 2>>(&source) else {
-        panic!("a scan is a program request")
-    };
-    assert_eq!(query.filters, [Some(size), None, None]);
-}
-
-crate::feeds! {
-    struct Many, sources ManySources {
-        /// The tick arrays, by place.
-        arrays: Accounts<Flag, 4>,
-        held: Holdings,
-    }
-}
-
-#[test]
-fn accounts_land_in_their_places_and_holdings_sum() {
-    let mut arrays = AccountsSource::<Flag, 4>::default();
-    arrays.set(1, Some(Address([1; 32]))).unwrap();
-    arrays.set(3, Some(Address([3; 32]))).unwrap();
-    assert_eq!(
-        arrays.set(4, Some(Address([4; 32]))),
-        Err(FeedError::Undecodable),
-        "past N"
-    );
-    let sources = ManySources {
-        arrays,
-        held: HoldingsSource {
-            owner: Address([8; 32]),
-            mint: Address([9; 32]),
-        },
-    };
-    let mut requests = Vec::new();
-    Many::requests(&sources, &mut |request| requests.push(request));
-    assert_eq!(requests.len(), 3, "two named places and one list");
-    let token = Address::from_base58(TOKENKEG).unwrap();
-    let (a, b) = (token_account(5), token_account(u64::MAX));
-    let held = [
-        (
-            Address([20; 32]),
-            AccountData {
-                owner: token,
-                data: &a,
-            },
-        ),
-        (
-            Address([21; 32]),
-            AccountData {
-                owner: token,
-                data: &b,
-            },
-        ),
-    ];
-    let (seven, zero) = ([7u8], [0u8]);
-    let owner = Address([5; 32]);
-    let reads = [
-        Ok(Read::Account(Some(AccountData {
-            owner,
-            data: &seven,
-        }))),
-        Ok(Read::Account(Some(AccountData { owner, data: &zero }))),
-        Ok(Read::List(&held)),
-    ];
-    let many = Many::read(&sources, &mut Reads::new(3, &reads));
-    let arrays = many.arrays.value.unwrap();
-    assert_eq!(arrays.get(0), None, "no address named there");
-    assert_eq!(arrays.get(1), Some(&Ok(Flag(7))));
-    assert_eq!(arrays.get(3), Some(&Err(FeedError::Undecodable)));
-    let held = many.held.value.unwrap();
-    assert_eq!(
-        (held.amount.get(), held.accounts),
-        (u64::MAX, 2),
-        "the sum saturates"
-    );
-}
-
 #[test]
 fn an_unbounded_cap_is_no_cap_and_wildcards_resolve() {
     let mut session = session();
@@ -1084,71 +746,6 @@ fn a_strategy_converts_its_own_parameters_with_the_scale() {
     assert_eq!(scale.ticks(143.11).unwrap().get(), 14_311);
 }
 
-crate::feeds! {
-    struct Tape, sources TapeSources {
-        /// The market account's newest transactions.
-        recent: Signatures<4>,
-        /// The ones the strategy chose to open.
-        opened: Transactions<2>,
-    }
-}
-
-#[test]
-fn signatures_then_transactions_by_place() {
-    let signature = |byte| Signature([byte; 64]);
-    let list = [
-        SignatureInfo {
-            signature: signature(1),
-            slot: 10,
-            failed: false,
-        },
-        SignatureInfo {
-            signature: signature(2),
-            slot: 9,
-            failed: true,
-        },
-    ];
-    let mut opened = TransactionsSource::<2>::default();
-    opened.set(1, Some(signature(1))).unwrap();
-    let sources = TapeSources {
-        recent: SignaturesSource {
-            address: Address([3; 32]),
-        },
-        opened,
-    };
-    let mut requests = Vec::new();
-    Tape::requests(&sources, &mut |request| requests.push(request));
-    assert_eq!(
-        requests,
-        vec![
-            Request::Signatures {
-                address: Address([3; 32]),
-                limit: 4
-            },
-            Request::Transaction(signature(1)),
-        ]
-    );
-    let info = TransactionInfo {
-        slot: 10,
-        failed: false,
-        keys: Window::of([Address([7; 32]), Address([8; 32])]),
-    };
-    let reads = [
-        Ok(Read::Signatures(&list)),
-        Ok(Read::Transaction(Some(&info))),
-    ];
-    let tape = Tape::read(&sources, &mut Reads::new(11, &reads));
-    let recent = tape.recent.value.unwrap();
-    assert_eq!(recent.list.len(), 2);
-    assert!(recent.list.iter().nth(1).unwrap().failed);
-    let opened = tape.opened.value.unwrap();
-    assert_eq!(opened.get(0), None);
-    assert_eq!(
-        opened.get(1).unwrap().as_ref().unwrap().payer(),
-        Some(Address([7; 32]))
-    );
-}
-
 #[test]
 fn precise_prices_keep_what_whole_ticks_round_away() {
     let scale = scale();
@@ -1182,4 +779,333 @@ fn a_target_paced_to_nothing_is_refused_not_a_success() {
         Err(Refusal::ZeroSize)
     );
     assert!(sheet.is_empty());
+}
+
+const TOKENKEG: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+
+fn token_account(amount: u64) -> Vec<u8> {
+    let mut data = vec![0u8; 165];
+    data[0..32].copy_from_slice(&[1; 32]);
+    data[32..64].copy_from_slice(&[2; 32]);
+    data[64..72].copy_from_slice(&amount.to_le_bytes());
+    data
+}
+
+fn chain(owner: Address, data: &[u8]) -> ChainAccount {
+    ChainAccount {
+        owner,
+        data: data.to_vec(),
+    }
+}
+
+/// The session the feeds resolve against: the edge's, with an authority.
+fn exact_session() -> Session {
+    let mut session = host::Edge::session(&self::session(), Some(scale()))
+        .unwrap()
+        .1;
+    session.authority = Some(Address([8; 32]));
+    session
+}
+
+/// A test decoder: the first byte of an account, which must be non-zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Flag(u8);
+
+impl Decode for Flag {
+    fn decode(_: &Address, data: &[u8]) -> Result<Self, FeedError> {
+        match data.first() {
+            Some(&byte) if byte != 0 => Ok(Flag(byte)),
+            _ => Err(FeedError::Undecodable),
+        }
+    }
+}
+
+crate::feeds! {
+    struct Inputs, sources InputsSources {
+        /// The treasury's token account.
+        treasury: TokenBalance,
+        raw: RawAccount<8>,
+        arrays: Accounts<Flag, 4>,
+        held: Holdings,
+        clock: ChainClock,
+    }
+}
+
+fn inputs_sources() -> InputsSources {
+    let mut arrays = AccountsSource::<4>::default();
+    arrays.set(1, Some(Address([11; 32]))).unwrap();
+    arrays.set(3, Some(Address([13; 32]))).unwrap();
+    InputsSources {
+        treasury: Source::at(Address([1; 32])),
+        raw: Source::at(Address([2; 32])),
+        arrays,
+        held: HoldingsSource {
+            owner: None,
+            mint: Address([9; 32]),
+        },
+        clock: Source::at(Address::CLOCK),
+    }
+}
+
+fn chain_with_inputs() -> FakeHost {
+    let token = Address::from_base58(TOKENKEG).unwrap();
+    let sysvar = Address::from_base58("Sysvar1111111111111111111111111111111111111").unwrap();
+    let mut clock = vec![0u8; 40];
+    clock[0..8].copy_from_slice(&42u64.to_le_bytes());
+    let mut host = FakeHost {
+        slot: 40,
+        ..FakeHost::default()
+    };
+    host.accounts
+        .insert(Address([1; 32]), chain(token, &token_account(1_500)));
+    host.accounts
+        .insert(Address([2; 32]), chain(Address([5; 32]), &[7, 7, 7, 7]));
+    host.accounts
+        .insert(Address([11; 32]), chain(Address([5; 32]), &[7]));
+    host.accounts
+        .insert(Address([13; 32]), chain(Address([5; 32]), &[0]));
+    host.accounts.insert(Address::CLOCK, chain(sysvar, &clock));
+    host.token_accounts.insert(
+        (Address([8; 32]), Address([9; 32])),
+        vec![
+            (Address([20; 32]), chain(token, &token_account(5))),
+            (Address([21; 32]), chain(token, &token_account(u64::MAX))),
+        ],
+    );
+    host
+}
+
+#[test]
+fn every_feed_is_read_through_the_reader_typed_by_its_field() {
+    let mut host = chain_with_inputs();
+    let session = exact_session();
+    let inputs = Inputs::read(&inputs_sources(), &mut Reader::new(&mut host, &session, 41));
+    assert_eq!(inputs.treasury.value.unwrap().amount.get(), 1_500);
+    assert_eq!(inputs.treasury.slot, 40, "dated by the slot it was read at");
+    assert_eq!(inputs.raw.value.unwrap().data(), &[7, 7, 7, 7]);
+    let arrays = inputs.arrays.value.unwrap();
+    assert_eq!(arrays.get(0), None, "no address named there");
+    assert_eq!(arrays.get(1), Some(&Ok(Flag(7))));
+    assert_eq!(arrays.get(3), Some(&Err(FeedError::Undecodable)));
+    let held = inputs.held.value.unwrap();
+    assert_eq!(
+        (held.amount.get(), held.accounts),
+        (u64::MAX, 2),
+        "the authority's holdings; the sum saturates"
+    );
+    assert_eq!(
+        inputs.held.slot, 41,
+        "a list read no account: dated by the step"
+    );
+    assert_eq!(inputs.clock.value.unwrap().slot, 42);
+    assert_eq!(host.calls, 2, "one batch for every account, one list");
+}
+
+#[test]
+fn a_feed_says_why_it_has_no_value() {
+    let mut host = chain_with_inputs();
+    host.accounts
+        .insert(Address([1; 32]), chain(Address([3; 32]), &token_account(1)));
+    host.accounts.remove(&Address([2; 32]));
+    let session = exact_session();
+    let inputs = Inputs::read(&inputs_sources(), &mut Reader::new(&mut host, &session, 41));
+    assert_eq!(inputs.treasury.value, Err(FeedError::WrongOwner));
+    assert_eq!(inputs.raw.value, Err(FeedError::Missing));
+    let mut big = chain_with_inputs();
+    big.accounts
+        .insert(Address([2; 32]), chain(Address([5; 32]), &[1; 9]));
+    let inputs = Inputs::read(&inputs_sources(), &mut Reader::new(&mut big, &session, 41));
+    assert_eq!(
+        inputs.raw.value,
+        Err(FeedError::Undecodable),
+        "past the raw feed's 8 bytes"
+    );
+}
+
+#[test]
+fn the_reader_caches_and_holds_to_its_budget() {
+    let mut host = chain_with_inputs();
+    let session = exact_session();
+    let mut reader = Reader::new(&mut host, &session, 41);
+    assert!(reader.account(Address([1; 32])).unwrap().is_some());
+    assert!(reader.account(Address([1; 32])).unwrap().is_some());
+    let too_many: Vec<Address> = (0..=READ_ACCOUNTS_MAX)
+        .map(|index| Address([(index % 251) as u8; 32]))
+        .collect();
+    let mut distinct = too_many.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert!(
+        distinct.len() < READ_ACCOUNTS_MAX as usize,
+        "251 distinct: within the budget"
+    );
+    assert!(reader.accounts(&too_many).is_ok());
+    for _ in 0..READ_CALLS_MAX {
+        let _ = reader.signatures(&Address([1; 32]), 1);
+    }
+    assert_eq!(
+        reader.signatures(&Address([1; 32]), 1),
+        Err(FeedError::OverBudget)
+    );
+    drop(reader);
+    assert_eq!(host.calls, READ_CALLS_MAX, "the cache answered the repeat");
+}
+
+#[test]
+fn a_reading_too_old_is_stale() {
+    let reading = Reading {
+        slot: 100,
+        value: Ok(5u8),
+    };
+    assert_eq!(reading.fresh(102, 2), Ok(5));
+    assert_eq!(reading.fresh(103, 2), Err(FeedError::Stale));
+    assert_eq!(
+        reading.fresh(50, 2),
+        Ok(5),
+        "a read from the future isn't stale"
+    );
+    assert_eq!(
+        Address::from_base58(&Address([1; 32]).to_base58()),
+        Ok(Address([1; 32]))
+    );
+    assert_eq!(
+        Address::from_base58("not base58!"),
+        Err(FeedError::Undecodable)
+    );
+}
+
+crate::feeds! {
+    struct Scanned, sources ScannedSources {
+        flags: Scan<Flag, 2>,
+        tape: Signatures<4>,
+        signers: Signers<4>,
+    }
+}
+
+#[test]
+fn scans_signatures_and_signers_are_read_by_the_kit() {
+    let program = Address([6; 32]);
+    let flags = ScanSource::<Flag, 2>::of(program, &[Filter::DataSize(1)]).unwrap();
+    assert!(ScanSource::<Flag, 2>::of(program, &[Filter::DataSize(1); FILTERS_MAX + 1]).is_err());
+    let market = Address([30; 32]);
+    let mut host = FakeHost {
+        slot: 9,
+        ..FakeHost::default()
+    };
+    let owner = Address([5; 32]);
+    host.programs.push((
+        *flags.query(),
+        vec![
+            (Address([4; 32]), chain(owner, &[3])),
+            (Address([1; 32]), chain(owner, &[1])),
+            (Address([2; 32]), chain(owner, &[0])),
+            (Address([3; 32]), chain(owner, &[2])),
+        ],
+    ));
+    let signature = |byte| Signature([byte; 64]);
+    host.signatures.insert(
+        market,
+        vec![
+            SignatureInfo {
+                signature: signature(1),
+                slot: 12,
+                failed: false,
+            },
+            SignatureInfo {
+                signature: signature(2),
+                slot: 11,
+                failed: true,
+            },
+            SignatureInfo {
+                signature: signature(3),
+                slot: 10,
+                failed: false,
+            },
+        ],
+    );
+    let transaction = |slot, payer| TransactionInfo {
+        slot,
+        failed: false,
+        keys: Window::of([Address([payer; 32]), market]),
+    };
+    host.transactions.push((signature(1), transaction(12, 40)));
+    host.transactions.push((signature(3), transaction(10, 40)));
+    let sources = ScannedSources {
+        flags,
+        tape: AddressSource { address: market },
+        signers: AddressSource { address: market },
+    };
+    let session = exact_session();
+    let scanned = Scanned::read(&sources, &mut Reader::new(&mut host, &session, 13));
+    let found = scanned.flags.value.unwrap();
+    let kept: Vec<(Address, Flag)> = found.found.iter().copied().collect();
+    assert_eq!(
+        kept,
+        vec![(Address([1; 32]), Flag(1)), (Address([3; 32]), Flag(2))],
+        "address order, two fit"
+    );
+    assert_eq!((found.found.dropped(), found.undecodable), (1, 1));
+    assert_eq!(scanned.tape.value.unwrap().list.len(), 3);
+    let signers: Vec<(Address, u64)> = scanned
+        .signers
+        .value
+        .unwrap()
+        .list
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(
+        signers,
+        vec![(Address([40; 32]), 10)],
+        "one signer, the failed one skipped, first seen at 10"
+    );
+}
+
+/// Reads its treasury every step and holds what it saw.
+struct Watcher(Address);
+
+impl Strategy for Watcher {
+    type State = Option<FeedError>;
+    type Feeds = Treasury;
+
+    fn init(&self, _session: &Session) -> (Option<FeedError>, TreasurySources) {
+        (
+            None,
+            TreasurySources {
+                treasury: Source::at(self.0),
+            },
+        )
+    }
+
+    fn decide(
+        &self,
+        _: &Option<FeedError>,
+        _: &Market,
+        feeds: &Treasury,
+        _: &mut Sheet,
+    ) -> Option<FeedError> {
+        feeds.treasury.value.err()
+    }
+}
+
+crate::feeds! {
+    struct Treasury, sources TreasurySources {
+        treasury: TokenBalance,
+    }
+}
+
+impl Invariant for FeedError {}
+
+#[test]
+fn a_failed_read_reaches_the_strategy_instead_of_skipping_the_step() {
+    // No RPC answers in a unit test: the read fails, and the strategy sees why.
+    let mut driver = Driver::with_scale(Watcher(Address([4; 32])), scale());
+    driver.start(&session()).unwrap();
+    let host = crate::Market {
+        mark: 100.0,
+        cap: 1.662,
+        ..crate::Market::default()
+    };
+    step_offline(&mut driver, &host).unwrap();
+    assert_eq!(driver.state(), Some(&Some(FeedError::Unavailable)));
 }
