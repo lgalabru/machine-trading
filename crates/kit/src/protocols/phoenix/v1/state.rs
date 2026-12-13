@@ -371,6 +371,25 @@ pub(crate) mod testing {
         }
     }
 
+    /// Give the order at `index` of `side` (in [`MarketSpec`]'s order) an
+    /// expiry: its last valid slot and Unix second, 0 for none.
+    pub(crate) fn expire(
+        data: &mut [u8],
+        side: BookSide,
+        index: usize,
+        slot: u64,
+        unix_timestamp: u64,
+    ) {
+        let bids = BIDS_OFFSET;
+        let tree = match side {
+            BookSide::Bid => bids,
+            BookSide::Ask => bids + TREE_HEADER + CAPACITY * ORDER_NODE,
+        };
+        let at = tree + TREE_HEADER + index * ORDER_NODE;
+        put(data, at + 48, &slot.to_le_bytes());
+        put(data, at + 56, &unix_timestamp.to_le_bytes());
+    }
+
     /// A SOL/USDC-shaped market: 9 and 6 decimals, 0.001 SOL lots, a 0.001
     /// USDC tick, 2 bps taker fee; trees of eight nodes.
     pub(crate) fn market_bytes(spec: &MarketSpec) -> Vec<u8> {
