@@ -47,9 +47,10 @@ impl Strategy for Probe {
     fn decide(&self, _: &(), market: &Market, _: &(), sheet: &mut Sheet) {
         for sent in market.sends.iter() {
             if let SendSource::Raw(id) = sent.source {
+                let reason = sent.reason.as_ref().map(|reason| reason.as_str());
                 log(&format!(
-                    "raw {id} of step {}: {:?}, slot {:?}, fee {:?}",
-                    sent.step, sent.state, sent.slot, sent.fee
+                    "raw {id} of step {}: {:?}, reason {:?}, slot {:?}, fee {:?}",
+                    sent.step, sent.state, reason, sent.slot, sent.fee
                 ));
             }
         }
