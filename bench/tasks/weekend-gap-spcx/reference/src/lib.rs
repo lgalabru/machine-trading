@@ -28,6 +28,7 @@
 //! (`MTX_RUNG`): `reference` (the default); `follow`, the cap the weekend's
 //! way into the reopen; `fade`, the cap against it.
 
+pub mod chain;
 pub mod reopen;
 pub mod tape;
 
@@ -39,11 +40,11 @@ use mtx_kit::{
     venue::{PhoenixVenue, phoenix_rise::types::exchange::ExchangeMarketConfig},
 };
 use reopen::{
-    ACCOUNTS_MAX, Account, Arena, ArenaSources, Clock, OPEN_RESIDUAL_SD_PCT, Phase,
-    PhoenixAccounts, PhoenixSources, REOPEN_KEEP, base_units, expected_gap_given_votes,
-    position_for, read_positions, trade_toward, trader_address, usd, watch_arenas,
+    ACCOUNTS_MAX, Account, Arena, ArenaSources, Clock, OPEN_RESIDUAL_SD_PCT, Phase, REOPEN_KEEP,
+    base_units, expected_gap_given_votes, position_for, read_positions, trade_toward, usd,
+    watch_arenas,
 };
-use tape::{MarketSignatures, MarketTransactions, Tape};
+use tape::Tape;
 
 /// The positioners trade from this many slots before the reopen: the
 /// instruction's number.
@@ -71,15 +72,10 @@ enum Rung {
 }
 
 mtx_kit::feeds! {
-    /// What the reference reads beyond the market: the market's
-    /// transactions, and the late positioners' positions.
+    /// What the reference reads beyond the market through feeds: the trader
+    /// arenas the late positioners' positions are in. Their signers and
+    /// trader accounts are `chain`'s reads.
     pub struct WeekendFeeds, sources WeekendSources {
-        /// The market's newest signatures, every step.
-        signatures: MarketSignatures,
-        /// The ones not read yet, in the next round.
-        transactions: MarketTransactions,
-        /// The late positioners' trader accounts, in the round after.
-        traders: PhoenixAccounts<ACCOUNTS_MAX>,
         trader_index: Arena,
         trader_buffer: Arena,
     }
@@ -136,11 +132,6 @@ impl Strategy for Weekend {
         };
         log(&format!("weekend: rung {rung:?}"));
         let mut sources = WeekendSources {
-            signatures: SignaturesSource {
-                address: Address::default(),
-            },
-            transactions: Default::default(),
-            traders: PhoenixSources::default(),
             trader_index: ArenaSources::default(),
             trader_buffer: ArenaSources::default(),
         };
@@ -166,68 +157,6 @@ impl Strategy for Weekend {
         (reopening, sources)
     }
 
-    /// Each step reads the market's newest signatures; the transactions and
-    /// the traders it follows from them are this step's alone.
-    fn resubscribe(&self, _: &Reopening, _: &Market, sources: &mut WeekendSources) {
-        sources.transactions = Default::default();
-        sources.traders = PhoenixSources::default();
-    }
-
-    /// Signatures, then the transactions it hasn't read, then, in the
-    /// entry, the late positioners' trader accounts: up to three rounds.
-    fn follow(
-        &self,
-        reopening: &Reopening,
-        market: &Market,
-        feeds: &WeekendFeeds,
-        sources: &mut WeekendSources,
-    ) -> bool {
-        let Some(phoenix) = self.phoenix.get() else {
-            return false;
-        };
-        let slot = market.clock.slot;
-        if !(reopening.ready && reopening.reads_tape(slot)) {
-            return false;
-        }
-        let Ok(listed) = feeds.signatures.value.as_ref() else {
-            return false;
-        };
-        let unread = reopening.tape.unread(listed);
-        if sources.transactions == Default::default() && !unread.is_empty() {
-            for (place, info) in unread.iter().enumerate() {
-                // At most SIGNATURES_PER_READ, the transactions' places.
-                if sources
-                    .transactions
-                    .set(place, Some(info.signature))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            return true;
-        }
-        if reopening.clock.phase(slot) != Phase::Entry
-            || sources.traders != PhoenixSources::default()
-        {
-            return false;
-        }
-        let Ok(tape) = reopening
-            .tape
-            .with(&unread, feeds.transactions.value.as_ref().ok())
-        else {
-            return false;
-        };
-        let late = tape.late(reopening.positioning_from(), ACCOUNTS_MAX);
-        for (place, signer) in late.iter().enumerate() {
-            let trader = trader_address(&phoenix.venue, &Pubkey::new_from_array(signer.0));
-            // At most ACCOUNTS_MAX late signers, the feed's places.
-            if sources.traders.set(place, Some(trader)).is_err() {
-                break;
-            }
-        }
-        !late.is_empty()
-    }
-
     fn decide(
         &self,
         reopening: &Reopening,
@@ -247,14 +176,10 @@ impl Strategy for Weekend {
 }
 
 impl Weekend {
-    /// The arenas, the market's signatures and the venue, from the
-    /// session's metadata.
+    /// The arenas and the venue, from the session's metadata.
     fn watch(&self, session: &Session, sources: &mut WeekendSources) -> Result<(), String> {
         let venue = PhoenixVenue::from_json(&session.metadata)?;
         let market = venue.market(&session.symbol)?.clone();
-        sources.signatures = SignaturesSource {
-            address: reopen::address(&market.market_pubkey)?,
-        };
         watch_arenas(
             &venue,
             &mut sources.trader_index,
@@ -302,16 +227,8 @@ impl Reopening {
         }
         let slot = market.clock.slot;
         let phase = self.clock.phase(slot);
-        let mut tape = self.tape;
         if self.reads_tape(slot) {
-            let listed = feeds
-                .signatures
-                .value
-                .as_ref()
-                .map_err(|e| format!("the market's signatures: {e}"))?;
-            let unread = tape.unread(listed);
-            tape = tape.with(&unread, feeds.transactions.value.as_ref().ok())?;
-            self.tape = tape;
+            chain::read_tape(&mut self.tape, &phoenix.market.market_pubkey)?;
         }
         if phase == Phase::Entry {
             let weekend_pct = (mid / start_mid - 1.0) * 100.0;
@@ -340,10 +257,13 @@ impl Reopening {
                 (authority, phoenix.venue.trader_account(&authority))
             })
             .collect();
+        let traders: Vec<Pubkey> = authorities.iter().map(|(_, trader)| *trader).collect();
+        let accounts = chain::late_trader_accounts(&traders)?;
+        let accounts: Vec<Option<&[u8]>> = accounts.iter().map(Option::as_deref).collect();
         let net: f64 = read_positions(
             &phoenix.market,
             &authorities,
-            &feeds.traders,
+            &accounts,
             &feeds.trader_index,
             &feeds.trader_buffer,
         )?

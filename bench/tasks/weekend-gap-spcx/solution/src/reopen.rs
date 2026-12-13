@@ -300,34 +300,49 @@ pub fn trader_address(venue: &PhoenixVenue, authority: &Pubkey) -> Address {
 }
 
 /// Each authority's position on the market, in base units (0 for an account
-/// not onboarded yet), from the feeds that read their trader accounts, by
-/// place, and the arenas.
-pub fn read_positions<const N: usize>(
+/// not onboarded yet), from their trader accounts' bytes, in the same order
+/// (`None` for one that doesn't exist yet), and the arenas' feeds.
+pub fn read_positions(
     market: &ExchangeMarketConfig,
     authorities: &[(Pubkey, Pubkey)],
-    traders: &Reading<PhoenixAccounts<N>>,
+    traders: &[Option<&[u8]>],
     index: &Reading<Arena>,
     buffer: &Reading<Arena>,
 ) -> Result<Vec<f64>, String> {
-    assert!(authorities.len() <= ACCOUNTS_MAX && authorities.len() <= N);
-    let traders = traders
-        .value
-        .as_ref()
-        .map_err(|e| format!("the trader accounts: {e}"))?;
+    assert!(authorities.len() <= ACCOUNTS_MAX && traders.len() == authorities.len());
     let index = arenas_of(index)?;
     let buffer = arenas_of(buffer)?;
     let mut positions = Vec::with_capacity(authorities.len());
-    for (place, (_, trader)) in authorities.iter().enumerate() {
+    for ((_, trader), account) in authorities.iter().zip(traders) {
         let live = perp_position_live(market, trader, &index, &buffer)?;
-        positions.push(match (live, traders.get(place)) {
+        positions.push(match (live, account) {
             (Some(position), _) => position.size,
-            (None, Some(Ok(account))) => perp_position(market, account.data())?.size,
-            (None, Some(Err(FeedError::Missing)) | None) => 0.0,
-            (None, Some(Err(why))) => return Err(format!("a trader account: {why}")),
+            (None, Some(data)) => perp_position(market, data)?.size,
+            // Not onboarded yet: it holds nothing.
+            (None, None) => 0.0,
         });
     }
     assert_eq!(positions.len(), authorities.len());
     Ok(positions)
+}
+
+/// The first `count` trader accounts a feed read, by place: `None` for one
+/// that doesn't exist yet. A read that failed is an error.
+pub fn trader_accounts<const N: usize>(
+    traders: &Reading<PhoenixAccounts<N>>,
+    count: usize,
+) -> Result<Vec<Option<&[u8]>>, String> {
+    let accounts = traders
+        .value
+        .as_ref()
+        .map_err(|e| format!("the trader accounts: {e}"))?;
+    (0..count)
+        .map(|place| match accounts.get(place) {
+            Some(Ok(account)) => Ok(Some(account.data())),
+            Some(Err(FeedError::Missing)) | None => Ok(None),
+            Some(Err(why)) => Err(format!("a trader account: {why}")),
+        })
+        .collect()
 }
 
 /// Each arena account's data: every one the feed names must exist.

@@ -30,8 +30,8 @@ use mtx_kit::{
 };
 use reopen::{
     ACCOUNTS_MAX, Account, Arena, ArenaSources, Clock, Phase, PhoenixAccounts, PhoenixSources,
-    base_units, normal_cdf, position_for, read_positions, trade_toward, trader_address, usd,
-    watch_arenas,
+    base_units, normal_cdf, position_for, read_positions, trade_toward, trader_accounts,
+    trader_address, usd, watch_arenas,
 };
 
 /// The most informed wallets it watches: the family seats two.
@@ -243,10 +243,11 @@ impl Following {
             .flatten()
             .map(|w| (w.authority, w.trader))
             .collect();
+        let traders = trader_accounts(&feeds.traders, authorities.len())?;
         let positions = read_positions(
             config,
             &authorities,
-            &feeds.traders,
+            &traders,
             &feeds.trader_index,
             &feeds.trader_buffer,
         )?;

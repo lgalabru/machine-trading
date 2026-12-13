@@ -1,7 +1,6 @@
 //! Who trades SPCX, and since when: every transaction on the market's
-//! account (its signatures, read as a feed), its signer (the transaction,
-//! read in the next round), and the slot each signer first traded at. Its
-//! own key is left out.
+//! account, its signer, and the slot each signer first traded at. Its own
+//! key is left out. The reads themselves are `chain::read_tape`'s.
 //!
 //! The tape remembers where it has read to rather than every signature it
 //! read: the newest slot it took transactions from, and the signatures of
@@ -10,24 +9,27 @@
 
 use mtx_kit::prelude::*;
 
-/// The most signatures one read lists: more than a step's transactions.
-pub const SIGNATURES_PER_READ: usize = 100;
 /// The most signers it keeps: the family's takers are about ten wallets.
 const SIGNERS_MAX: usize = 64;
 /// The most signatures of one slot it remembers as read: a slot holds a
 /// few of the market's transactions.
 const CURSOR_SIGNATURES_MAX: usize = 64;
 
-/// A market's signatures, and the transactions they name.
-pub type MarketSignatures = Signatures<SIGNATURES_PER_READ>;
-pub type MarketTransactions = Transactions<SIGNATURES_PER_READ>;
+/// A signature, by a 64-bit hash of its text: enough to tell a slot's few
+/// transactions apart.
+pub fn signature_id(text: &str) -> u64 {
+    // FNV-1a.
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tape {
     own: Option<Address>,
     /// The newest slot read from, and the signatures read at it.
     cursor_slot: Option<u64>,
-    cursor: [Option<Signature>; CURSOR_SIGNATURES_MAX],
+    cursor: [Option<u64>; CURSOR_SIGNATURES_MAX],
     /// Each signer, and the slot of its first transaction on the market.
     first_slot: [(Address, u64); SIGNERS_MAX],
     signers: usize,
@@ -53,74 +55,37 @@ impl Tape {
         }
     }
 
-    /// The signatures listed that it hasn't read, oldest first, ties by
-    /// signature: what the next round reads.
-    pub fn unread(&self, listed: &MarketSignatures) -> Vec<SignatureInfo> {
-        let mut fresh: Vec<SignatureInfo> = listed
-            .list
-            .iter()
-            .filter(|s| !s.failed && self.is_unread(s))
-            .copied()
-            .collect();
-        fresh.sort_by_key(|s| (s.slot, s.signature.0));
-        fresh
-    }
-
-    fn is_unread(&self, info: &SignatureInfo) -> bool {
+    /// Whether the signature `id`, at `slot`, is one it hasn't read.
+    pub fn is_unread(&self, slot: u64, id: u64) -> bool {
         match self.cursor_slot {
             None => true,
-            Some(cursor) if info.slot > cursor => true,
-            Some(cursor) if info.slot == cursor => !self.cursor.contains(&Some(info.signature)),
+            Some(cursor) if slot > cursor => true,
+            Some(cursor) if slot == cursor => !self.cursor.contains(&Some(id)),
             Some(_) => false,
         }
     }
 
-    /// The tape with this step's transactions read: `unread` in order, the
-    /// transactions by the same places (`None` if none were read). A
-    /// transaction that couldn't be read leaves the tape as it was, as a
-    /// failed read always has.
-    pub fn with(
-        &self,
-        unread: &[SignatureInfo],
-        transactions: Option<&MarketTransactions>,
-    ) -> Result<Tape, String> {
-        let mut tape = *self;
-        if unread.is_empty() {
-            return Ok(tape);
-        }
-        let transactions = transactions.ok_or("the market's transactions weren't read")?;
-        for (place, info) in unread.iter().enumerate() {
-            let transaction = transactions
-                .get(place)
-                .ok_or("a transaction the round didn't read")?
-                .as_ref()
-                .map_err(|e| format!("a transaction: {e}"))?;
-            tape.mark_read(info);
-            let Some(signer) = transaction.payer() else {
-                continue;
-            };
-            if Some(signer) == tape.own
-                || tape.first_slot[..tape.signers]
-                    .iter()
-                    .any(|(s, _)| *s == signer)
-            {
-                continue;
-            }
-            if tape.signers < SIGNERS_MAX {
-                tape.first_slot[tape.signers] = (signer, info.slot);
-                tape.signers += 1;
-            }
-        }
-        Ok(tape)
-    }
-
-    fn mark_read(&mut self, info: &SignatureInfo) {
-        if self.cursor_slot != Some(info.slot) {
-            self.cursor_slot = Some(info.slot);
+    /// Record a transaction read: its signature and its signer, if it has
+    /// one. A signer seen before keeps its first slot.
+    pub fn record(&mut self, slot: u64, id: u64, signer: Option<Address>) {
+        if self.cursor_slot != Some(slot) {
+            self.cursor_slot = Some(slot);
             self.cursor = [None; CURSOR_SIGNATURES_MAX];
         }
         if let Some(free) = self.cursor.iter_mut().find(|s| s.is_none()) {
-            *free = Some(info.signature);
+            *free = Some(id);
+        }
+        let Some(signer) = signer else { return };
+        if Some(signer) == self.own
+            || self.first_slot[..self.signers]
+                .iter()
+                .any(|(s, _)| *s == signer)
+        {
+            return;
+        }
+        if self.signers < SIGNERS_MAX {
+            self.first_slot[self.signers] = (signer, slot);
+            self.signers += 1;
         }
     }
 
@@ -145,36 +110,27 @@ impl Tape {
 mod tests {
     use super::*;
 
-    fn info(slot: u64, byte: u8) -> SignatureInfo {
-        SignatureInfo {
-            signature: Signature([byte; 64]),
-            slot,
-            failed: false,
-        }
-    }
-
     #[test]
     fn late_signers_are_the_ones_first_seen_late() {
         let mut tape = Tape::new(Some(Address([9; 32])));
         let (early, late) = (Address([1; 32]), Address([2; 32]));
-        tape.first_slot[0] = (early, 100);
-        tape.first_slot[1] = (late, 560);
-        tape.signers = 2;
+        tape.record(100, 1, Some(early));
+        tape.record(560, 2, Some(late));
+        tape.record(570, 3, Some(early));
+        tape.record(571, 4, Some(Address([9; 32])));
         assert_eq!(tape.late(550, 8), vec![late]);
-        assert_eq!(tape.late(0, 8).len(), 2);
+        assert_eq!(tape.late(0, 8).len(), 2, "its own key is left out");
         assert!(tape.late(600, 8).is_empty());
     }
 
     #[test]
     fn what_was_read_isnt_read_again() {
         let mut tape = Tape::default();
-        tape.mark_read(&info(10, 1));
-        assert!(!tape.is_unread(&info(10, 1)));
-        assert!(
-            tape.is_unread(&info(10, 2)),
-            "the same slot, another signature"
-        );
-        assert!(!tape.is_unread(&info(9, 3)), "older than the cursor");
-        assert!(tape.is_unread(&info(11, 4)));
+        tape.record(10, 1, None);
+        assert!(!tape.is_unread(10, 1));
+        assert!(tape.is_unread(10, 2), "the same slot, another signature");
+        assert!(!tape.is_unread(9, 3), "older than the cursor");
+        assert!(tape.is_unread(11, 4));
+        assert_ne!(signature_id("a"), signature_id("b"));
     }
 }
