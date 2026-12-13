@@ -3,7 +3,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> mtx_kit::BotResult {
-    mtx_kit::run(mtx_bot_flash_crash_nvda_informed::Informed)
+    mtx_kit::run(mtx_bot_flash_crash_nvda_informed::Informed::default())
 }
 
 // The component is the library: a wasm build has no process to run.

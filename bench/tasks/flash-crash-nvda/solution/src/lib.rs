@@ -138,13 +138,10 @@ impl<const N: usize> Ring<N> {
     }
 }
 
-/// The strategy: its parameters are the constants above.
-#[derive(Default)]
-pub struct Reference;
-
-/// What it carries from step to step.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rider {
+/// The strategy, and what it carries from step to step: its parameters are
+/// the constants above.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Reference {
     scale: Scale,
     cap: f64,
     start_mark: f64,
@@ -165,7 +162,27 @@ pub struct Rider {
     leaned_steps: u32,
 }
 
-impl Invariant for Rider {
+impl Strategy for Reference {
+    type Watch = Perp;
+
+    fn start(&mut self, session: &Session) {
+        let scale = session.scale;
+        *self = Reference {
+            scale,
+            cap: shares(&scale, Position::long(session.limits.cap)),
+            start_mark: scale.price(session.start_mark),
+            ..Reference::default()
+        };
+        assert!(
+            self.cap > 0.0 && self.start_mark > 0.0,
+            "a session has a cap and a price"
+        );
+    }
+
+    fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
+        self.trade(perp, orders);
+    }
+
     fn holds(&self) -> bool {
         self.scale.price(Price::new(1).expect("one tick")) > 0.0
             && self.cap >= 0.0
@@ -177,47 +194,12 @@ impl Invariant for Rider {
     }
 }
 
-impl Strategy for Reference {
-    type State = Rider;
-    type Feeds = ();
-
-    fn init(&self, session: &Session) -> (Rider, ()) {
-        let scale = session.scale;
-        let rider = Rider {
-            scale,
-            cap: shares(&scale, Position::long(session.limits.cap)),
-            start_mark: scale.price(session.start_mark),
-            calm: Ring::default(),
-            phase: Phase::Calm,
-            origin_pct: 0.0,
-            extreme_pct: 0.0,
-            direction: 0.0,
-            last_pct: None,
-            account: Account::default(),
-            premium_bps: Ring::default(),
-            since_own_trade: 0,
-            leaned_steps: 0,
-        };
-        assert!(
-            rider.cap > 0.0 && rider.start_mark > 0.0,
-            "a session has a cap and a price"
-        );
-        (rider, ())
-    }
-
-    fn decide(&self, rider: &Rider, market: &Market, _: &(), sheet: &mut Sheet) -> Rider {
-        let mut rider = *rider;
-        rider.step(market, sheet);
-        rider
-    }
-}
-
-impl Rider {
-    fn step(&mut self, market: &Market, sheet: &mut Sheet) {
+impl Reference {
+    fn trade(&mut self, perp: &Perp, orders: &mut Orders) {
         let scale = self.scale;
         let (mark, held) = (
-            usd(&scale, market.prices.mark_precise),
-            shares(&scale, market.account.position),
+            usd(&scale, perp.mark_fine),
+            shares(&scale, perp.position),
         );
         if mark <= 0.0 {
             return;
@@ -226,7 +208,7 @@ impl Rider {
         let level_pct = (mark / self.start_mark - 1.0) * 100.0;
         let step_pct = self.last_pct.map_or(0.0, |last| level_pct - last);
         self.last_pct = Some(level_pct);
-        let flow_bps = self.read_tape(market);
+        let flow_bps = self.read_tape(perp);
 
         if self.phase == Phase::Calm {
             self.watch(level_pct, step_pct, flow_bps);
@@ -245,7 +227,7 @@ impl Rider {
         if (target - held).abs() >= 1.0 {
             self.since_own_trade = 0;
         }
-        toward(sheet, &scale, held, target, mark);
+        toward(orders, &scale, held, target, mark);
     }
 
     /// The tape, read off the book: how far net taking walked the book's
@@ -253,9 +235,9 @@ impl Rider {
     /// (positive: buyers took). The makers re-centre on the index as the
     /// price moves, so only taking walks the book off it. `None` while its
     /// own orders are in the window, or the book is one-sided.
-    fn read_tape(&mut self, market: &Market) -> Option<f64> {
+    fn read_tape(&mut self, perp: &Perp) -> Option<f64> {
         self.since_own_trade = self.since_own_trade.saturating_add(1);
-        let (Some(bid), Some(ask)) = (market.prices.best_bid, market.prices.best_ask) else {
+        let (Some(bid), Some(ask)) = (perp.best_bid, perp.best_ask) else {
             self.premium_bps.clear();
             return None;
         };
@@ -263,7 +245,7 @@ impl Rider {
         let (bid, ask, index) = (
             scale.price(bid),
             scale.price(ask),
-            usd(&scale, market.prices.index_precise),
+            usd(&scale, perp.index_fine),
         );
         if index <= 0.0 || ask < bid {
             self.premium_bps.clear();
@@ -376,16 +358,16 @@ mod tests {
     #[test]
     fn a_step_toward_the_target_is_whole_shares_in_slices() {
         let scale = Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap();
-        let market = Market {
+        let market = Snapshot {
             limits: Limits {
                 cap: Size::new(70_000).unwrap(),
                 ..Limits::default()
             },
-            ..Market::default()
+            ..Snapshot::default()
         };
-        let mut sheet = Sheet::for_market(&market);
-        toward(&mut sheet, &scale, 0.0, 70.0, 160.0);
-        let sizes: Vec<Order> = sheet.lines().map(|line| line.order).collect();
+        let mut orders = Orders::for_snapshot(&market);
+        toward(&mut orders, &scale, 0.0, 70.0, 160.0);
+        let sizes: Vec<Order> = orders.lines().map(|line| line.order).collect();
         let take = |lots| Order::Take {
             side: Side::Bid,
             size: Size::new(lots).unwrap(),
