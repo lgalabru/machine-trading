@@ -86,7 +86,10 @@ pub use sheet::{
 pub use units::{
     Bps, FinePrice, Fraction, Money, OutOfRange, Pnl, Position, Price, Size, TokenAmount, bps, pct,
 };
-pub use watch::venue::{Perp, Venue};
+pub use watch::{
+    tape::Tape,
+    venue::{Perp, Venue},
+};
 pub use window::Window;
 
 use crate::{BotResult, Orders as HostOrders};

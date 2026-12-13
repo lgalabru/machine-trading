@@ -24,8 +24,8 @@
 
 use mtx_kit::{
     making::{
-        Guard, GuardConfig, Lead, Mid, Momentum, PPM_WHOLE, Pull, Requote, Sizing, Tape,
-        TouchConfig, View, lead_call, place, quotes, touch_targets, venue_mid,
+        Guard, GuardConfig, Lead, Mid, Momentum, PPM_WHOLE, Pull, Requote, Sizing, TouchConfig,
+        View, lead_call, place, quotes, touch_targets, venue_mid,
     },
     prelude::*,
 };

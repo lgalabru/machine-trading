@@ -4,8 +4,8 @@
 //! ([`taker_flow`]), and when to stop quoting the side they hit
 //! ([`Guard`]). A strategy composes them in its `step`; each is a
 //! function of what it is given, or a small `Copy` value it keeps in its
-//! struct, so each is tested on its own. [`Tape`] is the watch that hands a
-//! strategy a venue's trades.
+//! struct, so each is tested on its own. A maker watches a venue's trades
+//! as a [`Tape`] and reads the takers' flow from it with [`Tape::flow`].
 //!
 //! Prices are ticks, sizes lots, and moves parts per million (a basis point
 //! is 100 ppm), all integers: a quote is a whole tick and a threshold
@@ -33,47 +33,19 @@
 
 use crate::{
     Side,
-    decide::{
-        Feed, FeedError, Orders, Position, Price, Reader, Size, TAPE_MAX, Trade, Venue, VenueId,
-        Window,
-    },
+    decide::{Orders, Position, Price, Size, Tape, Trade, Venue, VenueId},
 };
 
 /// A whole share in parts per million: a basis point is 100 ppm.
 pub const PPM_WHOLE: i64 = 1_000_000;
 
-/// A venue's trades since the previous step, oldest first, as the host
-/// read them: empty where the session reports no tape. Watch it by the
-/// venue's id, beside the venue itself in a `watches!` struct.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Tape {
-    pub venue: VenueId,
-    pub trades: Window<Trade, TAPE_MAX>,
-}
-
+/// The takers' flow on a watched tape ([`Tape`], the venue's trades since
+/// the last step): what a maker's guard reads.
 impl Tape {
     /// The takers' flow on this venue in the `window_slots` up to `slot`
     /// ([`taker_flow`]).
     pub fn flow(&self, slot: u64, window_slots: u64) -> Option<Flow> {
         taker_flow(self.trades.iter(), self.venue, slot, window_slots)
-    }
-}
-
-impl Feed for Tape {
-    type Source = VenueId;
-
-    /// The step's tape, which the host already read: no call.
-    fn read(venue: &VenueId, reader: &mut Reader<'_>) -> Result<Self, FeedError> {
-        let snapshot = reader.snapshot().ok_or(FeedError::Unavailable)?;
-        let trades = snapshot
-            .tape
-            .iter()
-            .filter(|trade| trade.venue == *venue)
-            .copied();
-        Ok(Tape {
-            venue: *venue,
-            trades: Window::of(trades),
-        })
     }
 }
 
