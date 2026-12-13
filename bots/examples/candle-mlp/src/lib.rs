@@ -66,14 +66,17 @@ struct CandleMlp {
 impl Strategy for CandleMlp {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) {
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        // The perp it trades, as the practice scenarios' universe names it.
+        let spcx = session.perp("phoenix:perp:SPCX")?;
         match Inputs::new() {
             Ok(inputs) => self.inputs = Some(inputs),
             Err(why) => log(&format!("the features can't be built: {why}")),
         }
         if model().is_some() {
-            println!("loaded the network for {}", session.symbol);
+            println!("loaded the network for {}", spcx.symbol);
         }
+        Ok(spcx.id)
     }
 
     fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
@@ -110,7 +113,9 @@ fn rebalance(prediction: f64, perp: &Perp, orders: &mut Orders) {
     // Sized from the cap, so it works on a market of any unit size.
     if (target - held).unsigned_abs() as f64 >= cap * REBALANCE_SHARE_MIN {
         println!("predicted {prediction:.3}: target {target} lots");
-        orders.target(Position::new(target).expect("a share of the cap is in range"));
+        orders
+            .on(perp)
+            .target(Position::new(target).expect("a share of the cap is in range"));
     }
 }
 

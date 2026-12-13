@@ -55,7 +55,7 @@ fn trade(slot: u64, buy: bool, units: f64) -> mtx_kit::turns::Trade {
     }
 }
 
-/// A host market at 70.80/70.81 with this tape on the main market.
+/// A host market at 70.80/70.81 with this tape on the perp.
 fn market(slot: u64, tape: Vec<mtx_kit::turns::Trade>, held: f64) -> mtx_kit::Market {
     mtx_kit::Market {
         slot,
@@ -70,7 +70,7 @@ fn market(slot: u64, tape: Vec<mtx_kit::turns::Trade>, held: f64) -> mtx_kit::Ma
             entry_usd: 70.8,
         },
         venues: vec![mtx_kit::VenueView {
-            id: String::new(),
+            id: MARKET.into(),
             best_bid: Some(70.80),
             best_ask: Some(70.81),
             tape: Some(tape),

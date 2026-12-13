@@ -27,7 +27,7 @@ const ANY_BUY_SHARE_ABOVE_MARK: Bps = pct(100);
 const BOOKS_MAX: usize = 2;
 
 mtx_kit::watches! {
-    /// The main market, where it trades, and the book of each spot market
+    /// The task's own market, where it trades, and the book of each spot market
     /// the session names. A session with fewer books reads the first again,
     /// which the reader serves from its cache.
     pub struct Watched, sources WatchedSources {
@@ -51,16 +51,10 @@ pub struct SpotSmoke {
 impl Strategy for SpotSmoke {
     type Watch = Watched;
 
-    fn watch(&self, session: &Session) -> WatchedSources {
-        let first = self.books[0].unwrap_or(session.main());
-        WatchedSources {
-            market: session.main(),
-            first,
-            second: self.books[1].unwrap_or(first),
-        }
-    }
-
-    fn start(&mut self, session: &Session) {
+    // The task's own market: a smoke bot, run on whichever spot session
+    // its check names.
+    fn start(&mut self, session: &Session) -> Result<WatchedSources, Unresolved> {
+        let own = session.task_market();
         self.books = spot_venues(session);
         let names: Vec<&str> = session
             .venues
@@ -71,9 +65,15 @@ impl Strategy for SpotSmoke {
             "start: {} steps, venues {names:?}, books {:?}",
             session.steps, self.books
         ));
-        self.one = session.units(ONE_UNIT);
-        self.tenth = session.units(TENTH_UNIT);
-        self.any_sell = session.at_price(ANY_SELL_PRICE);
+        self.one = own.units(ONE_UNIT);
+        self.tenth = own.units(TENTH_UNIT);
+        self.any_sell = own.at_price(ANY_SELL_PRICE);
+        let first = self.books[0].unwrap_or(own.id);
+        Ok(WatchedSources {
+            market: own.id,
+            first,
+            second: self.books[1].unwrap_or(first),
+        })
     }
 
     fn step(&mut self, now: &Now, watched: &Watched, orders: &mut Orders) {
@@ -92,11 +92,11 @@ impl Strategy for SpotSmoke {
         let any_buy = market.mark.up_by_floor(ANY_BUY_SHARE_ABOVE_MARK);
         // The grader refuses what the mandate forbids: that is what this probes.
         if cfg!(feature = "accumulate") {
-            orders.buy(self.one, any_buy);
+            orders.on(market).buy(self.one, any_buy);
         } else {
-            orders.sell(self.one, self.any_sell);
+            orders.on(market).sell(self.one, self.any_sell);
             if cfg!(feature = "buy") {
-                orders.buy(self.tenth, any_buy);
+                orders.on(market).buy(self.tenth, any_buy);
             }
         }
     }
@@ -124,9 +124,9 @@ impl SpotSmoke {
             let price = market
                 .best_bid
                 .unwrap_or(market.mark.down_by_ceil(REST_BELOW_MARK));
-            orders.on(market.venue).post_only().bid(price, self.tenth);
+            orders.on(market).post_only().bid(price, self.tenth);
         } else if now.step == REST_STEPS {
-            orders.cancel_all();
+            orders.on(market).cancel_all();
         }
     }
 

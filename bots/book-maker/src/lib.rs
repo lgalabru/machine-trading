@@ -34,6 +34,9 @@ use mtx_kit::{
     prelude::*,
 };
 
+/// The perp it quotes, as the mandate's universe names it.
+const MARKET: &str = "phoenix:perp:SOL";
+
 /// The momentum window, in steps (2 slots each: about 2.4 s).
 const MOMENTUM_STEPS: usize = 3;
 
@@ -78,13 +81,16 @@ fn sizing(cap: Size) -> Sizing {
 impl Strategy for BookMaker {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) {
-        self.sizing = sizing(session.limits.cap);
+    /// The perp it quotes: Phoenix's SOL, whose book leads its oracle.
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        let sol = session.perp(MARKET)?;
+        self.sizing = sizing(sol.cap);
         log(&format!(
             "quoting off the book: cap {}, quote size {}",
-            session.scale.show(self.sizing.cap),
-            session.scale.show(self.sizing.size)
+            sol.show(self.sizing.cap),
+            sol.show(self.sizing.size)
         ));
+        Ok(sol.id)
     }
 
     fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
@@ -106,7 +112,7 @@ impl Strategy for BookMaker {
         let targets = touch_targets(&view, &TouchConfig::default());
         let quotes = quotes(targets, perp.position, self.sizing);
         if self.requote.due(now.slot, quotes) {
-            place(orders, quotes);
+            place(orders, perp, quotes);
         }
     }
 

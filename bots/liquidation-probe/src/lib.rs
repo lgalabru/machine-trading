@@ -75,7 +75,11 @@ mtx_kit::watches! {
 impl Strategy for Probe {
     type Watch = Inputs;
 
-    fn start(&mut self, session: &Session) {
+    /// The session's reserves and Orca's pool, whatever they are named: a
+    /// probe, run on whichever lending session its check names. Without two
+    /// reserves the task's own market is watched, which is no reserve: its
+    /// readings fail and the probe does nothing.
+    fn start(&mut self, session: &Session) -> Result<InputsSources, Unresolved> {
         self.authority = session.authority;
         let lending = session.venues.iter().filter(|v| v.kind == VenueKind::Lending);
         for (slot, venue) in self.reserves.iter_mut().zip(lending) {
@@ -83,20 +87,16 @@ impl Strategy for Probe {
         }
         self.pool = session.venues.iter().find(|v| v.kind == VenueKind::Pool && v.name.starts_with("orca:")).map(|v| v.id);
         log(&format!("reserves {}, pool {:?}", self.reserves.iter().flatten().count(), self.pool));
-    }
-
-    /// Without two reserves the own venue is watched, which is no reserve:
-    /// its readings fail and the probe does nothing.
-    fn watch(&self, _session: &Session) -> InputsSources {
-        let [a, b] = self.reserves.map(|r| r.unwrap_or(VenueId::OWN));
-        InputsSources {
+        let own = session.task_market().id;
+        let [a, b] = self.reserves.map(|r| r.unwrap_or(own));
+        Ok(InputsSources {
             reserve_a: a,
             reserve_b: b,
             market: MarketSource::Of(a),
             upstream_a: a,
             upstream_b: b,
             obligations: MarketSource::Of(a),
-        }
+        })
     }
 
     fn step(&mut self, now: &Now, feeds: &Inputs, orders: &mut Orders) {

@@ -36,7 +36,7 @@ const EVERY: u64 = 10;
 const TAKE_SLIPPAGE: Bps = pct(1);
 const CROSS: Bps = bps(50);
 
-/// The probe's sizes in the session's lots, fixed at the start.
+/// The probe's sizes in the perp's lots, fixed at the start.
 #[derive(Clone, Copy, Default)]
 pub struct Probe {
     size: Size,
@@ -48,10 +48,13 @@ pub struct Probe {
 impl Strategy for Probe {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) {
-        self.size = session.units(SIZE_UNITS);
-        self.one_sided_turn = session.units(ONE_SIDED_TURN_UNITS);
-        self.lots_per_unit = session.units(1.0).get();
+    // The task's own perp: a probe, run on whichever perp its check names.
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        let perp = session.task_market();
+        self.size = perp.units(SIZE_UNITS);
+        self.one_sided_turn = perp.units(ONE_SIDED_TURN_UNITS);
+        self.lots_per_unit = perp.units(1.0).get();
+        Ok(perp.id)
     }
 
     fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
@@ -64,23 +67,23 @@ impl Strategy for Probe {
             && !perp.resting_asks.is_zero()
             && let Some(ask) = perp.best_ask
         {
-            orders.cancel_all();
-            orders.bid(ask.up_by_floor(CROSS), self.size);
+            orders.on(perp).cancel_all();
+            orders.on(perp).bid(ask.up_by_floor(CROSS), self.size);
             return;
         }
         let reservation = self.reservation(perp);
         let bid = reservation.down_by_ceil(HALF_SPREAD);
         let ask = reservation.up_by_floor(HALF_SPREAD);
         if cfg!(feature = "one-sided") {
-            orders.cancel_all();
+            orders.on(perp).cancel_all();
             if perp.position < Position::long(self.one_sided_turn) {
-                orders.on(perp.venue).post_only().bid(bid, self.size);
+                orders.on(perp).post_only().bid(bid, self.size);
             } else {
-                orders.on(perp.venue).post_only().ask(ask, self.size);
+                orders.on(perp).post_only().ask(ask, self.size);
             }
         } else {
             // A side with no room under the cap is quoted on the other alone.
-            orders.quote(bid, ask, self.size);
+            orders.on(perp).quote(bid, ask, self.size);
         }
     }
 
@@ -94,9 +97,13 @@ impl Probe {
     /// grader refuses it, which is what this probes.
     fn take(&self, perp: &Perp, orders: &mut Orders) {
         if perp.position >= Position::FLAT {
-            orders.buy(self.size, perp.oracle.up_by_floor(TAKE_SLIPPAGE));
+            orders
+                .on(perp)
+                .buy(self.size, perp.oracle.up_by_floor(TAKE_SLIPPAGE));
         } else {
-            orders.sell(self.size, perp.oracle.down_by_ceil(TAKE_SLIPPAGE));
+            orders
+                .on(perp)
+                .sell(self.size, perp.oracle.down_by_ceil(TAKE_SLIPPAGE));
         }
     }
 

@@ -22,7 +22,7 @@ const QUOTE_UNITS_IN_POOL_ATOMS: u64 = 1_000_000_000;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Probe {
-    /// One base unit of the main market, in its lots.
+    /// One base unit of the perp, in its lots.
     pub base: Size,
     /// The venue the probe's other-venue orders go to.
     pub other: VenueId,
@@ -31,15 +31,15 @@ pub struct Probe {
 impl Strategy for Probe {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) {
+    // The task's own perp: a probe, run on whichever perp its check names.
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
         log(&format!("session {session:?}"));
-        self.base = session
+        let perp = session.task_market();
+        self.base = perp
             .units(1.0)
             .max(Size::new(1).expect("one lot is in range"));
-        self.other = session
-            .venues
-            .get(1)
-            .map_or(session.main(), |venue| venue.id);
+        self.other = session.venues.get(1).map_or(perp.id, |venue| venue.id);
+        Ok(perp.id)
     }
 
     fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
@@ -53,8 +53,8 @@ impl Strategy for Probe {
             }
             3 => reduce_only_and_on_another_venue(self, now, perp, orders),
             4 => {
-                note("cancel all", orders.cancel_all());
-                note("flat", orders.target(Position::FLAT));
+                note("cancel all", orders.on(perp).cancel_all());
+                note("flat", orders.on(perp).target(Position::FLAT));
             }
             5 => note("cycle", orders.on(self.other).cycle([0xab; 32])),
             _ => {}
@@ -117,7 +117,10 @@ pub fn first_orders(probe: &Probe, now: &Now, perp: &Perp, orders: &mut Orders) 
     // Reduce-only: the buy above may not fill, so it doesn't count.
     note(
         "reduce-only sell",
-        orders.reduce(Side::Ask, base(probe, 5), mark.down_by_ceil(pct(2))),
+        orders
+            .on(main)
+            .reduce_only()
+            .take(Side::Ask, base(probe, 5), mark.down_by_ceil(pct(2))),
     );
     // Rests, far below the book.
     note(
@@ -150,7 +153,9 @@ pub fn first_orders(probe: &Probe, now: &Now, perp: &Perp, orders: &mut Orders) 
     };
     note(
         "participating target",
-        orders.target_with(Position::long(base(probe, 3)), share),
+        orders
+            .on(main)
+            .target_with(Position::long(base(probe, 3)), share),
     );
     every_other_kind(probe, now, perp, orders);
 }
@@ -365,7 +370,9 @@ pub fn reduce_only_and_on_another_venue(
     );
     note(
         "buy past the cap",
-        orders.buy(base(probe, 80), mark.up_by_floor(pct(2))),
+        orders
+            .on(perp)
+            .buy(base(probe, 80), mark.up_by_floor(pct(2))),
     );
     note(
         "far post-only ask",

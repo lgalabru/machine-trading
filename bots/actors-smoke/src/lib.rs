@@ -14,7 +14,7 @@ const SLIPPAGE: Bps = pct(1);
 
 #[derive(Clone, Copy, Default)]
 struct Smoke {
-    /// What it sells a step, in the main market's lots.
+    /// What it sells a step, in the perp's lots.
     slice: Size,
     /// A cent, in its ticks: at least one.
     cent: Price,
@@ -23,13 +23,17 @@ struct Smoke {
 impl Strategy for Smoke {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) {
-        self.slice = session
+    // The task's own perp: a smoke bot, run on whichever perp its check
+    // names.
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        let perp = session.task_market();
+        self.slice = perp
             .units(SLICE_BASE)
             .max(Size::new(1).expect("one lot is in range"));
-        self.cent = session
+        self.cent = perp
             .at_price(CENT_USD)
             .max(Price::new(1).expect("one tick is in range"));
+        Ok(perp.id)
     }
 
     fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
@@ -37,12 +41,16 @@ impl Strategy for Smoke {
         let second_half = now.step + now.steps_left < 2 * now.step;
         let short = -perp.position.get();
         if !second_half {
-            orders.sell(self.slice, on_grid(mark.down_by_ceil(SLIPPAGE), self.cent));
+            orders
+                .on(perp)
+                .sell(self.slice, on_grid(mark.down_by_ceil(SLIPPAGE), self.cent));
         } else if short > (self.slice.get() / 2) as i64 {
             let size = self
                 .slice
                 .min(Size::new(short.unsigned_abs()).unwrap_or(Size::MAX));
-            orders.buy(size, on_grid(mark.up_by_floor(SLIPPAGE), self.cent));
+            orders
+                .on(perp)
+                .buy(size, on_grid(mark.up_by_floor(SLIPPAGE), self.cent));
         }
         let cent = self.cent;
         let (bid, ask) = match (perp.best_bid, perp.best_ask) {

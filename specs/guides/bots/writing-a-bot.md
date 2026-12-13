@@ -109,15 +109,20 @@ struct FadeTheDip {
 }
 
 impl Strategy for FadeTheDip {
-    // What it watches: the session's main market, a perp.
+    // What it watches: one perp.
     type Watch = Perp;
+
+    // Which perp: SPCX, as the mandate's universe names it.
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        Ok(session.perp("phoenix:perp:SPCX")?.id)
+    }
 
     fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
         self.peak = self.peak.max(perp.mark);
         if perp.mark.below(self.peak, pct(3)) {
-            orders.target(perp.cap); // be long the whole cap
+            orders.on(perp).target(perp.cap); // be long the whole cap
         } else if perp.mark >= self.peak {
-            orders.target(Position::FLAT); // back to flat
+            orders.on(perp).target(Position::FLAT); // back to flat
         }
     }
 }
@@ -133,9 +138,21 @@ the venue's whole units: the mark in **ticks** (a cent on SPCX, a `Price`),
 the cap and positions in **lots** (a thousandth of an SPCX, a `Size` or a
 `Position`), the dip in basis points (`pct(3)` is 300 of them).
 
+**A strategy names the markets it trades.** The mandate's universe says what
+the session may trade; the strategy says what it does trade, in `start`,
+by the id the universe writes (`session.perp("phoenix:perp:SPCX")`), and
+returns where its watch is. Every order names its market too
+(`orders.on(perp)`). Nothing is taken from the task, so a strategy written
+for SPCX never trades another market because a task put it first, and one
+on several markets reads like one on one. A session whose universe doesn't
+have the market, or has it as another kind, is refused before the first
+step, with the reason (`Unresolved`). Only a strategy meant to run on any
+task, such as the starter, takes the task's own market
+(`session.task_market()`).
+
 `step` never sends anything itself. It adds lines to the step's `Orders`,
-and each line is cut to the cap as it is added, so what `target` returns is
-what will be sent, after `step` returns:
+each on the market it names, and each line is cut to the cap as it is
+added, so what `target` returns is what will be sent, after `step` returns:
 
 | Step | SPCX | `step` asks for | The orders hold | Position after |
 | --- | --- | --- | --- | --- |
@@ -158,7 +175,7 @@ Over one session:
 
 | When | The grader | Your hook |
 | --- | --- | --- |
-| At start | Loads `bot.wasm`, reads the session and its mandate. | `watch(&Session)`, optional: where the watch is; the main market by default. `start(&mut self, &Session)`, optional: read anything you need once. |
+| At start | Loads `bot.wasm`, reads the session and its mandate. | `start(&mut self, &Session) -> Result<Sources, Unresolved>`: name the markets it trades, keep what it needs of them, and return where its watch is (a `VenueId` for a `Perp` or a `Venue`, `()` for `()`, a `watches!` struct's sources). An `Err` refuses the session before its first step. |
 | Every step | Reads the market in exact units, then what the strategy watches: each kind reads what it needs, reads that depend on reads included. | |
 | | Hands you the step, the watch and empty orders. | `step(&mut self, &Now, &Self::Watch, &mut Orders)`: fill in the orders, change what the struct keeps. |
 | After `step` | Checks `holds()`, sends the orders' lines in order, and moves the world on. | `holds(&self) -> bool`, optional: what must hold of the struct between steps. |
@@ -176,16 +193,25 @@ What the strategy prints (`println!`, `eprintln!`, or `log`) goes to the
 session's log, up to 1 MiB a call; `mtx bot run` shows it.
 
 `Session` holds what doesn't change: the clock (`steps`, `slots_per_step`,
-`start_slot`, `end_slot`), the `symbol`, the `limits` (the cap and the
-drawdown limit, in lots and atoms) and the full `mandate`, the mark and
-oracle at the start, the `scale` that converts the venue's units to and from
-dollars and base units, every venue as `venues`
-(`session.venue("phoenix:perp:SPCX")` gives its `VenueId`), the venues'
-metadata as text (`metadata`: Phoenix's `/exchange` response, which
+`start_slot`, `end_slot`), the account's drawdown limit (`drawdown_max`, in
+atoms) and the full `mandate`, the mandate's universe as `venues`, the
+venues' metadata as text (`metadata`: Phoenix's `/exchange` response, which
 `mtx_kit::venue::PhoenixVenue` reads), the trading key (`authority`), what
 the steps report (`reports`), the task's variables
-(`var("MTX_REOPEN_SLOT")` on an off-hours task) and a `seed`. `start` is
-where names and text become the indices and numbers the struct keeps.
+(`var("MTX_REOPEN_SLOT")` on an off-hours task) and a `seed`.
+`session.market(name)` finds a market of the universe by its id, and
+`session.perp`, `pool`, `reserve` and `book` also check its kind; each
+returns its `VenueInfo` or the `Unresolved` reason the `?` refuses the
+session with. A `VenueInfo` holds what is known of one market before the
+first step: its `id` (the `VenueId` a watch and an order name), `name`,
+`kind`, `symbol`, `address`, whether it is `tradable`, its `scale` (the
+venue's units, to and from dollars and base units), the mandate's `cap`
+there in lots, and its mark and oracle at the start where the session
+reports them (`start_mark`, `start_oracle`; `mark_at_start()?` for a
+strategy that needs it). `sol.units(0.5)` and `sol.at_price(143.11)` turn a
+parameter written in base units or dollars into lots and ticks, and
+`show(size)` and `show_price(price)` print them. `start` is where names and
+text become the indices and numbers the struct keeps.
 
 ## What a step sees
 
@@ -201,8 +227,8 @@ where names and text become the indices and numbers the struct keeps.
 | `fees` | The fee market (recent priority fees, the tip floor, the next leaders), in a session with a transaction layer. |
 | `trigger`, `pending` | On a trigger step, the transaction the step ended right behind; on a live step woken by pending intents, the intents. |
 
-What a strategy knows of a market is its **watch**. A `Perp`, the main
-market of an SPCX session, holds:
+What a strategy knows of a market is its **watch**. A `Perp`, here SPCX's
+perp, holds:
 
 | Field | What it is |
 | --- | --- |
@@ -225,17 +251,19 @@ cap needs no helper: the orders keep it.
 transactions. Each method adds a line and returns what it admitted, a
 `Placed`, or refuses and adds nothing:
 
+Every line names its market: `orders.on(market)` gives a **draft** for one
+of the session's venues (a `VenueId`, or the `Perp`, `Venue` or `VenueInfo`
+it came from), and the call on the draft adds the line:
+
 | Call | What the line is |
 | --- | --- |
 | `target(position)`, `target_with(position, pace)` | Market orders toward `position` (signed lots), at no worse than 2% from the mark, or as `pace` says: `slippage`, `per_step_max`, `slice`, `participation`, `min_trade`. |
 | `quote(bid, ask, size)` | Cancels your resting orders, then rests a post-only bid and ask of `size`: three lines. |
 | `buy(size, limit)`, `sell(size, limit)` | A market order, filling no worse than `limit`. |
 | `bid(price, size)`, `ask(price, size)` | A resting order. |
-| `reduce(side, size, limit)` | A market order that only brings the position back toward flat. |
 | `cancel_all()` | Cancels every resting order. |
 
-These act on your own market. `orders.on(venue)` gives a **draft** for any
-of the session's venues, with the same calls and the rest:
+A draft has the rest too:
 `cancel(client_id)`, `swap(side, SwapAmount, limit)`, `add_liquidity`,
 `remove_liquidity`, `deposit`, `withdraw`, `borrow`, `repay`, `liquidate`,
 `flash`, `push_price`, `respond(rfq, bid, ask, size)` and `cycle(digest)`.
@@ -253,7 +281,7 @@ first, clears what was resting. In SPCX, at a cap of 70:
 
 | You're at | You ask for | What the orders admit |
 | --- | --- | --- |
-| 0 SPCX | `target(500 SPCX)` | a buy of 70 |
+| 0 SPCX | `on(perp).target(500 SPCX)` | a buy of 70 |
 | +60 SPCX | `quote($99, $101, 20 SPCX)` | a bid of 10 (60 + 10 = 70) and an ask of 20 |
 | 0 SPCX | `bid($99, 50)`, then `bid($98, 50)` | bids of 50 and 20 |
 | 0 SPCX, bids of 40 resting | `buy(50, $101)` | a market buy of 30 |
@@ -276,9 +304,9 @@ the first that fails, and the rest waits for the next step.
 | `.client_id(id)` | Your own id for the line's orders: in their `sends`, and what `cancel(id)` names. |
 | `.tx(TxOptions { … })` | A priority fee, a tip, a compute limit, a bundle id, a `Route`, retries until a slot. Applied in a session with a transaction layer (`Session::applies_tx_options`); accepted and ignored elsewhere. See `specs/reference/tx-layer.md`. |
 
-`orders.on(perp.venue).post_only().client_id(7).bid(price, size)` rests a
-post-only bid with an id; `orders.reduce(Side::Ask, size, limit)` sells what
-you hold, and no more.
+`orders.on(perp).post_only().client_id(7).bid(price, size)` rests a
+post-only bid with an id; `orders.on(perp).reduce_only().take(Side::Ask,
+size, limit)` sells what you hold, and no more.
 
 **A route lands whole or not at all.** `orders.atomic(tx, |route| { … })`
 puts every line the closure adds in one transaction, sent with `tx`. Inside
@@ -321,9 +349,9 @@ another creates goes in the same transaction or a later step.
 `step` can't read the chain: everything it decides from is in its
 arguments, so a step is a function of plain values, a session replays
 exactly, and the grader knows what a strategy will read before it reads
-it. What the main market doesn't carry, a strategy watches. Several things
+it. What a market's `Perp` doesn't carry, a strategy watches. Several things
 at once go in a `watches!` struct, whose field types say what the grader
-reads, and the strategy's `watch` says where each comes from:
+reads, and the strategy's `start` returns where each comes from:
 
 ```rust
 mtx_kit::watches! {
@@ -343,8 +371,12 @@ struct Treasurer {
 impl Strategy for Treasurer {
     type Watch = Inputs;
 
-    fn watch(&self, _session: &Session) -> InputsSources {
-        InputsSources { treasury: Source::at(self.treasury), clock: Source::at(Address::CLOCK) }
+    // It trades nothing, so it names no market: only where its watch is.
+    fn start(&mut self, _session: &Session) -> Result<InputsSources, Unresolved> {
+        Ok(InputsSources {
+            treasury: Source::at(self.treasury),
+            clock: Source::at(Address::CLOCK),
+        })
     }
 
     fn step(&mut self, now: &Now, inputs: &Inputs, _orders: &mut Orders) {
@@ -581,8 +613,8 @@ refuses a list that names a market twice, a market that isn't a perp, or
 one that doesn't start with the session's own market. `MTX_SYMBOL` and
 `MTX_MAX_POSITION` stay the first market's; the mandate lists every market
 with its own cap. A strategy component gets each market in
-`session.venues`, tradable at its address, resolves its `VenueId` in `start`
-or `watch` (`session.venue("phoenix:perp:<SYMBOL>")`), watches it (a `Venue`
+`session.venues`, tradable at its address, names it in `start`
+(`session.perp("phoenix:perp:<SYMBOL>")?`), watches it (a `Venue`
 or a `Perp` in a `watches!` struct) and sends a line to it with
 `orders.on(venue)`. The orders cut each market's lines to that market's own
 cap in the mandate as they are added, and the grader's planner (`mtx_kit::plan_sheet_under`)
@@ -594,7 +626,8 @@ On mainnet, the live runtime can also show **reference venues**: an
 exchange's public book for the market the strategy trades, named
 `<source>:spot:<pair>` (`coinbase:spot:SOL-USD`). A strategy sees a venue
 only through its `VenueId`, its place in `session.venues`, so a reference
-venue reaches it only when the session lists it; it can't be traded, and
+venue reaches it only when the session lists it (`session.market(..).ok()`
+in `start`, for a strategy that quotes on without one); it can't be traded, and
 holds no position. A quote older than two seconds isn't shown at all, so a
 strategy treats a missing reference as no information, not as a price.
 `mtx_kit::making::venue_mid` reads its mid and `Lead` its move over the

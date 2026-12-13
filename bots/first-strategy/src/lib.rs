@@ -23,8 +23,12 @@ struct BuyTheDip {
 impl Strategy for BuyTheDip {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) {
-        self.start = session.start_mark;
+    // Which perp: the tutorial's, named as the mandate's universe writes
+    // it. A session without it is refused before the first step.
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        let spcx = session.perp("phoenix:perp:SPCX")?;
+        self.start = spcx.mark_at_start()?;
+        Ok(spcx.id)
     }
 
     fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
@@ -33,10 +37,10 @@ impl Strategy for BuyTheDip {
                 "mark {}, 1% under the start: buying",
                 perp.show_price(perp.mark)
             ));
-            orders.target(perp.cap.half());
+            orders.on(perp).target(perp.cap.half());
         } else if perp.long() && perp.mark >= self.start {
             log("back to the start: selling");
-            orders.target(Position::FLAT);
+            orders.on(perp).target(Position::FLAT);
         }
     }
 }

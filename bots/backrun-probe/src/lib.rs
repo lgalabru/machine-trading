@@ -135,11 +135,7 @@ fn pools_of(session: &Session) -> Result<Keys, String> {
     let mut ids = Vec::with_capacity(2);
     for p in venue["pools"].as_array().into_iter().flatten() {
         let id = p["id"].as_str().unwrap_or_default();
-        venues.push(
-            session
-                .venue(id)
-                .ok_or_else(|| format!("a pool the session doesn't list: {id}"))?,
-        );
+        venues.push(session.pool(id).map_err(|why| why.to_string())?.id);
         ids.push(id.to_string());
     }
     let venues: [VenueId; 2] = venues.try_into().map_err(|found: Vec<VenueId>| {
@@ -160,9 +156,11 @@ fn pools_of(session: &Session) -> Result<Keys, String> {
 impl Strategy for Probe {
     type Watch = Watched;
 
-    /// The session's pools, from its venue metadata; a session that names
-    /// fewer or more than two leaves the probe out.
-    fn start(&mut self, session: &Session) {
+    /// The session's pools, from its venue metadata: a probe, run on
+    /// whichever pools its check names. A session that names fewer or more
+    /// than two leaves the probe out. It watches both pools and the SOL
+    /// held; nothing out of the session.
+    fn start(&mut self, session: &Session) -> Result<WatchedSources, Unresolved> {
         self.keys = match pools_of(session) {
             Ok(keys) => Some(keys),
             Err(why) => {
@@ -170,10 +168,6 @@ impl Strategy for Probe {
                 None
             }
         };
-    }
-
-    /// Both pools and the SOL held; nothing out of the session.
-    fn watch(&self, _: &Session) -> WatchedSources {
         let mut sources = WatchedSources {
             pools: PoolsSource::default(),
             sol: HoldingsSource {
@@ -188,7 +182,7 @@ impl Strategy for Probe {
             }
             sources.sol.mint = keys.sol;
         }
-        sources
+        Ok(sources)
     }
 
     fn step(&mut self, now: &Now, watched: &Watched, orders: &mut Orders) {

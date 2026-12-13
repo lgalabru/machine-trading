@@ -25,8 +25,19 @@ exact whole numbers, never floats. Size orders and thresholds from the cap
 (`perp.cap`, in lots), never in whole units of the asset: a rule like "trade
 only when the change is at least 1 unit" never trades BTC. Convert a
 parameter written in units or dollars once, in `start`, and keep it in the
-strategy's struct: `session.units(..)` for a size, `session.at_price(..)` for
-a price.
+strategy's struct: `market.units(..)` for a size, `market.at_price(..)` for
+a price, on the market's `VenueInfo`.
+
+## Markets
+
+The strategy names every market it trades. In `start` it finds each by its
+id in the mandate's universe (`session.perp("phoenix:perp:SPCX")?`, or
+`session.pool`, `session.reserve`, `session.book`), keeps its `id` in the
+struct, and returns where its watch is. A session without that market is
+refused before the first step. Every order names its market too:
+`orders.on(perp).target(..)`. This starter uses `session.task_market()`, the
+task's own market, because it runs on any task; a strategy written for one
+market names it instead.
 
 ## State
 
@@ -34,7 +45,7 @@ The strategy's struct is its state: the host keeps it between steps, and
 what `step` leaves in it is what the next step sees. It is `Copy`, a plain
 value with no heap: keep windows in fixed arrays (`mtx_kit::features`), not
 `Vec`s. What it reads of a venue comes from what it watches (`type Watch`,
-a `Perp` for the main market), not from the step's `Now`.
+a `Perp` for one perp), not from the step's `Now`.
 
 ## A trained model
 

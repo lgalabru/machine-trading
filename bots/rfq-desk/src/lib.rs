@@ -10,15 +10,19 @@ const CENT_USD: f64 = 0.01;
 
 #[derive(Clone, Copy, Default)]
 struct Desk {
-    /// A cent, in the main market's ticks: at least one.
+    /// A cent, in the perp's ticks: at least one.
     cent: Price,
 }
 
 impl Strategy for Desk {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) {
-        self.cent = at_least_a_tick(session.at_price(CENT_USD));
+    // The task's own perp: a check's bot, run on whichever perp its check
+    // names.
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        let perp = session.task_market();
+        self.cent = at_least_a_tick(perp.at_price(CENT_USD));
+        Ok(perp.id)
     }
 
     fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
