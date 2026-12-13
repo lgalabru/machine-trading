@@ -27,9 +27,10 @@ pub const FEEDS_MAX: usize = 32;
 /// host's hundred.
 pub const READ_ACCOUNTS_MAX: usize = 300;
 
-/// The largest account [`RawAccount`] holds: Solana's own limit on what a
-/// transaction can grow an account by, which bounds a feed's copy.
-pub const RAW_BYTES_MAX: usize = 10_240;
+/// The largest account [`RawAccount`] holds: a spot book's market account
+/// is a few hundred kilobytes, and a raw feed is held on the heap and read by
+/// reference, so a megabyte bounds it without copying it.
+pub const RAW_BYTES_MAX: usize = 1 << 20;
 
 /// A Solana account address.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -53,7 +53,7 @@ impl From<OutOfRange> for EdgeError {
 
 /// Which way a conversion rounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Rounding {
+pub enum Rounding {
     Down,
     Up,
     Nearest,
@@ -134,14 +134,15 @@ impl Scale {
         atoms.get() as f64 / self.atoms_per_quote
     }
 
-    /// Lots for base units, rounded as asked.
-    pub(crate) fn lots(&self, base: f64, rounding: Rounding) -> Result<Lots, EdgeError> {
+    /// Lots for base units, rounded as asked: a strategy's own parameters,
+    /// written in base units, converted once in `init`.
+    pub fn lots(&self, base: f64, rounding: Rounding) -> Result<Lots, EdgeError> {
         Ok(Lots::new(scaled(base, self.lots_per_base, rounding)?)?)
     }
 
     /// A price to the nearest tick: a venue's prices are whole ticks, and a
     /// mark between two is information, not a limit.
-    pub(crate) fn ticks(&self, price: f64) -> Result<Ticks, EdgeError> {
+    pub fn ticks(&self, price: f64) -> Result<Ticks, EdgeError> {
         Ok(Ticks::new(scaled(
             price,
             self.ticks_per_quote,
@@ -150,7 +151,7 @@ impl Scale {
     }
 
     /// Atoms for quote units, rounded as asked.
-    pub(crate) fn atoms(&self, quote: f64, rounding: Rounding) -> Result<QuoteAtoms, EdgeError> {
+    pub fn atoms(&self, quote: f64, rounding: Rounding) -> Result<QuoteAtoms, EdgeError> {
         Ok(QuoteAtoms::new(scaled(
             quote,
             self.atoms_per_quote,
@@ -159,7 +160,7 @@ impl Scale {
     }
 
     /// A position: whole lots, up to the host's rounding.
-    pub(crate) fn position(&self, base: f64) -> Result<SignedLots, EdgeError> {
+    pub fn position(&self, base: f64) -> Result<SignedLots, EdgeError> {
         let lots = base * self.lots_per_base;
         if !lots.is_finite() {
             return Err(EdgeError::NotFinite);

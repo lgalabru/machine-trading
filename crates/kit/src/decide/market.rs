@@ -131,9 +131,10 @@ impl Market {
             .saturating_sub(self.account.drawdown)
     }
 
-    /// A venue's view this step.
+    /// A venue's view this step, if the host read it: found by its id, as
+    /// a step lists only the venues it has a view of.
     pub fn venue(&self, id: VenueId) -> Option<&VenueView> {
-        self.venues.get(id.index())
+        self.venues.iter().find(|view| view.id == id)
     }
 }
 
@@ -419,8 +420,15 @@ pub struct Trigger {
 /// once, so it may hold names and text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
-    /// Steps in the session.
+    /// Steps in the session, slots per step, and the slots it starts and
+    /// ends at.
     pub steps: u64,
+    pub slots_per_step: u64,
+    pub start_slot: u64,
+    pub end_slot: u64,
+    /// What the steps report beyond prices: the tape, depth, the world's
+    /// clock, the fee market.
+    pub reports: crate::Reports,
     /// The market traded, as the venue names it (`SPCX`).
     pub symbol: String,
     /// The mark and the oracle when the session starts.

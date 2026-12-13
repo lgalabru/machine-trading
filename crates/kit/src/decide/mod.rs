@@ -78,7 +78,7 @@ mod window;
 #[cfg(kani)]
 mod proofs;
 
-pub use edge::{EdgeError, Scale};
+pub use edge::{EdgeError, Rounding, Scale};
 pub use feeds::{
     AccountData, Accounts, AccountsSource, Address, ChainClock, Decode, FEEDS_MAX,
     FILTER_BYTES_MAX, FILTERS_MAX, Feed, FeedError, Feeds, Filter, Holdings, HoldingsSource,

@@ -89,6 +89,10 @@ impl Edge {
         let own_scale = venues[0].scale;
         let exact = Session {
             steps: session.steps,
+            slots_per_step: session.slots_per_step,
+            start_slot: session.start_slot,
+            end_slot: session.end_slot,
+            reports: session.reports,
             symbol: session.symbol.clone(),
             start_mark: own_scale.ticks(session.start_mark)?,
             start_oracle: own_scale.ticks(session.start_oracle)?,

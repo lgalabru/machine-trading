@@ -1064,3 +1064,21 @@ fn a_request_from_the_board_is_answered_to_the_board() {
     assert!(reason.as_slice().len() <= REASON_BYTES_MAX);
     driver.end(Some(&host));
 }
+
+#[test]
+fn a_venue_is_found_by_its_id_when_the_step_skips_one() {
+    // The host read venues 0 and 2 this step, not 1.
+    let mut market = with_pool(market(100, 0, 0, 0), 1_000, 0);
+    let mut views: Vec<VenueView> = market.venues.iter().copied().collect();
+    views[0].id = venue(2);
+    market.venues = Window::of(views);
+    assert_eq!(market.venue(venue(2)).map(|view| view.id), Some(venue(2)));
+    assert!(market.venue(venue(1)).is_none());
+}
+
+#[test]
+fn a_strategy_converts_its_own_parameters_with_the_scale() {
+    let scale = scale();
+    assert_eq!(scale.lots(0.25, Rounding::Down).unwrap().get(), 250);
+    assert_eq!(scale.ticks(143.11).unwrap().get(), 14_311);
+}
