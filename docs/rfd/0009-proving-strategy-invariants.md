@@ -6,11 +6,11 @@ Authors: opus · Started: 2026-12-12
 Outcome, 2026-12-13: the experiment's finding (float rounding is what the
 solver can't bound, exact units are what it proves in seconds) became the
 strategy interface itself. A `Strategy` now steps over exact units, its
-`Orders` keep the cap as each line is added, and its reads are declared as
+`Intents` keep the cap as each line is added, and its reads are declared as
 watches; ADR 0003 describes it. The sections below are the experiment as it
 ran, on the float interface it replaced; the planner proofs they describe
 were removed with it, and `crates/kit/src/decide/proofs.rs` states the same
-promises over `Orders`.
+promises over `Intents`.
 
 ## Problem
 

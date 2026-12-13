@@ -27,7 +27,7 @@ research evidence. Neither authorizes live funds or proves a held-out score.
 ## The strategy interface
 
 A strategy is a struct that is its own state. It names the markets it
-trades, watches them, and fills in the step's orders, which keep the
+trades, watches them, and states the step's intents, which keep the
 mandate as each line is added (`mtx_kit::Strategy`,
 [`decide`](../../crates/kit/src/decide/mod.rs)):
 
@@ -37,16 +37,16 @@ struct BuyTheDip { start: Price }
 
 impl Strategy for BuyTheDip {
     type Watch = Perp;
-    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
         let sol = session.perp("phoenix:perp:SOL")?;   // named in the mandate's universe
         self.start = sol.mark_at_start()?;
         Ok(sol.id)                                      // where the watch is
     }
-    fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
+    fn step(&mut self, now: &Now, perp: &Perp, intents: &mut Intents) {
         if perp.flat() && perp.mark.below(self.start, pct(1)) {
-            orders.on(perp).target(perp.cap.half());
+            intents.on(perp).target(perp.cap.half());
         } else if perp.long() && perp.mark >= self.start {
-            orders.on(perp).target(Position::FLAT);
+            intents.on(perp).target(Position::FLAT);
         }
     }
 }
@@ -59,20 +59,23 @@ mtx_kit::export!(BuyTheDip);
   exactly and a proof of one step ranges over every value of it.
 - **A strategy names its markets.** The mandate's universe says what may
   be traded; the strategy says what it trades. `start` finds each market by
-  its id there (`session.market`, or `perp`, `pool`, `reserve`, `book`,
-  which also check its kind), keeps what it needs of the market's
-  `VenueInfo` (symbol, units, cap, starting mark and oracle), and returns
-  where its watch is. A market the session doesn't have is an `Unresolved`
-  error: the host ends the session before its first step, with that reason.
-  Every order names its market too (`orders.on(perp)`). Nothing about a
-  market is implied by the task, so a strategy on several markets reads
-  like one on one; `session.task_market()` is there for strategies meant to
-  run on any task (the starter, the probes).
+  its id there with `session.perp`, `book`, `pool` or `reserve`, which
+  check its kind and give a typed id (`PerpId`, `BookId`, `PoolId`,
+  `ReserveId`), keeps what it needs of the market's `VenueInfo` (symbol,
+  units, cap, starting mark and oracle), and returns where its watch is. A
+  market the session doesn't have, or has as another kind, is an
+  `Unresolved` error: the host ends the session before its first step, with
+  that reason. Nothing about a market is implied by the task, so a strategy
+  on several markets reads like one on one; `session.task_perp()` and
+  `task_market()` are there for strategies meant to run on any task (the
+  starter, the probes).
 - **Everything about a market is watched.** `type Watch` names what the
   strategy reads: a `Perp` (mark, oracle and index, also finer than a tick,
   the book, the account's position, resting orders and cap there), any
   `Venue`, a pool, a lending reserve, a market's traders, or several in a
-  `watches!` struct. How a kind is read belongs to the kit, not the strategy: a
+  `watches!` struct. Each takes the typed id of its kind, so a pool can't
+  be watched as a perp; a pool session's reference price, which is no
+  pool's, is the `Reference` watch. How a kind is read belongs to the kit, not the strategy: a
   `Feed` reads through a `Reader`, as many reads as it needs, one depending
   on the last (a pool reads its state, then the tick arrays around its
   price), bounded per step (`READ_CALLS_MAX`, `READ_ACCOUNTS_MAX`), cached,
@@ -95,17 +98,27 @@ mtx_kit::export!(BuyTheDip);
   venue's metadata; pools and lending reserves use `Scale::POOL`: a
   billionth of a token per lot and atom (exact for every SPL token) and a
   billionth of the quote asset per tick.
-- **Orders keep the mandate.** Every line is cut to its venue's cap (and a
+- **Intents fit their market.** `intents.on(market)` offers what that kind
+  of market takes: a perp or book id (or the `Perp` read this step) gives
+  `OnBook`'s orders and targets, a pool `OnPool`'s swaps, liquidity and
+  cycles, a reserve `OnReserve`'s lending, flash loans and liquidations, a
+  request for a quote `OnRfq`'s answer. A swap on a perp doesn't compile.
+  Each kind is a set of methods, not a type a venue declares: what crosses
+  to the host stays one closed enum (`Intent`), which the host, the
+  mandate's audit and the proofs reason over, so `Place` is sealed. A new
+  venue of an existing kind plugs in at the host, as an adapter that sends
+  that kind's intents to its program.
+- **Intents keep the mandate.** Every line is cut to its venue's cap (and a
   reduce-only one to flat) as it is added, and what a method returns
   (`Placed`) is what will be sent. A refused line adds nothing and is logged,
   so a strategy can ignore the outcome or `checked()` it. An atomic group
-  lands whole or leaves the orders as they were: a refused line refuses it.
+  lands whole or leaves the intents as they were: a refused line refuses it.
   Raw transactions are bounded values.
 
 The hosts don't change: `Driver` converts the host's floats at the edge,
 rounding toward the mandate (caps down, what rests or was lost up) and
 refusing a value that isn't a finite number in range, reads the watch,
-steps a copy of the strategy, and converts its orders back to the host's.
+steps a copy of the strategy, and converts its intents to the host's.
 The host's planner stays behind it as a second check; it has nothing to cut.
 `export!(MyStrategy)` builds the component, `run(MyStrategy)` the process.
 `Strategy` is the only way the kit offers to trade: the probes that test the
@@ -131,11 +144,15 @@ the task: `Session` carried one symbol, starting mark, cap and scale, a
 watch defaulted to the task's market, and `orders.buy` went there. That
 left a strategy unable to say what it traded and a second market nowhere to
 keep its facts, so markets became named and per-market facts moved onto
-each market's `VenueInfo`.
+each market's `VenueInfo`. Its `Orders` then offered every action on every
+market, refusing a mismatch only when it ran; intents became typed by
+market kind, and `Orders` became `Intents`, since a deposit or a flash loan
+is not an order.
 
 Known gaps: the host reports a mark, oracle and index for the task's own
 perp only; another perp's `Perp` gives its book's mid for all three, and
-funding is read from venue-specific watches. A venue whose perp is not
+funding is read from venue-specific watches. `VenueInfo` carries no mints:
+a pool strategy reads them from the session's metadata. A venue whose perp is not
 Phoenix's needs a host adapter that fills the same `Perp`.
 
 ## Component interface compatibility
@@ -973,14 +990,14 @@ Strategy interface: `cargo test -p mtx-kit --lib decide` covers a
 struct-as-state strategy run through the driver (the tutorial's dip buyer,
 the state kept between steps, a watch that can't be read skipping the step),
 each line cut to its venue's cap and reduce-only lines to flat, a refused
-line leaving the orders as they were and logged, targets paced, sliced, banded and held to their tape
+line leaving the intents as they were and logged, targets paced, sliced, banded and held to their tape
 share, atomic groups landing whole or not at all, bounded raw transactions,
 the host's market and orders crossing the edge (venues, requests for quotes,
 caps from the mandate), conversions rounding toward the mandate, feeds
 read through a bounded, cached reader with each failure named, and each
 watch in `decide::watch` (pools, lending, Phoenix) against `FakeHost` with
 the kit's mainnet fixtures, matching each program's own quote or decoder. `cargo kani -p mtx-kit
---no-default-features` states the `Orders` cap, reduce-only and target
+--no-default-features` states the `Intents` cap, reduce-only and target
 promises over every market and any three lines, and the fractions'
 rounding; RFD 0009 records which finish and in how long.
 

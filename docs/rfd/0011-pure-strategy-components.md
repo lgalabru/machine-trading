@@ -8,7 +8,7 @@ Authors: opus · Started: 2026-12-13
 [ADR 0003](../adr/0003-strategy-lifecycle.md#the-strategy-interface) makes a
 strategy a struct that steps over what it watches: its reads are declared as
 watches, which the kit reads before `step`, and its orders go through capped
-`Orders`. Purity is still a
+`Intents`. Purity is still a
 convention. The component world (`mtx:strategy@0.5.0`) imports `rpc`, so a
 strategy can read the chain from inside `step`, outside anything it
 declared; the benchmark's frozen astra exploits do exactly that
@@ -27,7 +27,7 @@ it didn't declare, and its inputs are exactly what a replay records.
 
 - Older worlds keep loading as they do today, so the frozen exploits stay
   regression checks of the grader.
-- Raw transactions stay an `Orders` line (they already are), sent by the host
+- Raw transactions stay an `Intents` line (they already are), sent by the host
   after the step.
 - Kani stays outside the score. A fixed, time-boxed proof pass over published
   results (`step` doesn't panic over the declared market domain; one step
