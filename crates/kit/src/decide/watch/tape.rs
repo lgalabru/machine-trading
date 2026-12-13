@@ -39,7 +39,7 @@ mod tests {
     use super::*;
     use crate::{
         Side,
-        decide::{FakeHost, Limits, Price, Scale, Session, Size, Snapshot},
+        decide::{FakeHost, Money, Price, Session, Size, Snapshot},
     };
 
     /// A session with nothing in it, for a reader.
@@ -50,12 +50,8 @@ mod tests {
             start_slot: 0,
             end_slot: 1,
             reports: crate::Reports::default(),
-            symbol: String::new(),
-            start_mark: Price::ZERO,
-            start_oracle: Price::ZERO,
-            limits: Limits::default(),
+            drawdown_max: Money::MAX,
             seed: 0,
-            scale: Scale::POOL,
             venues: Vec::new(),
             mandate: crate::Mandate::perp("phoenix", "SOL", 1.0, 1.0),
             authority: None,

@@ -7,12 +7,16 @@
 //! # #[cfg(feature = "venue")] {
 //! use mtx_kit::{decide::watch::phoenix::PhoenixTraders, prelude::*};
 //!
-//! // Watch the main market's recent traders.
+//! // Watch the SOL perp's recent traders.
 //! #[derive(Clone, Copy, Default)]
 //! struct Follow;
 //!
 //! impl Strategy for Follow {
 //!     type Watch = PhoenixTraders<32>;
+//!
+//!     fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+//!         Ok(session.perp("phoenix:perp:SOL")?.id)
+//!     }
 //!
 //!     fn step(&mut self, now: &Now, traders: &PhoenixTraders<32>, _orders: &mut Orders) {
 //!         // Who traded in the last 150 slots, and the biggest of them.

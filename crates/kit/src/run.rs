@@ -14,6 +14,10 @@
 //! impl Strategy for Flat {
 //!     type Watch = ();
 //!
+//!     fn start(&mut self, _session: &Session) -> Result<(), Unresolved> {
+//!         Ok(())
+//!     }
+//!
 //!     fn step(&mut self, _now: &Now, _: &(), _orders: &mut Orders) {}
 //! }
 //!

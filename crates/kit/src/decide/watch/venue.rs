@@ -168,3 +168,15 @@ fn mid(bid: Option<Price>, ask: Option<Price>) -> Option<Price> {
         (None, None) => None,
     }
 }
+
+impl From<&Perp> for VenueId {
+    fn from(perp: &Perp) -> VenueId {
+        perp.venue
+    }
+}
+
+impl From<&Venue> for VenueId {
+    fn from(venue: &Venue) -> VenueId {
+        venue.0.id
+    }
+}

@@ -54,10 +54,13 @@ fn with_pool(mut market: Snapshot, cap: u64, position: i64) -> Snapshot {
 #[test]
 fn a_take_is_cut_to_the_cap_counting_what_rests() {
     let mut sheet = Orders::for_snapshot(&market(100, 60, 30, 0));
-    assert_eq!(sheet.buy(lots(50), ticks(1)), Ok(lots(10)));
-    assert_eq!(sheet.buy(lots(1), ticks(1)), Err(Refusal::NoRoom));
+    assert_eq!(sheet.on(VenueId::OWN).buy(lots(50), ticks(1)), Ok(lots(10)));
     assert_eq!(
-        sheet.sell(lots(500), ticks(1)),
+        sheet.on(VenueId::OWN).buy(lots(1), ticks(1)),
+        Err(Refusal::NoRoom)
+    );
+    assert_eq!(
+        sheet.on(VenueId::OWN).sell(lots(500), ticks(1)),
         Ok(lots(170)),
         "from 70 long to 100 short"
     );
@@ -69,7 +72,10 @@ fn the_float_counterexample_is_exact() {
     // RFD 0009: a target of 1.662 under a cap of 1.662 sent 1.6620000000000001.
     // In thousandths it is 1,662 lots of 1,662.
     let mut sheet = Orders::for_snapshot(&market(1_662, 0, 0, 0));
-    assert_eq!(sheet.target(Position::new(1_662).unwrap()), Ok(lots(1_662)));
+    assert_eq!(
+        sheet.on(VenueId::OWN).target(Position::new(1_662).unwrap()),
+        Ok(lots(1_662))
+    );
     assert_eq!(sheet.worst_long(VenueId::OWN), Some(1_662));
 }
 
@@ -77,13 +83,25 @@ fn the_float_counterexample_is_exact() {
 fn a_reduce_only_take_stops_at_flat() {
     let mut sheet = Orders::for_snapshot(&market(100, 60, 0, 20));
     // 60 long with 20 resting to sell: at most 40 more can be sold before flat.
-    assert_eq!(sheet.reduce(Side::Ask, lots(100), ticks(1)), Ok(lots(40)));
     assert_eq!(
-        sheet.reduce(Side::Ask, lots(1), ticks(1)),
+        sheet
+            .on(VenueId::OWN)
+            .reduce_only()
+            .take(Side::Ask, lots(100), ticks(1)),
+        Ok(lots(40))
+    );
+    assert_eq!(
+        sheet
+            .on(VenueId::OWN)
+            .reduce_only()
+            .take(Side::Ask, lots(1), ticks(1)),
         Err(Refusal::NoRoom)
     );
     assert_eq!(
-        sheet.reduce(Side::Bid, lots(1), ticks(1)),
+        sheet
+            .on(VenueId::OWN)
+            .reduce_only()
+            .take(Side::Bid, lots(1), ticks(1)),
         Err(Refusal::NoRoom),
         "a long doesn't reduce by buying"
     );
@@ -94,7 +112,9 @@ fn a_quote_cancels_first_and_cuts_each_side() {
     let mut sheet = Orders::for_snapshot(&market(100, 90, 50, 50));
     // Resting orders are cancelled: 10 left to buy, 190 to sell.
     assert_eq!(
-        sheet.quote(ticks(99), ticks(101), lots(20)),
+        sheet
+            .on(VenueId::OWN)
+            .quote(ticks(99), ticks(101), lots(20)),
         Ok((lots(10), lots(20)))
     );
     let lines: Vec<Line> = sheet.lines().collect();
@@ -109,7 +129,9 @@ fn a_quote_cancels_first_and_cuts_each_side() {
     );
     assert_eq!(lines[1].options.time_in_force, TimeInForce::PostOnly);
     assert_eq!(
-        sheet.quote(ticks(101), ticks(101), lots(1)),
+        sheet
+            .on(VenueId::OWN)
+            .quote(ticks(101), ticks(101), lots(1)),
         Err(Refusal::Crossed)
     );
 }
@@ -118,20 +140,36 @@ fn a_quote_cancels_first_and_cuts_each_side() {
 fn a_full_sheet_refuses_and_stays_as_it_was() {
     let mut sheet = Orders::for_snapshot(&market(1_000, 0, 0, 0));
     for _ in 0..LINES_MAX {
-        sheet.bid(ticks(1), lots(1)).checked().unwrap();
+        sheet
+            .on(VenueId::OWN)
+            .bid(ticks(1), lots(1))
+            .checked()
+            .unwrap();
     }
     let before = sheet;
-    assert_eq!(sheet.bid(ticks(1), lots(1)), Err(Refusal::Full));
-    assert_eq!(sheet.cancel_all(), Err(Refusal::Full));
+    assert_eq!(
+        sheet.on(VenueId::OWN).bid(ticks(1), lots(1)),
+        Err(Refusal::Full)
+    );
+    assert_eq!(sheet.on(VenueId::OWN).cancel_all(), Err(Refusal::Full));
     assert_eq!(sheet, before);
 }
 
 #[test]
 fn zero_sizes_prices_and_unknown_venues_are_refused() {
     let mut sheet = Orders::for_snapshot(&market(100, 0, 0, 0));
-    assert_eq!(sheet.buy(Size::ZERO, ticks(1)), Err(Refusal::ZeroSize));
-    assert_eq!(sheet.buy(lots(1), Price::ZERO), Err(Refusal::ZeroPrice));
-    assert_eq!(sheet.bid(Price::ZERO, lots(1)), Err(Refusal::ZeroPrice));
+    assert_eq!(
+        sheet.on(VenueId::OWN).buy(Size::ZERO, ticks(1)),
+        Err(Refusal::ZeroSize)
+    );
+    assert_eq!(
+        sheet.on(VenueId::OWN).buy(lots(1), Price::ZERO),
+        Err(Refusal::ZeroPrice)
+    );
+    assert_eq!(
+        sheet.on(VenueId::OWN).bid(Price::ZERO, lots(1)),
+        Err(Refusal::ZeroPrice)
+    );
     assert_eq!(
         sheet.on(venue(3)).buy(lots(1), ticks(1)),
         Err(Refusal::UnknownVenue)
@@ -151,7 +189,9 @@ fn a_target_is_paced_sliced_banded_and_never_passes_itself() {
         participation: None,
     };
     assert_eq!(
-        sheet.target_with(Position::new(-500).unwrap(), pace),
+        sheet
+            .on(VenueId::OWN)
+            .target_with(Position::new(-500).unwrap(), pace),
         Ok(lots(30))
     );
     let sizes: Vec<Order> = sheet.lines().map(|line| line.order).collect();
@@ -166,12 +206,14 @@ fn a_target_is_paced_sliced_banded_and_never_passes_itself() {
         "30 in slices of 12, at the mark less 0.5%"
     );
     assert_eq!(
-        sheet.target_with(Position::new(72).unwrap(), pace),
+        sheet
+            .on(VenueId::OWN)
+            .target_with(Position::new(72).unwrap(), pace),
         Err(Refusal::AtTarget),
         "2 lots short of it"
     );
     assert_eq!(
-        sheet.target_with(
+        sheet.on(VenueId::OWN).target_with(
             Position::new(80).unwrap(),
             Pace {
                 slice: None,
@@ -201,11 +243,14 @@ fn a_target_takes_its_share_of_the_tape() {
     };
     let mut sheet = Orders::for_snapshot(&market);
     assert_eq!(
-        sheet.target_with(Position::new(500).unwrap(), pace),
+        sheet
+            .on(VenueId::OWN)
+            .target_with(Position::new(500).unwrap(), pace),
         Ok(lots(100)),
         "a quarter of 400 traded"
     );
     let quiet = Orders::for_snapshot(&self::market(1_000, 0, 0, 0))
+        .on(VenueId::OWN)
         .target_with(Position::new(500).unwrap(), pace);
     assert_eq!(quiet, Err(Refusal::NoRoom), "no volume, no share");
 }
@@ -221,7 +266,7 @@ fn each_venue_counts_against_its_own_cap() {
         Ok(lots(1_500))
     );
     assert_eq!(
-        sheet.buy(lots(100), ticks(1)),
+        sheet.on(VenueId::OWN).buy(lots(100), ticks(1)),
         Ok(lots(100)),
         "the own market's room is its own"
     );
@@ -250,7 +295,11 @@ fn an_atomic_group_lands_whole_or_leaves_the_sheet_as_it_was() {
     let market = with_pool(market(100, 0, 0, 0), 2_000, 0);
     let pool = venue(1);
     let mut sheet = Orders::for_snapshot(&market);
-    sheet.buy(lots(10), ticks(1)).checked().unwrap();
+    sheet
+        .on(VenueId::OWN)
+        .buy(lots(10), ticks(1))
+        .checked()
+        .unwrap();
     let before = sheet;
     let refused = sheet.atomic(None, |route| {
         route.on(pool).flash(lots(1_000));
@@ -342,12 +391,18 @@ struct BuyThenQuote {
 impl Strategy for BuyThenQuote {
     type Watch = Perp;
 
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        Ok(session.perp("phoenix:perp:SOL")?.id)
+    }
+
     fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
         let mark = perp.mark;
         if self.steps == 0 {
-            orders.buy(Size::MAX, mark.up_by_floor(Bps::of(10)));
+            orders
+                .on(perp)
+                .buy(Size::MAX, mark.up_by_floor(Bps::of(10)));
         } else {
-            orders.quote(
+            orders.on(perp).quote(
                 mark.down_by_ceil(Bps::of(5)),
                 mark.up_by_floor(Bps::of(5)),
                 lots(250),
@@ -459,12 +514,13 @@ struct OnTheSecondVenue {
 impl Strategy for OnTheSecondVenue {
     type Watch = ();
 
-    fn start(&mut self, session: &Session) {
-        self.pool = session.venue("orca:amm:SOL-USDC");
+    fn start(&mut self, session: &Session) -> Result<(), Unresolved> {
+        self.pool = Some(session.pool("orca:amm:SOL-USDC")?.id);
+        Ok(())
     }
 
     fn step(&mut self, now: &Now, _: &(), orders: &mut Orders) {
-        let Some(pool) = self.pool else { return };
+        let pool = self.pool.expect("start names the pool");
         orders.on(pool).swap(
             Side::Bid,
             SwapAmount::Base(lots(2_000_000_000)),
@@ -579,8 +635,12 @@ fn an_unbounded_cap_is_no_cap_and_wildcards_resolve() {
     ];
     session.venue = "{\"pools\":[]}".into();
     let (edge, exact) = host::Edge::session(&session, None).unwrap();
-    assert_eq!(exact.limits.cap, Size::MAX, "an unbounded cap is no cap");
-    assert_eq!(exact.limits.drawdown_max, Money::MAX);
+    assert_eq!(
+        exact.task_market().cap,
+        Size::MAX,
+        "an unbounded cap is no cap"
+    );
+    assert_eq!(exact.drawdown_max, Money::MAX);
     assert_eq!(
         exact.venues[1].cap,
         Size::MAX,
@@ -634,6 +694,10 @@ struct Answers {
 
 impl Strategy for Answers {
     type Watch = Perp;
+
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        Ok(session.task_market().id)
+    }
 
     fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
         for rfq in now.rfqs.iter() {
@@ -759,7 +823,9 @@ fn a_target_paced_to_nothing_is_refused_not_a_success() {
         ..Pace::default()
     };
     assert_eq!(
-        sheet.target_with(Position::new(10).unwrap(), pace),
+        sheet
+            .on(VenueId::OWN)
+            .target_with(Position::new(10).unwrap(), pace),
         Err(Refusal::ZeroSize)
     );
     assert!(sheet.is_empty());
@@ -1063,10 +1129,10 @@ crate::watches! {
 impl Strategy for Watcher {
     type Watch = Treasury;
 
-    fn watch(&self, _session: &Session) -> TreasurySources {
-        TreasurySources {
+    fn start(&mut self, _session: &Session) -> Result<TreasurySources, Unresolved> {
+        Ok(TreasurySources {
             treasury: Source::at(self.treasury),
-        }
+        })
     }
 
     fn step(&mut self, _: &Now, watched: &Treasury, _: &mut Orders) {
@@ -1103,15 +1169,17 @@ struct DipStep {
 impl Strategy for DipStep {
     type Watch = Perp;
 
-    fn start(&mut self, session: &Session) {
-        self.start = session.start_mark;
+    fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+        let sol = session.perp("phoenix:perp:SOL")?;
+        self.start = sol.mark_at_start()?;
+        Ok(sol.id)
     }
 
     fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
         if perp.flat() && perp.mark.below(self.start, pct(1)) {
-            orders.target(perp.cap.half());
+            orders.on(perp).target(perp.cap.half());
         } else if perp.long() && perp.mark >= self.start {
-            orders.target(Position::FLAT);
+            orders.on(perp).target(Position::FLAT);
         }
     }
 }
@@ -1178,17 +1246,17 @@ fn helpers_read_as_they_say() {
 #[test]
 fn a_refused_line_is_recorded_and_a_group_refuses_without_question_marks() {
     let mut sheet = Orders::for_snapshot(&market(10, 10, 0, 0));
-    let placed = sheet.buy(lots(1), ticks(1));
+    let placed = sheet.on(VenueId::OWN).buy(lots(1), ticks(1));
     assert_eq!(placed.refused(), Some(Refusal::NoRoom));
     assert_eq!(placed.size(), Size::ZERO);
     assert_eq!(placed.checked(), Err(Refusal::NoRoom));
-    assert!(sheet.sell(lots(1), ticks(1)).is_placed());
+    assert!(sheet.on(VenueId::OWN).sell(lots(1), ticks(1)).is_placed());
     let refused: Vec<Refusal> = sheet.refusals().map(|attempt| attempt.refusal).collect();
     assert_eq!(refused, vec![Refusal::NoRoom]);
     let before = sheet;
     let group = sheet.atomic(None, |route| {
-        route.sell(lots(1), ticks(1));
-        route.buy(lots(100), ticks(1));
+        route.on(VenueId::OWN).sell(lots(1), ticks(1));
+        route.on(VenueId::OWN).buy(lots(100), ticks(1));
     });
     assert_eq!(group.refused(), Some(Refusal::WouldCut));
     assert_eq!(sheet, before, "the group's lines are gone");

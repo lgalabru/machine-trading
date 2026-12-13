@@ -91,12 +91,17 @@ fn apply(sheet: &mut Orders, operation: Operation) {
             }
             sent.refused().is_some()
         }
-        Operation::Quote { bid, ask, size } => sheet.quote(bid, ask, size).refused().is_some(),
-        Operation::CancelAll => sheet.cancel_all().refused().is_some(),
+        Operation::Quote { bid, ask, size } => sheet
+            .on(VenueId::OWN)
+            .quote(bid, ask, size)
+            .refused()
+            .is_some(),
+        Operation::CancelAll => sheet.on(VenueId::OWN).cancel_all().refused().is_some(),
         Operation::Swap { side, size, limit } => sheet
             .on(own)
             .swap(side, SwapAmount::Base(size), limit)
-            .refused().is_some(),
+            .refused()
+            .is_some(),
     };
     if refused {
         assert!(
@@ -149,7 +154,12 @@ fn a_reduce_only_take_never_passes_flat() {
     let position = sheet.position(own).expect("the own ledger");
     let bids = sheet.worst_long(own).expect("the own ledger") - position;
     let asks = sheet.worst_short(own).expect("the own ledger") + position;
-    if let Ok(sent) = sheet.reduce(side, kani::any(), kani::any()).checked() {
+    if let Ok(sent) = sheet
+        .on(VenueId::OWN)
+        .reduce_only()
+        .take(side, kani::any(), kani::any())
+        .checked()
+    {
         let sent = sent.get() as i128;
         match side {
             Side::Bid => assert!(start + bought + bids + sent <= 0),
@@ -172,7 +182,7 @@ fn a_target_never_passes_itself() {
         participation: None,
         ..kani::any()
     };
-    if let Ok(sent) = sheet.target_with(position, pace).checked() {
+    if let Ok(sent) = sheet.on(VenueId::OWN).target_with(position, pace).checked() {
         let to = position.get() as i128;
         let sent = sent.get() as i128;
         assert!(sent > 0);

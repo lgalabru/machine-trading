@@ -5,9 +5,9 @@
 //!
 //! ```
 //! # use mtx_kit::decide::*;
-//! # fn decide(market: &Snapshot, pool: VenueId, sheet: &mut Orders) {
-//! // On the own market: a post-only bid with a client id.
-//! sheet.on(VenueId::OWN).post_only().client_id(7).bid(market.mark(), Size::new(10).unwrap());
+//! # fn decide(perp: &Perp, pool: VenueId, sheet: &mut Orders) {
+//! // On the perp: a post-only bid at its mark, with a client id.
+//! sheet.on(perp).post_only().client_id(7).bid(perp.mark, Size::new(10).unwrap());
 //! // A route that lands whole or not at all: a refused line refuses it.
 //! sheet.atomic(None, |route| {
 //!     route.on(pool).swap(Side::Ask, SwapAmount::Base(Size::new(1_000).unwrap()), Price::new(150).unwrap());
@@ -401,60 +401,15 @@ impl Orders {
         }
     }
 
-    /// Lines on `venue`, with the options set on the draft.
-    pub fn on(&mut self, venue: VenueId) -> Draft<'_> {
+    /// Lines on `venue`, with the options set on the draft: a [`VenueId`],
+    /// or what was read of it (`orders.on(perp)`, `orders.on(sol)` for a
+    /// [`VenueInfo`](super::VenueInfo)). Every order names its market.
+    pub fn on(&mut self, venue: impl Into<VenueId>) -> Draft<'_> {
         Draft {
             sheet: self,
-            venue,
+            venue: venue.into(),
             options: LineOptions::default(),
         }
-    }
-
-    /// Buy up to `size` now on the own market, at no more than `limit`.
-    pub fn buy(&mut self, size: Size, limit: Price) -> Placed<Size> {
-        self.on(VenueId::OWN).buy(size, limit)
-    }
-
-    /// Sell up to `size` now on the own market, at no less than `limit`.
-    pub fn sell(&mut self, size: Size, limit: Price) -> Placed<Size> {
-        self.on(VenueId::OWN).sell(size, limit)
-    }
-
-    /// Take on the own market only what brings the position back toward
-    /// flat.
-    pub fn reduce(&mut self, side: Side, size: Size, limit: Price) -> Placed<Size> {
-        self.on(VenueId::OWN).reduce_only().take(side, size, limit)
-    }
-
-    /// Rest a bid on the own market.
-    pub fn bid(&mut self, price: Price, size: Size) -> Placed<Size> {
-        self.on(VenueId::OWN).bid(price, size)
-    }
-
-    /// Rest an ask on the own market.
-    pub fn ask(&mut self, price: Price, size: Size) -> Placed<Size> {
-        self.on(VenueId::OWN).ask(price, size)
-    }
-
-    /// Cancel the own market's resting orders, then rest a post-only bid and
-    /// ask of up to `size` each.
-    pub fn quote(&mut self, bid: Price, ask: Price, size: Size) -> Placed<(Size, Size)> {
-        self.on(VenueId::OWN).quote(bid, ask, size)
-    }
-
-    /// Cancel every resting order on the own market.
-    pub fn cancel_all(&mut self) -> Placed<()> {
-        self.on(VenueId::OWN).cancel_all()
-    }
-
-    /// Trade toward `position` on the own market.
-    pub fn target(&mut self, position: impl Into<Position>) -> Placed<Size> {
-        self.on(VenueId::OWN).target(position)
-    }
-
-    /// Trade toward `position` on the own market at `pace`.
-    pub fn target_with(&mut self, position: impl Into<Position>, pace: Pace) -> Placed<Size> {
-        self.on(VenueId::OWN).target_with(position, pace)
     }
 
     /// Build an atomic group: every line `build` adds lands in one

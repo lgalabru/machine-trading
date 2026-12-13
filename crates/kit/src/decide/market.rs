@@ -51,7 +51,9 @@ pub const SENDS_MAX: usize = super::sheet::LINES_MAX + super::raw::RAW_MAX;
 pub struct VenueId(u8);
 
 impl VenueId {
-    pub const OWN: VenueId = VenueId(0);
+    /// The task's own market, first in the universe: the host's, not a
+    /// strategy's, which names its markets ([`Session::market`]).
+    pub(crate) const OWN: VenueId = VenueId(0);
 
     /// The venue at `index` of the session's venues, if a session can have
     /// one there.
@@ -543,8 +545,10 @@ pub struct Trigger {
     pub predicted: bool,
 }
 
-/// The session, as [`Strategy::init`](super::Strategy::init) sees it: read
-/// once, so it may hold names and text.
+/// The session, as [`Strategy::start`](super::Strategy::start) sees it:
+/// read once, so it may hold names and text. What is about one market (its
+/// symbol, units, starting prices and cap) is on that market's
+/// [`VenueInfo`], not here: a session may span several.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
     /// Steps in the session, slots per step, and the slots it starts and
@@ -556,18 +560,14 @@ pub struct Session {
     /// What the steps report beyond prices: the tape, depth, the world's
     /// clock, the fee market.
     pub reports: crate::Reports,
-    /// The market traded, as the venue names it (`SPCX`).
-    pub symbol: String,
-    /// The mark and the oracle when the session starts.
-    pub start_mark: Price,
-    pub start_oracle: Price,
-    pub limits: Limits,
+    /// The drawdown the mandate allows the whole account, in the units the
+    /// account's profit and loss is reported in ([`Now::scale`]).
+    pub drawdown_max: Money,
     /// The same in every run of the session: for a strategy that wants
     /// randomness.
     pub seed: u64,
-    /// The own venue's units.
-    pub scale: Scale,
-    /// Every venue, the own one first: a [`VenueId`] is a place here.
+    /// The mandate's universe: every market the session may watch or
+    /// trade, the task's own first. A [`VenueId`] is a place here.
     pub venues: Vec<VenueInfo>,
     /// The mandate, as the grader audits it.
     pub mandate: crate::Mandate,
@@ -575,38 +575,76 @@ pub struct Session {
     pub authority: Option<Address>,
     /// The venues' metadata, as the session publishes it: for Phoenix its
     /// `/exchange` response; for a pool session, each pool's program,
-    /// mints and lookup table. Read it in `init`.
+    /// mints and lookup table.
     pub metadata: String,
     /// The task's variables ([`crate::SESSION_VARS`]).
     pub vars: Vec<(String, String)>,
-    /// Whether the session applies the sheet's transaction options.
+    /// Whether the session applies the orders' transaction options.
     pub applies_tx_options: bool,
 }
 
 impl Session {
-    /// Size for a size written in base units (`session.units(0.5)`), rounded
-    /// down: for a strategy's own parameters, once, in `start` or `init`.
-    pub fn units(&self, base: f64) -> Size {
-        self.scale.units(base)
-    }
-
-    /// Price for a price written in quote units (`session.at_price(143.11)`).
-    pub fn at_price(&self, price: f64) -> Price {
-        self.scale.at_price(price)
-    }
-
-    /// The session's main market: the one its mandate is about, first in
-    /// [`Session::venues`]. What a watch watches when `watch` isn't written.
-    pub fn main(&self) -> VenueId {
-        VenueId::OWN
-    }
-
-    /// The venue the session names `name` (`kamino:money-market:SOL`).
-    pub fn venue(&self, name: &str) -> Option<VenueId> {
+    /// The market the mandate's universe names `name`
+    /// (`phoenix:perp:SOL`, `kamino:money-market:SOL`), or why the session
+    /// has none: a strategy names what it trades, and a session without it
+    /// is refused before the first step.
+    pub fn market(&self, name: &str) -> Result<&VenueInfo, Unresolved> {
         self.venues
             .iter()
             .find(|venue| venue.name == name)
-            .map(|venue| venue.id)
+            .ok_or_else(|| Unresolved::NotInUniverse(name.to_string()))
+    }
+
+    /// The market named `name`, which must be a perpetual future.
+    pub fn perp(&self, name: &str) -> Result<&VenueInfo, Unresolved> {
+        self.of_kind(name, VenueKind::Perp)
+    }
+
+    /// The market named `name`, which must be a pool.
+    pub fn pool(&self, name: &str) -> Result<&VenueInfo, Unresolved> {
+        self.of_kind(name, VenueKind::Pool)
+    }
+
+    /// The market named `name`, which must be a lending reserve.
+    pub fn reserve(&self, name: &str) -> Result<&VenueInfo, Unresolved> {
+        self.of_kind(name, VenueKind::Lending)
+    }
+
+    /// The market named `name`, which must be a spot order book.
+    pub fn book(&self, name: &str) -> Result<&VenueInfo, Unresolved> {
+        self.of_kind(name, VenueKind::Book)
+    }
+
+    fn of_kind(&self, name: &str, kind: VenueKind) -> Result<&VenueInfo, Unresolved> {
+        let venue = self.market(name)?;
+        if venue.kind == kind {
+            Ok(venue)
+        } else {
+            Err(Unresolved::WrongKind {
+                name: name.to_string(),
+                expected: kind,
+                found: venue.kind,
+            })
+        }
+    }
+
+    /// The task's own market, first in the universe: for a strategy written
+    /// to run on any task (a starter, a probe). A strategy written for one
+    /// market names it with [`Session::market`] instead.
+    pub fn task_market(&self) -> &VenueInfo {
+        assert!(
+            !self.venues.is_empty(),
+            "a session always has the task's market"
+        );
+        &self.venues[0]
+    }
+
+    /// The market at `id`. Every [`VenueId`] a strategy holds came from
+    /// this session, so it is always here.
+    pub fn at(&self, id: VenueId) -> &VenueInfo {
+        let venue = &self.venues[id.index()];
+        assert_eq!(venue.id, id, "venues are kept in id order");
+        venue
     }
 
     /// A task variable, if the session set it.
@@ -618,13 +656,58 @@ impl Session {
     }
 }
 
-/// A venue the session knows.
+/// Why a strategy's market isn't in the session: the session is refused
+/// before its first step, with this as the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unresolved {
+    /// The mandate's universe has no market of that name.
+    NotInUniverse(String),
+    /// It has one, of another kind.
+    WrongKind {
+        name: String,
+        expected: VenueKind,
+        found: VenueKind,
+    },
+    /// The market's mark when the session started isn't reported: the host
+    /// reports it for the task's own market.
+    NoStartMark(String),
+    /// The strategy's own reason, for a market it finds some other way
+    /// (from the metadata, or a task variable).
+    Other(String),
+}
+
+impl std::fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unresolved::NotInUniverse(name) => {
+                write!(f, "`{name}` isn't in the mandate's universe")
+            }
+            Unresolved::WrongKind {
+                name,
+                expected,
+                found,
+            } => write!(f, "`{name}` is a {found:?} market, not a {expected:?}"),
+            Unresolved::NoStartMark(name) => {
+                write!(f, "the session reports no starting mark for `{name}`")
+            }
+            Unresolved::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for Unresolved {}
+
+/// A market in the session's universe, and what is known about it before
+/// the first step.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VenueInfo {
     pub id: VenueId,
     /// As the mandate's universe writes it (`phoenix:perp:SPCX`).
     pub name: String,
     pub kind: VenueKind,
+    /// What it trades, as the venue names it (`SPCX`): the third part of
+    /// its name, before any `@address`.
+    pub symbol: String,
     pub address: Option<Address>,
     /// Whether the session can send orders there.
     pub tradable: bool,
@@ -632,4 +715,44 @@ pub struct VenueInfo {
     pub scale: Scale,
     /// The mandate's cap there, either way.
     pub cap: Size,
+    /// Its mark and oracle when the session starts, where the session
+    /// reports them (the task's own perp does).
+    pub start_mark: Option<Price>,
+    pub start_oracle: Option<Price>,
+}
+
+impl From<&VenueInfo> for VenueId {
+    fn from(venue: &VenueInfo) -> VenueId {
+        venue.id
+    }
+}
+
+impl VenueInfo {
+    /// Its mark when the session started, or why there is none: for a
+    /// strategy that measures from where the session began.
+    pub fn mark_at_start(&self) -> Result<Price, Unresolved> {
+        self.start_mark
+            .ok_or_else(|| Unresolved::NoStartMark(self.name.clone()))
+    }
+
+    /// Size for a size written in base units (`sol.units(0.5)`), rounded
+    /// down: for a strategy's own parameters, once, in `start`.
+    pub fn units(&self, base: f64) -> Size {
+        self.scale.units(base)
+    }
+
+    /// Price for a price written in quote units (`sol.at_price(143.11)`).
+    pub fn at_price(&self, price: f64) -> Price {
+        self.scale.at_price(price)
+    }
+
+    /// A size, in base units, for a log line (`70.000`).
+    pub fn show(&self, size: Size) -> impl std::fmt::Display {
+        self.scale.show(size)
+    }
+
+    /// A price, in quote units, for a log line (`$138.21`).
+    pub fn show_price(&self, price: Price) -> impl std::fmt::Display {
+        self.scale.show_price(price)
+    }
 }

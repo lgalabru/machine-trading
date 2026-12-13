@@ -779,12 +779,8 @@ pub mod fake {
             start_slot: 0,
             end_slot: 1,
             reports: crate::Reports::default(),
-            symbol: String::new(),
-            start_mark: crate::decide::Price::ZERO,
-            start_oracle: crate::decide::Price::ZERO,
-            limits: crate::decide::Limits::default(),
+            drawdown_max: crate::decide::Money::MAX,
             seed: 0,
-            scale: crate::decide::Scale::POOL,
             venues,
             mandate: crate::Mandate::perp("phoenix", "SOL", 1.0, 1.0),
             authority,
@@ -824,10 +820,13 @@ mod tests {
             id,
             name: name.into(),
             kind,
+            symbol: name.split(':').nth(2).unwrap_or_default().into(),
             address,
             tradable: true,
             scale: Scale::POOL,
             cap: Size::MAX,
+            start_mark: None,
+            start_oracle: None,
         }
     }
 

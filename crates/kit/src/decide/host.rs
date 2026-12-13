@@ -49,43 +49,58 @@ impl Edge {
         session: &crate::Session,
         own: Option<Scale>,
     ) -> Result<(Edge, Session), EdgeError> {
-        let named: Vec<(String, InterfaceKind, Option<String>, bool)> = if session.venues.is_empty()
-        {
-            vec![(String::new(), InterfaceKind::Perp, None, true)]
+        // A host that lists no venues runs the task's perp alone: its
+        // universe is that one market, named as the mandate would.
+        let listed = if session.venues.is_empty() {
+            crate::VenueInfo::of_perp_session(&session.mandate, &session.symbol, None)
         } else {
-            session
-                .venues
-                .iter()
-                .map(|v| (v.id.clone(), v.kind, v.address.clone(), v.tradable))
-                .collect()
+            session.venues.clone()
         };
-        let mut venues = Vec::with_capacity(named.len());
-        let mut infos = Vec::with_capacity(named.len());
-        for (index, (name, kind, address, tradable)) in named.into_iter().enumerate() {
+        let mut venues = Vec::with_capacity(listed.len());
+        let mut infos = Vec::with_capacity(listed.len());
+        for (index, listed) in listed.into_iter().enumerate() {
             // A session past VENUES_MAX venues keeps the first ones.
             let Some(id) = VenueId::new(index) else { break };
+            let name = listed.id;
             let scale = match (index, own) {
                 (0, Some(scale)) => scale,
-                _ => venue_scale(session, &name, kind),
+                _ => venue_scale(session, &name, listed.kind),
             };
             let cap = if index == 0 {
                 session.cap
             } else {
                 venue_cap(&session.mandate, &name).unwrap_or(session.cap)
             };
+            // The host reports starting prices for the task's own market only.
+            let (start_mark, start_oracle) = if index == 0 {
+                (
+                    Some(scale.ticks(session.start_mark)?),
+                    Some(scale.ticks(session.start_oracle)?),
+                )
+            } else {
+                (None, None)
+            };
             infos.push(VenueInfo {
                 id,
-                name: name.clone(),
-                kind: venue_kind(kind),
-                address: address
+                kind: venue_kind(listed.kind),
+                symbol: symbol_of(&name).unwrap_or(&session.symbol).to_string(),
+                address: listed
+                    .address
                     .as_deref()
                     .and_then(|text| Address::from_base58(text).ok()),
-                tradable,
+                tradable: listed.tradable,
                 scale,
                 cap: cap_lots(&scale, cap)?,
+                start_mark,
+                start_oracle,
+                name: name.clone(),
             });
             venues.push(EdgeVenue { name, scale, cap });
         }
+        assert!(
+            !infos.is_empty(),
+            "a session has at least the task's market"
+        );
         let own_scale = venues[0].scale;
         let exact = Session {
             steps: session.steps,
@@ -93,12 +108,8 @@ impl Edge {
             start_slot: session.start_slot,
             end_slot: session.end_slot,
             reports: session.reports,
-            symbol: session.symbol.clone(),
-            start_mark: own_scale.ticks(session.start_mark)?,
-            start_oracle: own_scale.ticks(session.start_oracle)?,
-            limits: limits(&own_scale, session.cap, session.max_drawdown)?,
+            drawdown_max: limits(&own_scale, session.cap, session.max_drawdown)?.drawdown_max,
             seed: session.seed,
-            scale: own_scale,
             venues: infos,
             mandate: session.mandate.clone(),
             authority: Address::from_base58(&session.authority).ok(),
@@ -661,14 +672,18 @@ fn cap_lots(scale: &Scale, cap: f64) -> Result<Size, EdgeError> {
     }
 }
 
+/// What a market trades: the third part of its name, before any
+/// `@address` (`SOL` in `phoenix:perp:SOL`).
+fn symbol_of(name: &str) -> Option<&str> {
+    name.split(':')
+        .nth(2)
+        .map(|symbol| symbol.split('@').next().unwrap_or(symbol))
+}
+
 /// A venue's units: a perp's from the venue's metadata when it publishes
 /// them, everything else in the pools' units.
 fn venue_scale(session: &crate::Session, name: &str, kind: InterfaceKind) -> Scale {
-    let symbol = name
-        .split(':')
-        .nth(2)
-        .map(|symbol| symbol.split('@').next().unwrap_or(symbol));
-    match (kind, symbol) {
+    match (kind, symbol_of(name)) {
         (InterfaceKind::Perp, Some(symbol)) => {
             Scale::phoenix(&session.venue, symbol).unwrap_or(Scale::POOL)
         }

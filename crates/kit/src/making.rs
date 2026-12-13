@@ -515,15 +515,16 @@ pub fn quotes(targets: Targets, held: Position, sizing: Sizing) -> Quotes {
     quotes
 }
 
-/// Cancel what rests on the own market and rest `quotes`, post-only. A side
-/// the sheet refuses (no room under the cap) is a quote on the other alone.
-pub fn place(orders: &mut Orders, quotes: Quotes) {
-    orders.cancel_all();
+/// Cancel what rests on `venue` and rest `quotes` there, post-only. A side
+/// the orders refuse (no room under the cap) is a quote on the other alone.
+pub fn place(orders: &mut Orders, venue: impl Into<VenueId>, quotes: Quotes) {
+    let venue = venue.into();
+    orders.on(venue).cancel_all();
     if let Some((bid, size)) = quotes.bid {
-        orders.on(VenueId::OWN).post_only().bid(bid, size);
+        orders.on(venue).post_only().bid(bid, size);
     }
     if let Some((ask, size)) = quotes.ask {
-        orders.on(VenueId::OWN).post_only().ask(ask, size);
+        orders.on(venue).post_only().ask(ask, size);
     }
 }
 

@@ -11,18 +11,22 @@
 //! }
 //!
 //! impl Strategy for BuyTheDip {
-//!     // What it watches: the session's main market, a perp.
+//!     // What it watches: one perp.
 //!     type Watch = Perp;
 //!
-//!     fn start(&mut self, session: &Session) {
-//!         self.start = session.start_mark;
+//!     // Which perp: named in the mandate's universe. A session without it
+//!     // is refused before the first step.
+//!     fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+//!         let sol = session.perp("phoenix:perp:SOL")?;
+//!         self.start = sol.mark_at_start()?;
+//!         Ok(sol.id)
 //!     }
 //!
 //!     fn step(&mut self, _now: &Now, perp: &Perp, orders: &mut Orders) {
 //!         if perp.flat() && perp.mark.below(self.start, pct(1)) {
-//!             orders.target(perp.cap.half());
+//!             orders.on(perp).target(perp.cap.half());
 //!         } else if perp.long() && perp.mark >= self.start {
-//!             orders.target(Position::FLAT);
+//!             orders.on(perp).target(Position::FLAT);
 //!         }
 //!     }
 //! }
@@ -33,7 +37,12 @@
 //! - **The struct is the state.** The host keeps it between steps, copies it
 //!   in, and keeps what `step` leaves: a plain value, so a session replays
 //!   exactly and a proof ranges over it.
-//! - **Everything about a venue is watched.** `type Watch` names what the
+//! - **A strategy names its markets.** `start` finds each by its name in
+//!   the mandate's universe ([`Session::market`], [`Session::perp`], …) and
+//!   returns where its watch is; every order names its market
+//!   (`orders.on(perp)`). Nothing is implied by the task, so a strategy on
+//!   several markets reads like one on one.
+//! - **Everything about a market is watched.** `type Watch` names what the
 //!   strategy reads: a [`Perp`], any [`Venue`], a pool, a lending reserve, a
 //!   market's traders, or several in a [`watches!`](crate::watches) struct.
 //!   The kit reads it before each step, with every follow-up read it needs.
@@ -72,8 +81,8 @@ pub use market::{
     Account, Book, Clock, DEPTH_MAX, FILLS_MAX, Fees, Fill, LIQUIDITY_MAX, LendingPosition, Level,
     Limits, LiquidityPosition, Now, ORDERS_MAX, OpenOrder, PENDING_MAX, PriceRange, Prices,
     REASON_BYTES_MAX, RFQS_MAX, Reason, Rfq, RfqId, Role, SENDS_MAX, SendSource, SendState,
-    SendStatus, Session, Signature, Snapshot, TAPE_MAX, Trade, Trigger, VENUES_MAX, VenueId,
-    VenueInfo, VenueKind, VenueView,
+    SendStatus, Session, Signature, Snapshot, TAPE_MAX, Trade, Trigger, Unresolved, VENUES_MAX,
+    VenueId, VenueInfo, VenueKind, VenueView,
 };
 pub use raw::{
     Bytes, Full, List, RAW_ACCOUNTS_MAX, RAW_DATA_MAX, RAW_FRESH_SIGNERS_MAX, RAW_INSTRUCTIONS_MAX,
@@ -102,17 +111,11 @@ pub trait Strategy: Copy {
     /// [`watches!`](crate::watches) struct, or `()`.
     type Watch: Watch;
 
-    /// Where its watch is: by default the session's main market. A
-    /// `watches!` struct names each of its sources here.
-    fn watch(&self, session: &Session) -> <Self::Watch as Watch>::Sources {
-        <Self::Watch as Watch>::main(session)
-            .expect("a strategy that watches several things says where in `watch`")
-    }
-
-    /// Once, before the first step.
-    fn start(&mut self, session: &Session) {
-        let _ = session;
-    }
+    /// Once, before the first step: name the markets it trades in the
+    /// session's universe, keep what it needs of them, and return where its
+    /// watch is. A market the session doesn't have ([`Unresolved`]) refuses
+    /// the session before its first step.
+    fn start(&mut self, session: &Session) -> Result<<Self::Watch as Watch>::Sources, Unresolved>;
 
     /// Every step: read what it watches, fill in the orders, change what it
     /// keeps.
@@ -161,7 +164,7 @@ impl<S: Strategy> Driver<S> {
         }
     }
 
-    /// `strategy`, with the main market in the units given.
+    /// `strategy`, with the task's own market in the units given.
     pub fn with_scale(strategy: S, scale: Scale) -> Self {
         Driver {
             strategy,
@@ -175,17 +178,18 @@ impl<S: Strategy> Driver<S> {
         &self.strategy
     }
 
-    /// Once, before the first step: the session in exact units, the
-    /// strategy's start, and where its watch is.
+    /// Once, before the first step: the session in exact units, and the
+    /// strategy's start, which names its markets and where its watch is.
     pub fn start(&mut self, session: &crate::Session) -> BotResult {
         let (edge, session) = host::Edge::session(session, self.scale)?;
         let mut strategy = self.strategy;
-        strategy.start(&session);
+        let sources = strategy
+            .start(&session)
+            .map_err(|why| format!("the strategy's markets aren't in this session: {why}"))?;
         assert!(
             strategy.holds(),
             "a strategy keeps what must hold from its start"
         );
-        let sources = strategy.watch(&session);
         self.strategy = strategy;
         self.started = Some(Started {
             edge,

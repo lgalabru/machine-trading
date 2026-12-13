@@ -24,11 +24,16 @@
 //! impl Strategy for Careful {
 //!     type Watch = Perp;
 //!
+//!     // Checked on any perp the domain draws: the task's own.
+//!     fn start(&mut self, session: &Session) -> Result<VenueId, Unresolved> {
+//!         Ok(session.task_market().id)
+//!     }
+//!
 //!     fn step(&mut self, now: &Now, perp: &Perp, orders: &mut Orders) {
 //!         if now.is_last() || now.drawdown_room().is_zero() {
-//!             orders.target(Position::FLAT);
+//!             orders.on(perp).target(Position::FLAT);
 //!         } else {
-//!             orders.target(perp.cap.half());
+//!             orders.on(perp).target(perp.cap.half());
 //!         }
 //!     }
 //! }
@@ -941,6 +946,13 @@ mod tests {
     impl crate::Strategy for Reckless {
         type Watch = crate::decide::Perp;
 
+        fn start(
+            &mut self,
+            session: &crate::decide::Session,
+        ) -> Result<crate::decide::VenueId, crate::decide::Unresolved> {
+            Ok(session.task_market().id)
+        }
+
         fn step(
             &mut self,
             _: &crate::decide::Now,
@@ -948,7 +960,7 @@ mod tests {
             orders: &mut crate::decide::Orders,
         ) {
             // At the cap already: the line is refused, and logged.
-            orders.target(perp.cap);
+            orders.on(perp).target(perp.cap);
         }
     }
 
@@ -961,6 +973,10 @@ mod tests {
     struct Idle;
     impl crate::Strategy for Idle {
         type Watch = ();
+
+        fn start(&mut self, _: &crate::decide::Session) -> Result<(), crate::decide::Unresolved> {
+            Ok(())
+        }
 
         fn step(&mut self, _: &crate::decide::Now, _: &(), _: &mut crate::decide::Orders) {}
     }

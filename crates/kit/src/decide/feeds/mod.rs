@@ -20,8 +20,6 @@
 
 use std::marker::PhantomData;
 
-use super::market::Session;
-
 mod kinds;
 mod reader;
 
@@ -223,14 +221,6 @@ pub trait Watch: Sized {
     /// Where it is read from: a venue, or a struct of sources.
     type Sources: Copy;
 
-    /// What it watches when the strategy doesn't say: the session's main
-    /// market, for a watch of a venue; nothing to name, for `()`. A
-    /// `watches!` struct has no default: its strategy writes `watch`.
-    fn main(session: &Session) -> Option<Self::Sources> {
-        let _ = session;
-        None
-    }
-
     fn read(sources: &Self::Sources, reader: &mut Reader<'_>) -> Result<Self, FeedError>;
 
     /// Every account it knows it reads, for one batch up front.
@@ -242,22 +232,14 @@ pub trait Watch: Sized {
 impl Watch for () {
     type Sources = ();
 
-    fn main(_: &Session) -> Option<()> {
-        Some(())
-    }
-
     fn read(_: &(), _: &mut Reader<'_>) -> Result<(), FeedError> {
         Ok(())
     }
 }
 
-/// A watch of one venue, by its id: the main market by default.
+/// A watch of one venue, by its id.
 impl<F: Feed<Source = crate::decide::market::VenueId>> Watch for F {
     type Sources = crate::decide::market::VenueId;
-
-    fn main(session: &Session) -> Option<crate::decide::market::VenueId> {
-        Some(session.main())
-    }
 
     fn read(
         source: &crate::decide::market::VenueId,

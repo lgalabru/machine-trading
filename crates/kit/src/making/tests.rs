@@ -270,6 +270,7 @@ fn place_cancels_then_rests_post_only() {
     let mut sheet = crate::decide::Orders::for_snapshot(&market);
     place(
         &mut sheet,
+        VenueId::OWN,
         Quotes {
             bid: None,
             ask: Some((ticks(6_655), lots(500))),
