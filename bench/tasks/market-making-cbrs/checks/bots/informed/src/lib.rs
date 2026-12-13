@@ -50,6 +50,9 @@ fn fills_hold_up(markouts: &markouts::Markouts, half_spread_bps: f64) -> bool {
         .is_some_and(|mean| mean >= -MARKOUT_GIVEBACK * half_spread_bps)
 }
 
+/// The market it quotes, as the mandate's universe names it.
+pub const MARKET: &str = "phoenix:perp:CBRS";
+
 const INVENTORY_LIMIT: f64 = 0.25;
 /// Its inventory limit where every taker is noise, a share of the cap.
 const UNINFORMED_INVENTORY_LIMIT: f64 = 0.5;
@@ -121,6 +124,8 @@ mtx_kit::watches! {
 /// carries from step to step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Informed {
+    /// The perp it quotes, and its units.
+    cbrs: VenueId,
     scale: Scale,
     flow: Flow,
     cap: f64,
@@ -156,6 +161,7 @@ pub struct Informed {
 impl Default for Informed {
     fn default() -> Self {
         Informed {
+            cbrs: VenueId::default(),
             scale: Scale::default(),
             flow: Flow::default(),
             cap: 0.0,
@@ -185,16 +191,18 @@ impl Default for Informed {
 impl Strategy for Informed {
     type Watch = InformedWatch;
 
-    fn start(&mut self, session: &Session) {
+    fn start(&mut self, session: &Session) -> Result<InformedSources, Unresolved> {
+        let cbrs = session.perp(MARKET)?;
         let cap = session
             .mandate
             .universe
-            .first()
+            .iter()
+            .find(|a| a.instrument.to_string() == cbrs.name)
             .map_or(0.0, |a| a.max_position);
         let venue = PhoenixVenue::from_json(&session.metadata).ok();
         let market = venue
             .as_ref()
-            .and_then(|venue| venue.market(&session.symbol).ok());
+            .and_then(|venue| venue.market(&cbrs.symbol).ok());
         let address = |key: Option<&String>| key.and_then(|key| Address::from_base58(key).ok());
         let orderbook = address(market.map(|m| &m.market_pubkey));
         let splines = address(market.map(|m| &m.spline_pubkey));
@@ -202,9 +210,10 @@ impl Strategy for Informed {
             (Some(venue), Some(market)) => venue.ticks_to_usd(market, 1),
             _ => 0.0,
         };
-        let start_oracle = session.scale.price(session.start_oracle);
+        // Without a starting oracle it isn't ready.
+        let start_oracle = cbrs.start_oracle.map_or(0.0, |p| cbrs.scale.price(p));
         let flow = match (&venue, session.var("MTX_REGIME")) {
-            (Some(venue), Some(regime)) => Flow::from_regime(regime, venue, &session.symbol),
+            (Some(venue), Some(regime)) => Flow::from_regime(regime, venue, &cbrs.symbol),
             _ => Err(
                 "the informed bot runs told the session's latent state (MTX_REGIME)".to_string(),
             ),
@@ -218,7 +227,8 @@ impl Strategy for Informed {
             log(&format!("not quoting: {why}"));
         }
         *self = Informed {
-            scale: session.scale,
+            cbrs: cbrs.id,
+            scale: cbrs.scale,
             flow: flow.unwrap_or_default(),
             cap,
             // A session without them reads nothing there, and isn't ready.
@@ -238,28 +248,25 @@ impl Strategy for Informed {
             ready,
             ..Informed::default()
         };
-    }
-
-    fn watch(&self, _session: &Session) -> InformedSources {
         let mut traders = AccountsSource::default();
         for (index, trader) in self.flow.traders.iter().enumerate() {
             traders
                 .set(index, *trader)
                 .expect("a source holds WALLETS_MAX accounts");
         }
-        InformedSources {
-            perp: VenueId::OWN,
+        Ok(InformedSources {
+            perp: cbrs.id,
             orderbook: Source::at(self.orderbook),
             splines: Source::at(self.splines),
             traders,
-        }
+        })
     }
 
     fn step(&mut self, now: &Now, watched: &InformedWatch, orders: &mut Orders) {
         if !self.ready {
             return;
         }
-        // The main market comes with the host's step: it is always read.
+        // The task's market comes with the host's step: it is always read.
         let Ok(perp) = watched.perp.value.as_ref() else {
             return;
         };
@@ -431,7 +438,7 @@ impl Informed {
     /// Cancel what rests and rest the wanted quotes, as the reference does.
     fn requote(&mut self, orders: &mut Orders, mut quotes: [(Side, f64, f64, bool); 2]) {
         // Orders with room for a cancel: always, on a fresh step's.
-        let _ = orders.cancel_all();
+        let _ = orders.on(self.cbrs).cancel_all();
         if self.requotes % 2 == 1 {
             quotes.reverse();
         }
@@ -451,7 +458,7 @@ impl Informed {
                 Side::Ask => price.ceil(),
             };
             // A refusal (no room under the cap) is a quote it doesn't show.
-            let _ = orders.on(VenueId::OWN).rest(side, price, size);
+            let _ = orders.on(self.cbrs).rest(side, price, size);
         }
     }
 }

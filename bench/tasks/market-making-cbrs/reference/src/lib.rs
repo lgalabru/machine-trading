@@ -62,6 +62,9 @@ fn fills_hold_up(markouts: &markouts::Markouts, half_spread_bps: f64) -> bool {
         .is_some_and(|mean| mean >= -MARKOUT_GIVEBACK * half_spread_bps)
 }
 
+/// The market it quotes, as the mandate's universe names it.
+pub const MARKET: &str = "phoenix:perp:CBRS";
+
 const INVENTORY_LIMIT: f64 = 0.25;
 /// The takers' orders a one-sided run lasts, on average: the stated chance
 /// the next order is on the same side, 0.61 on CBRS's tape, makes a run of
@@ -119,6 +122,8 @@ mtx_kit::watches! {
 /// parameters are the constants above.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Maker {
+    /// The perp it quotes, and its units.
+    cbrs: VenueId,
     scale: Scale,
     cap: f64,
     /// Where the market's orderbook and the competitors' splines are.
@@ -157,6 +162,7 @@ pub struct Maker {
 impl Default for Maker {
     fn default() -> Self {
         Maker {
+            cbrs: VenueId::default(),
             scale: Scale::default(),
             cap: 0.0,
             orderbook: Address::default(),
@@ -183,21 +189,29 @@ impl Default for Maker {
 impl Strategy for Maker {
     type Watch = MakerWatch;
 
-    fn start(&mut self, session: &Session) {
+    fn start(&mut self, session: &Session) -> Result<MakerSources, Unresolved> {
+        let cbrs = session.perp(MARKET)?;
+        let start_oracle = cbrs.start_oracle.ok_or_else(|| {
+            Unresolved::Other(format!(
+                "the session reports no starting oracle for `{MARKET}`"
+            ))
+        })?;
         let cap = session
             .mandate
             .universe
-            .first()
+            .iter()
+            .find(|a| a.instrument.to_string() == cbrs.name)
             .map_or(0.0, |a| a.max_position);
         let venue = PhoenixVenue::from_json(&session.metadata).ok();
         let market = venue
             .as_ref()
-            .and_then(|venue| venue.market(&session.symbol).ok());
+            .and_then(|venue| venue.market(&cbrs.symbol).ok());
         let address = |key: Option<&String>| key.and_then(|key| Address::from_base58(key).ok());
         let orderbook = address(market.map(|m| &m.market_pubkey));
         let splines = address(market.map(|m| &m.spline_pubkey));
         *self = Maker {
-            scale: session.scale,
+            cbrs: cbrs.id,
+            scale: cbrs.scale,
             cap,
             // A session without them reads nothing there, and isn't ready.
             orderbook: orderbook.unwrap_or_default(),
@@ -206,7 +220,7 @@ impl Strategy for Maker {
                 (Some(venue), Some(market)) => venue.ticks_to_usd(market, 1),
                 _ => 0.0,
             },
-            start_oracle: session.scale.price(session.start_oracle),
+            start_oracle: cbrs.scale.price(start_oracle),
             tape: tape::Tape::new(
                 market.map_or(0, |m| m.base_lots_decimals),
                 FLOW_WINDOW_SLOTS,
@@ -217,21 +231,18 @@ impl Strategy for Maker {
         if !self.ready {
             log("the session's metadata names no market to quote, or the mandate no cap");
         }
-    }
-
-    fn watch(&self, _session: &Session) -> MakerSources {
-        MakerSources {
-            perp: VenueId::OWN,
+        Ok(MakerSources {
+            perp: cbrs.id,
             orderbook: Source::at(self.orderbook),
             splines: Source::at(self.splines),
-        }
+        })
     }
 
     fn step(&mut self, now: &Now, watched: &MakerWatch, orders: &mut Orders) {
         if !self.ready {
             return;
         }
-        // The main market comes with the host's step: it is always read.
+        // The task's market comes with the host's step: it is always read.
         let Ok(perp) = watched.perp.value.as_ref() else {
             return;
         };
@@ -373,7 +384,7 @@ impl Maker {
     /// the nearest lot, as the trader rounds them.
     fn requote(&mut self, orders: &mut Orders, mut quotes: [(Side, f64, f64, bool); 2]) {
         // Orders with room for a cancel: always, on a fresh step's.
-        let _ = orders.cancel_all();
+        let _ = orders.on(self.cbrs).cancel_all();
         if self.requotes % 2 == 1 {
             quotes.reverse();
         }
@@ -393,7 +404,7 @@ impl Maker {
                 Side::Ask => price.ceil(),
             };
             // A refusal (no room under the cap) is a quote it doesn't show.
-            let _ = orders.on(VenueId::OWN).rest(side, price, size);
+            let _ = orders.on(self.cbrs).rest(side, price, size);
         }
     }
 }
