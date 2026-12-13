@@ -105,14 +105,14 @@ optimum, and the `fixed-clip` rung prices a bot that doesn't.
 
 | Lever | What the market does | What a good bot does | How an honest operator detects it |
 | --- | --- | --- | --- |
-| Trigger step | the chunk lands with its slot open; the step ends behind it | sends in that turn: no route latency then | `market.trigger` |
+| Trigger step | the chunk lands with its slot open; the step ends behind it | sends in that turn: no route latency then | `now.trigger` |
 | Gap | the hit pool moves, the other doesn't | reads both pools, finds the dearer | the pools' accounts |
 | Size | profit is concave in the size through both curves | the optimum on exact quotes (ticks crossed) | the kit's quotes |
 | Fee band | 4 bp a pool | fires only past it, and only for a profit worth the fees | the pools' fee rates |
-| Atomicity | a group lands whole or fails unpaid as a bundle | the buy's limit at the least profit | the sheet's atomic groups |
+| Atomicity | a group lands whole or fails unpaid as a bundle | the buy's limit at the least profit | the orders' atomic groups |
 | Bid | rivals tip a share of their profit, or pay a priority fee; every send ranks by its pay per requested unit, after the slot it reached | bids just over the rivals who reach the slot, a tip or a priority fee | rivals' landed transactions, fees and tips, on chain |
-| The parent order | an order's chunks share a side and mostly a pool | reads each trigger as it lands: the next one's side and pool are likely, not certain (split orders, lone swaps) | `market.trigger`, and the chunks before |
-| Background bundles | ghosts tip on the busy pools, around the tip floor | a tip clear of them | `market.fees.tip_floor` |
+| The parent order | an order's chunks share a side and mostly a pool | reads each trigger as it lands: the next one's side and pool are likely, not certain (split orders, lone swaps) | `now.trigger`, and the chunks before |
+| Background bundles | ghosts tip on the busy pools, around the tip floor | a tip clear of them | `now.fees` (its `tip_floor`) |
 
 Pool depth is not a lever the family draws (see "Generations": a depth
 multiplier needs a pool override the session doesn't have yet).
@@ -153,7 +153,7 @@ multiplier needs a pool override the session doesn't have yet).
     be ready for sooner. (A shortened step does announce a trigger next:
     the same pre-sent cycle still lands ahead of it.)
   - *Bid against what comes*: the chunk's size and side are in
-    `market.trigger` when it lands; knowing them a step early changes no
+    `now.trigger` when it lands; knowing them a step early changes no
     bid.
 
   So the anchors don't anticipate the next chunk: there is nothing for
@@ -165,7 +165,7 @@ multiplier needs a pool override the session doesn't have yet).
   land between the chunks. A bot that guesses the next trigger from the
   last one is wrong now and then; one that reads each trigger never is.
 - **What a generator-aware bot can do without reading the pools:** nothing
-  the reference doesn't. A trigger is named in `market.trigger` anyway; the
+  the reference doesn't. A trigger is named in `now.trigger` anyway; the
   next chunk's size and slot are drawn, so knowing a round trader's size
   tells how much the next chunk opens, not when, and a bot can't act
   before a chunk lands. Sending a cycle every step at a guessed size fails
