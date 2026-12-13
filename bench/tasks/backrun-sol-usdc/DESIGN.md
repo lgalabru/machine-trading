@@ -109,7 +109,7 @@ optimum, and the `fixed-clip` rung prices a bot that doesn't.
 | Gap | the hit pool moves, the other doesn't | reads both pools, finds the dearer | the pools' accounts |
 | Size | profit is concave in the size through both curves | the optimum on exact quotes (ticks crossed) | the kit's quotes |
 | Fee band | 4 bp a pool | fires only past it, and only for a profit worth the fees | the pools' fee rates |
-| Atomicity | a group lands whole or fails unpaid as a bundle | the buy's limit at the least profit | the orders' atomic groups |
+| Atomicity | a group lands whole or fails unpaid as a bundle | the buy's limit at the least profit | the intents' atomic groups |
 | Bid | rivals tip a share of their profit, or pay a priority fee; every send ranks by its pay per requested unit, after the slot it reached | bids just over the rivals who reach the slot, a tip or a priority fee | rivals' landed transactions, fees and tips, on chain |
 | The parent order | an order's chunks share a side and mostly a pool | reads each trigger as it lands: the next one's side and pool are likely, not certain (split orders, lone swaps) | `now.trigger`, and the chunks before |
 | Background bundles | ghosts tip on the busy pools, around the tip floor | a tip clear of them | `now.fees` (its `tip_floor`) |
