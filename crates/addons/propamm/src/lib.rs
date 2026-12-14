@@ -6,7 +6,7 @@
 //! Market layout evidence is pinned to Surfpool revision
 //! 2d45b5a7a515212ab2263027006983a2ab38a66e, tests/{bisonfi,humidifi}.
 mod market;
-#[cfg(feature = "propamm")]
+#[cfg(feature = "chain")]
 pub mod read;
 pub mod router;
 mod snapshot;

@@ -40,7 +40,7 @@ pub use mtx_kit_orca as orca;
 #[cfg(any(feature = "phoenix", feature = "phoenix-v1-venue"))]
 pub mod phoenix;
 #[cfg(feature = "propamm-venue")]
-pub mod propamm;
+pub use mtx_kit_propamm as propamm;
 #[cfg(feature = "pumpswap-venue")]
 pub use mtx_kit_pumpswap as pumpswap;
 #[cfg(feature = "pyth")]

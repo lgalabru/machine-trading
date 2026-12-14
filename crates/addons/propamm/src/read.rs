@@ -1,8 +1,8 @@
 //! Bounded background I/O. Known markets share one coherent account request.
+use mtx_kit_solana::chain::{ChainClient, ChainError, client::AccountSnapshot};
 use solana_pubkey::Pubkey;
 
 use super::{AccountView, BISONFI_MARKET_TICK, CLOCK, Error, Market, Snapshot, Venue};
-use crate::chain::{ChainClient, ChainError, client::AccountSnapshot};
 
 /// Sixteen markets need at most 82 accounts including Clock and the shared tick,
 /// below getMultipleAccounts' 100-account limit even without shared mints.
@@ -78,7 +78,7 @@ pub async fn refresh(
         }
     }
     assert!(keys.len() <= ACCOUNTS_MAX);
-    assert!(keys.len() <= crate::chain::client::SNAPSHOT_ACCOUNTS_MAX);
+    assert!(keys.len() <= mtx_kit_solana::chain::client::SNAPSHOT_ACCOUNTS_MAX);
     let batch = chain.account_snapshot(&keys).await?;
     if batch.accounts.len() != keys.len() {
         return Err(error("account batch size"));

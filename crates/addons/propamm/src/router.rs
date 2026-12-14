@@ -2,11 +2,11 @@
 //!
 //! A leg is an instruction template, not a quote. The assembled cycle must be
 //! simulated against fresh state and admitted by the host's fee/inventory policy.
+use mtx_kit_solana::token::{TOKEN_PROGRAM_ID, associated_token_address};
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
 use super::{BISONFI_MARKET_TICK, BISONFI_PROGRAM, CLOCK, HUMIDIFI_PROGRAM, Market, Venue};
-use crate::token::{TOKEN_PROGRAM_ID, associated_token_address};
 
 pub const PROGRAM: Pubkey = solana_pubkey::pubkey!("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
 const EVENT: Pubkey = solana_pubkey::pubkey!("D8cy77BBepLMngZx6ZukaTff5hCt1HrWyKk3Hnd9oitf");

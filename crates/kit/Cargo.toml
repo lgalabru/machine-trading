@@ -113,8 +113,8 @@ pumpswap = ["chain", "pumpswap-venue", "mtx-kit-pumpswap/chain"]
 # wasm32-wasip2.
 pumpswap-venue = ["spot-venue", "dep:mtx-kit-pumpswap"]
 # Read-only proprietary market-maker observations. No swap or quote builder.
-propamm = ["chain", "propamm-venue"]
-propamm-venue = ["spot-venue"]
+propamm = ["chain", "propamm-venue", "mtx-kit-propamm/chain"]
+propamm-venue = ["spot-venue", "dep:mtx-kit-propamm"]
 # Pyth push-oracle price feeds: PriceUpdateV2 decoding and feed addresses;
 # the spot venues value their base assets at them.
 pyth = ["chain", "dep:mtx-kit-pyth"]
@@ -140,6 +140,7 @@ mtx-kit-orca = { path = "../addons/orca", optional = true }
 mtx-kit-raydium = { path = "../addons/raydium", optional = true }
 mtx-kit-meteora = { path = "../addons/meteora", optional = true }
 mtx-kit-pumpswap = { path = "../addons/pumpswap", optional = true }
+mtx-kit-propamm = { path = "../addons/propamm", optional = true }
 async-trait = "0.1"
 base64 = "0.22"
 bs58 = "0.5"
@@ -183,8 +184,6 @@ bytemuck = { version = "1", optional = true }
 # The in-memory chain client, for the protocols' tests.
 mtx-kit-solana = { path = "../addons/solana", features = ["test-util"] }
 mtx-kit-pyth = { path = "../addons/pyth", features = ["test-util"] }
-# Property tests for the PropAMM router (src/protocols/propamm/tests.rs).
-proptest = "1"
 spl-associated-token-account-interface = "2"
 # Encodes Phoenix's market events, for tests that decode them.
 borsh = "1.7"

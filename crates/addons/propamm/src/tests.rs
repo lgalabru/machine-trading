@@ -1,7 +1,7 @@
+use mtx_kit_solana::token::TOKEN_PROGRAM_ID;
 use solana_pubkey::Pubkey;
 
 use super::*;
-use crate::token::TOKEN_PROGRAM_ID;
 
 const BANK: u64 = 100;
 const TIME: u64 = 1_800_000_000;
@@ -318,10 +318,11 @@ proptest::proptest! {
     }
 }
 
-#[cfg(feature = "propamm")]
+#[cfg(feature = "chain")]
 mod reader {
+    use mtx_kit_solana::chain::mock::MockChainClient;
+
     use super::{super::read, *};
-    use crate::chain::mock::MockChainClient;
 
     fn install(f: &Fixture, chain: &MockChainClient) {
         chain.set_slot(BANK);
@@ -345,11 +346,12 @@ mod reader {
         truncate: bool,
     }
     #[async_trait::async_trait]
-    impl crate::chain::ChainClient for CountingChain {
+    impl mtx_kit_solana::chain::ChainClient for CountingChain {
         async fn account_snapshot(
             &self,
             keys: &[Pubkey],
-        ) -> Result<crate::chain::client::AccountSnapshot, crate::chain::ChainError> {
+        ) -> Result<mtx_kit_solana::chain::client::AccountSnapshot, mtx_kit_solana::chain::ChainError>
+        {
             self.batches
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             assert_eq!(keys.len(), 82);
@@ -362,57 +364,64 @@ mod reader {
         async fn get_account(
             &self,
             _: &Pubkey,
-        ) -> Result<Option<solana_account::Account>, crate::chain::ChainError> {
+        ) -> Result<Option<solana_account::Account>, mtx_kit_solana::chain::ChainError> {
             panic!("refresh must not rediscover")
         }
         async fn get_multiple_accounts(
             &self,
             _: &[Pubkey],
-        ) -> Result<Vec<Option<solana_account::Account>>, crate::chain::ChainError> {
+        ) -> Result<Vec<Option<solana_account::Account>>, mtx_kit_solana::chain::ChainError>
+        {
             panic!("refresh requires context")
         }
         async fn get_program_accounts(
             &self,
             _: &Pubkey,
             _: Vec<solana_rpc_client_api::filter::RpcFilterType>,
-        ) -> Result<Vec<(Pubkey, solana_account::Account)>, crate::chain::ChainError> {
+        ) -> Result<Vec<(Pubkey, solana_account::Account)>, mtx_kit_solana::chain::ChainError>
+        {
             panic!("unexpected discovery")
         }
         async fn get_token_accounts_by_owner(
             &self,
             _: &Pubkey,
             _: &Pubkey,
-        ) -> Result<Vec<(Pubkey, solana_account::Account)>, crate::chain::ChainError> {
+        ) -> Result<Vec<(Pubkey, solana_account::Account)>, mtx_kit_solana::chain::ChainError>
+        {
             panic!("unexpected wallet read")
         }
-        async fn get_balance(&self, _: &Pubkey) -> Result<u64, crate::chain::ChainError> {
+        async fn get_balance(&self, _: &Pubkey) -> Result<u64, mtx_kit_solana::chain::ChainError> {
             panic!("unexpected wallet read")
         }
-        async fn get_slot(&self) -> Result<u64, crate::chain::ChainError> {
+        async fn get_slot(&self) -> Result<u64, mtx_kit_solana::chain::ChainError> {
             panic!("slot must come from batch")
         }
         async fn get_latest_blockhash(
             &self,
-        ) -> Result<solana_transaction::Hash, crate::chain::ChainError> {
+        ) -> Result<solana_transaction::Hash, mtx_kit_solana::chain::ChainError> {
             panic!("unexpected transaction construction")
         }
         async fn simulate(
             &self,
             _: &solana_transaction::versioned::VersionedTransaction,
             _: &[Pubkey],
-        ) -> Result<crate::chain::SimulationOutcome, crate::chain::ChainError> {
+        ) -> Result<mtx_kit_solana::chain::SimulationOutcome, mtx_kit_solana::chain::ChainError>
+        {
             panic!("observation is not simulation")
         }
         async fn send_and_confirm(
             &self,
             _: &solana_transaction::versioned::VersionedTransaction,
-        ) -> Result<solana_transaction::Signature, crate::chain::ChainError> {
+        ) -> Result<solana_transaction::Signature, mtx_kit_solana::chain::ChainError> {
             panic!("observation cannot send")
         }
         async fn get_transaction(
             &self,
             _: &solana_transaction::Signature,
-        ) -> Result<Option<crate::chain::TransactionSummary>, crate::chain::ChainError> {
+        ) -> Result<
+            Option<mtx_kit_solana::chain::TransactionSummary>,
+            mtx_kit_solana::chain::ChainError,
+        > {
             panic!("unexpected receipt read")
         }
     }

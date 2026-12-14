@@ -5828,12 +5828,12 @@ dependencies = [
  "mtx-kit-core",
  "mtx-kit-meteora",
  "mtx-kit-orca",
+ "mtx-kit-propamm",
  "mtx-kit-pumpswap",
  "mtx-kit-pyth",
  "mtx-kit-raydium",
  "mtx-kit-solana",
  "phoenix-rise",
- "proptest",
  "reqwest 0.12.28",
  "rust_decimal",
  "rust_decimal_macros",
@@ -5907,6 +5907,22 @@ dependencies = [
  "solana-instruction 3.5.1",
  "solana-pubkey 4.3.0",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mtx-kit-propamm"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "mtx-kit-solana",
+ "proptest",
+ "solana-account 4.7.0",
+ "solana-instruction 3.5.1",
+ "solana-pubkey 4.3.0",
+ "solana-rpc-client-api",
+ "solana-transaction 4.3.0",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
