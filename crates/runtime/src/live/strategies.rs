@@ -1140,6 +1140,7 @@ impl Ctx {
                         .logs
                         .join(format!("{}.watchlist.json", spec.name)),
                 ),
+                risk: self.risk_authority().map_err(|e| e.error)?,
             });
         }
         bot::start_pools(bot::PoolBotSpec {

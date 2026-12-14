@@ -1,6 +1,7 @@
-//! What a send was for: the swaps a host guard built and quoted, staged per
-//! wallet when it authorizes them and attached to the execution record when
-//! a transaction carrying exactly those swaps is admitted.
+//! What a send was for: the swaps the host built and quoted (its round-trip
+//! guard, its reactive desk), staged per wallet before they are sent and
+//! attached to the execution record when a transaction carrying exactly
+//! those swaps is admitted.
 //!
 //! The signed transaction alone can't say this: its pool and mint accounts
 //! often sit in address lookup tables, and its amounts are the quote's, not
