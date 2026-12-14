@@ -11,8 +11,10 @@
 //! reading at the first account that is neither.
 
 #[cfg(feature = "chain")]
-use mtx_kit_solana::chain::token::create_ata_idempotent_for;
-use mtx_kit_solana::token::{TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, associated_token_address};
+use mtx_addon_kit::solana::chain::token::create_ata_idempotent_for;
+use mtx_addon_kit::solana::token::{
+    TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, associated_token_address,
+};
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
@@ -158,7 +160,7 @@ pub fn swap_v2(
 
 /// Creates `owner`'s associated token accounts for both of the pool's
 /// mints, if they don't exist. Wrapping SOL into the input account is
-/// [`chain::token::wrap_sol`](mtx_kit_solana::chain::token::wrap_sol). With the
+/// [`chain::token::wrap_sol`](mtx_addon_kit::solana::chain::token::wrap_sol). With the
 /// chain only (feature `raydium-clmm`).
 #[cfg(feature = "chain")]
 pub fn create_token_accounts(

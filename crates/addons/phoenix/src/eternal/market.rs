@@ -13,7 +13,7 @@
 //! Every conversion here is exact: powers of ten are scale changes in
 //! [`Decimal`], never floating point.
 
-use mtx_kit_core::core::{
+use mtx_addon_kit::core::{
     Asset, FeeSchedule, Instrument, InstrumentId, InstrumentKind, OrderBook, Position, PriceLevel,
     VenueId,
 };

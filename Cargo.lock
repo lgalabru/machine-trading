@@ -5352,6 +5352,202 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtx-addon-kamino"
+version = "0.1.0"
+dependencies = [
+ "mtx-addon-kit",
+]
+
+[[package]]
+name = "mtx-addon-kit"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bs58",
+ "candle-core",
+ "candle-nn",
+ "chrono",
+ "mtx-core",
+ "proptest",
+ "reqwest 0.12.28",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "serde",
+ "serde_json",
+ "solana-account 4.7.0",
+ "solana-account-decoder-client-types",
+ "solana-address-lookup-table-interface 3.2.0",
+ "solana-commitment-config",
+ "solana-compute-budget-interface",
+ "solana-keypair",
+ "solana-message 4.6.0",
+ "solana-program-pack 3.1.0",
+ "solana-pubkey 4.3.0",
+ "solana-rpc-client",
+ "solana-rpc-client-api",
+ "solana-signer",
+ "solana-system-interface 3.3.0",
+ "solana-transaction 4.3.0",
+ "solana-transaction-status-client-types",
+ "spl-associated-token-account-interface",
+ "spl-token-2022-interface 3.1.2",
+ "spl-token-interface 3.0.0",
+ "spl-token-metadata-interface 1.0.1",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+ "wincode",
+ "wit-bindgen 0.63.0",
+]
+
+[[package]]
+name = "mtx-addon-meteora"
+version = "0.1.0"
+dependencies = [
+ "mtx-addon-kit",
+ "solana-instruction 3.5.1",
+ "solana-pubkey 4.3.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mtx-addon-openbook"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "mtx-addon-kit",
+ "mtx-addon-pyth",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "solana-account 4.7.0",
+ "solana-instruction 3.5.1",
+ "solana-keypair",
+ "solana-program-pack 3.1.0",
+ "solana-pubkey 4.3.0",
+ "solana-signer",
+ "solana-transaction 4.3.0",
+ "spl-token-interface 3.0.0",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "mtx-addon-orca"
+version = "0.1.0"
+dependencies = [
+ "mtx-addon-kit",
+ "solana-instruction 3.5.1",
+ "solana-pubkey 4.3.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mtx-addon-phoenix"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "borsh 1.8.1",
+ "bytemuck",
+ "chrono",
+ "flate2",
+ "futures 0.3.34",
+ "mtx-addon-kit",
+ "mtx-addon-openbook",
+ "mtx-addon-pyth",
+ "mtx-core",
+ "phoenix-rise",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "serde",
+ "serde_json",
+ "solana-account 4.7.0",
+ "solana-commitment-config",
+ "solana-instruction 3.5.1",
+ "solana-keypair",
+ "solana-pubkey 4.3.0",
+ "solana-rpc-client",
+ "solana-rpc-client-api",
+ "solana-signer",
+ "solana-system-interface 3.3.0",
+ "solana-transaction 4.3.0",
+ "solana-transaction-status-client-types",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "mtx-addon-pools"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "mtx-addon-kit",
+ "mtx-addon-meteora",
+ "mtx-addon-orca",
+ "mtx-addon-pumpswap",
+ "mtx-addon-raydium",
+ "serde_json",
+ "solana-pubkey 4.3.0",
+]
+
+[[package]]
+name = "mtx-addon-propamm"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "mtx-addon-kit",
+ "proptest",
+ "solana-account 4.7.0",
+ "solana-instruction 3.5.1",
+ "solana-pubkey 4.3.0",
+ "solana-rpc-client-api",
+ "solana-transaction 4.3.0",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "mtx-addon-pumpswap"
+version = "0.1.0"
+dependencies = [
+ "mtx-addon-kit",
+ "solana-instruction 3.5.1",
+ "solana-pubkey 4.3.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mtx-addon-pyth"
+version = "0.1.0"
+dependencies = [
+ "mtx-addon-kit",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "solana-account 4.7.0",
+ "solana-program-pack 3.1.0",
+ "solana-pubkey 4.3.0",
+ "spl-token-interface 3.0.0",
+ "tokio",
+]
+
+[[package]]
+name = "mtx-addon-raydium"
+version = "0.1.0"
+dependencies = [
+ "mtx-addon-kit",
+ "solana-instruction 3.5.1",
+ "solana-pubkey 4.3.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "mtx-bot-actors-smoke"
 version = "0.1.0"
 dependencies = [
@@ -5818,18 +6014,17 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
- "mtx-kit-core",
- "mtx-kit-kamino",
- "mtx-kit-meteora",
- "mtx-kit-openbook",
- "mtx-kit-orca",
- "mtx-kit-phoenix",
- "mtx-kit-pools",
- "mtx-kit-propamm",
- "mtx-kit-pumpswap",
- "mtx-kit-pyth",
- "mtx-kit-raydium",
- "mtx-kit-solana",
+ "mtx-addon-kamino",
+ "mtx-addon-kit",
+ "mtx-addon-meteora",
+ "mtx-addon-openbook",
+ "mtx-addon-orca",
+ "mtx-addon-phoenix",
+ "mtx-addon-pools",
+ "mtx-addon-propamm",
+ "mtx-addon-pumpswap",
+ "mtx-addon-pyth",
+ "mtx-addon-raydium",
  "serde",
  "serde_json",
  "solana-commitment-config",
@@ -5842,225 +6037,6 @@ dependencies = [
  "solana-signer",
  "solana-transaction 4.3.0",
  "tokio",
-]
-
-[[package]]
-name = "mtx-kit-core"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "bs58",
- "candle-core",
- "candle-nn",
- "chrono",
- "mtx-core",
- "proptest",
- "rust_decimal",
- "rust_decimal_macros",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "uuid",
- "wit-bindgen 0.63.0",
-]
-
-[[package]]
-name = "mtx-kit-kamino"
-version = "0.1.0"
-dependencies = [
- "mtx-kit-core",
-]
-
-[[package]]
-name = "mtx-kit-meteora"
-version = "0.1.0"
-dependencies = [
- "mtx-kit-solana",
- "solana-instruction 3.5.1",
- "solana-pubkey 4.3.0",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mtx-kit-openbook"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "chrono",
- "mtx-kit-core",
- "mtx-kit-pyth",
- "mtx-kit-solana",
- "rust_decimal",
- "rust_decimal_macros",
- "solana-account 4.7.0",
- "solana-instruction 3.5.1",
- "solana-keypair",
- "solana-program-pack 3.1.0",
- "solana-pubkey 4.3.0",
- "solana-signer",
- "solana-transaction 4.3.0",
- "spl-token-interface 3.0.0",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "mtx-kit-orca"
-version = "0.1.0"
-dependencies = [
- "mtx-kit-solana",
- "solana-instruction 3.5.1",
- "solana-pubkey 4.3.0",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mtx-kit-phoenix"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "borsh 1.8.1",
- "bytemuck",
- "chrono",
- "flate2",
- "futures 0.3.34",
- "mtx-core",
- "mtx-kit-core",
- "mtx-kit-openbook",
- "mtx-kit-pyth",
- "mtx-kit-solana",
- "phoenix-rise",
- "rust_decimal",
- "rust_decimal_macros",
- "serde",
- "serde_json",
- "solana-account 4.7.0",
- "solana-commitment-config",
- "solana-instruction 3.5.1",
- "solana-keypair",
- "solana-pubkey 4.3.0",
- "solana-rpc-client",
- "solana-rpc-client-api",
- "solana-signer",
- "solana-system-interface 3.3.0",
- "solana-transaction 4.3.0",
- "solana-transaction-status-client-types",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "mtx-kit-pools"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "flate2",
- "mtx-kit-core",
- "mtx-kit-meteora",
- "mtx-kit-orca",
- "mtx-kit-pumpswap",
- "mtx-kit-raydium",
- "mtx-kit-solana",
- "serde_json",
- "solana-pubkey 4.3.0",
-]
-
-[[package]]
-name = "mtx-kit-propamm"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "mtx-kit-solana",
- "proptest",
- "solana-account 4.7.0",
- "solana-instruction 3.5.1",
- "solana-pubkey 4.3.0",
- "solana-rpc-client-api",
- "solana-transaction 4.3.0",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "mtx-kit-pumpswap"
-version = "0.1.0"
-dependencies = [
- "mtx-kit-solana",
- "solana-instruction 3.5.1",
- "solana-pubkey 4.3.0",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mtx-kit-pyth"
-version = "0.1.0"
-dependencies = [
- "mtx-kit-core",
- "mtx-kit-solana",
- "rust_decimal",
- "rust_decimal_macros",
- "solana-account 4.7.0",
- "solana-program-pack 3.1.0",
- "solana-pubkey 4.3.0",
- "spl-token-interface 3.0.0",
- "tokio",
-]
-
-[[package]]
-name = "mtx-kit-raydium"
-version = "0.1.0"
-dependencies = [
- "mtx-kit-solana",
- "solana-instruction 3.5.1",
- "solana-pubkey 4.3.0",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mtx-kit-solana"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "bs58",
- "chrono",
- "mtx-core",
- "mtx-kit-core",
- "reqwest 0.12.28",
- "rust_decimal",
- "rust_decimal_macros",
- "serde",
- "serde_json",
- "solana-account 4.7.0",
- "solana-account-decoder-client-types",
- "solana-address-lookup-table-interface 3.2.0",
- "solana-commitment-config",
- "solana-compute-budget-interface",
- "solana-keypair",
- "solana-message 4.6.0",
- "solana-program-pack 3.1.0",
- "solana-pubkey 4.3.0",
- "solana-rpc-client",
- "solana-rpc-client-api",
- "solana-signer",
- "solana-system-interface 3.3.0",
- "solana-transaction 4.3.0",
- "solana-transaction-status-client-types",
- "spl-associated-token-account-interface",
- "spl-token-2022-interface 3.1.2",
- "spl-token-interface 3.0.0",
- "spl-token-metadata-interface 1.0.1",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "uuid",
- "wincode",
 ]
 
 [[package]]

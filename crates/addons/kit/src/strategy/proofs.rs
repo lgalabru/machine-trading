@@ -16,7 +16,7 @@
 //! for a single line without reaching the solver. Keeping the arithmetic
 //! in small pure functions is what makes it provable.
 //!
-//! Run with `cargo kani -p mtx-kit-core --no-default-features`.
+//! Run with `cargo kani -p mtx-addon-kit --no-default-features`.
 
 use super::{Execution, Fit, Ledger, Side, target_slice};
 

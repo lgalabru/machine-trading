@@ -13,9 +13,11 @@
 //! and the quantity in base lots.
 
 use base64::Engine;
-use mtx_kit_core::core::Side;
-use mtx_kit_pyth::spot::MarketFill;
-use mtx_kit_solana::chain::{ChainError, TransactionSummary};
+use mtx_addon_kit::{
+    core::Side,
+    solana::chain::{ChainError, TransactionSummary},
+};
+use mtx_addon_pyth::spot::MarketFill;
 use rust_decimal::Decimal;
 use solana_pubkey::Pubkey;
 

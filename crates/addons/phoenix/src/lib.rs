@@ -1,4 +1,4 @@
-//! mtx-kit-phoenix: Phoenix, the venue (`specs/venues/phoenix.md`), for the
+//! mtx-addon-phoenix: Phoenix, the venue (`specs/venues/phoenix.md`), for the
 //! mtx kit: two programs, one venue.
 //!
 //! | Program | Markets | Module | Feature |
@@ -7,12 +7,12 @@
 //! | Phoenix v1 | spot order books, one seat per trader per market | `v1` | `phoenix-v1` |
 //!
 //! Both trade through an
-//! [`ExecutionDriver`](mtx_kit_core::core::ExecutionDriver) and name their
+//! [`ExecutionDriver`](mtx_addon_kit::core::ExecutionDriver) and name their
 //! instruments `phoenix:<kind>:<SYMBOL>`, on the same [`VENUE`]:
 //! `phoenix:perp:SOL` is Eternal's, `phoenix:spot:SOL-USDC` is v1's. What an
 //! account holds differs: a perp
-//! [`Position`](mtx_kit_core::core::Position) on Eternal,
-//! [`SpotBalances`](mtx_kit_core::core::SpotBalances) on v1.
+//! [`Position`](mtx_addon_kit::core::Position) on Eternal,
+//! [`SpotBalances`](mtx_addon_kit::core::SpotBalances) on v1.
 //!
 //! Beside the programs:
 //!

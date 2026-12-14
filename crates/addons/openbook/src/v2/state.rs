@@ -9,7 +9,7 @@
 //! (the low 64, bitwise inverted on the bid side, so that earlier orders
 //! sort first at a price).
 
-use mtx_kit_solana::DecodeError;
+use mtx_addon_kit::solana::DecodeError;
 use solana_pubkey::Pubkey;
 
 /// Size of a `Market` account.

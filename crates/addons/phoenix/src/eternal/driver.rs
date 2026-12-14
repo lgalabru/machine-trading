@@ -1,10 +1,12 @@
 //! [`ExecutionDriver`] over Phoenix.
 
-use mtx_kit_core::core::{
-    ExecutionDriver, ExecutionError, ExecutionReport, InstrumentId, Order, OrderBook, OrderId,
-    OrderStatus,
+use mtx_addon_kit::{
+    core::{
+        ExecutionDriver, ExecutionError, ExecutionReport, InstrumentId, Order, OrderBook, OrderId,
+        OrderStatus,
+    },
+    solana::chain::{ChainError, TransactionSigner},
 };
-use mtx_kit_solana::chain::{ChainError, TransactionSigner};
 
 use super::{PhoenixError, PhoenixOrder, PhoenixTrader};
 

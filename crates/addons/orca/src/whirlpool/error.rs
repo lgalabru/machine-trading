@@ -1,4 +1,4 @@
-use mtx_kit_solana::DecodeError;
+use mtx_addon_kit::solana::DecodeError;
 use thiserror::Error;
 
 /// Why a Whirlpool quote has no answer.

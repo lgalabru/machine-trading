@@ -1,4 +1,4 @@
-use mtx_kit_solana::token::{Mint, TOKEN_PROGRAM_ID, TokenAccountInfo};
+use mtx_addon_kit::solana::token::{Mint, TOKEN_PROGRAM_ID, TokenAccountInfo};
 use solana_pubkey::Pubkey;
 
 use super::{

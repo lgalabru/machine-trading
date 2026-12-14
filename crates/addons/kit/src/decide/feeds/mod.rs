@@ -268,9 +268,9 @@ impl<F: Feed> Watch for F {
 /// returned by `watch`, and the [`Watch`] glue.
 ///
 /// ```
-/// use mtx_kit_core::decide::*;
+/// use mtx_addon_kit::decide::*;
 ///
-/// mtx_kit_core::watches! {
+/// mtx_addon_kit::watches! {
 ///     pub struct Inputs, sources InputsSources {
 ///         treasury: TokenBalance,
 ///     }

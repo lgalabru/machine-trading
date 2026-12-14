@@ -9,7 +9,7 @@
 //! program appended after a pool was written read as zero when the account
 //! is shorter, as the program itself treats them.
 
-use mtx_kit_solana::DecodeError;
+use mtx_addon_kit::solana::DecodeError;
 use solana_pubkey::Pubkey;
 
 /// Anchor's account discriminators, `sha256("account:<Name>")[..8]`, from

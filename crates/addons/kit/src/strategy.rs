@@ -1300,7 +1300,7 @@ const DEFAULT_OPTIONS: LineOptions = LineOptions {
 /// route is lines in one group:
 ///
 /// ```
-/// # use mtx_kit_core::{AmountUnit, Orders, Side};
+/// # use mtx_addon_kit::{AmountUnit, Orders, Side};
 /// let mut orders = Orders::new();
 /// // Borrow 10 SOL, sell them for at least 150 USDC each on one pool, buy
 /// // them back on another with the 1,500 USDC at no more than 149.7: at

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use mtx_kit_solana::chain::ChainError;
+use mtx_addon_kit::solana::chain::ChainError;
 
 use crate::eternal::PhoenixError;
 

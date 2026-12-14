@@ -9,9 +9,8 @@
 //! top bit set for a bid), the price in ticks and the base lots filled. The
 //! taker is the header's signer, on the side opposite the maker's.
 
-use mtx_kit_core::core::Side;
-use mtx_kit_pyth::spot::MarketFill;
-use mtx_kit_solana::chain::TransactionSummary;
+use mtx_addon_kit::{core::Side, solana::chain::TransactionSummary};
+use mtx_addon_pyth::spot::MarketFill;
 use rust_decimal::Decimal;
 use solana_pubkey::Pubkey;
 

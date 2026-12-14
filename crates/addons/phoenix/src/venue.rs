@@ -1,7 +1,7 @@
 //! What a strategy reads of Phoenix without the chain (feature `venue`): the
-//! market metadata the session hands it ([`Session::venue`](mtx_kit_core::Session)),
+//! market metadata the session hands it ([`Session::venue`](mtx_addon_kit::Session)),
 //! the conversions between Phoenix's integer units and USD, the accounts a
-//! strategy reads through [`rpc_account`](mtx_kit_core::rpc_account), and
+//! strategy reads through [`rpc_account`](mtx_addon_kit::rpc_account), and
 //! Phoenix's own decoding of them ([`phoenix_rise::accounts`]). It builds
 //! for `wasm32-wasip2`, so a component can use it.
 
@@ -233,7 +233,7 @@ pub fn perp_index(
 pub fn perp_position(
     market: &ExchangeMarketConfig,
     trader_account: &[u8],
-) -> Result<mtx_kit_core::Position, String> {
+) -> Result<mtx_addon_kit::Position, String> {
     use phoenix_rise::accounts::trader::Trader;
     let trader = Trader::try_from_account_bytes(trader_account).map_err(|e| e.to_string())?;
     let position = trader
@@ -259,7 +259,7 @@ pub fn perp_position_live(
     trader: &Pubkey,
     global_trader_index: &[&[u8]],
     active_trader_buffer: &[&[u8]],
-) -> Result<Option<mtx_kit_core::Position>, String> {
+) -> Result<Option<mtx_addon_kit::Position>, String> {
     let traders = ActiveTraders::decode(global_trader_index, active_trader_buffer)?;
     Ok(traders.position(trader, market.asset_id).map(|position| {
         position_of(
@@ -270,7 +270,7 @@ pub fn perp_position_live(
     }))
 }
 
-const FLAT: mtx_kit_core::Position = mtx_kit_core::Position {
+const FLAT: mtx_addon_kit::Position = mtx_addon_kit::Position {
     size: 0.0,
     entry_usd: 0.0,
 };
@@ -279,12 +279,12 @@ fn position_of(
     market: &ExchangeMarketConfig,
     base_lots: i64,
     quote_lots: i64,
-) -> mtx_kit_core::Position {
+) -> mtx_addon_kit::Position {
     if base_lots == 0 {
         return FLAT;
     }
     let quote_lots_per_base_lot = quote_lots.unsigned_abs() / base_lots.unsigned_abs();
-    mtx_kit_core::Position {
+    mtx_addon_kit::Position {
         size: lots_to_base_units(market, base_lots),
         entry_usd: entry_price_to_usd(market, quote_lots_per_base_lot),
     }
@@ -383,7 +383,7 @@ pub fn perp_top_and_position(
     accounts: &PerpBookAccounts<'_>,
     trader: &Pubkey,
     current_slot: u64,
-) -> Result<(TopOfBook, Option<mtx_kit_core::Position>), String> {
+) -> Result<(TopOfBook, Option<mtx_addon_kit::Position>), String> {
     let market = venue.market(symbol)?;
     let traders =
         ActiveTraders::decode(accounts.global_trader_index, accounts.active_trader_buffer)?;

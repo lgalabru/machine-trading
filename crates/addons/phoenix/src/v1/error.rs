@@ -1,5 +1,7 @@
-use mtx_kit_core::core::InstrumentError;
-use mtx_kit_solana::chain::{ChainError, PlanError};
+use mtx_addon_kit::{
+    core::InstrumentError,
+    solana::chain::{ChainError, PlanError},
+};
 use thiserror::Error;
 
 /// Errors from the Phoenix v1 adapter.
@@ -20,8 +22,8 @@ pub enum PhoenixV1Error {
     InvalidOrder(String),
 }
 
-impl From<mtx_kit_solana::DecodeError> for PhoenixV1Error {
-    fn from(err: mtx_kit_solana::DecodeError) -> Self {
+impl From<mtx_addon_kit::solana::DecodeError> for PhoenixV1Error {
+    fn from(err: mtx_addon_kit::solana::DecodeError) -> Self {
         Self::Chain(err.into())
     }
 }

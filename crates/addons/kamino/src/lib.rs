@@ -13,9 +13,9 @@
 //! conversions, so a strategy that values in Kamino's own arithmetic loses
 //! nothing.
 //!
-//! [`Scale::POOL`]: mtx_kit_core::decide::Scale::POOL
+//! [`Scale::POOL`]: mtx_addon_kit::decide::Scale::POOL
 
-use mtx_kit_core::decide::{
+use mtx_addon_kit::decide::{
     Address, Bps, Bytes, ChainAccount, FILTER_BYTES_MAX, FILTERS_MAX, Feed, FeedError, Filter,
     Price, ProgramQuery, Reader, ReserveId, Size, VenueId, VenueKind, Watched, Window,
     units::BPS_MAX,
@@ -606,7 +606,7 @@ fn key(data: &[u8], at: usize) -> Address {
     Address(data[at..at + 32].try_into().expect("32 bytes"))
 }
 
-/// Kamino and Scope accounts for a [`FakeHost`](mtx_kit_core::decide::FakeHost):
+/// Kamino and Scope accounts for a [`FakeHost`](mtx_addon_kit::decide::FakeHost):
 /// what a strategy's tests, and the kit's own, build a lending session
 /// from. Each builder writes only the bytes the watches read.
 pub mod fake {
@@ -781,19 +781,19 @@ pub mod fake {
     /// A session of `venues` with nothing else set: what a watch resolves
     /// its venues against.
     pub fn session(
-        venues: Vec<mtx_kit_core::decide::VenueInfo>,
+        venues: Vec<mtx_addon_kit::decide::VenueInfo>,
         authority: Option<Address>,
-    ) -> mtx_kit_core::decide::Session {
-        mtx_kit_core::decide::Session {
+    ) -> mtx_addon_kit::decide::Session {
+        mtx_addon_kit::decide::Session {
             steps: 1,
             slots_per_step: 1,
             start_slot: 0,
             end_slot: 1,
-            reports: mtx_kit_core::Reports::default(),
-            drawdown_max: mtx_kit_core::decide::Money::MAX,
+            reports: mtx_addon_kit::Reports::default(),
+            drawdown_max: mtx_addon_kit::decide::Money::MAX,
             seed: 0,
             venues,
-            mandate: mtx_kit_core::Mandate::perp("phoenix", "SOL", 1.0, 1.0),
+            mandate: mtx_addon_kit::Mandate::perp("phoenix", "SOL", 1.0, 1.0),
             authority,
             metadata: String::new(),
             vars: Vec::new(),
@@ -808,7 +808,7 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
-    use mtx_kit_core::decide::{FakeHost, Reader, Reading, Scale, Session, VenueInfo};
+    use mtx_addon_kit::decide::{FakeHost, Reader, Reading, Scale, Session, VenueInfo};
 
     use super::{fake::*, *};
 

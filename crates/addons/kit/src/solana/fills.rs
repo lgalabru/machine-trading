@@ -1,6 +1,6 @@
 //! What every order-book venue's meter records: a [`MarketFill`], a match
 //! between any two accounts, and the [`RecordedFill`]s an account's
-//! [`AccountMeter::fills`](mtx_kit_core::core::AccountMeter::fills) returns from it.
+//! [`AccountMeter::fills`](crate::core::AccountMeter::fills) returns from it.
 //!
 //! The same rules hold on every venue:
 //!
@@ -18,10 +18,11 @@
 //!   `FillLog` carries yet (its event-heap fills, the other source it
 //!   reads, carry none).
 
-use mtx_kit_core::core::{Fill, FillId, InstrumentId, OrderId, RecordedFill, Side, VenueId};
 use rust_decimal::Decimal;
 use solana_pubkey::Pubkey;
 use uuid::Uuid;
+
+use crate::core::{Fill, FillId, InstrumentId, OrderId, RecordedFill, Side, VenueId};
 
 /// A match a market recorded, between any two accounts: what an enforcer
 /// counts for the sides and limit-price rules, and what makes a market's

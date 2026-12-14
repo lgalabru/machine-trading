@@ -2,11 +2,11 @@
 //! and the infrastructure probes run to test the host itself, acting on the
 //! host's orders directly, past the sheet's caps, or sending their own
 //! transactions. A strategy doesn't use this: it implements
-//! [`Strategy`](mtx_kit_core::Strategy), whose sheet keeps the mandate, and a
+//! [`Strategy`](mtx_addon_kit::Strategy), whose sheet keeps the mandate, and a
 //! component can only export one of those. The mandate's audit grades a
 //! probe like anything else; that is what a probe past the cap checks.
 
-use mtx_kit_core::{BotResult, Market, Orders, Session};
+use mtx_addon_kit::{BotResult, Market, Orders, Session};
 
 /// A probe of the host: the host's session, market and orders, unconverted.
 pub trait HostProbe {
@@ -24,19 +24,19 @@ pub trait HostProbe {
 
 /// A strategy, run where a probe is expected: a check that plays a reference
 /// strategy beside its probes boxes it as one.
-impl<S: mtx_kit_core::Strategy, U: mtx_kit_core::decide::VenueUnits> HostProbe
-    for mtx_kit_core::decide::Driver<S, U>
+impl<S: mtx_addon_kit::Strategy, U: mtx_addon_kit::decide::VenueUnits> HostProbe
+    for mtx_addon_kit::decide::Driver<S, U>
 {
     fn start(&mut self, session: &Session) -> BotResult {
-        mtx_kit_core::decide::Driver::start(self, session)
+        mtx_addon_kit::decide::Driver::start(self, session)
     }
 
     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        mtx_kit_core::decide::Driver::step(self, market, orders)
+        mtx_addon_kit::decide::Driver::step(self, market, orders)
     }
 
     fn end(&mut self, last: Option<&Market>) {
-        mtx_kit_core::decide::Driver::end(self, last)
+        mtx_addon_kit::decide::Driver::end(self, last)
     }
 }
 

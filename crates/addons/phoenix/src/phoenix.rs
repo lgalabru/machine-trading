@@ -56,7 +56,7 @@ impl Phoenix {
         Ok(self.exchange.market_config(symbol)?)
     }
 
-    /// The market as an [`Instrument`](mtx_kit_core::core::Instrument), with exact `Decimal` conversions.
+    /// The market as an [`Instrument`](mtx_addon_kit::core::Instrument), with exact `Decimal` conversions.
     pub fn exact_market(&self, symbol: &str) -> Result<PhoenixMarket> {
         Ok(self.exchange.market(symbol)?)
     }

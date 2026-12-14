@@ -48,10 +48,12 @@
 
 use std::collections::HashSet;
 
-use mtx_kit_core::core::{InstrumentId, MeterError, RecordedFill, Side};
-use mtx_kit_solana::{
-    chain::TransactionSummary,
-    fills::{MarketFill, recorded_for},
+use mtx_addon_kit::{
+    core::{InstrumentId, MeterError, RecordedFill, Side},
+    solana::{
+        chain::TransactionSummary,
+        fills::{MarketFill, recorded_for},
+    },
 };
 use phoenix_rise::{
     events::{

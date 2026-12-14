@@ -1,4 +1,4 @@
-use mtx_kit_solana::wide::U256;
+use mtx_addon_kit::solana::wide::U256;
 
 use super::{
     Error, Pool,

@@ -1,5 +1,5 @@
 //! Instruction encoding from the pinned SwapCtx/SwapParameters2 ABI.
-use mtx_kit_solana::token::associated_token_address;
+use mtx_addon_kit::solana::token::associated_token_address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
@@ -74,7 +74,7 @@ pub fn create_token_accounts(
     snapshot: &Snapshot,
 ) -> [Instruction; 2] {
     std::array::from_fn(|i| {
-        mtx_kit_solana::chain::token::create_ata_idempotent_for(
+        mtx_addon_kit::solana::chain::token::create_ata_idempotent_for(
             &payer,
             &wallet,
             &snapshot.pool.mints[i],

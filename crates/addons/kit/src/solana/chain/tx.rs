@@ -30,7 +30,7 @@ use solana_transaction::{
     Hash, Instruction, Message, Signature, Transaction, versioned::VersionedTransaction,
 };
 
-use crate::chain::{
+use crate::solana::chain::{
     client::{ChainClient, SimulationOutcome, TransactionSummary},
     error::{ChainError, PlanError, SignerError},
     signer::{TransactionSigner, is_fully_signed},
@@ -353,7 +353,7 @@ pub fn pack(
 
 /// [`pack`] into v0 transactions whose accounts may come from `tables`
 /// (legacy ones if `tables` is empty). Read the tables with
-/// [`lookup_table`](crate::chain::lookup::lookup_table).
+/// [`lookup_table`](crate::solana::chain::lookup::lookup_table).
 pub fn pack_with_lookup_tables(
     payer: &Pubkey,
     groups: &[InstructionGroup],
@@ -744,7 +744,7 @@ mod tests {
     use solana_transaction::TransactionError;
 
     use super::*;
-    use crate::chain::mock::MockChainClient;
+    use crate::solana::chain::mock::MockChainClient;
 
     fn transfer(from: &Pubkey) -> Instruction {
         system_instruction::transfer(from, &Pubkey::new_unique(), 1)

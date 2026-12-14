@@ -32,24 +32,23 @@
 //!  mtx-kit           this facade: one dependency line, every path, every feature
 //!     │
 //!  protocols         one crate each, behind its features:
-//!     │              mtx-kit-phoenix   Phoenix Eternal and v1, the Phoenix watches,
+//!     │              mtx-addon-phoenix   Phoenix Eternal and v1, the Phoenix watches,
 //!     │                                a perp's units from the metadata, the process runner
-//!     │              mtx-kit-orca · -raydium · -meteora · -pumpswap   pools, exact quotes
-//!     │              mtx-kit-openbook  OpenBook v2 spot books
-//!     │              mtx-kit-pyth      price feeds, spot holdings valued at them
-//!     │              mtx-kit-propamm   proprietary market makers, read only
-//!     │              mtx-kit-kamino    the Kamino reserve, market and obligation watches
-//!     │              mtx-kit-pools     the pool watch, over the AMM crates
+//!     │              mtx-addon-orca · -raydium · -meteora · -pumpswap   pools, exact quotes
+//!     │              mtx-addon-openbook  OpenBook v2 spot books
+//!     │              mtx-addon-pyth      price feeds, spot holdings valued at them
+//!     │              mtx-addon-propamm   proprietary market makers, read only
+//!     │              mtx-addon-kamino    the Kamino reserve, market and obligation watches
+//!     │              mtx-addon-pools     the pool watch, over the AMM crates
 //!     ▼
-//!  mtx-kit-solana    tokens and the decoders' shared pieces; with `chain`:
-//!     │              ChainClient · TransactionSigner · InstructionGroup → pack →
-//!     │              preview → execute (simulate before every signature) · lending
-//!     ▼
-//!  mtx-kit-core      the strategy interface (Strategy, Driver, Session, Intents,
+//!  mtx-addon-kit      the strategy interface (Strategy, Driver, Session, Intents,
 //!                    the general watches), the trading model (Asset · Instrument ·
 //!                    Order · OrderBook · Fill · Position · RiskLimits · SimulatedExecution),
-//!                    models, proofs and the component. No protocol, no chain:
-//!                    builds for wasm32-wasip2.
+//!                    models, proofs and the component; with `solana`, tokens and
+//!                    the decoders' shared pieces, and with `chain`, ChainClient ·
+//!                    TransactionSigner · InstructionGroup → pack → preview →
+//!                    execute (simulate before every signature) · lending. No
+//!                    protocol; without `chain`, builds for wasm32-wasip2.
 //! ```
 //!
 //! The core knows no venue. Where it needs one, a trait stands in: a
@@ -84,26 +83,26 @@
 //!
 //! | Feature | Crate | Adds |
 //! |---------|-------|------|
-//! | `phoenix` (default) | `mtx-kit-phoenix` | [`protocols::phoenix`]: Phoenix Eternal perpetuals; and the bot plumbing on them ([`run`](mod@run), [`Trader`]) |
-//! | `venue` | `mtx-kit-phoenix` | [`venue`]: Phoenix's metadata and conversions, and its traders watch, for `wasm32-wasip2` |
-//! | `phoenix-v1` | `mtx-kit-phoenix` | [`protocols::phoenix::v1`]: Phoenix v1 spot order books |
-//! | `phoenix-v1-venue` | `mtx-kit-phoenix` | Phoenix v1's decoding, conversions and instructions alone, for `wasm32-wasip2` |
-//! | `openbook-v2` | `mtx-kit-openbook` | [`protocols::openbook::v2`]: OpenBook v2 spot order books |
-//! | `openbook-v2-venue` | `mtx-kit-openbook` | OpenBook v2's decoding, conversions and instructions alone, for `wasm32-wasip2` |
-//! | `orca-whirlpool`, `-venue` | `mtx-kit-orca`, `mtx-kit-pools` | [`protocols::orca::whirlpool`]: Orca Whirlpool pools, exact quotes and `swap_v2`; the pool watch |
-//! | `raydium-clmm`, `-venue` | `mtx-kit-raydium`, `mtx-kit-pools` | [`protocols::raydium::clmm`]: Raydium CLMM pools, exact quotes and `swap_v2`; the pool watch |
-//! | `meteora-damm-v2`, `meteora-dlmm`, `-venue` | `mtx-kit-meteora`, `mtx-kit-pools` | [`protocols::meteora`]: Meteora DAMM v2 and DLMM; the pool watch |
-//! | `pumpswap`, `-venue` | `mtx-kit-pumpswap`, `mtx-kit-pools` | [`protocols::pumpswap`]: PumpSwap pools; the pool watch |
-//! | `propamm`, `-venue` | `mtx-kit-propamm` | [`protocols::propamm`]: BisonFi and HumidiFi observations |
-//! | `pyth` | `mtx-kit-pyth` | [`protocols::pyth`]: Pyth push-oracle price feeds |
-//! | `chain` | `mtx-kit-solana` | [`chain`], [`lending`] and [`token`]: the RPC and transaction layer |
-//! | `spot-venue` | `mtx-kit-solana` | [`token`] and [`protocols::NamedMarket`] without the chain |
-//! | `host-probe` | `mtx-kit-phoenix` | [`probe`] and `run_probe`: probes of the host, not strategies |
-//! | `test-util` | `mtx-kit-solana` | [`chain::mock::MockChainClient`] for downstream tests |
-//! | `component` | `mtx-kit-core` | [`component`] and [`export!`]: the WIT world `mtx:strategy`, for `wasm32-wasip2` |
-//! | `candle` | `mtx-kit-core` | [`candle`], [`candle_nn`] and [`nn`]: small neural networks from embedded weights, for `wasm32-wasip2` too |
+//! | `phoenix` (default) | `mtx-addon-phoenix` | [`protocols::phoenix`]: Phoenix Eternal perpetuals; and the bot plumbing on them ([`run`](mod@run), [`Trader`]) |
+//! | `venue` | `mtx-addon-phoenix` | [`venue`]: Phoenix's metadata and conversions, and its traders watch, for `wasm32-wasip2` |
+//! | `phoenix-v1` | `mtx-addon-phoenix` | [`protocols::phoenix::v1`]: Phoenix v1 spot order books |
+//! | `phoenix-v1-venue` | `mtx-addon-phoenix` | Phoenix v1's decoding, conversions and instructions alone, for `wasm32-wasip2` |
+//! | `openbook-v2` | `mtx-addon-openbook` | [`protocols::openbook::v2`]: OpenBook v2 spot order books |
+//! | `openbook-v2-venue` | `mtx-addon-openbook` | OpenBook v2's decoding, conversions and instructions alone, for `wasm32-wasip2` |
+//! | `orca-whirlpool`, `-venue` | `mtx-addon-orca`, `mtx-addon-pools` | [`protocols::orca::whirlpool`]: Orca Whirlpool pools, exact quotes and `swap_v2`; the pool watch |
+//! | `raydium-clmm`, `-venue` | `mtx-addon-raydium`, `mtx-addon-pools` | [`protocols::raydium::clmm`]: Raydium CLMM pools, exact quotes and `swap_v2`; the pool watch |
+//! | `meteora-damm-v2`, `meteora-dlmm`, `-venue` | `mtx-addon-meteora`, `mtx-addon-pools` | [`protocols::meteora`]: Meteora DAMM v2 and DLMM; the pool watch |
+//! | `pumpswap`, `-venue` | `mtx-addon-pumpswap`, `mtx-addon-pools` | [`protocols::pumpswap`]: PumpSwap pools; the pool watch |
+//! | `propamm`, `-venue` | `mtx-addon-propamm` | [`protocols::propamm`]: BisonFi and HumidiFi observations |
+//! | `pyth` | `mtx-addon-pyth` | [`protocols::pyth`]: Pyth push-oracle price feeds |
+//! | `chain` | `mtx-addon-kit` (`chain`) | [`chain`], [`lending`] and [`token`]: the RPC and transaction layer |
+//! | `spot-venue` | `mtx-addon-kit` (`solana`) | [`token`] and [`protocols::NamedMarket`] without the chain |
+//! | `host-probe` | `mtx-addon-phoenix` | [`probe`] and `run_probe`: probes of the host, not strategies |
+//! | `test-util` | `mtx-addon-kit` (`test-util`) | [`chain::mock::MockChainClient`] for downstream tests |
+//! | `component` | `mtx-addon-kit` | [`component`] and [`export!`]: the WIT world `mtx:strategy`, for `wasm32-wasip2` |
+//! | `candle` | `mtx-addon-kit` | [`candle`], [`candle_nn`] and [`nn`]: small neural networks from embedded weights, for `wasm32-wasip2` too |
 //!
-//! Without features the kit is `mtx-kit-core`, the Kamino watches
+//! Without features the kit is `mtx-addon-kit`, the Kamino watches
 //! ([`decide::watch::lending`]) and a Phoenix perp's units from the
 //! session's metadata, which every session needs.
 //!
@@ -116,28 +115,28 @@
 
 // The minimal kit: the strategy interface, the trading model, models and
 // proofs. Its modules and items are this crate's, at the same paths.
-pub use mtx_kit_core::*;
 #[cfg(feature = "chain")]
-pub use mtx_kit_solana::chain;
+pub use mtx_addon_kit::solana::chain;
+pub use mtx_addon_kit::*;
 pub mod decide;
 /// The strategy interface ([`decide::Strategy`]), and how the hosts drive
 /// one through a session.
 pub use decide::{Driver, Strategy, step_offline};
-#[cfg(feature = "host-probe")]
-pub use mtx_kit_phoenix::probe;
-#[cfg(feature = "phoenix")]
-pub use mtx_kit_phoenix::run;
-#[cfg(feature = "venue")]
-pub use mtx_kit_phoenix::venue;
 #[cfg(feature = "chain")]
-pub use mtx_kit_solana::lending;
+pub use mtx_addon_kit::solana::lending;
+#[cfg(feature = "host-probe")]
+pub use mtx_addon_phoenix::probe;
+#[cfg(feature = "phoenix")]
+pub use mtx_addon_phoenix::run;
+#[cfg(feature = "venue")]
+pub use mtx_addon_phoenix::venue;
 #[cfg(any(feature = "chain", feature = "spot-venue"))]
 pub mod protocols;
 #[cfg(feature = "phoenix")]
 pub use bot::*;
-pub use mtx_kit_phoenix::phoenix_market_address;
 #[cfg(any(feature = "chain", feature = "spot-venue"))]
-pub use mtx_kit_solana::token;
+pub use mtx_addon_kit::solana::token;
+pub use mtx_addon_phoenix::phoenix_market_address;
 /// The Solana types the kit's signatures use, so callers need not pin
 /// matching versions of the Solana crates themselves.
 #[cfg(any(feature = "chain", feature = "venue", feature = "spot-venue"))]
@@ -157,11 +156,12 @@ macro_rules! export {
 }
 
 #[doc(hidden)]
-pub use mtx_kit_core as __core;
+pub use mtx_addon_kit as __core;
 
 #[cfg(feature = "phoenix")]
 mod bot {
-    pub use mtx_kit_phoenix::{
+    pub use mtx_addon_kit::solana::tx::{rpc_client, rpc_client_with_timeout};
+    pub use mtx_addon_phoenix::{
         BotEnv, Error, Phoenix, QUOTE_LOTS_PER_USD, Result, Sent, Top, Trader,
         eternal::{
             PhoenixDriver, PhoenixExchange, PhoenixMarket, PhoenixOrder, PhoenixTrader,
@@ -170,8 +170,7 @@ mod bot {
         load_exchange, phoenix_side, send, sheet_side,
     };
     #[cfg(feature = "host-probe")]
-    pub use mtx_kit_phoenix::{HostProbe, run_probe};
-    pub use mtx_kit_solana::tx::{rpc_client, rpc_client_with_timeout};
+    pub use mtx_addon_phoenix::{HostProbe, run_probe};
     pub use solana_keypair::Keypair;
     pub use solana_rpc_client::rpc_client::RpcClient;
     pub use solana_signer::Signer;

@@ -15,8 +15,8 @@
 //! data bytes 8..16 and 16..24, as for the concentrated-liquidity swaps.
 
 #[cfg(feature = "chain")]
-use mtx_kit_solana::chain::token::create_ata_idempotent_for;
-use mtx_kit_solana::token::associated_token_address;
+use mtx_addon_kit::solana::chain::token::create_ata_idempotent_for;
+use mtx_addon_kit::solana::token::associated_token_address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
@@ -176,7 +176,7 @@ pub fn create_token_accounts(
 
 #[cfg(test)]
 mod tests {
-    use mtx_kit_solana::token::TOKEN_PROGRAM_ID;
+    use mtx_addon_kit::solana::token::TOKEN_PROGRAM_ID;
 
     use super::*;
 

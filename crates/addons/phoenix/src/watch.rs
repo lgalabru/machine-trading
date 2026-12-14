@@ -1,14 +1,14 @@
 //! Watches on Phoenix: a perp market's recent traders and how big they are
 //! ([`PhoenixTraders`]), and a spot book in exact units ([`SpotBook`]). Each
 //! is a feed whose source is the market's typed id (a perp's
-//! [`PerpId`](mtx_kit_core::decide::PerpId), a book's
-//! [`BookId`](mtx_kit_core::decide::BookId)): the kit reads the accounts and
+//! [`PerpId`](mtx_addon_kit::decide::PerpId), a book's
+//! [`BookId`](mtx_addon_kit::decide::BookId)): the kit reads the accounts and
 //! transactions it needs, and the strategy reads a plain value.
 //!
 //! ```
 //! # #[cfg(feature = "venue")] {
-//! use mtx_kit_core::prelude::*;
-//! use mtx_kit_phoenix::watch::PhoenixTraders;
+//! use mtx_addon_kit::prelude::*;
+//! use mtx_addon_phoenix::watch::PhoenixTraders;
 //!
 //! // Watch the SOL perp's recent traders.
 //! #[derive(Clone, Copy, Default)]
@@ -49,10 +49,10 @@ pub use traders::{
     all(feature = "phoenix-v1-venue", feature = "openbook-v2-venue")
 ))]
 fn venue_address_and_symbol(
-    reader: &mtx_kit_core::decide::Reader<'_>,
-    venue: mtx_kit_core::decide::VenueId,
-) -> Result<(mtx_kit_core::decide::Address, String), mtx_kit_core::decide::FeedError> {
-    use mtx_kit_core::decide::FeedError;
+    reader: &mtx_addon_kit::decide::Reader<'_>,
+    venue: mtx_addon_kit::decide::VenueId,
+) -> Result<(mtx_addon_kit::decide::Address, String), mtx_addon_kit::decide::FeedError> {
+    use mtx_addon_kit::decide::FeedError;
     let info = reader
         .session()
         .venues
@@ -67,7 +67,7 @@ fn venue_address_and_symbol(
 
 #[cfg(feature = "venue")]
 mod traders {
-    use mtx_kit_core::decide::{
+    use mtx_addon_kit::decide::{
         Address, Feed, FeedError, PerpId, Position, Price, Reader, TransactionInfo, Window,
     };
     use phoenix_rise::accounts::trader::Trader;
@@ -398,9 +398,9 @@ mod traders {
         source: PositionSource,
     ) -> TraderPosition {
         let size = Position::new(base_lots).unwrap_or(if base_lots < 0 {
-            Position::short(mtx_kit_core::decide::Size::MAX)
+            Position::short(mtx_addon_kit::decide::Size::MAX)
         } else {
-            Position::long(mtx_kit_core::decide::Size::MAX)
+            Position::long(mtx_addon_kit::decide::Size::MAX)
         });
         let entry = (base_lots != 0 && tick_size > 0).then(|| {
             let per_lot = quote_lots.unsigned_abs() / base_lots.unsigned_abs();
@@ -432,14 +432,14 @@ mod traders {
 
 #[cfg(all(feature = "phoenix-v1-venue", feature = "openbook-v2-venue"))]
 mod spot {
-    use mtx_kit_core::{
+    use mtx_addon_kit::{
         core::{OrderBook, PriceLevel},
         decide::{
             Address, BookId, ChainClock, Decode, Feed, FeedError, Level, Price, Reader, Rounding,
             Scale, Size, Window,
         },
     };
-    use mtx_kit_openbook::v2::{
+    use mtx_addon_openbook::v2::{
         self as openbook, MarketAccount, OpenBookV2Market, book_side_orders,
     };
     use rust_decimal::prelude::ToPrimitive;
@@ -611,11 +611,11 @@ mod spot {
 ))]
 fn test_session(
     name: &str,
-    kind: mtx_kit_core::InterfaceKind,
+    kind: mtx_addon_kit::InterfaceKind,
     address: &str,
     metadata: String,
-) -> mtx_kit_core::decide::Session {
-    let host = mtx_kit_core::Session {
+) -> mtx_addon_kit::decide::Session {
+    let host = mtx_addon_kit::Session {
         steps: 10,
         slots_per_step: 1,
         start_slot: 0,
@@ -625,21 +625,21 @@ fn test_session(
         start_oracle: 100.0,
         cap: 10.0,
         max_drawdown: 50.0,
-        mandate: mtx_kit_core::Mandate::perp("phoenix", "SOL", 10.0, 50.0),
+        mandate: mtx_addon_kit::Mandate::perp("phoenix", "SOL", 10.0, 50.0),
         venue: metadata,
         authority: String::new(),
         vars: Vec::new(),
         seed: 0,
-        venues: vec![mtx_kit_core::VenueInfo {
+        venues: vec![mtx_addon_kit::VenueInfo {
             id: name.into(),
             kind,
             address: Some(address.into()),
             tradable: true,
         }],
-        reports: mtx_kit_core::Reports::default(),
+        reports: mtx_addon_kit::Reports::default(),
         applies_tx_options: false,
     };
-    mtx_kit_core::decide::exact_session::<crate::PhoenixUnits>(&host, None)
+    mtx_addon_kit::decide::exact_session::<crate::PhoenixUnits>(&host, None)
         .expect("a session the edge reads")
 }
 
@@ -647,7 +647,7 @@ fn test_session(
 mod traders_tests {
     use std::{io::Read, path::PathBuf};
 
-    use mtx_kit_core::decide::{
+    use mtx_addon_kit::decide::{
         Address, ChainAccount, FakeHost, Feed, FeedError, PerpId, Reader, Signature, SignatureInfo,
         TransactionInfo, VenueId, Window,
     };
@@ -798,7 +798,7 @@ mod traders_tests {
         }
         let session = test_session(
             "phoenix:perp:SOL",
-            mtx_kit_core::InterfaceKind::Perp,
+            mtx_addon_kit::InterfaceKind::Perp,
             &sample.market,
             sample.metadata.clone(),
         );
@@ -877,7 +877,7 @@ mod traders_tests {
         let mut host = FakeHost::default();
         let session = test_session(
             "phoenix:perp:SOL",
-            mtx_kit_core::InterfaceKind::Perp,
+            mtx_addon_kit::InterfaceKind::Perp,
             &sample.market,
             sample.metadata.clone(),
         );
@@ -888,7 +888,7 @@ mod traders_tests {
         assert_eq!(missing, Err(FeedError::Missing));
         let unknown = test_session(
             "phoenix:perp:NOPE",
-            mtx_kit_core::InterfaceKind::Perp,
+            mtx_addon_kit::InterfaceKind::Perp,
             &sample.market,
             sample.metadata,
         );
@@ -921,10 +921,10 @@ mod traders_tests {
 
 #[cfg(all(test, feature = "phoenix-v1-venue", feature = "openbook-v2-venue"))]
 mod spot_tests {
-    use mtx_kit_core::decide::{
+    use mtx_addon_kit::decide::{
         Address, BookId, ChainAccount, FakeHost, Feed, FeedError, Reader, VenueId,
     };
-    use mtx_kit_openbook::v2 as openbook;
+    use mtx_addon_openbook::v2 as openbook;
     use solana_pubkey::Pubkey;
 
     use super::*;
@@ -947,7 +947,7 @@ mod spot_tests {
     fn read(host: &mut FakeHost, name: &str) -> Result<SpotBook, FeedError> {
         let session = test_session(
             name,
-            mtx_kit_core::InterfaceKind::Spot,
+            mtx_addon_kit::InterfaceKind::Spot,
             &MARKET.to_string(),
             String::new(),
         );
@@ -1029,7 +1029,7 @@ mod spot_tests {
     fn read_at(host: &mut FakeHost, name: &str, slot: u64) -> Result<SpotBook, FeedError> {
         let session = test_session(
             name,
-            mtx_kit_core::InterfaceKind::Spot,
+            mtx_addon_kit::InterfaceKind::Spot,
             &MARKET.to_string(),
             String::new(),
         );

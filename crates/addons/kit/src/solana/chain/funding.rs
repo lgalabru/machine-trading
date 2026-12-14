@@ -11,7 +11,7 @@ use solana_rpc_client_api::config::RpcAccountInfoConfig;
 use thiserror::Error;
 
 use super::{ChainError, RpcChainClient, client::ui_to_account, token};
-use crate::token::{
+use crate::solana::token::{
     ACCOUNT_LEN, MINT_LEN, Mint, SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID, TokenAccountInfo,
 };
 
@@ -498,7 +498,7 @@ mod tests {
             );
         }
         let mut mint = mint_account();
-        mint.owner = crate::token::TOKEN_2022_PROGRAM_ID;
+        mint.owner = crate::solana::token::TOKEN_2022_PROGRAM_ID;
         assert!(assess(&req, 42, &[native(150), Some(mint), Some(valid)], 100, 200).is_err());
         assert!(
             assess(

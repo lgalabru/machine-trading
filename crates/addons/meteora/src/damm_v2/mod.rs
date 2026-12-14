@@ -7,7 +7,7 @@
 //! observation's epoch on the input and the output, and a plan's minimum is
 //! set on what the trader receives, which is what the program checks.
 //! Exact output on a charging mint, the extensions
-//! [`mtx_kit_solana::token::Mint::swap_refusal`] names and unknown extensions fail
+//! [`mtx_addon_kit::solana::token::Mint::swap_refusal`] names and unknown extensions fail
 //! closed. No referral.
 //! Use a coherent bank snapshot, validate it, then build a bounded plan.
 //! Execute through the existing chain simulation/signing/confirmation path.

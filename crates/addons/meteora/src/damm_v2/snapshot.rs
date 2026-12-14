@@ -1,4 +1,4 @@
-use mtx_kit_solana::token::{
+use mtx_addon_kit::solana::token::{
     self, Extension, Mint, TokenAccountInfo, TransferFeeConfig, Transfers,
 };
 use solana_instruction::Instruction;

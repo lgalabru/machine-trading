@@ -1,6 +1,6 @@
 //! Blocking RPC clients, for callers without an async runtime at hand (the
 //! grader's chain setup, a bot's own sends): the chain layer's
-//! [`ChainClient`](crate::chain::ChainClient) is the async one.
+//! [`ChainClient`](crate::solana::chain::ChainClient) is the async one.
 
 use solana_commitment_config::CommitmentConfig;
 use solana_rpc_client::rpc_client::RpcClient;

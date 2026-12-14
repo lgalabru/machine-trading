@@ -15,7 +15,7 @@ tasks := "bench/tasks"
 # The SDK's crates: the mtx-kit facade and its crates in crates/addons,
 # each checked with every feature (the workspace builds them with the
 # features their users ask for).
-kit_packages := "-p mtx-kit -p mtx-kit-core -p mtx-kit-solana -p mtx-kit-phoenix -p mtx-kit-kamino -p mtx-kit-pools -p mtx-kit-orca -p mtx-kit-raydium -p mtx-kit-meteora -p mtx-kit-pumpswap -p mtx-kit-openbook -p mtx-kit-pyth -p mtx-kit-propamm"
+kit_packages := "-p mtx-kit -p mtx-addon-kit -p mtx-addon-phoenix -p mtx-addon-kamino -p mtx-addon-pools -p mtx-addon-orca -p mtx-addon-raydium -p mtx-addon-meteora -p mtx-addon-pumpswap -p mtx-addon-openbook -p mtx-addon-pyth -p mtx-addon-propamm"
 # The harness versions `just bench` runs, pinned so results compare. Every
 # model runs in Hermes (NousResearch/hermes-agent): one harness for every
 # provider, so no model is helped or hurt by its harness. `native:<model>`
@@ -46,12 +46,12 @@ test:
 # Funding tools are usable without a strategy runner or protocol venue feature.
 kit-chain-check:
     cargo clippy -p mtx-kit --no-default-features --features chain --all-targets -- -D warnings
-    cargo test -p mtx-kit-solana --features chain --lib chain::
+    cargo test -p mtx-addon-kit --features chain --lib solana::chain::
 
 # Shared risk accounting, transport failure paths, and strict runtime checks.
 risk-check:
     cargo test -p mtx-core
-    cargo test -p mtx-kit-solana --features chain --lib chain::
+    cargo test -p mtx-addon-kit --features chain --lib solana::chain::
     cargo test -p mtx-runtime --features live --lib
     cargo clippy -p mtx-runtime --features live --all-targets -- -D warnings
 

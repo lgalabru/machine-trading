@@ -6,7 +6,7 @@
 //! borrowing what it keeps and skipping the rest, which a component pays for
 //! in fuel.
 
-use mtx_kit_core::decide::{EdgeError, Scale, VenueUnits};
+use mtx_addon_kit::decide::{EdgeError, Scale, VenueUnits};
 use serde::Deserialize;
 
 /// Phoenix settles in USDC, whose smallest unit is a micro-USD.
@@ -15,7 +15,7 @@ const MICRO_USD_PER_USD: f64 = 1_000_000.0;
 /// A Phoenix perp's units from the session's metadata (Phoenix's
 /// `/exchange` response): what `mtx_kit::Driver` and `mtx_kit::export!`
 /// read a perp's units with, as the core's
-/// [`Driver`](mtx_kit_core::decide::Driver)'s [`VenueUnits`]. Metadata that
+/// [`Driver`](mtx_addon_kit::decide::Driver)'s [`VenueUnits`]. Metadata that
 /// isn't Phoenix's names none.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PhoenixUnits;
@@ -56,7 +56,7 @@ fn scale_of(market: &Market<'_>) -> Result<Scale, EdgeError> {
 }
 
 /// The market account of `symbol` in Phoenix's `/exchange` metadata
-/// ([`Session::venue`](mtx_kit_core::Session::venue)), if it names one.
+/// ([`Session::venue`](mtx_addon_kit::Session::venue)), if it names one.
 pub fn phoenix_market_address(exchange: &str, symbol: &str) -> Option<String> {
     let exchange: serde_json::Value = serde_json::from_str(exchange).ok()?;
     exchange["markets"]

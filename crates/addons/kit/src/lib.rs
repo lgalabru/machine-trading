@@ -1,4 +1,4 @@
-//! mtx-kit-core: what every mtx strategy needs, and nothing that talks to a
+//! mtx-addon-kit: what every mtx strategy needs, and nothing that talks to a
 //! protocol or a node.
 //!
 //! - [`decide`]: the strategy interface. A [`Strategy`] watches the venues
@@ -41,6 +41,8 @@ pub mod making;
 pub mod nn;
 pub mod prove;
 pub mod raw;
+#[cfg(feature = "solana")]
+pub mod solana;
 mod strategy;
 pub mod trees;
 pub mod verify;
@@ -84,7 +86,7 @@ pub use strategy::{
     resting_after, rpc, rpc_account, rpc_account_snapshot, rpc_accounts, venue_views,
 };
 
-/// What a strategy needs: `use mtx_kit_core::prelude::*;`.
+/// What a strategy needs: `use mtx_addon_kit::prelude::*;`.
 pub mod prelude {
     pub use crate::{decide::*, log, watches};
 }

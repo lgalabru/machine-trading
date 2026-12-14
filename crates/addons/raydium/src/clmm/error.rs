@@ -1,4 +1,4 @@
-use mtx_kit_solana::DecodeError;
+use mtx_addon_kit::solana::DecodeError;
 use thiserror::Error;
 
 /// Why a Raydium CLMM quote failed: each variant is a way the program's

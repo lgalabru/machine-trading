@@ -1,8 +1,8 @@
 //! A blocking send for the bot plumbing: it reports the bot's own
 //! [`Error`], so it lives beside it, with Phoenix's compute limit. The
-//! blocking RPC clients are the chain layer's (`mtx_kit_solana::tx`).
+//! blocking RPC clients are the chain layer's (`mtx_addon_kit::solana::tx`).
 
-use mtx_kit_solana::chain::{InstructionGroup, TransactionPlan};
+use mtx_addon_kit::solana::chain::{InstructionGroup, TransactionPlan};
 use solana_keypair::Keypair;
 use solana_rpc_client::rpc_client::RpcClient;
 use solana_signer::Signer;
@@ -15,7 +15,7 @@ use crate::{Error, Result, eternal::COMPUTE_UNIT_LIMIT};
 /// limit, on the blocking RPC client.
 ///
 /// The transaction is built by the chain layer's [`TransactionPlan`]; this is the
-/// blocking counterpart of [`mtx_kit_solana::chain::execute`], for callers without an
+/// blocking counterpart of [`mtx_addon_kit::solana::chain::execute`], for callers without an
 /// async runtime at hand (the grader's chain setup, [`Trader::cancel_all`](crate::Trader::cancel_all)).
 pub fn send(
     rpc: &RpcClient,

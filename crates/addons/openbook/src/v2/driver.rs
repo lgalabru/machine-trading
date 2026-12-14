@@ -1,10 +1,12 @@
 //! [`ExecutionDriver`] over OpenBook v2.
 
-use mtx_kit_core::core::{
-    ExecutionDriver, ExecutionError, ExecutionReport, InstrumentId, Order, OrderBook, OrderId,
-    OrderStatus, OrderType, TimeInForce,
+use mtx_addon_kit::{
+    core::{
+        ExecutionDriver, ExecutionError, ExecutionReport, InstrumentId, Order, OrderBook, OrderId,
+        OrderStatus, OrderType, TimeInForce,
+    },
+    solana::chain::{ChainError, TransactionSigner},
 };
-use mtx_kit_solana::chain::{ChainError, TransactionSigner};
 
 use super::{OpenBookV2Error, OpenBookV2Order, OpenBookV2Trader};
 
@@ -125,7 +127,7 @@ impl<S: TransactionSigner> ExecutionDriver for OpenBookV2Driver<S> {
 
 #[cfg(test)]
 mod tests {
-    use mtx_kit_core::core::{Side, VenueId};
+    use mtx_addon_kit::core::{Side, VenueId};
     use rust_decimal_macros::dec;
 
     use super::*;

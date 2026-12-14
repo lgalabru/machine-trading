@@ -4,16 +4,18 @@
 //! Hawkeye, Phoenix's read-only view program, and turns orders into
 //! [`ExecutionPlan`]s. It never holds a key: the methods that send take a
 //! [`TransactionSigner`], and every transaction is simulated right before it
-//! is signed ([`chain::execute`](mtx_kit_solana::chain::execute)).
+//! is signed ([`chain::execute`](mtx_addon_kit::solana::chain::execute)).
 
 #[path = "recovery.rs"]
 mod recovery;
 use std::sync::Arc;
 
-use mtx_kit_core::core::{Order, OrderBook, OrderType, Position, Side, TimeInForce};
-use mtx_kit_solana::chain::{
-    self, ChainClient, ExecuteOptions, ExecutionPlan, InstructionGroup, RpcChainClient,
-    TransactionSigner,
+use mtx_addon_kit::{
+    core::{Order, OrderBook, OrderType, Position, Side, TimeInForce},
+    solana::chain::{
+        self, ChainClient, ExecuteOptions, ExecutionPlan, InstructionGroup, RpcChainClient,
+        TransactionSigner,
+    },
 };
 use phoenix_rise::{
     core::{LimitOrderTicket, MarketOrderTicket},
@@ -628,7 +630,7 @@ impl PhoenixTrader {
 
 #[cfg(test)]
 mod tests {
-    use mtx_kit_core::core::{InstrumentId, VenueId};
+    use mtx_addon_kit::core::{InstrumentId, VenueId};
     use rust_decimal_macros::dec;
 
     use super::*;
@@ -724,7 +726,7 @@ mod tests {
     #[tokio::test]
     async fn host_confirmation_overrides_fire_and_forget_and_propagates_failure() {
         use solana_signer::Signer;
-        let chain = Arc::new(mtx_kit_solana::chain::mock::MockChainClient::new());
+        let chain = Arc::new(mtx_addon_kit::solana::chain::mock::MockChainClient::new());
         let signer = solana_keypair::Keypair::new();
         let trader = trader()
             .with_chain(chain.clone())

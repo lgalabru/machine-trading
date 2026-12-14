@@ -2,7 +2,7 @@
 # image at /opt/mtx/sdk, where bots build against it outside this workspace.
 # Versions match the workspace's [workspace.dependencies].
 [package]
-name = "mtx-kit-raydium"
+name = "mtx-addon-raydium"
 description = "Raydium CLMM pools for the mtx kit: pool, config, tick array and bitmap decoding, an exact swap quote, and the swap_v2 instruction."
 edition = "2024"
 version = "0.1.0"
@@ -12,10 +12,10 @@ license = "MIT"
 default = []
 # The instructions that need the chain layer: the token accounts a swap
 # creates and wraps. Off, the crate builds for wasm32-wasip2.
-chain = ["mtx-kit-solana/chain"]
+chain = ["mtx-addon-kit/chain"]
 
 [dependencies]
-mtx-kit-solana = { path = "../solana" }
+mtx-addon-kit = { path = "../kit", features = ["solana"] }
 solana-instruction = "3.5"
 solana-pubkey = { version = "4", features = ["curve25519"] }
 thiserror = "2"

@@ -1,4 +1,4 @@
-//! A [`Strategy`](mtx_kit_core::Strategy) as a process bot: [`run`] answers the
+//! A [`Strategy`](mtx_addon_kit::Strategy) as a process bot: [`run`] answers the
 //! grader's turn protocol, reads the market, steps the strategy and sends
 //! its intents.
 //!
@@ -7,7 +7,7 @@
 //! tasks that grade processes.
 //!
 //! ```no_run
-//! use mtx_kit_core::prelude::*;
+//! use mtx_addon_kit::prelude::*;
 //!
 //! #[derive(Clone, Copy)]
 //! struct Flat;
@@ -22,35 +22,34 @@
 //!     fn step(&mut self, _now: &Now, _: &(), _intents: &mut Intents) {}
 //! }
 //!
-//! fn main() -> mtx_kit_core::BotResult {
-//!     mtx_kit_phoenix::run(Flat)
+//! fn main() -> mtx_addon_kit::BotResult {
+//!     mtx_addon_phoenix::run(Flat)
 //! }
 //! ```
 
 use std::sync::OnceLock;
 
-use mtx_kit_core::{
+use mtx_addon_kit::{
     Action, BotResult, Market, Orders, Planned, SendSource, SendStatus, Session, Turns, VenueInfo,
-    plan_sheet_with, resting_after, venue_views,
+    plan_sheet_with, resting_after, solana::tx::rpc_client, venue_views,
 };
-use mtx_kit_solana::tx::rpc_client;
 use solana_rpc_client_api::request::RpcRequest;
 use tracing::{info, warn};
 
 use crate::{BotEnv, Trader, phoenix_market_address};
 
-/// The endpoint [`mtx_kit_core::rpc`] calls in a process: the session's.
+/// The endpoint [`mtx_addon_kit::rpc`] calls in a process: the session's.
 static RPC_URL: OnceLock<String> = OnceLock::new();
 
-/// [`mtx_kit_core::rpc`] in a process: a blocking call to the session's endpoint,
-/// for a method of [`mtx_kit_core::RPC_METHODS`].
+/// [`mtx_addon_kit::rpc`] in a process: a blocking call to the session's endpoint,
+/// for a method of [`mtx_addon_kit::RPC_METHODS`].
 pub(crate) fn process_rpc(method: &str, params: &str) -> Result<String, String> {
     let url = RPC_URL
         .get()
         .cloned()
         .or_else(|| std::env::var(BotEnv::RPC_URL).ok())
         .ok_or("no session endpoint: rpc works inside a session")?;
-    let method = mtx_kit_core::RPC_METHODS
+    let method = mtx_addon_kit::RPC_METHODS
         .iter()
         .find(|m| **m == method)
         .ok_or_else(|| format!("{method} is not a read a strategy may make"))?;
@@ -79,10 +78,8 @@ pub(crate) fn process_rpc(method: &str, params: &str) -> Result<String, String> 
 /// strategy decide, sends the sheet, and hands the turn back, until
 /// the grader ends the session. Logs go to standard error, at the level
 /// `RUST_LOG` names.
-pub fn run<S: mtx_kit_core::Strategy>(strategy: S) -> BotResult {
-    run_session(mtx_kit_core::decide::Driver::<S, crate::PhoenixUnits>::new(
-        strategy,
-    ))
+pub fn run<S: mtx_addon_kit::Strategy>(strategy: S) -> BotResult {
+    run_session(mtx_addon_kit::decide::Driver::<S, crate::PhoenixUnits>::new(strategy))
 }
 
 /// [`run`], for a probe of the host rather than a strategy (feature
@@ -102,25 +99,25 @@ pub(crate) trait Hooks {
     fn end(&mut self, last: Option<&Market>);
 }
 
-impl<S: mtx_kit_core::Strategy, U: mtx_kit_core::decide::VenueUnits> Hooks
-    for mtx_kit_core::decide::Driver<S, U>
+impl<S: mtx_addon_kit::Strategy, U: mtx_addon_kit::decide::VenueUnits> Hooks
+    for mtx_addon_kit::decide::Driver<S, U>
 {
     fn start(&mut self, session: &Session) -> BotResult {
-        mtx_kit_core::decide::Driver::start(self, session)
+        mtx_addon_kit::decide::Driver::start(self, session)
     }
 
     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        mtx_kit_core::decide::Driver::step(self, market, orders)
+        mtx_addon_kit::decide::Driver::step(self, market, orders)
     }
 
     fn end(&mut self, last: Option<&Market>) {
-        mtx_kit_core::decide::Driver::end(self, last)
+        mtx_addon_kit::decide::Driver::end(self, last)
     }
 }
 
 fn run_session(hooks: impl Hooks) -> BotResult {
     // `rpc` in this process goes to the session's endpoint.
-    mtx_kit_core::set_process_rpc(process_rpc);
+    mtx_addon_kit::set_process_rpc(process_rpc);
     // A subscriber another caller set up first stays: this one is a default.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -159,7 +156,7 @@ async fn session(mut strategy: impl Hooks) -> BotResult {
         mandate: mandate.clone(),
         venue: venue.clone(),
         authority: trader.authority().to_string(),
-        vars: mtx_kit_core::SESSION_VARS
+        vars: mtx_addon_kit::SESSION_VARS
             .iter()
             .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?)))
             .collect(),
@@ -280,14 +277,14 @@ async fn send(
     for planned in planned {
         let state = match &planned.venue {
             Some(venue) => {
-                mtx_kit_core::SendState::NotSent(format!("{venue} isn't traded in this session"))
+                mtx_addon_kit::SendState::NotSent(format!("{venue} isn't traded in this session"))
             }
             None => {
                 let sent = trader.send_planned(planned).await;
                 if sent.sent {
                     tried.push(planned.action.clone());
                 }
-                if let mtx_kit_core::SendState::Failed { reason, .. } = &sent.state {
+                if let mtx_addon_kit::SendState::Failed { reason, .. } = &sent.state {
                     warn!(action = ?planned.action, error = %reason, "order failed");
                 }
                 sent.state

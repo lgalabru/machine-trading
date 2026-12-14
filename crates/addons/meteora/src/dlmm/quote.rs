@@ -20,7 +20,7 @@
 //!   10,000 per bin between the reference index and the active bin,
 //!   capped at `max_volatility_accumulator`.
 
-use mtx_kit_solana::{token::Transfers, wide::U256};
+use mtx_addon_kit::solana::{token::Transfers, wide::U256};
 use solana_pubkey::Pubkey;
 
 use super::{
@@ -225,8 +225,8 @@ pub fn check_supported(pair: &LbPair, slot: u64, now_s: i64) -> Result<(), Error
 /// Checks a pair's mint is one a quote is exact for: transfer fees are
 /// quoted ([`Transfers`]); hooks, confidential transfers,
 /// non-transferable, permanent-delegate, default-frozen and paused mints
-/// are refused ([`mtx_kit_solana::token::Mint::swap_refusal`]).
-pub fn check_mint(mint: &mtx_kit_solana::token::Mint) -> Result<(), Error> {
+/// are refused ([`mtx_addon_kit::solana::token::Mint::swap_refusal`]).
+pub fn check_mint(mint: &mtx_addon_kit::solana::token::Mint) -> Result<(), Error> {
     match mint.swap_refusal() {
         Some(_) => Err(Error::Unsupported),
         None => Ok(()),
@@ -497,7 +497,7 @@ mod tests {
         assert_eq!(quote.end_bin_id, 33);
         assert_eq!(quote.fills.iter().map(|f| f.amount_in).sum::<u64>(), 2_500);
         // A 1% fee on each side: the bins swap 2_475, the trader gets 99%.
-        let fee = mtx_kit_solana::token::TransferFee {
+        let fee = mtx_addon_kit::solana::token::TransferFee {
             epoch: 0,
             maximum_fee: u64::MAX,
             basis_points: 100,

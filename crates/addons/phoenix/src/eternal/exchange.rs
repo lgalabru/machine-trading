@@ -55,7 +55,7 @@ impl PhoenixExchange {
             .ok_or_else(|| PhoenixError::UnknownMarket(symbol.to_string()))
     }
 
-    /// A market as a core [`Instrument`](mtx_kit_core::core::Instrument), with
+    /// A market as a core [`Instrument`](mtx_addon_kit::core::Instrument), with
     /// exact conversions between its integer units and decimals.
     pub fn market(&self, symbol: &str) -> Result<PhoenixMarket, PhoenixError> {
         PhoenixMarket::new(self, self.market_config(symbol)?)

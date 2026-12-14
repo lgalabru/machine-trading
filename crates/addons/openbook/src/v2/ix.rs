@@ -6,7 +6,7 @@
 //! the open orders admin, a referrer) are passed as the program's own
 //! address, Anchor's convention for `None`.
 
-use mtx_kit_solana::token::{SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID, associated_token_address};
+use mtx_addon_kit::solana::token::{SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID, associated_token_address};
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 

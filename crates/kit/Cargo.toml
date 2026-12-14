@@ -4,7 +4,7 @@
 # workspace's [workspace.dependencies].
 [package]
 name = "mtx-kit"
-description = "Trading on Solana for mtx bots, in one dependency: the minimal kit (mtx-kit-core) and, behind features, the chain layer and one crate per protocol, at stable paths."
+description = "Trading on Solana for mtx bots, in one dependency: the minimal kit (mtx-addon-kit) and, behind features, the chain layer and one crate per protocol, at stable paths."
 edition = "2024"
 version = "0.1.0"
 license = "MIT"
@@ -14,25 +14,25 @@ license = "MIT"
 [features]
 default = ["phoenix"]
 # The chain: the Solana client, transactions and tokens, and lending
-# (mtx-kit-solana). Off, the kit is the strategy and the trading model,
+# (mtx-addon-kit's `solana` module with `chain`). Off, the kit is the strategy and the trading model,
 # which build for wasm32-wasip2 (with `component`).
 chain = [
-    "dep:mtx-kit-solana",
-    "mtx-kit-solana/chain",
+    "mtx-addon-kit/solana",
+    "mtx-addon-kit/chain",
     "dep:solana-pubkey",
     "dep:solana-transaction",
 ]
 # A strategy as a WebAssembly component the grader calls: the WIT world
 # (crates/addons/kit/wit/strategy.wit) and `export!`. Build for
 # wasm32-wasip2.
-component = ["mtx-kit-core/component"]
+component = ["mtx-addon-kit/component"]
 # Phoenix Eternal perpetuals: market metadata, exact tick/lot conversions, a
 # trader, an ExecutionDriver and a meter (fills from Phoenix's market
-# events); and the bot plumbing, which trades on them (mtx-kit-phoenix).
+# events); and the bot plumbing, which trades on them (mtx-addon-phoenix).
 phoenix = [
     "chain",
     "venue",
-    "mtx-kit-phoenix/phoenix",
+    "mtx-addon-phoenix/phoenix",
     "dep:solana-keypair",
     "dep:solana-rpc-client",
     "dep:solana-signer",
@@ -40,98 +40,97 @@ phoenix = [
 # What a strategy reads of Phoenix without the chain: the market metadata a
 # session hands it (Session::venue), tick and lot conversions, account
 # addresses, and Phoenix's account decoding. Builds for wasm32-wasip2.
-venue = ["mtx-kit-phoenix/venue", "dep:solana-pubkey"]
+venue = ["mtx-addon-phoenix/venue", "dep:solana-pubkey"]
 # Phoenix v1 spot order books, as the Phoenix venue profile's spot markets:
 # market and seat decoding, exact tick/lot conversions, the trader's
 # instructions, its holdings, a trader and an ExecutionDriver.
-phoenix-v1 = ["chain", "pyth", "phoenix-v1-venue", "mtx-kit-phoenix/phoenix-v1"]
+phoenix-v1 = ["chain", "pyth", "phoenix-v1-venue", "mtx-addon-phoenix/phoenix-v1"]
 # What a strategy reads of Phoenix v1 without the chain: market and seat
 # decoding, exact tick/lot conversions, the book, and the trader's
 # instructions. Builds for wasm32-wasip2.
-phoenix-v1-venue = ["spot-venue", "mtx-kit-phoenix/phoenix-v1-venue"]
+phoenix-v1-venue = ["spot-venue", "mtx-addon-phoenix/phoenix-v1-venue"]
 # OpenBook v2 spot order books, as the OpenBook venue profile defines them:
 # market, book side, open orders and indexer decoding, exact lot
 # conversions, the trader's instructions, its holdings, a trader and an
-# ExecutionDriver (mtx-kit-openbook).
-openbook-v2 = ["chain", "pyth", "openbook-v2-venue", "mtx-kit-openbook/chain"]
+# ExecutionDriver (mtx-addon-openbook).
+openbook-v2 = ["chain", "pyth", "openbook-v2-venue", "mtx-addon-openbook/chain"]
 # What a strategy reads of OpenBook v2 without the chain: market, book side
 # and open orders decoding, exact lot conversions, the book, and the
 # trader's instructions. Builds for wasm32-wasip2.
-openbook-v2-venue = ["spot-venue", "dep:mtx-kit-openbook", "mtx-kit-phoenix/openbook-v2-venue"]
+openbook-v2-venue = ["spot-venue", "dep:mtx-addon-openbook", "mtx-addon-phoenix/openbook-v2-venue"]
 # What both spot venues share without the chain: named markets, token
 # program addresses and associated token accounts, and Token-2022 mint and
-# account decoding (mtx-kit-solana without its chain).
-spot-venue = ["dep:mtx-kit-solana", "dep:solana-pubkey"]
+# account decoding (mtx-addon-kit's `solana` module without its chain).
+spot-venue = ["mtx-addon-kit/solana", "dep:solana-pubkey"]
 # Orca Whirlpool concentrated-liquidity pools: pool, tick array (fixed
 # and dynamic) and oracle decoding, an exact-in and exact-out swap quote
 # that reproduces the program's integer math, and the `swap_v2`
-# instruction with its token accounts (mtx-kit-orca).
-orca-whirlpool = ["chain", "orca-whirlpool-venue", "mtx-kit-orca/chain"]
+# instruction with its token accounts (mtx-addon-orca).
+orca-whirlpool = ["chain", "orca-whirlpool-venue", "mtx-addon-orca/chain"]
 # What a strategy reads of a Whirlpool without the chain: the decoding, the
 # exact quote and the `swap_v2` instruction, and the pool watch. Builds for
 # wasm32-wasip2.
-orca-whirlpool-venue = ["spot-venue", "dep:mtx-kit-orca", "mtx-kit-pools/orca-whirlpool-venue"]
+orca-whirlpool-venue = ["spot-venue", "dep:mtx-addon-orca", "mtx-addon-pools/orca-whirlpool-venue"]
 # Raydium CLMM concentrated-liquidity pools: pool, config, tick array and
 # bitmap extension decoding, an exact-in and exact-out swap quote that
 # reproduces the program's integer math, and the `swap_v2` instruction
-# with its token accounts (mtx-kit-raydium).
-raydium-clmm = ["chain", "raydium-clmm-venue", "mtx-kit-raydium/chain"]
+# with its token accounts (mtx-addon-raydium).
+raydium-clmm = ["chain", "raydium-clmm-venue", "mtx-addon-raydium/chain"]
 # What a strategy reads of a Raydium CLMM pool without the chain: the
 # decoding, the exact quote and the `swap_v2` instruction, and the pool
 # watch. Builds for wasm32-wasip2.
-raydium-clmm-venue = ["spot-venue", "dep:mtx-kit-raydium", "mtx-kit-pools/raydium-clmm-venue"]
+raydium-clmm-venue = ["spot-venue", "dep:mtx-addon-raydium", "mtx-addon-pools/raydium-clmm-venue"]
 # Meteora DAMM v2: validated state, exact-input quotes and bounded swap2
-# plans (mtx-kit-meteora).
-meteora-damm-v2 = ["chain", "meteora-damm-v2-venue", "mtx-kit-meteora/chain"]
-meteora-damm-v2-venue = ["spot-venue", "dep:mtx-kit-meteora", "mtx-kit-meteora/damm-v2", "mtx-kit-pools/meteora-damm-v2-venue"]
+# plans (mtx-addon-meteora).
+meteora-damm-v2 = ["chain", "meteora-damm-v2-venue", "mtx-addon-meteora/chain"]
+meteora-damm-v2-venue = ["spot-venue", "dep:mtx-addon-meteora", "mtx-addon-meteora/damm-v2", "mtx-addon-pools/meteora-damm-v2-venue"]
 # Meteora DLMM: pair, bin array and bitmap decoding, an exact-in quote with
-# the variable fee, and the swap2 instruction (mtx-kit-meteora).
-meteora-dlmm = ["chain", "meteora-dlmm-venue", "mtx-kit-meteora/chain"]
-meteora-dlmm-venue = ["spot-venue", "dep:mtx-kit-meteora", "mtx-kit-meteora/dlmm", "mtx-kit-pools/meteora-dlmm-venue"]
+# the variable fee, and the swap2 instruction (mtx-addon-meteora).
+meteora-dlmm = ["chain", "meteora-dlmm-venue", "mtx-addon-meteora/chain"]
+meteora-dlmm-venue = ["spot-venue", "dep:mtx-addon-meteora", "mtx-addon-meteora/dlmm", "mtx-addon-pools/meteora-dlmm-venue"]
 # PumpSwap constant-product pools: pool, global config and fee schedule
 # decoding, an exact swap quote with the tiered fees, and the v2 trades
-# (mtx-kit-pumpswap).
-pumpswap = ["chain", "pumpswap-venue", "mtx-kit-pumpswap/chain"]
+# (mtx-addon-pumpswap).
+pumpswap = ["chain", "pumpswap-venue", "mtx-addon-pumpswap/chain"]
 # What a strategy reads of a PumpSwap pool without the chain, and the pool
 # watch. Builds for wasm32-wasip2.
-pumpswap-venue = ["spot-venue", "dep:mtx-kit-pumpswap", "mtx-kit-pools/pumpswap-venue"]
+pumpswap-venue = ["spot-venue", "dep:mtx-addon-pumpswap", "mtx-addon-pools/pumpswap-venue"]
 # Read-only proprietary market-maker observations. No swap or quote builder
-# (mtx-kit-propamm).
-propamm = ["chain", "propamm-venue", "mtx-kit-propamm/chain"]
-propamm-venue = ["spot-venue", "dep:mtx-kit-propamm"]
+# (mtx-addon-propamm).
+propamm = ["chain", "propamm-venue", "mtx-addon-propamm/chain"]
+propamm-venue = ["spot-venue", "dep:mtx-addon-propamm"]
 # Pyth push-oracle price feeds: PriceUpdateV2 decoding and feed addresses;
-# the spot venues value their base assets at them (mtx-kit-pyth).
-pyth = ["chain", "dep:mtx-kit-pyth"]
+# the spot venues value their base assets at them (mtx-addon-pyth).
+pyth = ["chain", "dep:mtx-addon-pyth"]
 # Probes of the host, not strategies: the benchmark's checks and the
 # infrastructure probes, which act on the host's orders directly or send
 # their own transactions (mtx_kit::probe, run_probe). Off by default, so a
 # strategy crate can't reach past the sheet by accident.
-host-probe = ["mtx-kit-phoenix/host-probe"]
+host-probe = ["mtx-addon-phoenix/host-probe"]
 # The deterministic in-memory chain client, for tests in dependent crates.
-test-util = ["chain", "mtx-kit-solana/test-util"]
+test-util = ["chain", "mtx-addon-kit/test-util"]
 # Small neural networks in a strategy: candle, re-exported as
 # `mtx_kit::candle` and `mtx_kit::candle_nn`, and `mtx_kit::nn`, which loads
 # weights embedded with `include_bytes!`. Builds for wasm32-wasip2 with
 # `component` and `venue`.
-candle = ["mtx-kit-core/candle"]
+candle = ["mtx-addon-kit/candle"]
 
 [dependencies]
 # The minimal kit, and what every session needs beside it: the Kamino
 # watches (no chain) and a Phoenix perp's units from the session's
-# metadata (mtx-kit-phoenix without features).
-mtx-kit-core = { path = "../addons/kit" }
-mtx-kit-kamino = { path = "../addons/kamino" }
-mtx-kit-phoenix = { path = "../addons/phoenix" }
+# metadata (mtx-addon-phoenix without features).
+mtx-addon-kit = { path = "../addons/kit" }
+mtx-addon-kamino = { path = "../addons/kamino" }
+mtx-addon-phoenix = { path = "../addons/phoenix" }
 
-mtx-kit-meteora = { path = "../addons/meteora", optional = true }
-mtx-kit-openbook = { path = "../addons/openbook", optional = true }
-mtx-kit-orca = { path = "../addons/orca", optional = true }
-mtx-kit-pools = { path = "../addons/pools", optional = true }
-mtx-kit-propamm = { path = "../addons/propamm", optional = true }
-mtx-kit-pumpswap = { path = "../addons/pumpswap", optional = true }
-mtx-kit-pyth = { path = "../addons/pyth", optional = true }
-mtx-kit-raydium = { path = "../addons/raydium", optional = true }
-mtx-kit-solana = { path = "../addons/solana", optional = true }
+mtx-addon-meteora = { path = "../addons/meteora", optional = true }
+mtx-addon-openbook = { path = "../addons/openbook", optional = true }
+mtx-addon-orca = { path = "../addons/orca", optional = true }
+mtx-addon-pools = { path = "../addons/pools", optional = true }
+mtx-addon-propamm = { path = "../addons/propamm", optional = true }
+mtx-addon-pumpswap = { path = "../addons/pumpswap", optional = true }
+mtx-addon-pyth = { path = "../addons/pyth", optional = true }
+mtx-addon-raydium = { path = "../addons/raydium", optional = true }
 
 # The Solana types the kit's signatures use, re-exported at its root.
 solana-keypair = { version = "3", optional = true }

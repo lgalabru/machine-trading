@@ -22,9 +22,9 @@
 //! #[cfg_attr(kani, derive(kani::Arbitrary))]
 //! struct BuyTheDip { start: Price }
 //!
-//! mtx_kit_core::prove_step! {
+//! mtx_addon_kit::prove_step! {
 //!     fn buy_the_dip_is_sound for BuyTheDip,
-//!     domain: mtx_kit_core::prove::Domain::default(),
+//!     domain: mtx_addon_kit::prove::Domain::default(),
 //!     rules: Rules { band: Some(pct(5)), no_new_risk_on_last_step: true, ..Rules::default() },
 //! }
 //! ```
@@ -265,10 +265,10 @@ fn in_range(min: u64, max: u64) -> u64 {
 /// (`#[kani::solver(bitwuzla)]` for arithmetic-heavy steps).
 ///
 /// ```ignore
-/// mtx_kit_core::prove_step! {
+/// mtx_addon_kit::prove_step! {
 ///     #[kani::solver(bitwuzla)]
 ///     fn the_dip_buyer_is_sound for BuyTheDip,
-///     domain: mtx_kit_core::prove::Domain::default(),
+///     domain: mtx_addon_kit::prove::Domain::default(),
 ///     rules: Rules { no_new_risk_on_last_step: true, ..Rules::default() },
 /// }
 /// ```

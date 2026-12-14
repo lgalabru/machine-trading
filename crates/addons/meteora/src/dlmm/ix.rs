@@ -11,8 +11,8 @@
 //! leaves empty: mints with transfer hooks aren't supported.
 
 #[cfg(feature = "chain")]
-use mtx_kit_solana::chain::token::create_ata_idempotent_for;
-use mtx_kit_solana::token::associated_token_address;
+use mtx_addon_kit::solana::chain::token::create_ata_idempotent_for;
+use mtx_addon_kit::solana::token::associated_token_address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 

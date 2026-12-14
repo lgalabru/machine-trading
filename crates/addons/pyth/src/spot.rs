@@ -4,11 +4,13 @@
 
 use std::collections::BTreeMap;
 
-use mtx_kit_core::core::{AssetId, MeterError, SpotBalances};
-pub use mtx_kit_solana::fills::{MarketFill, recorded_for};
-use mtx_kit_solana::{
-    USDC_MINT,
-    chain::{ChainClient, ChainError},
+pub use mtx_addon_kit::solana::fills::{MarketFill, recorded_for};
+use mtx_addon_kit::{
+    core::{AssetId, MeterError, SpotBalances},
+    solana::{
+        USDC_MINT,
+        chain::{ChainClient, ChainError},
+    },
 };
 use rust_decimal::Decimal;
 use solana_pubkey::Pubkey;
@@ -65,7 +67,7 @@ pub mod testing {
     //! Accounts a spot meter reads, for tests: token accounts and a Pyth
     //! price.
 
-    use mtx_kit_solana::chain::{mock::MockChainClient, token};
+    use mtx_addon_kit::solana::chain::{mock::MockChainClient, token};
     use solana_account::Account;
     use solana_program_pack::Pack;
     use solana_pubkey::Pubkey;

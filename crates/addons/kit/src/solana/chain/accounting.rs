@@ -59,7 +59,7 @@ mod tests {
     use solana_transaction::Signature;
 
     use super::*;
-    use crate::chain::TokenBalanceChange;
+    use crate::solana::chain::TokenBalanceChange;
     fn receipt(wallet: Pubkey) -> TransactionSummary {
         TransactionSummary {
             signature: Signature::default(),

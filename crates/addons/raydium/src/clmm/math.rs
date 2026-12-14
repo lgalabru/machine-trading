@@ -10,7 +10,7 @@
 //! overflow, an inherent `as_u128()` or `as_u64()` of a value too large)
 //! the transaction fails, and these functions return an error.
 
-use mtx_kit_solana::wide::U256;
+use mtx_addon_kit::solana::wide::U256;
 
 use super::ClmmError;
 

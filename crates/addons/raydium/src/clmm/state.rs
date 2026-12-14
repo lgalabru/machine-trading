@@ -13,7 +13,7 @@
 //! the pool around tick 0, and the extension's 14 × 512 on either side
 //! beyond that, which only pools with a tick spacing under 15 can reach.
 
-use mtx_kit_solana::DecodeError;
+use mtx_addon_kit::solana::DecodeError;
 use solana_pubkey::Pubkey;
 
 use super::{ClmmError, math};

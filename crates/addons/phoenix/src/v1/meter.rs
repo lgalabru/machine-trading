@@ -4,15 +4,15 @@
 
 use std::sync::Arc;
 
-use mtx_kit_core::core::{
-    AccountMeter, InstrumentId, Measurement, MeterError, RecordedFill, SpotBalances,
+use mtx_addon_kit::{
+    core::{AccountMeter, InstrumentId, Measurement, MeterError, RecordedFill, SpotBalances},
+    solana::{
+        NamedMarket,
+        chain::{ChainClient, ChainError, token},
+        holdings_from_atoms,
+    },
 };
-use mtx_kit_pyth::spot::{MarketFill, meter_error, recorded_for, value_usd};
-use mtx_kit_solana::{
-    NamedMarket,
-    chain::{ChainClient, ChainError, token},
-    holdings_from_atoms,
-};
+use mtx_addon_pyth::spot::{MarketFill, meter_error, recorded_for, value_usd};
 use solana_pubkey::Pubkey;
 
 use super::{PhoenixV1Market, fills::fills_in_transaction, state::MarketState};
@@ -165,12 +165,14 @@ impl AccountMeter for PhoenixV1Meter {
 
 #[cfg(test)]
 mod tests {
-    use mtx_kit_core::core::{Holding, Side};
-    use mtx_kit_pyth::spot::testing::{sol_usd, token_account};
-    use mtx_kit_solana::{
-        USDC_MINT, WRAPPED_SOL_MINT,
-        chain::{InnerInstruction, TransactionSummary, mock::MockChainClient},
+    use mtx_addon_kit::{
+        core::{Holding, Side},
+        solana::{
+            USDC_MINT, WRAPPED_SOL_MINT,
+            chain::{InnerInstruction, TransactionSummary, mock::MockChainClient},
+        },
     };
+    use mtx_addon_pyth::spot::testing::{sol_usd, token_account};
     use rust_decimal_macros::dec;
     use solana_account::Account;
 

@@ -240,7 +240,7 @@ mod tests {
         let token = TokenAccount {
             address: solana_pubkey::Pubkey::new_unique(),
             mint: solana_pubkey::Pubkey::new_unique(),
-            program: crate::token::TOKEN_PROGRAM_ID,
+            program: crate::solana::token::TOKEN_PROGRAM_ID,
         };
         let wallet = Wallet {
             owner,

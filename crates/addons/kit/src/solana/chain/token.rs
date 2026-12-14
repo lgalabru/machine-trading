@@ -2,7 +2,7 @@
 //! transfers and native SOL wrapping, under SPL Token or Token-2022.
 //!
 //! A mint's owner says which program it is under; [`read_mint`] reads it,
-//! with its Token-2022 extensions ([`crate::token::Mint`]). The `_for`
+//! with its Token-2022 extensions ([`crate::solana::token::Mint`]). The `_for`
 //! functions take that program; the others are SPL Token's.
 //!
 //! Most protocols only deal in SPL tokens, so using SOL means wrapping it:
@@ -15,7 +15,7 @@ use solana_program_pack::Pack;
 use solana_pubkey::Pubkey;
 use solana_transaction::Instruction;
 
-use crate::chain::error::ChainError;
+use crate::solana::chain::error::ChainError;
 
 /// The wrapped-SOL mint.
 pub fn native_mint() -> Pubkey {
@@ -39,7 +39,7 @@ pub fn ata(owner: &Pubkey, mint: &Pubkey) -> Pubkey {
 
 /// Associated token account of `owner` for `mint` under `token_program`.
 pub fn ata_for(owner: &Pubkey, mint: &Pubkey, token_program: &Pubkey) -> Pubkey {
-    crate::token::associated_token_address(owner, mint, token_program)
+    crate::solana::token::associated_token_address(owner, mint, token_program)
 }
 
 /// [`create_ata_idempotent`] under `token_program`.
@@ -102,11 +102,11 @@ pub use spl_token_interface::state::Account as TokenAccount;
 /// Decodes a token account under either program: a Token-2022 account's
 /// base fields, whatever extensions follow them.
 pub fn token_account(account: &Account) -> Result<TokenAccount, ChainError> {
-    let base = if account.owner == crate::token::TOKEN_2022_PROGRAM_ID
+    let base = if account.owner == crate::solana::token::TOKEN_2022_PROGRAM_ID
         && account.data.len() > TokenAccount::LEN
     {
         // Checks the account type and the extensions' bounds.
-        crate::token::TokenAccountInfo::decode(&account.owner, &account.data)?;
+        crate::solana::token::TokenAccountInfo::decode(&account.owner, &account.data)?;
         &account.data[..TokenAccount::LEN]
     } else {
         &account.data[..]
@@ -119,20 +119,23 @@ pub fn token_account(account: &Account) -> Result<TokenAccount, ChainError> {
 
 /// The mint at `mint`, under whichever token program owns it.
 pub async fn read_mint(
-    chain: &dyn crate::chain::ChainClient,
+    chain: &dyn crate::solana::chain::ChainClient,
     mint: &Pubkey,
-) -> Result<crate::token::Mint, ChainError> {
+) -> Result<crate::solana::token::Mint, ChainError> {
     let account = chain
         .get_account(mint)
         .await?
         .ok_or(ChainError::AccountNotFound(*mint))?;
-    Ok(crate::token::Mint::decode(&account.owner, &account.data)?)
+    Ok(crate::solana::token::Mint::decode(
+        &account.owner,
+        &account.data,
+    )?)
 }
 
 /// [`transfer_checked`] under `token_program`. Token-2022's
 /// `TransferChecked` has SPL Token's accounts and data; on a mint with a
 /// transfer fee the destination receives the amount less the fee
-/// ([`crate::token::Mint::received`]).
+/// ([`crate::solana::token::Mint::received`]).
 pub fn transfer_checked_for(
     token_program: &Pubkey,
     source: &Pubkey,
@@ -180,7 +183,7 @@ pub fn transfer_checked(
 /// What `owner` holds of `mint`, in atoms, across every token account it
 /// owns for the mint: what an enforcer counts as its wallet.
 pub async fn owned_amount(
-    chain: &dyn crate::chain::ChainClient,
+    chain: &dyn crate::solana::chain::ChainClient,
     owner: &Pubkey,
     mint: &Pubkey,
 ) -> Result<u64, ChainError> {
@@ -344,7 +347,7 @@ mod tests {
         state.init_account_type().unwrap();
         let extended = Account {
             data,
-            owner: crate::token::TOKEN_2022_PROGRAM_ID,
+            owner: crate::solana::token::TOKEN_2022_PROGRAM_ID,
             ..Account::default()
         };
         let parsed = token_account(&extended).unwrap();
@@ -359,7 +362,7 @@ mod tests {
         };
         assert!(token_account(&classic).is_err());
 
-        let program = crate::token::TOKEN_2022_PROGRAM_ID;
+        let program = crate::solana::token::TOKEN_2022_PROGRAM_ID;
         let account = ata_for(&owner, &mint, &program);
         assert_ne!(account, ata(&owner, &mint));
         let create = create_ata_idempotent_for(&owner, &owner, &mint, &program);

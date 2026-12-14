@@ -2,7 +2,7 @@
 # image at /opt/mtx/sdk, where bots build against it outside this workspace.
 # Versions match the workspace's [workspace.dependencies].
 [package]
-name = "mtx-kit-core"
+name = "mtx-addon-kit"
 description = "The minimal strategy kit for mtx bots: the strategy interface, the watches every strategy shares, the trading model, models and proofs. No protocol, no chain; builds for wasm32-wasip2."
 edition = "2024"
 version = "0.1.0"
@@ -18,6 +18,37 @@ default = []
 # A strategy as a WebAssembly component the grader calls: the WIT world
 # (wit/strategy.wit) and `export!`. Build for wasm32-wasip2.
 component = ["dep:wit-bindgen"]
+# Solana without a node: the token programs' addresses and Token-2022
+# decoding, decode errors, 256-bit integers for concentrated liquidity, the
+# fills an order book records (`solana`). Builds for wasm32-wasip2: what a
+# protocol's decoders need inside a strategy component.
+solana = ["dep:solana-pubkey"]
+# The RPC and transaction layer, host-side (`solana::chain`, `solana::tx`,
+# `solana::lending`): everything that touches a node or a key.
+chain = [
+    "solana",
+    "dep:reqwest",
+    "dep:tokio",
+    "dep:tracing",
+    "dep:solana-account",
+    "dep:solana-account-decoder-client-types",
+    "dep:solana-commitment-config",
+    "dep:solana-compute-budget-interface",
+    "dep:solana-keypair",
+    "dep:solana-message",
+    "dep:solana-address-lookup-table-interface",
+    "dep:solana-program-pack",
+    "dep:solana-rpc-client",
+    "dep:solana-rpc-client-api",
+    "dep:solana-signer",
+    "dep:solana-system-interface",
+    "dep:solana-transaction",
+    "dep:solana-transaction-status-client-types",
+    "dep:spl-associated-token-account-interface",
+    "dep:spl-token-interface",
+]
+# The deterministic in-memory chain client, for tests in dependent crates.
+test-util = ["chain"]
 # Small neural networks in a strategy: candle, re-exported as
 # `candle` and `candle_nn`, and `nn`, which loads weights embedded with
 # `include_bytes!`. Builds for wasm32-wasip2 with `component`.
@@ -37,11 +68,44 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 
 # CPU only: no default features, so no BLAS, GPU or network crates.
+solana-pubkey = { version = "4", features = ["curve25519"], optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"], optional = true }
+tracing = { version = "0.1", optional = true }
+solana-account = { version = "4", optional = true }
+solana-account-decoder-client-types = { version = "4.3", optional = true }
+solana-commitment-config = { version = "3", optional = true }
+solana-compute-budget-interface = { version = "3", optional = true }
+solana-keypair = { version = "3", optional = true }
+solana-message = { version = "4.6", optional = true }
+solana-address-lookup-table-interface = { version = "3.2", features = ["bincode"], optional = true }
+solana-program-pack = { version = "3", optional = true }
+solana-rpc-client = { version = "4.3", optional = true }
+solana-rpc-client-api = { version = "4.3", optional = true }
+solana-signer = { version = "3", optional = true }
+solana-system-interface = { version = "3", features = ["wincode"], optional = true }
+solana-transaction = { version = "4.3", features = ["wincode"], optional = true }
+solana-transaction-status-client-types = { version = "4.3", optional = true }
+spl-associated-token-account-interface = { version = "2", optional = true }
+spl-token-interface = { version = "3", optional = true }
 candle-core = { version = "0.9", default-features = false, optional = true }
 candle-nn = { version = "0.9", default-features = false, optional = true }
+
+# The RPC stack already uses reqwest. Direct access bounds inventory response bodies.
+[dependencies.reqwest]
+version = "0.12"
+optional = true
+default-features = false
+features = ["json", "rustls-tls"]
 
 [dev-dependencies]
 # Property tests for the making blocks (src/making.rs).
 proptest = "1"
 rust_decimal_macros = "1.39"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+# Signature verification, for tests that check what was signed.
+solana-transaction = { version = "4.3", features = ["wincode", "verify"] }
+spl-associated-token-account-interface = "2"
+wincode = "0.6"
+# Checks the kit's own Token-2022 decoding against the program's crate.
+spl-token-2022-interface = "3.1"
+spl-token-metadata-interface = "1"

@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
-use mtx_kit_core::core::InstrumentError;
-use mtx_kit_solana::chain::{ChainError, PlanError};
+use mtx_addon_kit::{
+    core::InstrumentError,
+    solana::chain::{ChainError, PlanError},
+};
 use thiserror::Error;
 
 /// Errors from the Phoenix adapter.

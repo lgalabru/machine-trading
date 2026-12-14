@@ -7,7 +7,7 @@
 //! explicit padding. Sizes and offsets were checked against mainnet
 //! accounts on 2026-12-10 (a pair is 904 bytes, a bin array 10,136).
 
-use mtx_kit_solana::DecodeError;
+use mtx_addon_kit::solana::DecodeError;
 use solana_pubkey::Pubkey;
 
 pub const LB_PAIR_DISCRIMINATOR: [u8; 8] = [33, 11, 49, 98, 181, 101, 177, 13];

@@ -5,8 +5,8 @@
 //! | OpenBook v2 | spot order books, open orders accounts | [`v2`] | `openbook-v2` |
 //!
 //! Its instruments are `openbook:spot:<SYMBOL>`, on [`VENUE`]. An account
-//! holds [`SpotBalances`](mtx_kit_core::core::SpotBalances), and trades through an
-//! [`ExecutionDriver`](mtx_kit_core::core::ExecutionDriver).
+//! holds [`SpotBalances`](mtx_addon_kit::core::SpotBalances), and trades through an
+//! [`ExecutionDriver`](mtx_addon_kit::core::ExecutionDriver).
 
 pub mod v2;
 

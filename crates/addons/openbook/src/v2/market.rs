@@ -11,11 +11,13 @@
 //! Both lot sizes are powers of ten, so every conversion here is exact.
 //! Fees are in millionths of the notional.
 
-use mtx_kit_core::core::{
-    Asset, FeeSchedule, Instrument, InstrumentError, InstrumentId, InstrumentKind, OrderBook,
-    PriceLevel, VenueId,
+use mtx_addon_kit::{
+    core::{
+        Asset, FeeSchedule, Instrument, InstrumentError, InstrumentId, InstrumentKind, OrderBook,
+        PriceLevel, VenueId,
+    },
+    solana::NamedMarket,
 };
-use mtx_kit_solana::NamedMarket;
 use rust_decimal::Decimal;
 use solana_pubkey::Pubkey;
 
@@ -170,14 +172,14 @@ impl OpenBookV2Market {
         data: &[u8],
         base_symbol: &str,
         quote_symbol: &str,
-    ) -> Result<Self, mtx_kit_solana::DecodeError> {
+    ) -> Result<Self, mtx_addon_kit::solana::DecodeError> {
         Self::new(
             address,
             MarketAccount::decode(data)?,
             base_symbol,
             quote_symbol,
         )
-        .map_err(|e| mtx_kit_solana::DecodeError::new("openbook v2 market", e.to_string()))
+        .map_err(|e| mtx_addon_kit::solana::DecodeError::new("openbook v2 market", e.to_string()))
     }
 
     /// The instrument's reference, as a mandate names it:

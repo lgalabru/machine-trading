@@ -8,9 +8,9 @@
 //! Providers **describe**; Luce **acts**. A provider reads chain state into
 //! [`ReserveSnapshot`]s and [`LendPosition`]s and turns an intent (deposit
 //! this much, withdraw everything) into
-//! [`InstructionGroup`](crate::chain::InstructionGroup)s. Packing into
+//! [`InstructionGroup`](crate::solana::chain::InstructionGroup)s. Packing into
 //! transactions, simulation, signing and sending all happen in
-//! [`crate::chain::tx`], under the user's signer.
+//! [`crate::solana::chain::tx`], under the user's signer.
 //!
 //! No provider ships in this crate yet: Kamino's interface crate targets the
 //! Solana 2.x crates, and this crate builds on 3.x/4.x. The contract, the
@@ -20,15 +20,17 @@
 pub mod risk;
 
 use async_trait::async_trait;
-use mtx_kit_core::core::{asset::Asset, rates::Yield, strategy::ProviderId};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use solana_pubkey::Pubkey;
 use thiserror::Error;
 
-use crate::chain::{
-    error::{ChainError, PlanError},
-    tx::ExecutionPlan,
+use crate::{
+    core::{asset::Asset, rates::Yield, strategy::ProviderId},
+    solana::chain::{
+        error::{ChainError, PlanError},
+        tx::ExecutionPlan,
+    },
 };
 
 /// Errors from a lending provider.
@@ -230,10 +232,10 @@ pub struct LendPosition {
 }
 
 impl LendPosition {
-    /// As a [`LendingBalance`](mtx_kit_core::core::LendingBalance): a deposit, with
+    /// As a [`LendingBalance`](crate::core::LendingBalance): a deposit, with
     /// nothing borrowed.
-    pub fn balance(&self) -> mtx_kit_core::core::LendingBalance {
-        mtx_kit_core::core::LendingBalance {
+    pub fn balance(&self) -> crate::core::LendingBalance {
+        crate::core::LendingBalance {
             asset: self.asset.clone(),
             supplied: self.value,
             borrowed: Decimal::ZERO,

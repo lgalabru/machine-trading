@@ -18,7 +18,7 @@
 //! children's indices. An order's trader is the index of the trader's node
 //! in the seat tree.
 
-use mtx_kit_solana::DecodeError;
+use mtx_addon_kit::solana::DecodeError;
 use solana_pubkey::Pubkey;
 
 /// Size of the market header.

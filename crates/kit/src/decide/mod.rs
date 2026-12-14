@@ -1,5 +1,5 @@
-//! The strategy interface, as `mtx-kit-core` defines it
-//! ([`mtx_kit_core::decide`]), with the protocols' watches under [`watch`]
+//! The strategy interface, as `mtx-addon-kit` defines it
+//! ([`mtx_addon_kit::decide`]), with the protocols' watches under [`watch`]
 //! and a [`Driver`] that reads a Phoenix perp's units from the session's
 //! metadata.
 //!
@@ -36,14 +36,14 @@
 //! // In a bot crate (the kit's `component` feature): mtx_kit::export!(BuyTheDip);
 //! ```
 
-pub use mtx_kit_core::decide::*;
+pub use mtx_addon_kit::decide::*;
 
 pub mod watch;
 
-pub use mtx_kit_phoenix::{PhoenixScale, PhoenixUnits};
+pub use mtx_addon_phoenix::{PhoenixScale, PhoenixUnits};
 
 /// A [`Strategy`] in a host's session, as
-/// [`mtx_kit_core::decide::Driver`]: a Phoenix perp's units come from the
+/// [`mtx_addon_kit::decide::Driver`]: a Phoenix perp's units come from the
 /// venue's metadata ([`PhoenixUnits`]), anything else is in the pools' units
 /// ([`Scale::POOL`]).
-pub type Driver<S> = mtx_kit_core::decide::Driver<S, PhoenixUnits>;
+pub type Driver<S> = mtx_addon_kit::decide::Driver<S, PhoenixUnits>;

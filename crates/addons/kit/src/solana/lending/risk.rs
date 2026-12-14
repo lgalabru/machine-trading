@@ -23,12 +23,12 @@
 //! Each check is a [`RiskCheck`] with the same pass/warn/reject vocabulary the
 //! trading side uses. A deposit with any rejection must not be signed.
 
-pub use mtx_kit_core::core::risk::Verdict;
-use mtx_kit_core::core::risk::{RiskCheck, RiskCheckResult};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use super::ReserveSnapshot;
+pub use crate::core::risk::Verdict;
+use crate::core::risk::{RiskCheck, RiskCheckResult};
 
 /// Utilization above which exits may be delayed.
 pub const UTILIZATION_WARN: Decimal = Decimal::from_parts(90, 0, 0, false, 2);
@@ -366,7 +366,7 @@ fn pool_checks(
 
 /// Formats a fraction as a percentage with two decimals.
 pub(crate) fn pct(rate: Decimal) -> String {
-    mtx_kit_core::core::rates::format_pct(rate, 2)
+    crate::core::rates::format_pct(rate, 2)
 }
 
 /// Formats an amount without trailing zeros.
@@ -499,7 +499,7 @@ mod tests {
     #[test]
     fn non_sol_asset_checks_fee_reserve_separately() {
         let mut r = sol_reserve();
-        r.asset = mtx_kit_core::core::asset::Asset::new("EPjF", "USDC", 6).unwrap();
+        r.asset = crate::core::asset::Asset::new("EPjF", "USDC", 6).unwrap();
         let mut c = ctx(&r);
         c.asset_is_sol = false;
         c.wallet_asset_balance = dec!(100);

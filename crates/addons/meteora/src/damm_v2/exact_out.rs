@@ -1,5 +1,5 @@
 //! Exact-output inverse math from the pinned DAMM v2 liquidity handlers.
-use mtx_kit_solana::wide::U256;
+use mtx_addon_kit::solana::wide::U256;
 
 use super::{CollectFee, Direction, Error, Pool, Quote, fee};
 

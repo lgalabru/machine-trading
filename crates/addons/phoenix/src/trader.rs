@@ -1,10 +1,10 @@
 use std::str::FromStr;
 
-use mtx_kit_core::{
+use mtx_addon_kit::{
     Action, Decimal, Planned, Position, SendState, Side,
     core::{Rounding, Side as CoreSide},
+    solana::tx::rpc_client,
 };
-use mtx_kit_solana::tx::rpc_client;
 use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
 use solana_rpc_client::rpc_client::RpcClient;
@@ -31,7 +31,7 @@ pub struct Top {
 /// go through [`PhoenixTrader`]: validated against the market's tick and lot grid,
 /// planned, simulated, and only then signed and sent. For exact `Decimal`
 /// prices and quantities, core types, and an
-/// [`ExecutionDriver`](mtx_kit_core::core::ExecutionDriver), use [`Trader::inner`] (or
+/// [`ExecutionDriver`](mtx_addon_kit::core::ExecutionDriver), use [`Trader::inner`] (or
 /// [`Trader::driver`]).
 pub struct Trader {
     pub env: BotEnv,
@@ -97,9 +97,9 @@ impl Trader {
     /// the way, allowed up to `timeout`, as [`Trader::connect_with_timeout`].
     pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.inner = self.inner.with_chain(std::sync::Arc::new(
-            mtx_kit_solana::chain::RpcChainClient::with_timeout(&self.env.rpc_url, timeout),
+            mtx_addon_kit::solana::chain::RpcChainClient::with_timeout(&self.env.rpc_url, timeout),
         ));
-        self.rpc = mtx_kit_solana::tx::rpc_client_with_timeout(&self.env.rpc_url, timeout);
+        self.rpc = mtx_addon_kit::solana::tx::rpc_client_with_timeout(&self.env.rpc_url, timeout);
         self
     }
 
@@ -274,10 +274,10 @@ impl Trader {
     pub fn executes(action: &Action) -> bool {
         matches!(
             action,
-            Action::Book(mtx_kit_core::BookAction::Market { .. })
-                | Action::Book(mtx_kit_core::BookAction::Limit { .. })
-                | Action::Book(mtx_kit_core::BookAction::PostOnly { .. })
-                | Action::Book(mtx_kit_core::BookAction::CancelAll)
+            Action::Book(mtx_addon_kit::BookAction::Market { .. })
+                | Action::Book(mtx_addon_kit::BookAction::Limit { .. })
+                | Action::Book(mtx_addon_kit::BookAction::PostOnly { .. })
+                | Action::Book(mtx_addon_kit::BookAction::CancelAll)
         )
     }
 
@@ -301,7 +301,7 @@ impl Trader {
             last_valid_slot: planned.expires_slot,
         };
         let order = match planned.action {
-            Action::Book(mtx_kit_core::BookAction::Market { side, size, limit }) => {
+            Action::Book(mtx_addon_kit::BookAction::Market { side, size, limit }) => {
                 self.order(size, |quantity| {
                     Ok(PhoenixOrder::Market {
                         side: core_side(side),
@@ -311,7 +311,7 @@ impl Trader {
                     })
                 })
             }
-            Action::Book(mtx_kit_core::BookAction::Limit { side, price, size }) => {
+            Action::Book(mtx_addon_kit::BookAction::Limit { side, price, size }) => {
                 self.order(size, |quantity| {
                     Ok(PhoenixOrder::Limit {
                         side: core_side(side),
@@ -320,7 +320,7 @@ impl Trader {
                     })
                 })
             }
-            Action::Book(mtx_kit_core::BookAction::PostOnly { side, price, size }) => {
+            Action::Book(mtx_addon_kit::BookAction::PostOnly { side, price, size }) => {
                 let crosses = |top: Top| {
                     let price = self.price(side, price)?.to_string();
                     let price: f64 = price.parse().unwrap_or(f64::NAN);
@@ -349,10 +349,10 @@ impl Trader {
                     }
                 }
             }
-            Action::Book(mtx_kit_core::BookAction::CancelAll) => {
+            Action::Book(mtx_addon_kit::BookAction::CancelAll) => {
                 return Sent::reached(self.cancel_all());
             }
-            Action::Rfq(mtx_kit_core::RfqAction::Respond { .. }) => {
+            Action::Rfq(mtx_addon_kit::RfqAction::Respond { .. }) => {
                 return Sent::not_sent("no requests for quotes in this session");
             }
             _ => return Sent::not_sent("unsupported in this session"),
@@ -387,7 +387,7 @@ impl Trader {
         crate::send(&self.rpc, &self.keypair, ixs, "cancel all")
     }
 
-    /// This trader as an [`ExecutionDriver`](mtx_kit_core::core::ExecutionDriver),
+    /// This trader as an [`ExecutionDriver`](mtx_addon_kit::core::ExecutionDriver),
     /// signing with a copy of the bot's keypair.
     pub fn driver(&self) -> Result<crate::eternal::PhoenixDriver<Keypair>> {
         let trader = PhoenixTrader::new(
@@ -405,7 +405,7 @@ impl Trader {
 
 /// The order sheet's side, for Phoenix's own builders
 /// (`.side(phoenix_side(side))`). A function, not a `From` impl: the sheet's
-/// `Side` is `mtx-kit-core`'s and Phoenix's is `phoenix_rise`'s, so neither
+/// `Side` is `mtx-addon-kit`'s and Phoenix's is `phoenix_rise`'s, so neither
 /// conversion can be implemented here.
 pub fn phoenix_side(side: Side) -> phoenix_rise::math::Side {
     match side {

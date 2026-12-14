@@ -11,11 +11,13 @@
 //! Every conversion here is exact: lot and tick sizes are whole numbers of
 //! atoms, and atoms are powers of ten of a unit.
 
-use mtx_kit_core::core::{
-    Asset, FeeSchedule, Instrument, InstrumentError, InstrumentId, InstrumentKind, OrderBook,
-    PriceLevel, VenueId,
+use mtx_addon_kit::{
+    core::{
+        Asset, FeeSchedule, Instrument, InstrumentError, InstrumentId, InstrumentKind, OrderBook,
+        PriceLevel, VenueId,
+    },
+    solana::NamedMarket,
 };
-use mtx_kit_solana::NamedMarket;
 use rust_decimal::Decimal;
 use solana_pubkey::Pubkey;
 
@@ -129,14 +131,14 @@ impl PhoenixV1Market {
         data: &[u8],
         base_symbol: &str,
         quote_symbol: &str,
-    ) -> Result<Self, mtx_kit_solana::DecodeError> {
+    ) -> Result<Self, mtx_addon_kit::solana::DecodeError> {
         Self::new(
             address,
             MarketHeader::decode(data)?,
             base_symbol,
             quote_symbol,
         )
-        .map_err(|e| mtx_kit_solana::DecodeError::new("phoenix v1 market", e.to_string()))
+        .map_err(|e| mtx_addon_kit::solana::DecodeError::new("phoenix v1 market", e.to_string()))
     }
 
     /// The instrument's reference, as a mandate names it:

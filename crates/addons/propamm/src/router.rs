@@ -2,7 +2,7 @@
 //!
 //! A leg is an instruction template, not a quote. The assembled cycle must be
 //! simulated against fresh state and admitted by the host's fee/inventory policy.
-use mtx_kit_solana::token::{TOKEN_PROGRAM_ID, associated_token_address};
+use mtx_addon_kit::solana::token::{TOKEN_PROGRAM_ID, associated_token_address};
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 

@@ -61,7 +61,7 @@ the infinities and negatives included. Their status on 2026-12-12 is in
   at most a slice, and at most what is left to trade. Fails: a real
   counterexample.
 
-Run with `cargo kani -p mtx-kit-core --no-default-features`. No dependency: Kani
+Run with `cargo kani -p mtx-addon-kit --no-default-features`. No dependency: Kani
 is a cargo subcommand, and `[lints.rust]` declares `cfg(kani)` so ordinary
 builds stay warning-free. That the planner applies `fit`'s size to its
 ledger (a taking order to the position, a resting one to its side, a cancel

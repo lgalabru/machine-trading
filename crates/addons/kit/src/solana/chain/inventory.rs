@@ -11,7 +11,7 @@ use solana_pubkey::Pubkey;
 use solana_rpc_client_api::response::{Response, RpcKeyedAccount};
 
 use super::client::ui_to_account;
-use crate::token::{
+use crate::solana::token::{
     ACCOUNT_LEN, SYSTEM_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, TokenAccountInfo,
 };
 

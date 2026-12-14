@@ -21,7 +21,7 @@ use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use solana_transaction::{Signature, versioned::VersionedTransaction};
 
-use crate::chain::error::SignerError;
+use crate::solana::chain::error::SignerError;
 
 /// Produces signatures for transactions.
 #[async_trait]

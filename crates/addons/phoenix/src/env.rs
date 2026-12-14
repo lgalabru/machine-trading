@@ -1,6 +1,6 @@
 use std::{path::PathBuf, str::FromStr};
 
-use mtx_kit_core::{
+use mtx_addon_kit::{
     Decimal,
     core::RiskLimits,
     mandate::{Mandate, Term},

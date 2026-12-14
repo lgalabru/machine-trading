@@ -1,5 +1,5 @@
 //! Address lookup tables, for v0 transactions: reading one into what
-//! [`pack_with_lookup_tables`](crate::chain::pack_with_lookup_tables) takes,
+//! [`pack_with_lookup_tables`](crate::solana::chain::pack_with_lookup_tables) takes,
 //! and the instructions that create and extend one.
 //!
 //! A table extended in a slot serves its new addresses from the next slot
@@ -10,7 +10,7 @@ use solana_pubkey::Pubkey;
 use solana_transaction::Instruction;
 
 pub use super::tx::AddressLookupTableAccount;
-use crate::chain::{ChainClient, ChainError};
+use crate::solana::chain::{ChainClient, ChainError};
 
 /// The address lookup table program.
 pub fn program() -> Pubkey {

@@ -4,13 +4,13 @@
 //! | Phoenix | Core |
 //! |---------|------|
 //! | `/exchange` metadata | [`PhoenixExchange`] |
-//! | a perp market | [`PhoenixMarket`] → [`Instrument`](mtx_kit_core::core::Instrument) (perpetual, base = the asset, quote = USDC) |
+//! | a perp market | [`PhoenixMarket`] → [`Instrument`](mtx_addon_kit::core::Instrument) (perpetual, base = the asset, quote = USDC) |
 //! | ticks, base lots, quote lots | exact [`Decimal`](rust_decimal::Decimal) conversions on [`PhoenixMarket`] |
-//! | Hawkeye BBO view | [`OrderBook`](mtx_kit_core::core::OrderBook) (top of book, prices only) |
-//! | Hawkeye margin view | [`Position`](mtx_kit_core::core::Position) |
-//! | market events (`Log`) | [`MarketFill`](mtx_kit_solana::fills::MarketFill) → [`RecordedFill`](mtx_kit_core::core::RecordedFill), [`PerpOrderPlaced`], [`PerpPositionChange`] |
-//! | limit / market order, cancel all | [`PhoenixTrader`] plans, [`chain::execute`](mtx_kit_solana::chain::execute) sends |
-//! | order flow | [`PhoenixDriver`] → [`ExecutionDriver`](mtx_kit_core::core::ExecutionDriver) |
+//! | Hawkeye BBO view | [`OrderBook`](mtx_addon_kit::core::OrderBook) (top of book, prices only) |
+//! | Hawkeye margin view | [`Position`](mtx_addon_kit::core::Position) |
+//! | market events (`Log`) | [`MarketFill`](mtx_addon_kit::solana::fills::MarketFill) → [`RecordedFill`](mtx_addon_kit::core::RecordedFill), [`PerpOrderPlaced`], [`PerpPositionChange`] |
+//! | limit / market order, cancel all | [`PhoenixTrader`] plans, [`chain::execute`](mtx_addon_kit::solana::chain::execute) sends |
+//! | order flow | [`PhoenixDriver`] → [`ExecutionDriver`](mtx_addon_kit::core::ExecutionDriver) |
 //!
 //! The trader account is the authority's cross-margin account (PDA index 0,
 //! subaccount 0). Phoenix's own SDK, `phoenix-rise`, is re-exported as

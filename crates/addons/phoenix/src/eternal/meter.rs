@@ -12,12 +12,12 @@ use std::{
 };
 
 use futures::future::join_all;
-use mtx_kit_core::core::{
-    AccountMeter, Holding, InstrumentId, Measurement, MeterError, Position, RecordedFill,
-};
-use mtx_kit_solana::{
-    USDC_MINT,
-    chain::{ChainClient, token},
+use mtx_addon_kit::{
+    core::{AccountMeter, Holding, InstrumentId, Measurement, MeterError, Position, RecordedFill},
+    solana::{
+        USDC_MINT,
+        chain::{ChainClient, token},
+    },
 };
 use phoenix_rise::{
     accounts::{PhoenixAccount, trader::TraderHeader},
@@ -518,8 +518,10 @@ fn read(error: impl std::fmt::Display) -> MeterError {
 
 #[cfg(test)]
 mod tests {
-    use mtx_kit_core::core::{Asset, FeeSchedule, Side};
-    use mtx_kit_solana::chain::{InnerInstruction, TransactionSummary, mock::MockChainClient};
+    use mtx_addon_kit::{
+        core::{Asset, FeeSchedule, Side},
+        solana::chain::{InnerInstruction, TransactionSummary, mock::MockChainClient},
+    };
     use phoenix_rise::{
         api::TraderKey,
         events::market_events::{

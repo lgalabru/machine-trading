@@ -14,7 +14,7 @@
 //! uninitialized tick, 113 for an initialized one, so it is as long as its
 //! liquidity needs. Both behave alike in a swap.
 
-use mtx_kit_solana::DecodeError;
+use mtx_addon_kit::solana::DecodeError;
 use solana_pubkey::Pubkey;
 
 use super::math::{MAX_SQRT_PRICE_X64, MAX_TICK_INDEX, MIN_SQRT_PRICE_X64, MIN_TICK_INDEX};

@@ -2,7 +2,7 @@
 # image at /opt/mtx/sdk, where bots build against it outside this workspace.
 # Versions match the workspace's [workspace.dependencies].
 [package]
-name = "mtx-kit-phoenix"
+name = "mtx-addon-phoenix"
 description = "Phoenix for the mtx kit: a perp's units from the venue's metadata, Phoenix Eternal and v1 decoding, traders, drivers and meters, the Phoenix watches, and the process bot's plumbing (run, the trader, the environment)."
 edition = "2024"
 version = "0.1.0"
@@ -28,19 +28,19 @@ phoenix = [
 venue = ["dep:phoenix-rise", "dep:bytemuck", "phoenix-rise/sdk", "dep:mtx-core", "dep:solana-pubkey"]
 # Phoenix v1 spot order books, as the Phoenix venue profile's spot markets:
 # a trader, an ExecutionDriver and a meter, valued at Pyth's prices.
-phoenix-v1 = ["chain", "phoenix-v1-venue", "dep:mtx-kit-pyth"]
+phoenix-v1 = ["chain", "phoenix-v1-venue", "dep:mtx-addon-pyth"]
 # What a strategy reads of Phoenix v1 without the chain: market and seat
 # decoding, exact tick/lot conversions, the book, and the trader's
 # instructions. Builds for wasm32-wasip2.
-phoenix-v1-venue = ["dep:mtx-kit-solana", "dep:solana-instruction", "dep:solana-pubkey"]
+phoenix-v1-venue = ["mtx-addon-kit/solana", "dep:solana-instruction", "dep:solana-pubkey"]
 # The spot book watch reads OpenBook v2's books beside Phoenix v1's.
-openbook-v2-venue = ["dep:mtx-kit-openbook"]
+openbook-v2-venue = ["dep:mtx-addon-openbook"]
 # Probes of the host, not strategies (mtx_kit::probe, run_probe).
 host-probe = []
 # The chain layer the traders, drivers and meters send and read through.
 chain = [
-    "dep:mtx-kit-solana",
-    "mtx-kit-solana/chain",
+    "mtx-addon-kit/solana",
+    "mtx-addon-kit/chain",
     "dep:mtx-core",
     "dep:async-trait",
     "dep:base64",
@@ -61,7 +61,7 @@ chain = [
 ]
 
 [dependencies]
-mtx-kit-core = { path = "../kit" }
+mtx-addon-kit = { path = "../kit" }
 rust_decimal = { version = "1.39", features = ["serde-with-str", "maths"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -69,9 +69,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 thiserror = "2"
 
 mtx-core = { path = "../../core", optional = true }
-mtx-kit-openbook = { path = "../openbook", optional = true }
-mtx-kit-pyth = { path = "../pyth", optional = true }
-mtx-kit-solana = { path = "../solana", optional = true }
+mtx-addon-openbook = { path = "../openbook", optional = true }
+mtx-addon-pyth = { path = "../pyth", optional = true }
 async-trait = { version = "0.1", optional = true }
 base64 = { version = "0.22", optional = true }
 borsh = { version = "1.7", optional = true }
@@ -98,9 +97,9 @@ phoenix-rise = { version = "=0.10.2", default-features = false, features = ["ser
 bytemuck = { version = "1", optional = true }
 
 [dev-dependencies]
-mtx-kit-openbook = { path = "../openbook", features = ["test-util"] }
-mtx-kit-pyth = { path = "../pyth", features = ["test-util"] }
-mtx-kit-solana = { path = "../solana", features = ["test-util"] }
+mtx-addon-openbook = { path = "../openbook", features = ["test-util"] }
+mtx-addon-pyth = { path = "../pyth", features = ["test-util"] }
+mtx-addon-kit = { path = "../kit", features = ["test-util"] }
 # Encodes Phoenix's market events, for tests that decode them.
 borsh = "1.7"
 # Reads the gzipped account fixtures (already in the tree, through the grader).

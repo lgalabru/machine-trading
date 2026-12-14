@@ -32,31 +32,31 @@
 //! Transactions go through [`chain`](crate::chain).
 
 #[cfg(any(feature = "meteora-damm-v2-venue", feature = "meteora-dlmm-venue"))]
-pub use mtx_kit_meteora as meteora;
+pub use mtx_addon_meteora as meteora;
 #[cfg(feature = "openbook-v2-venue")]
-pub use mtx_kit_openbook as openbook;
+pub use mtx_addon_openbook as openbook;
 #[cfg(feature = "orca-whirlpool-venue")]
-pub use mtx_kit_orca as orca;
+pub use mtx_addon_orca as orca;
 /// Phoenix, the venue: Phoenix Eternal's perpetuals (feature `phoenix`) and
-/// Phoenix v1's spot books (feature `phoenix-v1`), from `mtx-kit-phoenix`.
+/// Phoenix v1's spot books (feature `phoenix-v1`), from `mtx-addon-phoenix`.
 #[cfg(any(feature = "phoenix", feature = "phoenix-v1-venue"))]
 pub mod phoenix {
-    pub use mtx_kit_phoenix::VENUE;
+    pub use mtx_addon_phoenix::VENUE;
     #[cfg(feature = "phoenix")]
-    pub use mtx_kit_phoenix::eternal;
+    pub use mtx_addon_phoenix::eternal;
     #[cfg(feature = "phoenix-v1-venue")]
-    pub use mtx_kit_phoenix::v1;
+    pub use mtx_addon_phoenix::v1;
 }
+/// The fills every order-book venue records ([`mtx_addon_kit::solana::fills`]).
+pub use mtx_addon_kit::solana::fills;
+pub use mtx_addon_kit::solana::{DecodeError, NamedMarket, USDC_MINT, WRAPPED_SOL_MINT};
 #[cfg(feature = "propamm-venue")]
-pub use mtx_kit_propamm as propamm;
+pub use mtx_addon_propamm as propamm;
 #[cfg(feature = "pumpswap-venue")]
-pub use mtx_kit_pumpswap as pumpswap;
+pub use mtx_addon_pumpswap as pumpswap;
 #[cfg(feature = "pyth")]
-pub use mtx_kit_pyth as pyth;
+pub use mtx_addon_pyth as pyth;
 #[cfg(any(feature = "openbook-v2", feature = "phoenix-v1"))]
-pub use mtx_kit_pyth::spot;
+pub use mtx_addon_pyth::spot;
 #[cfg(feature = "raydium-clmm-venue")]
-pub use mtx_kit_raydium as raydium;
-/// The fills every order-book venue records ([`mtx_kit_solana::fills`]).
-pub use mtx_kit_solana::fills;
-pub use mtx_kit_solana::{DecodeError, NamedMarket, USDC_MINT, WRAPPED_SOL_MINT};
+pub use mtx_addon_raydium as raydium;

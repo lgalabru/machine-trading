@@ -1,7 +1,7 @@
 //! Token programs without the chain: their addresses, associated token
 //! accounts under SPL Token or Token-2022, and what a Token-2022 mint's or
 //! token account's extensions say. Builds for `wasm32-wasip2`;
-//! [`chain::token`](crate::chain::token) builds the instructions on top.
+//! [`chain::token`](crate::solana::chain::token) builds the instructions on top.
 //!
 //! A Token-2022 account is the SPL Token layout, then its extensions:
 //!
@@ -16,7 +16,7 @@
 
 use solana_pubkey::Pubkey;
 
-use crate::DecodeError;
+use crate::solana::DecodeError;
 
 /// The SPL Token program.
 pub const TOKEN_PROGRAM_ID: Pubkey =

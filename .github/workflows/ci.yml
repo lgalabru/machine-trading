@@ -243,7 +243,7 @@ jobs:
             cargo clippy -p "$package" --lib --target wasm32-wasip2 -- -D warnings
           done
           cargo clippy -p mtx-kit --no-default-features --features component,venue,phoenix-v1-venue,openbook-v2-venue,propamm-venue --lib --target wasm32-wasip2 -- -D warnings
-          cargo clippy -p mtx-kit-core --features component,candle --lib --target wasm32-wasip2 -- -D warnings
+          cargo clippy -p mtx-addon-kit --features component,candle --lib --target wasm32-wasip2 -- -D warnings
           just --justfile bots/starter/Justfile build
           just --justfile bench/tasks/flash-crash-nvda/reference/Justfile build
           just --justfile bots/spot-smoke/Justfile build

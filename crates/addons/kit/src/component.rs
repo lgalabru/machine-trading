@@ -17,7 +17,7 @@ pub mod bindings {
         world: "strategy",
         path: "wit/strategy.wit",
         pub_export_macro: true,
-        default_bindings_module: "mtx_kit_core::component::bindings",
+        default_bindings_module: "mtx_addon_kit::component::bindings",
     });
 }
 

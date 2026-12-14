@@ -2,7 +2,7 @@
 # image at /opt/mtx/sdk, where bots build against it outside this workspace.
 # Versions match the workspace's [workspace.dependencies].
 [package]
-name = "mtx-kit-pools"
+name = "mtx-addon-pools"
 description = "The mtx kit's pool watch: a pool read ready to quote, whichever program runs it, over the AMM crates behind their features."
 edition = "2024"
 version = "0.1.0"
@@ -11,21 +11,20 @@ license = "MIT"
 [features]
 default = []
 # Each program a pool may run, by the feature name mtx-kit gives it.
-orca-whirlpool-venue = ["dep:mtx-kit-orca"]
-raydium-clmm-venue = ["dep:mtx-kit-raydium"]
-meteora-dlmm-venue = ["dep:mtx-kit-meteora", "mtx-kit-meteora/dlmm"]
-meteora-damm-v2-venue = ["dep:mtx-kit-meteora", "mtx-kit-meteora/damm-v2"]
-pumpswap-venue = ["dep:mtx-kit-pumpswap"]
+orca-whirlpool-venue = ["dep:mtx-addon-orca"]
+raydium-clmm-venue = ["dep:mtx-addon-raydium"]
+meteora-dlmm-venue = ["dep:mtx-addon-meteora", "mtx-addon-meteora/dlmm"]
+meteora-damm-v2-venue = ["dep:mtx-addon-meteora", "mtx-addon-meteora/damm-v2"]
+pumpswap-venue = ["dep:mtx-addon-pumpswap"]
 
 [dependencies]
-mtx-kit-core = { path = "../kit" }
-mtx-kit-solana = { path = "../solana" }
+mtx-addon-kit = { path = "../kit", features = ["solana"] }
 solana-pubkey = { version = "4", features = ["curve25519"] }
 
-mtx-kit-meteora = { path = "../meteora", optional = true }
-mtx-kit-orca = { path = "../orca", optional = true }
-mtx-kit-pumpswap = { path = "../pumpswap", optional = true }
-mtx-kit-raydium = { path = "../raydium", optional = true }
+mtx-addon-meteora = { path = "../meteora", optional = true }
+mtx-addon-orca = { path = "../orca", optional = true }
+mtx-addon-pumpswap = { path = "../pumpswap", optional = true }
+mtx-addon-raydium = { path = "../raydium", optional = true }
 
 [dev-dependencies]
 base64 = "0.22"

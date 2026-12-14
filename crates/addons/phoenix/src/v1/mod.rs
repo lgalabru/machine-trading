@@ -13,12 +13,12 @@
 //! | Phoenix v1 | Core |
 //! |------------|------|
 //! | the market account | [`MarketState`] (book with owners and sequence numbers, seats) |
-//! | a market | [`PhoenixV1Market`] → [`Instrument`](mtx_kit_core::core::Instrument) (spot, base and quote mints) |
-//! | the account (wallet token accounts and seat) | [`SpotBalances`](mtx_kit_core::core::SpotBalances) from `holdings()`; its base's total is the profile's position |
+//! | a market | [`PhoenixV1Market`] → [`Instrument`](mtx_addon_kit::core::Instrument) (spot, base and quote mints) |
+//! | the account (wallet token accounts and seat) | [`SpotBalances`](mtx_addon_kit::core::SpotBalances) from `holdings()`; its base's total is the profile's position |
 //! | ticks, base lots, quote lots | exact [`Decimal`](rust_decimal::Decimal) conversions on [`PhoenixV1Market`] |
-//! | the book | [`OrderBook`](mtx_kit_core::core::OrderBook) with sizes; [`OwnedOrder`]s with their traders |
-//! | `Swap`, post-only and limit orders, cancel all | [`PhoenixV1Trader`] plans, [`chain::execute`](mtx_kit_solana::chain::execute) or [`chain::fire_and_forget`](mtx_kit_solana::chain::fire_and_forget) sends |
-//! | order flow | [`PhoenixV1Driver`] → [`ExecutionDriver`](mtx_kit_core::core::ExecutionDriver) |
+//! | the book | [`OrderBook`](mtx_addon_kit::core::OrderBook) with sizes; [`OwnedOrder`]s with their traders |
+//! | `Swap`, post-only and limit orders, cancel all | [`PhoenixV1Trader`] plans, [`chain::execute`](mtx_addon_kit::solana::chain::execute) or [`chain::fire_and_forget`](mtx_addon_kit::solana::chain::fire_and_forget) sends |
+//! | order flow | [`PhoenixV1Driver`] → [`ExecutionDriver`](mtx_addon_kit::core::ExecutionDriver) |
 //!
 //! Swaps settle from and to the trader's associated token accounts and need
 //! no seat. Resting orders need one, claimed through the seat manager
@@ -45,7 +45,7 @@ pub use error::PhoenixV1Error;
 pub use market::{OwnedOrder, PhoenixV1Market};
 #[cfg(feature = "phoenix-v1")]
 pub use meter::{PhoenixV1Meter, balances};
-use mtx_kit_solana::{NamedMarket, USDC_MINT, WRAPPED_SOL_MINT};
+use mtx_addon_kit::solana::{NamedMarket, USDC_MINT, WRAPPED_SOL_MINT};
 use solana_pubkey::Pubkey;
 pub use state::{BookSide, MarketHeader, MarketState, RestingOrder, TraderState};
 #[cfg(feature = "phoenix-v1")]

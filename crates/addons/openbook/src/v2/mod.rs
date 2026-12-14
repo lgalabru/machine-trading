@@ -9,13 +9,13 @@
 //!
 //! | OpenBook v2 | Core |
 //! |-------------|------|
-//! | the `Market` account | [`MarketAccount`] → [`OpenBookV2Market`] → [`Instrument`](mtx_kit_core::core::Instrument) (spot) |
+//! | the `Market` account | [`MarketAccount`] → [`OpenBookV2Market`] → [`Instrument`](mtx_addon_kit::core::Instrument) (spot) |
 //! | price lots, base lots | exact [`Decimal`](rust_decimal::Decimal) conversions on [`OpenBookV2Market`] |
-//! | the two `BookSide` accounts | [`LeafOrder`]s with owners and placement times; [`OrderBook`](mtx_kit_core::core::OrderBook) with sizes |
+//! | the two `BookSide` accounts | [`LeafOrder`]s with owners and placement times; [`OrderBook`](mtx_addon_kit::core::OrderBook) with sizes |
 //! | an `OpenOrdersAccount` | [`OpenOrdersPosition`] (free and locked funds, maker volume) |
-//! | the account (wallet token accounts and every open orders account the `OpenOrdersIndexer` lists) | [`SpotBalances`](mtx_kit_core::core::SpotBalances) from `holdings()`; its base's total is the profile's position |
-//! | take-only (`place_take_order`), post-only and limit orders, cancel all, settle | [`OpenBookV2Trader`] plans, [`chain::execute`](mtx_kit_solana::chain::execute) or [`chain::fire_and_forget`](mtx_kit_solana::chain::fire_and_forget) sends |
-//! | order flow | [`OpenBookV2Driver`] → [`ExecutionDriver`](mtx_kit_core::core::ExecutionDriver) |
+//! | the account (wallet token accounts and every open orders account the `OpenOrdersIndexer` lists) | [`SpotBalances`](mtx_addon_kit::core::SpotBalances) from `holdings()`; its base's total is the profile's position |
+//! | take-only (`place_take_order`), post-only and limit orders, cancel all, settle | [`OpenBookV2Trader`] plans, [`chain::execute`](mtx_addon_kit::solana::chain::execute) or [`chain::fire_and_forget`](mtx_addon_kit::solana::chain::fire_and_forget) sends |
+//! | order flow | [`OpenBookV2Driver`] → [`ExecutionDriver`](mtx_addon_kit::core::ExecutionDriver) |
 //!
 //! Instructions follow the program's IDL ([`ix`]). A maker's fills settle
 //! into its open orders account when `consume_events` processes the event
@@ -42,7 +42,7 @@ pub use error::OpenBookV2Error;
 pub use market::{MarketKeys, OpenBookV2Market};
 #[cfg(feature = "chain")]
 pub use meter::{OpenBookV2Meter, balances};
-use mtx_kit_solana::{NamedMarket, USDC_MINT, WRAPPED_SOL_MINT};
+use mtx_addon_kit::solana::{NamedMarket, USDC_MINT, WRAPPED_SOL_MINT};
 use solana_pubkey::Pubkey;
 pub use state::{
     LeafOrder, MarketAccount, OpenOrdersIndexer, OpenOrdersPosition, book_side_orders,

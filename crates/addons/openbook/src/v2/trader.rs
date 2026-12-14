@@ -9,10 +9,12 @@
 
 use std::sync::Arc;
 
-use mtx_kit_core::core::{OrderBook, Side, SpotBalances};
-use mtx_kit_solana::chain::{
-    self, ChainClient, ChainError, ExecutionPlan, InstructionGroup, RpcChainClient, SendMode,
-    TransactionSigner,
+use mtx_addon_kit::{
+    core::{OrderBook, Side, SpotBalances},
+    solana::chain::{
+        self, ChainClient, ChainError, ExecutionPlan, InstructionGroup, RpcChainClient, SendMode,
+        TransactionSigner,
+    },
 };
 use rust_decimal::Decimal;
 use solana_pubkey::Pubkey;
@@ -366,7 +368,7 @@ impl OpenBookV2Trader {
 
 #[cfg(test)]
 mod tests {
-    use mtx_kit_solana::chain::{FireAndForgetOptions, mock::MockChainClient, token};
+    use mtx_addon_kit::solana::chain::{FireAndForgetOptions, mock::MockChainClient, token};
     use rust_decimal_macros::dec;
     use solana_account::Account;
     use solana_keypair::Keypair;

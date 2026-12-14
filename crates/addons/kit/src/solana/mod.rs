@@ -1,6 +1,7 @@
-//! mtx-kit-solana: Solana for the kit's protocol crates, in two layers.
+//! Solana for the kit's protocol crates, in two layers (features `solana`
+//! and `chain`).
 //!
-//! Without features, what a decoder needs and builds for `wasm32-wasip2`:
+//! With `solana`, what a decoder needs, which builds for `wasm32-wasip2`:
 //! the token programs' addresses, associated token accounts and Token-2022
 //! decoding ([`token`]), what a decoder reports ([`DecodeError`]), 256-bit
 //! integers for the concentrated-liquidity math ([`wide`]), the fills every
@@ -13,13 +14,14 @@
 //! funding ([`chain`]); blocking RPC clients ([`tx`]); and the lending
 //! provider contract and its risk checks ([`lending`]).
 //!
-//! The protocol crates (`mtx-kit-phoenix`, `mtx-kit-orca`, …) build on it;
+//! The protocol crates (`mtx-addon-phoenix`, `mtx-addon-orca`, …) build on it;
 //! strategies reach it through `mtx-kit`.
 //!
 //! # Features
 //!
 //! | Feature | Adds |
 //! |---------|------|
+//! | `solana` | this module: tokens and the decoders' shared pieces |
 //! | `chain` | [`chain`], [`tx`] and [`lending`]: the RPC and transaction layer, host-side |
 //! | `test-util` | `chain::mock::MockChainClient`, for tests in dependent crates |
 
@@ -38,7 +40,7 @@ pub use solana_pubkey::{self, Pubkey};
 
 /// Account data that didn't have the shape its program writes: what a
 /// decoder that needs no chain reports. The chain's
-/// [`ChainError::Decode`](crate::chain::ChainError::Decode) carries the same.
+/// [`ChainError::Decode`](crate::solana::chain::ChainError::Decode) carries the same.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("decode {what}: {detail}")]
 pub struct DecodeError {
@@ -89,15 +91,15 @@ impl NamedMarket {
     }
 }
 
-/// One asset's [`Holdings`](mtx_kit_core::core::Holdings) from its amounts
+/// One asset's [`Holdings`](crate::core::Holdings) from its amounts
 /// in atoms: in the wallet, free on the venue, and locked behind orders.
 #[cfg(feature = "chain")]
 pub fn holdings_from_atoms(
-    asset: &mtx_kit_core::core::Asset,
+    asset: &crate::core::Asset,
     wallet: i128,
     free: i128,
     locked: i128,
-) -> Result<mtx_kit_core::core::Holdings, chain::ChainError> {
+) -> Result<crate::core::Holdings, chain::ChainError> {
     let units = |atoms: i128| {
         rust_decimal::Decimal::try_from_i128_with_scale(atoms, u32::from(asset.decimals)).map_err(
             |_| chain::ChainError::Decode {
@@ -106,7 +108,7 @@ pub fn holdings_from_atoms(
             },
         )
     };
-    Ok(mtx_kit_core::core::Holdings {
+    Ok(crate::core::Holdings {
         base: asset.clone(),
         wallet: units(wallet)?,
         free: units(free)?,

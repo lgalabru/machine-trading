@@ -10,7 +10,7 @@
 //! [`Pass`](RiskCheckResult::Pass), [`Warn`](RiskCheckResult::Warn) or
 //! [`Reject`](RiskCheckResult::Reject), and a combined [`Verdict`]. Any
 //! rejection blocks the order. The same vocabulary is used by the lending
-//! side (`mtx_kit_solana::lending::risk`, re-exported as `mtx_kit::lending::risk`).
+//! side (`mtx_addon_kit::solana::lending::risk`, re-exported as `mtx_kit::lending::risk`).
 //!
 //! # Reducing is always allowed
 //!

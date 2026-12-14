@@ -4,7 +4,7 @@
 //! line adds nothing, and is recorded for the host's log.
 //!
 //! ```
-//! # use mtx_kit_core::decide::*;
+//! # use mtx_addon_kit::decide::*;
 //! # fn decide(perp: &Perp, pool: PoolId, intents: &mut Intents) {
 //! // On the perp: a post-only bid at its mark, with a client id.
 //! intents.on(perp).post_only().client_id(7).bid(perp.mark, Size::new(10).unwrap());

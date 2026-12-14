@@ -175,7 +175,7 @@ pub fn quote(
     let fee_rate = match oracle {
         Some(oracle) => {
             if oracle.whirlpool != *pool_address {
-                return Err(mtx_kit_solana::DecodeError::new(
+                return Err(mtx_addon_kit::solana::DecodeError::new(
                     "whirlpool oracle",
                     format!("belongs to {}, not {pool_address}", oracle.whirlpool),
                 )

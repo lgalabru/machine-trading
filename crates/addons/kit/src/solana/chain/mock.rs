@@ -15,7 +15,7 @@ use solana_pubkey::Pubkey;
 use solana_rpc_client_api::filter::RpcFilterType;
 use solana_transaction::{Hash, Signature, TransactionError, versioned::VersionedTransaction};
 
-use crate::chain::{
+use crate::solana::chain::{
     client::{ChainClient, SimulationOutcome, TransactionSummary},
     error::ChainError,
 };
@@ -190,7 +190,7 @@ impl ChainClient for MockChainClient {
         owner: &Pubkey,
         mint: &Pubkey,
     ) -> Result<Vec<(Pubkey, Account)>, ChainError> {
-        let token_program = crate::chain::token::token_program();
+        let token_program = crate::solana::chain::token::token_program();
         let mut out: Vec<(Pubkey, Account)> = self
             .state()
             .accounts

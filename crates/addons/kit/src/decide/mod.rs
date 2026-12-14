@@ -2,7 +2,7 @@
 //! venues it trades and fills in the step's [`Intents`].
 //!
 //! ```
-//! use mtx_kit_core::prelude::*;
+//! use mtx_addon_kit::prelude::*;
 //!
 //! /// Buys a 1% dip below where the session started, sells the recovery.
 //! #[derive(Clone, Copy, Default)]

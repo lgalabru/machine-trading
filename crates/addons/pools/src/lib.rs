@@ -1,7 +1,7 @@
 //! A pool, read ready to quote: [`Pool`], watched by its venue.
 //!
 //! A strategy names a pool by its [`PoolId`], which
-//! [`Session::pool`](mtx_kit_core::decide::Session::pool) gives; the kit reads the
+//! [`Session::pool`](mtx_addon_kit::decide::Session::pool) gives; the kit reads the
 //! rest. The pool's address comes from the session, the program from the pool
 //! account's owner, and then what that program's exact quote needs, each
 //! read depending on the last:
@@ -32,21 +32,23 @@
     feature = "pumpswap-venue",
 ))]
 
-use mtx_kit_core::decide::{
-    Address, ChainAccount, ChainClock, Decode, Feed, FeedError, Money, PoolId, Price, Reader, Size,
-    VenueId, Watched,
+use mtx_addon_kit::{
+    decide::{
+        Address, ChainAccount, ChainClock, Decode, Feed, FeedError, Money, PoolId, Price, Reader,
+        Size, VenueId, Watched,
+    },
+    solana::token,
 };
 #[cfg(feature = "meteora-damm-v2-venue")]
-use mtx_kit_meteora::damm_v2;
+use mtx_addon_meteora::damm_v2;
 #[cfg(feature = "meteora-dlmm-venue")]
-use mtx_kit_meteora::dlmm;
+use mtx_addon_meteora::dlmm;
 #[cfg(feature = "orca-whirlpool-venue")]
-use mtx_kit_orca::whirlpool;
+use mtx_addon_orca::whirlpool;
 #[cfg(feature = "pumpswap-venue")]
-use mtx_kit_pumpswap as pumpswap;
+use mtx_addon_pumpswap as pumpswap;
 #[cfg(feature = "raydium-clmm-venue")]
-use mtx_kit_raydium::clmm;
-use mtx_kit_solana::token;
+use mtx_addon_raydium::clmm;
 use solana_pubkey::Pubkey;
 
 /// The most pools one [`Pools`] watches: the largest benchmark universe
@@ -1283,7 +1285,7 @@ mod tests {
     use std::{collections::BTreeMap, io::Read as _};
 
     use base64::Engine as _;
-    use mtx_kit_core::decide::{FakeHost, PoolUnits, Session, exact_session};
+    use mtx_addon_kit::decide::{FakeHost, PoolUnits, Session, exact_session};
 
     use super::*;
 
@@ -1363,14 +1365,14 @@ mod tests {
         let venues = pools
             .iter()
             .enumerate()
-            .map(|(index, address)| mtx_kit_core::VenueInfo {
+            .map(|(index, address)| mtx_addon_kit::VenueInfo {
                 id: format!("orca:amm:pool-{index}"),
-                kind: mtx_kit_core::InterfaceKind::Amm,
+                kind: mtx_addon_kit::InterfaceKind::Amm,
                 address: address.map(|address| address.to_base58()),
                 tradable: true,
             })
             .collect();
-        let legacy = mtx_kit_core::Session {
+        let legacy = mtx_addon_kit::Session {
             steps: 10,
             slots_per_step: 1,
             start_slot: 0,
@@ -1380,13 +1382,13 @@ mod tests {
             start_oracle: 100.0,
             cap: f64::INFINITY,
             max_drawdown: 50.0,
-            mandate: mtx_kit_core::Mandate::perp("phoenix", "SOL", 1.0, 50.0),
+            mandate: mtx_addon_kit::Mandate::perp("phoenix", "SOL", 1.0, 50.0),
             venue: String::new(),
             authority: String::new(),
             vars: Vec::new(),
             seed: 7,
             venues,
-            reports: mtx_kit_core::Reports::default(),
+            reports: mtx_addon_kit::Reports::default(),
             applies_tx_options: false,
         };
         exact_session::<PoolUnits>(&legacy, None).expect("a session in the pools' units")

@@ -1,5 +1,5 @@
 //! Bounded batched reads. Call from an I/O worker, not a strategy's quote loop.
-use mtx_kit_solana::chain::{ChainClient, ChainError};
+use mtx_addon_kit::solana::chain::{ChainClient, ChainError};
 use solana_pubkey::Pubkey;
 
 use super::{AccountView, Observation, Pool, Snapshot};

@@ -4,7 +4,7 @@
 //! production implementation, [`RpcChainClient`], wraps the non-blocking RPC
 //! client at `confirmed` commitment (account reads at `processed` behind a
 //! shared floor with [`RpcChainClient::with_fresh_reads`]); tests use
-//! [`MockChainClient`](crate::chain::mock::MockChainClient). Keeping the
+//! [`MockChainClient`](crate::solana::chain::mock::MockChainClient). Keeping the
 //! surface small is deliberate: every method here is something we have to be
 //! able to fake deterministically.
 
@@ -31,7 +31,7 @@ use solana_transaction_status_client_types::{
     UiTransactionTokenBalance, option_serializer::OptionSerializer,
 };
 
-use crate::chain::error::ChainError;
+use crate::solana::chain::error::ChainError;
 
 /// Result of simulating one transaction.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -959,7 +959,7 @@ impl ChainClient for RpcChainClient {
     }
 
     /// One `sendTransaction`, base64-encoded, with the node's pre-flight
-    /// simulation skipped: [`chain::fire_and_forget`](crate::chain::fire_and_forget) simulates
+    /// simulation skipped: [`chain::fire_and_forget`](crate::solana::chain::fire_and_forget) simulates
     /// before signing when asked to.
     async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
         let config = RpcSendTransactionConfig {
@@ -1220,7 +1220,7 @@ mod funding_rpc_tests {
     use solana_rpc_client_api::request::RpcRequest;
 
     use super::*;
-    use crate::{
+    use crate::solana::{
         chain::funding,
         token::{MINT_LEN, TOKEN_PROGRAM_ID},
     };

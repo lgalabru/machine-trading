@@ -15,8 +15,8 @@
 //!   seed draws the same markets, so a failure can be replayed.
 //!
 //! ```
-//! use mtx_kit_core::prelude::*;
-//! use mtx_kit_core::verify::{Domain, Rules, check_strategy};
+//! use mtx_addon_kit::prelude::*;
+//! use mtx_addon_kit::verify::{Domain, Rules, check_strategy};
 //!
 //! #[derive(Clone, Copy)]
 //! struct Careful;

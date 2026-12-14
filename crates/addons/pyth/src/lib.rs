@@ -1,4 +1,4 @@
-//! mtx-kit-pyth: Pyth push-oracle price feeds, and how the spot venues
+//! mtx-addon-pyth: Pyth push-oracle price feeds, and how the spot venues
 //! value what an account holds at them ([`spot`]).
 //!
 //! A Pyth price feed is named by its feed id, such as SOL/USD's
@@ -20,7 +20,7 @@
 
 pub mod spot;
 
-use mtx_kit_solana::chain::ChainError;
+use mtx_addon_kit::solana::chain::ChainError;
 use rust_decimal::Decimal;
 use solana_pubkey::Pubkey;
 
@@ -51,7 +51,7 @@ pub fn feed_for_mint(mint: &Pubkey) -> Option<[u8; 32]> {
 
 /// `feed_id`'s latest price, read from its shard-0 account.
 pub async fn read_price(
-    chain: &dyn mtx_kit_solana::chain::ChainClient,
+    chain: &dyn mtx_addon_kit::solana::chain::ChainClient,
     feed_id: &[u8; 32],
 ) -> Result<Decimal, ChainError> {
     let address = feed_account(0, feed_id);
