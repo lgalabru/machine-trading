@@ -38,10 +38,9 @@
 
 pub use mtx_kit_core::decide::*;
 
-pub(crate) mod metadata;
 pub mod watch;
 
-pub use metadata::{PhoenixScale, PhoenixUnits};
+pub use mtx_kit_phoenix::{PhoenixScale, PhoenixUnits};
 
 /// A [`Strategy`] in a host's session, as
 /// [`mtx_kit_core::decide::Driver`]: a Phoenix perp's units come from the

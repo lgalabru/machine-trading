@@ -37,8 +37,16 @@ pub use mtx_kit_meteora as meteora;
 pub use mtx_kit_openbook as openbook;
 #[cfg(feature = "orca-whirlpool-venue")]
 pub use mtx_kit_orca as orca;
+/// Phoenix, the venue: Phoenix Eternal's perpetuals (feature `phoenix`) and
+/// Phoenix v1's spot books (feature `phoenix-v1`), from `mtx-kit-phoenix`.
 #[cfg(any(feature = "phoenix", feature = "phoenix-v1-venue"))]
-pub mod phoenix;
+pub mod phoenix {
+    pub use mtx_kit_phoenix::VENUE;
+    #[cfg(feature = "phoenix")]
+    pub use mtx_kit_phoenix::eternal;
+    #[cfg(feature = "phoenix-v1-venue")]
+    pub use mtx_kit_phoenix::v1;
+}
 #[cfg(feature = "propamm-venue")]
 pub use mtx_kit_propamm as propamm;
 #[cfg(feature = "pumpswap-venue")]
@@ -51,6 +59,4 @@ pub use mtx_kit_pyth::spot;
 pub use mtx_kit_raydium as raydium;
 /// The fills every order-book venue records ([`mtx_kit_solana::fills`]).
 pub use mtx_kit_solana::fills;
-#[cfg(any(feature = "openbook-v2", feature = "phoenix-v1"))]
-pub(crate) use mtx_kit_solana::holdings_from_atoms;
 pub use mtx_kit_solana::{DecodeError, NamedMarket, USDC_MINT, WRAPPED_SOL_MINT};

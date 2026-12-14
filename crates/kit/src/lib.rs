@@ -86,33 +86,21 @@ pub mod decide;
 /// The strategy interface ([`decide::Strategy`]), and how the hosts drive
 /// one through a session.
 pub use decide::{Driver, Strategy, step_offline};
+#[cfg(feature = "host-probe")]
+pub use mtx_kit_phoenix::probe;
+#[cfg(feature = "phoenix")]
+pub use mtx_kit_phoenix::run;
+#[cfg(feature = "venue")]
+pub use mtx_kit_phoenix::venue;
 #[cfg(feature = "chain")]
 pub use mtx_kit_solana::lending;
 #[cfg(any(feature = "chain", feature = "spot-venue"))]
 pub mod protocols;
-#[cfg(any(feature = "chain", feature = "spot-venue"))]
-pub use mtx_kit_solana::token;
-#[cfg(feature = "venue")]
-pub mod venue;
-
-#[cfg(feature = "phoenix")]
-mod env;
-#[cfg(feature = "phoenix")]
-mod error;
-#[cfg(feature = "phoenix")]
-mod phoenix;
-#[cfg(feature = "host-probe")]
-pub mod probe;
-#[cfg(feature = "phoenix")]
-pub mod run;
-#[cfg(feature = "phoenix")]
-mod send;
-#[cfg(feature = "phoenix")]
-mod trader;
-
 #[cfg(feature = "phoenix")]
 pub use bot::*;
-pub use decide::metadata::phoenix_market_address;
+pub use mtx_kit_phoenix::phoenix_market_address;
+#[cfg(any(feature = "chain", feature = "spot-venue"))]
+pub use mtx_kit_solana::token;
 /// The Solana types the kit's signatures use, so callers need not pin
 /// matching versions of the Solana crates themselves.
 #[cfg(any(feature = "chain", feature = "venue", feature = "spot-venue"))]
@@ -136,30 +124,26 @@ pub use mtx_kit_core as __core;
 
 #[cfg(feature = "phoenix")]
 mod bot {
+    pub use mtx_kit_phoenix::{
+        BotEnv, Error, Phoenix, QUOTE_LOTS_PER_USD, Result, Sent, Top, Trader,
+        eternal::{
+            PhoenixDriver, PhoenixExchange, PhoenixMarket, PhoenixOrder, PhoenixTrader,
+            phoenix_rise,
+        },
+        load_exchange, send,
+    };
+    #[cfg(feature = "host-probe")]
+    pub use mtx_kit_phoenix::{HostProbe, run_probe};
     pub use mtx_kit_solana::tx::{rpc_client, rpc_client_with_timeout};
     pub use solana_keypair::Keypair;
     pub use solana_rpc_client::rpc_client::RpcClient;
     pub use solana_signer::Signer;
 
-    pub use crate::{
-        core::{
-            Asset, ExecutionDriver, Exposure, Fill, Instrument, InstrumentId, Order, OrderBook,
-            Portfolio, RiskCheck, RiskCheckResult, RiskLimits, RiskReport, Rounding, TradeContext,
-            Verdict,
-        },
-        env::BotEnv,
-        error::{Error, Result},
-        phoenix::{Phoenix, QUOTE_LOTS_PER_USD, load_exchange},
-        protocols::phoenix::eternal::{
-            PhoenixDriver, PhoenixExchange, PhoenixMarket, PhoenixOrder, PhoenixTrader,
-            phoenix_rise,
-        },
-        run::run,
-        send::send,
-        trader::{Sent, Top, Trader},
+    pub use crate::core::{
+        Asset, ExecutionDriver, Exposure, Fill, Instrument, InstrumentId, Order, OrderBook,
+        Portfolio, RiskCheck, RiskCheckResult, RiskLimits, RiskReport, Rounding, TradeContext,
+        Verdict,
     };
-    #[cfg(feature = "host-probe")]
-    pub use crate::{probe::HostProbe, run::run_probe};
 }
 
 /// What a strategy needs: `use mtx_kit::prelude::*;`.

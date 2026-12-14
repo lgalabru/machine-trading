@@ -6,7 +6,7 @@
 
 pub use mtx_kit_core::decide::watch::*;
 pub use mtx_kit_kamino as lending;
-pub mod phoenix;
+pub use mtx_kit_phoenix::watch as phoenix;
 #[cfg(any(
     feature = "orca-whirlpool-venue",
     feature = "raydium-clmm-venue",

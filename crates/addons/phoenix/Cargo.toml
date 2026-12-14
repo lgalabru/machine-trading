@@ -1,0 +1,114 @@
+# No workspace inheritance: like mtx-kit, this crate ships inside the task
+# image at /opt/mtx/sdk, where bots build against it outside this workspace.
+# Versions match the workspace's [workspace.dependencies].
+[package]
+name = "mtx-kit-phoenix"
+description = "Phoenix for the mtx kit: a perp's units from the venue's metadata, Phoenix Eternal and v1 decoding, traders, drivers and meters, the Phoenix watches, and the process bot's plumbing (run, the trader, the environment)."
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[features]
+default = []
+# Phoenix Eternal perpetuals: market metadata, exact tick/lot conversions, a
+# trader, an ExecutionDriver and a meter (fills from Phoenix's market
+# events); and the process bot's plumbing, which trades on them.
+phoenix = [
+    "chain",
+    "venue",
+    "phoenix-rise/api",
+    "phoenix-rise/events",
+    "phoenix-rise/tx-builder",
+    "dep:tracing-subscriber",
+    "dep:futures",
+]
+# What a strategy reads of Phoenix without the chain: the market metadata a
+# session hands it, tick and lot conversions, account addresses, Phoenix's
+# account decoding, and the traders watch. Builds for wasm32-wasip2.
+venue = ["dep:phoenix-rise", "dep:bytemuck", "phoenix-rise/sdk", "dep:mtx-core", "dep:solana-pubkey"]
+# Phoenix v1 spot order books, as the Phoenix venue profile's spot markets:
+# a trader, an ExecutionDriver and a meter, valued at Pyth's prices.
+phoenix-v1 = ["chain", "phoenix-v1-venue", "dep:mtx-kit-pyth"]
+# What a strategy reads of Phoenix v1 without the chain: market and seat
+# decoding, exact tick/lot conversions, the book, and the trader's
+# instructions. Builds for wasm32-wasip2.
+phoenix-v1-venue = ["dep:mtx-kit-solana", "dep:solana-instruction", "dep:solana-pubkey"]
+# The spot book watch reads OpenBook v2's books beside Phoenix v1's.
+openbook-v2-venue = ["dep:mtx-kit-openbook"]
+# Probes of the host, not strategies (mtx_kit::probe, run_probe).
+host-probe = []
+# The chain layer the traders, drivers and meters send and read through.
+chain = [
+    "dep:mtx-kit-solana",
+    "mtx-kit-solana/chain",
+    "dep:mtx-core",
+    "dep:async-trait",
+    "dep:base64",
+    "dep:borsh",
+    "dep:tokio",
+    "dep:tracing",
+    "dep:solana-account",
+    "dep:solana-commitment-config",
+    "dep:solana-instruction",
+    "dep:solana-keypair",
+    "dep:solana-pubkey",
+    "dep:solana-rpc-client",
+    "dep:solana-rpc-client-api",
+    "dep:solana-signer",
+    "dep:solana-system-interface",
+    "dep:solana-transaction",
+    "dep:solana-transaction-status-client-types",
+]
+
+[dependencies]
+mtx-kit-core = { path = "../kit" }
+rust_decimal = { version = "1.39", features = ["serde-with-str", "maths"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+thiserror = "2"
+
+mtx-core = { path = "../../core", optional = true }
+mtx-kit-openbook = { path = "../openbook", optional = true }
+mtx-kit-pyth = { path = "../pyth", optional = true }
+mtx-kit-solana = { path = "../solana", optional = true }
+async-trait = { version = "0.1", optional = true }
+base64 = { version = "0.22", optional = true }
+borsh = { version = "1.7", optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"], optional = true }
+# Joins the meter's Phoenix view reads (already in the workspace's lock).
+futures = { version = "0.3", default-features = false, features = ["std"], optional = true }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+
+solana-account = { version = "4", optional = true }
+solana-commitment-config = { version = "3", optional = true }
+solana-instruction = { version = "3.5", optional = true }
+solana-keypair = { version = "3", optional = true }
+solana-pubkey = { version = "4", features = ["curve25519"], optional = true }
+solana-rpc-client = { version = "4.3", optional = true }
+solana-rpc-client-api = { version = "4.3", optional = true }
+solana-signer = { version = "3", optional = true }
+solana-system-interface = { version = "3", features = ["wincode"], optional = true }
+solana-transaction = { version = "4.3", features = ["wincode"], optional = true }
+solana-transaction-status-client-types = { version = "4.3", optional = true }
+
+phoenix-rise = { version = "=0.10.2", default-features = false, features = ["serde"], optional = true }
+# Already in the tree through phoenix-rise: aligns an account's bytes for its decoder.
+bytemuck = { version = "1", optional = true }
+
+[dev-dependencies]
+mtx-kit-openbook = { path = "../openbook", features = ["test-util"] }
+mtx-kit-pyth = { path = "../pyth", features = ["test-util"] }
+mtx-kit-solana = { path = "../solana", features = ["test-util"] }
+# Encodes Phoenix's market events, for tests that decode them.
+borsh = "1.7"
+# Reads the gzipped account fixtures (already in the tree, through the grader).
+flate2 = "1"
+rust_decimal_macros = "1.39"
+solana-account = "4"
+solana-keypair = "3"
+solana-signer = "3"
+# Signature verification, for tests that check what was signed.
+solana-transaction = { version = "4.3", features = ["wincode", "verify"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
