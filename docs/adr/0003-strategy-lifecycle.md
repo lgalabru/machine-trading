@@ -788,12 +788,17 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    plus the overhead, not each kit's worst case: leaders and BAM nodes
    rank by priority per requested unit, and an Orca leg asking for the
    whole 1.4M ceiling divided the bid by several times what it used.
-   Once a route (its pool programs in order) has eight successful cycles,
-   a cycle asks for the most any of its last 32 used plus a quarter, never
-   above that budget nor below 40,000 (`reactive::compute`): the host
-   reports each executed transaction's compute units, and the desk asks
-   about its own cycles under an asker of their own, apart from its
-   triggers'. A failed cycle teaches nothing, having stopped early. A
+   Each swap is then priced by what that venue's swaps used: the host
+   reports how each of the desk's cycles ran, asked under an asker of
+   their own apart from its triggers', with its log, and every top-level
+   swap that succeeded, even in a cycle that failed at a later swap, is a
+   sample of its venue (`outcomes::succeeded_instructions`). Once a venue
+   has eight, a swap there asks for the most of its last 32 plus a
+   quarter; the overhead stays fixed; the total never exceeds the budget
+   above nor falls below 40,000 (`reactive::compute`). A failed swap
+   teaches nothing, having stopped early. Until 2026-12-14 the desk
+   learned per route and only from cycles that succeeded whole, so a desk
+   whose cycles all lost learned nothing. A
    DLMM-then-Raydium cycle asked for 200,000 units on 2026-12-14 and lost
    to a rival bidding four times as much per unit with fewer lamports; the risk authority admits
    its fee as for any round trip, and the leader-aware sender takes it to

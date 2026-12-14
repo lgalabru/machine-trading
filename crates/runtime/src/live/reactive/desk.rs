@@ -43,7 +43,7 @@ use super::{
     cycle::{self, Chain, Cycle, Entry, Hop, Leg},
     discovery::{Discovery, SavedWatchlist, Watchlist},
 };
-use crate::venue::amm::{Direction, Mode, Pool, PoolSeat, Quoted, State, SwapOrder};
+use crate::venue::amm::{Direction, Mode, Pool, PoolSeat, Program, Quoted, State, SwapOrder};
 
 /// The base fee of a one-signature transaction, in lamports.
 pub const BASE_FEE_LAMPORTS: u64 = 5_000;
@@ -629,7 +629,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
                 kinds, awaited, outcomes_landed = tally.landed, outcomes_reverted = tally.reverted,
                 no_cycle = tally.no_cycle, under_floor = tally.under_floor, refused = tally.refused,
                 sent = tally.sent, not_sent = tally.not_sent, reasons = ?tally.reasons,
-                compute_routes = config.compute.sizes().0, compute_awaited = config.compute.sizes().1,
+                compute_venues = config.compute.sizes().0, compute_awaited = config.compute.sizes().1,
                 "reactive desk minute");
             tally = Tally::default();
             tallied_at = Instant::now();
@@ -649,11 +649,11 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
         for signature in reliability.absorb(&outcomes, Instant::now()) {
             config.watch.outcomes.forget(&signature);
         }
-        // What our own cycles used teaches their routes' compute limits.
+        // What our own cycles' swaps used teaches their venues' compute.
         for outcome in config.watch.outcomes.take(config.compute.asker) {
             config
                 .compute
-                .ran(&outcome.signature, outcome.succeeded, outcome.compute_units);
+                .ran(&outcome.signature, &outcome.instructions);
         }
         for signature in config.compute.expire(Instant::now()) {
             config.watch.outcomes.forget(&signature);
@@ -1933,8 +1933,6 @@ async fn send(
                 config.spec.blockhash,
             )
         });
-    let route =
-        super::compute::Route::of(decision.swaps.iter().map(|planned| planned.pool.program));
     let plan = transaction(
         decision,
         &config.keypair,
@@ -1947,27 +1945,25 @@ async fn send(
                 .spec
                 .compute_budget_bps
                 .unwrap_or(mtx_core::reactive::BPS),
-            |budget| route.map_or(budget, |route| config.compute.limit(route, budget)),
+            config.compute.as_ref(),
         ),
     )?;
     timeline.built = Some(Instant::now());
     stage_legs(config, decision, &plan)?;
     let signature = crate::venue::send_plan(config.sends.as_ref(), &config.keypair, &plan).await?;
-    if let Some(route) = route {
-        learn_from(config, *signature.as_array(), route);
-    }
+    learn_from(config, *signature.as_array());
     Ok(signature.to_string())
 }
 
-/// Ask the host how the cycle sent as `signature` runs, so what it used
-/// teaches `route`'s compute limit; and stop asking about cycles that can
-/// no longer land.
-fn learn_from(config: &Config, signature: super::compute::Signature, route: super::compute::Route) {
+/// Ask the host how the cycle sent as `signature` runs, so what its swaps
+/// used teaches their venues' compute; and stop asking about cycles that
+/// can no longer land.
+fn learn_from(config: &Config, signature: super::compute::Signature) {
     if !config.watch.outcomes.ask(config.compute.asker, signature) {
         // The host's asks are full: this cycle teaches nothing.
         return;
     }
-    for forgotten in config.compute.sent(signature, route, Instant::now()) {
+    for forgotten in config.compute.sent(signature, Instant::now()) {
         config.watch.outcomes.forget(&forgotten);
     }
 }
@@ -2017,23 +2013,33 @@ fn legs_of(
     Ok((swaps, legs))
 }
 
-/// The compute a cycle on `decision`'s route is budgeted before anything is
-/// learned: `compute_budget_bps` of each venue's round-trip budget, and the
-/// overhead around the swaps, at most the transaction ceiling.
-fn compute_budget(decision: &Decision, compute_budget_bps: u32) -> u32 {
-    let legs: u32 = decision
-        .swaps
-        .iter()
-        .map(|planned| planned.pool.program.round_trip_compute_unit_limit())
-        .sum();
+/// Each of `decision`'s swaps with the compute it is budgeted before its
+/// venue is learned: `compute_budget_bps` of the venue's round-trip budget.
+fn swap_budgets(decision: &Decision, compute_budget_bps: u32) -> Vec<(Program, u32)> {
     assert!(
         compute_budget_bps <= mtx_core::reactive::BPS,
         "a validated share"
     );
-    let legs = u32::try_from(
-        u64::from(legs) * u64::from(compute_budget_bps) / u64::from(mtx_core::reactive::BPS),
-    )
-    .expect("a share of a u32 fits a u32");
+    decision
+        .swaps
+        .iter()
+        .map(|planned| {
+            let program = planned.pool.program;
+            let share = u64::from(program.round_trip_compute_unit_limit())
+                * u64::from(compute_budget_bps)
+                / u64::from(mtx_core::reactive::BPS);
+            (
+                program,
+                u32::try_from(share).expect("a share of a u32 fits a u32"),
+            )
+        })
+        .collect()
+}
+
+/// The compute a cycle is budgeted before anything is learned: its swaps'
+/// budgets and the overhead around them, at most the transaction ceiling.
+fn compute_budget(swaps: &[(Program, u32)]) -> u32 {
+    let legs: u32 = swaps.iter().map(|&(_, units)| units).sum();
     (legs + OVERHEAD_COMPUTE_UNITS).min(COMPUTE_UNITS_MAX)
 }
 
@@ -2045,7 +2051,7 @@ fn transaction(
     blockhash: mtx_core::blockhash::BlockhashLifetime,
     lookup_tables: Vec<mtx_kit::chain::AddressLookupTableAccount>,
     quote_age: Duration,
-    (compute_budget_bps, learned): (u32, impl FnOnce(u32) -> u32),
+    (compute_budget_bps, compute): (u32, &super::compute::CycleCompute),
 ) -> Result<TransactionPlan, String> {
     let wallet = keypair.pubkey();
     let seat = |pool: &Pool| {
@@ -2097,10 +2103,11 @@ fn transaction(
         | super::super::bundle::Decision::Priority { tip } => Some(tip.lamports),
         _ => None,
     };
-    let budget = compute_budget(decision, compute_budget_bps);
-    // What the route's recent cycles used, once known: never more than the
+    let swaps = swap_budgets(decision, compute_budget_bps);
+    let budget = compute_budget(&swaps);
+    // What the venues' recent swaps used, once known: never more than the
     // budget, so learning only ever tightens the request.
-    let compute_unit_limit = learned(budget);
+    let compute_unit_limit = compute.limit(&swaps, OVERHEAD_COMPUTE_UNITS, budget);
     assert!(compute_unit_limit <= budget && compute_unit_limit <= COMPUTE_UNITS_MAX);
     let price =
         mtx_kit::chain::tx::price_for_priority_fee(0, compute_unit_limit, decision.bid_lamports)
@@ -2869,7 +2876,10 @@ mod tests {
             Default::default(),
             Vec::new(),
             Duration::from_secs(1),
-            (mtx_core::reactive::BPS, |budget| budget),
+            (
+                mtx_core::reactive::BPS,
+                &super::super::compute::CycleCompute::new(0),
+            ),
         ) {
             Ok(plan) => {
                 let size = plan.serialized_size(&keypair.pubkey());
