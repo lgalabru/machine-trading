@@ -46,3 +46,6 @@ impl Strategy for BuyTheDip {
 }
 
 mtx_kit::export!(BuyTheDip);
+
+#[cfg(kani)]
+mod proofs;

@@ -68,6 +68,7 @@ mod market;
 pub(crate) mod metadata;
 mod raw;
 mod rpc;
+pub mod rules;
 mod sheet;
 pub mod units;
 pub mod watch;
@@ -95,6 +96,7 @@ pub use raw::{
     Bytes, Full, List, RAW_ACCOUNTS_MAX, RAW_DATA_MAX, RAW_FRESH_SIGNERS_MAX, RAW_INSTRUCTIONS_MAX,
     RAW_MAX, RawDerivation, RawInstruction, RawKey, RawMeta, RawSeed, RawTransaction,
 };
+pub use rules::Rules;
 pub use sheet::{
     ATOMIC_LINES_MAX, Attempt, GroupEnd, Intent, Intents, LINES_MAX, Line, LineOptions,
     LiquidityShape, OnBook, OnPool, OnReserve, OnRfq, Pace, Place, Placed, Refusal, SwapAmount,
