@@ -463,7 +463,10 @@ mod tests {
         let started = std::time::Instant::now();
         let mut bytes = 0usize;
         for _ in 0..ROUNDS {
-            let answer = adapter.rpc("getMultipleAccounts", params.clone()).await.unwrap();
+            let answer = adapter
+                .rpc("getMultipleAccounts", params.clone())
+                .await
+                .unwrap();
             // What crosses into the component, and what it parses back.
             let text = answer.to_string();
             bytes = text.len();
@@ -471,7 +474,9 @@ mod tests {
             for value in parsed["value"].as_array().unwrap() {
                 let data = value["data"][0].as_str().unwrap();
                 std::hint::black_box(
-                    base64::engine::general_purpose::STANDARD.decode(data).unwrap(),
+                    base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .unwrap(),
                 );
             }
         }
@@ -496,7 +501,11 @@ mod tests {
         // One of two held: the node's snapshot, whole, at its bank.
         let snapshot = f.reads.account_snapshot(&[held, other]).await.unwrap();
         assert_eq!(snapshot.slot, 103);
-        assert_eq!(snapshot.accounts[0].as_ref().unwrap().data[0], 9, "not mixed");
+        assert_eq!(
+            snapshot.accounts[0].as_ref().unwrap().data[0],
+            9,
+            "not mixed"
+        );
         // Both now held and watched: the cache's, at the processed slot,
         // without the node (which now says something else).
         f.receiver.slot_processed(104);
@@ -504,7 +513,11 @@ mod tests {
         let snapshot = f.reads.account_snapshot(&[held, other]).await.unwrap();
         assert_eq!(snapshot.slot, 104);
         assert_eq!(snapshot.accounts[1].as_ref().unwrap().data[0], 8);
-        assert_eq!(f.fresh.floor(), 104, "raised to the bank the cache answered at");
+        assert_eq!(
+            f.fresh.floor(),
+            104,
+            "raised to the bank the cache answered at"
+        );
     }
 
     #[tokio::test]
