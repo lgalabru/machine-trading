@@ -426,6 +426,62 @@ mod tests {
         assert!(f.watch.has(&key.to_bytes()), "and watched again");
     }
 
+    /// A step's pool reads: 4 pools, their configs and 6 tick arrays each
+    /// (28 accounts, ~10 KiB of tick array each), answered as a strategy
+    /// asks them, from the cache. Run with `cargo test --release -p
+    /// mtx-runtime --features live --lib component_snapshot_cost --
+    /// --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "a benchmark: run it in release"]
+    async fn component_snapshot_cost() {
+        use base64::Engine as _;
+
+        use crate::host::Reads as _;
+        const ROUNDS: u32 = 2_000;
+        let f = fixture();
+        f.receiver.slot_processed(100);
+        let keys: Vec<Pubkey> = (0..28).map(|_| Pubkey::new_unique()).collect();
+        for (i, key) in keys.iter().enumerate() {
+            f.watch.add(key.to_bytes()).unwrap();
+            let bytes = if i % 7 == 0 { 1_544 } else { 10_136 };
+            f.cache.lock().unwrap().apply(mtx_core::feed::AccountWrite {
+                slot: 100,
+                address: key.to_bytes(),
+                owner: [7; 32],
+                lamports: 1,
+                data: vec![i as u8; bytes],
+                write_version: 1,
+            });
+        }
+        let reads = Arc::new(f.reads);
+        let mut adapter = super::super::chain_reads::ChainReads {
+            chain: reads,
+            fallback: crate::live::bot::LiveReads::boxed("http://127.0.0.1:1", None, false),
+        };
+        let names: Vec<String> = keys.iter().map(Pubkey::to_string).collect();
+        let params = serde_json::json!([names, {"encoding": "base64", "commitment": "processed"}]);
+        let started = std::time::Instant::now();
+        let mut bytes = 0usize;
+        for _ in 0..ROUNDS {
+            let answer = adapter.rpc("getMultipleAccounts", params.clone()).await.unwrap();
+            // What crosses into the component, and what it parses back.
+            let text = answer.to_string();
+            bytes = text.len();
+            let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for value in parsed["value"].as_array().unwrap() {
+                let data = value["data"][0].as_str().unwrap();
+                std::hint::black_box(
+                    base64::engine::general_purpose::STANDARD.decode(data).unwrap(),
+                );
+            }
+        }
+        println!(
+            "28 accounts ({} KiB as JSON): {:?} a step, cache to decoded bytes",
+            bytes / 1024,
+            started.elapsed() / ROUNDS
+        );
+    }
+
     #[tokio::test]
     async fn a_snapshot_is_one_bank_from_the_cache_or_from_the_node_never_mixed() {
         let f = fixture();
