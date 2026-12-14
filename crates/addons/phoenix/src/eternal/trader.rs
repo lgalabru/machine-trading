@@ -91,7 +91,7 @@ impl PhoenixOrder {
                         price,
                         quantity: order.quantity,
                     },
-                    _ => Self::Market {
+                    TimeInForce::Ioc | TimeInForce::Fok => Self::Market {
                         side: order.side,
                         quantity: order.quantity,
                         worst_price: Some(price),

@@ -569,7 +569,23 @@ fn check_band(line: u16, intent: &Intent, mark: f64, band_bps: f64) -> Result<()
         Intent::Limit { side, price, .. } => within(side, price),
         Intent::Swap { side, limit, .. } => within(side, limit),
         Intent::Quote { bid, ask, .. } => within(Side::Bid, bid) && within(Side::Ask, ask),
-        _ => true,
+        // Listed rather than `_`, so an intent added later that names a
+        // price must decide here whether the band holds it.
+        // TODO(owner): `Respond` carries an optional bid and ask, and
+        // `AddLiquidity` a price range; the band doesn't check them today.
+        Intent::CancelAll
+        | Intent::Cancel { .. }
+        | Intent::Respond { .. }
+        | Intent::Cycle { .. }
+        | Intent::AddLiquidity { .. }
+        | Intent::RemoveLiquidity { .. }
+        | Intent::Deposit { .. }
+        | Intent::Withdraw { .. }
+        | Intent::Borrow { .. }
+        | Intent::Repay { .. }
+        | Intent::Liquidate { .. }
+        | Intent::Flash { .. }
+        | Intent::PushPrice => true,
     };
     if held {
         Ok(())
