@@ -66,6 +66,11 @@ pub struct StepTimings {
     pub wake_us: u64,
     /// Waiting for the feed to apply the writes before the slot.
     pub settle_us: u64,
+    /// A strategy on pools: its desk reading the pools and the wallet for the
+    /// step's trigger and wallet, before the strategy's own reads. 0 for
+    /// another strategy; absent from an older runtime's events.
+    #[serde(default)]
+    pub desk_us: u64,
     /// Reading the strategy's market from the account cache.
     pub read_us: u64,
     /// The strategy's `step`, in its wasm sandbox.

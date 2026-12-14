@@ -931,8 +931,21 @@ impl Ctx {
             }
         }
         let pools = Arc::new(pools);
-        let mut reads = super::pooldesk::PoolReads::new(pools.clone(), chain, pools_spec.clone())
-            .reading_fresh(fresh);
+        // The desk reads its pools each step through the runtime's chain
+        // client: the plugin's account cache when it holds them, the node
+        // otherwise. Over the node's RPC alone it was several sequential
+        // round trips a step, most of a step's time.
+        let desk_chain: Arc<dyn mtx_kit::chain::ChainClient> =
+            Arc::new(super::cached_reads::CachedReads::new(
+                self.shared.cache.clone(),
+                self.shared.watch.clone(),
+                self.shared.progress.clone(),
+                chain,
+                fresh.clone(),
+            ));
+        let mut reads =
+            super::pooldesk::PoolReads::new(pools.clone(), desk_chain, pools_spec.clone())
+                .reading_fresh(fresh);
         if !spec.shadow {
             reads = reads.funded(wallet, self.risk_authority()?);
         }
@@ -3850,6 +3863,8 @@ impl StepTask {
         // A pool strategy's wallet and trigger; without a reading of its
         // pools it skips the step, as a session without its wallet does.
         let mut wallet = None;
+        let desk_started = std::time::Instant::now();
+        let has_desk = pool_reads.is_some();
         if let Some(reads) = pool_reads {
             match reads.step(self.slot).await {
                 Ok((read, trigger)) => {
@@ -3861,10 +3876,17 @@ impl StepTask {
                 }
             }
         }
+        let desk_us = if has_desk { micros(desk_started) } else { 0 };
         let answered = bot.turn(&step, wallet.as_ref()).await;
         let ended = std::time::Instant::now();
         let took_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let timings = step_timings(self.clock, self.woke, settle_us, bot.last_timings(), ended);
+        let timings = step_timings(
+            self.clock,
+            self.woke,
+            (settle_us, desk_us),
+            bot.last_timings(),
+            ended,
+        );
         // Read after the turn: the tip is the cluster as the sends left.
         let arrival = slot_arrival(self.slot, self.clock, self.progress.clocks().tip(), ended);
         let current = tracing::Span::current();
@@ -4315,7 +4337,7 @@ fn between(from: std::time::Instant, to: std::time::Instant) -> u64 {
 fn step_timings(
     clock: Option<SlotClock>,
     woke: std::time::Instant,
-    settle_us: u64,
+    (settle_us, desk_us): (u64, u64),
     turn: TurnTimings,
     ended: std::time::Instant,
 ) -> StepTimings {
@@ -4327,6 +4349,7 @@ fn step_timings(
         feed_us: between(notified, applied),
         wake_us: between(applied, woke),
         settle_us,
+        desk_us,
         read_us: turn.read_us,
         call_us: turn.call_us,
         send_us: turn.send_us,
@@ -4336,6 +4359,7 @@ fn step_timings(
         timings.total_us + 1_000
             >= timings.feed_us
                 + timings.wake_us
+                + timings.desk_us
                 + timings.read_us
                 + timings.call_us
                 + timings.send_us,
@@ -4757,7 +4781,7 @@ mod tests {
         pools.roundtrip = Some(Box::new(Policy {
             lookup_tables: vec![],
             submissions_max: 2,
-            duration_ms_max: 1000,
+            duration_ms_max: Some(1000),
             input_atoms_max: 100,
             cost_atoms_max: 10,
             profit_atoms_min: 1,
@@ -5716,7 +5740,7 @@ mod tests {
             call_us: 1_200,
             send_us: 600,
         };
-        let timings = step_timings(Some(clock), woke, 50, turn, ended);
+        let timings = step_timings(Some(clock), woke, (50, 0), turn, ended);
         assert_eq!(
             (timings.feed_us, timings.wake_us, timings.total_us),
             (300, 200, 2_500)
@@ -5726,7 +5750,7 @@ mod tests {
             (100, 1_200, 600)
         );
         // A slot the clocks no longer keep: the step is timed from its wake.
-        let timings = step_timings(None, woke, 0, turn, ended);
+        let timings = step_timings(None, woke, (0, 0), turn, ended);
         assert_eq!(
             (timings.feed_us, timings.wake_us, timings.total_us),
             (0, 0, 2_000)

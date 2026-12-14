@@ -212,7 +212,7 @@ mod tests {
         Policy {
             lookup_tables: vec![],
             submissions_max: 2,
-            duration_ms_max: 10000,
+            duration_ms_max: Some(10000),
             input_atoms_max: 100,
             cost_atoms_max: 2,
             profit_atoms_min: 1,

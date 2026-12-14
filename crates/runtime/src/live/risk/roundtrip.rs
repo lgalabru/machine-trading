@@ -36,21 +36,41 @@ impl Run {
             .map_err(str::to_string)
     }
 
-    fn expires_ms(&self) -> Result<u64, String> {
-        self.started_ms
-            .checked_add(self.policy.duration_ms_max)
-            .map(|original| {
-                self.renewal
-                    .as_ref()
-                    .map_or(original, |renewal| renewal.expires_ms)
-            })
-            .ok_or_else(|| "round trip deadline overflow".into())
+    /// When the run's window closes, renewed or not; None when its policy
+    /// gives it no window.
+    fn expires_ms(&self) -> Result<Option<u64>, String> {
+        let Some(original) = self.original_expires_ms()? else {
+            assert!(
+                self.renewal.is_none(),
+                "a run without a window has no renewal"
+            );
+            return Ok(None);
+        };
+        Ok(Some(
+            self.renewal
+                .as_ref()
+                .map_or(original, |renewal| renewal.expires_ms),
+        ))
     }
+
+    fn original_expires_ms(&self) -> Result<Option<u64>, String> {
+        self.policy
+            .duration_ms_max
+            .map(|duration| {
+                self.started_ms
+                    .checked_add(duration)
+                    .ok_or_else(|| "round trip deadline overflow".to_string())
+            })
+            .transpose()
+    }
+
     fn validate_renewal(&self) -> Result<(), String> {
-        let original = self
-            .started_ms
-            .checked_add(self.policy.duration_ms_max)
-            .ok_or("round trip deadline overflow")?;
+        let Some(original) = self.original_expires_ms()? else {
+            return match self.renewal {
+                Some(_) => Err("a run without a time window has no renewal".into()),
+                None => Ok(()),
+            };
+        };
         if let Some(renewal) = &self.renewal {
             let duration = renewal
                 .expires_ms
@@ -70,7 +90,7 @@ impl Run {
         let expires_ms = self.expires_ms()?;
         let phase = if self.submissions >= self.policy.submissions_max {
             RunPhase::SubmissionLimit
-        } else if now_ms >= expires_ms {
+        } else if expires_ms.is_some_and(|expires_ms| now_ms >= expires_ms) {
             RunPhase::Expired
         } else {
             RunPhase::WindowOpen
@@ -167,8 +187,12 @@ impl Authority {
             return Err("renewed run clock regressed".into());
         }
         let expired = match previous {
-            Some(run) => now_ms >= run.expires_ms()?,
-            None => elapsed_ms >= policy.duration_ms_max,
+            Some(run) => run
+                .expires_ms()?
+                .is_some_and(|expires_ms| now_ms >= expires_ms),
+            None => policy
+                .duration_ms_max
+                .is_some_and(|duration| elapsed_ms >= duration),
         };
         if expired {
             return Err("round trip run duration exhausted".into());
@@ -228,7 +252,7 @@ mod tests {
             settlement_mint: None,
             intermediate_mint: None,
             submissions_max: 2,
-            duration_ms_max: 100,
+            duration_ms_max: Some(100),
             blockhash: Default::default(),
         };
         let authority = Authority::open(config).unwrap();
@@ -394,7 +418,10 @@ impl super::State {
             .roundtrip_runs
             .get_mut(wallet)
             .ok_or("wallet has no admitted run to renew")?;
-        if now_ms < run.expires_ms()? {
+        let Some(expires_ms_now) = run.expires_ms()? else {
+            return Err("a run without a time window never expires, so it isn't renewed".into());
+        };
+        if now_ms < expires_ms_now {
             return Err("only expired runs can be renewed".into());
         }
         if run.submissions >= run.policy.submissions_max {
@@ -426,10 +453,44 @@ mod renewal_tests {
             settlement_mint: None,
             intermediate_mint: None,
             submissions_max: 2,
-            duration_ms_max: 100,
+            duration_ms_max: Some(100),
             blockhash: Default::default(),
         }
     }
+    #[test]
+    fn a_run_without_a_window_never_expires_and_isn_t_renewed() {
+        let run = Run {
+            policy: Policy {
+                duration_ms_max: None,
+                ..policy()
+            },
+            started_ms: 1_000,
+            submissions: 1,
+            renewal: None,
+        };
+        assert_eq!(run.expires_ms(), Ok(None));
+        let status = run.status(u64::MAX).unwrap();
+        assert_eq!(status.phase, mtx_core::roundtrip::RunPhase::WindowOpen);
+        assert_eq!(status.expires_ms, None);
+        // Still bounded by its submissions.
+        let spent = Run {
+            submissions: 2,
+            ..run.clone()
+        };
+        assert_eq!(
+            spent.status(2_000).unwrap().phase,
+            mtx_core::roundtrip::RunPhase::SubmissionLimit
+        );
+        let renewed = Run {
+            renewal: Some(Renewal {
+                started_ms: 2_000,
+                expires_ms: 3_000,
+            }),
+            ..run
+        };
+        assert!(renewed.validate_renewal().is_err(), "nothing to renew");
+    }
+
     #[test]
     fn renewal_is_durable_and_never_resets_costs_or_attempts() {
         let config = super::super::tests::config();
@@ -445,7 +506,8 @@ mod renewal_tests {
                 .unwrap();
             expired = ledger.state.roundtrip_runs[&wallet.to_string()]
                 .expires_ms()
-                .unwrap();
+                .unwrap()
+                .expect("a policy with a window");
             let sequence = ledger.state.sequence;
             assert!(
                 ledger.renew_run(sequence, wallet, 500, expired).is_err(),
@@ -500,7 +562,7 @@ mod renewal_tests {
         ledger.serialize_wallet(wallet, policy()).unwrap();
         let run = &ledger.state.roundtrip_runs[&wallet.to_string()];
         assert_eq!(run.submissions, 1);
-        assert_eq!(run.expires_ms().unwrap(), expired + 500);
+        assert_eq!(run.expires_ms().unwrap(), Some(expired + 500));
         assert_eq!(ledger.state.portfolio.budget().committed, 3);
         assert!(ledger.state.portfolio.is_held());
         assert_eq!(
@@ -606,7 +668,8 @@ mod renewal_tests {
                 .unwrap();
             expired = ledger.state.roundtrip_runs[&wallet.to_string()]
                 .expires_ms()
-                .unwrap();
+                .unwrap()
+                .expect("a policy with a window");
             let sequence = ledger.state.sequence;
             assert!(ledger.end_run(sequence, wallet, expired).is_err(), "unheld");
             ledger.hold(true).unwrap();
@@ -687,7 +750,7 @@ mod renewal_tests {
         let bytes = serde_json::to_vec(&original).unwrap();
         assert!(!String::from_utf8_lossy(&bytes).contains("renewal"));
         let restored: Run = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(restored.expires_ms().unwrap(), 1100);
+        assert_eq!(restored.expires_ms().unwrap(), Some(1100));
         let mut forged = restored.clone();
         forged.submissions = 2;
         forged.renewal = Some(Renewal {

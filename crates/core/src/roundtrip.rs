@@ -16,8 +16,11 @@ pub struct Policy {
     #[serde(default)]
     pub lookup_tables: Vec<String>,
     pub submissions_max: u32,
-    /// Starts with the wallet's first admitted setup or trading transaction.
-    pub duration_ms_max: u64,
+    /// How long a run may last, from the wallet's first admitted setup or
+    /// trading transaction, at most a day. None: the run has no time
+    /// window, and ends only at `submissions_max` or when its operator ends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms_max: Option<u64>,
     pub input_atoms_max: u64,
     /// Conservative settlement-token equivalent of the separately capped fee.
     pub cost_atoms_max: u64,
@@ -219,11 +222,12 @@ impl Policy {
             return Err("round trip blockhash lifetime is out of bounds");
         }
         // The durable admission journal holds at most 4096 active records;
-        // a bounded run must also end within one day, including recovery.
+        // a run given a time window ends within one day, including recovery.
         if self.submissions_max == 0
             || self.submissions_max > 4096
-            || self.duration_ms_max == 0
-            || self.duration_ms_max > 86_400_000
+            || self
+                .duration_ms_max
+                .is_some_and(|duration| duration == 0 || duration > RENEWAL_DURATION_MS_MAX)
         {
             return Err("round trip run exceeds submission or duration bounds");
         }
@@ -323,7 +327,7 @@ mod tests {
         Policy {
             lookup_tables: Vec::new(),
             submissions_max: 40,
-            duration_ms_max: 300_000,
+            duration_ms_max: Some(300_000),
             input_atoms_max: 100,
             cost_atoms_max: 2,
             profit_atoms_min: 1,
@@ -424,6 +428,26 @@ mod tests {
 
     #[test]
     fn invalid_limits_cannot_gain_authority() {
+        // A run window is optional, and at most a day when given.
+        for (duration, valid) in [
+            (None, true),
+            (Some(1), true),
+            (Some(RENEWAL_DURATION_MS_MAX), true),
+            (Some(0), false),
+            (Some(RENEWAL_DURATION_MS_MAX + 1), false),
+        ] {
+            let policy = Policy {
+                duration_ms_max: duration,
+                ..policy()
+            };
+            assert_eq!(policy.validate().is_ok(), valid, "{duration:?}");
+        }
+        let without: Policy = serde_json::from_value(serde_json::json!({
+            "submissions_max": 10, "input_atoms_max": 100, "cost_atoms_max": 5,
+            "profit_atoms_min": 1, "quote_age_ms_max": 1000
+        }))
+        .unwrap();
+        assert_eq!(without.duration_ms_max, None, "absent: no window");
         assert!(
             Policy {
                 input_atoms_max: 0,
@@ -558,7 +582,9 @@ pub enum RunPhase {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunStatus {
     pub started_ms: u64,
-    pub expires_ms: u64,
+    /// When the run's time window closes; None for a run without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_ms: Option<u64>,
     pub submissions: u32,
     pub submissions_max: u32,
     pub phase: RunPhase,
