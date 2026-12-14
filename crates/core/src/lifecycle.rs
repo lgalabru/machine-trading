@@ -19,7 +19,19 @@ use serde::{Deserialize, Serialize};
 
 /// Who holds a strategy paused. In order of gravity: the gravest hold is
 /// the one a paused strategy's `why` tells.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    strum::EnumIter,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Hold {
     /// A `pause` command, or an add without `run`. Lifted by `resume`.
@@ -37,14 +49,11 @@ pub enum Hold {
 }
 
 impl Hold {
-    /// Every hold, least grave first.
-    pub const ALL: [Hold; 5] = [
-        Hold::Operator,
-        Hold::Setup,
-        Hold::Kill,
-        Hold::Feed,
-        Hold::Mandate,
-    ];
+    /// Every hold, least grave first: declaration order, which `Ord`
+    /// ranks by gravity too.
+    pub fn all() -> impl Iterator<Item = Hold> {
+        <Hold as strum::IntoEnumIterator>::iter()
+    }
 
     /// Whether a person's (or a sidecar's) will set it, rather than the
     /// enforcer's finding: what `resume` takes back without a question.
@@ -492,7 +501,7 @@ mod tests {
             for stopped in [false, true] {
                 for cure in 0u8..4 {
                     let mut life = Lifecycle::added(true, 0);
-                    for (bit, hold) in Hold::ALL.into_iter().enumerate() {
+                    for (bit, hold) in Hold::all().enumerate() {
                         if set & (1 << bit) != 0 {
                             life.hold(hold, format!("{hold:?}"), 1);
                         }

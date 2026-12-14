@@ -393,7 +393,7 @@ impl Venue for Amm {
 }
 
 /// Which token a swap pays in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter)]
 pub enum Direction {
     /// Pays base, receives quote: a sell.
     BaseIn,

@@ -1120,8 +1120,7 @@ impl State {
         let block_util = self.ghost.block(slot).utilization;
         let mut charges = Vec::new();
         let routes: BTreeMap<RouteKind, super::Route> =
-            [RouteKind::Rpc, RouteKind::Staked, RouteKind::Jito]
-                .into_iter()
+            <RouteKind as strum::IntoEnumIterator>::iter()
                 .map(|k| (k, self.route(k)))
                 .collect();
         let valid_until = self

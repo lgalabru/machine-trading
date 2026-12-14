@@ -172,8 +172,8 @@ pub struct MandateForm {
 
 rmcp::elicit_safe!(Basics, Skill, MandateForm);
 
-/// The interview's forms, in order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The interview's forms, in order (declaration order).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter, strum::EnumCount)]
 enum Form {
     Basics,
     Skill,
@@ -181,7 +181,9 @@ enum Form {
 }
 
 impl Form {
-    const ALL: [Form; 3] = [Form::Basics, Form::Skill, Form::Mandate];
+    fn all() -> impl Iterator<Item = Form> {
+        <Form as strum::IntoEnumIterator>::iter()
+    }
 
     /// The specification fields the form fills: it is asked when any is empty.
     fn fields(self) -> &'static [&'static str] {
@@ -192,16 +194,23 @@ impl Form {
         }
     }
 
-    fn message(self) -> &'static str {
-        match self {
-            Form::Basics => "New trading task (1/3): what is it?",
+    /// The form's prompt, numbered by its place in the interview.
+    fn message(self) -> String {
+        let question = match self {
+            Form::Basics => "what is it?",
             Form::Skill => {
-                "New trading task (2/3): the skill it measures. If you can't complete the thesis, the task measures noise."
+                "the skill it measures. If you can't complete the thesis, the task measures noise."
             }
             Form::Mandate => {
-                "New trading task (3/3): the mandate. Size the reference to the cap, and set the loss limit so it stays inside."
+                "the mandate. Size the reference to the cap, and set the loss limit so it stays inside."
             }
-        }
+        };
+        let place = Form::all()
+            .position(|form| form == self)
+            .expect("a form is in the interview")
+            + 1;
+        let count = <Form as strum::EnumCount>::COUNT;
+        format!("New trading task ({place}/{count}): {question}")
     }
 }
 
@@ -321,7 +330,7 @@ impl<A: TaskAuthoring> AuthorTools<A> {
             .supported_elicitation_modes()
             .contains(&ElicitationMode::Form);
         if forms {
-            for form in Form::ALL {
+            for form in Form::all() {
                 let missing = self.authoring.missing(&spec);
                 if !missing.iter().any(|q| form.fields().contains(&q.field)) {
                     continue;
@@ -510,6 +519,19 @@ fn checklist<S: Copy>(task: &str, steps: Vec<StepView<S>>) -> TaskStatus<S> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn forms_are_numbered_by_their_place() {
+        assert_eq!(
+            Form::Basics.message(),
+            "New trading task (1/3): what is it?"
+        );
+        assert!(
+            Form::Mandate
+                .message()
+                .starts_with("New trading task (3/3): the mandate.")
+        );
+    }
+
     fn step(id: u8, state: StepState) -> StepView<u8> {
         StepView {
             id,
@@ -560,7 +582,7 @@ mod tests {
 
     #[test]
     fn each_form_fills_its_own_fields() {
-        let mut all: Vec<&str> = Form::ALL.iter().flat_map(|f| f.fields()).copied().collect();
+        let mut all: Vec<&str> = Form::all().flat_map(|f| f.fields()).copied().collect();
         let count = all.len();
         all.sort_unstable();
         all.dedup();
