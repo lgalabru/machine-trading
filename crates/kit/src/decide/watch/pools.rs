@@ -47,7 +47,7 @@ use crate::protocols::raydium::clmm;
 use crate::{
     decide::{
         Address, ChainAccount, ChainClock, Decode, Feed, FeedError, Money, PoolId, Price, Reader,
-        Size, VenueId,
+        Size, VenueId, Watched,
     },
     token,
 };
@@ -892,6 +892,16 @@ fn token_amount(account: &ChainAccount) -> Result<u64, FeedError> {
         .ok_or(FeedError::Undecodable)
 }
 
+/// Swaps and liquidity are placed on a pool read this step as on its id:
+/// `intents.on(&pool)`.
+impl Watched for Pool {
+    type Id = PoolId;
+
+    fn market_id(&self) -> PoolId {
+        self.venue
+    }
+}
+
 impl Pool {
     /// The atoms out for `amount` atoms in, exactly as the program would
     /// move them; `None` when the pool can't take all of it, or when the
@@ -1278,7 +1288,7 @@ mod tests {
     use base64::Engine as _;
 
     use super::*;
-    use crate::decide::{FakeHost, Session, host::Edge};
+    use crate::decide::{FakeHost, PoolUnits, Session, exact_session};
 
     /// A fixture's accounts by address, as a fake chain holds them.
     fn fixture(name: &str) -> (Address, BTreeMap<Address, ChainAccount>) {
@@ -1382,9 +1392,7 @@ mod tests {
             reports: crate::Reports::default(),
             applies_tx_options: false,
         };
-        Edge::session(&legacy, None)
-            .expect("a session in the pools' units")
-            .1
+        exact_session::<PoolUnits>(&legacy, None).expect("a session in the pools' units")
     }
 
     fn host(accounts: BTreeMap<Address, ChainAccount>) -> FakeHost {

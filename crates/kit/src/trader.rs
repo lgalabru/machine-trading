@@ -400,25 +400,6 @@ impl Trader {
     }
 }
 
-/// The order sheet's side, for Phoenix's own builders (`.side(side.into())`).
-impl From<Side> for crate::phoenix_rise::math::Side {
-    fn from(side: Side) -> Self {
-        match side {
-            Side::Bid => Self::Bid,
-            Side::Ask => Self::Ask,
-        }
-    }
-}
-
-impl From<crate::phoenix_rise::math::Side> for Side {
-    fn from(side: crate::phoenix_rise::math::Side) -> Self {
-        match side {
-            crate::phoenix_rise::math::Side::Bid => Self::Bid,
-            crate::phoenix_rise::math::Side::Ask => Self::Ask,
-        }
-    }
-}
-
 /// What became of an order [`Trader::send_planned`] was given.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sent {

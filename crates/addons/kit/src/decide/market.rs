@@ -56,7 +56,8 @@ pub struct VenueId(u8);
 impl VenueId {
     /// The task's own market, first in the universe: the host's, not a
     /// strategy's, which names its markets ([`Session::market`]).
-    pub(crate) const OWN: VenueId = VenueId(0);
+    #[doc(hidden)]
+    pub const OWN: VenueId = VenueId(0);
 
     /// The venue at `index` of the session's venues, if a session can have
     /// one there.

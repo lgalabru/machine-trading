@@ -439,7 +439,7 @@ fn session() -> crate::Session {
 
 #[test]
 fn a_strategy_runs_on_the_hosts_through_its_driver() {
-    let mut driver = Driver::with_scale(BuyThenQuote::default(), scale());
+    let mut driver = Driver::<_>::with_scale(BuyThenQuote::default(), scale());
     let host = crate::Market {
         mark: 100.0,
         cap: 1.662,
@@ -466,7 +466,7 @@ fn a_strategy_runs_on_the_hosts_through_its_driver() {
 
 #[test]
 fn a_market_without_exact_units_skips_the_step() {
-    let mut driver = Driver::with_scale(BuyThenQuote::default(), scale());
+    let mut driver = Driver::<_>::with_scale(BuyThenQuote::default(), scale());
     driver.start(&session()).unwrap();
     let host = crate::Market {
         mark: f64::NAN,
@@ -482,7 +482,7 @@ fn a_market_without_exact_units_skips_the_step() {
 
 #[test]
 fn a_session_without_venue_metadata_uses_the_pools_units() {
-    let mut driver = Driver::new(BuyThenQuote::default());
+    let mut driver = Driver::<_>::new(BuyThenQuote::default());
     driver.start(&session()).unwrap();
     let host = crate::Market {
         mark: 100.0,
@@ -553,7 +553,7 @@ fn venues_requests_and_names_cross_the_edge() {
             tradable: true,
         },
     ];
-    let mut driver = Driver::with_scale(OnTheSecondVenue::default(), scale());
+    let mut driver = Driver::<_>::with_scale(OnTheSecondVenue::default(), scale());
     driver.start(&session).unwrap();
     let host = crate::Market {
         mark: 100.0,
@@ -629,7 +629,7 @@ fn an_unbounded_cap_is_no_cap_and_wildcards_resolve() {
         },
     ];
     session.venue = "{\"pools\":[]}".into();
-    let (edge, exact) = host::Edge::session(&session, None).unwrap();
+    let (edge, exact) = host::Edge::session::<PoolUnits>(&session, None).unwrap();
     assert_eq!(
         exact.task_market().cap,
         Size::MAX,
@@ -717,7 +717,7 @@ fn a_request_from_the_board_is_answered_to_the_board() {
         address: None,
         tradable: true,
     }];
-    let mut driver = Driver::with_scale(Answers::default(), scale());
+    let mut driver = Driver::<_>::with_scale(Answers::default(), scale());
     driver.start(&session).unwrap();
     let host = crate::Market {
         mark: 100.0,
@@ -754,7 +754,7 @@ fn a_request_from_the_board_is_answered_to_the_board() {
         Some("rfq:SOL"),
         "the answer goes back to its board"
     );
-    let (market, _) = host::Edge::session(&session, Some(scale()))
+    let (market, _) = host::Edge::session::<PoolUnits>(&session, Some(scale()))
         .unwrap()
         .0
         .market(&host)
@@ -803,7 +803,7 @@ fn precise_prices_keep_what_whole_ticks_round_away() {
         cap: 1.0,
         ..crate::Market::default()
     };
-    let (edge, _) = host::Edge::session(&session(), Some(scale)).unwrap();
+    let (edge, _) = host::Edge::session::<PoolUnits>(&session(), Some(scale)).unwrap();
     let (market, _) = edge.market(&host).unwrap();
     assert_eq!(market.prices.mark.get(), 14_311);
     assert_eq!(market.prices.mark_precise, mark);
@@ -844,7 +844,7 @@ fn chain(owner: Address, data: &[u8]) -> ChainAccount {
 
 /// The session the feeds resolve against: the edge's, with an authority.
 fn exact_session() -> Session {
-    let mut session = host::Edge::session(&self::session(), Some(scale()))
+    let mut session = host::Edge::session::<PoolUnits>(&self::session(), Some(scale()))
         .unwrap()
         .1;
     session.authority = Some(Address([8; 32]));
@@ -1137,7 +1137,7 @@ impl Strategy for Watcher {
 #[test]
 fn a_failed_read_reaches_the_strategy_instead_of_skipping_the_step() {
     // No RPC answers in a unit test: the read fails, and the strategy sees why.
-    let mut driver = Driver::with_scale(
+    let mut driver = Driver::<_>::with_scale(
         Watcher {
             treasury: Address([4; 32]),
             seen: None,
@@ -1180,7 +1180,7 @@ impl Strategy for DipStep {
 
 #[test]
 fn a_step_strategy_runs_like_any_strategy() {
-    let mut driver = Driver::with_scale(DipStep::default(), scale());
+    let mut driver = Driver::<_>::with_scale(DipStep::default(), scale());
     driver.start(&session()).unwrap();
     let calm = crate::Market {
         mark: 100.0,
@@ -1268,7 +1268,7 @@ fn a_refused_line_is_recorded_and_a_group_refuses_without_question_marks() {
 fn step_cost() {
     use std::time::Instant;
     const RUNS: u32 = 20_000;
-    let mut driver = Driver::with_scale(DipStep::default(), scale());
+    let mut driver = Driver::<_>::with_scale(DipStep::default(), scale());
     driver.start(&session()).unwrap();
     let host = crate::Market {
         mark: 100.0,

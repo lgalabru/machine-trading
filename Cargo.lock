@@ -5821,12 +5821,11 @@ dependencies = [
  "borsh 1.8.1",
  "bs58",
  "bytemuck",
- "candle-core",
- "candle-nn",
  "chrono",
  "flate2",
  "futures 0.3.34",
  "mtx-core",
+ "mtx-kit-core",
  "phoenix-rise",
  "proptest",
  "reqwest 0.12.28",
@@ -5860,6 +5859,27 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "wincode",
+]
+
+[[package]]
+name = "mtx-kit-core"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bs58",
+ "candle-core",
+ "candle-nn",
+ "chrono",
+ "mtx-core",
+ "proptest",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
  "wit-bindgen 0.63.0",
 ]
 

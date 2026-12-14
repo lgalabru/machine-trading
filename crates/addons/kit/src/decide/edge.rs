@@ -87,9 +87,6 @@ pub enum Rounding {
     Nearest,
 }
 
-/// Phoenix settles in USDC, whose smallest unit is a micro-USD.
-const MICRO_USD_PER_USD: f64 = 1_000_000.0;
-
 impl Scale {
     /// The units of a venue that publishes none of its own (a pool, a
     /// lending reserve, a spot book read in base units): a billionth of the
@@ -123,24 +120,6 @@ impl Scale {
             ticks_per_quote,
             atoms_per_quote,
         })
-    }
-
-    /// The units of the Phoenix perp `symbol`, from the venue's metadata
-    /// (its `/exchange` response): lots of `10^-base_lots_decimals` base
-    /// units, its tick size, and micro-USD.
-    pub fn phoenix(exchange: &str, symbol: &str) -> Result<Scale, EdgeError> {
-        let market = super::metadata::markets(exchange, &[symbol])[0].ok_or(EdgeError::NoScale)?;
-        Scale::of_phoenix(&market)
-    }
-
-    /// The units of a Phoenix perp, from its entry in the metadata.
-    pub(crate) fn of_phoenix(market: &super::metadata::Market<'_>) -> Result<Scale, EdgeError> {
-        let lots_per_base = 10f64.powi(i32::from(market.base_lots_decimals));
-        // `venue::ticks_to_usd` of one tick: the same arithmetic, without the
-        // venue feature's types.
-        let quote_per_tick =
-            market.tick_size as f64 * 10f64.powi(i32::from(market.base_lots_decimals) - 6);
-        Scale::new(lots_per_base, 1.0 / quote_per_tick, MICRO_USD_PER_USD)
     }
 
     /// Size in base units, for a log line.

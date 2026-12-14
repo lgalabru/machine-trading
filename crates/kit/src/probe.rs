@@ -24,17 +24,19 @@ pub trait HostProbe {
 
 /// A strategy, run where a probe is expected: a check that plays a reference
 /// strategy beside its probes boxes it as one.
-impl<S: crate::Strategy> HostProbe for crate::Driver<S> {
+impl<S: crate::Strategy, U: crate::decide::VenueUnits> HostProbe
+    for mtx_kit_core::decide::Driver<S, U>
+{
     fn start(&mut self, session: &Session) -> BotResult {
-        crate::Driver::start(self, session)
+        mtx_kit_core::decide::Driver::start(self, session)
     }
 
     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        crate::Driver::step(self, market, orders)
+        mtx_kit_core::decide::Driver::step(self, market, orders)
     }
 
     fn end(&mut self, last: Option<&Market>) {
-        crate::Driver::end(self, last)
+        mtx_kit_core::decide::Driver::end(self, last)
     }
 }
 

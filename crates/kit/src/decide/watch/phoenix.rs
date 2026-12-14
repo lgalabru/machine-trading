@@ -72,8 +72,7 @@ mod traders {
     use super::venue_address_and_symbol;
     use crate::{
         decide::{
-            Address, Feed, FeedError, PerpId, Position, Price, Reader, feeds::TransactionInfo,
-            window::Window,
+            Address, Feed, FeedError, PerpId, Position, Price, Reader, TransactionInfo, Window,
         },
         venue::ActiveTraders,
     };
@@ -442,7 +441,7 @@ mod spot {
         core::{OrderBook, PriceLevel},
         decide::{
             Address, BookId, ChainClock, Decode, Feed, FeedError, Level, Price, Reader, Rounding,
-            Scale, Size, window::Window,
+            Scale, Size, Window,
         },
         protocols::{
             openbook::v2::{self as openbook, MarketAccount, OpenBookV2Market, book_side_orders},
@@ -641,9 +640,8 @@ fn test_session(
         reports: crate::Reports::default(),
         applies_tx_options: false,
     };
-    super::super::host::Edge::session(&host, None)
+    crate::decide::exact_session::<crate::decide::PhoenixUnits>(&host, None)
         .expect("a session the edge reads")
-        .1
 }
 
 #[cfg(all(test, feature = "venue"))]
@@ -659,7 +657,7 @@ mod traders_tests {
     use super::*;
     use crate::decide::{
         Address, ChainAccount, FakeHost, Feed, FeedError, PerpId, Reader, Signature, SignatureInfo,
-        TransactionInfo, VenueId, window::Window,
+        TransactionInfo, VenueId, Window,
     };
 
     /// A sample of mainnet's SOL perp (`crates/kit/tests/fixtures`).

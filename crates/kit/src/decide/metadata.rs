@@ -6,7 +6,64 @@
 //! borrowing what it keeps and skipping the rest, which a component pays for
 //! in fuel.
 
+use mtx_kit_core::decide::{EdgeError, Scale, VenueUnits};
 use serde::Deserialize;
+
+/// Phoenix settles in USDC, whose smallest unit is a micro-USD.
+const MICRO_USD_PER_USD: f64 = 1_000_000.0;
+
+/// A Phoenix perp's units from the session's metadata (Phoenix's
+/// `/exchange` response): what [`Driver`](super::Driver) and `export!`
+/// read a perp's units with. Metadata that isn't Phoenix's names none.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PhoenixUnits;
+
+impl VenueUnits for PhoenixUnits {
+    fn perps(metadata: &str, symbols: &[&str]) -> Vec<Option<Scale>> {
+        markets(metadata, symbols)
+            .into_iter()
+            .map(|market| market.and_then(|market| scale_of(&market).ok()))
+            .collect()
+    }
+}
+
+/// A Phoenix perp's units, read from the venue's metadata:
+/// `Scale::phoenix(exchange, symbol)`.
+pub trait PhoenixScale: Sized {
+    /// The units of the Phoenix perp `symbol`, from the venue's metadata
+    /// (its `/exchange` response): lots of `10^-base_lots_decimals` base
+    /// units, its tick size, and micro-USD.
+    fn phoenix(exchange: &str, symbol: &str) -> Result<Self, EdgeError>;
+}
+
+impl PhoenixScale for Scale {
+    fn phoenix(exchange: &str, symbol: &str) -> Result<Scale, EdgeError> {
+        let market = markets(exchange, &[symbol])[0].ok_or(EdgeError::NoScale)?;
+        scale_of(&market)
+    }
+}
+
+/// The units of a Phoenix perp, from its entry in the metadata.
+fn scale_of(market: &Market<'_>) -> Result<Scale, EdgeError> {
+    let lots_per_base = 10f64.powi(i32::from(market.base_lots_decimals));
+    // `venue::ticks_to_usd` of one tick: the same arithmetic, without the
+    // venue feature's types.
+    let quote_per_tick =
+        market.tick_size as f64 * 10f64.powi(i32::from(market.base_lots_decimals) - 6);
+    Scale::new(lots_per_base, 1.0 / quote_per_tick, MICRO_USD_PER_USD)
+}
+
+/// The market account of `symbol` in Phoenix's `/exchange` metadata
+/// ([`Session::venue`](crate::Session::venue)), if it names one.
+pub fn phoenix_market_address(exchange: &str, symbol: &str) -> Option<String> {
+    let exchange: serde_json::Value = serde_json::from_str(exchange).ok()?;
+    exchange["markets"]
+        .as_array()?
+        .iter()
+        .find(|market| market["symbol"] == symbol)?["marketPubkey"]
+        .as_str()
+        .map(str::to_string)
+}
 
 /// The exchange as the interface reads it.
 #[derive(Debug, Deserialize)]

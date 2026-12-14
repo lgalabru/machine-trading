@@ -17,7 +17,8 @@
 
 use crate::decide::{
     Address, Bps, Bytes, ChainAccount, FILTER_BYTES_MAX, FILTERS_MAX, Feed, FeedError, Filter,
-    Price, ProgramQuery, Reader, ReserveId, Size, VenueId, VenueKind, Window, units::BPS_MAX,
+    Price, ProgramQuery, Reader, ReserveId, Size, VenueId, VenueKind, Watched, Window,
+    units::BPS_MAX,
 };
 
 /// Kamino Lend, `KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD`.
@@ -156,6 +157,16 @@ impl ScopeChain {
     pub fn head(&self) -> Option<u16> {
         Some(self.chain[0])
             .filter(|entry| *entry != NO_ENTRY && usize::from(*entry) < SCOPE_ENTRIES)
+    }
+}
+
+/// Lending intents are placed on a reserve read this step as on its id:
+/// `intents.on(&reserve)`.
+impl Watched for Reserve {
+    type Id = ReserveId;
+
+    fn market_id(&self) -> ReserveId {
+        self.venue
     }
 }
 

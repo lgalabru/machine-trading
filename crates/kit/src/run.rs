@@ -99,21 +99,25 @@ pub(crate) trait Hooks {
     fn end(&mut self, last: Option<&Market>);
 }
 
-impl<S: crate::Strategy> Hooks for crate::decide::Driver<S> {
+impl<S: crate::Strategy, U: crate::decide::VenueUnits> Hooks
+    for mtx_kit_core::decide::Driver<S, U>
+{
     fn start(&mut self, session: &Session) -> BotResult {
-        crate::decide::Driver::start(self, session)
+        mtx_kit_core::decide::Driver::start(self, session)
     }
 
     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        crate::decide::Driver::step(self, market, orders)
+        mtx_kit_core::decide::Driver::step(self, market, orders)
     }
 
     fn end(&mut self, last: Option<&Market>) {
-        crate::decide::Driver::end(self, last)
+        mtx_kit_core::decide::Driver::end(self, last)
     }
 }
 
 fn run_session(hooks: impl Hooks) -> BotResult {
+    // `rpc` in this process goes to the session's endpoint.
+    mtx_kit_core::set_process_rpc(process_rpc);
     // A subscriber another caller set up first stays: this one is a default.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())

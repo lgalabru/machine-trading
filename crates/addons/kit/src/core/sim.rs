@@ -9,9 +9,9 @@
 //! # Example
 //!
 //! ```
-//! use mtx_kit::core::sim::{SimulatedExecution, SimulationConfig};
-//! use mtx_kit::core::instrument::InstrumentId;
-//! use mtx_kit::Decimal;
+//! use mtx_kit_core::core::sim::{SimulatedExecution, SimulationConfig};
+//! use mtx_kit_core::core::instrument::InstrumentId;
+//! use mtx_kit_core::Decimal;
 //!
 //! let driver = SimulatedExecution::new(SimulationConfig {
 //!     half_spread: Decimal::new(2, 2),    // 0.02

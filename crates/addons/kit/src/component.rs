@@ -17,7 +17,7 @@ pub mod bindings {
         world: "strategy",
         path: "wit/strategy.wit",
         pub_export_macro: true,
-        default_bindings_module: "mtx_kit::component::bindings",
+        default_bindings_module: "mtx_kit_core::component::bindings",
     });
 }
 
@@ -702,15 +702,22 @@ pub(crate) fn send(tx: &raw::RawTransaction) -> Result<raw::RawReceipt, String> 
 pub use crate::log;
 
 /// Exports a [`Strategy`](crate::Strategy) that is `Default` as the
-/// component's `start`, `step` and `end`.
+/// component's `start`, `step` and `end`: `export!(MyStrategy)`, with every
+/// venue in the pools' units, or `export!(MyStrategy, Units)` with a perp's
+/// units read from the session's metadata by `Units`
+/// ([`VenueUnits`](crate::decide::VenueUnits)). `mtx_kit::export!` passes
+/// Phoenix's.
 #[macro_export]
 macro_rules! export {
     ($strategy:ty) => {
+        $crate::export!($strategy, $crate::decide::PoolUnits);
+    };
+    ($strategy:ty, $units:ty) => {
         struct MtxStrategyComponent;
 
         thread_local! {
-            static MTX_STRATEGY: ::std::cell::RefCell<$crate::Driver<$strategy>> =
-                ::std::cell::RefCell::new($crate::Driver::new(<$strategy as ::std::default::Default>::default()));
+            static MTX_STRATEGY: ::std::cell::RefCell<$crate::Driver<$strategy, $units>> =
+                ::std::cell::RefCell::new($crate::Driver::<$strategy, $units>::new(<$strategy as ::std::default::Default>::default()));
         }
 
         impl $crate::component::bindings::Guest for MtxStrategyComponent {

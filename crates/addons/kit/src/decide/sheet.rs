@@ -4,7 +4,7 @@
 //! line adds nothing, and is recorded for the host's log.
 //!
 //! ```
-//! # use mtx_kit::decide::*;
+//! # use mtx_kit_core::decide::*;
 //! # fn decide(perp: &Perp, pool: PoolId, intents: &mut Intents) {
 //! // On the perp: a post-only bid at its mark, with a client id.
 //! intents.on(perp).post_only().client_id(7).bid(perp.mark, Size::new(10).unwrap());
@@ -420,9 +420,11 @@ impl Intents {
 
     /// Intents on `market`, of what its kind allows: a [`PerpId`] or
     /// [`BookId`] (or the [`Perp`](super::Perp) read this step) takes
-    /// [`OnBook`]'s orders, a [`PoolId`] (or a [`Pool`](super::watch::pools::Pool))
-    /// [`OnPool`]'s swaps and liquidity, a [`ReserveId`] [`OnReserve`]'s
-    /// lending, and a request for a quote ([`Rfq`](super::Rfq)) an answer.
+    /// [`OnBook`]'s orders, a [`PoolId`] (or a pool read this step)
+    /// [`OnPool`]'s swaps and liquidity, a [`ReserveId`] (or a reserve read
+    /// this step) [`OnReserve`]'s lending, and a request for a quote
+    /// ([`Rfq`](super::Rfq)) an answer: any value a watch read that is
+    /// [`Watched`] takes what its market's id takes.
     /// Placing on a market an intent its kind can't take doesn't compile.
     pub fn on<P: Place>(&mut self, market: P) -> P::On<'_> {
         market.on(self)
@@ -1086,21 +1088,39 @@ macro_rules! place {
 place! {
     PerpId => OnBook, |self| self.venue();
     BookId => OnBook, |self| self.venue();
-    &super::Perp => OnBook, |self| self.venue.venue();
     PoolId => OnPool, |self| self.venue();
     ReserveId => OnReserve, |self| self.venue();
-    &super::watch::lending::Reserve => OnReserve, |self| self.venue.venue();
 }
 
-#[cfg(any(
-    feature = "orca-whirlpool-venue",
-    feature = "raydium-clmm-venue",
-    feature = "meteora-dlmm-venue",
-    feature = "meteora-damm-v2-venue",
-    feature = "pumpswap-venue",
-))]
-place! {
-    &super::watch::pools::Pool => OnPool, |self| self.venue.venue();
+/// A market's value as a watch read it (a [`Perp`](super::Perp), a pool, a
+/// lending reserve), which names the market it was read from: intents are
+/// placed on it as on its id, `intents.on(&pool)` as `intents.on(pool.venue)`.
+/// Open, so a protocol's crate can watch its own markets; what can be placed
+/// stays the kit's, since the id is a [`Place`].
+pub trait Watched {
+    /// The market's typed id, which takes its intents.
+    type Id: Place + Copy;
+
+    /// The market it was read from.
+    fn market_id(&self) -> Self::Id;
+}
+
+impl Watched for super::Perp {
+    type Id = PerpId;
+
+    fn market_id(&self) -> PerpId {
+        self.venue
+    }
+}
+
+impl<T: Watched> sealed::Sealed for &T {}
+
+impl<T: Watched> Place for &T {
+    type On<'a> = <T::Id as Place>::On<'a>;
+
+    fn on(self, intents: &mut Intents) -> Self::On<'_> {
+        self.market_id().on(intents)
+    }
 }
 
 impl sealed::Sealed for &super::Rfq {}

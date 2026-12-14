@@ -2,7 +2,7 @@
 //! trained offline, loaded from bytes, evaluated in a step.
 //!
 //! ```
-//! use mtx_kit::trees::{Trees, TreesError};
+//! use mtx_kit_core::trees::{Trees, TreesError};
 //!
 //! /// `model` is the embedded file: `include_bytes!("../model.bin")`.
 //! fn predict(model: &[u8], features: &[f64]) -> Result<f64, TreesError> {

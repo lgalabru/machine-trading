@@ -1,0 +1,47 @@
+# No workspace inheritance: like mtx-kit, this crate ships inside the task
+# image at /opt/mtx/sdk, where bots build against it outside this workspace.
+# Versions match the workspace's [workspace.dependencies].
+[package]
+name = "mtx-kit-core"
+description = "The minimal strategy kit for mtx bots: the strategy interface, the watches every strategy shares, the trading model, models and proofs. No protocol, no chain; builds for wasm32-wasip2."
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+# Kani (`cargo kani`) sets `cfg(kani)` for its proofs (src/prove.rs,
+# src/decide/proofs.rs, src/strategy/proofs.rs).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+[features]
+default = []
+# A strategy as a WebAssembly component the grader calls: the WIT world
+# (wit/strategy.wit) and `export!`. Build for wasm32-wasip2.
+component = ["dep:wit-bindgen"]
+# Small neural networks in a strategy: candle, re-exported as
+# `candle` and `candle_nn`, and `nn`, which loads weights embedded with
+# `include_bytes!`. Builds for wasm32-wasip2 with `component`.
+candle = ["dep:candle-core", "dep:candle-nn"]
+
+[dependencies]
+mtx-core = { path = "../../core" }
+wit-bindgen = { version = "0.63", optional = true }
+async-trait = "0.1"
+base64 = "0.22"
+bs58 = "0.5"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+rust_decimal = { version = "1.39", features = ["serde-with-str", "maths"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+# CPU only: no default features, so no BLAS, GPU or network crates.
+candle-core = { version = "0.9", default-features = false, optional = true }
+candle-nn = { version = "0.9", default-features = false, optional = true }
+
+[dev-dependencies]
+# Property tests for the making blocks (src/making.rs).
+proptest = "1"
+rust_decimal_macros = "1.39"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

@@ -15,8 +15,8 @@
 //!   seed draws the same markets, so a failure can be replayed.
 //!
 //! ```
-//! use mtx_kit::prelude::*;
-//! use mtx_kit::verify::{Domain, Rules, check_strategy};
+//! use mtx_kit_core::prelude::*;
+//! use mtx_kit_core::verify::{Domain, Rules, check_strategy};
 //!
 //! #[derive(Clone, Copy)]
 //! struct Careful;
@@ -247,7 +247,7 @@ pub fn check_strategy<S: crate::Strategy>(
         step_errors: 0,
     };
     for case in 0..cases {
-        let mut strategy = crate::Driver::new(make());
+        let mut strategy = crate::Driver::<S>::new(make());
         let cap = random.between(domain.cap_min, domain.cap_max);
         strategy
             .start(&session(domain, cap))

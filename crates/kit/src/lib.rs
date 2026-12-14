@@ -77,35 +77,25 @@
 //! [`features`] (rolling windows, returns, volatility, bars), and evaluates
 //! either a tree ensemble with [`trees`] or, with the `candle` feature, a
 //! small network with [`nn`]. All three build for `wasm32-wasip2`.
+// The minimal kit: the strategy interface, the trading model, models and
+// proofs. Its modules and items are this crate's, at the same paths.
+pub use mtx_kit_core::*;
 
 #[cfg(feature = "chain")]
 pub mod chain;
-pub mod core;
 pub mod decide;
 /// The strategy interface ([`decide::Strategy`]), and how the hosts drive
 /// one through a session.
 pub use decide::{Driver, Strategy, step_offline};
-pub mod features;
-mod inputs;
 #[cfg(feature = "chain")]
 pub mod lending;
-pub mod making;
-#[cfg(feature = "candle")]
-pub mod nn;
 #[cfg(any(feature = "chain", feature = "spot-venue"))]
 pub mod protocols;
-pub mod prove;
-pub mod raw;
-mod strategy;
 #[cfg(any(feature = "chain", feature = "spot-venue"))]
 pub mod token;
-pub mod trees;
 #[cfg(feature = "venue")]
 pub mod venue;
-pub mod verify;
 
-#[cfg(feature = "component")]
-pub mod component;
 #[cfg(feature = "phoenix")]
 mod env;
 #[cfg(feature = "phoenix")]
@@ -123,46 +113,27 @@ mod tx;
 
 #[cfg(feature = "phoenix")]
 pub use bot::*;
-/// [candle](https://github.com/huggingface/candle)'s tensors, CPU only: the
-/// version [`nn`] is built on, so a strategy need not pin a matching one.
-#[cfg(feature = "candle")]
-pub use candle_core as candle;
-/// candle's layers, optimizers and `VarBuilder`.
-#[cfg(feature = "candle")]
-pub use candle_nn;
-pub use inputs::{
-    BrokerHaircut, CloseOuts, PerpMarkets, SessionOrder, SessionVarError, StartPositions,
-};
-#[cfg(unix)]
-pub use mtx_core::Turns;
-/// Human interaction types shared with operator sidecars.
-pub use mtx_core::inbox;
-pub use mtx_core::{
-    InstrumentKind, Mandate, Step, mandate, roundtrip,
-    rust_decimal::{self, Decimal},
-    turns,
-};
-pub use raw::{RawReceipt, RawTransaction, send_raw};
-/// The JSON the session speaks (a venue's metadata, the mandate, an RPC
-/// answer), so a strategy reads it with the kit's own version.
-pub use serde_json;
+pub use decide::metadata::phoenix_market_address;
 /// The Solana types the kit's signatures use, so callers need not pin
 /// matching versions of the Solana crates themselves.
 #[cfg(any(feature = "chain", feature = "venue", feature = "spot-venue"))]
 pub use solana_pubkey::Pubkey;
 #[cfg(feature = "chain")]
 pub use solana_transaction::{Hash, Instruction, Signature};
-pub use strategy::{
-    ACCOUNT_READS_MAX, AccountRead, AccountReads, Action, AmountUnit, Book, BookAction, BotResult,
-    Execution, FeeView, Intent, InterfaceKind, LendingAction, LendingPosition, LineOptions,
-    LiquidityPosition, LiquidityShape, MAX_TARGET_ORDERS, Market, OpenOrder, Orders, OwnFill,
-    Planned, PoolAction, Position, PriceRange, RPC_METHODS, Reports, Rfq, RfqAction, Role, Route,
-    RpcAccountSnapshot, RpcSnapshotAccount, SESSION_VARS, SNAPSHOT_ACCOUNT_BYTES_MAX, SendSource,
-    SendState, SendStatus, Session, Side, TimeInForce, TxOptions, VenueInfo, VenueView,
-    account_reads, account_reads_of, log, phoenix_market_address, plan, plan_sheet,
-    plan_sheet_under, plan_sheet_with, resting_after, rpc, rpc_account, rpc_account_snapshot,
-    rpc_accounts, venue_views,
-};
+
+/// Exports a [`Strategy`] that is `Default` as the component's `start`,
+/// `step` and `end`, with a Phoenix perp's units read from the session's
+/// metadata and every other venue in the pools' units.
+#[cfg(feature = "component")]
+#[macro_export]
+macro_rules! export {
+    ($strategy:ty) => {
+        $crate::__core::export!($strategy, $crate::decide::PhoenixUnits);
+    };
+}
+
+#[doc(hidden)]
+pub use mtx_kit_core as __core;
 
 #[cfg(feature = "phoenix")]
 mod bot {

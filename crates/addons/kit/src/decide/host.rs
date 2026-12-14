@@ -7,6 +7,7 @@
 //! second check, as the mandate's audit is a third.
 
 use super::{
+    VenueUnits,
     edge::{EdgeError, Rounding, Scale, fraction_floor},
     feeds::Address,
     market::{
@@ -44,8 +45,9 @@ pub(crate) struct Names {
 impl Edge {
     /// The session in exact units, and the edge for its steps. `own` is the
     /// own market's scale if given; otherwise a perp's comes from the
-    /// venue's metadata and anything else is in the pools' units.
-    pub(crate) fn session(
+    /// venue's metadata as `U` reads it, and anything else is in the pools'
+    /// units.
+    pub(crate) fn session<U: VenueUnits>(
         session: &crate::Session,
         own: Option<Scale>,
     ) -> Result<(Edge, Session), EdgeError> {
@@ -64,7 +66,8 @@ impl Edge {
             .map(|venue| symbol_of(&venue.id).unwrap_or(&session.symbol).to_string())
             .collect();
         let perps: Vec<&str> = perps.iter().map(String::as_str).collect();
-        let entries = super::metadata::markets(&session.venue, &perps);
+        let entries = U::perps(&session.venue, &perps);
+        assert_eq!(entries.len(), perps.len(), "one entry a perp");
         let entry = |symbol: &str| {
             perps
                 .iter()
@@ -716,8 +719,8 @@ fn symbol_of(name: &str) -> Option<&str> {
 
 /// A venue's units: a perp's from the venue's metadata when it publishes
 /// them, everything else in the pools' units.
-fn venue_scale<'a>(
-    entry: &impl Fn(&str) -> Option<super::metadata::Market<'a>>,
+fn venue_scale(
+    entry: &impl Fn(&str) -> Option<Scale>,
     session: &crate::Session,
     name: &str,
     kind: InterfaceKind,
@@ -727,9 +730,7 @@ fn venue_scale<'a>(
         (InterfaceKind::Perp, None) => session.symbol.as_str(),
         _ => return Scale::POOL,
     };
-    entry(symbol)
-        .and_then(|market| Scale::of_phoenix(&market).ok())
-        .unwrap_or(Scale::POOL)
+    entry(symbol).unwrap_or(Scale::POOL)
 }
 
 /// The mandate's cap on a venue, as its audit holds that instrument:

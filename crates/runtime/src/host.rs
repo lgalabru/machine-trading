@@ -1,6 +1,6 @@
 //! The host of a strategy built as a WebAssembly component
 //! (`docs/adr/0003-strategy-lifecycle.md`): a `bot.wasm` is a component of the
-//! `mtx:strategy` world (`crates/kit/wit`), which a host calls instead of
+//! `mtx:strategy` world (`crates/addons/kit/wit`), which a host calls instead of
 //! starting a process. The grader is one host; the runtime that trades on
 //! mainnet (`docs/adr/0003-strategy-lifecycle.md`) is the other.
 //!
@@ -44,7 +44,7 @@ use crate::Error;
 pub mod v6 {
     wasmtime::component::bindgen!({
         world: "strategy",
-        path: "../kit/wit/strategy.wit",
+        path: "../addons/kit/wit/strategy.wit",
         imports: { default: async },
         exports: { default: async },
     });
@@ -54,7 +54,7 @@ pub mod v6 {
 pub mod v5 {
     wasmtime::component::bindgen!({
         world: "strategy",
-        path: "../kit/wit/0.5.0/strategy.wit",
+        path: "../addons/kit/wit/0.5.0/strategy.wit",
         imports: { default: async },
         exports: { default: async },
     });
@@ -64,7 +64,7 @@ pub mod v5 {
 pub mod v4 {
     wasmtime::component::bindgen!({
         world: "strategy",
-        path: "../kit/wit/0.4.0/strategy.wit",
+        path: "../addons/kit/wit/0.4.0/strategy.wit",
         imports: { default: async },
         exports: { default: async },
     });
@@ -74,7 +74,7 @@ pub mod v4 {
 pub mod v3 {
     wasmtime::component::bindgen!({
         world: "strategy",
-        path: "../kit/wit/0.3.0/strategy.wit",
+        path: "../addons/kit/wit/0.3.0/strategy.wit",
         imports: { default: async },
         exports: { default: async },
     });
@@ -84,7 +84,7 @@ pub mod v3 {
 pub mod v2 {
     wasmtime::component::bindgen!({
         world: "strategy",
-        path: "../kit/wit/0.2.0/strategy.wit",
+        path: "../addons/kit/wit/0.2.0/strategy.wit",
         imports: { default: async },
         exports: { default: async },
     });
@@ -94,7 +94,7 @@ pub mod v2 {
 pub mod v1 {
     wasmtime::component::bindgen!({
         world: "strategy",
-        path: "../kit/wit/0.1.0/strategy.wit",
+        path: "../addons/kit/wit/0.1.0/strategy.wit",
         imports: { default: async },
         exports: { default: async },
     });

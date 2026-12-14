@@ -6,7 +6,7 @@
 //! `safetensors.torch.save_file`), and embed the file:
 //!
 //! ```
-//! use mtx_kit::{
+//! use mtx_kit_core::{
 //!     candle::{self, Module, Tensor},
 //!     candle_nn, nn,
 //! };

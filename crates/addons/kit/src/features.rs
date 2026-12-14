@@ -14,7 +14,7 @@
 //! - [`Bars`]: open, high, low and close over every N steps.
 //!
 //! ```
-//! use mtx_kit::features::{Bars, Ema, Window};
+//! use mtx_kit_core::features::{Bars, Ema, Window};
 //!
 //! let mut marks = Window::<64>::new()?;
 //! let mut trend = Ema::new(20)?;
@@ -26,7 +26,7 @@
 //! }
 //! assert_eq!(marks.simple_return(2), Some(99.8 / 100.0 - 1.0));
 //! assert!(marks.z_score().is_some());
-//! # Ok::<(), mtx_kit::features::FeatureError>(())
+//! # Ok::<(), mtx_kit_core::features::FeatureError>(())
 //! ```
 //!
 //! Every feature is causal: it reads only what was pushed. A value that is

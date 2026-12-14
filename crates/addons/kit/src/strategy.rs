@@ -237,18 +237,6 @@ impl VenueInfo {
     }
 }
 
-/// The market account of `symbol` in Phoenix's `/exchange` metadata
-/// ([`Session::venue`]), if it names one.
-pub fn phoenix_market_address(exchange: &str, symbol: &str) -> Option<String> {
-    let exchange: serde_json::Value = serde_json::from_str(exchange).ok()?;
-    exchange["markets"]
-        .as_array()?
-        .iter()
-        .find(|market| market["symbol"] == symbol)?["marketPubkey"]
-        .as_str()
-        .map(str::to_string)
-}
-
 /// The variables a task may set for a session, beyond the bot's contract:
 /// the slot an off-hours market reopens at; the session's regime and the
 /// rung a reference plays, which only the benchmark's ladder hands a
@@ -622,22 +610,33 @@ fn rpc_backend(method: &str, params: &str) -> Result<String, String> {
     crate::component::bindings::rpc(method, params)
 }
 
-// The native process transport belongs to the Phoenix runner. A chain-only
-// consumer uses ChainClient directly and has no strategy-session transport.
-#[cfg(all(
-    feature = "phoenix",
-    not(all(feature = "component", target_arch = "wasm32"))
-))]
-fn rpc_backend(method: &str, params: &str) -> Result<String, String> {
-    crate::run::process_rpc(method, params)
+/// A transport for [`rpc`]: a method and its JSON params in, the JSON
+/// result out.
+pub type RpcBackend = fn(&str, &str) -> Result<String, String>;
+
+/// Where [`rpc`] goes in a process: the process runner's transport, set as
+/// it starts a session. The native transport belongs to the Phoenix runner;
+/// a process without one (a chain-only consumer, a test) has no
+/// strategy-session transport.
+#[cfg(not(all(feature = "component", target_arch = "wasm32")))]
+static PROCESS_RPC: std::sync::OnceLock<RpcBackend> = std::sync::OnceLock::new();
+
+/// Sets the transport [`rpc`] uses in a process, once: the process runner
+/// (`mtx_kit::run`) sets its own as it starts a session.
+#[doc(hidden)]
+pub fn set_process_rpc(backend: RpcBackend) {
+    #[cfg(not(all(feature = "component", target_arch = "wasm32")))]
+    let _ = PROCESS_RPC.set(backend);
+    #[cfg(all(feature = "component", target_arch = "wasm32"))]
+    let _ = backend;
 }
 
-#[cfg(not(any(
-    feature = "phoenix",
-    all(feature = "component", target_arch = "wasm32")
-)))]
-fn rpc_backend(method: &str, _params: &str) -> Result<String, String> {
-    Err(format!("{method}: no chain to read here"))
+#[cfg(not(all(feature = "component", target_arch = "wasm32")))]
+fn rpc_backend(method: &str, params: &str) -> Result<String, String> {
+    match PROCESS_RPC.get() {
+        Some(backend) => backend(method, params),
+        None => Err(format!("{method}: no chain to read here")),
+    }
 }
 
 /// The market at one step, read for the strategy before the strategy's step.
@@ -1301,7 +1300,7 @@ const DEFAULT_OPTIONS: LineOptions = LineOptions {
 /// route is lines in one group:
 ///
 /// ```
-/// # use mtx_kit::{AmountUnit, Orders, Side};
+/// # use mtx_kit_core::{AmountUnit, Orders, Side};
 /// let mut orders = Orders::new();
 /// // Borrow 10 SOL, sell them for at least 150 USDC each on one pool, buy
 /// // them back on another with the 1,500 USDC at no more than 149.7: at
