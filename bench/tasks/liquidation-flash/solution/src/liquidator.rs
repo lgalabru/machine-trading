@@ -35,7 +35,9 @@
 
 use mtx_kit::{
     decide::watch::{
-        lending::{self, LendingMarket, MarketSource, Obligation, Obligations, Reserve, ScopeFixedPrice},
+        lending::{
+            self, LendingMarket, MarketSource, Obligation, Obligations, Reserve, ScopeFixedPrice,
+        },
         pools::{Pool, Pools, PoolsSource, Reach, Way, Ways},
     },
     prelude::*,
@@ -176,7 +178,11 @@ impl<B: Bidding + Default> Default for Liquidator<B> {
     fn default() -> Self {
         Liquidator {
             bidding: B::default(),
-            state: State { authority: None, tried: Window::new(), memory: B::Memory::default() },
+            state: State {
+                authority: None,
+                tried: Window::new(),
+                memory: B::Memory::default(),
+            },
         }
     }
 }
@@ -226,12 +232,19 @@ impl<B: Bidding + Copy> Strategy for Liquidator<B> {
     /// obligations, SOL's upstream, the pools as far as a sale of SOL
     /// reaches, and the wrapped SOL it holds.
     fn start(&mut self, session: &Session) -> Result<InputsSources, Unresolved> {
-        let [a, b] = [session.reserve(RESERVES[0])?.id, session.reserve(RESERVES[1])?.id];
+        let [a, b] = [
+            session.reserve(RESERVES[0])?.id,
+            session.reserve(RESERVES[1])?.id,
+        ];
         let mut pools = [None; POOLS_MAX];
         for (slot, name) in pools.iter_mut().zip(POOLS) {
             *slot = Some(session.pool(name)?.id);
         }
-        self.state = State { authority: session.authority, tried: Window::new(), memory: self.bidding.learn(session) };
+        self.state = State {
+            authority: session.authority,
+            tried: Window::new(),
+            memory: self.bidding.learn(session),
+        };
         Ok(InputsSources {
             reserve_a: a,
             reserve_b: b,
@@ -240,13 +253,22 @@ impl<B: Bidding + Copy> Strategy for Liquidator<B> {
             upstream_b: b,
             pools: pools_source(&pools),
             obligations: MarketSource::Of(a),
-            wrapped: HoldingsSource { owner: None, mint: Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address") },
+            wrapped: HoldingsSource {
+                owner: None,
+                mint: Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address"),
+            },
         })
     }
 
     fn step(&mut self, now: &Now, feeds: &Inputs, intents: &mut Intents) {
         let k = now.step;
-        self.state.tried = Window::of(self.state.tried.iter().copied().filter(|(_, at)| k < at + RETRY_STEPS));
+        self.state.tried = Window::of(
+            self.state
+                .tried
+                .iter()
+                .copied()
+                .filter(|(_, at)| k < at + RETRY_STEPS),
+        );
         let state = self.state;
         let Some(read) = Valuation::of(&state, feeds, self.bidding.source()) else {
             return;
@@ -254,7 +276,11 @@ impl<B: Bidding + Copy> Strategy for Liquidator<B> {
         log_sends(&read, now);
         for found in read.opportunities(&state) {
             let Some(tip) = self.bidding.tip(&state.memory, &found) else {
-                log(&format!("step {k}: staying out of {} (profit ${:.2})", found.obligation.to_base58(), found.profit_usd));
+                log(&format!(
+                    "step {k}: staying out of {} (profit ${:.2})",
+                    found.obligation.to_base58(),
+                    found.profit_usd
+                ));
                 continue;
             };
             if send(self.bidding.source(), &read, &found, tip, k, intents) {
@@ -281,7 +307,9 @@ fn pools_source(pools: &[Option<PoolId>; POOLS_MAX]) -> PoolsSource {
         arrays_per_way: Some(SALE_ARRAYS),
     };
     for (index, venue) in pools.iter().enumerate() {
-        source.set(index, *venue).expect("POOLS_MAX is within the kit's pools");
+        source
+            .set(index, *venue)
+            .expect("POOLS_MAX is within the kit's pools");
     }
     source
 }
@@ -290,7 +318,10 @@ fn pools_source(pools: &[Option<PoolId>; POOLS_MAX]) -> PoolsSource {
 fn log_sends(read: &Valuation<'_>, now: &Now) {
     for send in now.sends.iter().filter(|s| s.step + 1 == now.step) {
         if send.venue == Some(read.usdc.venue.venue()) {
-            log(&format!("step {}: a liquidation group's line: {:?}, tip {:?}", send.step, send.state, send.tip));
+            log(&format!(
+                "step {}: a liquidation group's line: {:?}, tip {:?}",
+                send.step, send.state, send.tip
+            ));
         }
     }
 }
@@ -322,13 +353,19 @@ impl Terms {
         let collateral = reserve.collateral_supply as f64;
         Terms {
             price: sf(reserve.price_sf),
-            rate: if collateral > 0.0 { supply / collateral } else { 1.0 },
+            rate: if collateral > 0.0 {
+                supply / collateral
+            } else {
+                1.0
+            },
             threshold: f64::from(reserve.liquidation_threshold.get()) / BPS_PER_WHOLE,
             borrow_factor: reserve.borrow_factor_pct as f64 / 100.0,
             bonus: f64::from(reserve.min_liquidation_bonus.get()) / BPS_PER_WHOLE,
             protocol_share: reserve
                 .protocol_liquidation_fee
-                .map_or(PROTOCOL_SHARE_DEFAULT, |share| f64::from(share.get()) / BPS_PER_WHOLE),
+                .map_or(PROTOCOL_SHARE_DEFAULT, |share| {
+                    f64::from(share.get()) / BPS_PER_WHOLE
+                }),
             decimals: i32::from(reserve.decimals),
         }
     }
@@ -355,7 +392,9 @@ impl<'a> Rules<'a> {
 
     /// An elevation group's liquidation threshold, for a group id.
     fn group(&self, id: u8) -> Option<f64> {
-        self.market.group_threshold(id).map(|share| f64::from(share.get()) / BPS_PER_WHOLE)
+        self.market
+            .group_threshold(id)
+            .map(|share| f64::from(share.get()) / BPS_PER_WHOLE)
     }
 }
 
@@ -374,8 +413,15 @@ struct Valuation<'a> {
 }
 
 impl<'a> Valuation<'a> {
-    fn of<M: Copy>(_state: &State<M>, feeds: &'a Inputs, source: PriceSource) -> Option<Valuation<'a>> {
-        let (a, b) = (feeds.reserve_a.value.as_ref().ok()?, feeds.reserve_b.value.as_ref().ok()?);
+    fn of<M: Copy>(
+        _state: &State<M>,
+        feeds: &'a Inputs,
+        source: PriceSource,
+    ) -> Option<Valuation<'a>> {
+        let (a, b) = (
+            feeds.reserve_a.value.as_ref().ok()?,
+            feeds.reserve_b.value.as_ref().ok()?,
+        );
         let wrapped = Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address");
         let (sol, usdc, pushed) = if a.mint == wrapped {
             (a, b, &feeds.upstream_a)
@@ -416,7 +462,9 @@ impl<'a> Valuation<'a> {
     fn opportunities<M: Copy>(&self, state: &State<M>) -> Vec<Opportunity> {
         let mut found: Vec<Opportunity> = Vec::new();
         for obligation in self.obligations.found.iter() {
-            if Some(obligation.owner) == state.authority || state.tried.iter().any(|(a, _)| *a == obligation.address) {
+            if Some(obligation.owner) == state.authority
+                || state.tried.iter().any(|(a, _)| *a == obligation.address)
+            {
                 continue;
             }
             let group = match obligation.elevation_group {
@@ -451,13 +499,18 @@ impl<'a> Valuation<'a> {
     /// and the USDC it owes; `None` if it holds a reserve the session
     /// doesn't, or owes nothing.
     fn value(&self, obligation: &Obligation, group_threshold: Option<f64>) -> Option<Valued> {
-        let (mut limit_scope, mut limit_upstream, mut debt_scope, mut debt_upstream) = (0.0, 0.0, 0.0, 0.0);
+        let (mut limit_scope, mut limit_upstream, mut debt_scope, mut debt_upstream) =
+            (0.0, 0.0, 0.0, 0.0);
         let mut owed_usdc = 0.0;
         for deposit in obligation.deposits.iter().flatten() {
             let t = self.terms_of(&deposit.reserve)?;
             let value = deposit.collateral as f64 * t.rate * t.price / 10f64.powi(t.decimals);
             let threshold = group_threshold.unwrap_or(t.threshold);
-            let moved = if deposit.reserve == self.sol.address { self.ratio } else { 1.0 };
+            let moved = if deposit.reserve == self.sol.address {
+                self.ratio
+            } else {
+                1.0
+            };
             limit_scope += value * threshold;
             limit_upstream += value * moved * threshold;
         }
@@ -465,8 +518,16 @@ impl<'a> Valuation<'a> {
             let t = self.terms_of(&borrow.reserve)?;
             let units = borrow.borrowed_sf as f64 / SF / 10f64.powi(t.decimals);
             // In an elevation group, debt counts at its value.
-            let factor = if group_threshold.is_some() { 1.0 } else { t.borrow_factor };
-            let moved = if borrow.reserve == self.sol.address { self.ratio } else { 1.0 };
+            let factor = if group_threshold.is_some() {
+                1.0
+            } else {
+                t.borrow_factor
+            };
+            let moved = if borrow.reserve == self.sol.address {
+                self.ratio
+            } else {
+                1.0
+            };
             debt_scope += units * t.price * factor;
             debt_upstream += units * t.price * moved * factor;
             if borrow.reserve != self.sol.address {
@@ -476,7 +537,11 @@ impl<'a> Valuation<'a> {
         if debt_scope <= 0.0 {
             return None;
         }
-        Some(Valued { health_scope: limit_scope / debt_scope, health_upstream: limit_upstream / debt_upstream, owed_usdc })
+        Some(Valued {
+            health_scope: limit_scope / debt_scope,
+            health_upstream: limit_upstream / debt_upstream,
+            owed_usdc,
+        })
     }
 
     /// What liquidating one obligation would repay, seize and make.
@@ -541,24 +606,40 @@ struct Valued {
 }
 
 /// One liquidation's atomic group; whether the sheet took it.
-fn send(source: PriceSource, read: &Valuation<'_>, found: &Opportunity, tip: u64, k: u64, intents: &mut Intents) -> bool {
+fn send(
+    source: PriceSource,
+    read: &Valuation<'_>,
+    found: &Opportunity,
+    tip: u64,
+    k: u64,
+    intents: &mut Intents,
+) -> bool {
     assert!(found.repay > 0.0 && found.sell_sol > 0.0);
     assert!(tip >= MIN_TIP_LAMPORTS);
     log(&format!(
         "step {k}: liquidating {} at SOL {:.4} ({}): repay {:.2} USDC, sell {:.4} SOL at >= {:.2}, keep ${:.3}, expect ${:.3}, tip {tip}",
         found.obligation.to_base58(),
         found.sol_usd,
-        if found.stale { "Scope stale" } else { "Scope fresh" },
+        if found.stale {
+            "Scope stale"
+        } else {
+            "Scope fresh"
+        },
         found.repay,
         found.sell_sol,
         found.limit,
         found.kept_usd,
         found.profit_usd,
     ));
-    let (Some(repay), Some(sell), Some(limit)) = (lots(found.repay), lots(found.sell_sol), ticks(found.limit)) else {
+    let (Some(repay), Some(sell), Some(limit)) =
+        (lots(found.repay), lots(found.sell_sol), ticks(found.limit))
+    else {
         return false;
     };
-    let tx = TxOptions { tip: Some(tip), ..TxOptions::default() };
+    let tx = TxOptions {
+        tip: Some(tip),
+        ..TxOptions::default()
+    };
     let (sol, usdc) = (read.sol.venue, read.usdc.venue);
     // Pushed whether Scope reads the obligation healthy or not: the seizure
     // is then at the upstream it pushes, not at a price another push may
@@ -571,10 +652,15 @@ fn send(source: PriceSource, read: &Valuation<'_>, found: &Opportunity, tip: u64
         }
         route.on(usdc).flash(repay);
         route.on(usdc).liquidate(found.obligation, sol, repay, None);
-        route.on(found.pool).swap(Side::Ask, SwapAmount::Base(sell), limit);
+        route
+            .on(found.pool)
+            .swap(Side::Ask, SwapAmount::Base(sell), limit);
     });
     if let Some(refusal) = built.refused() {
-        log(&format!("step {k}: the group for {} wasn't sent: {refusal}", found.obligation.to_base58()));
+        log(&format!(
+            "step {k}: the group for {} wasn't sent: {refusal}",
+            found.obligation.to_base58()
+        ));
     }
     built.is_placed()
 }
@@ -593,26 +679,35 @@ fn sweep(read: &Valuation<'_>, feeds: &Inputs, intents: &mut Intents) {
         return;
     };
     let limit = cents_down(proceeds / held * (1.0 - SALE_SLIPPAGE));
-    log(&format!("sweeping {held:.4} SOL at >= {limit:.2} (upstream {:.4})", read.upstream));
+    log(&format!(
+        "sweeping {held:.4} SOL at >= {limit:.2} (upstream {:.4})",
+        read.upstream
+    ));
     let (Some(size), Some(limit)) = (lots(held), ticks(limit)) else {
         return;
     };
     // Cut to the pool's cap, or refused: what is left is swept next step.
-    intents.on(pool).swap(Side::Ask, SwapAmount::Base(size), limit);
+    intents
+        .on(pool)
+        .swap(Side::Ask, SwapAmount::Base(size), limit);
 }
 
 /// Whole tokens in a pool's or a reserve's lots, rounded down: what it
 /// repays or sells is never more than it valued.
 fn lots(tokens: f64) -> Option<Size> {
     let scaled = (tokens * POOL_LOTS_PER_TOKEN).floor();
-    (scaled.is_finite() && scaled > 0.0).then(|| Size::new(scaled as u64).ok()).flatten()
+    (scaled.is_finite() && scaled > 0.0)
+        .then(|| Size::new(scaled as u64).ok())
+        .flatten()
 }
 
 /// A price in a pool's ticks, to the nearest: the limit was already
 /// rounded down to the cent.
 fn ticks(price: f64) -> Option<Price> {
     let scaled = (price * POOL_TICKS_PER_QUOTE).round();
-    (scaled.is_finite() && scaled > 0.0).then(|| Price::new(scaled as u64).ok()).flatten()
+    (scaled.is_finite() && scaled > 0.0)
+        .then(|| Price::new(scaled as u64).ok())
+        .flatten()
 }
 
 /// SOL's upstream price: its pushed Scope entry's `FixedPrice`.

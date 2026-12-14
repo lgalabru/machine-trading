@@ -11,9 +11,9 @@ use mtx_bot_liquidation_flash::{
 };
 use mtx_kit::{
     decide::{
-        Address, ChainAccount, Clock, FakeHost, Intent, Intents, Line, Reader, Scale,
-        Session, Side, Size, Snapshot, Strategy, Unresolved, VenueId, VenueInfo, VenueKind, VenueView, Watch,
-        Window,
+        Address, ChainAccount, Clock, FakeHost, Intent, Intents, Line, Reader, Scale, Session,
+        Side, Size, Snapshot, Strategy, Unresolved, VenueId, VenueInfo, VenueKind, VenueView,
+        Watch, Window,
         watch::lending::{self, fake},
     },
     serde_json,
@@ -34,7 +34,8 @@ const TOKENKEG: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const SOL_MINT: &str = "So11111111111111111111111111111111111111112";
 const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 /// The kit's checked-in fixture of a mainnet Whirlpool and its accounts.
-const FIXTURE: &str = "../../../../crates/kit/tests/fixtures/orca-whirlpool-sol-usdc/accounts.json.gz";
+const FIXTURE: &str =
+    "../../../../crates/kit/tests/fixtures/orca-whirlpool-sol-usdc/accounts.json.gz";
 /// A plausible time for the fixture's static fee.
 const TIMESTAMP_S: i64 = 1_763_700_000;
 
@@ -45,7 +46,18 @@ fn key(text: &str) -> Address {
 fn venue(index: usize, name: &str, kind: VenueKind, address: Option<Address>) -> VenueInfo {
     let id = VenueId::new(index).expect("a venue");
     let symbol = name.split(':').nth(2).unwrap_or_default().into();
-    VenueInfo { id, name: name.into(), kind, symbol, address, tradable: true, scale: Scale::POOL, cap: Size::MAX, start_mark: None, start_oracle: None }
+    VenueInfo {
+        id,
+        name: name.into(),
+        kind,
+        symbol,
+        address,
+        tradable: true,
+        scale: Scale::POOL,
+        cap: Size::MAX,
+        start_mark: None,
+        start_oracle: None,
+    }
 }
 
 /// SOL's and USDC's reserves, Orca's pool at `pool`, and Raydium's where
@@ -67,7 +79,10 @@ fn session(pool: Address) -> Session {
 /// $1,000 of USDC, at a 75% threshold) and the bot's own, which it never
 /// liquidates. No pool: [`with_pool`] adds one.
 fn chain(upstream_usd: u64, collateral_lamports: u64) -> FakeHost {
-    let mut host = FakeHost { slot: 100, ..FakeHost::default() };
+    let mut host = FakeHost {
+        slot: 100,
+        ..FakeHost::default()
+    };
     let sol = fake::ReserveSpec {
         market: MARKET,
         mint: key(SOL_MINT),
@@ -82,18 +97,48 @@ fn chain(upstream_usd: u64, collateral_lamports: u64) -> FakeHost {
         protocol_liquidation_fee_pct: 50,
         scope: Some((PRICES, ENTRY)),
     };
-    let usdc = fake::ReserveSpec { mint: Address([36; 32]), decimals: 6, price_sf: 1u128 << lending::SF_BITS, scope: None, ..sol };
+    let usdc = fake::ReserveSpec {
+        mint: Address([36; 32]),
+        decimals: 6,
+        price_sf: 1u128 << lending::SF_BITS,
+        scope: None,
+        ..sol
+    };
     host.accounts.insert(SOL_RESERVE, fake::reserve(&sol));
     host.accounts.insert(USDC_RESERVE, fake::reserve(&usdc));
-    host.accounts.insert(MARKET, fake::market(20, 2, 500_000, &[]));
-    let scope = lending::ScopeValue { value: 7_000_000_000, exponent: 8 };
-    host.accounts.insert(PRICES, fake::scope_prices(MAPPINGS, &[(ENTRY, scope, 99)]));
-    let pushed = lending::ScopeValue { value: upstream_usd * 100_000_000, exponent: 8 };
-    host.accounts.insert(MAPPINGS, fake::scope_mappings(&[(ENTRY, pushed)]));
+    host.accounts
+        .insert(MARKET, fake::market(20, 2, 500_000, &[]));
+    let scope = lending::ScopeValue {
+        value: 7_000_000_000,
+        exponent: 8,
+    };
+    host.accounts
+        .insert(PRICES, fake::scope_prices(MAPPINGS, &[(ENTRY, scope, 99)]));
+    let pushed = lending::ScopeValue {
+        value: upstream_usd * 100_000_000,
+        exponent: 8,
+    };
+    host.accounts
+        .insert(MAPPINGS, fake::scope_mappings(&[(ENTRY, pushed)]));
     let debt = (1_000u128 * 1_000_000) << lending::SF_BITS;
-    let borrower = fake::obligation(MARKET, Address([41; 32]), 0, &[(SOL_RESERVE, collateral_lamports)], &[(USDC_RESERVE, debt)]);
-    let own = fake::obligation(MARKET, AUTHORITY, 0, &[(SOL_RESERVE, 1)], &[(USDC_RESERVE, debt)]);
-    host.programs.push((lending::obligations_query(MARKET), vec![(BORROWER, borrower), (Address([52; 32]), own)]));
+    let borrower = fake::obligation(
+        MARKET,
+        Address([41; 32]),
+        0,
+        &[(SOL_RESERVE, collateral_lamports)],
+        &[(USDC_RESERVE, debt)],
+    );
+    let own = fake::obligation(
+        MARKET,
+        AUTHORITY,
+        0,
+        &[(SOL_RESERVE, 1)],
+        &[(USDC_RESERVE, debt)],
+    );
+    host.programs.push((
+        lending::obligations_query(MARKET),
+        vec![(BORROWER, borrower), (Address([52; 32]), own)],
+    ));
     host
 }
 
@@ -103,26 +148,45 @@ fn with_pool(host: &mut FakeHost) -> Address {
     let path = format!("{}/{FIXTURE}", env!("CARGO_MANIFEST_DIR"));
     let compressed = std::fs::read(path).expect("the kit's fixture is checked in");
     let mut text = String::new();
-    flate2::read::GzDecoder::new(&compressed[..]).read_to_string(&mut text).expect("gzipped JSON");
+    flate2::read::GzDecoder::new(&compressed[..])
+        .read_to_string(&mut text)
+        .expect("gzipped JSON");
     let json: serde_json::Value = serde_json::from_str(&text).expect("JSON");
     let entry = if json.is_array() { &json[0] } else { &json };
     for (address, account) in entry["accounts"].as_object().expect("accounts by address") {
-        let data = base64::engine::general_purpose::STANDARD.decode(account["data"].as_str().expect("data")).expect("base64");
-        host.accounts.insert(key(address), ChainAccount { owner: key(account["owner"].as_str().expect("an owner")), data });
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(account["data"].as_str().expect("data"))
+            .expect("base64");
+        host.accounts.insert(
+            key(address),
+            ChainAccount {
+                owner: key(account["owner"].as_str().expect("an owner")),
+                data,
+            },
+        );
     }
     let mint = |decimals: u8| {
         let mut data = vec![0u8; 82];
         data[36..44].copy_from_slice(&1_000_000_000_000u64.to_le_bytes());
         data[44] = decimals;
         data[45] = 1;
-        ChainAccount { owner: key(TOKENKEG), data }
+        ChainAccount {
+            owner: key(TOKENKEG),
+            data,
+        }
     };
     host.accounts.insert(key(SOL_MINT), mint(9));
     host.accounts.insert(key(USDC_MINT), mint(6));
     let mut clock = vec![0u8; 40];
     clock[0..8].copy_from_slice(&host.slot.to_le_bytes());
     clock[32..40].copy_from_slice(&TIMESTAMP_S.to_le_bytes());
-    host.accounts.insert(Address::CLOCK, ChainAccount { owner: key("Sysvar1111111111111111111111111111111111111"), data: clock });
+    host.accounts.insert(
+        Address::CLOCK,
+        ChainAccount {
+            owner: key("Sysvar1111111111111111111111111111111111111"),
+            data: clock,
+        },
+    );
     key(entry["pool"].as_str().expect("the pool"))
 }
 
@@ -131,7 +195,9 @@ fn with_pool(host: &mut FakeHost) -> Address {
 fn step(host: &mut FakeHost, pool: Address) -> Vec<Line> {
     let mut strategy = Reference::default();
     let session = session(pool);
-    let sources = strategy.start(&session).expect("the session has every market the reference names");
+    let sources = strategy
+        .start(&session)
+        .expect("the session has every market the reference names");
     let slot = host.slot;
     let view = |index| VenueView {
         id: VenueId::new(index).expect("a venue"),
@@ -147,13 +213,18 @@ fn step(host: &mut FakeHost, pool: Address) -> Vec<Line> {
         scale: Scale::POOL,
     };
     let snapshot = Snapshot {
-        clock: Clock { step: 3, steps_left: 10, slot },
+        clock: Clock {
+            step: 3,
+            steps_left: 10,
+            slot,
+        },
         venues: Window::of([view(0), view(1), view(2), view(3)]),
         ..Snapshot::default()
     };
     let now = snapshot.now();
     let mut reader = Reader::new(host, &session, slot);
-    let watched = <Inputs as Watch>::read(&sources, &mut reader).expect("a watches! struct always reads");
+    let watched =
+        <Inputs as Watch>::read(&sources, &mut reader).expect("a watches! struct always reads");
     drop(reader);
     let mut intents = Intents::for_snapshot(&snapshot);
     strategy.step(&now, &watched, &mut intents);
@@ -168,16 +239,37 @@ fn an_obligation_under_water_upstream_is_liquidated_in_one_group() {
     let pool = with_pool(&mut host);
     let lines = step(&mut host, pool);
     let intents: Vec<Intent> = lines.iter().map(|line| line.intent).collect();
-    assert!(matches!(intents[0], Intent::PushPrice), "Scope at $70 still reads it healthy: push");
+    assert!(
+        matches!(intents[0], Intent::PushPrice),
+        "Scope at $70 still reads it healthy: push"
+    );
     assert!(matches!(intents[1], Intent::Flash { .. }));
-    let Intent::Liquidate { obligation, repay, .. } = intents[2] else { panic!("a liquidation: {intents:?}") };
+    let Intent::Liquidate {
+        obligation, repay, ..
+    } = intents[2]
+    else {
+        panic!("a liquidation: {intents:?}")
+    };
     assert_eq!(obligation, BORROWER, "never its own obligation");
     // 20% of $1,000, less the margin: $199.80 in billionths.
     assert_eq!(repay.get(), 199_800_000_000);
-    let Intent::Swap { side: Side::Ask, limit, .. } = intents[3] else { panic!("a sale: {intents:?}") };
+    let Intent::Swap {
+        side: Side::Ask,
+        limit,
+        ..
+    } = intents[3]
+    else {
+        panic!("a sale: {intents:?}")
+    };
     assert!(limit.get() > 0, "a sale at no less than the quote's price");
-    let atomic: Vec<Option<u32>> = lines.iter().map(|line| line.options.tx.and_then(|tx| tx.atomic)).collect();
-    assert!(atomic.iter().all(|id| *id == atomic[0] && id.is_some()), "one group");
+    let atomic: Vec<Option<u32>> = lines
+        .iter()
+        .map(|line| line.options.tx.and_then(|tx| tx.atomic))
+        .collect();
+    assert!(
+        atomic.iter().all(|id| *id == atomic[0] && id.is_some()),
+        "one group"
+    );
 }
 
 #[test]
@@ -207,5 +299,8 @@ fn without_a_pool_that_quotes_there_is_no_sale_and_no_group() {
 fn a_session_without_a_market_it_names_is_refused() {
     let mut session = session(NO_POOL);
     session.venues.truncate(3);
-    assert_eq!(Reference::default().start(&session).err(), Some(Unresolved::NotInUniverse(POOLS[1].into())));
+    assert_eq!(
+        Reference::default().start(&session).err(),
+        Some(Unresolved::NotInUniverse(POOLS[1].into()))
+    );
 }

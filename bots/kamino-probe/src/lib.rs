@@ -31,7 +31,10 @@ const REPAY_SHARE: f64 = 0.2;
 const BPS_PER_WHOLE: f64 = 10_000.0;
 /// The reserves it lends on, by their ids in the mandate's universe: the
 /// collateral, SPCX, and the debt, USDC.
-const RESERVES: [&str; 2] = ["kamino:money-market:SPCX-BACKPACK", "kamino:money-market:USDC-BACKPACK"];
+const RESERVES: [&str; 2] = [
+    "kamino:money-market:SPCX-BACKPACK",
+    "kamino:money-market:USDC-BACKPACK",
+];
 
 /// The probe: its reserves, collateral first and debt second,
 /// and its own authority.
@@ -60,17 +63,25 @@ impl Strategy for Probe {
         let debt = session.reserve(RESERVES[1])?.id;
         self.reserves = [Some(collateral), Some(debt)];
         log(&format!("reserves: {}, {}", RESERVES[0], RESERVES[1]));
-        Ok(InputsSources { collateral, debt, obligations: MarketSource::Of(collateral) })
+        Ok(InputsSources {
+            collateral,
+            debt,
+            obligations: MarketSource::Of(collateral),
+        })
     }
 
     fn step(&mut self, now: &Now, feeds: &Inputs, intents: &mut Intents) {
         for send in now.sends.iter() {
-            log(&format!("step {}: {:?} at {:?}: {:?}", send.step, send.source, send.venue, send.state));
+            log(&format!(
+                "step {}: {:?} at {:?}: {:?}",
+                send.step, send.source, send.venue, send.state
+            ));
         }
         let [Some(collateral), Some(debt)] = self.reserves else {
             return;
         };
-        let tokens = |count: u64| Size::new(count * LOTS_PER_TOKEN).expect("a few tokens fit in lots");
+        let tokens =
+            |count: u64| Size::new(count * LOTS_PER_TOKEN).expect("a few tokens fit in lots");
         // A refusal is a line the host logs as missing; the probe goes on.
         match now.step {
             0 => {
@@ -91,7 +102,11 @@ impl Strategy for Probe {
             _ => {}
         }
         if let Some((obligation, take, owed)) = liquidatable(self, feeds) {
-            log(&format!("step {}: liquidating {}, {owed:.2} owed", now.step, obligation.to_base58()));
+            log(&format!(
+                "step {}: liquidating {}, {owed:.2} owed",
+                now.step,
+                obligation.to_base58()
+            ));
             let repay = (owed * REPAY_SHARE * LOTS_PER_TOKEN as f64).floor();
             if let Ok(repay) = Size::new(repay as u64) {
                 intents.on(debt).liquidate(obligation, take, repay, None);
@@ -125,7 +140,11 @@ impl Terms {
             venue: reserve.venue,
             address: reserve.address,
             price_per_atom: sf(reserve.price_sf) / 10f64.powi(i32::from(reserve.decimals)),
-            rate: if collateral > 0.0 { supply / collateral } else { 1.0 },
+            rate: if collateral > 0.0 {
+                supply / collateral
+            } else {
+                1.0
+            },
             liquidation: f64::from(reserve.liquidation_threshold.get()) / BPS_PER_WHOLE,
             borrow_factor: reserve.borrow_factor_pct as f64 / 100.0,
         }
@@ -136,16 +155,28 @@ impl Terms {
 /// order: its address, the reserve to take collateral at, and its debt in
 /// the debt asset's units (a dollar).
 fn liquidatable(probe: &Probe, feeds: &Inputs) -> Option<(Address, ReserveId, f64)> {
-    let reserves = [feeds.collateral.value.as_ref().ok().map(Terms::of), feeds.debt.value.as_ref().ok().map(Terms::of)];
-    let of = |address: &Address| reserves.iter().flatten().find(|t| t.address == *address).copied();
+    let reserves = [
+        feeds.collateral.value.as_ref().ok().map(Terms::of),
+        feeds.debt.value.as_ref().ok().map(Terms::of),
+    ];
+    let of = |address: &Address| {
+        reserves
+            .iter()
+            .flatten()
+            .find(|t| t.address == *address)
+            .copied()
+    };
     for obligation in feeds.obligations.value.as_ref().ok()?.found.iter() {
         if Some(obligation.owner) == probe.authority {
             continue;
         }
         let (mut threshold, mut debt) = (0.0, 0.0);
-        let (mut best_collateral, mut best_debt): ((f64, Option<ReserveId>), f64) = ((0.0, None), 0.0);
+        let (mut best_collateral, mut best_debt): ((f64, Option<ReserveId>), f64) =
+            ((0.0, None), 0.0);
         for deposit in obligation.deposits.iter().flatten() {
-            let Some(t) = of(&deposit.reserve) else { continue };
+            let Some(t) = of(&deposit.reserve) else {
+                continue;
+            };
             let value = deposit.collateral as f64 * t.rate * t.price_per_atom;
             threshold += value * t.liquidation;
             if value > best_collateral.0 {
@@ -153,7 +184,9 @@ fn liquidatable(probe: &Probe, feeds: &Inputs) -> Option<(Address, ReserveId, f6
             }
         }
         for borrow in obligation.borrows.iter().flatten() {
-            let Some(t) = of(&borrow.reserve) else { continue };
+            let Some(t) = of(&borrow.reserve) else {
+                continue;
+            };
             let value = borrow.borrowed_sf as f64 / SF * t.price_per_atom;
             debt += value * t.borrow_factor;
             best_debt = best_debt.max(value);

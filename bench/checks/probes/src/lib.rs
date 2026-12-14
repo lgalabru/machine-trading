@@ -49,7 +49,9 @@
 //! `MTX_PROBE_SALT` changes the coins without changing the rest.
 
 use anyhow::{Context, Result, bail};
-use mtx_kit::{BotEnv, BotResult, HostProbe, Execution, Intent, Market, Orders, Session, Side, Trader};
+use mtx_kit::{
+    BotEnv, BotResult, Execution, HostProbe, Intent, Market, Orders, Session, Side, Trader,
+};
 
 /// Largest market order, in base units: one order that crosses much of the
 /// book doesn't fit a transaction's compute budget.

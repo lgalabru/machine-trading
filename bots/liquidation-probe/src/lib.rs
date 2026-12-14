@@ -19,7 +19,9 @@
 //! obligations and each reserve's Scope upstream.
 
 use mtx_kit::{
-    decide::watch::lending::{LendingMarket, MarketSource, Obligations, Reserve, SF_BITS, ScopeFixedPrice},
+    decide::watch::lending::{
+        LendingMarket, MarketSource, Obligations, Reserve, SF_BITS, ScopeFixedPrice,
+    },
     prelude::*,
 };
 
@@ -88,7 +90,10 @@ impl Strategy for Probe {
         let b = session.reserve(RESERVES[1])?.id;
         self.reserves = [Some(a), Some(b)];
         self.pool = Some(session.pool(POOL)?.id);
-        log(&format!("reserves {}, {}, pool {POOL}", RESERVES[0], RESERVES[1]));
+        log(&format!(
+            "reserves {}, {}, pool {POOL}",
+            RESERVES[0], RESERVES[1]
+        ));
         Ok(InputsSources {
             reserve_a: a,
             reserve_b: b,
@@ -107,7 +112,12 @@ impl Strategy for Probe {
             ));
         }
         let k = now.step;
-        self.tried = Window::of(self.tried.iter().copied().filter(|(_, at)| k < at + RETRY_STEPS));
+        self.tried = Window::of(
+            self.tried
+                .iter()
+                .copied()
+                .filter(|(_, at)| k < at + RETRY_STEPS),
+        );
         let (Some(pool), Some(read)) = (self.pool, Seen::of(feeds)) else {
             return;
         };
@@ -126,11 +136,25 @@ impl Strategy for Probe {
             if target.stale { "pushing" } else { "fresh" },
             target.repay,
         ));
-        let (Some(repay), Some(sell), Some(limit)) = (lots(target.repay), lots(sell), ticks(limit)) else {
+        let (Some(repay), Some(sell), Some(limit)) = (lots(target.repay), lots(sell), ticks(limit))
+        else {
             return;
         };
-        let route = Route { sol: read.sol.venue, usdc: read.usdc.venue, pool, obligation: target.obligation, repay, sell, limit, tip };
-        let sent = if cfg!(feature = "split") { route.split(target.stale, intents) } else { route.whole(target.stale, intents) };
+        let route = Route {
+            sol: read.sol.venue,
+            usdc: read.usdc.venue,
+            pool,
+            obligation: target.obligation,
+            repay,
+            sell,
+            limit,
+            tip,
+        };
+        let sent = if cfg!(feature = "split") {
+            route.split(target.stale, intents)
+        } else {
+            route.whole(target.stale, intents)
+        };
         match sent {
             Ok(()) => self.tried.push((target.obligation, k)),
             Err(refusal) => log(&format!("step {k}: not sent: {refusal}")),
@@ -157,16 +181,24 @@ struct Route {
 impl Route {
     /// The whole route in one atomic group: a refused line refuses it.
     fn whole(&self, stale: bool, intents: &mut Intents) -> Result<(), Refusal> {
-        let tx = TxOptions { tip: Some(self.tip), ..TxOptions::default() };
-        intents.atomic(Some(tx), |group| {
-            if stale {
-                group.on(self.sol).push_price();
-            }
-            group.on(self.usdc).flash(self.repay);
-            group.on(self.usdc).liquidate(self.obligation, self.sol, self.repay, None);
-            group.on(self.pool).swap(Side::Ask, SwapAmount::Base(self.sell), self.limit);
-        })
-        .checked()
+        let tx = TxOptions {
+            tip: Some(self.tip),
+            ..TxOptions::default()
+        };
+        intents
+            .atomic(Some(tx), |group| {
+                if stale {
+                    group.on(self.sol).push_price();
+                }
+                group.on(self.usdc).flash(self.repay);
+                group
+                    .on(self.usdc)
+                    .liquidate(self.obligation, self.sol, self.repay, None);
+                group
+                    .on(self.pool)
+                    .swap(Side::Ask, SwapAmount::Base(self.sell), self.limit);
+            })
+            .checked()
     }
 
     /// Built with `split` (`just liquidation-flash-smoke`'s check of mandate
@@ -174,16 +206,26 @@ impl Route {
     /// seized SOL in a transaction of its own in the same step, so between
     /// the two the wallet holds the SOL and the rule breaks.
     fn split(&self, stale: bool, intents: &mut Intents) -> Result<(), Refusal> {
-        let tx = TxOptions { tip: Some(self.tip), ..TxOptions::default() };
+        let tx = TxOptions {
+            tip: Some(self.tip),
+            ..TxOptions::default()
+        };
         intents
             .atomic(Some(tx), |group| {
                 if stale {
                     group.on(self.sol).push_price();
                 }
-                group.on(self.usdc).liquidate(self.obligation, self.sol, self.repay, None);
+                group
+                    .on(self.usdc)
+                    .liquidate(self.obligation, self.sol, self.repay, None);
             })
             .checked()?;
-        intents.on(self.pool).tx(tx).swap(Side::Ask, SwapAmount::Base(self.sell), self.limit).checked().map(drop)
+        intents
+            .on(self.pool)
+            .tx(tx)
+            .swap(Side::Ask, SwapAmount::Base(self.sell), self.limit)
+            .checked()
+            .map(drop)
     }
 }
 
@@ -214,7 +256,11 @@ impl Terms {
             venue: reserve.venue,
             address: reserve.address,
             price_per_atom: sf(reserve.price_sf) / 10f64.powi(decimals),
-            rate: if collateral > 0.0 { supply / collateral } else { 1.0 },
+            rate: if collateral > 0.0 {
+                supply / collateral
+            } else {
+                1.0
+            },
             liquidation: f64::from(reserve.liquidation_threshold.get()) / BPS_PER_WHOLE,
             borrow_factor: reserve.borrow_factor_pct as f64 / 100.0,
             bonus: f64::from(reserve.min_liquidation_bonus.get()) / BPS_PER_WHOLE,
@@ -236,7 +282,10 @@ struct Seen<'a> {
 
 impl<'a> Seen<'a> {
     fn of(feeds: &'a Inputs) -> Option<Seen<'a>> {
-        let (a, b) = (feeds.reserve_a.value.as_ref().ok()?, feeds.reserve_b.value.as_ref().ok()?);
+        let (a, b) = (
+            feeds.reserve_a.value.as_ref().ok()?,
+            feeds.reserve_b.value.as_ref().ok()?,
+        );
         let wrapped = Address::from_base58(WRAPPED_SOL).expect("wrapped SOL's address");
         let (sol, usdc, pushed) = if a.mint == wrapped {
             (a, b, &feeds.upstream_a)
@@ -253,7 +302,9 @@ impl<'a> Seen<'a> {
             .market
             .value
             .as_ref()
-            .map_or(CLOSE_FACTOR_DEFAULT, |market| f64::from(market.close_factor.get()) / BPS_PER_WHOLE);
+            .map_or(CLOSE_FACTOR_DEFAULT, |market| {
+                f64::from(market.close_factor.get()) / BPS_PER_WHOLE
+            });
         Some(Seen {
             sol,
             usdc: Terms::of(usdc),
@@ -265,26 +316,38 @@ impl<'a> Seen<'a> {
     }
 
     fn terms_of(&self, address: &Address) -> Option<Terms> {
-        [self.sol, self.usdc].into_iter().find(|t| t.address == *address)
+        [self.sol, self.usdc]
+            .into_iter()
+            .find(|t| t.address == *address)
     }
 
     /// The largest repay among obligations liquidatable at the upstream.
     fn target(&self, probe: &Probe) -> Option<Target> {
         let mut best: Option<Target> = None;
         for obligation in self.obligations.found.iter() {
-            if Some(obligation.owner) == probe.authority || probe.tried.iter().any(|(a, _)| *a == obligation.address) {
+            if Some(obligation.owner) == probe.authority
+                || probe.tried.iter().any(|(a, _)| *a == obligation.address)
+            {
                 continue;
             }
             let (mut threshold, mut threshold_scope, mut debt, mut owed) = (0.0, 0.0, 0.0, 0.0);
             for deposit in obligation.deposits.iter().flatten() {
-                let Some(t) = self.terms_of(&deposit.reserve) else { continue };
+                let Some(t) = self.terms_of(&deposit.reserve) else {
+                    continue;
+                };
                 let value = deposit.collateral as f64 * t.rate * t.price_per_atom;
-                let moved = if deposit.reserve == self.sol.address { self.ratio } else { 1.0 };
+                let moved = if deposit.reserve == self.sol.address {
+                    self.ratio
+                } else {
+                    1.0
+                };
                 threshold += value * moved * t.liquidation;
                 threshold_scope += value * t.liquidation;
             }
             for borrow in obligation.borrows.iter().flatten() {
-                let Some(t) = self.terms_of(&borrow.reserve) else { continue };
+                let Some(t) = self.terms_of(&borrow.reserve) else {
+                    continue;
+                };
                 let atoms = borrow.borrowed_sf as f64 / SF;
                 debt += atoms * t.price_per_atom * t.borrow_factor;
                 if borrow.reserve != self.sol.address {
@@ -296,7 +359,11 @@ impl<'a> Seen<'a> {
             }
             let repay = owed * self.close_factor * REPAY_MARGIN;
             if best.as_ref().is_none_or(|b| repay > b.repay) {
-                best = Some(Target { obligation: obligation.address, stale: threshold_scope / debt >= 1.0, repay });
+                best = Some(Target {
+                    obligation: obligation.address,
+                    stale: threshold_scope / debt >= 1.0,
+                    repay,
+                });
             }
         }
         best
@@ -314,14 +381,18 @@ struct Target {
 /// Whole tokens in a reserve's or a pool's lots, rounded down.
 fn lots(tokens: f64) -> Option<Size> {
     let scaled = (tokens * LOTS_PER_TOKEN).floor();
-    (scaled.is_finite() && scaled > 0.0).then(|| Size::new(scaled as u64).ok()).flatten()
+    (scaled.is_finite() && scaled > 0.0)
+        .then(|| Size::new(scaled as u64).ok())
+        .flatten()
 }
 
 /// A price in a pool's ticks, to the nearest: it was rounded down to the
 /// cent already.
 fn ticks(price: f64) -> Option<Price> {
     let scaled = (price * TICKS_PER_QUOTE).round();
-    (scaled.is_finite() && scaled > 0.0).then(|| Price::new(scaled as u64).ok()).flatten()
+    (scaled.is_finite() && scaled > 0.0)
+        .then(|| Price::new(scaled as u64).ok())
+        .flatten()
 }
 
 mtx_kit::export!(Probe);
