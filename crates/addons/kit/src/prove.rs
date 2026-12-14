@@ -40,7 +40,7 @@
 #[cfg(kani)]
 use crate::decide::{
     Account, Clock, FinePrice, Intents, Limits, Now, Perp, PerpId, Pnl, Position, Prices, Rules,
-    Snapshot, Strategy, VenueId, Window,
+    Snapshot, Strategy, VenueId, Window, rules::Violation,
 };
 use crate::decide::{Money, Price, Scale, Size};
 
@@ -92,13 +92,15 @@ impl Default for Domain {
 #[cfg(kani)]
 /// One step of `S`, from any state where it holds, on any perp and moment
 /// in `domain`: what [`prove_step!`](crate::prove_step) proves. `S` derives
-/// `kani::Arbitrary` under `cfg(kani)`.
+/// `kani::Arbitrary` under `cfg(kani)`, and `Debug`, so a replayed
+/// counterexample can show its state.
 pub fn step<S>(domain: &Domain, rules: &Rules)
 where
-    S: Strategy<Watch = Perp> + kani::Arbitrary,
+    S: Strategy<Watch = Perp> + kani::Arbitrary + core::fmt::Debug,
 {
     let mut strategy: S = kani::any();
     kani::assume(strategy.holds());
+    let before = strategy;
     let perp = perp(domain);
     let now = now(domain);
     let mut intents = Intents::for_snapshot(&snapshot(&perp, &now, domain));
@@ -106,18 +108,71 @@ where
     // A proof unrolls every loop over the intents to their length: bounded
     // here, checked, so a step that places more fails here instead of the
     // solver running out of memory on lines no step places.
+    let lines_fit = intents.len() <= LINES_PROVED;
+    if !lines_fit {
+        counterexample(&before, &strategy, &perp, &now, &intents, &"too many lines");
+    }
     assert!(
-        intents.len() <= LINES_PROVED,
-        "a step places at most LINES_PROVED lines: raise it for this strategy"
+        lines_fit,
+        "mtx-verify: a step places at most LINES_PROVED lines"
     );
-    kani::assume(intents.len() <= LINES_PROVED);
-    assert!(strategy.holds(), "a step keeps what must hold");
+    kani::assume(lines_fit);
+    let holds = strategy.holds();
+    if !holds {
+        counterexample(
+            &before,
+            &strategy,
+            &perp,
+            &now,
+            &intents,
+            &"holds() is false",
+        );
+    }
+    assert!(holds, "mtx-verify: holds() after the step");
+    let checked = rules.check(&now, &perp, &intents);
+    if let Err(violation) = checked {
+        counterexample(&before, &strategy, &perp, &now, &intents, &violation);
+    }
     assert!(
-        rules.check(&now, &perp, &intents).is_ok(),
-        "a step keeps its rules"
+        !matches!(checked, Err(Violation::OutsideBand { .. })),
+        "mtx-verify: rule: every price within the band of the mark"
     );
-    kani::cover!(!intents.is_empty(), "a step can place intents");
-    kani::cover!(intents.is_empty(), "a step can place none");
+    assert!(
+        !matches!(checked, Err(Violation::NewRiskOnLastStep)),
+        "mtx-verify: rule: no new risk on the last step"
+    );
+    assert!(
+        !matches!(checked, Err(Violation::NewRiskWithoutDrawdownRoom)),
+        "mtx-verify: rule: no new risk without drawdown room"
+    );
+    kani::cover!(
+        !intents.is_empty(),
+        "mtx-verify: cover: a step places intents"
+    );
+    kani::cover!(intents.is_empty(), "mtx-verify: cover: a step places none");
+}
+
+/// What a failing step saw and did, one `mtx-verify:` line each, for
+/// `mtx bot verify` to read off a replay of the counterexample. Under Kani
+/// `eprintln!` formats nothing (Kani overrides it), so a proof doesn't pay
+/// for it; only the replay, which runs the step natively, prints.
+#[cfg(kani)]
+fn counterexample<S: core::fmt::Debug>(
+    before: &S,
+    after: &S,
+    perp: &Perp,
+    now: &Now,
+    intents: &Intents,
+    broken: &dyn core::fmt::Debug,
+) {
+    eprintln!("mtx-verify: broken {broken:?}");
+    eprintln!("mtx-verify: state before {before:?}");
+    eprintln!("mtx-verify: state after {after:?}");
+    eprintln!("mtx-verify: now {now:?}");
+    eprintln!("mtx-verify: perp {perp:?}");
+    for line in intents.lines() {
+        eprintln!("mtx-verify: intent {line:?}");
+    }
 }
 
 #[cfg(kani)]
