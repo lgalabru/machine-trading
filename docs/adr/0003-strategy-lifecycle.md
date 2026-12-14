@@ -798,7 +798,26 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    above nor falls below 40,000 (`reactive::compute`). A failed swap
    teaches nothing, having stopped early. Until 2026-12-14 the desk
    learned per route and only from cycles that succeeded whole, so a desk
-   whose cycles all lost learned nothing. A
+   whose cycles all lost learned nothing. With `estimate_compute` (a
+   runtime built with the `estimator` feature), each sent cycle is also
+   simulated again after its send, on a task of its own
+   (`reactive::estimate`): a probe of the same swaps with every minimum
+   relaxed to one atom, the accounts it writes refreshed from the desk's
+   reads, the tokens each hop sells topped up, run in surfpool's
+   in-process `Simulator` (no RPC, no preflight). The first estimate
+   naming an account the simulator lacks (a program and its data, a lookup
+   table, a mint) fetches it from the node's RPC; what it holds is written
+   to `<logs>/<strategy>.simulator.json` at most every ten minutes and
+   loaded at the next start. Every swap that succeeds in the probe teaches
+   its venue, so the venue learns within its first few sends. The probe
+   runs on the bank before the trigger, so its path is close to, not the
+   same as, the sent cycle's: the window's maximum and margin absorb that.
+   Measured on 2026-12-14 against mainnet, in a release build: a
+   PumpSwap round trip (two swaps, 127,890 units) simulates in 0.6–0.8 ms
+   warm, with no fetch (7 µs to check) and 20 µs to write its accounts;
+   the first, cold, fetched for 0.23 s. Under a millisecond would fit on
+   the send path, but the estimate stays off it until a desk's own
+   `reactive estimate` timings say so. A
    DLMM-then-Raydium cycle asked for 200,000 units on 2026-12-14 and lost
    to a rival bidding four times as much per unit with fewer lamports; the risk authority admits
    its fee as for any round trip, and the leader-aware sender takes it to

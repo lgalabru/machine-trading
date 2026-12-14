@@ -22,6 +22,7 @@ pub mod compute;
 pub mod cycle;
 pub mod desk;
 pub mod discovery;
+pub mod estimate;
 pub mod outcomes;
 pub mod propprobe;
 pub mod reliability;

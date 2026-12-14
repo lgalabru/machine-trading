@@ -92,6 +92,12 @@ pub struct ReactiveSpec {
     /// venue, heavier than a two-swap cycle. All of it when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_budget_bps: Option<u32>,
+    /// Simulate each sent cycle again, off its send path, in a surfnet's
+    /// SVM warmed from the node's RPC, so every swap in it teaches its
+    /// venue's compute even when the cycle loses on chain. Needs a runtime
+    /// built with the `estimator` feature. Off when absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub estimate_compute: bool,
     /// Send cycles as tipped, revert-protected bundles where the leader in
     /// reach takes them (`crate::roundtrip::BundleDelivery`): a cycle that
     /// loses its race lands nowhere and pays nothing, so the tip, paid only
@@ -548,6 +554,7 @@ mod tests {
             bid_lamports_max: 200_000,
             bid_curve: None,
             compute_budget_bps: None,
+            estimate_compute: false,
             bundle: None,
             sends_per_minute_max: 6,
             candidates_per_slot_max: 32,

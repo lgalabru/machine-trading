@@ -23,6 +23,8 @@ agave-4-4 = ["dep:agave-geyser-plugin-interface-5"]
 # turns default features off and exports its own with `export_plugin!`
 # (docs/rfd/0006): one `_create_plugin` a library.
 plugin = []
+# The reactive desk's compute estimator (mtx-runtime's `estimator`).
+estimator = ["mtx-runtime/estimator"]
 # Builds the synthetic operator example in place of mtx's own plugin.
 operator-example = []
 

@@ -53,12 +53,13 @@ solana-rpc-client = "4.3"
 solana-rpc-client-api = "4.3"
 solana-signer = "3"
 solana-transaction = { version = "4.3", features = ["wincode"] }
-# Surfpool #1002, stacked on #953 and #934: sandbox controls, secret RPC paths,
-# scenario scripts and Forecast issuer overrides. Pin the revision validated
+# Surfpool #1020, stacked on #1002, #953 and #934: in-process simulation,
+# sandbox controls, secret RPC paths, scenario scripts and Forecast issuer
+# overrides. Pin the revision validated
 # by its offline replay CI; all Surfpool crates must use the same source.
-surfpool-sdk = { git = "https://github.com/solana-foundation/surfpool", rev = "2d45b5a7a515212ab2263027006983a2ab38a66e" }
-surfpool-core = { git = "https://github.com/solana-foundation/surfpool", rev = "2d45b5a7a515212ab2263027006983a2ab38a66e" }
-surfpool-types = { git = "https://github.com/solana-foundation/surfpool", rev = "2d45b5a7a515212ab2263027006983a2ab38a66e" }
+surfpool-sdk = { git = "https://github.com/solana-foundation/surfpool", rev = "2072ed7d13a76adbc4ad0d14f830537b2ce353de" }
+surfpool-core = { git = "https://github.com/solana-foundation/surfpool", rev = "2072ed7d13a76adbc4ad0d14f830537b2ce353de" }
+surfpool-types = { git = "https://github.com/solana-foundation/surfpool", rev = "2072ed7d13a76adbc4ad0d14f830537b2ce353de" }
 reqwest = { version = "0.12", default-features = false }
 # The MCP server (`mtx-mcp`): the protocol, and the JSON Schemas its tools'
 # arguments and results publish.

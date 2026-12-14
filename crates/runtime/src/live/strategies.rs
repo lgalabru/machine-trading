@@ -1142,6 +1142,18 @@ impl Ctx {
                 ),
                 risk: self.risk_authority().map_err(|e| e.error)?,
                 compute: super::reactive::desk::cycle_compute(),
+                estimator: if reactive.estimate_compute {
+                    Some(super::reactive::estimate::Estimator::new(
+                        self.config.rpc_url.clone(),
+                        Some(
+                            self.config
+                                .logs
+                                .join(format!("{}.simulator.json", spec.name)),
+                        ),
+                    )?)
+                } else {
+                    None
+                },
             });
         }
         bot::start_pools(bot::PoolBotSpec {
