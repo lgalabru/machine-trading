@@ -10,13 +10,13 @@
 //! `RemainingAccountsInfo` argument; this builder passes none, which serves
 //! mints without transfer hooks and swaps within the three tick arrays.
 
+#[cfg(feature = "chain")]
+use mtx_kit_solana::chain::token::create_ata_idempotent_for;
+use mtx_kit_solana::token::{TOKEN_PROGRAM_ID, associated_token_address};
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
 use super::{PROGRAM_ID, SwapDirection, SwapMode, quote::SWAP_TICK_ARRAYS_MAX, state::Whirlpool};
-#[cfg(feature = "orca-whirlpool")]
-use crate::chain::token::create_ata_idempotent_for;
-use crate::token::{TOKEN_PROGRAM_ID, associated_token_address};
 
 /// sha256("global:swap_v2")[..8].
 pub const SWAP_V2_DISCRIMINATOR: [u8; 8] = [0x2b, 0x04, 0xed, 0x0b, 0x1a, 0xc9, 0x1e, 0x62];
@@ -181,9 +181,9 @@ pub fn swap_v2_with_supplemental(
 
 /// Creates `owner`'s associated token accounts for both of the pool's
 /// mints, if they don't exist. Wrapping SOL into the input account is
-/// [`chain::token::wrap_sol`](crate::chain::token::wrap_sol). With the
+/// [`chain::token::wrap_sol`](mtx_kit_solana::chain::token::wrap_sol). With the
 /// chain only (feature `orca-whirlpool`).
-#[cfg(feature = "orca-whirlpool")]
+#[cfg(feature = "chain")]
 pub fn create_token_accounts(
     payer: &Pubkey,
     owner: &Pubkey,

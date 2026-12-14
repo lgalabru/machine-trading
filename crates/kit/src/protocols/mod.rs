@@ -36,7 +36,7 @@ pub mod meteora;
 #[cfg(feature = "openbook-v2-venue")]
 pub mod openbook;
 #[cfg(feature = "orca-whirlpool-venue")]
-pub mod orca;
+pub use mtx_kit_orca as orca;
 #[cfg(any(feature = "phoenix", feature = "phoenix-v1-venue"))]
 pub mod phoenix;
 #[cfg(feature = "propamm-venue")]

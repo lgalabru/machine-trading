@@ -5826,6 +5826,7 @@ dependencies = [
  "futures 0.3.34",
  "mtx-core",
  "mtx-kit-core",
+ "mtx-kit-orca",
  "mtx-kit-pyth",
  "mtx-kit-solana",
  "phoenix-rise",
@@ -5883,6 +5884,16 @@ dependencies = [
  "tokio",
  "uuid",
  "wit-bindgen 0.63.0",
+]
+
+[[package]]
+name = "mtx-kit-orca"
+version = "0.1.0"
+dependencies = [
+ "mtx-kit-solana",
+ "solana-instruction 3.5.1",
+ "solana-pubkey 4.3.0",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

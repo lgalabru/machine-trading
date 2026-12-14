@@ -86,10 +86,10 @@ spot-venue = ["dep:mtx-kit-solana", "dep:solana-pubkey", "solana-pubkey/curve255
 # and dynamic) and oracle decoding, an exact-in and exact-out swap quote
 # that reproduces the program's integer math, and the `swap_v2`
 # instruction with its token accounts.
-orca-whirlpool = ["chain", "orca-whirlpool-venue"]
+orca-whirlpool = ["chain", "orca-whirlpool-venue", "mtx-kit-orca/chain"]
 # What a strategy reads of a Whirlpool without the chain: the decoding, the
 # exact quote and the `swap_v2` instruction. Builds for wasm32-wasip2.
-orca-whirlpool-venue = ["spot-venue"]
+orca-whirlpool-venue = ["spot-venue", "dep:mtx-kit-orca"]
 # Raydium CLMM concentrated-liquidity pools: pool, config, tick array and
 # bitmap extension decoding, an exact-in and exact-out swap quote that
 # reproduces the program's integer math, and the `swap_v2` instruction
@@ -136,6 +136,7 @@ mtx-core = { path = "../core" }
 mtx-kit-core = { path = "../addons/kit" }
 mtx-kit-solana = { path = "../addons/solana", optional = true }
 mtx-kit-pyth = { path = "../addons/pyth", optional = true }
+mtx-kit-orca = { path = "../addons/orca", optional = true }
 async-trait = "0.1"
 base64 = "0.22"
 bs58 = "0.5"

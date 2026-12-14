@@ -175,7 +175,7 @@ pub fn quote(
     let fee_rate = match oracle {
         Some(oracle) => {
             if oracle.whirlpool != *pool_address {
-                return Err(crate::protocols::DecodeError::new(
+                return Err(mtx_kit_solana::DecodeError::new(
                     "whirlpool oracle",
                     format!("belongs to {}, not {pool_address}", oracle.whirlpool),
                 )
@@ -547,11 +547,7 @@ pub(super) mod tests {
     const TS_8: u16 = 8;
     const TS_128: u16 = 128;
 
-    pub(in crate::protocols::orca::whirlpool) fn pool(
-        tick_spacing: u16,
-        liquidity: u128,
-        tick: i32,
-    ) -> Whirlpool {
+    pub(in crate::whirlpool) fn pool(tick_spacing: u16, liquidity: u128, tick: i32) -> Whirlpool {
         Whirlpool {
             whirlpools_config: Pubkey::default(),
             tick_spacing,

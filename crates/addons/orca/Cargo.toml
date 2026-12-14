@@ -1,0 +1,21 @@
+# No workspace inheritance: like mtx-kit, this crate ships inside the task
+# image at /opt/mtx/sdk, where bots build against it outside this workspace.
+# Versions match the workspace's [workspace.dependencies].
+[package]
+name = "mtx-kit-orca"
+description = "Orca Whirlpool pools for the mtx kit: pool, tick array and oracle decoding, an exact swap quote, and the swap_v2 instruction."
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[features]
+default = []
+# The instructions that need the chain layer: the token accounts a swap
+# creates and wraps. Off, the crate builds for wasm32-wasip2.
+chain = ["mtx-kit-solana/chain"]
+
+[dependencies]
+mtx-kit-solana = { path = "../solana" }
+solana-instruction = "3.5"
+solana-pubkey = { version = "4", features = ["curve25519"] }
+thiserror = "2"

@@ -10,8 +10,9 @@
 //! a trader receives rounds down. Where the program fails, these return
 //! the [`ProgramFailure`] it fails with.
 
+use mtx_kit_solana::wide::U256;
+
 use super::error::ProgramFailure;
-use crate::protocols::wide::U256;
 
 /// The highest tick a pool can reach.
 pub const MAX_TICK_INDEX: i32 = 443_636;

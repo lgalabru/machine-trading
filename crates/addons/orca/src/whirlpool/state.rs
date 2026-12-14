@@ -14,10 +14,10 @@
 //! uninitialized tick, 113 for an initialized one, so it is as long as its
 //! liquidity needs. Both behave alike in a swap.
 
+use mtx_kit_solana::DecodeError;
 use solana_pubkey::Pubkey;
 
 use super::math::{MAX_SQRT_PRICE_X64, MAX_TICK_INDEX, MIN_SQRT_PRICE_X64, MIN_TICK_INDEX};
-use crate::protocols::DecodeError;
 
 /// Ticks in one tick array (`tick_array.rs`, `TICK_ARRAY_SIZE`).
 pub const TICK_ARRAY_SIZE: usize = 88;

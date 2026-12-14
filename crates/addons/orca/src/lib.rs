@@ -5,7 +5,6 @@
 //! |---------|-------|--------|---------|
 //! | Whirlpool `whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc` | concentrated liquidity, ticks | [`whirlpool`] | `orca-whirlpool` |
 
-#[cfg(feature = "orca-whirlpool-venue")]
 pub mod whirlpool;
 
 /// The venue every Orca instrument trades on.

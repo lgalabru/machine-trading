@@ -1,6 +1,5 @@
+use mtx_kit_solana::DecodeError;
 use thiserror::Error;
-
-use crate::protocols::DecodeError;
 
 /// Why a Whirlpool quote has no answer.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
