@@ -1,7 +1,8 @@
 //! A pool, read ready to quote: [`Pool`], watched by its venue.
 //!
-//! A strategy names a pool by its [`VenueId`]; the kit reads the rest. The
-//! venue's address comes from the session, the program from the pool
+//! A strategy names a pool by its [`PoolId`], which
+//! [`Session::pool`](crate::decide::Session::pool) gives; the kit reads the
+//! rest. The pool's address comes from the session, the program from the pool
 //! account's owner, and then what that program's exact quote needs, each
 //! read depending on the last:
 //!

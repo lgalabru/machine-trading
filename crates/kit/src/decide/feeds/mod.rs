@@ -1,22 +1,35 @@
-//! What a strategy reads beyond the market: its feeds.
+//! What a strategy watches: [`Watch`], and the general watches it is built
+//! from.
 //!
-//! A strategy declares its feeds as a struct with [`feeds!`](crate::feeds):
-//! a field per feed, typed by what it watches (a pool, a lending reserve, a
-//! market's recent signers, the clock, an account's bytes). [`Strategy::init`]
-//! says where each comes from; before every step the driver reads every
-//! feed and gives [`Strategy::decide`] a [`Reading`] per field: the value
-//! and the slot it was read at, or why there is none.
+//! A strategy's [`Strategy::Watch`] is one watch, or several in a struct
+//! declared with [`watches!`](crate::watches): a field per watch, typed by
+//! what it reads (a perp, a pool, a lending reserve, a market's recent
+//! signers, the clock, an account's bytes). [`Strategy::start`] returns
+//! where each comes from (its sources: a market's typed id, an address);
+//! before every step the driver reads them and hands `step` the watch. In a
+//! `watches!` struct each field is a [`Reading`]: the value and the slot it
+//! was read at, or why there is none ([`FeedError`]). A single watch that
+//! can't be read skips the step.
 //!
-//! How a feed is read belongs to its type, not to the strategy: a
+//! The general watches are here: an account decoded as your own [`Decode`]
+//! type, its bytes ([`RawAccount`]), several accounts by place
+//! ([`Accounts`]), a program scan ([`Scan`]), what an owner holds of a mint
+//! ([`Holdings`], [`TokenBalance`]), an address's recent transactions
+//! ([`Signatures`], [`Signers`]) and the clock ([`ChainClock`]). The
+//! markets' own watches ([`Perp`](super::Perp), pools, lending, Phoenix's
+//! traders) are in [`watch`](super::watch).
+//!
+//! How a watch is read belongs to its type, not to the strategy: a
 //! [`Feed`] reads through a [`Reader`] (accounts, program scans, an
 //! address's transactions), as many reads as it needs, one depending on the
 //! last: a pool reads its state, then the tick arrays around its price.
-//! The reads are bounded per step, cached, and done by the driver; a step
-//! stays a pure function of its inputs, and a proof treats a feed as any
-//! other symbolic input.
+//! The reads are bounded per step ([`READ_CALLS_MAX`],
+//! [`READ_ACCOUNTS_MAX`]), cached, and done by the driver; a step stays a
+//! pure function of its inputs, and a proof treats a watch as any other
+//! symbolic input.
 //!
-//! [`Strategy::init`]: super::Strategy::init
-//! [`Strategy::decide`]: super::Strategy::decide
+//! [`Strategy::Watch`]: super::Strategy::Watch
+//! [`Strategy::start`]: super::Strategy::start
 
 use std::marker::PhantomData;
 

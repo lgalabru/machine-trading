@@ -9,8 +9,9 @@
 //! sandbox, so Phoenix's market metadata comes from a file instead of
 //! Phoenix's HTTP API.
 //!
-//! Most bots write a [`Strategy`], and [`run`] answers the grader, reads the
-//! market every step, and sends the strategy's [`Orders`] inside the mandate.
+//! Most bots write a [`Strategy`], and [`run`](fn@run) answers the grader,
+//! reads the market every step, and sends the strategy's
+//! [`Intents`](decide::Intents) inside the mandate.
 //! See [`run`](mod@run) and the [`prelude`]. Below it, [`Trader`] has an
 //! `f64` interface (`mark_usd`, `position`, `place_limit`, `place_market`,
 //! `cancel_all`), and [`Turns`] speaks the turn protocol alone.

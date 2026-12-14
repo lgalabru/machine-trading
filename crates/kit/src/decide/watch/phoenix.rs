@@ -1,7 +1,9 @@
 //! Watches on Phoenix: a perp market's recent traders and how big they are
 //! ([`PhoenixTraders`]), and a spot book in exact units ([`SpotBook`]). Each
-//! is a feed whose source is the venue's [`VenueId`]: the kit reads the
-//! accounts and transactions it needs, and the strategy reads a plain value.
+//! is a feed whose source is the market's typed id (a perp's
+//! [`PerpId`](crate::decide::PerpId), a book's
+//! [`BookId`](crate::decide::BookId)): the kit reads the accounts and
+//! transactions it needs, and the strategy reads a plain value.
 //!
 //! ```
 //! # #[cfg(feature = "venue")] {
@@ -150,7 +152,7 @@ mod traders {
     /// How to read traders' positions on one perp market from Phoenix's
     /// accounts, as [`PhoenixTraders`] reads them: live from the trader
     /// arenas where the matching engine holds them, otherwise as the trader
-    /// account settled. A small `Copy` value, built once in `init` from the
+    /// account settled. A small `Copy` value, built once in `start` from the
     /// session's metadata, so a strategy that reads accounts it names itself
     /// (told wallets) keeps it in its state.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

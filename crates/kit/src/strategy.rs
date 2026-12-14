@@ -1761,7 +1761,7 @@ pub fn plan(intents: &[Intent], market: &Market) -> (Vec<Action>, Vec<String>) {
 ///   than judging the group's net effect: a flash-funded leg counts in full
 ///   against its venue's cap, as the mandate's audit sees each leg's
 ///   venue. A group whose lines aren't next to each other on the sheet, or
-///   of more than [`MAX_ATOMIC_LINES`] lines, is refused whole; so is one
+///   of more than `MAX_ATOMIC_LINES` (8) lines, is refused whole; so is one
 ///   with a target (paced over steps) or more than one flash loan.
 /// - A flash loan ([`Intent::Flash`]) counts for nothing: it is repaid in
 ///   its transaction. Outside an atomic group it is dropped, with a note.
