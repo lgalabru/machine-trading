@@ -44,6 +44,11 @@ use crate::decide::{
 };
 use crate::decide::{Money, Price, Scale, Size};
 
+/// The most lines a proved step places: a quote is three, and a target or a
+/// take one. Every loop over a step's intents is unrolled this far, which
+/// is what bounds a proof's size; the harness checks no step places more.
+pub const LINES_PROVED: usize = 4;
+
 /// The markets and moments a proof ranges over. Every bound is inclusive.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Domain {
@@ -98,6 +103,14 @@ where
     let now = now(domain);
     let mut intents = Intents::for_snapshot(&snapshot(&perp, &now, domain));
     strategy.step(&now, &perp, &mut intents);
+    // A proof unrolls every loop over the intents to their length: bounded
+    // here, checked, so a step that places more fails here instead of the
+    // solver running out of memory on lines no step places.
+    assert!(
+        intents.len() <= LINES_PROVED,
+        "a step places at most LINES_PROVED lines: raise it for this strategy"
+    );
+    kani::assume(intents.len() <= LINES_PROVED);
     assert!(strategy.holds(), "a step keeps what must hold");
     assert!(
         rules.check(&now, &perp, &intents).is_ok(),
@@ -269,9 +282,11 @@ macro_rules! prove_step {
     ) => {
         #[cfg(kani)]
         #[kani::proof]
-        // The intents' lines and the market's venues are bounded arrays:
-        // one more than the longest.
-        #[kani::unwind(34)]
+        // A step's loops run over its lines, at most `LINES_PROVED`: the
+        // iterator adapters over them need a few more passes to exit.
+        // Unwinding assertions stay on, so a loop that needs more fails
+        // instead of being cut.
+        #[kani::unwind(8)]
         $(#[$attribute])*
         fn $name() {
             $crate::prove::step::<$strategy>(&$domain, &$rules);
