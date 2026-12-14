@@ -13,8 +13,10 @@ use serde::Deserialize;
 const MICRO_USD_PER_USD: f64 = 1_000_000.0;
 
 /// A Phoenix perp's units from the session's metadata (Phoenix's
-/// `/exchange` response): what [`Driver`](super::Driver) and `export!`
-/// read a perp's units with. Metadata that isn't Phoenix's names none.
+/// `/exchange` response): what `mtx_kit::Driver` and `mtx_kit::export!`
+/// read a perp's units with, as the core's
+/// [`Driver`](mtx_kit_core::decide::Driver)'s [`VenueUnits`]. Metadata that
+/// isn't Phoenix's names none.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PhoenixUnits;
 
