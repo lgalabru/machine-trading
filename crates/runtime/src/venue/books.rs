@@ -47,8 +47,50 @@ use crate::{Error, Result, reads::decimal_f64};
 
 /// The pair every spot session trades: the one market each profile names.
 pub const SYMBOL: &str = "SOL-USDC";
-/// The book venues a spot session can trade on.
+/// The book venues a spot session can trade on, by name: [`Book`]'s, in
+/// order (`book_venues_are_the_books`).
 pub const VENUES: [&str; 2] = ["phoenix", "openbook"];
+
+/// The book venues a spot session can trade on. Every lookup iterates or
+/// matches all of them, so a new book can't be missed by one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter)]
+pub enum Book {
+    Phoenix,
+    OpenBook,
+}
+
+impl Book {
+    /// The venue name profiles and market references use.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Phoenix => "phoenix",
+            Self::OpenBook => "openbook",
+        }
+    }
+
+    /// The book `venue` names, or an error listing the books there are.
+    pub fn parse(venue: &str) -> Result<Self> {
+        use strum::IntoEnumIterator;
+        Self::iter()
+            .find(|book| book.name() == venue)
+            .ok_or_else(|| not_a_book(venue))
+    }
+
+    /// The markets this book's profile names.
+    pub fn markets(self) -> &'static [NamedMarket] {
+        match self {
+            Self::Phoenix => phoenix_v1::MARKETS,
+            Self::OpenBook => openbook_v2::MARKETS,
+        }
+    }
+
+    fn program_id(self) -> Pubkey {
+        match self {
+            Self::Phoenix => phoenix_v1::PROGRAM_ID,
+            Self::OpenBook => openbook_v2::PROGRAM_ID,
+        }
+    }
+}
 
 /// One spot book's market, decoded once.
 enum Decoded {
@@ -66,11 +108,7 @@ pub struct BookMarket {
 
 /// The markets `venue`'s profile names (`phoenix` or `openbook`).
 pub fn named_markets(venue: &str) -> Result<&'static [NamedMarket]> {
-    match venue {
-        "phoenix" => Ok(phoenix_v1::MARKETS),
-        "openbook" => Ok(openbook_v2::MARKETS),
-        other => Err(not_a_book(other)),
-    }
+    Ok(Book::parse(venue)?.markets())
 }
 
 /// The base and quote asset symbols of a `BASE-QUOTE` market symbol.
@@ -90,12 +128,12 @@ impl BookMarket {
             .ok_or_else(|| Error::UnknownMarket(format!("{venue}:spot:{symbol}")))?;
         let (base, quote) = assets(symbol)?;
         let account = market_account(chain.as_ref(), &named.address).await?;
-        let market = match venue {
-            "phoenix" => Decoded::Phoenix(Box::new(
+        let market = match Book::parse(venue)? {
+            Book::Phoenix => Decoded::Phoenix(Box::new(
                 PhoenixV1Market::decode(named.address, &account, base, quote)
                     .map_err(venue_error("phoenix v1 market"))?,
             )),
-            _ => Decoded::OpenBook(Box::new(
+            Book::OpenBook => Decoded::OpenBook(Box::new(
                 OpenBookV2Market::decode(named.address, &account, base, quote)
                     .map_err(venue_error("openbook v2 market"))?,
             )),
@@ -281,21 +319,19 @@ impl BookSeat {
         let (base, quote) = assets(&instrument.symbol)?;
         let mode = SendMode::FireAndForget(FireAndForgetOptions { simulate: false });
         let owner = signer.pubkey();
-        let venue = instrument.venue.as_str();
-        let trader = match venue {
-            "phoenix" => Trader::Phoenix(Box::new(
+        let trader = match Book::parse(instrument.venue.as_str())? {
+            Book::Phoenix => Trader::Phoenix(Box::new(
                 PhoenixV1Trader::connect(chain, named.address, base, quote, owner)
                     .await
                     .map_err(venue_error("phoenix v1 market"))?
                     .with_send_mode(mode),
             )),
-            "openbook" => Trader::OpenBook(Box::new(
+            Book::OpenBook => Trader::OpenBook(Box::new(
                 OpenBookV2Trader::connect(chain, named.address, base, quote, owner)
                     .await
                     .map_err(venue_error("openbook v2 market"))?
                     .with_send_mode(mode),
             )),
-            other => return Err(not_a_book(other)),
         };
         Ok(Self {
             market: instrument.to_string(),
@@ -683,12 +719,10 @@ impl SessionVenues {
             markets: venues
                 .iter()
                 .map(|venue| {
-                    let program = match venue.as_str() {
-                        "phoenix" => phoenix_v1::PROGRAM_ID,
-                        "openbook" => openbook_v2::PROGRAM_ID,
-                        other => return Err(not_a_book(other)),
-                    };
-                    let named = named_markets(venue)?
+                    let book = Book::parse(venue)?;
+                    let program = book.program_id();
+                    let named = book
+                        .markets()
                         .iter()
                         .find(|m| m.symbol == symbol)
                         .ok_or_else(|| Error::UnknownMarket(format!("{venue}:spot:{symbol}")))?;
@@ -781,6 +815,17 @@ fn not_a_book(venue: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn book_venues_are_the_books() {
+        use strum::IntoEnumIterator;
+        let names: Vec<_> = Book::iter().map(Book::name).collect();
+        assert_eq!(names, VENUES);
+        for book in Book::iter() {
+            assert_eq!(Book::parse(book.name()).unwrap(), book);
+        }
+        assert!(Book::parse("unknown").is_err());
+    }
+
     use mtx_kit::{Intent, Market, Position, Session, VenueInfo};
 
     use super::*;

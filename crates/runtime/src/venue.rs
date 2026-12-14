@@ -91,14 +91,10 @@ pub trait Venue: Send + Sync {
 /// The venue `name` names, for spot sessions: its books read through
 /// `rpc_url`.
 pub fn spot_venue(name: &str, rpc_url: &str) -> Result<Box<dyn Venue>> {
-    match name {
-        "phoenix" => Ok(Box::new(phoenix::Phoenix::new(rpc_url))),
-        "openbook" => Ok(Box::new(openbook::OpenBook::new(rpc_url))),
-        other => Err(Error::Transaction {
-            label: "a spot venue".into(),
-            reason: format!("{other} is not a spot venue: {:?}", books::VENUES),
-        }),
-    }
+    Ok(match books::Book::parse(name)? {
+        books::Book::Phoenix => Box::new(phoenix::Phoenix::new(rpc_url)),
+        books::Book::OpenBook => Box::new(openbook::OpenBook::new(rpc_url)),
+    })
 }
 
 /// A market a venue does not offer.

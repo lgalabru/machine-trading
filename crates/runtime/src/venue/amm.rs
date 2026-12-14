@@ -64,7 +64,8 @@ use solana_transaction::Instruction;
 use super::{Built, Market, Seat, SeatChain, SeatResult, Venue, not_offered, sent_on};
 use crate::{Error, Result, reads::INTERNAL_RPC_TIMEOUT};
 
-/// The venues this module offers pools on.
+/// The venues this module offers pools on: one per [`Program`]
+/// (`programs_are_exhaustive_and_distinct` holds the two together).
 pub const VENUES: [&str; 5] = [
     whirlpool::VENUE,
     clmm::VENUE,
@@ -2472,6 +2473,8 @@ pub(crate) mod tests {
             protocols.push(program.protocol());
         }
         assert_eq!(ids.len(), Program::COUNT);
+        let listed: std::collections::BTreeSet<_> = VENUES.into_iter().collect();
+        assert_eq!(listed, venues, "VENUES names every program's venue once");
         assert_eq!(Program::of_id(&Pubkey::new_unique()), None);
         assert_eq!(Program::of_venue("unknown"), None);
     }
