@@ -223,3 +223,38 @@ harness reaches them directly (the spike), and the sheet's surrounding
 machinery (copies of a 32-line array, every order kind's path) is what
 costs. Proving the sheet whole needs contracts per function, not one
 harness over everything.
+
+**2026-12-14.** Proving a strategy's step, not only the kit's promises.
+`mtx_kit::prove` and `prove_step!` draw any perp and moment in a `Domain`
+and any state where `holds()` is true, then check that one step doesn't
+panic, keeps `holds()` and keeps the author's `Rules` (`decide::rules`:
+a price band around the mark, no new risk on the last step or with no
+drawdown room left), with `kani::cover!` showing the step can both place
+intents and not. From any state that holds, one step is every step of
+every session in the domain. First measurements, on the tutorial's dip
+buyer (`bots/first-strategy/src/proofs.rs`), on an x86-64 server
+(AMD EPYC 9555P, 1.1 TB) in Docker with Kani 0.68:
+
+- The first harness unrolled every loop to the intents' 32-line capacity:
+  an 11-million-step program that ran CBMC out of memory on a 64 GB
+  laptop. A proved step now places at most `LINES_PROVED` (4) lines,
+  checked and then assumed, and loops unwind to a small bound with
+  unwinding assertions on.
+- **Proved** with CaDiCaL (the default) in 81 minutes and about 180 GB:
+  the dip buyer's step without its log line keeps a 5% band, never
+  panics and keeps `holds()`, every check succeeding and both covers
+  satisfied.
+- Bitwuzla, an SMT solver that reasons about machine words rather than
+  bits, settled every property check of the same harness in 15 to 21
+  minutes and 7 GB, with or without the log line, but answered ERROR,
+  undecided, on the two unwinding assertions (the target's pacing loop and
+  the rules' loop over the lines): fast evidence, not a proof by itself.
+  Kissat took 83 GB and gave no answer in two hours.
+- The step with its log line (a price formatted through `f64`) made no
+  progress in 30 minutes under CaDiCaL on the laptop; Bitwuzla handles it
+  as fast as without. Formatting is what makes a step expensive to prove.
+
+Next: the last-step rule on the dip buyer (expected to fail: it buys a dip
+on the last step), a verified contract for the kit's `target` so each
+strategy's proof doesn't re-explore its pacing, and harnesses for
+strategies that watch more than a perp.

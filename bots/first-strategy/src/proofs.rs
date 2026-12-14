@@ -24,37 +24,3 @@ mtx_kit::prove_step! {
     rules: Rules { no_new_risk_on_last_step: true, ..Rules::default() },
 }
 
-/// The same step without its log lines, to measure what formatting costs
-/// the solver.
-#[derive(Clone, Copy, Default)]
-struct QuietDip {
-    start: Price,
-}
-
-impl kani::Arbitrary for QuietDip {
-    fn any() -> Self {
-        QuietDip { start: kani::any() }
-    }
-}
-
-impl Strategy for QuietDip {
-    type Watch = Perp;
-
-    fn start(&mut self, _: &Session) -> Result<PerpId, Unresolved> {
-        Err(Unresolved::Other(String::new()))
-    }
-
-    fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
-        if perp.flat() && perp.mark.below(self.start, pct(1)) {
-            intents.on(perp).target(perp.cap.half());
-        } else if perp.long() && perp.mark >= self.start {
-            intents.on(perp).target(Position::FLAT);
-        }
-    }
-}
-
-mtx_kit::prove_step! {
-    fn quiet_never_panics_and_keeps_its_band for QuietDip,
-    domain: Domain::default(),
-    rules: Rules { band: Some(pct(5)), ..Rules::default() },
-}
