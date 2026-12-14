@@ -308,9 +308,12 @@ pub struct Config {
     /// The risk authority `sends` admits through: told each cycle's swaps
     /// before it is sent, so its execution record says what it was for.
     pub risk: Arc<std::sync::Mutex<super::super::risk::Authority>>,
-    /// What its cycles used, per route, which sizes the compute they ask
-    /// for ([`super::compute`]).
+    /// What its cycles' swaps used, per venue, which sizes the compute
+    /// they ask for ([`super::compute`]).
     pub compute: Arc<super::compute::CycleCompute>,
+    /// Each sent cycle simulated again to teach `compute`, when the spec
+    /// asks for it (`reactive.estimate_compute`, [`super::estimate`]).
+    pub estimator: Option<Arc<super::estimate::Estimator>>,
 }
 
 /// The desk running for each strategy, by name: a strategy started again
@@ -889,6 +892,7 @@ enum Shape {
 }
 
 /// A cycle worth sending: its swaps in order, priced and bounded.
+#[derive(Clone)]
 struct Decision {
     swaps: Vec<PlannedSwap>,
     shape: Shape,
@@ -1954,7 +1958,172 @@ async fn send(
     stage_legs(config, decision, &plan)?;
     let signature = crate::venue::send_plan(config.sends.as_ref(), &config.keypair, &plan).await?;
     learn_from(config, *signature.as_array());
+    estimate_later(config, decision);
     Ok(signature.to_string())
+}
+
+/// Simulate `decision` again as a probe, on a task of its own, so its
+/// swaps teach their venues' compute even if it loses on chain
+/// ([`super::estimate`]). Nothing when the desk has no estimator.
+fn estimate_later(config: &Config, decision: &Decision) {
+    let Some(estimator) = config.estimator.clone() else {
+        return;
+    };
+    let probe = probe(decision);
+    let name = config.name.clone();
+    let keypair = config.keypair.clone();
+    let sends = config.sends.clone();
+    let reads = config.reads.clone();
+    let lookup_tables = config.lookup_tables.clone();
+    let compute = config.compute.clone();
+    tokio::spawn(async move {
+        let route = route_label(&probe);
+        match estimate(
+            &estimator,
+            &probe,
+            &keypair,
+            sends,
+            reads.as_ref(),
+            lookup_tables,
+        )
+        .await
+        {
+            Ok(Some(estimate)) => {
+                compute.learn(&estimate.instructions);
+                tracing::info!(strategy = %name, %route,
+                    compute_units = estimate.compute_units, error = ?estimate.error,
+                    swaps_learned = estimate.instructions.iter()
+                        .filter(|(id, _)| Program::of_id(&Pubkey::new_from_array(*id)).is_some())
+                        .count(),
+                    accounts = estimate.accounts, fetch_us = estimate.fetch_us,
+                    refresh_us = estimate.refresh_us, simulate_us = estimate.simulate_us,
+                    "reactive estimate");
+            }
+            Ok(None) => {
+                tracing::debug!(strategy = %name, %route, "reactive estimate skipped");
+            }
+            Err(error) => {
+                tracing::warn!(strategy = %name, %route, %error, "reactive estimate failed");
+            }
+        }
+    });
+}
+
+/// `decision` as a probe: every minimum relaxed, so each swap runs its
+/// whole path on a pool its trigger hasn't moved yet; no tip and no close,
+/// whose outcome says nothing about the swaps.
+fn probe(decision: &Decision) -> Decision {
+    let mut probe = decision.clone();
+    for planned in &mut probe.swaps {
+        // One atom, not zero: PumpSwap refuses a zero minimum output.
+        planned.order.other_amount_threshold = match planned.order.mode {
+            Mode::ExactIn => 1,
+            Mode::ExactOut => u64::MAX,
+        };
+    }
+    probe.route = super::super::bundle::Decision::Plain;
+    // A topped-up token account can't be closed.
+    probe.token_account_exists = true;
+    assert_eq!(probe.swaps.len(), decision.swaps.len());
+    probe
+}
+
+/// Build `probe`'s transaction, at the most compute a transaction holds,
+/// and simulate it with the accounts it writes read now. `None` when the
+/// estimator is busy or the probe's token accounts can't be made.
+async fn estimate(
+    estimator: &super::estimate::Estimator,
+    probe: &Decision,
+    keypair: &Keypair,
+    sends: Arc<dyn ChainClient>,
+    reads: &dyn ChainClient,
+    lookup_tables: Vec<mtx_kit::chain::AddressLookupTableAccount>,
+) -> Result<Option<super::estimate::Estimate>, String> {
+    // A token charging a transfer fee needs accounts with the extension
+    // that withholds it, which a probe can't make up.
+    if probe.transfer_fee {
+        return Ok(None);
+    }
+    let wallet = keypair.pubkey();
+    let mut plan = transaction(
+        probe,
+        keypair,
+        sends,
+        Default::default(),
+        lookup_tables.clone(),
+        Duration::from_secs(1),
+        (
+            mtx_core::reactive::BPS,
+            &super::compute::CycleCompute::new(0),
+        ),
+    )?;
+    plan.compute_unit_limit = COMPUTE_UNITS_MAX;
+    plan.compute_unit_price = None;
+    let transaction = plan
+        .versioned(&wallet, Default::default())
+        .map_err(|e| e.to_string())?;
+    let writable = writable_accounts(&transaction.message, &lookup_tables);
+    if writable.len() > super::estimate::MOVING_MAX {
+        return Err(format!("{} writable accounts", writable.len()));
+    }
+    // Every token a hop sells, the settlement input first: the probe runs
+    // on the bank before its trigger, where a hop may deliver less than
+    // the next one sells.
+    let mut topped_up: Vec<(Pubkey, Pubkey, Pubkey)> = Vec::with_capacity(probe.swaps.len());
+    for planned in &probe.swaps {
+        let sold = match planned.order.direction {
+            Direction::BaseIn => &planned.pool.base,
+            Direction::QuoteIn => &planned.pool.quote,
+        };
+        let account =
+            mtx_kit::token::associated_token_address(&wallet, &sold.mint, &sold.token_program);
+        if !topped_up.iter().any(|(known, _, _)| *known == account) {
+            topped_up.push((account, sold.mint, sold.token_program));
+        }
+    }
+    let Some(moving) =
+        super::estimate::moving_accounts(reads, &writable, &topped_up, &wallet).await?
+    else {
+        return Ok(None);
+    };
+    let mut read = writable;
+    read.extend(topped_up.iter().map(|(account, _, _)| *account));
+    read.push(wallet);
+    estimator
+        .estimate(transaction, moving, &read)
+        .await
+        .transpose()
+}
+
+/// The accounts `message` may write: its writable static keys, and those
+/// its lookups load writable from `tables`.
+fn writable_accounts(
+    message: &solana_message::VersionedMessage,
+    tables: &[mtx_kit::chain::AddressLookupTableAccount],
+) -> Vec<Pubkey> {
+    let keys = message.static_account_keys();
+    let mut writable: Vec<Pubkey> = keys
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            message.is_maybe_writable_with_reserved_addresses(
+                *index,
+                None::<&std::collections::HashSet<Pubkey>>,
+            )
+        })
+        .map(|(_, key)| *key)
+        .collect();
+    for lookup in message.address_table_lookups().unwrap_or_default() {
+        let Some(table) = tables.iter().find(|table| table.key == lookup.account_key) else {
+            continue;
+        };
+        for &index in &lookup.writable_indexes {
+            if let Some(address) = table.addresses.get(usize::from(index)) {
+                writable.push(*address);
+            }
+        }
+    }
+    writable
 }
 
 /// Ask the host how the cycle sent as `signature` runs, so what its swaps
@@ -2222,6 +2391,7 @@ mod tests {
             bid_lamports_max: 200_000,
             bid_curve: None,
             compute_budget_bps: None,
+            estimate_compute: false,
             bundle: None,
             sends_per_minute_max: 2,
             candidates_per_slot_max: 3,
@@ -2753,6 +2923,100 @@ mod tests {
             executes(&moved_plan),
             "a move within the entry's room still lands"
         );
+    }
+
+    /// A probe of a real pool's round trip, estimated against mainnet: what
+    /// warming up, refreshing and simulating cost, and what the swaps use.
+    /// `MTX_ESTIMATOR_RPC=<url> cargo test --release -p mtx-runtime
+    /// --features estimator --lib estimates_a_round_trip -- --ignored
+    /// --nocapture`.
+    #[cfg(feature = "estimator")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "reads mainnet over MTX_ESTIMATOR_RPC"]
+    async fn estimates_a_round_trip_on_mainnet() {
+        let url = std::env::var("MTX_ESTIMATOR_RPC").expect("MTX_ESTIMATOR_RPC");
+        let (fixture, instrument) = crate::venue::amm::tests::pumpswap_chain();
+        let pool = Pool::read(&*fixture, &instrument).await.expect("pool");
+        // The pool as mainnet holds it now: the probe's accounts follow it.
+        let reads = mtx_kit::chain::RpcChainClient::new(url.clone());
+        let state = State::read(&reads, &pool).await.expect("state");
+        let input = 10_000_000;
+        let bought = state
+            .quote(&pool.address, Direction::QuoteIn, Mode::ExactIn, input)
+            .expect("buy");
+        let sold = state
+            .quote(
+                &pool.address,
+                Direction::BaseIn,
+                Mode::ExactIn,
+                bought.amount_out,
+            )
+            .expect("sell");
+        let order = |direction, amount| SwapOrder {
+            direction,
+            mode: Mode::ExactIn,
+            amount,
+            other_amount_threshold: 0,
+        };
+        let swap = |order, quoted| PlannedSwap {
+            pool: pool.clone(),
+            state: state.clone(),
+            order,
+            quoted,
+        };
+        let decision = Decision {
+            swaps: vec![
+                swap(order(Direction::QuoteIn, input), bought.clone()),
+                swap(order(Direction::BaseIn, bought.amount_out), sold.clone()),
+            ],
+            shape: Shape::PairExactIn,
+            input_atoms: input,
+            intermediate_atoms: bought.amount_out,
+            return_atoms: sold.amount_out,
+            bid_lamports: 1_000,
+            input_max: input,
+            return_min: 0,
+            available: input,
+            token_account_exists: false,
+            transfer_fee: false,
+            token: pool.base.clone(),
+            bank_slot: 0,
+            applied: false,
+            ahead_applied: 0,
+            route: crate::live::bundle::Decision::Plain,
+        };
+        let estimator = super::super::estimate::Estimator::new(url, None).expect("feature on");
+        let keypair = Keypair::new();
+        for round in 0..4 {
+            let estimate = estimate(
+                &estimator,
+                &probe(&decision),
+                &keypair,
+                fixture.clone(),
+                &reads,
+                Vec::new(),
+            )
+            .await
+            .expect("estimate")
+            .expect("one at a time");
+            eprintln!(
+                "round {round}: {} units, error {:?}, {} accounts; fetch {} µs, refresh {} µs, simulate {} µs; {:?}",
+                estimate.compute_units,
+                estimate.error,
+                estimate.accounts,
+                estimate.fetch_us,
+                estimate.refresh_us,
+                estimate.simulate_us,
+                estimate.instructions
+            );
+            assert_eq!(estimate.error, None);
+            let swaps = estimate
+                .instructions
+                .iter()
+                .filter(|(id, _)| Pubkey::new_from_array(*id) == Program::PumpSwap.id())
+                .count();
+            assert_eq!(swaps, 2, "both swaps ran");
+        }
     }
 
     #[test]

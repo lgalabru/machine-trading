@@ -152,6 +152,13 @@ impl ComputeBudgets {
             return;
         }
         self.sent.retain(|(sent, _)| sent != signature);
+        self.learn(instructions);
+    }
+
+    /// Top-level instructions that succeeded used `instructions`, on chain
+    /// or in a simulation ([`super::estimate`]): each swap among them
+    /// teaches its venue.
+    pub fn learn(&mut self, instructions: &[(ProgramId, u32)]) {
         for &(id, units) in instructions {
             let Some(program) = Program::of_id(&solana_pubkey::Pubkey::new_from_array(id)) else {
                 continue;
@@ -210,6 +217,10 @@ impl CycleCompute {
 
     pub fn ran(&self, signature: &Signature, instructions: &[(ProgramId, u32)]) {
         self.lock().ran(signature, instructions);
+    }
+
+    pub fn learn(&self, instructions: &[(ProgramId, u32)]) {
+        self.lock().learn(instructions);
     }
 
     pub fn sizes(&self) -> (usize, usize) {

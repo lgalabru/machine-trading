@@ -24,7 +24,7 @@ rustup toolchain install "$RUST_VERSION" --profile minimal
 src="$HOME/mtx/src"
 [ -f "$src/Cargo.toml" ] || { echo "no source in $src: copy a checkout there first" >&2; exit 1; }
 cargo "+$RUST_VERSION" build --release --manifest-path "$src/Cargo.toml" \
-  -p mtx-geyser --no-default-features --features agave-4-4,plugin
+  -p mtx-geyser --no-default-features --features agave-4-4,plugin,estimator
 # Each build under a name of its own, and the configuration pointed at it:
 # a reload (reload-plugin.sh) must load a file the process hasn't loaded,
 # since the old library can stay mapped after its unload (glibc keeps a

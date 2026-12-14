@@ -416,7 +416,10 @@ the code, a person reads the error. A code a newer runtime adds reads as
   bid buys priority per unit it uses rather than per unit of the worst case,
   until a venue has learned what its swaps use (eight swaps that
   succeeded, in any cycle: then the most of the last 32 plus a quarter,
-  within that budget),
+  within that budget), `estimate_compute` (false): also simulate each
+  sent cycle again after its send, in process, so its swaps teach their
+  venues even when it loses on chain (a runtime built with the
+  `estimator` feature; refused otherwise),
   `bundle` (none) `{"tip_bps_of_profit": 4000, "tip_lamports_min": 1000,
   "tip_lamports_max": 2500000, "otherwise": "plain", "harmonic": true}`
   (the `pools.bundle` shape): send each cycle as a tipped, revert-protected
