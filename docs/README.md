@@ -46,7 +46,11 @@ feature and target conditions still apply.
 | --- | --- | --- |
 | `mtx-core` | None | Shared economic vocabulary and pure policy; no chain clients or UI |
 | `mtx-acp` | None | Coding-agent process protocol; no trading authority |
-| `mtx-kit` | `core` | Strategy SDK and venue/chain adapters; no grader or application dependency |
+| `mtx-addon-kit` | `core` | The minimal strategy kit: the strategy interface, the general watches, the trading model, models, proofs and the component; with `solana`, token decoding and the decoders' shared pieces; with `chain`, the RPC and transaction layer and lending. No protocol; without `chain` no async runtime, and it builds for `wasm32-wasip2` |
+| `mtx-addon-pyth`, `-orca`, `-raydium`, `-meteora`, `-pumpswap`, `-propamm`, `-openbook` | `addon-kit` (not every one), `addon-kit` (`solana`); `openbook` also `addon-pyth` | One external protocol each; no other protocol's code |
+| `mtx-addon-phoenix` | `addon-kit`, optional `core`, `addon-kit` (`solana`), `addon-pyth`, `addon-openbook` | Phoenix Eternal and v1, the Phoenix watches, a perp's units from the metadata, the process runner |
+| `mtx-addon-kamino`, `mtx-addon-pools` | `addon-kit`; `pools` also `addon-kit` (`solana`) and optional AMM crates | The Kamino watches; the pool watch over the AMM crates |
+| `mtx-kit` | `addon-kit`, `addon-kamino`, `addon-phoenix`, optional others | The strategy SDK's facade: one dependency line, every path, every feature; no grader or application dependency |
 | `mtx-runtime` | `core`, `kit` | Component hosting and execution authority; no benchmark or UI dependency |
 | `mtx-grader` | `core`, `kit`, `runtime` | Simulation, evaluation and evidence; no CLI dependency |
 | `mtx-mcp` | `core`, `grader` | MCP tools for coding agents: protocol, schemas and errors over library code; no CLI dependency (task authoring arrives through a port) |

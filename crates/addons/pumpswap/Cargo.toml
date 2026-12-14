@@ -1,0 +1,21 @@
+# No workspace inheritance: like mtx-kit, this crate ships inside the task
+# image at /opt/mtx/sdk, where bots build against it outside this workspace.
+# Versions match the workspace's [workspace.dependencies].
+[package]
+name = "mtx-addon-pumpswap"
+description = "PumpSwap constant-product pools for the mtx kit: pool, global config and fee schedule decoding, an exact swap quote with the tiered fees, and the v2 trades."
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[features]
+default = []
+# The instructions that need the chain layer: the token accounts a swap
+# creates and wraps. Off, the crate builds for wasm32-wasip2.
+chain = ["mtx-addon-kit/chain"]
+
+[dependencies]
+mtx-addon-kit = { path = "../kit", features = ["solana"] }
+solana-instruction = "3.5"
+solana-pubkey = { version = "4", features = ["curve25519"] }
+thiserror = "2"

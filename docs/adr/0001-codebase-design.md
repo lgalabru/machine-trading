@@ -56,6 +56,7 @@ rules; it does not claim the existing code is free of architectural debt.
 
 The current dependency map and change checklist are in the
 [documentation hub](../README.md#crate-boundaries). Manifests are authoritative:
-[`core`](../../crates/core/Cargo.toml), [`kit`](../../crates/kit/Cargo.toml),
+[`core`](../../crates/core/Cargo.toml), [`kit`](../../crates/kit/Cargo.toml) (and its
+crates in [`crates/addons`](../../crates/addons)),
 [`runtime`](../../crates/runtime/Cargo.toml), [`grader`](../../crates/grader/Cargo.toml).
 Use the [verification matrix](../README.md#verify-a-change) before review.

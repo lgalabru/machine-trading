@@ -1,0 +1,33 @@
+# No workspace inheritance: like mtx-kit, this crate ships inside the task
+# image at /opt/mtx/sdk, where bots build against it outside this workspace.
+# Versions match the workspace's [workspace.dependencies].
+[package]
+name = "mtx-addon-pools"
+description = "The mtx kit's pool watch: a pool read ready to quote, whichever program runs it, over the AMM crates behind their features."
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[features]
+default = []
+# Each program a pool may run, by the feature name mtx-kit gives it.
+orca-whirlpool-venue = ["dep:mtx-addon-orca"]
+raydium-clmm-venue = ["dep:mtx-addon-raydium"]
+meteora-dlmm-venue = ["dep:mtx-addon-meteora", "mtx-addon-meteora/dlmm"]
+meteora-damm-v2-venue = ["dep:mtx-addon-meteora", "mtx-addon-meteora/damm-v2"]
+pumpswap-venue = ["dep:mtx-addon-pumpswap"]
+
+[dependencies]
+mtx-addon-kit = { path = "../kit", features = ["solana"] }
+solana-pubkey = { version = "4", features = ["curve25519"] }
+
+mtx-addon-meteora = { path = "../meteora", optional = true }
+mtx-addon-orca = { path = "../orca", optional = true }
+mtx-addon-pumpswap = { path = "../pumpswap", optional = true }
+mtx-addon-raydium = { path = "../raydium", optional = true }
+
+[dev-dependencies]
+base64 = "0.22"
+# Reads the gzipped account fixtures (already in the tree, through the grader).
+flate2 = "1"
+serde_json = "1"

@@ -1,0 +1,36 @@
+# No workspace inheritance: like mtx-kit, this crate ships inside the task
+# image at /opt/mtx/sdk, where bots build against it outside this workspace.
+# Versions match the workspace's [workspace.dependencies].
+[package]
+name = "mtx-addon-pyth"
+description = "Pyth push-oracle price feeds for the mtx kit: PriceUpdateV2 decoding, feed addresses, and spot holdings valued at them."
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[features]
+default = []
+# The accounts a spot meter reads, for tests in dependent crates.
+test-util = [
+    "mtx-addon-kit/test-util",
+    "dep:solana-account",
+    "dep:solana-program-pack",
+    "dep:spl-token-interface",
+]
+
+[dependencies]
+mtx-addon-kit = { path = "../kit", features = ["chain"] }
+rust_decimal = { version = "1.39", features = ["serde-with-str", "maths"] }
+solana-pubkey = { version = "4", features = ["curve25519"] }
+
+solana-account = { version = "4", optional = true }
+solana-program-pack = { version = "3", optional = true }
+spl-token-interface = { version = "3", optional = true }
+
+[dev-dependencies]
+mtx-addon-kit = { path = "../kit", features = ["test-util"] }
+rust_decimal_macros = "1.39"
+solana-account = "4"
+solana-program-pack = "3"
+spl-token-interface = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

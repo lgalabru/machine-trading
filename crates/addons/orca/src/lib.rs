@@ -1,0 +1,11 @@
+//! Orca, the venue: its pools are instruments of the `amm` kind
+//! (`specs/markets/amm.md`), named by their account address.
+//!
+//! | Program | Pools | Module | Feature |
+//! |---------|-------|--------|---------|
+//! | Whirlpool `whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc` | concentrated liquidity, ticks | [`whirlpool`] | `orca-whirlpool` |
+
+pub mod whirlpool;
+
+/// The venue every Orca instrument trades on.
+pub const VENUE: &str = "orca";

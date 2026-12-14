@@ -1,7 +1,24 @@
 [workspace]
-members = ["crates/*", "bots/*", "bots/examples/candle-mlp", "bench/tasks/*/reference", "bench/tasks/*/checks/bots/*", "bench/checks/keeper/dip-buyer"]
-# `bots/*` also matches the folder of example bots, which is not a crate: its
-# crates are members by name.
+members = [
+    "crates/acp",
+    "crates/cli",
+    "crates/core",
+    "crates/geyser",
+    "crates/grader",
+    "crates/kit",
+    "crates/mcp",
+    "crates/runtime",
+    "crates/shredtap",
+    "crates/addons/*",
+    "bots/*",
+    "bots/examples/candle-mlp",
+    "bench/tasks/*/reference",
+    "bench/tasks/*/checks/bots/*",
+    "bench/checks/keeper/dip-buyer",
+]
+# The crates are listed by name, so their addons (crates/addons/*) are
+# members by their own glob. `bots/*` also matches the folder of example bots,
+# which is not a crate: its crates are members by name.
 exclude = ["bots/examples"]
 default-members = ["crates/cli"]
 resolver = "3"

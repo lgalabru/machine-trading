@@ -207,16 +207,22 @@ jobs:
           python3 -I bench/harness/test_hermes_sessions.py
           python3 -I bench/harness/test_hermes_install.py
           python3 -I bench/harness/test_verifier_cache.py
-      - name: mtx-kit, every feature
-        # The workspace builds mtx-kit with the features its users ask for;
-        # the rest (adapters no bot uses yet, test-util) only build here.
+      - name: mtx-kit and its crates, every feature
+        # The workspace builds mtx-kit and its crates (crates/addons) with
+        # the features their users ask for; the rest (adapters no bot uses
+        # yet, test-util) only build here.
         run: |
-          cargo clippy -p mtx-kit --all-features --all-targets -- -D warnings
-          cargo test -p mtx-kit --all-features
+          cargo clippy $(just --evaluate kit_packages) --all-features --all-targets -- -D warnings
+          cargo test $(just --evaluate kit_packages) --all-features
       - name: mtx-kit's documentation
         # A strategy's author, and an agent in the task image, reads the
         # kit's docs: a link to an item renamed or removed fails here.
-        run: RUSTDOCFLAGS="-D warnings" cargo doc -p mtx-kit --no-deps --all-features
+        run: |
+          for package in $(just --evaluate kit_packages); do
+            if [ "$package" != -p ]; then
+              RUSTDOCFLAGS="-D warnings" cargo doc -p "$package" --no-deps --all-features
+            fi
+          done
       - name: mtx-kit, chain without a runner
         run: just kit-chain-check
       - name: Shared risk admission and recovery
@@ -237,6 +243,7 @@ jobs:
             cargo clippy -p "$package" --lib --target wasm32-wasip2 -- -D warnings
           done
           cargo clippy -p mtx-kit --no-default-features --features component,venue,phoenix-v1-venue,openbook-v2-venue,propamm-venue --lib --target wasm32-wasip2 -- -D warnings
+          cargo clippy -p mtx-addon-kit --features component,candle --lib --target wasm32-wasip2 -- -D warnings
           just --justfile bots/starter/Justfile build
           just --justfile bench/tasks/flash-crash-nvda/reference/Justfile build
           just --justfile bots/spot-smoke/Justfile build
