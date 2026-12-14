@@ -125,7 +125,11 @@ fn account_reads(snapshot: WrittenSnapshot, read_at: &[u64]) -> AccountReads {
 /// Whether an account last written at `written_slot` (none: the node
 /// answered, which doesn't say) is unchanged for a reader who read it at
 /// `read_at_slot` (0: never), at the bank of `bank_slot`. A reader's bank
-/// past this one is one this answer can't speak for.
+/// past this one is one this answer can't speak for. A write in the very
+/// slot the reader read at counts as a change: the reader's copy may have
+/// been the node's answer for another fork's block of that slot, which the
+/// feed's write then replaced. Sending it once more is cheap; a wrong
+/// `unchanged` would price a pool on bytes the bank doesn't hold.
 fn is_unchanged(written_slot: Option<u64>, read_at_slot: u64, bank_slot: u64) -> bool {
     let Some(written_slot) = written_slot else {
         return false;
@@ -134,7 +138,7 @@ fn is_unchanged(written_slot: Option<u64>, read_at_slot: u64, bank_slot: u64) ->
         return false;
     }
     assert!(written_slot <= bank_slot, "a bank holds no later write");
-    written_slot <= read_at_slot
+    written_slot < read_at_slot
 }
 
 /// A `getMultipleAccounts` this module answers: base64 at `processed`,
@@ -287,8 +291,8 @@ mod tests {
         assert_eq!(answer.slot, 100);
         assert_eq!(
             answer.accounts,
-            [AccountRead::Unchanged, changed(2), AccountRead::Absent],
-            "written at the bank read: unchanged; never read: whole; closed: absent"
+            [changed(1), changed(2), AccountRead::Absent],
+            "written in the slot read: whole; never read: whole; closed: absent"
         );
         written(&f, held, 101, 5, 4);
         f.receiver.slot_processed(101);
@@ -336,7 +340,11 @@ mod tests {
     #[test]
     fn unchanged_needs_the_cache_a_read_and_no_later_write() {
         assert!(is_unchanged(Some(90), 100, 100));
-        assert!(is_unchanged(Some(100), 100, 105));
+        assert!(
+            !is_unchanged(Some(100), 100, 105),
+            "written in the slot read"
+        );
+        assert!(is_unchanged(Some(99), 100, 105));
         assert!(!is_unchanged(None, 100, 100), "the node doesn't say");
         assert!(!is_unchanged(Some(90), 0, 100), "never read");
         assert!(!is_unchanged(Some(101), 100, 101), "written since");

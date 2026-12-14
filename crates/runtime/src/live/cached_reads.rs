@@ -529,7 +529,8 @@ mod tests {
             f.watch.add(key.to_bytes()).unwrap();
             let bytes = if i % 7 == 0 { 1_544 } else { 10_136 };
             f.cache.lock().unwrap().apply(mtx_core::feed::AccountWrite {
-                slot: 100,
+                // Written before the bank the next step read at: unchanged then.
+                slot: 99,
                 address: key.to_bytes(),
                 owner: [7; 32],
                 lamports: 1,
