@@ -165,6 +165,9 @@ struct Started<S: Strategy> {
     names: host::Names,
     /// The step's intents, emptied in place every step for the same reason.
     intents: Box<Intents>,
+    /// The chain the watch reads, and the accounts it read on earlier
+    /// steps: an account unchanged since is not sent again.
+    host: rpc::RpcHost,
 }
 
 impl<S: Strategy> Driver<S> {
@@ -213,6 +216,7 @@ impl<S: Strategy> Driver<S> {
             snapshot: Box::default(),
             names: host::Names::default(),
             intents: Box::new(Intents::for_snapshot(&Snapshot::default())),
+            host: rpc::RpcHost::default(),
         });
         Ok(())
     }
@@ -229,9 +233,8 @@ impl<S: Strategy> Driver<S> {
             .edge
             .fill(market, &mut started.snapshot, &mut started.names)?;
         let (snapshot, names, sheet) = (&*started.snapshot, &started.names, &mut *started.intents);
-        let mut host = rpc::RpcHost;
-        let mut reader =
-            Reader::new(&mut host, &started.session, snapshot.clock.slot).with_snapshot(snapshot);
+        let mut reader = Reader::new(&mut started.host, &started.session, snapshot.clock.slot)
+            .with_snapshot(snapshot);
         let watched = <S::Watch as Watch>::read(&started.sources, &mut reader)
             .map_err(|why| format!("the strategy's watch wasn't read: {why}"))?;
         sheet.reset(snapshot);

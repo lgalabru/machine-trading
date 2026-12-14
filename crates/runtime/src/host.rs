@@ -12,9 +12,10 @@
 //! again, so it plays no more of the session. Its memory is capped. A
 //! component that doesn't load plays the session without trading.
 //!
-//! A component is built on `mtx:strategy@0.5.0` (`wit/strategy.wit`), or on
-//! 0.4.0 (`wit/0.4.0/strategy.wit`), 0.3.0 (`wit/0.3.0/strategy.wit`), 0.2.0
-//! or 0.1.0 (`wit/0.2.0/strategy.wit`, `wit/0.1.0/strategy.wit`). All
+//! A component is built on `mtx:strategy@0.6.0` (`wit/strategy.wit`), or on
+//! 0.5.0 (`wit/0.5.0/strategy.wit`), 0.4.0 (`wit/0.4.0/strategy.wit`), 0.3.0
+//! (`wit/0.3.0/strategy.wit`), 0.2.0 or 0.1.0 (`wit/0.2.0/strategy.wit`,
+//! `wit/0.1.0/strategy.wit`). All
 //! play the same way: the grader reads the market into `mtx_kit::Market`,
 //! hands each version its own view of it, and plans every version's sheet
 //! with `mtx_kit::plan_sheet`. A 0.2.0 sheet is a 0.3.0 sheet without atomic
@@ -39,7 +40,17 @@ use wasmtime_wasi::{
 
 use crate::Error;
 
-/// `mtx:strategy@0.5.0`, the kit's.
+/// `mtx:strategy@0.6.0`, the kit's.
+pub mod v6 {
+    wasmtime::component::bindgen!({
+        world: "strategy",
+        path: "../kit/wit/strategy.wit",
+        imports: { default: async },
+        exports: { default: async },
+    });
+}
+
+/// `mtx:strategy@0.5.0`, before account reads as bytes.
 pub mod v5 {
     wasmtime::component::bindgen!({
         world: "strategy",
@@ -293,6 +304,38 @@ pub trait Reads: Send {
         method: &str,
         params: serde_json::Value,
     ) -> std::result::Result<serde_json::Value, String>;
+
+    /// What answers a strategy's `accounts` import: the accounts at `keys`
+    /// (1 to [`mtx_kit::ACCOUNT_READS_MAX`]), all from one bank at
+    /// `processed`, none older than `min_context_slot` (0: any), in order.
+    /// `read_at[i]` is the bank the strategy last read `keys[i]` at (0:
+    /// never); an account not written since may be answered
+    /// [`mtx_kit::AccountRead::Unchanged`]. The host has already checked the
+    /// bounds and counted the call.
+    ///
+    /// A source that can't tell when an account was last written answers
+    /// each whole: this default reads them through [`Reads::rpc`] as
+    /// `getMultipleAccounts`, and never answers `Unchanged`.
+    async fn accounts(
+        &mut self,
+        keys: &[solana_pubkey::Pubkey],
+        _read_at: &[u64],
+        min_context_slot: u64,
+    ) -> std::result::Result<mtx_kit::AccountReads, String> {
+        assert!(
+            !keys.is_empty() && keys.len() <= mtx_kit::ACCOUNT_READS_MAX,
+            "the host bounds an account read"
+        );
+        let names: Vec<String> = keys.iter().map(ToString::to_string).collect();
+        let mut config = serde_json::json!({ "encoding": "base64", "commitment": "processed" });
+        if min_context_slot > 0 {
+            config["minContextSlot"] = serde_json::json!(min_context_slot);
+        }
+        let answer = self
+            .rpc("getMultipleAccounts", serde_json::json!([names, config]))
+            .await?;
+        mtx_kit::account_reads_of(&answer, keys.len())
+    }
 }
 
 /// [`Reads`] from a JSON-RPC endpoint over HTTP: a grade's guarded surfnet.
@@ -418,6 +461,41 @@ impl<R: RawSend> Host<R> {
         let result = self.reads.rpc(&method, params).await?;
         Ok(result.to_string())
     }
+
+    /// An `accounts` call (`mtx:strategy@0.6.0`): counted as an `rpc` call,
+    /// bounded, and answered by [`Reads::accounts`].
+    async fn accounts(
+        &mut self,
+        addresses: Vec<Vec<u8>>,
+        read_at: Vec<u64>,
+    ) -> std::result::Result<mtx_kit::AccountReads, String> {
+        self.rpc_calls += 1;
+        if self.rpc_calls > RPC_CALLS_PER_STEP {
+            return Err(format!(
+                "more than {RPC_CALLS_PER_STEP} rpc calls this step"
+            ));
+        }
+        if addresses.is_empty() || addresses.len() > mtx_kit::ACCOUNT_READS_MAX {
+            return Err(format!(
+                "an account read names 1 to {} accounts",
+                mtx_kit::ACCOUNT_READS_MAX
+            ));
+        }
+        if read_at.len() != addresses.len() {
+            return Err("an account read has one read slot an address".into());
+        }
+        let keys = addresses
+            .iter()
+            .map(|address| {
+                <[u8; 32]>::try_from(address.as_slice()).map(solana_pubkey::Pubkey::new_from_array)
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|_| "an account address is 32 bytes")?;
+        let reads = self.reads.accounts(&keys, &read_at, 0).await?;
+        reads.check(&read_at)?;
+        assert_eq!(reads.accounts.len(), keys.len(), "one answer an address");
+        Ok(reads)
+    }
 }
 
 impl<R: RawSend> Host<R> {
@@ -441,6 +519,38 @@ impl<R: RawSend> Host<R> {
             return Err("raw sends aren't enabled in this session".into());
         };
         raw.take(tx).await
+    }
+}
+
+impl<R: RawSend> v6::mtx::strategy::types::Host for Host<R> {}
+
+impl<R: RawSend> v6::StrategyImports for Host<R> {
+    async fn log(&mut self, line: String) {
+        Host::log(self, line)
+    }
+
+    async fn rpc(&mut self, method: String, params: String) -> std::result::Result<String, String> {
+        Host::rpc(self, method, params).await
+    }
+
+    async fn accounts(
+        &mut self,
+        addresses: Vec<Vec<u8>>,
+        read_at: Vec<u64>,
+    ) -> std::result::Result<v6::mtx::strategy::types::AccountSnapshot, String> {
+        let reads = Host::accounts(self, addresses, read_at).await?;
+        Ok(wit6::account_snapshot(reads))
+    }
+
+    async fn send(
+        &mut self,
+        tx: v6::mtx::strategy::types::RawTransaction,
+    ) -> std::result::Result<v6::mtx::strategy::types::RawReceipt, String> {
+        let receipt = Host::send(self, wit6::raw_transaction(tx)).await?;
+        Ok(v6::mtx::strategy::types::RawReceipt {
+            id: receipt.id,
+            fresh_signers: receipt.fresh_signers,
+        })
     }
 }
 
@@ -585,6 +695,7 @@ pub enum Outcome<T> {
 
 /// The world a component was built on, and its instance.
 enum Bindings {
+    V6(v6::Strategy),
     V5(v5::Strategy),
     V4(v4::Strategy),
     V3(v3::Strategy),
@@ -594,11 +705,72 @@ enum Bindings {
 
 /// A component checked against a world, not yet instantiated.
 enum Pre<R: RawSend> {
+    V6(v6::StrategyPre<Host<R>>),
     V5(v5::StrategyPre<Host<R>>),
     V4(v4::StrategyPre<Host<R>>),
     V3(v3::StrategyPre<Host<R>>),
     V2(v2::StrategyPre<Host<R>>),
     V1(v1::StrategyPre<Host<R>>),
+}
+
+impl<R: RawSend> Pre<R> {
+    /// Which world `component` was built on: the newest whose imports and
+    /// exports type-check, before any of its code runs. A component that
+    /// fits none is refused with the newest world's reason.
+    fn of(engine: &Engine, component: &Component) -> wasmtime::Result<Self> {
+        let linker = |add: fn(&mut Linker<Host<R>>) -> wasmtime::Result<()>| {
+            let mut linker: Linker<Host<R>> = Linker::new(engine);
+            wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
+            add(&mut linker)?;
+            Ok::<_, wasmtime::Error>(linker)
+        };
+        let newest = linker(|l| v6::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))?
+            .instantiate_pre(component)
+            .and_then(v6::StrategyPre::new);
+        // 0.6.0 adds an import and no type: a 0.5.0 component fits its
+        // world too. One that doesn't import `accounts` is hosted as 0.5.0,
+        // which is the same to it, and says what it was built on.
+        let imports_accounts = component
+            .component_type()
+            .imports(engine)
+            .any(|(name, _)| name == "accounts");
+        let newest_error = match newest {
+            Ok(v6) if imports_accounts => return Ok(Pre::V6(v6)),
+            Ok(_) => wasmtime::Error::msg("no `accounts` import: not a 0.6.0 component"),
+            Err(error) => error,
+        };
+        let v5 = linker(|l| v5::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))?
+            .instantiate_pre(component)
+            .and_then(v5::StrategyPre::new);
+        if let Ok(v5) = v5 {
+            return Ok(Pre::V5(v5));
+        }
+        let v4 = linker(|l| v4::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))?
+            .instantiate_pre(component)
+            .and_then(v4::StrategyPre::new);
+        if let Ok(v4) = v4 {
+            return Ok(Pre::V4(v4));
+        }
+        let v3 = linker(|l| v3::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))?
+            .instantiate_pre(component)
+            .and_then(v3::StrategyPre::new);
+        if let Ok(v3) = v3 {
+            return Ok(Pre::V3(v3));
+        }
+        let v2 = linker(|l| v2::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))?
+            .instantiate_pre(component)
+            .and_then(v2::StrategyPre::new);
+        if let Ok(v2) = v2 {
+            return Ok(Pre::V2(v2));
+        }
+        let v1 = linker(|l| v1::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))?
+            .instantiate_pre(component)
+            .and_then(v1::StrategyPre::new);
+        match v1 {
+            Ok(v1) => Ok(Pre::V1(v1)),
+            Err(_) => Err(newest_error),
+        }
+    }
 }
 
 /// A strategy component, instantiated for one session.
@@ -656,55 +828,7 @@ impl<R: RawSend> WasmStrategy<R> {
             ms = compiling.elapsed().as_millis() as u64,
             "a strategy component compiled, or loaded from the code cache"
         );
-        let linker = |add: fn(&mut Linker<Host<R>>) -> wasmtime::Result<()>| {
-            let mut linker: Linker<Host<R>> = Linker::new(&engine);
-            wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
-            add(&mut linker)?;
-            Ok::<_, wasmtime::Error>(linker)
-        };
-        let v5_linker = linker(|l| v5::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))
-            .map_err(wasm_error)?;
-        let v4_linker = linker(|l| v4::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))
-            .map_err(wasm_error)?;
-        let v3_linker = linker(|l| v3::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))
-            .map_err(wasm_error)?;
-        let v2_linker = linker(|l| v2::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))
-            .map_err(wasm_error)?;
-        let v1_linker = linker(|l| v1::Strategy::add_to_linker::<_, HasSelf<_>>(l, |host| host))
-            .map_err(wasm_error)?;
-        // Which world it was built on: the newest whose imports and exports
-        // type-check, before any of its code runs. A component that fits
-        // none is refused with the newest world's reason.
-        let newest = v5_linker
-            .instantiate_pre(&component)
-            .and_then(v5::StrategyPre::new);
-        let pre = match newest {
-            Ok(v5) => Pre::V5(v5),
-            Err(v5_error) => match v4_linker
-                .instantiate_pre(&component)
-                .and_then(v4::StrategyPre::new)
-            {
-                Ok(v4) => Pre::V4(v4),
-                Err(_) => match v3_linker
-                    .instantiate_pre(&component)
-                    .and_then(v3::StrategyPre::new)
-                {
-                    Ok(v3) => Pre::V3(v3),
-                    Err(_) => match v2_linker
-                        .instantiate_pre(&component)
-                        .and_then(v2::StrategyPre::new)
-                    {
-                        Ok(v2) => Pre::V2(v2),
-                        Err(_) => Pre::V1(
-                            v1_linker
-                                .instantiate_pre(&component)
-                                .and_then(v1::StrategyPre::new)
-                                .map_err(|_| wasm_error(v5_error))?,
-                        ),
-                    },
-                },
-            },
-        };
+        let pre = Pre::of(&engine, &component).map_err(wasm_error)?;
         let printed = Printed::default();
         let wasi = WasiCtxBuilder::new()
             .stdout(printed.clone())
@@ -743,6 +867,9 @@ impl<R: RawSend> WasmStrategy<R> {
         let mut this_fuel = session_fuel.min(FUEL_PER_CALL);
         store.set_fuel(this_fuel).map_err(wasm_error)?;
         let strategy = match pre {
+            Pre::V6(v6) => {
+                Bindings::V6(v6.instantiate_async(&mut store).await.map_err(wasm_error)?)
+            }
             Pre::V5(v5) => {
                 Bindings::V5(v5.instantiate_async(&mut store).await.map_err(wasm_error)?)
             }
@@ -774,9 +901,10 @@ impl<R: RawSend> WasmStrategy<R> {
         })
     }
 
-    /// The world the component was built on, from `0.1.0` through `0.5.0`.
+    /// The world the component was built on, from `0.1.0` through `0.6.0`.
     pub fn interface(&self) -> &'static str {
         match self.strategy {
+            Bindings::V6(_) => "0.6.0",
             Bindings::V5(_) => "0.5.0",
             Bindings::V4(_) => "0.4.0",
             Bindings::V3(_) => "0.3.0",
@@ -870,6 +998,10 @@ impl<R: RawSend> WasmStrategy<R> {
         };
         let timer = self.arm();
         let result = match &self.strategy {
+            Bindings::V6(s) => {
+                s.call_start(&mut self.store, &wit6::session(session, mandate))
+                    .await
+            }
             Bindings::V5(s) => {
                 s.call_start(&mut self.store, &wit5::session(session, mandate))
                     .await
@@ -907,6 +1039,10 @@ impl<R: RawSend> WasmStrategy<R> {
         }
         let timer = self.arm();
         let result = match &self.strategy {
+            Bindings::V6(s) => s
+                .call_step(&mut self.store, &wit6::market(market))
+                .await
+                .map(|r| r.map(|intents| intents.into_iter().map(wit6::line).collect())),
             Bindings::V5(s) => s
                 .call_step(&mut self.store, &wit5::market(market))
                 .await
@@ -950,6 +1086,10 @@ impl<R: RawSend> WasmStrategy<R> {
         }
         let timer = self.arm();
         let result = match &self.strategy {
+            Bindings::V6(s) => {
+                let last = last.map(wit6::market);
+                s.call_end(&mut self.store, last.as_ref()).await
+            }
             Bindings::V5(s) => {
                 let last = last.map(wit5::market);
                 s.call_end(&mut self.store, last.as_ref()).await
@@ -1530,10 +1670,12 @@ macro_rules! since_0_2_0 {
     };
 }
 
-/// `mtx:strategy@0.5.0`'s side of the kit's types.
-mod wit5 {
-    use super::v5::mtx::strategy::types as w;
-
+/// The kit's types on the side of a world from 0.5.0 on, in a module that
+/// names the world's types `w`: 0.4.0's, with pending intents and the
+/// trigger's predicted flag. One body for every version, so they can't
+/// drift.
+macro_rules! since_0_5_0 {
+    () => {
     since_0_2_0! {
         orders: {
             Action::Cycle { quote_id } => w::Order::Cycle(quote_id.clone()),
@@ -1559,6 +1701,7 @@ mod wit5 {
         }),
         pending: |m: &Market| m.pending.iter().map(pending).collect(),
     }
+
 
     /// A pending intent as the world names it: addresses and signatures in
     /// base58.
@@ -1626,6 +1769,44 @@ mod wit5 {
             intent,
         }
     }
+    };
+}
+
+/// `mtx:strategy@0.6.0`'s side of the kit's types: 0.5.0's, and account
+/// reads as bytes.
+mod wit6 {
+    use super::v6::mtx::strategy::types as w;
+
+    since_0_5_0!();
+
+    /// An account read as the world names it.
+    pub fn account_snapshot(reads: mtx_kit::AccountReads) -> w::AccountSnapshot {
+        let accounts = reads
+            .accounts
+            .into_iter()
+            .map(|read| match read {
+                mtx_kit::AccountRead::Absent => w::AccountRead::Absent,
+                mtx_kit::AccountRead::Unchanged => w::AccountRead::Unchanged,
+                mtx_kit::AccountRead::Changed { owner, data } => {
+                    w::AccountRead::Changed(w::Account {
+                        owner: owner.to_vec(),
+                        data,
+                    })
+                }
+            })
+            .collect();
+        w::AccountSnapshot {
+            slot: reads.slot,
+            accounts,
+        }
+    }
+}
+
+/// `mtx:strategy@0.5.0`'s side of the kit's types.
+mod wit5 {
+    use super::v5::mtx::strategy::types as w;
+
+    since_0_5_0!();
 }
 
 /// `mtx:strategy@0.4.0`'s side of the kit's types: 0.5.0 without pending
@@ -1931,9 +2112,14 @@ mod tests {
     /// step through the current host, on a market with what newer
     /// interfaces add (a predicted trigger, pending intents).
     async fn plays_frozen(compressed: &[u8], interface: &str) {
-        let file = frozen(compressed);
+        plays(frozen(compressed).path(), interface).await;
+    }
+
+    /// The component at `path` loads as `interface` and plays a step, as
+    /// [`plays_frozen`] says.
+    async fn plays(path: &Path, interface: &str) {
         let log = Shared::default();
-        let mut strategy = load(file.path(), &log).await;
+        let mut strategy = load(path, &log).await;
         assert_eq!(strategy.interface(), interface);
         let session = session(mtx_core::Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0));
         assert!(matches!(strategy.start(&session).await, Outcome::Done(())));
@@ -1966,6 +2152,16 @@ mod tests {
             "0.4.0",
         )
         .await;
+    }
+
+    /// The starter as this tree builds it (`MTX_TEST_STARTER_WASM`, built
+    /// for `wasm32-wasip2`): it imports `accounts`, so it is hosted on the
+    /// newest world, and plays.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a built component"]
+    async fn the_starter_is_hosted_on_the_newest_world() {
+        let path = PathBuf::from(std::env::var("MTX_TEST_STARTER_WASM").unwrap());
+        plays(&path, "0.6.0").await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2044,6 +2240,130 @@ mod tests {
             ..market(0, 100.0, 0.0)
         });
         assert_eq!(plain.trigger.expect("a trigger").base, 200.0);
+    }
+
+    /// A source that answers every account read with `answer`, and
+    /// counts the reads that reached it.
+    struct Answers {
+        answer: mtx_kit::AccountReads,
+        reached: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    #[async_trait::async_trait]
+    impl Reads for Answers {
+        async fn rpc(
+            &mut self,
+            method: &str,
+            _: serde_json::Value,
+        ) -> std::result::Result<serde_json::Value, String> {
+            Err(format!("{method}: not read here"))
+        }
+
+        async fn accounts(
+            &mut self,
+            _: &[solana_pubkey::Pubkey],
+            _: &[u64],
+            _: u64,
+        ) -> std::result::Result<mtx_kit::AccountReads, String> {
+            self.reached
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(self.answer.clone())
+        }
+    }
+
+    fn host_answering(
+        answer: mtx_kit::AccountReads,
+    ) -> (
+        Host<NoRawSends>,
+        std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) {
+        let reached = std::sync::Arc::default();
+        let host = Host {
+            wasi: WasiCtxBuilder::new().build(),
+            table: ResourceTable::new(),
+            log: Box::new(std::io::sink()),
+            printed: Printed::default(),
+            reads: Box::new(Answers {
+                answer,
+                reached: std::sync::Arc::clone(&reached),
+            }),
+            rpc_calls: 0,
+            raw_calls: 0,
+            raw_sends: Vec::new(),
+            raw: None,
+            limits: Limits::new(),
+        };
+        (host, reached)
+    }
+
+    #[tokio::test]
+    async fn an_account_read_is_bounded_and_counted_as_an_rpc_call() {
+        let one = mtx_kit::AccountReads {
+            slot: 9,
+            accounts: vec![mtx_kit::AccountRead::Absent],
+        };
+        let (mut host, reached) = host_answering(one.clone());
+        assert_eq!(host.accounts(vec![vec![1; 32]], vec![0]).await, Ok(one));
+        for (addresses, read_at) in [
+            (vec![], vec![]),
+            (
+                vec![vec![1; 32]; mtx_kit::ACCOUNT_READS_MAX + 1],
+                vec![0; 101],
+            ),
+            (vec![vec![1; 32]], vec![0, 0]),
+            (vec![vec![1; 31]], vec![0]),
+        ] {
+            assert!(host.accounts(addresses, read_at).await.is_err());
+        }
+        assert_eq!(
+            reached.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "refused before any read"
+        );
+        assert_eq!(host.rpc_calls, 5, "each call counts, refused or not");
+        while host.rpc_calls < RPC_CALLS_PER_STEP {
+            host.accounts(vec![vec![1; 32]], vec![0]).await.unwrap();
+        }
+        let over = host.accounts(vec![vec![1; 32]], vec![0]).await;
+        assert!(over.unwrap_err().contains("rpc calls this step"));
+    }
+
+    #[tokio::test]
+    async fn a_source_s_unchanged_for_an_account_never_read_is_refused() {
+        let (mut host, _) = host_answering(mtx_kit::AccountReads {
+            slot: 9,
+            accounts: vec![mtx_kit::AccountRead::Unchanged],
+        });
+        assert!(host.accounts(vec![vec![1; 32]], vec![0]).await.is_err());
+        assert!(host.accounts(vec![vec![1; 32]], vec![10]).await.is_err());
+        assert!(host.accounts(vec![vec![1; 32]], vec![9]).await.is_ok());
+    }
+
+    /// A source with no account reads of its own reads them as
+    /// `getMultipleAccounts`, whole.
+    #[test]
+    fn a_json_answer_is_read_whole() {
+        let owner = solana_pubkey::Pubkey::new_from_array([7; 32]);
+        let answer = serde_json::json!({"context": {"slot": 5}, "value": [
+            null, {"owner": owner.to_string(), "data": ["AQID", "base64"]}
+        ]});
+        let reads = mtx_kit::account_reads_of(&answer, 2).unwrap();
+        assert_eq!(reads.slot, 5);
+        assert_eq!(
+            reads.accounts,
+            [
+                mtx_kit::AccountRead::Absent,
+                mtx_kit::AccountRead::Changed {
+                    owner: [7; 32],
+                    data: vec![1, 2, 3]
+                }
+            ]
+        );
+        assert!(mtx_kit::account_reads_of(&answer, 3).is_err());
+        let no_owner = serde_json::json!({"context": {"slot": 5}, "value": [
+            {"data": ["AQID", "base64"]}
+        ]});
+        assert!(mtx_kit::account_reads_of(&no_owner, 1).is_err());
     }
 
     fn limited_store() -> (Engine, Store<Limits>) {
@@ -2145,7 +2465,7 @@ mod tests {
             let interface = if var == "MTX_TEST_WASM_V1" {
                 "0.1.0"
             } else {
-                "0.5.0"
+                "0.6.0"
             };
             assert_eq!(strategy.interface(), interface, "{var}");
             // The reference names the market it trades: a session on NVDA.
@@ -2337,7 +2657,7 @@ mod tests {
         let path = PathBuf::from(std::env::var("MTX_TEST_PROBE_WASM").unwrap());
         let log = Shared::default();
         let mut strategy = load(&path, &log).await;
-        assert_eq!(strategy.interface(), "0.5.0");
+        assert_eq!(strategy.interface(), "0.6.0");
         let session = session(mtx_core::Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0));
         assert!(matches!(strategy.start(&session).await, Outcome::Done(())));
         let Outcome::Done(lines) = strategy.step(&market(5, 100.0, 0.0)).await else {
@@ -2362,7 +2682,7 @@ mod tests {
         let path = PathBuf::from(std::env::var("MTX_TEST_PROBE_WASM").unwrap());
         let log = Shared::default();
         let mut strategy = load(&path, &log).await;
-        assert_eq!(strategy.interface(), "0.5.0");
+        assert_eq!(strategy.interface(), "0.6.0");
         let mut mandate = mtx_core::Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0);
         mandate
             .universe

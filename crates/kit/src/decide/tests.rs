@@ -1314,7 +1314,7 @@ fn step_cost() {
         std::hint::black_box(Intents::for_snapshot(std::hint::black_box(&snapshot)));
     });
     time("watch", &mut || {
-        let mut host = rpc::RpcHost;
+        let mut host = rpc::RpcHost::default();
         let mut reader =
             Reader::new(&mut host, &started.session, snapshot.clock.slot).with_snapshot(&snapshot);
         std::hint::black_box(<Perp as Watch>::read(&started.sources, &mut reader).unwrap());

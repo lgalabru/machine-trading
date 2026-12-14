@@ -400,9 +400,13 @@ pub const SNAPSHOT_ACCOUNT_BYTES_MAX: usize = 4 * 1024 * 1024;
 /// base64 (a third larger), in JSON.
 const SNAPSHOT_ANSWER_BYTES_MAX: usize = 32 * 1024 * 1024;
 
+/// The most accounts one snapshot ([`rpc_account_snapshot`],
+/// [`account_reads`]) names: `getMultipleAccounts`'s own limit.
+pub const ACCOUNT_READS_MAX: usize = 100;
+
 /// Read at most 100 accounts from one bank, preserving its context slot.
 pub fn rpc_account_snapshot(addresses: &[&str]) -> Result<RpcAccountSnapshot, String> {
-    if addresses.is_empty() || addresses.len() > 100 {
+    if addresses.is_empty() || addresses.len() > ACCOUNT_READS_MAX {
         return Err("snapshot requires 1..100 accounts".into());
     }
     let answer = rpc(
@@ -416,11 +420,44 @@ pub fn rpc_account_snapshot(addresses: &[&str]) -> Result<RpcAccountSnapshot, St
 }
 
 fn decode_account_snapshot(answer: &str, expected: usize) -> Result<RpcAccountSnapshot, String> {
+    let reads = account_reads_of_text(answer, expected)?;
+    let accounts = reads
+        .accounts
+        .into_iter()
+        .map(|read| match read {
+            AccountRead::Changed { owner, data } => Some(RpcSnapshotAccount {
+                owner: bs58::encode(owner).into_string(),
+                data,
+            }),
+            AccountRead::Absent => None,
+            AccountRead::Unchanged => unreachable!("a JSON answer carries every account whole"),
+        })
+        .collect();
+    Ok(RpcAccountSnapshot {
+        slot: reads.slot,
+        accounts,
+    })
+}
+
+/// [`account_reads_of`] a `getMultipleAccounts` answer's text, refused past
+/// [`SNAPSHOT_ANSWER_BYTES_MAX`] before it is parsed.
+fn account_reads_of_text(answer: &str, expected: usize) -> Result<AccountReads, String> {
     if answer.len() > SNAPSHOT_ANSWER_BYTES_MAX {
         return Err("account snapshot response exceeds 32 MiB".into());
     }
     let answer: serde_json::Value =
         serde_json::from_str(answer).map_err(|_| "invalid snapshot JSON")?;
+    account_reads_of(&answer, expected)
+}
+
+/// A `getMultipleAccounts` answer (base64) as account reads, every account
+/// whole, each within [`SNAPSHOT_ACCOUNT_BYTES_MAX`]: refused if it lacks
+/// its bank's slot or doesn't answer `expected` accounts (at most
+/// [`ACCOUNT_READS_MAX`]). A host whose source is JSON answers with it.
+pub fn account_reads_of(
+    answer: &serde_json::Value,
+    expected: usize,
+) -> Result<AccountReads, String> {
     let slot = answer["context"]["slot"]
         .as_u64()
         .filter(|slot| *slot > 0)
@@ -428,29 +465,141 @@ fn decode_account_snapshot(answer: &str, expected: usize) -> Result<RpcAccountSn
     let values = answer["value"]
         .as_array()
         .ok_or("snapshot lacks accounts")?;
-    if values.len() != expected || expected > 100 {
+    if values.len() != expected || expected > ACCOUNT_READS_MAX {
         return Err("snapshot account count mismatch".into());
     }
     let mut accounts = Vec::with_capacity(expected);
     for value in values {
-        let account = match account_data(value)? {
-            None => None,
-            Some(data) => {
-                if data.len() > SNAPSHOT_ACCOUNT_BYTES_MAX {
-                    return Err("snapshot account exceeds 4 MiB".into());
-                }
-                let owner = value["owner"]
-                    .as_str()
-                    .filter(|owner| owner.len() <= 44)
-                    .ok_or("snapshot account lacks owner")?
-                    .to_string();
-                Some(RpcSnapshotAccount { owner, data })
-            }
+        let Some(data) = account_data(value)? else {
+            accounts.push(AccountRead::Absent);
+            continue;
         };
-        accounts.push(account);
+        if data.len() > SNAPSHOT_ACCOUNT_BYTES_MAX {
+            return Err("snapshot account exceeds 4 MiB".into());
+        }
+        let mut owner = [0u8; 32];
+        let length = value["owner"]
+            .as_str()
+            .and_then(|text| bs58::decode(text).onto(&mut owner).ok())
+            .ok_or("snapshot account lacks owner")?;
+        if length != owner.len() {
+            return Err("snapshot account owner isn't 32 bytes".into());
+        }
+        accounts.push(AccountRead::Changed { owner, data });
     }
     assert_eq!(accounts.len(), expected);
-    Ok(RpcAccountSnapshot { slot, accounts })
+    Ok(AccountReads { slot, accounts })
+}
+
+/// What [`account_reads`] answers for one address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountRead {
+    /// No account lives there.
+    Absent,
+    /// Not written since the bank the caller said it read it at: what the
+    /// caller already holds.
+    Unchanged,
+    /// The account at the snapshot's bank: its owner and its data.
+    Changed { owner: [u8; 32], data: Vec<u8> },
+}
+
+/// Accounts all read from one bank, in the order asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountReads {
+    /// The bank's slot.
+    pub slot: u64,
+    pub accounts: Vec<AccountRead>,
+}
+
+impl AccountReads {
+    /// Whether this answers a read of `read_at.len()` accounts last read
+    /// at `read_at`: one answer an address, from a bank, each account
+    /// within [`SNAPSHOT_ACCOUNT_BYTES_MAX`], and `unchanged` only for an
+    /// account read before, at a bank no newer than this one. A host that
+    /// breaks it answered something else than what was asked.
+    pub fn check(&self, read_at: &[u64]) -> Result<(), String> {
+        if self.slot == 0 {
+            return Err("an account snapshot without its bank's slot".into());
+        }
+        if self.accounts.len() != read_at.len() {
+            return Err("an account snapshot with one answer too many or too few".into());
+        }
+        for (account, &at_slot) in self.accounts.iter().zip(read_at) {
+            match account {
+                AccountRead::Absent => {}
+                AccountRead::Unchanged => {
+                    if at_slot == 0 || at_slot > self.slot {
+                        return Err(
+                            "an account answered unchanged since a read it never had".into()
+                        );
+                    }
+                }
+                AccountRead::Changed { data, .. } => {
+                    if data.len() > SNAPSHOT_ACCOUNT_BYTES_MAX {
+                        return Err("snapshot account exceeds 4 MiB".into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The accounts at `addresses` (1 to [`ACCOUNT_READS_MAX`]), all from one
+/// bank at `processed`, as bytes. `read_at[i]` is the bank `addresses[i]`
+/// was last read at, 0 if never: a host may answer an account not written
+/// since [`AccountRead::Unchanged`]. In a component the host answers it
+/// without JSON (`mtx:strategy@0.6.0`'s `accounts`); in a process it is
+/// [`rpc_account_snapshot`], which never answers `Unchanged`.
+pub fn account_reads(addresses: &[[u8; 32]], read_at: &[u64]) -> Result<AccountReads, String> {
+    if addresses.is_empty() || addresses.len() > ACCOUNT_READS_MAX {
+        return Err("snapshot requires 1..100 accounts".into());
+    }
+    if addresses.len() != read_at.len() {
+        return Err("one read slot an address".into());
+    }
+    let reads = account_reads_backend(addresses, read_at)?;
+    reads.check(read_at)?;
+    assert_eq!(reads.accounts.len(), addresses.len());
+    Ok(reads)
+}
+
+#[cfg(all(feature = "component", target_arch = "wasm32"))]
+fn account_reads_backend(addresses: &[[u8; 32]], read_at: &[u64]) -> Result<AccountReads, String> {
+    use crate::component::bindings::mtx::strategy::types as wit;
+    let asked: Vec<Vec<u8>> = addresses.iter().map(|address| address.to_vec()).collect();
+    let snapshot = crate::component::bindings::accounts(&asked, read_at)?;
+    let mut accounts = Vec::with_capacity(snapshot.accounts.len());
+    for account in snapshot.accounts {
+        accounts.push(match account {
+            wit::AccountRead::Absent => AccountRead::Absent,
+            wit::AccountRead::Unchanged => AccountRead::Unchanged,
+            wit::AccountRead::Changed(account) => AccountRead::Changed {
+                owner: <[u8; 32]>::try_from(account.owner.as_slice())
+                    .map_err(|_| "an account's owner isn't 32 bytes")?,
+                data: account.data,
+            },
+        });
+    }
+    Ok(AccountReads {
+        slot: snapshot.slot,
+        accounts,
+    })
+}
+
+/// A process has no `accounts` import: the snapshot through [`rpc`],
+/// every account answered whole.
+#[cfg(not(all(feature = "component", target_arch = "wasm32")))]
+fn account_reads_backend(addresses: &[[u8; 32]], _read_at: &[u64]) -> Result<AccountReads, String> {
+    let names: Vec<String> = addresses
+        .iter()
+        .map(|address| bs58::encode(address).into_string())
+        .collect();
+    let answer = rpc(
+        "getMultipleAccounts",
+        &serde_json::json!([names, {"encoding": "base64", "commitment": "processed"}]).to_string(),
+    )?;
+    account_reads_of_text(&answer, addresses.len())
 }
 
 /// An account's data from an RPC answer's `value`, base64.
@@ -3587,5 +3736,37 @@ mod snapshot_tests {
             assert!(decode_account_snapshot(raw, 1).is_err());
         }
         assert!(decode_account_snapshot(&" ".repeat(SNAPSHOT_ANSWER_BYTES_MAX + 1), 1).is_err());
+    }
+
+    #[test]
+    fn unchanged_is_only_for_an_account_read_at_a_bank_no_newer() {
+        let reads = |accounts| AccountReads { slot: 10, accounts };
+        let unchanged = reads(vec![AccountRead::Unchanged]);
+        assert!(unchanged.check(&[10]).is_ok());
+        assert!(unchanged.check(&[0]).is_err(), "never read");
+        assert!(unchanged.check(&[11]).is_err(), "read at a newer bank");
+        assert!(unchanged.check(&[10, 10]).is_err(), "one answer short");
+        let whole = |length| AccountRead::Changed {
+            owner: [0; 32],
+            data: vec![0; length],
+        };
+        assert!(
+            reads(vec![whole(SNAPSHOT_ACCOUNT_BYTES_MAX)])
+                .check(&[0])
+                .is_ok()
+        );
+        assert!(
+            reads(vec![whole(SNAPSHOT_ACCOUNT_BYTES_MAX + 1)])
+                .check(&[0])
+                .is_err()
+        );
+        let no_bank = AccountReads {
+            slot: 0,
+            accounts: vec![AccountRead::Absent],
+        };
+        assert!(no_bank.check(&[0]).is_err());
+        assert!(account_reads(&[], &[]).is_err());
+        assert!(account_reads(&[[1; 32]], &[]).is_err());
+        assert!(account_reads(&[[1; 32]; ACCOUNT_READS_MAX + 1], &[0; 101]).is_err());
     }
 }

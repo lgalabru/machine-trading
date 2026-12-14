@@ -1,9 +1,9 @@
 //! A [`Strategy`](crate::Strategy) as a WebAssembly component the grader
 //! calls (feature `component`; `docs/adr/0003-strategy-lifecycle.md`). The world
-//! is `wit/strategy.wit`, `mtx:strategy@0.5.0`; the grader still loads a
-//! component built on 0.4.0 (`wit/0.4.0/strategy.wit`), 0.3.0
-//! (`wit/0.3.0/strategy.wit`), 0.2.0 (`wit/0.2.0/strategy.wit`) or 0.1.0
-//! (`wit/0.1.0/strategy.wit`).
+//! is `wit/strategy.wit`, `mtx:strategy@0.6.0`; the grader still loads a
+//! component built on 0.5.0 (`wit/0.5.0/strategy.wit`), 0.4.0
+//! (`wit/0.4.0/strategy.wit`), 0.3.0 (`wit/0.3.0/strategy.wit`), 0.2.0
+//! (`wit/0.2.0/strategy.wit`) or 0.1.0 (`wit/0.1.0/strategy.wit`).
 //!
 //! Build the strategy's crate as a `cdylib` for `wasm32-wasip2`, with
 //! `mtx-kit` at `default-features = false, features = ["component"]`, and
