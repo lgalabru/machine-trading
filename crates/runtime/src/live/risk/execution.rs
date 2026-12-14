@@ -173,6 +173,7 @@ impl State {
             failure: None,
             flows: vec![],
             flows_complete: false,
+            legs: reserved.legs.clone(),
         });
     }
     pub(super) fn backfill_executions(&mut self) -> bool {
@@ -261,6 +262,7 @@ mod tests {
     use super::*;
     fn record(signature: &str, phase: Phase) -> Record {
         Record {
+            legs: vec![],
             revision: 0,
             signature: signature.into(),
             strategy: "synthetic".into(),

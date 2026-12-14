@@ -432,6 +432,17 @@ integer token units. A failure the catalog doesn't know keeps its raw facts
 and claims no meaning. The journal keeps only the raw facts; the meaning is
 read from the catalog as the record is rebuilt.
 
+A record carries `legs` when the host built and quoted its swaps: the swaps
+it was sent to make, in order, at most four (`mtx_core::execution::LEGS_MAX`),
+whether or not it landed. Each leg has its `protocol` (as in `failure`), its
+`pool`, its `input_mint` and `output_mint`, its `mode` (`exact_in` or
+`exact_out`), and `input_units` and `output_units` in integer token units: the
+side its mode fixes exactly, the other as the pool quoted it. A guard stages
+the legs when it authorizes a plan; admission attaches them only to a
+transaction that carries every staged swap's program and data, so a
+transaction the guard didn't build gets none. Records without host-built
+swaps, and from runtimes before legs, carry none.
+
 The authority retains 8192 snapshots and never evicts an unresolved snapshot.
 `gap` reports eviction past the consumer cursor or a cursor beyond the ledger.
 Consumers continue from `next_revision` and disclose incomplete older history.

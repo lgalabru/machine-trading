@@ -13,6 +13,7 @@ pub(crate) mod expiry_watch;
 mod fees;
 mod inventory;
 mod inventory_cycle;
+mod legs;
 mod maintenance;
 mod migration;
 mod roundtrip;
@@ -116,6 +117,9 @@ struct Record {
     /// send that doesn't tip.
     #[serde(default, skip_serializing_if = "is_zero")]
     tip_lamports: u64,
+    /// The swaps it was sent to make (`mtx_core::execution::Record::legs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    legs: Vec<mtx_core::execution::Leg>,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -207,6 +211,10 @@ enum Event {
         /// readable by runtimes before this field.
         #[serde(default, skip_serializing_if = "is_zero")]
         tip_lamports: u64,
+        /// Written only when the host staged its swaps, so journals without
+        /// legs stay readable by runtimes before this field.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        legs: Vec<mtx_core::execution::Leg>,
     },
     Receipt {
         signature: String,
@@ -242,6 +250,10 @@ enum Event {
 /// One shared authority, including all strategies and all transports.
 pub struct Authority {
     staged_atomic: BTreeMap<Pubkey, (String, AtomicPlan)>,
+    /// The swaps a host guard last authorized per wallet, until a send of
+    /// them is admitted (`legs.rs`). Ephemeral: losing them on restart
+    /// loses only the description of sends not yet admitted.
+    staged_legs: BTreeMap<Pubkey, legs::Staged>,
     staged_inventory: BTreeMap<Pubkey, (String, InventoryPlan)>,
     pub balances: Option<mtx_kit::chain::inventory::service::Service>,
     serial_wallets: BTreeMap<Pubkey, mtx_core::roundtrip::Policy>,
@@ -287,6 +299,7 @@ impl Authority {
         }
         Ok(Arc::new(Mutex::new(Self {
             staged_atomic: BTreeMap::new(),
+            staged_legs: BTreeMap::new(),
             staged_inventory: BTreeMap::new(),
             state,
             store,
@@ -389,6 +402,7 @@ impl Authority {
             fee,
             balance_lamports,
             tip_lamports: tip,
+            legs: identity.legs,
         })
     }
 
@@ -598,7 +612,9 @@ impl State {
                 fee,
                 balance_lamports,
                 tip_lamports,
+                legs,
             } => {
+                mtx_core::execution::validate_legs(&legs)?;
                 if tip_lamports > fee
                     || (tip_lamports > 0 && (atomic.is_some() || inventory.is_some()))
                 {
@@ -647,6 +663,7 @@ impl State {
                         last_valid_block_height,
                         purpose,
                         role,
+                        legs,
                     },
                     fee,
                 )?;
@@ -798,6 +815,7 @@ impl State {
                 fee_reserved_lamports: fee,
                 fee_paid_lamports: None,
                 tip_lamports: 0,
+                legs: identity.legs,
             },
         );
         Ok(())
@@ -1005,7 +1023,7 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct TransactionIdentity {
     purpose: exits::Purpose,
     role: Role,
@@ -1015,6 +1033,9 @@ struct TransactionIdentity {
     /// runtime's blockhash ring, or one past what RPC reported for a quoted
     /// blockhash (`mtx_core::blockhash`).
     last_valid_block_height: Option<u64>,
+    /// The swaps it makes, as the host that built them staged them
+    /// ([`Authority::stage_legs`]); empty otherwise.
+    legs: Vec<mtx_core::execution::Leg>,
 }
 impl From<[u8; 32]> for TransactionIdentity {
     fn from(digest: [u8; 32]) -> Self {
@@ -1024,6 +1045,7 @@ impl From<[u8; 32]> for TransactionIdentity {
             digest,
             blockhash: None,
             last_valid_block_height: None,
+            legs: vec![],
         }
     }
 }

@@ -121,6 +121,31 @@ impl Program {
         }
     }
 
+    /// The program whose id is `id`, if this module trades it.
+    pub fn of_id(id: &Pubkey) -> Option<Self> {
+        [
+            Self::MeteoraDammV2,
+            Self::Whirlpool,
+            Self::RaydiumClmm,
+            Self::PumpSwap,
+            Self::MeteoraDlmm,
+        ]
+        .into_iter()
+        .find(|program| program.id() == *id)
+    }
+
+    /// The program as execution records and failure catalogs name it.
+    pub fn protocol(self) -> mtx_core::failure::Protocol {
+        use mtx_core::failure::Protocol;
+        match self {
+            Self::MeteoraDammV2 => Protocol::MeteoraDammV2,
+            Self::Whirlpool => Protocol::OrcaWhirlpool,
+            Self::RaydiumClmm => Protocol::RaydiumClmm,
+            Self::PumpSwap => Protocol::PumpSwap,
+            Self::MeteoraDlmm => Protocol::MeteoraDlmm,
+        }
+    }
+
     pub fn id(self) -> Pubkey {
         match self {
             Self::MeteoraDammV2 => damm::PROGRAM_ID,

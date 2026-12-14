@@ -180,6 +180,7 @@ impl Authority {
             fee,
             balance_lamports,
             tip_lamports: 0,
+            legs: identity.legs,
         };
         self.persist(event)
     }
@@ -393,6 +394,7 @@ mod tests {
     }
     fn identity() -> TransactionIdentity {
         TransactionIdentity {
+            legs: vec![],
             digest: [4; 32],
             blockhash: Some(Hash::new_from_array([5; 32])),
             purpose: super::super::exits::Purpose::Orders,

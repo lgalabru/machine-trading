@@ -1049,6 +1049,7 @@ fn retiring_settled_records_preserves_totals_and_unknowns() {
     {
         let mut ledger = authority.lock().unwrap();
         let identity = TransactionIdentity {
+            legs: vec![],
             purpose: exits::Purpose::Orders,
             role: mtx_core::execution::Role::Trade,
             digest: [0; 32],
@@ -1056,7 +1057,7 @@ fn retiring_settled_records_preserves_totals_and_unknowns() {
             last_valid_block_height: None,
         };
         ledger
-            .reserve("first", &Pubkey::default(), known, identity, 3, 100)
+            .reserve("first", &Pubkey::default(), known, identity.clone(), 3, 100)
             .unwrap();
         ledger
             .reserve("second", &Pubkey::default(), unknown, identity, 4, 100)
@@ -1197,6 +1198,7 @@ fn impossible_retirement_count_is_rejected_during_recovery() {
 
 fn exit_identity() -> TransactionIdentity {
     TransactionIdentity {
+        legs: vec![],
         purpose: exits::Purpose::HostExit,
         role: mtx_core::execution::Role::Trade,
         digest: [9; 32],
@@ -1412,6 +1414,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
     for _ in 0..RECORDS_MAX - 1 {
         state
             .apply(Event::Reserve {
+                legs: vec![],
                 atomic: None,
                 at_ms: 0,
                 inventory: None,
@@ -1444,6 +1447,7 @@ fn signature_evidence_capacity_also_preserves_exit_headroom() {
     );
     state
         .apply(Event::Reserve {
+            legs: vec![],
             atomic: None,
             at_ms: 0,
             inventory: None,
@@ -2083,6 +2087,7 @@ fn watched_until(
             &Pubkey::default(),
             sent,
             TransactionIdentity {
+                legs: vec![],
                 digest: [5; 32],
                 blockhash: Some(blockhash),
                 purpose: exits::Purpose::Orders,
@@ -2370,6 +2375,7 @@ fn a_funding_reservation_is_recorded_as_funding_and_survives_reopening() {
     {
         let mut ledger = authority.lock().unwrap();
         let identity = |role| TransactionIdentity {
+            legs: vec![],
             purpose: exits::Purpose::Orders,
             role,
             digest: [0; 32],

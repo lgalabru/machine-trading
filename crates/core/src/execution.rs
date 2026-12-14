@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 pub const PAGE_MAX: u32 = 64;
 /// Preserve common swap flows without allowing large receipts to inflate telemetry.
 pub const FLOWS_MAX: usize = 8;
+/// The most swaps one execution records: a round trip has two, and a
+/// route through a third token four at most fits Solana's 1232-byte packet.
+pub const LEGS_MAX: usize = 4;
+/// A Solana address in base58 is at most 44 characters.
+const ADDRESS_CHARS_MAX: usize = 44;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -84,6 +89,63 @@ pub struct Record {
     pub flows: Vec<Flow>,
     /// False means consumers must not infer total profit from these flows.
     pub flows_complete: bool,
+    /// The swaps it was sent to make, in order, as the host quoted them when
+    /// it admitted the send: what the execution was for, whether or not it
+    /// landed. Empty when the host didn't build its swaps, and on older
+    /// records.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legs: Vec<Leg>,
+}
+
+/// One swap an execution was sent to make, on one pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Leg {
+    pub protocol: crate::failure::Protocol,
+    pub pool: String,
+    pub input_mint: String,
+    pub output_mint: String,
+    /// Which side the swap fixes: the other is what the pool quoted.
+    pub mode: Mode,
+    /// Atoms paid in: exact for [`Mode::ExactIn`], quoted otherwise.
+    pub input_units: u64,
+    /// Atoms received: exact for [`Mode::ExactOut`], quoted otherwise.
+    pub output_units: u64,
+}
+
+/// Which side of a swap is fixed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    ExactIn,
+    ExactOut,
+}
+
+impl Leg {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let addresses = [&self.pool, &self.input_mint, &self.output_mint];
+        if addresses
+            .iter()
+            .any(|address| address.is_empty() || address.len() > ADDRESS_CHARS_MAX)
+        {
+            return Err("a leg names its pool and mints by address");
+        }
+        if self.input_mint == self.output_mint {
+            return Err("a leg swaps one mint for another");
+        }
+        if self.input_units == 0 || self.output_units == 0 {
+            return Err("a leg moves atoms both ways");
+        }
+        Ok(())
+    }
+}
+
+/// `legs` as an execution may record them: at most [`LEGS_MAX`], each valid.
+pub fn validate_legs(legs: &[Leg]) -> Result<(), &'static str> {
+    if legs.len() > LEGS_MAX {
+        return Err("an execution records at most LEGS_MAX legs");
+    }
+    legs.iter().try_for_each(Leg::validate)
 }
 
 /// A receipt's failure and, when the catalog knows its program and code,
@@ -154,6 +216,63 @@ pub(crate) mod decimal {
 mod tests {
     use super::*;
     use crate::failure::{Failure, Kind, Protocol, RAYDIUM_CLMM};
+
+    fn leg() -> Leg {
+        Leg {
+            protocol: Protocol::RaydiumClmm,
+            pool: "Pool111111111111111111111111111111111111111".into(),
+            input_mint: "So11111111111111111111111111111111111111112".into(),
+            output_mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".into(),
+            mode: Mode::ExactIn,
+            input_units: 12_500_000,
+            output_units: 1_700_000,
+        }
+    }
+
+    #[test]
+    fn a_leg_needs_its_addresses_two_mints_and_amounts_both_ways() {
+        leg().validate().unwrap();
+        let same = Leg {
+            output_mint: leg().input_mint,
+            ..leg()
+        };
+        assert!(same.validate().is_err());
+        assert!(
+            Leg {
+                pool: String::new(),
+                ..leg()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Leg {
+                pool: "x".repeat(45),
+                ..leg()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Leg {
+                output_units: 0,
+                ..leg()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(validate_legs(&vec![leg(); LEGS_MAX]).is_ok());
+        assert!(validate_legs(&vec![leg(); LEGS_MAX + 1]).is_err());
+    }
+
+    #[test]
+    fn a_leg_names_its_mode_and_protocol_in_snake_case() {
+        let json = serde_json::to_value(leg()).unwrap();
+        assert_eq!(json["mode"], "exact_in");
+        assert_eq!(json["protocol"], "raydium_clmm");
+        let back: Leg = serde_json::from_value(json).unwrap();
+        assert_eq!(back, leg());
+    }
 
     #[test]
     fn a_decoded_failure_orders_its_amounts_by_the_catalog() {
