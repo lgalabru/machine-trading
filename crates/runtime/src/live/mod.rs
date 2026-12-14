@@ -19,6 +19,7 @@ pub mod blockhash;
 pub mod bot;
 pub mod bundle;
 pub mod cached_reads;
+pub mod chain_reads;
 pub mod delivery;
 pub mod deshred;
 pub mod events;

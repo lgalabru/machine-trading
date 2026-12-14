@@ -931,6 +931,18 @@ from a bank below the floor is refused. Sends, simulation, receipts and
 settlement keep `confirmed`. The desk's read log carries `read_slot`, the
 floor after its read.
 
+Where a component's account reads are answered is the host's concern, not
+the strategy's. Its snapshots (`getMultipleAccounts`, base64, `processed`: what
+the kit's watches ask) go through `live::chain_reads::ChainReads` to the
+runtime's chain client, `cached_reads::CachedReads`, the one the reactive desk
+reads through. When the plugin's account cache holds every account asked
+(written up to the newest processed slot, or known absent and watched), the
+answer is that bank's state with no network call. When it holds only some,
+the node's snapshot is taken whole, so an answer never mixes two banks, and
+what it returned is kept and watched for the next step. The answer has the
+node's shape and slot, behind the same floor, so a strategy can't tell the
+two apart. Other reads pass to the node as before.
+
 A strategy sees the slot each feed was read at in its `Reading` (the oldest
 bank any of the feed's reads answered from) and can refuse to decide on a bank
 older than its step. The floor covers the account reads; a feed's program
@@ -1037,7 +1049,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | Live control and strategy hosting | [`control`](../../crates/core/src/control.rs), [`strategies`](../../crates/runtime/src/live/strategies.rs) |
 | Committed definitions and apply | [`reconcile`](../../crates/core/src/reconcile.rs) (plan), [`apply`](../../crates/cli/src/apply.rs) (`mtx live apply`), `spec` in [`strategies`](../../crates/runtime/src/live/strategies.rs) |
 | Blockhash lifetimes | [`blockhash`](../../crates/core/src/blockhash.rs) (rule, lifetime), [`live::blockhash`](../../crates/runtime/src/live/blockhash.rs) (ring), [`ChainClient::blockhash_for`](../../crates/kit/src/chain/client.rs), [`GuardedChain`](../../crates/runtime/src/live/risk/transport.rs), [`expiry`](../../crates/kit/src/chain/expiry.rs), [`expiry_watch`](../../crates/runtime/src/live/risk/expiry_watch.rs) |
-| Pool reads on one bank | [`FreshReads`](../../crates/kit/src/chain/client.rs), [`pooldesk`](../../crates/runtime/src/live/pooldesk.rs) (`FreshComponentReads`), [`PoolSeat::reading`](../../crates/runtime/src/venue/amm.rs) |
+| Pool reads on one bank | [`FreshReads`](../../crates/kit/src/chain/client.rs), [`pooldesk`](../../crates/runtime/src/live/pooldesk.rs) (`FreshComponentReads`), [`chain_reads`](../../crates/runtime/src/live/chain_reads.rs), [`cached_reads`](../../crates/runtime/src/live/cached_reads.rs), [`PoolSeat::reading`](../../crates/runtime/src/venue/amm.rs) |
 | Same-slot reactive round trips | [`reactive`](../../crates/core/src/reactive.rs) (spec), [`live::reactive`](../../crates/runtime/src/live/reactive/mod.rs) (`sightings`, `discovery`, `cycle`, `desk`, `outcomes`, `reliability`) |
 | Pending intents | [`pending`](../../crates/core/src/pending.rs) (types), [`live::pending`](../../crates/runtime/src/live/pending/mod.rs), [`amm`](../../crates/runtime/src/live/pending/amm.rs), [`deshred`](../../crates/runtime/src/live/deshred.rs), [guide](../../specs/reference/pending-intents.md) |
 | Operator extensions | [`extensions`](../../crates/runtime/src/live/extensions.rs), [`sources`](../../crates/runtime/src/live/sources.rs), [`routes`](../../crates/runtime/src/live/routes.rs), [`sender`](../../crates/runtime/src/live/sender.rs), [`export_plugin!`](../../crates/geyser/src/lib.rs), [example](../../crates/geyser/examples/operator.rs) |

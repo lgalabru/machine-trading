@@ -1145,23 +1145,34 @@ impl Ctx {
             wallet,
             log: Box::new(log),
             sends,
-            state_reads: Some(state_reads),
+            state_reads: Some(state_reads.clone()),
             reads: Box::new(super::pooldesk::FreshComponentReads {
-                fresh,
-                inner: if !spec.shadow && pools_spec.inventory.is_some() {
-                    Box::new(super::inventory_route::PositionReads {
-                        inner: self.reads(),
-                        risk: self.risk_authority().map_err(|error| error.error)?,
-                        wallet: strategy.authority,
-                        strategy: spec.name.clone(),
-                        context_path: pools_spec
-                            .inventory
-                            .as_ref()
-                            .and_then(|profile| profile.context_path.clone()),
-                    })
-                } else {
-                    self.reads()
-                },
+                fresh: fresh.clone(),
+                // Its watches' account reads are the chain client's: the
+                // plugin's cache when it holds them all, the node otherwise.
+                inner: Box::new(super::chain_reads::ChainReads {
+                    chain: Arc::new(super::cached_reads::CachedReads::new(
+                        self.shared.cache.clone(),
+                        self.shared.watch.clone(),
+                        self.shared.progress.clone(),
+                        state_reads,
+                        fresh,
+                    )),
+                    fallback: if !spec.shadow && pools_spec.inventory.is_some() {
+                        Box::new(super::inventory_route::PositionReads {
+                            inner: self.reads(),
+                            risk: self.risk_authority().map_err(|error| error.error)?,
+                            wallet: strategy.authority,
+                            strategy: spec.name.clone(),
+                            context_path: pools_spec
+                                .inventory
+                                .as_ref()
+                                .and_then(|profile| profile.context_path.clone()),
+                        })
+                    } else {
+                        self.reads()
+                    },
+                }),
             }),
             references: (!self.config.references.is_empty())
                 .then(|| self.shared.references.clone()),
