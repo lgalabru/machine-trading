@@ -9,12 +9,12 @@ strategy interface itself. A `Strategy` now steps over exact units, its
 `Intents` keep the cap as each line is added, and its reads are declared as
 watches; ADR 0003 describes it. The sections below are the experiment as it
 ran, on the float interface it replaced; the planner proofs they describe
-were removed with it, and `crates/kit/src/decide/proofs.rs` states the same
+were removed with it, and `crates/addons/kit/src/decide/proofs.rs` states the same
 promises over `Intents`.
 
 ## Problem
 
-A trader writes a [`Strategy`](../../crates/kit/src/decide/mod.rs) and tests it
+A trader writes a [`Strategy`](../../crates/addons/kit/src/decide/mod.rs) and tests it
 on the markets they thought of. The bugs that cost money are on the markets
 they didn't think of: a buy limit a thousand times the mark, a quote whose
 bid is above its ask, a strategy still adding risk on the last step or after
@@ -42,7 +42,7 @@ line, to what can't grow the position), and a target's market orders by
 `target_slice`; the planner then counts what it sent in its ledger. The
 promises hold for a sheet of any length if they hold for one order against
 any ledger, so
-[`crates/kit/src/strategy/proofs.rs`](../../crates/kit/src/strategy/proofs.rs)
+[`crates/addons/kit/src/strategy/proofs.rs`](../../crates/addons/kit/src/strategy/proofs.rs)
 (`cfg(kani)`) states them there, over every ledger in range (caps,
 positions and counts up to 1e12 base units) and every size a line can ask,
 the infinities and negatives included. Their status on 2026-12-12 is in
@@ -61,7 +61,7 @@ the infinities and negatives included. Their status on 2026-12-12 is in
   at most a slice, and at most what is left to trade. Fails: a real
   counterexample.
 
-Run with `cargo kani -p mtx-kit --no-default-features`. No dependency: Kani
+Run with `cargo kani -p mtx-kit-core --no-default-features`. No dependency: Kani
 is a cargo subcommand, and `[lints.rust]` declares `cfg(kani)` so ordinary
 builds stay warning-free. That the planner applies `fit`'s size to its
 ledger (a taking order to the position, a resting one to its side, a cancel
@@ -69,7 +69,7 @@ clearing both) is the planner's unit tests' job, not the proofs'.
 
 ### Strategy rules, checked with `mtx_kit::verify`
 
-[`crates/kit/src/verify.rs`](../../crates/kit/src/verify.rs) is plain code,
+[`crates/addons/kit/src/verify.rs`](../../crates/addons/kit/src/verify.rs) is plain code,
 built for every target the kit builds for:
 
 - `Rules`: the most lines on a sheet, a price band around the mark, no

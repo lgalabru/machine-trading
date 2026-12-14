@@ -15,7 +15,7 @@
 //! # assert_eq!(predict(&model, &[]), Ok(1.5));
 //! ```
 //!
-//! `tools/export_trees.py`, next to this crate's `src`, writes the format
+//! `crates/kit/tools/export_trees.py`, in `mtx-kit` (the facade), writes the format
 //! from a fitted scikit-learn `HistGradientBoostingRegressor` or a LightGBM
 //! regression model.
 //!

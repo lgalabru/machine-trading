@@ -1,6 +1,6 @@
 //! Kani proofs of the sheet's promises, over every own market and every
 //! sequence of lines a strategy can add. Run with
-//! `cargo kani -p mtx-kit --no-default-features`.
+//! `cargo kani -p mtx-kit-core --no-default-features`.
 //!
 //! The market's lists (venues, tape, statuses) stay empty: the promises are
 //! about a venue's ledger, which only its position, resting orders and cap

@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-13
+Updated: 2026-12-14
 
 ## Scope and decision
 
@@ -29,7 +29,7 @@ research evidence. Neither authorizes live funds or proves a held-out score.
 A strategy is a struct that is its own state. It names the markets it
 trades, watches them, and states the step's intents, which keep the
 mandate as each line is added (`mtx_kit::Strategy`,
-[`decide`](../../crates/kit/src/decide/mod.rs)):
+[`decide`](../../crates/addons/kit/src/decide/mod.rs)):
 
 ```rust
 #[derive(Clone, Copy, Default)]
@@ -82,9 +82,11 @@ mtx_kit::export!(BuyTheDip);
   with the accounts known up front fetched in one batch; `Perp` and `Venue`
   read what the host already has and cost no call. A `watches!` struct hands
   each field a `Reading` with its slot, or why there is none; a single watch
-  that can't be read skips the step. The venues' watches live in
-  `decide::watch`, written once and tested against `FakeHost`; an operator
-  adds a kind by implementing `Feed`.
+  that can't be read skips the step. The general watches live in the core's
+  `decide::watch` and each protocol's in its crate (`mtx-kit-pools`,
+  `mtx-kit-kamino`, `mtx-kit-phoenix`), re-exported under
+  `mtx_kit::decide::watch`, each written once and tested against
+  `FakeHost`; an operator adds a kind by implementing `Feed`.
 - **`Now` is only the step:** where the session is (step, steps left, slot,
   time), the account's P&L and drawdown, what became of the last orders
   (sends with their reasons, fills), and the step's events (the trigger,
@@ -95,7 +97,8 @@ mtx_kit::export!(BuyTheDip);
   ratio in Q32.32. Each is bounded, so no sum of a step's lines overflows an
   `i128`, and mixing them is a compile error; they print in the venue's own
   units (`perp.show_price`). A Phoenix perp's lots and ticks come from the
-  venue's metadata; pools and lending reserves use `Scale::POOL`: a
+  venue's metadata, read by the `VenueUnits` the `Driver` is given
+  (`mtx_kit`'s passes `PhoenixUnits`); pools and lending reserves use `Scale::POOL`: a
   billionth of a token per lot and atom (exact for every SPL token) and a
   billionth of the quote asset per tick.
 - **Intents fit their market.** `intents.on(market)` offers what that kind
@@ -105,9 +108,12 @@ mtx_kit::export!(BuyTheDip);
   request for a quote `OnRfq`'s answer. A swap on a perp doesn't compile.
   Each kind is a set of methods, not a type a venue declares: what crosses
   to the host stays one closed enum (`Intent`), which the host, the
-  mandate's audit and the proofs reason over, so `Place` is sealed. A new
-  venue of an existing kind plugs in at the host, as an adapter that sends
-  that kind's intents to its program.
+  mandate's audit and the proofs reason over, so `Place` is sealed. A
+  value a watch read (a `Pool`, a `Reserve`) takes intents as its market's id
+  does because it is `Watched`: open, so a protocol's crate can watch its
+  own markets, while what can be placed stays the core's. A new venue of
+  an existing kind plugs in at the host, as an adapter that sends that
+  kind's intents to its program.
 - **Intents keep the mandate.** Every line is cut to its venue's cap (and a
   reduce-only one to flat) as it is added, and what a method returns
   (`Placed`) is what will be sent. A refused line adds nothing and is logged,
@@ -154,6 +160,45 @@ perp only; another perp's `Perp` gives its book's mid for all three, and
 funding is read from venue-specific watches. `VenueInfo` carries no mints:
 a pool strategy reads them from the session's metadata. A venue whose perp is not
 Phoenix's needs a host adapter that fills the same `Perp`.
+
+## The kit's crates
+
+The SDK is one dependency line for a strategy, `mtx-kit`, and a set of
+crates under it (2026-12-14). `mtx-kit` is a facade: it holds no code of its
+own, re-exports the crates below behind the features that always named
+them, and keeps every path strategies use (`mtx_kit::prelude::*`,
+`mtx_kit::decide::watch::pools::Pools`, `mtx_kit::protocols::orca::whirlpool`,
+`mtx_kit::chain::ChainClient`, `mtx_kit::export!`).
+
+| Crate | Holds | Depends on |
+| --- | --- | --- |
+| `mtx-kit-core` (`crates/addons/kit`) | the strategy interface and the general watches, the trading model, models, proofs, the component | `mtx-core` |
+| `mtx-kit-solana` | token decoding and the decoders' shared pieces; with `chain`, the RPC and transaction layer and lending | core |
+| `mtx-kit-pyth` | price feeds, spot holdings valued at them | solana |
+| `mtx-kit-orca`, `-raydium`, `-meteora`, `-pumpswap`, `-propamm` | one protocol each: decoding, exact quotes, instructions | solana |
+| `mtx-kit-openbook` | OpenBook v2; with `chain`, its trader, driver and meter | core, solana, pyth |
+| `mtx-kit-phoenix` | Phoenix Eternal and v1, the Phoenix watches, a perp's units from the metadata, the process runner | core, solana, pyth, openbook (each optional) |
+| `mtx-kit-kamino` | the reserve, market, obligation and Scope watches | core |
+| `mtx-kit-pools` | the pool watch, over the AMM crates behind their features | core, solana, the AMM crates |
+| `mtx-kit` | the facade | all of them |
+
+Why the split:
+
+- **Protocol code is contained.** Each external protocol's decoding,
+  quotes, instructions and watches live in its crate, so a change to one
+  program's layout touches one crate, and a crate states exactly what it
+  needs of the chain.
+- **A minimal core.** What every strategy needs builds for
+  `wasm32-wasip2` without the chain stack: `mtx-kit-core` depends on no
+  protocol crate, no `phoenix-rise`, no RPC client and no async runtime.
+  Where the core needs a venue it names a trait instead: `VenueUnits` for a
+  perp's units from the session's metadata (`PoolUnits` by default, Phoenix's
+  in `mtx-kit-phoenix`), `Watched` for a watched market's id, and the
+  process runner's `rpc` transport, which the runner sets as it starts.
+- **One dependency line.** A strategy names `mtx-kit` and its features, as
+  before; the facade's `Driver` and `export!` pass `PhoenixUnits`, so a
+  strategy's units are what they were. The task image ships the crates at
+  `/opt/mtx/sdk/crates/addons`, beside `crates/kit` and `crates/core`.
 
 ## Component interface compatibility
 
@@ -1068,12 +1113,13 @@ Independent ledger files do not coordinate a shared payer across machines.
 
 | Stage | Source |
 | --- | --- |
-| SDK and component host | [`kit`](../../crates/kit/src/lib.rs), [`host`](../../crates/runtime/src/host.rs) |
-| Strategy interface | [`decide`](../../crates/kit/src/decide/mod.rs) (trait, `Driver`), [`units`](../../crates/kit/src/decide/units.rs), [`market`](../../crates/kit/src/decide/market.rs), [`sheet`](../../crates/kit/src/decide/sheet.rs), [`feeds`](../../crates/kit/src/decide/feeds/mod.rs) and [`watch`](../../crates/kit/src/decide/watch/mod.rs), [`edge`](../../crates/kit/src/decide/edge.rs) and [`host`](../../crates/kit/src/decide/host.rs) (conversion), [`proofs`](../../crates/kit/src/decide/proofs.rs) |
+| SDK and component host | [`kit`](../../crates/kit/src/lib.rs) (the facade), [`kit-core`](../../crates/addons/kit/src/lib.rs), [`component`](../../crates/addons/kit/src/component.rs), [`host`](../../crates/runtime/src/host.rs) |
+| SDK crates | [`solana`](../../crates/addons/solana/src/lib.rs), [`phoenix`](../../crates/addons/phoenix/src/lib.rs), [`kamino`](../../crates/addons/kamino/src/lib.rs), [`pools`](../../crates/addons/pools/src/lib.rs), [`orca`](../../crates/addons/orca/src/lib.rs), [`raydium`](../../crates/addons/raydium/src/lib.rs), [`meteora`](../../crates/addons/meteora/src/lib.rs), [`pumpswap`](../../crates/addons/pumpswap/src/lib.rs), [`openbook`](../../crates/addons/openbook/src/lib.rs), [`pyth`](../../crates/addons/pyth/src/lib.rs), [`propamm`](../../crates/addons/propamm/src/lib.rs) |
+| Strategy interface | [`decide`](../../crates/addons/kit/src/decide/mod.rs) (trait, `Driver`, `VenueUnits`), [`units`](../../crates/addons/kit/src/decide/units.rs), [`market`](../../crates/addons/kit/src/decide/market.rs), [`sheet`](../../crates/addons/kit/src/decide/sheet.rs) (`Place`, `Watched`), [`feeds`](../../crates/addons/kit/src/decide/feeds/mod.rs) and [`watch`](../../crates/addons/kit/src/decide/watch/mod.rs), [`edge`](../../crates/addons/kit/src/decide/edge.rs) and [`host`](../../crates/addons/kit/src/decide/host.rs) (conversion), [`proofs`](../../crates/addons/kit/src/decide/proofs.rs), [`PhoenixUnits`](../../crates/addons/phoenix/src/metadata.rs) |
 | Live control and strategy hosting | [`control`](../../crates/core/src/control.rs), [`strategies`](../../crates/runtime/src/live/strategies.rs) |
 | Committed definitions and apply | [`reconcile`](../../crates/core/src/reconcile.rs) (plan), [`apply`](../../crates/cli/src/apply.rs) (`mtx live apply`), `spec` in [`strategies`](../../crates/runtime/src/live/strategies.rs) |
-| Blockhash lifetimes | [`blockhash`](../../crates/core/src/blockhash.rs) (rule, lifetime), [`live::blockhash`](../../crates/runtime/src/live/blockhash.rs) (ring), [`ChainClient::blockhash_for`](../../crates/kit/src/chain/client.rs), [`GuardedChain`](../../crates/runtime/src/live/risk/transport.rs), [`expiry`](../../crates/kit/src/chain/expiry.rs), [`expiry_watch`](../../crates/runtime/src/live/risk/expiry_watch.rs) |
-| Pool reads on one bank | [`FreshReads`](../../crates/kit/src/chain/client.rs), [`pooldesk`](../../crates/runtime/src/live/pooldesk.rs) (`FreshComponentReads`), [`chain_reads`](../../crates/runtime/src/live/chain_reads.rs), [`cached_reads`](../../crates/runtime/src/live/cached_reads.rs), [`PoolSeat::reading`](../../crates/runtime/src/venue/amm.rs) |
+| Blockhash lifetimes | [`blockhash`](../../crates/core/src/blockhash.rs) (rule, lifetime), [`live::blockhash`](../../crates/runtime/src/live/blockhash.rs) (ring), [`ChainClient::blockhash_for`](../../crates/addons/solana/src/chain/client.rs), [`GuardedChain`](../../crates/runtime/src/live/risk/transport.rs), [`expiry`](../../crates/addons/solana/src/chain/expiry.rs), [`expiry_watch`](../../crates/runtime/src/live/risk/expiry_watch.rs) |
+| Pool reads on one bank | [`FreshReads`](../../crates/addons/solana/src/chain/client.rs), [`pooldesk`](../../crates/runtime/src/live/pooldesk.rs) (`FreshComponentReads`), [`chain_reads`](../../crates/runtime/src/live/chain_reads.rs), [`cached_reads`](../../crates/runtime/src/live/cached_reads.rs), [`PoolSeat::reading`](../../crates/runtime/src/venue/amm.rs) |
 | Same-slot reactive round trips | [`reactive`](../../crates/core/src/reactive.rs) (spec), [`live::reactive`](../../crates/runtime/src/live/reactive/mod.rs) (`sightings`, `discovery`, `cycle`, `desk`, `outcomes`, `reliability`) |
 | Pending intents | [`pending`](../../crates/core/src/pending.rs) (types), [`live::pending`](../../crates/runtime/src/live/pending/mod.rs), [`amm`](../../crates/runtime/src/live/pending/amm.rs), [`deshred`](../../crates/runtime/src/live/deshred.rs), [guide](../../specs/reference/pending-intents.md) |
 | Operator extensions | [`extensions`](../../crates/runtime/src/live/extensions.rs), [`sources`](../../crates/runtime/src/live/sources.rs), [`routes`](../../crates/runtime/src/live/routes.rs), [`sender`](../../crates/runtime/src/live/sender.rs), [`export_plugin!`](../../crates/geyser/src/lib.rs), [example](../../crates/geyser/examples/operator.rs) |
@@ -1084,7 +1130,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 
 ## Verification
 
-Strategy interface: `cargo test -p mtx-kit --lib decide` covers a
+Strategy interface: `cargo test -p mtx-kit-core --lib decide` covers a
 struct-as-state strategy run through the driver (the tutorial's dip buyer,
 the state kept between steps, a watch that can't be read skipping the step),
 each line cut to its venue's cap and reduce-only lines to flat, a refused
@@ -1093,8 +1139,9 @@ share, atomic groups landing whole or not at all, bounded raw transactions,
 the host's market and orders crossing the edge (venues, requests for quotes,
 caps from the mandate), conversions rounding toward the mandate, feeds
 read through a bounded, cached reader with each failure named, and each
-watch in `decide::watch` (pools, lending, Phoenix) against `FakeHost` with
-the kit's mainnet fixtures, matching each program's own quote or decoder. `cargo kani -p mtx-kit
+protocol watch (`cargo test -p mtx-kit-pools`, `-p mtx-kit-kamino`,
+`-p mtx-kit-phoenix --all-features`) against `FakeHost` with the kit's
+mainnet fixtures, matching each program's own quote or decoder. `cargo kani -p mtx-kit-core
 --no-default-features` states the `Intents` cap, reduce-only and target
 promises over every market and any three lines, and the fractions'
 rounding; RFD 0009 records which finish and in how long.

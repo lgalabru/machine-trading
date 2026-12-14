@@ -15,7 +15,7 @@
 //!
 //! What every strategy gets from the kit without a proof of its own stays
 //! the kit's: the intents keep each market's cap and a reduce-only line
-//! within flat (`crates/kit/src/decide/proofs.rs`).
+//! within flat (`crates/addons/kit/src/decide/proofs.rs`).
 //!
 //! ```ignore
 //! #[derive(Clone, Copy, Default)]
