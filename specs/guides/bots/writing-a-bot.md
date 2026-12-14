@@ -512,6 +512,74 @@ market, not only tested on a few, with Kani
 (`docs/rfd/0009-proving-strategy-invariants.md`). Practise for what tests
 can't show: fills, slippage, and the market moving.
 
+## Growing a strategy
+
+`FadeTheDip` fits in one file, and a small strategy should stay that way.
+A strategy that prices routes across several pools, sizes each trade and
+logs what it saw grows past a few hundred lines, and then a layout helps
+you, and whoever reads it after you, find things. The grader only loads
+`bot.wasm`: any layout builds the same component, so what follows is a
+suggestion, not a rule.
+
+```text
+src/
+  lib.rs        the strategy struct, its Watch, and start / step / end / holds, short
+  types.rs      the types and named constants the modules share
+  decide.rs     what a step decides, as plain data: no intents, no logs
+  command.rs    what a step can do (a closed enum), and the one place it is done
+  report.rs     the step's log lines, one function each
+  route/        a pipeline of its own, as a directory: pairs.rs, grid.rs, legs.rs
+  tests/        tests that span several modules: mod.rs, one file a topic
+```
+
+**Decide, then do.** `step` is the one place a strategy touches the world:
+it places intents and prints. Keep that at the edge. A `decide` function
+takes what the step watched and returns what to do as a value, a closed
+enum, and a short `execute` does it. `FadeTheDip` written that way:
+
+```rust
+/// What a step does: a closed set, so every case is handled.
+#[derive(Debug, PartialEq)]
+enum Command {
+    Hold,
+    Target(Position),
+}
+
+impl FadeTheDip {
+    /// Plain data in, plain data out: tested without intents or a host.
+    fn decide(&mut self, perp: &Perp) -> Command {
+        self.peak = self.peak.max(perp.mark);
+        if perp.mark.below(self.peak, pct(3)) {
+            Command::Target(perp.cap.into())
+        } else if perp.mark >= self.peak {
+            Command::Target(Position::FLAT)
+        } else {
+            Command::Hold
+        }
+    }
+}
+
+// In `step`: the only line that places intents.
+match self.decide(perp) {
+    Command::Hold => {}
+    Command::Target(position) => { intents.on(perp).target(position); }
+}
+```
+
+A test of `decide` asserts a `Command`, not orders, and a refusal or a log
+line has one place to live. When a step can both report and refuse, a
+small struct around the command (`Decision { report, command }`) keeps the
+order without a variant per combination.
+
+**Tests where they belong.** A test of one module's private parts stays in
+that module (`#[cfg(test)] mod tests`). A test that drives several modules
+together (a whole step on a recorded market, the built component in the
+host) goes under `src/tests/`, declared once from `lib.rs`.
+
+**The state stays a plain value.** Whatever the layout, the strategy is a
+`Copy` struct of fixed size: modules hold functions and types, never state
+of their own, so the grader still keeps one value from step to step.
+
 ## Practising, checking, packing
 
 | Command | What it does |
