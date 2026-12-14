@@ -136,6 +136,7 @@ COPY bench/image/sdk-workspace.toml /opt/mtx/sdk/Cargo.toml
 COPY Cargo.lock /opt/mtx/sdk/Cargo.lock
 COPY crates/core /opt/mtx/sdk/crates/core
 COPY crates/kit /opt/mtx/sdk/crates/kit
+COPY crates/addons /opt/mtx/sdk/crates/addons
 COPY bots/starter /opt/mtx/sdk/bots/starter
 ENV CARGO_HOME=/home/agent/.cargo
 # One target dir for every build, so the agent's bot reuses the SDK's

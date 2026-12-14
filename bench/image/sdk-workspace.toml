@@ -1,6 +1,8 @@
 # The bot SDK as shipped in the task image at /opt/mtx/sdk: mtx-core (the
 # shared vocabulary and the mandate), mtx-kit (trading and the bot plumbing)
-# built on it, and the starter bot, laid out as in the mtx repository.
+# built on it, its crates (crates/addons: the minimal kit, the chain layer
+# and one crate per protocol), and the starter bot, laid out as in the mtx
+# repository.
 [workspace]
-members = ["crates/core", "crates/kit", "bots/starter"]
+members = ["crates/core", "crates/kit", "crates/addons/*", "bots/starter"]
 resolver = "3"
