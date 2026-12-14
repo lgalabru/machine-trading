@@ -1627,103 +1627,146 @@ fn plan(
         quoted,
     };
     match found {
-        Found::Pair(entry, exit, cycle) => {
-            let cycle = *cycle;
-            let into = paying(&pools[entry], &settlement);
-            let out = if pools[exit].base.mint == settlement {
-                Direction::QuoteIn
-            } else {
-                Direction::BaseIn
-            };
-            let (shape, input_max, return_min, entry_order) = match cycle.entry_mode {
-                Entry::ExactOut => {
-                    let (input_max, return_min) =
-                        slippage_bounds(cycle.input_atoms, cycle.return_atoms, kept, budget);
-                    let order = SwapOrder {
-                        direction: into,
-                        mode: Mode::ExactOut,
-                        amount: cycle.intermediate_atoms,
-                        other_amount_threshold: input_max,
-                    };
-                    (Shape::PairExactOut, input_max, return_min, order)
-                }
-                // An exact input pays exactly its amount: no slack to give,
-                // and the entry's minimum output is the amount the exit sells.
-                Entry::ExactIn => {
-                    let order = SwapOrder {
-                        direction: into,
-                        mode: Mode::ExactIn,
-                        amount: cycle.input_atoms,
-                        other_amount_threshold: cycle.intermediate_atoms,
-                    };
-                    (
-                        Shape::PairExactIn,
-                        cycle.input_atoms,
-                        cycle.input_atoms + kept,
-                        order,
-                    )
-                }
+        Found::Pair(entry, exit, cycle) if cycle.entry_mode == Entry::ExactOut => {
+            let (input_max, return_min) =
+                slippage_bounds(cycle.input_atoms, cycle.return_atoms, kept, budget);
+            let entry_order = SwapOrder {
+                direction: paying(&pools[entry], &settlement),
+                mode: Mode::ExactOut,
+                amount: cycle.intermediate_atoms,
+                other_amount_threshold: input_max,
             };
             let exit_order = SwapOrder {
-                direction: out,
+                direction: selling(&pools[exit], &settlement),
                 mode: Mode::ExactIn,
                 amount: cycle.intermediate_atoms,
                 other_amount_threshold: return_min,
             };
             Planned {
-                shape,
+                shape: Shape::PairExactOut,
                 input_atoms: cycle.input_atoms,
                 intermediate_atoms: cycle.intermediate_atoms,
                 return_atoms: cycle.return_atoms,
                 input_max,
                 return_min,
                 swaps: vec![
-                    swap(entry, entry_order, cycle.entry),
-                    swap(exit, exit_order, cycle.exit),
+                    swap(entry, entry_order, cycle.entry.clone()),
+                    swap(exit, exit_order, cycle.exit.clone()),
                 ],
             }
         }
-        // Every hop sells exactly what the one before was quoted to
-        // deliver, so each but the last must deliver at least that: a
-        // per-hop minimum, which also refuses at the hop that fell short.
-        // The last keeps the floor above the input.
+        // An exact input pays exactly its amount: no slack to give on the
+        // entry, whose minimum output takes a share of the margin instead.
+        Found::Pair(entry, exit, cycle) => {
+            let hops = [
+                (entry, paying(&pools[entry], &settlement)),
+                (exit, selling(&pools[exit], &settlement)),
+            ];
+            let (orders, return_atoms) = exact_in_orders(
+                pools,
+                states,
+                &hops,
+                cycle.input_atoms,
+                cycle.return_atoms,
+                cycle.input_atoms + kept,
+            );
+            Planned {
+                shape: Shape::PairExactIn,
+                input_atoms: cycle.input_atoms,
+                intermediate_atoms: cycle.intermediate_atoms,
+                return_atoms,
+                input_max: cycle.input_atoms,
+                return_min: cycle.input_atoms + kept,
+                swaps: hops
+                    .iter()
+                    .zip(orders)
+                    .map(|(&(i, _), (order, quoted))| swap(i, order, quoted))
+                    .collect(),
+            }
+        }
         Found::Chain(hops, chain) => {
             let input = chain.input_atoms();
             let return_min = input + kept;
-            assert!(
-                return_min <= chain.return_atoms(),
-                "the surplus covers the floor"
+            let (orders, return_atoms) = exact_in_orders(
+                pools,
+                states,
+                &hops,
+                input,
+                chain.return_atoms(),
+                return_min,
             );
-            let last = hops.len() - 1;
-            let swaps = hops
-                .iter()
-                .zip(chain.quotes.iter().cloned())
-                .enumerate()
-                .map(|(at, (&(i, direction), quoted))| {
-                    let order = SwapOrder {
-                        direction,
-                        mode: Mode::ExactIn,
-                        amount: chain.amounts[at],
-                        other_amount_threshold: if at == last {
-                            return_min
-                        } else {
-                            chain.amounts[at + 1]
-                        },
-                    };
-                    swap(i, order, quoted)
-                })
-                .collect();
             Planned {
                 shape: Shape::Chain,
                 input_atoms: input,
                 intermediate_atoms: chain.amounts[1],
-                return_atoms: chain.return_atoms(),
+                return_atoms,
                 input_max: input,
                 return_min,
-                swaps,
+                swaps: hops
+                    .iter()
+                    .zip(orders)
+                    .map(|(&(i, _), (order, quoted))| swap(i, order, quoted))
+                    .collect(),
             }
         }
     }
+}
+
+/// The direction that sells the cycle's token into `pool` for `settlement`.
+fn selling(pool: &Pool, settlement: &Pubkey) -> Direction {
+    if pool.base.mint == *settlement {
+        Direction::QuoteIn
+    } else {
+        Direction::BaseIn
+    }
+}
+
+/// The orders of exact-input `hops` (pool index, direction) paying `input`
+/// and quoted to return `quoted_return`, and what the last returns at
+/// quoted prices. Every hop sells exactly what the one before must deliver
+/// at least: an intermediate hop's minimum gives up as much of the margin
+/// over `return_min` as leaves half of it to the last hop's slippage
+/// ([`SLACK_DIVISOR`]), so a small trade ahead of any hop still lets the
+/// cycle land, and the last hop's minimum keeps the floor.
+fn exact_in_orders(
+    pools: &[Pool],
+    states: &[State],
+    hops: &[(usize, Direction)],
+    input: u64,
+    quoted_return: u64,
+    return_min: u64,
+) -> (Vec<(SwapOrder, Quoted)>, u64) {
+    assert!(return_min <= quoted_return, "the quote clears the floor");
+    let quoted: Vec<Hop<'_>> = hops
+        .iter()
+        .map(|&(i, direction)| Hop {
+            pool: &pools[i],
+            state: &states[i],
+            direction,
+        })
+        .collect();
+    let target = return_min + (quoted_return - return_min) / SLACK_DIVISOR;
+    let tolerant = cycle::tolerant(&quoted, input, target)
+        .expect("a found route quotes again on the states it was found on");
+    assert!(tolerant.return_atoms >= return_min, "the floor is kept");
+    assert_eq!(tolerant.sells[0], input, "the entry pays the input");
+    let last = hops.len() - 1;
+    let orders = (0..hops.len())
+        .map(|at| {
+            let order = SwapOrder {
+                direction: hops[at].1,
+                mode: Mode::ExactIn,
+                amount: tolerant.sells[at],
+                other_amount_threshold: if at == last {
+                    return_min
+                } else {
+                    tolerant.minimums[at]
+                },
+            };
+            (order, tolerant.quotes[at].clone())
+        })
+        .collect();
+    (orders, tolerant.return_atoms)
 }
 
 /// The entry's maximum input and the exit's minimum return for a cycle
@@ -2593,28 +2636,38 @@ mod tests {
         );
         assert!(chain.input_atoms() <= budget);
         assert!(chain.gross() > 0);
-        // Bounds: every hop but the last delivers at least what the next
-        // sells; the last keeps the floor above the input.
+        // Bounds: every hop sells what the one before must deliver at
+        // least, a share of the margin under its quote; the last keeps the
+        // floor above the input.
         let kept = 10_000;
         let planned = plan(wsol, &pools, &states, found.clone_found(), kept, budget);
         assert_eq!(planned.shape, Shape::Chain);
         assert_eq!(planned.swaps.len(), 3);
-        for (at, swap) in planned.swaps.iter().enumerate() {
-            assert_eq!(swap.order.mode, Mode::ExactIn);
-            assert_eq!(swap.order.amount, chain.amounts[at]);
+        assert_eq!(planned.swaps[0].order.amount, chain.input_atoms());
+        for at in 0..2 {
+            let minimum = planned.swaps[at].order.other_amount_threshold;
+            assert!(minimum <= chain.amounts[at + 1], "at most the quote");
+            assert_eq!(
+                planned.swaps[at + 1].order.amount,
+                minimum,
+                "the next hop sells the minimum"
+            );
         }
-        assert_eq!(
-            planned.swaps[0].order.other_amount_threshold,
-            chain.amounts[1]
-        );
-        assert_eq!(
-            planned.swaps[1].order.other_amount_threshold,
-            chain.amounts[2]
-        );
+        for swap in &planned.swaps {
+            assert_eq!(swap.order.mode, Mode::ExactIn);
+            assert_eq!(swap.quoted.amount_in, swap.order.amount);
+        }
         assert_eq!(
             planned.swaps[2].order.other_amount_threshold,
             chain.input_atoms() + kept
         );
+        assert!(planned.return_atoms <= chain.return_atoms());
+        assert!(
+            planned.return_atoms >= planned.return_min,
+            "the floor is kept"
+        );
+        // Unmoved, every hop clears its minimum.
+        assert!(executes(&planned));
         assert_eq!(planned.input_max, chain.input_atoms(), "an exact input");
         // The search stays well inside the decision's budget.
         assert!(searched < Duration::from_millis(250), "{searched:?}");
@@ -2622,6 +2675,75 @@ mod tests {
         // A trigger on neither the token's settlement pool nor its bridged
         // pool sizes no chain.
         assert!(search_routes(wsol, &token, &pools, &states, 1, 1, 2, budget).is_none());
+    }
+
+    /// Whether `planned`'s swaps all clear their minimums, each run on the
+    /// state it carries (its own pool's), in order.
+    fn executes(planned: &Planned) -> bool {
+        let mut ran = planned
+            .swaps
+            .iter()
+            .map(|swap| swap.state.clone())
+            .collect::<Vec<_>>();
+        for (at, swap) in planned.swaps.iter().enumerate() {
+            let Ok(quoted) = ran[at].quote(
+                &swap.pool.address,
+                swap.order.direction,
+                swap.order.mode,
+                swap.order.amount,
+            ) else {
+                return false;
+            };
+            if quoted.amount_out < swap.order.other_amount_threshold {
+                return false;
+            }
+            ran[at].advance(&quoted).expect("advance");
+        }
+        true
+    }
+
+    #[tokio::test]
+    async fn a_small_trade_ahead_of_the_entry_no_longer_fails_the_cycle() {
+        let (pools, states, wsol, token) = triangle().await;
+        let budget = 100_000_000;
+        let found = search_routes(wsol, &token, &pools, &states, 1, 1, 1, budget)
+            .expect("a three-pool cycle");
+        let Found::Chain(hops, chain) = &found else {
+            panic!("a chain")
+        };
+        let (entry, direction) = hops[0];
+        let planned = plan(wsol, &pools, &states, found.clone_found(), 10_000, budget);
+        let tolerated = chain.amounts[1] - planned.swaps[0].order.other_amount_threshold;
+        assert!(tolerated > 0, "the margin leaves the entry some room");
+        // A buy ahead of ours on the entry pool, the smallest that costs our
+        // entry some of its quote: with no room it would have failed.
+        let moved = (0..40u32)
+            .rev()
+            .map(|shift| chain.input_atoms() >> shift)
+            .filter(|&atoms| atoms > 0)
+            .find_map(|atoms| {
+                let mut state = states[entry].clone();
+                let ahead = state
+                    .quote(&pools[entry].address, direction, Mode::ExactIn, atoms)
+                    .ok()?;
+                state.advance(&ahead).ok()?;
+                let ours = state
+                    .quote(
+                        &pools[entry].address,
+                        direction,
+                        Mode::ExactIn,
+                        chain.input_atoms(),
+                    )
+                    .ok()?;
+                (ours.amount_out < chain.amounts[1]).then_some(state)
+            })
+            .expect("a trade that moves the entry");
+        let mut moved_plan = plan(wsol, &pools, &states, found, 10_000, budget);
+        moved_plan.swaps[0].state = moved;
+        assert!(
+            executes(&moved_plan),
+            "a move within the entry's room still lands"
+        );
     }
 
     #[test]

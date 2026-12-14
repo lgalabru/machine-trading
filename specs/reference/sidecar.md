@@ -460,9 +460,11 @@ the code, a person reads the error. A code a newer runtime adds reads as
   sends skip simulation. For an exact-output entry the maximum input is its
   quote plus half the margin over fee, bid and floor, and the exit's
   minimum return keeps the floor above that, so the chain refuses a cycle
-  that would lose; an exact-input entry pays exactly its input, its minimum
-  output is what the exit sells, and the exit's minimum return is that
-  input plus fee, bid and floor. The token account a cycle opens is closed
+  that would lose; an exact-input entry pays exactly its input and the
+  exit's minimum return is that input plus fee, bid and floor. Every hop
+  before the last accepts up to 5% under its quote, as much as leaves the
+  last hop half the margin over the floor, and the next hop sells that
+  minimum, so a small trade ahead of the cycle doesn't fail it. The token account a cycle opens is closed
   in the same transaction only after an exact-output entry of a fee-free
   mint. Each
   decision logs a `reactive cycle` event, with `entry_mode`, `landing_bps`,

@@ -192,6 +192,113 @@ pub fn best_chain(hops: &[Hop<'_>], input_atoms_max: u64) -> Option<Chain> {
     )
 }
 
+/// The most an intermediate hop's minimum gives up, in parts per million:
+/// past 5% a cycle's margin is gone many times over.
+pub const TOLERANCE_PPM_MAX: u64 = 50_000;
+/// Steps of the bisection that finds the tolerance: 16 halvings of
+/// [`TOLERANCE_PPM_MAX`] resolve it to under one part per million.
+const TOLERANCE_STEPS_MAX: u32 = 16;
+const PPM: u64 = 1_000_000;
+
+/// A chain of exact-input hops whose intermediate hops accept a little
+/// less than quoted: each hop after the first sells the minimum the one
+/// before must deliver, not its quote. A trade ahead of the cycle that
+/// moves an entry or middle pool by a hair then still lets the cycle
+/// land; at quoted prices the difference stays behind in the
+/// intermediate token's account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tolerant {
+    /// What each hop pays in: the input, then each intermediate minimum.
+    pub sells: Vec<u64>,
+    /// The least each hop but the last must deliver.
+    pub minimums: Vec<u64>,
+    /// What the last hop returns at quoted prices, selling the last
+    /// minimum.
+    pub return_atoms: u64,
+    /// Each hop's quote for what it sells.
+    pub quotes: Vec<Quoted>,
+    /// Each intermediate minimum's share below its hop's quote.
+    pub tolerance_ppm: u64,
+}
+
+/// `hops` paid `input`, each intermediate hop's minimum `tolerance_ppm`
+/// below its quote and the next hop selling that minimum.
+fn with_tolerance(hops: &[Hop<'_>], input: u64, tolerance_ppm: u64) -> Option<Tolerant> {
+    assert!(tolerance_ppm <= TOLERANCE_PPM_MAX, "a bounded tolerance");
+    let last = hops.len() - 1;
+    let mut sells = Vec::with_capacity(hops.len());
+    let mut minimums = Vec::with_capacity(last);
+    let mut quotes = Vec::with_capacity(hops.len());
+    sells.push(input);
+    for (at, hop) in hops.iter().enumerate() {
+        let paid = sells[at];
+        let quoted = hop
+            .state
+            .quote(&hop.pool.address, hop.direction, Mode::ExactIn, paid)
+            .ok()?;
+        assert_eq!(quoted.amount_in, paid, "an exact input fills exactly");
+        let delivered = quoted.amount_out;
+        quotes.push(quoted);
+        if at == last {
+            return Some(Tolerant {
+                sells,
+                minimums,
+                return_atoms: delivered,
+                quotes,
+                tolerance_ppm,
+            });
+        }
+        let kept = u128::from(delivered) * u128::from(PPM - tolerance_ppm) / u128::from(PPM);
+        let minimum = u64::try_from(kept).expect("at most the quote");
+        if minimum < INTERMEDIATE_ATOMS_MIN {
+            return None;
+        }
+        minimums.push(minimum);
+        sells.push(minimum);
+    }
+    unreachable!("the last hop returns")
+}
+
+/// The chain `hops` paid `input` with the largest intermediate tolerance
+/// that still returns `return_target` at quoted prices: a cycle's margin
+/// over its floor shared between a move ahead of an intermediate hop and
+/// one ahead of the last. With no room, no tolerance: every intermediate
+/// hop must deliver its quote, as the chain was found. `None` when the
+/// hops don't quote `input`.
+pub fn tolerant(hops: &[Hop<'_>], input: u64, return_target: u64) -> Option<Tolerant> {
+    assert!((2..=HOPS_MAX).contains(&hops.len()), "a chain's length");
+    let exact = with_tolerance(hops, input, 0)?;
+    if exact.return_atoms <= return_target {
+        return Some(exact);
+    }
+    let fits = |tolerance_ppm| {
+        with_tolerance(hops, input, tolerance_ppm)
+            .filter(|chain| chain.return_atoms >= return_target)
+    };
+    if let Some(widest) = fits(TOLERANCE_PPM_MAX) {
+        return Some(widest);
+    }
+    // The return falls as the tolerance grows: bisect between one that
+    // fits (`low`) and one that doesn't (`high`).
+    let (mut low, mut high, mut best) = (0, TOLERANCE_PPM_MAX, exact);
+    for _ in 0..TOLERANCE_STEPS_MAX {
+        if high - low <= 1 {
+            break;
+        }
+        let middle = low + (high - low) / 2;
+        match fits(middle) {
+            Some(chain) => {
+                low = middle;
+                best = chain;
+            }
+            None => high = middle,
+        }
+    }
+    assert!(best.return_atoms >= return_target, "the target is kept");
+    assert!(best.tolerance_ppm <= TOLERANCE_PPM_MAX);
+    Some(best)
+}
+
 /// `amount` intermediate atoms bought on `entry` and sold on `exit`.
 fn evaluate(entry: Leg<'_>, exit: Leg<'_>, amount: u64) -> Option<Cycle> {
     let bought = entry
@@ -593,6 +700,49 @@ mod tests {
         let chosen = best(entry, exit, budget).expect("a cycle");
         let expected = if inp.gross() > out.gross() { inp } else { out };
         assert_eq!(chosen, expected);
+    }
+
+    #[tokio::test]
+    async fn an_intermediate_minimum_takes_what_the_margin_spares_and_no_more() {
+        let (chain, instrument) = pumpswap_chain();
+        let (pool, state) = read(&*chain, &instrument).await;
+        let base_atoms = 10u64.pow(u32::from(pool.base.asset.decimals)) * 1_000_000;
+        let (cheap_pool, cheap) = moved(&pool, &state, Direction::BaseIn, base_atoms);
+        let hops = [
+            Hop {
+                pool: &cheap_pool,
+                state: &cheap,
+                direction: Direction::QuoteIn,
+            },
+            Hop {
+                pool: &pool,
+                state: &state,
+                direction: Direction::BaseIn,
+            },
+        ];
+        let input = 100_000_000;
+        let exact = with_tolerance(&hops, input, 0).expect("quotes");
+        assert!(exact.return_atoms > input, "a profitable cycle");
+        assert_eq!(exact.minimums[0], exact.quotes[0].amount_out, "no room");
+        // A target at or past the exact return leaves no room.
+        let none = tolerant(&hops, input, exact.return_atoms).expect("quotes");
+        assert_eq!(none, exact);
+        // Half the margin over the input: some room, the target kept.
+        let target = input + (exact.return_atoms - input) / 2;
+        let some = tolerant(&hops, input, target).expect("quotes");
+        assert!(some.tolerance_ppm > 0 && some.tolerance_ppm < TOLERANCE_PPM_MAX);
+        assert!(some.return_atoms >= target);
+        assert!(some.minimums[0] < exact.minimums[0]);
+        assert_eq!(
+            some.sells[1], some.minimums[0],
+            "the exit sells the minimum"
+        );
+        // One part per million more would miss the target.
+        let wider = with_tolerance(&hops, input, some.tolerance_ppm + 1).expect("quotes");
+        assert!(wider.return_atoms < target, "the widest that fits");
+        // No target: the bound.
+        let widest = tolerant(&hops, input, 0).expect("quotes");
+        assert_eq!(widest.tolerance_ppm, TOLERANCE_PPM_MAX);
     }
 
     /// Times one cycle's sizing per venue, on the fixtures above. Run with
