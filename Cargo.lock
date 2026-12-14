@@ -5828,6 +5828,7 @@ dependencies = [
  "mtx-kit-core",
  "mtx-kit-meteora",
  "mtx-kit-orca",
+ "mtx-kit-pumpswap",
  "mtx-kit-pyth",
  "mtx-kit-raydium",
  "mtx-kit-solana",
@@ -5900,6 +5901,16 @@ dependencies = [
 
 [[package]]
 name = "mtx-kit-orca"
+version = "0.1.0"
+dependencies = [
+ "mtx-kit-solana",
+ "solana-instruction 3.5.1",
+ "solana-pubkey 4.3.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mtx-kit-pumpswap"
 version = "0.1.0"
 dependencies = [
  "mtx-kit-solana",

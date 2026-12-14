@@ -42,7 +42,7 @@ pub mod phoenix;
 #[cfg(feature = "propamm-venue")]
 pub mod propamm;
 #[cfg(feature = "pumpswap-venue")]
-pub mod pumpswap;
+pub use mtx_kit_pumpswap as pumpswap;
 #[cfg(feature = "pyth")]
 pub use mtx_kit_pyth as pyth;
 #[cfg(any(feature = "openbook-v2", feature = "phoenix-v1"))]

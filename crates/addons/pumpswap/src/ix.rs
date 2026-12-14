@@ -14,13 +14,13 @@
 //! Each builder's last two arguments are its amount and its threshold, at
 //! data bytes 8..16 and 16..24, as for the concentrated-liquidity swaps.
 
+#[cfg(feature = "chain")]
+use mtx_kit_solana::chain::token::create_ata_idempotent_for;
+use mtx_kit_solana::token::associated_token_address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
 use super::{Error, FEE_PROGRAM_ID, PROGRAM_ID, state::Pool};
-#[cfg(feature = "pumpswap")]
-use crate::chain::token::create_ata_idempotent_for;
-use crate::token::associated_token_address;
 
 /// Anchor discriminators from the IDL.
 pub const BUY_DISCRIMINATOR: [u8; 8] = [102, 6, 61, 18, 1, 218, 235, 234];
@@ -161,7 +161,7 @@ pub fn trade_v2(
 
 /// Creates `owner`'s associated token accounts for both of the pool's
 /// mints, if they don't exist. With the chain only (feature `pumpswap`).
-#[cfg(feature = "pumpswap")]
+#[cfg(feature = "chain")]
 pub fn create_token_accounts(
     payer: &Pubkey,
     owner: &Pubkey,
@@ -176,8 +176,9 @@ pub fn create_token_accounts(
 
 #[cfg(test)]
 mod tests {
+    use mtx_kit_solana::token::TOKEN_PROGRAM_ID;
+
     use super::*;
-    use crate::token::TOKEN_PROGRAM_ID;
 
     #[test]
     fn derived_addresses_match_the_deployed_program() {

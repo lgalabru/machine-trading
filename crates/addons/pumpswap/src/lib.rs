@@ -85,8 +85,8 @@ pub const COMPUTE_UNIT_LIMIT: u32 = 150_000;
 /// fee is refused, in either of its configs: how the program accounts
 /// for it on each side of a trade wasn't established against mainnet
 /// trades (2026-12-10). So are the extensions no venue honours
-/// ([`crate::token::Mint::swap_refusal`]).
-pub fn check_mint(mint: &crate::token::Mint) -> Result<(), Error> {
+/// ([`mtx_kit_solana::token::Mint::swap_refusal`]).
+pub fn check_mint(mint: &mtx_kit_solana::token::Mint) -> Result<(), Error> {
     if mint.swap_refusal().is_some() {
         return Err(Error::Unsupported);
     }

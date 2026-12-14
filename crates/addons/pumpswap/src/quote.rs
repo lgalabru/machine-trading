@@ -329,7 +329,7 @@ pub fn advance(reserves: &Reserves, quote: &Quote) -> Result<Reserves, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocols::pumpswap::state::FeeTier;
+    use crate::state::FeeTier;
 
     fn pool(coin_creator: Pubkey) -> Pool {
         Pool {

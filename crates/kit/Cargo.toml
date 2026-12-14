@@ -108,10 +108,10 @@ meteora-dlmm = ["chain", "meteora-dlmm-venue", "mtx-kit-meteora/chain"]
 meteora-dlmm-venue = ["spot-venue", "dep:mtx-kit-meteora", "mtx-kit-meteora/dlmm"]
 # PumpSwap constant-product pools: pool, global config and fee schedule
 # decoding, an exact swap quote with the tiered fees, and the v2 trades.
-pumpswap = ["chain", "pumpswap-venue"]
+pumpswap = ["chain", "pumpswap-venue", "mtx-kit-pumpswap/chain"]
 # What a strategy reads of a PumpSwap pool without the chain. Builds for
 # wasm32-wasip2.
-pumpswap-venue = ["spot-venue"]
+pumpswap-venue = ["spot-venue", "dep:mtx-kit-pumpswap"]
 # Read-only proprietary market-maker observations. No swap or quote builder.
 propamm = ["chain", "propamm-venue"]
 propamm-venue = ["spot-venue"]
@@ -139,6 +139,7 @@ mtx-kit-pyth = { path = "../addons/pyth", optional = true }
 mtx-kit-orca = { path = "../addons/orca", optional = true }
 mtx-kit-raydium = { path = "../addons/raydium", optional = true }
 mtx-kit-meteora = { path = "../addons/meteora", optional = true }
+mtx-kit-pumpswap = { path = "../addons/pumpswap", optional = true }
 async-trait = "0.1"
 base64 = "0.22"
 bs58 = "0.5"
