@@ -12,6 +12,10 @@ image := "machine-trading"
 # Bump on every image change that tasks should pick up.
 tag := "0.18.0"
 tasks := "bench/tasks"
+# The SDK's crates: the mtx-kit facade and its crates in crates/addons,
+# each checked with every feature (the workspace builds them with the
+# features their users ask for).
+kit_packages := "-p mtx-kit -p mtx-kit-core -p mtx-kit-solana -p mtx-kit-phoenix -p mtx-kit-kamino -p mtx-kit-pools -p mtx-kit-orca -p mtx-kit-raydium -p mtx-kit-meteora -p mtx-kit-pumpswap -p mtx-kit-openbook -p mtx-kit-pyth -p mtx-kit-propamm"
 # The harness versions `just bench` runs, pinned so results compare. Every
 # model runs in Hermes (NousResearch/hermes-agent): one harness for every
 # provider, so no model is helped or hurt by its harness. `native:<model>`
@@ -33,21 +37,21 @@ fmt:
 
 lint:
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo clippy -p mtx-kit --all-features --all-targets -- -D warnings
+    cargo clippy {{kit_packages}} --all-features --all-targets -- -D warnings
 
 test:
     cargo test --workspace
-    cargo test -p mtx-kit --all-features
+    cargo test {{kit_packages}} --all-features
 
 # Funding tools are usable without a strategy runner or protocol venue feature.
 kit-chain-check:
     cargo clippy -p mtx-kit --no-default-features --features chain --all-targets -- -D warnings
-    cargo test -p mtx-kit --no-default-features --features chain --lib chain::
+    cargo test -p mtx-kit-solana --features chain --lib chain::
 
 # Shared risk accounting, transport failure paths, and strict runtime checks.
 risk-check:
     cargo test -p mtx-core
-    cargo test -p mtx-kit --no-default-features --features chain --lib chain::
+    cargo test -p mtx-kit-solana --features chain --lib chain::
     cargo test -p mtx-runtime --features live --lib
     cargo clippy -p mtx-runtime --features live --all-targets -- -D warnings
 
