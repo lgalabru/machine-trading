@@ -138,6 +138,7 @@ impl Authority {
             balance_lamports: reservation.balance_lamports,
             tip_lamports: 0,
             last_valid_block_height: reservation.identity.last_valid_block_height,
+            legs: reservation.identity.legs,
         })?;
         self.staged_atomic.remove(&wallet);
         Ok(())
@@ -303,6 +304,7 @@ mod tests {
             Reservation {
                 signature: transaction.signatures[0],
                 identity: TransactionIdentity {
+                    legs: vec![],
                     purpose: super::super::exits::Purpose::Orders,
                     role: mtx_core::execution::Role::Trade,
                     digest: [7; 32],

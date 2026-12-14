@@ -277,6 +277,8 @@ impl GuardedChain {
             digest,
             blockhash: Some(hash),
             last_valid_block_height: ring_last_valid,
+            // Taken with the reservation, under the same lock.
+            legs: vec![],
         };
         if self.evidence.is_some() {
             let snapshot = self.cached_snapshot()?;
@@ -352,6 +354,10 @@ impl GuardedChain {
         (fee, tip): (u64, u64),
         balance: u64,
     ) -> Result<(), ChainError> {
+        let identity = super::TransactionIdentity {
+            legs: authority.take_legs(self.wallet, transaction),
+            ..identity
+        };
         let is_routed = super::atomic::is_routed(transaction).map_err(refused)?;
         let is_cycle = authority
             .state

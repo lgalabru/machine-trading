@@ -164,6 +164,7 @@ mod tests {
                     &solana_pubkey::Pubkey::default(),
                     signature,
                     TransactionIdentity {
+                        legs: vec![],
                         digest: [4; 32],
                         blockhash: Some(blockhash),
                         purpose: super::super::exits::Purpose::Orders,
@@ -282,6 +283,7 @@ mod tests {
                         &solana_pubkey::Pubkey::default(),
                         signature,
                         TransactionIdentity {
+                            legs: vec![],
                             digest: [4; 32],
                             blockhash: Some(hash(100)),
                             purpose: super::super::exits::Purpose::Orders,
@@ -335,6 +337,7 @@ mod tests {
                 &solana_pubkey::Pubkey::default(),
                 signature,
                 TransactionIdentity {
+                    legs: vec![],
                     digest: [4; 32],
                     blockhash: Some(blockhash),
                     purpose: super::super::exits::Purpose::Orders,
@@ -422,6 +425,7 @@ mod tests {
                     &wallet,
                     signature,
                     TransactionIdentity {
+                        legs: vec![],
                         digest: [digest; 32],
                         blockhash: Some(blockhash),
                         purpose: super::super::exits::Purpose::Orders,

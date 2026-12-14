@@ -46,6 +46,8 @@ struct Quote {
     quoted_atoms: u64,
     instructions: Vec<Instruction>,
     started: Instant,
+    /// The swap as its execution record describes it.
+    leg: mtx_core::execution::Leg,
 }
 
 /// Where both swap_v2 ABIs (Orca Whirlpool, Raydium CLMM) keep
@@ -60,6 +62,8 @@ struct Validated {
     /// The exit swap's quoted return, at or above `bounds.return_atoms_min`.
     quoted_return_atoms: u64,
     exit_program: Program,
+    /// Entry, then exit.
+    legs: [mtx_core::execution::Leg; 2],
 }
 
 /// A pool strategy's seats while its reactive desk is evidence-only: every
@@ -408,6 +412,8 @@ impl ExecutionGuard for Guard {
         if swap.program_id != pool.program.id() || !fills_entirely(pool.program, swap) {
             return Err("round trip requires a swap that fills entirely".into());
         }
+        let leg = leg_of(pool, order, quoted_atoms);
+        leg.validate()?;
         let mut quotes = self.quotes.lock().expect("round trip quotes poisoned");
         if quotes.len() == QUOTES_MAX {
             quotes.pop_front();
@@ -420,6 +426,7 @@ impl ExecutionGuard for Guard {
             quoted_atoms,
             instructions: instructions.to_vec(),
             started,
+            leg,
         });
         assert!(quotes.len() <= QUOTES_MAX);
         Ok(())
@@ -446,6 +453,7 @@ impl ExecutionGuard for Guard {
             bounds,
             quoted_return_atoms,
             exit_program,
+            legs,
         } = validate_plan(
             plan,
             &quotes,
@@ -525,7 +533,42 @@ impl ExecutionGuard for Guard {
                 0,
             )?;
         }
+        // The two swaps lead the plan; a bundle's tip, if any, follows them.
+        let swaps = &authorized.instructions[..legs.len()];
+        assert!(
+            swaps.iter().zip(&legs).all(|(swap, leg)| {
+                Program::of_id(&swap.program_id).map(Program::protocol) == Some(leg.protocol)
+            }),
+            "each leg describes the swap it stages"
+        );
+        self.risk
+            .lock()
+            .expect("risk poisoned")
+            .stage_legs(self.wallet, swaps, legs.to_vec())?;
         Ok(authorized)
+    }
+}
+
+/// `order` on `pool`, with the pool's quote for its other side, as an
+/// execution record describes it.
+fn leg_of(pool: &Pool, order: SwapOrder, quoted_atoms: u64) -> mtx_core::execution::Leg {
+    use mtx_core::execution::{Leg, Mode as LegMode};
+    let (input, output) = match order.direction {
+        Direction::BaseIn => (&pool.base, &pool.quote),
+        Direction::QuoteIn => (&pool.quote, &pool.base),
+    };
+    let (mode, input_units, output_units) = match order.mode {
+        Mode::ExactIn => (LegMode::ExactIn, order.amount, quoted_atoms),
+        Mode::ExactOut => (LegMode::ExactOut, quoted_atoms, order.amount),
+    };
+    Leg {
+        protocol: pool.program.protocol(),
+        pool: pool.address.to_string(),
+        input_mint: input.mint.to_string(),
+        output_mint: output.mint.to_string(),
+        mode,
+        input_units,
+        output_units,
     }
 }
 
@@ -790,6 +833,7 @@ fn validate_plan(
         bounds,
         quoted_return_atoms: second.quoted_atoms,
         exit_program: second.program,
+        legs: [first.leg.clone(), second.leg.clone()],
     })
 }
 
@@ -983,6 +1027,20 @@ mod tests {
                     })
                     .collect(),
                 started: Instant::now(),
+                leg: mtx_core::execution::Leg {
+                    protocol: if index == 0 {
+                        Program::Whirlpool
+                    } else {
+                        Program::RaydiumClmm
+                    }
+                    .protocol(),
+                    pool: Pubkey::new_unique().to_string(),
+                    input_mint: Pubkey::new_unique().to_string(),
+                    output_mint: Pubkey::new_unique().to_string(),
+                    mode: mtx_core::execution::Mode::ExactIn,
+                    input_units: 50,
+                    output_units: if index == 0 { 100 } else { QUOTED_RETURN },
+                },
             })
             .collect();
         let instructions = quotes
@@ -1028,6 +1086,44 @@ mod tests {
             base: token(WRAPPED_SOL_MINT),
             quote: token(USDC_MINT),
         }
+    }
+
+    #[test]
+    fn a_validated_plan_describes_its_entry_then_its_exit() {
+        let (plan, quotes, policy) = fixture();
+        let legs = validate_plan(&plan, &quotes, &policy, 100).unwrap().legs;
+        assert_eq!(legs, [quotes[0].leg.clone(), quotes[1].leg.clone()]);
+        assert_eq!(
+            legs[1].output_units, QUOTED_RETURN,
+            "the exit's quoted return"
+        );
+    }
+
+    #[test]
+    fn a_leg_names_what_it_pays_and_receives_with_the_quote_on_its_free_side() {
+        let pool = pool();
+        let order = |direction, mode| SwapOrder {
+            direction,
+            mode,
+            amount: 50,
+            other_amount_threshold: 40,
+        };
+        let sell = leg_of(&pool, order(Direction::BaseIn, Mode::ExactIn), 45);
+        assert_eq!(
+            (sell.input_mint.as_str(), sell.output_mint.as_str()),
+            (
+                pool.base.mint.to_string().as_str(),
+                pool.quote.mint.to_string().as_str()
+            )
+        );
+        assert_eq!((sell.input_units, sell.output_units), (50, 45));
+        assert_eq!(sell.mode, mtx_core::execution::Mode::ExactIn);
+        let buy = leg_of(&pool, order(Direction::QuoteIn, Mode::ExactOut), 55);
+        assert_eq!(buy.input_mint, pool.quote.mint.to_string());
+        assert_eq!((buy.input_units, buy.output_units), (55, 50));
+        assert_eq!(buy.protocol, pool.program.protocol());
+        assert_eq!(buy.pool, pool.address.to_string());
+        buy.validate().unwrap();
     }
 
     #[test]
