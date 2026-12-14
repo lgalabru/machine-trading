@@ -71,7 +71,7 @@ pub use {
     phoenix::{Phoenix, QUOTE_LOTS_PER_USD, load_exchange},
     run::run,
     send::send,
-    trader::{Sent, Top, Trader},
+    trader::{Sent, Top, Trader, phoenix_side, sheet_side},
 };
 #[cfg(all(feature = "phoenix", feature = "host-probe"))]
 pub use {probe::HostProbe, run::run_probe};

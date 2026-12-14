@@ -167,7 +167,7 @@ mod bot {
             PhoenixDriver, PhoenixExchange, PhoenixMarket, PhoenixOrder, PhoenixTrader,
             phoenix_rise,
         },
-        load_exchange, send,
+        load_exchange, phoenix_side, send, sheet_side,
     };
     #[cfg(feature = "host-probe")]
     pub use mtx_kit_phoenix::{HostProbe, run_probe};

@@ -403,6 +403,25 @@ impl Trader {
     }
 }
 
+/// The order sheet's side, for Phoenix's own builders
+/// (`.side(phoenix_side(side))`). A function, not a `From` impl: the sheet's
+/// `Side` is `mtx-kit-core`'s and Phoenix's is `phoenix_rise`'s, so neither
+/// conversion can be implemented here.
+pub fn phoenix_side(side: Side) -> phoenix_rise::math::Side {
+    match side {
+        Side::Bid => phoenix_rise::math::Side::Bid,
+        Side::Ask => phoenix_rise::math::Side::Ask,
+    }
+}
+
+/// Phoenix's side, as the order sheet's: the inverse of [`phoenix_side`].
+pub fn sheet_side(side: phoenix_rise::math::Side) -> Side {
+    match side {
+        phoenix_rise::math::Side::Bid => Side::Bid,
+        phoenix_rise::math::Side::Ask => Side::Ask,
+    }
+}
+
 /// What became of an order [`Trader::send_planned`] was given.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sent {
