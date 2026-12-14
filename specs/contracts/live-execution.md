@@ -86,7 +86,7 @@ pools and closes its intermediate inventory.
 
 The policy supplies `input_atoms_max`, `cost_atoms_max`, `profit_atoms_min`
 in USDC atoms, `quote_age_ms_max` in 1..=1000, `submissions_max` in 1..=4096,
-`duration_ms_max` in 1..=86400000, and at most four `lookup_tables`.
+`duration_ms_max`, when given, in 1..=86400000 (absent: the run has no time window and ends only at `submissions_max` or when its operator ends it), and at most four `lookup_tables`.
 Every admitted route must return at least its encoded input ceiling plus
 cost and profit allowances. `mtxRoundtripCost([compute_unit_limit])` returns a
 host-cached `roundtrip::Cost`: compute limit, micro-lamport compute price,

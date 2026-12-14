@@ -384,7 +384,7 @@ mod tests {
                 mtx_core::roundtrip::Policy {
                     lookup_tables: vec![],
                     submissions_max: 10,
-                    duration_ms_max: 60_000,
+                    duration_ms_max: Some(60_000),
                     input_atoms_max: 100,
                     cost_atoms_max: 2,
                     profit_atoms_min: 1,

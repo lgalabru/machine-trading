@@ -994,7 +994,7 @@ mod tests {
         let policy = Policy {
             lookup_tables: Vec::new(),
             submissions_max: 40,
-            duration_ms_max: 300_000,
+            duration_ms_max: Some(300_000),
             input_atoms_max: 100,
             cost_atoms_max: 2,
             profit_atoms_min: 1,

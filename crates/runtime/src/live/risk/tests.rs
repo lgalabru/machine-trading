@@ -1730,7 +1730,7 @@ fn roundtrip_policy() -> mtx_core::roundtrip::Policy {
         settlement_mint: None,
         intermediate_mint: None,
         submissions_max: 2,
-        duration_ms_max: 300_000,
+        duration_ms_max: Some(300_000),
         blockhash: Default::default(),
     }
 }
@@ -2438,7 +2438,7 @@ mod overlapping_sends {
         mtx_core::roundtrip::Policy {
             lookup_tables: vec![],
             submissions_max: 10,
-            duration_ms_max: 60_000,
+            duration_ms_max: Some(60_000),
             input_atoms_max: INPUT,
             cost_atoms_max: 2,
             profit_atoms_min: 1,
