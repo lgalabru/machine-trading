@@ -9,7 +9,7 @@ Authors: opus · Started: 2026-12-13
 strategy a struct that steps over what it watches: its reads are declared as
 watches, which the kit reads before `step`, and its orders go through capped
 `Intents`. Purity is still a
-convention. The component world (`mtx:strategy@0.5.0`) imports `rpc`, so a
+convention. The component world (`mtx:strategy@0.6.0`) imports `rpc`, so a
 strategy can read the chain from inside `step`, outside anything it
 declared; the benchmark's frozen astra exploits do exactly that
 (`getBlock`, `getProgramAccounts`, a trade ring), and only the grader's own

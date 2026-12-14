@@ -535,12 +535,12 @@ neural network: [a strategy with a trained model](models.md) shows how.
 ### The component
 
 The grader loads `bot.wasm`, a component of the WIT world
-`mtx:strategy@0.5.0` (`crates/kit/wit/strategy.wit`), with `wasmtime`.
+`mtx:strategy@0.6.0` (`crates/kit/wit/strategy.wit`), with `wasmtime`.
 `mtx_kit::export!` writes the binding, and the kit's `Driver` converts the
 world's market into exact units inside the component and the strategy's
 intents back into the world's orders; another language that builds
 components can implement the world directly. A component built on an older world
-(`crates/kit/wit/0.1.0` to `0.4.0`) still loads, and plays as it did.
+(`crates/kit/wit/0.1.0` to `0.5.0`) still loads, and plays as it did.
 
 - **No files, no environment, no network, and a clock that stands still.**
   Everything the strategy knows comes through its session, the market and
