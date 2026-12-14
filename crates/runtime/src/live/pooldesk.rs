@@ -491,10 +491,7 @@ impl crate::host::Reads for FreshComponentReads {
                     self.fresh.observed(slot);
                     return Ok(answer);
                 }
-                Err(error)
-                    if error.contains("Minimum context slot has not been reached")
-                        && attempt < mtx_kit::chain::FRESH_READ_RETRIES_MAX =>
-                {
+                Err(error) if is_retried(&error, attempt) => {
                     attempt += 1;
                     tokio::time::sleep(mtx_kit::chain::FRESH_READ_RETRY_WAIT).await;
                 }
@@ -502,6 +499,45 @@ impl crate::host::Reads for FreshComponentReads {
             }
         }
     }
+
+    /// The accounts as `inner` reads them, at the floor or past it, as
+    /// [`Self::rpc`] reads them: retried while the node is below the floor,
+    /// and the floor raised to the bank they were read from.
+    async fn accounts(
+        &mut self,
+        keys: &[solana_pubkey::Pubkey],
+        read_at: &[u64],
+        min_context_slot: u64,
+    ) -> Result<mtx_kit::AccountReads, String> {
+        let mut attempt = 0_u32;
+        loop {
+            let floor = self.fresh.floor().max(min_context_slot);
+            match self.inner.accounts(keys, read_at, floor).await {
+                Ok(reads) => {
+                    if reads.slot < floor {
+                        return Err(format!(
+                            "an account read answered from slot {}, below its floor {floor}",
+                            reads.slot
+                        ));
+                    }
+                    self.fresh.observed(reads.slot);
+                    return Ok(reads);
+                }
+                Err(error) if is_retried(&error, attempt) => {
+                    attempt += 1;
+                    tokio::time::sleep(mtx_kit::chain::FRESH_READ_RETRY_WAIT).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+/// Whether a read refused as `error` on its `attempt`th retry is tried
+/// again: only while the node hasn't reached the floor, a few times.
+fn is_retried(error: &str, attempt: u32) -> bool {
+    error.contains(super::chain_reads::BELOW_MIN_CONTEXT_SLOT)
+        && attempt < mtx_kit::chain::FRESH_READ_RETRIES_MAX
 }
 
 #[cfg(test)]
@@ -600,6 +636,30 @@ mod tests {
         reads.rpc("getMultipleAccounts", confirmed).await.unwrap();
         assert!(asked.lock().unwrap()[1][1].get("minContextSlot").is_none());
         assert_eq!(reads.fresh.floor(), 50, "only floored reads move it");
+    }
+
+    /// `accounts`, through the default JSON read of a source that has no
+    /// other: the same floor as `rpc`, retried the same way.
+    #[tokio::test]
+    async fn a_components_account_reads_take_the_floor_as_its_rpc_reads_do() {
+        use crate::host::Reads as _;
+        let key = [solana_pubkey::Pubkey::new_from_array([1; 32])];
+        let (mut reads, asked) = fresh_reads(vec![0, 41, 39]);
+        reads.fresh.observed(40);
+        let answer = reads.accounts(&key, &[0], 0).await.unwrap();
+        assert_eq!(answer.slot, 41);
+        assert_eq!(answer.accounts, [mtx_kit::AccountRead::Absent]);
+        assert_eq!(reads.fresh.floor(), 41, "raised to the bank read");
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.len(), 2, "retried once below the floor");
+            assert_eq!(asked[0][1]["minContextSlot"], 40);
+            assert_eq!(asked[0][1]["commitment"], "processed");
+        }
+        // An answer from below the floor is refused, and moves nothing.
+        assert!(reads.accounts(&key, &[41], 0).await.is_err());
+        assert_eq!(reads.fresh.floor(), 41);
+        assert_eq!(asked.lock().unwrap()[2][1]["minContextSlot"], 41);
     }
     use mtx_core::{Asset, mandate::MarketKind};
 

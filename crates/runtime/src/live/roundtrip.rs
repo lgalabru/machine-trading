@@ -879,6 +879,15 @@ impl crate::host::Reads for CostReads {
             .map_err(|e| e.to_string())?;
         serde_json::to_value(cost).map_err(|e| e.to_string())
     }
+
+    async fn accounts(
+        &mut self,
+        keys: &[Pubkey],
+        read_at: &[u64],
+        min_context_slot: u64,
+    ) -> Result<mtx_kit::AccountReads, String> {
+        self.inner.accounts(keys, read_at, min_context_slot).await
+    }
 }
 
 pub fn now_ms() -> Result<u64, String> {

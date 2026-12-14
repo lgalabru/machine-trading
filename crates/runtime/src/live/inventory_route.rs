@@ -92,6 +92,15 @@ impl crate::host::Reads for PositionReads {
             "available_settlement_units": available.as_ref().ok(),
             "funding_error": available.err()}))
     }
+
+    async fn accounts(
+        &mut self,
+        keys: &[Pubkey],
+        read_at: &[u64],
+        min_context_slot: u64,
+    ) -> Result<mtx_kit::AccountReads, String> {
+        self.inner.accounts(keys, read_at, min_context_slot).await
+    }
 }
 
 /// Reject ambiguous profiles and mandate/setup mismatches before starting a bot.
