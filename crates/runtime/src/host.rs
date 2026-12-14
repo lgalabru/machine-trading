@@ -2139,11 +2139,12 @@ mod tests {
                 "0.5.0"
             };
             assert_eq!(strategy.interface(), interface, "{var}");
-            let mandate = mtx_core::Mandate::perp("phoenix", "SPCX", 70.0, 1_000.0);
-            assert!(matches!(
-                strategy.start(&session(mandate)).await,
-                Outcome::Done(())
-            ));
+            // The reference names the market it trades: a session on NVDA.
+            let mandate = mtx_core::Mandate::perp("phoenix", "NVDA", 70.0, 1_000.0);
+            let mut on_nvda = session(mandate.clone());
+            on_nvda.symbol = "NVDA".into();
+            on_nvda.venues = VenueInfo::of_perp_session(&mandate, "NVDA", Some("market".into()));
+            assert!(matches!(strategy.start(&on_nvda).await, Outcome::Done(())));
             // Calm: no orders.
             let Outcome::Done(calm) = strategy.step(&market(0, 100.0, 0.0)).await else {
                 panic!()

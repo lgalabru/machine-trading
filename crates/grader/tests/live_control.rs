@@ -41,7 +41,9 @@ const WITHIN: Duration = Duration::from_secs(60);
 /// How long a paused strategy is watched for steps it shouldn't take.
 const PAUSED_FOR: Duration = Duration::from_secs(4);
 
-const SYMBOL: &str = "SPCX";
+/// The market the flash-crash reference names: it refuses a session on any
+/// other.
+const SYMBOL: &str = "NVDA";
 
 fn ask(socket: &Path, command: Command) -> Vec<StrategyStatus> {
     match control::request(socket, &command).expect("the runtime answers") {
@@ -163,7 +165,7 @@ async fn a_live_runtime_is_controlled_while_it_runs() {
 
     // A surfnet whose clock runs, and a market kept moving on it.
     let world = snapshot::start_offline(
-        &root.join("snapshots/phoenix-spcx-2026-10-29"),
+        &root.join("snapshots/phoenix-perps-2026-11-13"),
         Access::Open,
     )
     .await
@@ -193,7 +195,7 @@ async fn a_live_runtime_is_controlled_while_it_runs() {
             overrides
         })
         .collect();
-    chain::register_scenario(&rpc, "keep SPCX moving", moves).unwrap();
+    chain::register_scenario(&rpc, "keep the market moving", moves).unwrap();
 
     // The plugin, with a control socket and no strategy yet.
     let keypair = dir.join("strategy.json");
