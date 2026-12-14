@@ -38,7 +38,8 @@ pub struct TelemetryConfig {
     /// exported.
     #[serde(default)]
     pub otlp_endpoint: Option<String>,
-    /// The JSON log file, appended to.
+    /// The JSON log file, appended to. Past [`LOG_BYTES_MAX`] it is moved
+    /// aside to `<log>.1`, replacing the one there, and started again.
     pub log: PathBuf,
     /// What to record, as `RUST_LOG` says it (`info,mtx_runtime=debug`).
     #[serde(default = "default_filter")]
@@ -104,11 +105,7 @@ impl Drop for Telemetry {
 pub fn init(config: &TelemetryConfig) -> Result<Telemetry, String> {
     let filter = EnvFilter::try_new(&config.filter)
         .map_err(|e| format!("telemetry filter {:?}: {e}", config.filter))?;
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&config.log)
-        .map_err(|e| format!("{}: {e}", config.log.display()))?;
+    let file = LogFile::open(config.log.clone(), LOG_BYTES_MAX)?;
     let json = tracing_subscriber::fmt::layer()
         .json()
         .with_current_span(true)
@@ -206,6 +203,76 @@ fn resource(config: &TelemetryConfig) -> Resource {
         .build()
 }
 
+/// The most the JSON log grows to before it is moved aside: with the one
+/// aside, twice this on disk. A busy node (every strategy at `info`) wrote
+/// 180 GB in 24 days, about 7.5 GB a day, so the two keep about a week.
+const LOG_BYTES_MAX: u64 = 32 << 30;
+
+/// The JSON log file, moved aside to `<path>.1` once it would pass
+/// `bytes_max`: the log of a runtime that runs for months is bounded.
+struct LogFile {
+    path: PathBuf,
+    out: std::io::BufWriter<std::fs::File>,
+    bytes: u64,
+    bytes_max: u64,
+}
+
+impl LogFile {
+    fn open(path: PathBuf, bytes_max: u64) -> Result<Self, String> {
+        assert!(bytes_max > 0, "a log holds something");
+        let file = open_append(&path)?;
+        let bytes = file.metadata().map_or(0, |metadata| metadata.len());
+        Ok(Self {
+            path,
+            out: std::io::BufWriter::with_capacity(1 << 16, file),
+            bytes,
+            bytes_max,
+        })
+    }
+
+    /// Write `line`, moving the file aside first if it would pass its
+    /// bound. A log that can't be written or moved is nothing to stop a
+    /// strategy for: the line is lost, and the next one tries again.
+    fn write(&mut self, line: &[u8]) {
+        use std::io::Write;
+        let length = u64::try_from(line.len()).expect("a line's length fits a u64");
+        if self.bytes > 0
+            && self.bytes.saturating_add(length) > self.bytes_max
+            && let Err(error) = self.rotate()
+        {
+            eprintln!("mtx runtime: the log couldn't be moved aside: {error}");
+        }
+        if self.out.write_all(line).is_ok() {
+            self.bytes = self.bytes.saturating_add(length);
+        }
+    }
+
+    fn flush(&mut self) {
+        use std::io::Write;
+        // Ignored like a failed write: the next flush tries again.
+        let _ = self.out.flush();
+    }
+
+    fn rotate(&mut self) -> Result<(), String> {
+        use std::io::Write;
+        self.out.flush().map_err(|e| e.to_string())?;
+        let mut aside = self.path.clone().into_os_string();
+        aside.push(".1");
+        std::fs::rename(&self.path, &aside).map_err(|e| e.to_string())?;
+        self.out = std::io::BufWriter::with_capacity(1 << 16, open_append(&self.path)?);
+        self.bytes = 0;
+        Ok(())
+    }
+}
+
+fn open_append(path: &std::path::Path) -> Result<std::fs::File, String> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// The JSON log's writer, off the threads that log: an event is formatted
 /// where it happens and its line handed to a thread that writes and flushes
 /// the file. A step logs several events; written in place, each was a
@@ -223,31 +290,27 @@ const LINES_QUEUED_MAX: usize = 1 << 16;
 const FLUSH_EVERY: Duration = Duration::from_millis(100);
 
 impl Lines {
-    fn spawn(file: std::fs::File) -> Result<Self, String> {
-        use std::io::Write;
+    fn spawn(mut out: LogFile) -> Result<Self, String> {
         let (sender, lines) = std::sync::mpsc::sync_channel::<Vec<u8>>(LINES_QUEUED_MAX);
         std::thread::Builder::new()
             .name("mtx-log-writer".into())
             .spawn(move || {
-                let mut out = std::io::BufWriter::with_capacity(1 << 16, file);
                 let mut flushed = std::time::Instant::now();
                 loop {
                     match lines.recv_timeout(FLUSH_EVERY) {
                         Ok(line) => {
-                            // A log that can't be written is nothing to stop
-                            // a strategy for; the next line tries again.
-                            let _ = out.write_all(&line);
+                            out.write(&line);
                             if flushed.elapsed() >= FLUSH_EVERY {
-                                let _ = out.flush();
+                                out.flush();
                                 flushed = std::time::Instant::now();
                             }
                         }
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            let _ = out.flush();
+                            out.flush();
                             flushed = std::time::Instant::now();
                         }
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            let _ = out.flush();
+                            out.flush();
                             return;
                         }
                     }
@@ -324,5 +387,32 @@ mod tests {
         assert_eq!(config.service, "mtx-runtime");
         assert_eq!(config.environment, "mainnet-beta");
         assert!(serde_json::from_str::<TelemetryConfig>(r#"{ "log": "x", "otlp": "y" }"#).is_err());
+    }
+
+    #[test]
+    fn the_log_is_moved_aside_at_its_bound_and_keeps_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("runtime.jsonl");
+        let aside = directory.path().join("runtime.jsonl.1");
+        std::fs::write(&path, b"before\n").unwrap();
+        // Appended to: the bytes already there count toward the bound.
+        let mut log = LogFile::open(path.clone(), 16).unwrap();
+        assert_eq!(log.bytes, 7);
+        log.write(b"first\n");
+        log.flush();
+        assert!(!aside.exists(), "13 bytes fit 16");
+        log.write(b"second\n");
+        log.flush();
+        assert_eq!(std::fs::read(&aside).unwrap(), b"before\nfirst\n");
+        assert_eq!(std::fs::read(&path).unwrap(), b"second\n");
+        log.write(b"third line, longer than the bound\n");
+        log.write(b"fourth\n");
+        log.flush();
+        // A line past the bound alone is still written, to a file of its own.
+        assert_eq!(
+            std::fs::read(&aside).unwrap(),
+            b"third line, longer than the bound\n"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"fourth\n");
     }
 }
