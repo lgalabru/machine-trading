@@ -94,6 +94,7 @@ pub mod making;
 pub mod nn;
 #[cfg(any(feature = "chain", feature = "spot-venue"))]
 pub mod protocols;
+pub mod prove;
 pub mod raw;
 mod strategy;
 #[cfg(any(feature = "chain", feature = "spot-venue"))]

@@ -15,3 +15,7 @@ path = "src/lib.rs"
 
 [dependencies]
 mtx-kit = { path = "../../crates/kit", default-features = false, features = ["component", "venue"] }
+
+# Kani (`cargo kani`) sets `cfg(kani)` for the strategy's proofs (src/proofs.rs).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
