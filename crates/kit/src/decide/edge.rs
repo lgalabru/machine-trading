@@ -209,7 +209,7 @@ impl Scale {
     }
 
     /// Size for base units, rounded as asked: a strategy's own parameters,
-    /// written in base units, converted once in `init`.
+    /// written in base units, converted once in `start`.
     pub fn lots(&self, base: f64, rounding: Rounding) -> Result<Size, EdgeError> {
         Ok(Size::new(scaled(base, self.lots_per_base, rounding)?)?)
     }

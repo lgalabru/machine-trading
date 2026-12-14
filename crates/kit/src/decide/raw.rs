@@ -1,14 +1,14 @@
 //! Raw transactions: instructions a strategy writes itself, which the host
-//! signs and sends after the sheet's orders, in a session that enables raw
+//! signs and sends after the step's orders, in a session that enables raw
 //! sends. Every part has a fixed capacity, so a raw transaction is a plain
-//! value like the rest of the sheet; what became of it is in the next
+//! value like the rest of the intents; what became of it is in the next
 //! step's [`Snapshot::sends`](super::Snapshot::sends), as a
 //! [`SendSource::Raw`](super::SendSource::Raw).
 
 use super::feeds::Address;
 use crate::TxOptions;
 
-/// The most raw transactions on one sheet: the probes that use them send
+/// The most raw transactions in one step's intents: the probes that use them send
 /// one at a time; each is a few kilobytes.
 pub const RAW_MAX: usize = 2;
 

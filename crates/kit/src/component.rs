@@ -472,7 +472,7 @@ fn wit_range(r: PriceRange) -> wit::PriceRange {
     }
 }
 
-/// A line of the sheet, as the grader takes it from `step`.
+/// A line of the intents, as the grader takes it from `step`.
 #[doc(hidden)]
 pub fn intent((intent, options): (Intent, LineOptions)) -> wit::Intent {
     let time_in_force = match options.time_in_force {

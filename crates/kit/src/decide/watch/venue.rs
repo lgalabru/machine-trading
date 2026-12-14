@@ -12,8 +12,7 @@ use crate::decide::{
 
 /// Any venue of the session, as the host reads it: its best prices, its
 /// book where reported, and the account's position, orders, liquidity and
-/// lending there. Watch it by its [`VenueId`]; the default is the main
-/// market.
+/// lending there. Watch it by its [`VenueId`], whatever the market's kind.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Venue(pub VenueView);
 
@@ -106,7 +105,7 @@ impl Feed for Perp {
     }
 }
 
-/// The main market: the host reads its mark, oracle and index itself.
+/// The task's own market: the host reads its mark, oracle and index itself.
 fn own(snapshot: &Snapshot) -> Perp {
     let view = snapshot.venue(VenueId::OWN);
     Perp {

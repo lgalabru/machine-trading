@@ -23,7 +23,7 @@
 //! `pnl = markout + luck + residual` exactly. The residual telescopes to the
 //! final position's distance between the valuation price and fair value, which
 //! is zero when the bot ends flat or the valuation is the fair value. A score
-//! free of luck is `markout + residual`, [`Decomposition::edge`].
+//! free of luck is `markout + residual`, [`Decomposition::edge_usd`].
 //!
 //! The meter reads the fair value, never a later one: it is the value the
 //! scenario *plans* for each step, not a forecast built from the walk's

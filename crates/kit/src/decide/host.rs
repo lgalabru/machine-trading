@@ -2,7 +2,7 @@
 //! the run loop read, converted to exact units venue by venue, and a
 //! sheet converted back to the orders they plan and send.
 //!
-//! The hosts keep their own planner behind the sheet: it cuts nothing a
+//! The hosts keep their own planner behind the intents: it cuts nothing a
 //! sheet sends (every line is already within its venue's cap), so it is a
 //! second check, as the mandate's audit is a third.
 
@@ -33,7 +33,7 @@ struct EdgeVenue {
 }
 
 /// The host's names for what a step's market numbers: the requests for
-/// quotes and the liquidity positions, which the sheet names by place.
+/// quotes and the liquidity positions, which the intents names by place.
 #[derive(Default)]
 pub(crate) struct Names {
     /// Each request's id and the venue it came from, as the host names them.
@@ -135,7 +135,7 @@ impl Edge {
         Ok((Edge { venues }, exact))
     }
 
-    /// The market in exact units, and the names the sheet's lines refer to:
+    /// The market in exact units, and the names the intents' lines refer to:
     /// [`Edge::fill`] into a new snapshot, for tests and the last step.
     pub(crate) fn market(&self, market: &crate::Market) -> Result<(Snapshot, Names), EdgeError> {
         let mut exact = Snapshot::default();
@@ -698,7 +698,7 @@ fn limits(scale: &Scale, cap: f64, drawdown_max: f64) -> Result<Limits, EdgeErro
 
 /// A cap in lots, rounded down: an unbounded one (a wildcard allowance's
 /// `max_position`), or one past what lots can count, is [`Size::MAX`],
-/// which no sum of a sheet's lines reaches.
+/// which no sum of a step's intents' lines reaches.
 fn cap_lots(scale: &Scale, cap: f64) -> Result<Size, EdgeError> {
     match scale.lots(cap, Rounding::Down) {
         Err(EdgeError::NotFinite | EdgeError::OutOfRange) if cap > 0.0 => Ok(Size::MAX),

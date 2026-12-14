@@ -1,10 +1,11 @@
-//! What a decision reads: the session once, and the market at every step.
+//! What a strategy is given: the session once, in `start`, and the step's
+//! [`Now`] at every step.
 //!
-//! [`Snapshot`] is small `Copy` values in exact units with fixed capacities,
-//! so a step is a pure function of plain data and a proof can range over
-//! it. [`Session`] is read once, by `init`, and carries the names and text
-//! a strategy resolves there into the indices its state keeps
-//! ([`Session::venue`]).
+//! [`Session`] carries the names and text a strategy resolves in `start`
+//! into the typed ids its state keeps ([`Session::perp`], [`Session::pool`],
+//! …). [`Snapshot`], the market a step is converted from, is `Copy` values
+//! in exact units with fixed capacities, so a step is a pure function of
+//! plain data and a proof can range over it.
 
 use super::{
     edge::Scale,
@@ -42,11 +43,13 @@ pub const RFQS_MAX: usize = 8;
 pub const PENDING_MAX: usize = 16;
 
 /// The most order statuses a step reports: one per line and raw
-/// transaction of the previous sheet.
+/// transaction of the previous step's intents.
 pub const SENDS_MAX: usize = super::sheet::LINES_MAX + super::raw::RAW_MAX;
 
-/// A venue of the session: its place in [`Session::venues`]. The session's
-/// own market is [`VenueId::OWN`].
+/// A venue of the session: its place in [`Session::venues`]. Placing
+/// intents takes a typed id instead ([`PerpId`], [`BookId`], [`PoolId`],
+/// [`ReserveId`]); a plain one is what [`Venue`](super::Venue) and
+/// [`Tape`](super::Tape) watch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VenueId(u8);
 
@@ -163,7 +166,7 @@ pub struct Snapshot {
     pub tape: Window<Trade, TAPE_MAX>,
     /// The strategy's own trades since the previous step.
     pub fills: Window<Fill, FILLS_MAX>,
-    /// What became of every order the previous sheet planned.
+    /// What became of every order the previous step's intents planned.
     pub sends: Window<SendStatus, SENDS_MAX>,
     /// Requests for quotes open now.
     pub rfqs: Window<Rfq, RFQS_MAX>,
@@ -490,7 +493,7 @@ pub struct Fill {
     pub role: Role,
 }
 
-/// A request for a quote, which [`Intents::respond`](super::Intents::respond)
+/// A request for a quote, which [`Intents::on`](super::Intents::on)
 /// answers by its id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rfq {
@@ -519,7 +522,7 @@ pub const REASON_BYTES_MAX: usize = 96;
 /// A send's reason, as text.
 pub type Reason = super::raw::Bytes<REASON_BYTES_MAX>;
 
-/// What became of an order the previous sheet planned.
+/// What became of an order the previous step's intents planned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SendStatus {
     /// The step that planned it.
@@ -539,7 +542,7 @@ pub struct SendStatus {
     pub tip: Option<u64>,
 }
 
-/// Where an order came from: a line of the sheet, or a raw transaction.
+/// Where an order came from: a line of the intents, or a raw transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendSource {
     Line(u8),

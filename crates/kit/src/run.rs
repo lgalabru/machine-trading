@@ -1,5 +1,6 @@
-//! A [`Strategy`] as a process bot: [`run`] answers the grader's turn
-//! protocol, reads the market, calls the strategy and sends its sheet.
+//! A [`Strategy`](crate::Strategy) as a process bot: [`run`] answers the
+//! grader's turn protocol, reads the market, steps the strategy and sends
+//! its intents.
 //!
 //! A component (feature `component`) doesn't need this: the grader calls it
 //! directly. A process is for practice on a laptop, `mtx bot practice`, and

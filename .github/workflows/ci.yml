@@ -213,6 +213,10 @@ jobs:
         run: |
           cargo clippy -p mtx-kit --all-features --all-targets -- -D warnings
           cargo test -p mtx-kit --all-features
+      - name: mtx-kit's documentation
+        # A strategy's author, and an agent in the task image, reads the
+        # kit's docs: a link to an item renamed or removed fails here.
+        run: RUSTDOCFLAGS="-D warnings" cargo doc -p mtx-kit --no-deps --all-features
       - name: mtx-kit, chain without a runner
         run: just kit-chain-check
       - name: Shared risk admission and recovery

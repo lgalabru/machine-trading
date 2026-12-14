@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{Side, TxOptions};
 
-/// The most lines on a sheet: a quote is three, an atomic route up to
+/// The most lines in a step's intents: a quote is three, an atomic route up to
 /// [`ATOMIC_LINES_MAX`], and a step on several venues a few of each.
 pub const LINES_MAX: usize = 32;
 
@@ -40,7 +40,7 @@ pub const ATOMIC_LINES_MAX: usize = 8;
 /// [`Scale::POOL`]: super::Scale::POOL
 pub const QUOTE_ATOMS_TO_LOTS_AT_ONE_TICK: u128 = 1_000_000_000;
 
-/// One line of the sheet: an order on a venue, as it will be sent.
+/// One line of the intents: an order on a venue, as it will be sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Line {
     pub venue: VenueId,
@@ -170,7 +170,7 @@ pub enum TimeInForce {
     Ioc,
 }
 
-/// How [`Draft::target`] trades toward a position.
+/// How [`OnBook::target_with`] trades toward a position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Pace {
@@ -202,10 +202,10 @@ impl Default for Pace {
     }
 }
 
-/// Why a line wasn't added. Nothing was added to the sheet.
+/// Why a line wasn't added. Nothing was added to the intents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
-    /// The sheet already holds [`LINES_MAX`] lines (or raw transactions).
+    /// The intents already hold [`LINES_MAX`] lines (or raw transactions).
     Full,
     /// The cap (or, for a reduce-only line, flat) leaves no room.
     NoRoom,
@@ -239,7 +239,7 @@ impl std::fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// What a line came to: what will be sent (a size, or nothing to size), or
-/// why nothing was. A refusal is also recorded on the sheet, and the host logs
+/// why nothing was. A refusal is also recorded in the intents, and the host logs
 /// it, so a strategy can ignore the value; [`Placed::checked`] gives it back
 /// as a `Result` for one that wants to act on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,7 +275,7 @@ impl Placed<Size> {
     }
 }
 
-/// A line the sheet refused, and where: what the host logs.
+/// A line the intents refused, and where: what the host logs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attempt {
     pub venue: VenueId,
@@ -306,8 +306,8 @@ impl GroupEnd for Result<(), Refusal> {
     }
 }
 
-/// The step's order sheet. Only the host makes one, for the market the step
-/// reads, so its counts of positions and resting orders are the market's.
+/// A step's intents. Only the host makes them, for the market the step
+/// reads, so their counts of positions and resting orders are the market's.
 #[derive(Debug, Clone, Copy)]
 pub struct Intents {
     lines: [Option<Line>; LINES_MAX],
@@ -329,9 +329,9 @@ pub struct Intents {
     refusals: Window<Attempt, LINES_MAX>,
 }
 
-/// Two sheets are equal when they send the same thing and count the same
+/// Two sets of intents are equal when they send the same thing and count the same
 /// positions: the log of refused lines, which sends nothing, isn't compared.
-/// "A refused line leaves the sheet as it was" means this.
+/// "A refused line leaves the intents as they were" means this.
 impl PartialEq for Intents {
     fn eq(&self, other: &Self) -> bool {
         // Only the lines and raw transactions in use: a reused sheet keeps
@@ -382,7 +382,7 @@ impl Intents {
         intents
     }
 
-    /// Empty the sheet for `market`, in place: what a driver does every
+    /// Empty the intents for `market`, in place: what a driver does every
     /// step instead of building a new one, which would write every line's
     /// and raw transaction's slot again. Lines past those in use are left
     /// as they were and never read.
@@ -441,7 +441,7 @@ impl Intents {
     /// Build an atomic group: every line `build` adds lands in one
     /// transaction, sent with `tx`, or none does. A line that would be cut
     /// is refused, and a refused line, an error from `build`, or a group
-    /// that breaks a rule ([`Refusal::BadGroup`]) leaves the sheet as it was
+    /// that breaks a rule ([`Refusal::BadGroup`]) leaves the intents as they were
     /// before.
     pub fn atomic<E: GroupEnd>(
         &mut self,
@@ -484,7 +484,7 @@ impl Intents {
         }
     }
 
-    /// Send a raw transaction after the sheet's orders.
+    /// Send a raw transaction after the step's orders.
     pub fn raw(&mut self, transaction: RawTransaction) -> Placed<()> {
         let result = if transaction.fresh_signers > super::raw::RAW_FRESH_SIGNERS_MAX
             || self.raws_len == RAW_MAX
@@ -542,7 +542,7 @@ impl Intents {
         self.len == 0 && self.raws_len == 0
     }
 
-    /// A venue's position if every taking order on the sheet fills.
+    /// A venue's position if every taking order in the intents fills.
     pub fn position(&self, venue: impl Into<VenueId>) -> Option<i128> {
         let venue = venue.into();
         Some(self.ledgers.get(venue.index())?.as_ref()?.position)
@@ -1021,13 +1021,13 @@ impl<'a> Draft<'a> {
         self.pass(Intent::Cycle { quote }).map(drop)
     }
 
-    /// A line that moves no position the sheet counts, on a venue it knows.
+    /// A line that moves no position the intents count, on a venue it knows.
     fn pass(self, order: Intent) -> Result<&'a mut Intents, Refusal> {
         self.sheet.ledger(self.venue)?;
         self.add(order)
     }
 
-    /// Add the line: the sheet, for the caller to count it.
+    /// Add the line: the intents, for the caller to count it.
     fn add(self, intent: Intent) -> Result<&'a mut Intents, Refusal> {
         self.sheet.push(Line {
             venue: self.venue,
@@ -1336,7 +1336,7 @@ struct Ledger {
     position: i128,
     bids: i128,
     asks: i128,
-    /// The position before the sheet, and what its taking orders bought and
+    /// The position before the intents, and what its taking orders bought and
     /// sold: what a reduce-only line is measured against.
     start: i128,
     bought: i128,
