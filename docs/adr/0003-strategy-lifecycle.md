@@ -730,8 +730,9 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    input; each hop after the first must fill its whole input
    (`fills_exact_in`), because the next hop's amount is fixed when the
    transaction is built. Each hop but the last carries a minimum output
-   equal to what the next sells, so a hop that falls short refuses there;
-   the last keeps the floor above the input. Measured on fixtures in a
+   and the next sells exactly that minimum, so a hop that falls short
+   refuses there; the last keeps the floor above the input (see Send for
+   how far under its quote a minimum sits). Measured on fixtures in a
    release build, a decision over one WSOL pool and one bridged pool
    searches in 0.84 ms, and over six of each in 4.8 ms. The bridge pools
    join the watch set for as long as the desk runs; a bridge token is never
@@ -756,9 +757,19 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    its quote plus the slack, and the exit's minimum return is that maximum
    + fee + bid + floor, so a pool moved a little since the quote still
    lands at the floor and the chain refuses anything worse. An exact-input
-   entry pays exactly its quote's input, its minimum output is the amount
-   the exit sells, and the exit's minimum return is that input + fee + bid
-   + floor. A three-pool cycle's swaps follow their hops, with no close.
+   entry pays exactly its quote's input and the exit's minimum return is
+   that input + fee + bid + floor; every intermediate hop (the entry of an
+   exact-input pair, the first two of a three-pool cycle) accepts a share
+   below its quote, the same for each, and the next hop sells that
+   minimum. The share is the largest, at most 5%
+   (`cycle::TOLERANCE_PPM_MAX`), that still leaves the last hop half the
+   margin over the floor at quoted prices (`cycle::tolerant`). Until
+   2026-12-14 an intermediate hop's minimum was its whole quote: any trade
+   ahead of the cycle on an entry or middle pool, even a small user swap,
+   failed it for its fee. At quoted prices the share stays behind in the
+   token's account, so the expected return (`return_atoms` in the
+   evidence) is the last hop's quote on the reduced amount. A three-pool
+   cycle's swaps follow their hops, with no close.
    The desk sends v1 transactions (SIMD-0385: up to 4,096 bytes and 64
    accounts, the compute budget in the config); one v1 can't hold is
    compiled as v0 against the round-trip policy's `lookup_tables`, and
@@ -777,12 +788,17 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    plus the overhead, not each kit's worst case: leaders and BAM nodes
    rank by priority per requested unit, and an Orca leg asking for the
    whole 1.4M ceiling divided the bid by several times what it used.
-   Once a route (its pool programs in order) has eight successful cycles,
-   a cycle asks for the most any of its last 32 used plus a quarter, never
-   above that budget nor below 40,000 (`reactive::compute`): the host
-   reports each executed transaction's compute units, and the desk asks
-   about its own cycles under an asker of their own, apart from its
-   triggers'. A failed cycle teaches nothing, having stopped early. A
+   Each swap is then priced by what that venue's swaps used: the host
+   reports how each of the desk's cycles ran, asked under an asker of
+   their own apart from its triggers', with its log, and every top-level
+   swap that succeeded, even in a cycle that failed at a later swap, is a
+   sample of its venue (`outcomes::succeeded_instructions`). Once a venue
+   has eight, a swap there asks for the most of its last 32 plus a
+   quarter; the overhead stays fixed; the total never exceeds the budget
+   above nor falls below 40,000 (`reactive::compute`). A failed swap
+   teaches nothing, having stopped early. Until 2026-12-14 the desk
+   learned per route and only from cycles that succeeded whole, so a desk
+   whose cycles all lost learned nothing. A
    DLMM-then-Raydium cycle asked for 200,000 units on 2026-12-14 and lost
    to a rival bidding four times as much per unit with fewer lamports; the risk authority admits
    its fee as for any round trip, and the leader-aware sender takes it to

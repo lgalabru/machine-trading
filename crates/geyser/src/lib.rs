@@ -357,6 +357,7 @@ impl GeyserPlugin for MtxGeyser {
                 info.signature.as_ref(),
                 meta.status.is_ok(),
                 meta.compute_units_consumed.unwrap_or(0),
+                meta.log_messages.as_deref(),
             );
             if feed.rivals_watched() {
                 // Who wrote a watched send's accounts before it ran: built

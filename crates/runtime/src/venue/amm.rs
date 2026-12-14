@@ -102,7 +102,7 @@ const WRAPPED_SOL_MINT: Pubkey =
 /// The pool programs this module trades. Every lookup by id, venue or
 /// protocol iterates or matches all of them, so a new program can't be
 /// forgotten by one of them (`programs_are_exhaustive_and_distinct`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter, strum::EnumCount)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumIter, strum::EnumCount)]
 pub enum Program {
     MeteoraDammV2,
     Whirlpool,

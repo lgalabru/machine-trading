@@ -344,10 +344,16 @@ impl FeedSender {
     /// The host executed `signature`, using `compute_units`: for the
     /// triggers and cycles reactive desks asked about. Costs one atomic load
     /// when none are asked.
-    pub fn executed(&self, signature: &[u8], succeeded: bool, compute_units: u64) {
+    pub fn executed(
+        &self,
+        signature: &[u8],
+        succeeded: bool,
+        compute_units: u64,
+        logs: Option<&[String]>,
+    ) {
         self.watch
             .outcomes
-            .executed(signature, succeeded, compute_units);
+            .executed(signature, succeeded, compute_units, logs);
     }
 
     /// Whether any send is watched for rivals: the host builds an
