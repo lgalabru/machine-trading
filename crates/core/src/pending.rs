@@ -30,7 +30,7 @@ pub const PENDING_ACCOUNTS_MAX: usize = 16;
 pub const PENDING_FILTER_LABEL_BYTES_MAX: usize = 64;
 
 /// One intent of a transaction not yet executed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pending {
     /// The slot whose shreds carried the transaction.
     pub slot: u64,
@@ -41,7 +41,7 @@ pub struct Pending {
 }
 
 /// What one top-level instruction asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
     Swap(Swap),
     BookOrder(BookOrder),

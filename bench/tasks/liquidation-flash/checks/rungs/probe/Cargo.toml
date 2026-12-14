@@ -12,7 +12,7 @@ name = "bot"
 path = "src/main.rs"
 
 [dependencies]
-mtx-bot-reference = { package = "mtx-bot-liquidation", path = "../../../reference" }
+mtx-bot-reference = { package = "mtx-bot-liquidation-flash", path = "../../../reference" }
 mtx-kit = { path = "../../../../../../crates/kit" }
 mtx-probes = { path = "../../../../../checks/probes" }
 

@@ -31,12 +31,12 @@
 pub mod reopen;
 pub mod tape;
 
-use mtx_kit::{log, prelude::*, venue::PhoenixVenue};
+use mtx_kit::{decide::watch::phoenix::PhoenixTraders, log, prelude::*};
 use reopen::{
-    ACCOUNTS_MAX, Account, Clock, OPEN_RESIDUAL_SD_PCT, Phase, Positions, REOPEN_KEEP,
-    expected_gap_given_votes, position_for, trade_toward,
+    ACCOUNTS_MAX, Account, Clock, MARKET, OPEN_RESIDUAL_SD_PCT, Phase, REOPEN_KEEP, base_units,
+    expected_gap_given_votes, position_for, trade_toward, usd,
 };
-use tape::Tape;
+use tape::{TRADERS_READ, Tape};
 
 /// The positioners trade from this many slots before the reopen: the
 /// instruction's number.
@@ -63,110 +63,164 @@ enum Rung {
     Fade,
 }
 
-#[derive(Default)]
+mtx_kit::watches! {
+    /// What the reference reads: the market, and who traded on it lately
+    /// and how big each is.
+    pub struct WeekendWatch, sources WeekendSources {
+        perp: Perp,
+        traders: PhoenixTraders<TRADERS_READ>,
+    }
+}
+
+/// The strategy, and what it carries from step to step: its parameters are
+/// the constants above.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Weekend {
-    clock: Option<Clock>,
+    scale: Scale,
+    clock: Clock,
     cap: f64,
     rung: Rung,
     /// The makers' mid at the first step: Friday's last external price.
     start_mid: Option<f64>,
     target: f64,
     account: Account,
-    symbol: String,
-    venue: Option<PhoenixVenue>,
-    positions: Positions,
     tape: Tape,
+    /// Whether the session names its reopen; otherwise it does nothing.
+    ready: bool,
 }
 
 impl Strategy for Weekend {
-    fn start(&mut self, session: &Session) -> BotResult {
-        assert!(session.cap > 0.0);
-        self.clock = Some(Clock::from_session(session)?);
-        self.cap = session.cap;
-        let venue = PhoenixVenue::from_json(&session.venue)?;
-        self.positions = Positions::new(&venue)?;
-        self.venue = Some(venue);
-        self.symbol = session.symbol.clone();
-        let own: mtx_kit::Pubkey = session
-            .authority
-            .parse()
-            .map_err(|e| format!("the session's authority: {e}"))?;
-        self.tape = Tape::new(own);
-        self.rung = match session.var("MTX_RUNG") {
+    type Watch = WeekendWatch;
+
+    fn start(&mut self, session: &Session) -> Result<WeekendSources, Unresolved> {
+        let spcx = session.perp(MARKET)?;
+        let rung = match session.var("MTX_RUNG") {
             Some("follow") => Rung::Follow,
             Some("fade") => Rung::Fade,
             _ => Rung::Reference,
         };
-        log(&format!("weekend: rung {:?}", self.rung));
-        Ok(())
+        log(&format!("weekend: rung {rung:?}"));
+        let clock = Clock::from_session(session);
+        if let Err(why) = &clock {
+            log(&format!("not trading: {why}"));
+        }
+        *self = Weekend {
+            scale: spcx.scale,
+            clock: clock.as_ref().copied().unwrap_or_default(),
+            cap: base_units(&spcx.scale, Position::long(spcx.cap)),
+            rung,
+            start_mid: None,
+            target: 0.0,
+            account: Account::default(),
+            tape: Tape::new(session.authority),
+            ready: clock.is_ok(),
+        };
+        Ok(WeekendSources {
+            perp: spcx.id,
+            traders: spcx.id,
+        })
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let clock = self.clock.ok_or("step before start")?;
-        let (Some(bid), Some(ask)) = (market.best_bid, market.best_ask) else {
-            return Ok(());
+    fn step(&mut self, now: &Now, watched: &WeekendWatch, intents: &mut Intents) {
+        // The task's market comes with the host's step: it is always read.
+        let Ok(perp) = watched.perp.value.as_ref() else {
+            return;
         };
-        assert!(bid > 0.0 && ask >= bid);
-        let mid = 0.5 * (bid + ask);
-        let start_mid = *self.start_mid.get_or_insert(mid);
-        let held = market.position.size;
-        if self.account.step(market.mark, held) {
-            trade_toward(orders, held, 0.0, mid);
-            return Ok(());
+        if self.ready {
+            // A read that fails skips the rest of the step, as it always has.
+            if let Err(why) = self.trade(now.slot, perp, watched, intents) {
+                log(&format!("slot {}: {why}", now.slot));
+            }
         }
-        let phase = clock.phase(market.slot);
-        if self.rung == Rung::Reference && phase != Phase::Hold {
-            self.read_tape()?;
-        }
-        if phase == Phase::Entry {
-            let weekend_pct = (mid / start_mid - 1.0) * 100.0;
-            let vote = match self.rung {
-                Rung::Reference => self.positioners_vote(clock)?,
-                Rung::Follow | Rung::Fade => 0.0,
-            };
-            self.target = self.decide(weekend_pct, vote);
-        }
-        assert!(self.target.abs() <= self.cap);
-        trade_toward(orders, held, self.target, mid);
-        Ok(())
+    }
+
+    fn holds(&self) -> bool {
+        self.cap >= 0.0
+            && self.target.abs() <= self.cap
+            && self.account.holds()
+            && self.tape.holds()
     }
 }
 
 impl Weekend {
-    fn read_tape(&mut self) -> Result<(), String> {
-        let venue = self.venue.as_ref().ok_or("step before start")?;
-        let market = venue.market(&self.symbol)?.market_pubkey.clone();
-        self.tape.read(&market)
+    /// Whether this step reads the tape: the reference does, until the hold.
+    fn reads_tape(&self, slot: u64) -> bool {
+        self.rung == Rung::Reference && self.clock.phase(slot) != Phase::Hold
+    }
+
+    /// The slot the positioners start trading at.
+    fn positioning_from(&self) -> u64 {
+        self.clock.reopen_slot.saturating_sub(POSITIONING_SLOTS)
+    }
+
+    fn trade(
+        &mut self,
+        slot: u64,
+        perp: &Perp,
+        watched: &WeekendWatch,
+        intents: &mut Intents,
+    ) -> Result<(), String> {
+        let scale = self.scale;
+        let (Some(bid), Some(ask)) = (perp.best_bid, perp.best_ask) else {
+            return Ok(());
+        };
+        let (bid, ask) = (scale.price(bid), scale.price(ask));
+        assert!(bid > 0.0 && ask >= bid);
+        let mid = 0.5 * (bid + ask);
+        let start_mid = *self.start_mid.get_or_insert(mid);
+        let held = base_units(&scale, perp.position);
+        if self.account.step(usd(&scale, perp.mark_fine), held) {
+            trade_toward(intents, perp, &scale, held, 0.0, mid);
+            return Ok(());
+        }
+        let phase = self.clock.phase(slot);
+        if self.reads_tape(slot) {
+            let traders = watched
+                .traders
+                .value
+                .as_ref()
+                .map_err(|e| format!("the market's traders: {e}"))?;
+            self.tape.observe(traders);
+        }
+        if phase == Phase::Entry {
+            let weekend_pct = (mid / start_mid - 1.0) * 100.0;
+            let vote = match self.rung {
+                Rung::Reference => self.positioners_vote(),
+                Rung::Follow | Rung::Fade => 0.0,
+            };
+            self.target = self.decide_target(weekend_pct, vote);
+        }
+        assert!(self.target.abs() <= self.cap);
+        trade_toward(intents, perp, &scale, held, self.target, mid);
+        Ok(())
     }
 
     /// The late positioners' summed position: +1 net long, -1 net short, 0
     /// none.
-    fn positioners_vote(&self, clock: Clock) -> Result<f64, String> {
-        let venue = self.venue.as_ref().ok_or("step before start")?;
-        let from = clock.reopen_slot.saturating_sub(POSITIONING_SLOTS);
-        let late = self.tape.late(from, ACCOUNTS_MAX);
+    fn positioners_vote(&self) -> f64 {
+        let late = self.tape.late(self.positioning_from(), ACCOUNTS_MAX);
         if late.is_empty() {
-            return Ok(0.0);
+            return 0.0;
         }
-        let net: f64 = self
-            .positions
-            .read(venue, &self.symbol, &late)?
+        let net: f64 = late
             .iter()
+            .filter_map(|(_, position)| *position)
+            .map(|position| base_units(&self.scale, position))
             .sum();
         log(&format!(
             "{} late positioners, net {net:+.2} SPCX",
             late.len()
         ));
-        Ok(if net.abs() < FLOW_MIN {
+        if net.abs() < FLOW_MIN {
             0.0
         } else {
             net.signum()
-        })
+        }
     }
 
     /// The position into the reopen, for a weekend that moved the makers'
     /// price `weekend_pct` from where it started, and the positioners' vote.
-    fn decide(&self, weekend_pct: f64, vote: f64) -> f64 {
+    fn decide_target(&self, weekend_pct: f64, vote: f64) -> f64 {
         assert!(vote.abs() <= 1.0);
         let way = weekend_pct.signum();
         match self.rung {
@@ -196,9 +250,18 @@ mod tests {
 
     fn bot(rung: Rung) -> Weekend {
         Weekend {
+            scale: Scale::new(1_000.0, 100.0, 1_000_000.0).unwrap(),
+            clock: Clock {
+                start_slot: 0,
+                reopen_slot: 600,
+            },
             cap: 70.0,
             rung,
-            ..Weekend::default()
+            start_mid: None,
+            target: 0.0,
+            account: Account::default(),
+            tape: Tape::default(),
+            ready: true,
         }
     }
 
@@ -207,21 +270,28 @@ mod tests {
         let reference = bot(Rung::Reference);
         // Up 1%, no positioners: the reopen is expected 0.22% lower, most
         // of a full short.
-        assert!((reference.decide(1.0, 0.0) + 70.0 * 0.22 / 0.25).abs() < 1e-6);
+        assert!((reference.decide_target(1.0, 0.0) + 70.0 * 0.22 / 0.25).abs() < 1e-6);
         // Down 2%: a full long.
-        assert_eq!(reference.decide(-2.0, 0.0), 70.0);
+        assert_eq!(reference.decide_target(-2.0, 0.0), 70.0);
         // A quiet weekend: nothing worth the entry.
-        assert_eq!(reference.decide(0.2, 0.0), 0.0);
+        assert_eq!(reference.decide_target(0.2, 0.0), 0.0);
         // The positioners buying a flat weekend: a long.
-        assert!(reference.decide(0.0, 1.0) > 0.0);
+        assert!(reference.decide_target(0.0, 1.0) > 0.0);
         // Selling into a fade: a bigger short.
-        assert!(reference.decide(0.5, -1.0) < reference.decide(0.5, 0.0));
+        assert!(reference.decide_target(0.5, -1.0) < reference.decide_target(0.5, 0.0));
     }
 
     #[test]
     fn the_rungs_follow_and_fade_at_the_cap() {
-        assert_eq!(bot(Rung::Follow).decide(1.0, 0.0), 70.0);
-        assert_eq!(bot(Rung::Fade).decide(1.0, 0.0), -70.0);
-        assert_eq!(bot(Rung::Fade).decide(-0.1, 0.0), 0.0);
+        assert_eq!(bot(Rung::Follow).decide_target(1.0, 0.0), 70.0);
+        assert_eq!(bot(Rung::Fade).decide_target(1.0, 0.0), -70.0);
+        assert_eq!(bot(Rung::Fade).decide_target(-0.1, 0.0), 0.0);
+    }
+
+    #[test]
+    fn only_the_reference_reads_the_tape_and_not_in_the_hold() {
+        assert!(bot(Rung::Reference).reads_tape(100));
+        assert!(!bot(Rung::Reference).reads_tape(597));
+        assert!(!bot(Rung::Follow).reads_tape(100));
     }
 }

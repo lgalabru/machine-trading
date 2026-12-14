@@ -11,14 +11,17 @@
 //! It tips half the profit it expects, as a Jito bundle, so a group that
 //! loses the race fails unpaid. Off trigger steps it does nothing. Its log
 //! says what became of every group.
+//!
+//! It names its two pools by their ids in the mandate's universe, and
+//! watches them through the kit's
+//! [`Pools`](mtx_kit::decide::watch::pools::Pools), which reads each pool
+//! and what its exact quote needs, and quotes as the program does.
 
 use mtx_kit::{
-    AmountUnit, Pubkey, log,
+    decide::watch::pools::{Pool, Pools, PoolsSource, Way},
+    log,
     prelude::*,
-    protocols::{orca::whirlpool, raydium::clmm},
-    rpc_accounts,
 };
-use serde_json::Value;
 
 /// The share of the expected profit it tips.
 const TIP_SHARE: f64 = 0.5;
@@ -30,222 +33,61 @@ const MIN_PROFIT_SOL: f64 = 0.005;
 const WALLET_SHARE: f64 = 0.95;
 /// Golden-section steps over the cycle's size.
 const SEARCH_STEPS: u32 = 60;
-/// Tick arrays a Raydium quote may need either way.
-const CLMM_ARRAYS: usize = 16;
+/// The least a cycle puts in, in atoms: 0.001 SOL.
+const SOL_IN_MIN_ATOMS: f64 = 1e6;
 const SOL_ATOMS: f64 = 1e9;
 const USDC_ATOMS: f64 = 1e6;
-const CLOCK: &str = "SysvarC1ock11111111111111111111111111111111";
+/// The pools' units (`Scale::POOL`): a billionth of a token per atom of
+/// the sheet, so a USDC atom (a millionth) is a thousand of them.
+const SHEET_ATOMS_PER_USDC_ATOM: u64 = 1_000;
+/// The pools' ticks: a billionth of a USDC a SOL.
+const TICKS_PER_USDC: f64 = 1e9;
 
-/// One pool as read on a step: what a quote through it needs.
-enum Pool {
-    Whirlpool {
-        address: Pubkey,
-        pool: Box<whirlpool::Whirlpool>,
-        arrays: Vec<whirlpool::TickArray>,
-        timestamp_s: u64,
-    },
-    Raydium {
-        address: Pubkey,
-        pool: Box<clmm::Pool>,
-        config: clmm::AmmConfig,
-        // Boxed: its bitmaps are kilobytes, the rest of the state isn't.
-        extension: Option<Box<clmm::BitmapExtension>>,
-        arrays: Vec<clmm::TickArray>,
-        timestamp_s: u64,
-    },
+/// A cycle: `sol_in` atoms sold into pool `high`, the `usdc` atoms it gives
+/// spent on pool `low`, which gives `sol_out` atoms back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cycle {
+    pub high: usize,
+    pub low: usize,
+    pub sol_in: u64,
+    pub usdc: u64,
+    pub sol_out: u64,
 }
 
-impl Pool {
-    fn sqrt_price_x64(&self) -> u128 {
-        match self {
-            Pool::Whirlpool { pool, .. } => pool.sqrt_price_x64,
-            Pool::Raydium { pool, .. } => pool.sqrt_price_x64,
-        }
-    }
-
-    /// USDC a SOL, before fees: SOL has 9 decimals and USDC 6.
-    fn mid(&self) -> f64 {
-        (self.sqrt_price_x64() as f64 / 2f64.powi(64)).powi(2) * 1e3
-    }
-
-    /// Atoms out for `amount` atoms in: SOL in (`sells`) or USDC in.
-    fn out(&self, sells: bool, amount: u64) -> Option<u64> {
-        match self {
-            Pool::Whirlpool {
-                address,
-                pool,
-                arrays,
-                timestamp_s,
-            } => {
-                let request = whirlpool::SwapRequest {
-                    direction: match sells {
-                        true => whirlpool::SwapDirection::AToB,
-                        false => whirlpool::SwapDirection::BToA,
-                    },
-                    mode: whirlpool::SwapMode::ExactIn,
-                    amount,
-                    sqrt_price_limit_x64: 0,
-                    timestamp_s: *timestamp_s,
-                };
-                let quote = whirlpool::quote(address, pool, arrays, None, &request).ok()?;
-                (quote.amount_in == amount).then_some(quote.amount_out)
-            }
-            Pool::Raydium {
-                address,
-                pool,
-                config,
-                extension,
-                arrays,
-                timestamp_s,
-            } => {
-                let request = clmm::SwapRequest {
-                    direction: match sells {
-                        true => clmm::SwapDirection::ZeroForOne,
-                        false => clmm::SwapDirection::OneForZero,
-                    },
-                    mode: clmm::SwapMode::ExactIn,
-                    amount,
-                    sqrt_price_limit_x64: 0,
-                    block_timestamp_s: *timestamp_s,
-                };
-                let quote = clmm::quote(
-                    address,
-                    pool,
-                    config,
-                    arrays,
-                    extension.as_deref(),
-                    &request,
-                )
-                .ok()?;
-                (quote.amount_in == amount).then_some(quote.amount_out)
-            }
-        }
+impl Cycle {
+    /// What it makes before tips and fees, in SOL.
+    pub fn profit_sol(&self) -> f64 {
+        (self.sol_out as f64 - self.sol_in as f64) / SOL_ATOMS
     }
 }
 
-fn key(text: &str) -> Option<Pubkey> {
-    text.parse().ok()
-}
-
-fn read(keys: &[Pubkey]) -> Option<Vec<Option<Vec<u8>>>> {
-    let texts: Vec<String> = keys.iter().map(ToString::to_string).collect();
-    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-    rpc_accounts(&refs).ok()
-}
-
-fn timestamp_s() -> Option<u64> {
-    let data = read(&[key(CLOCK)?])?.pop()??;
-    let seconds = i64::from_le_bytes(data.get(32..40)?.try_into().ok()?);
-    u64::try_from(seconds).ok()
-}
-
-fn read_whirlpool(address: Pubkey, timestamp_s: u64) -> Option<Pool> {
-    let data = read(&[address])?.pop()??;
-    let pool = whirlpool::Whirlpool::decode(&data).ok()?;
-    let mut found: Vec<(i32, Pubkey)> = Vec::new();
-    for direction in [
-        whirlpool::SwapDirection::AToB,
-        whirlpool::SwapDirection::BToA,
-    ] {
-        for array in whirlpool::tick_array_addresses(&address, &pool, direction) {
-            if !found.contains(&array) {
-                found.push(array);
-            }
-        }
-    }
-    let keys: Vec<Pubkey> = found.iter().map(|(_, k)| *k).collect();
-    let accounts = read(&keys)?;
-    let mut arrays = Vec::with_capacity(found.len());
-    for ((start, _), account) in found.iter().zip(accounts) {
-        arrays.push(match account {
-            Some(data) => whirlpool::TickArray::decode(&data).ok()?,
-            None => whirlpool::TickArray::uninitialized(address, *start),
-        });
-    }
-    Some(Pool::Whirlpool {
-        address,
-        pool: Box::new(pool),
-        arrays,
-        timestamp_s,
-    })
-}
-
-fn read_raydium(address: Pubkey, timestamp_s: u64) -> Option<Pool> {
-    let data = read(&[address])?.pop()??;
-    let pool = clmm::Pool::decode(&data).ok()?;
-    let extension_key = clmm::ix::bitmap_extension_address(&address);
-    let mut found = read(&[pool.amm_config, extension_key])?;
-    let extension = match found.pop()? {
-        Some(data) => Some(Box::new(clmm::BitmapExtension::decode(&data).ok()?)),
-        None => None,
-    };
-    let config = clmm::AmmConfig::decode(&found.pop()??).ok()?;
-    let mut starts: Vec<i32> = Vec::new();
-    for direction in [
-        clmm::SwapDirection::ZeroForOne,
-        clmm::SwapDirection::OneForZero,
-    ] {
-        let arrays =
-            clmm::tick_arrays_in_direction(&pool, extension.as_deref(), direction, CLMM_ARRAYS)
-                .ok()?;
-        for start in arrays {
-            if !starts.contains(&start) {
-                starts.push(start);
-            }
-        }
-    }
-    let keys: Vec<Pubkey> = starts
-        .iter()
-        .map(|s| clmm::ix::tick_array_address(&address, *s))
-        .collect();
-    let arrays = read(&keys)?
-        .into_iter()
-        .flatten()
-        .map(|data| clmm::TickArray::decode(&data).ok())
-        .collect::<Option<Vec<_>>>()?;
-    Some(Pool::Raydium {
-        address,
-        pool: Box::new(pool),
-        config,
-        extension,
-        arrays,
-        timestamp_s,
-    })
-}
-
-/// A cycle: SOL sold into `high`, USDC it gives, SOL bought back on `low`.
-struct Cycle {
-    high: usize,
-    low: usize,
-    sol_in: u64,
-    usdc: u64,
-    sol_out: u64,
-}
-
-/// The cycle of at most `max_in` atoms that profits most, by golden-section
-/// search: profit is concave in the size, as each pool's price moves
-/// against the cycle while it trades.
-fn best(pools: &[Pool; 2], max_in: u64) -> Option<Cycle> {
+/// The cycle of `sol_in` atoms through `pools`, from the dearer pool to the
+/// cheaper.
+pub fn cycle_of(pools: &[&Pool; 2], sol_in: u64) -> Option<Cycle> {
     let (high, low) = match pools[0].mid() >= pools[1].mid() {
         true => (0, 1),
         false => (1, 0),
     };
-    let cycle = |sol_in: u64| -> Option<Cycle> {
-        let usdc = pools[high].out(true, sol_in)?;
-        let sol_out = pools[low].out(false, usdc)?;
-        Some(Cycle {
-            high,
-            low,
-            sol_in,
-            usdc,
-            sol_out,
-        })
-    };
+    let usdc = pools[high].quote_exact_in(Way::BaseIn, sol_in)?;
+    let sol_out = pools[low].quote_exact_in(Way::QuoteIn, usdc)?;
+    Some(Cycle {
+        high,
+        low,
+        sol_in,
+        usdc,
+        sol_out,
+    })
+}
+
+/// The cycle of at most `max_in` atoms that profits most, by golden-section
+/// search: profit is concave in the size, as each pool's price moves
+/// against the cycle while it trades. `None` when no size profits.
+pub fn best(pools: &[&Pool; 2], max_in: u64) -> Option<Cycle> {
     let profit = |sol_in: u64| {
-        cycle(sol_in).map_or(i128::MIN, |c| i128::from(c.sol_out) - i128::from(c.sol_in))
+        cycle_of(pools, sol_in).map_or(i128::MIN, |c| i128::from(c.sol_out) - i128::from(c.sol_in))
     };
     let ratio = (5f64.sqrt() - 1.0) / 2.0;
-    let (mut lo, mut hi) = (SOL_ATOMS / 1_000.0, max_in as f64);
+    let (mut lo, mut hi) = (SOL_IN_MIN_ATOMS, max_in as f64);
     if hi <= lo {
         return None;
     }
@@ -258,144 +100,205 @@ fn best(pools: &[Pool; 2], max_in: u64) -> Option<Cycle> {
             lo = a;
         }
     }
-    cycle(((lo + hi) / 2.0) as u64).filter(|c| c.sol_out > c.sol_in)
+    cycle_of(pools, ((lo + hi) / 2.0) as u64).filter(|c| c.sol_out > c.sol_in)
 }
 
-#[derive(Default)]
-struct Probe {
-    /// Each pool's id as the session names it, its address, and whether
-    /// it is a Whirlpool.
-    pools: Vec<(String, Pubkey, bool)>,
-    group: u32,
-}
-
-impl Probe {
-    fn read_pools(&self) -> Option<[Pool; 2]> {
-        let now = timestamp_s()?;
-        let mut read: Vec<Pool> = Vec::with_capacity(2);
-        for (_, address, whirl) in &self.pools {
-            read.push(match whirl {
-                true => read_whirlpool(*address, now)?,
-                false => read_raydium(*address, now)?,
-            });
-        }
-        read.try_into().ok()
+mtx_kit::watches! {
+    /// What a step reads: both pools, ready to quote, and the wrapped SOL
+    /// the probe holds.
+    pub struct Watched, sources WatchedSources {
+        pools: Pools,
+        sol: Holdings,
     }
 }
+
+/// The session's two pools, by id, and the SOL mint they trade.
+#[derive(Debug, Clone, Copy)]
+pub struct Keys {
+    pub venues: [PoolId; 2],
+    pub sol: Address,
+}
+
+/// The probe: its keys, once it has started.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Probe {
+    keys: Option<Keys>,
+}
+
+/// The pools it cycles through, by their ids in the mandate's universe:
+/// Orca's Whirlpool and Raydium's CLMM pool, both SOL/USDC.
+const POOLS: [&str; 2] = [
+    "orca:amm:Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+    "raydium:amm:3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+];
+/// Wrapped SOL's mint: the pools' base.
+const SOL_MINT: &str = "So11111111111111111111111111111111111111112";
 
 impl Strategy for Probe {
-    fn start(&mut self, session: &Session) -> BotResult {
-        let venue: Value = serde_json::from_str(&session.venue).map_err(|e| e.to_string())?;
-        for p in venue["pools"].as_array().into_iter().flatten() {
-            let text = |name: &str| p[name].as_str().unwrap_or_default().to_string();
-            let address = key(&text("address")).ok_or("a pool's address")?;
-            let whirl = text("program") == whirlpool::PROGRAM_ID.to_string();
-            self.pools.push((text("id"), address, whirl));
+    type Watch = Watched;
+
+    /// Its two pools, by name, and the SOL it holds. A session without
+    /// either pool is refused before its first step.
+    fn start(&mut self, session: &Session) -> Result<WatchedSources, Unresolved> {
+        let keys = Keys {
+            venues: [session.pool(POOLS[0])?.id, session.pool(POOLS[1])?.id],
+            sol: Address::from_base58(SOL_MINT).expect("SOL's mint"),
+        };
+        log(&format!("pools {}", POOLS.join(", ")));
+        let mut pools = PoolsSource::default();
+        for (index, venue) in keys.venues.iter().enumerate() {
+            pools
+                .set(index, Some(*venue))
+                .expect("two places, within the watch's twelve");
         }
-        if self.pools.len() != 2 {
-            return Err(format!("two pools to cycle through, not {}", self.pools.len()).into());
-        }
-        log(&format!(
-            "pools {}, lookup table {}",
-            self.pools
-                .iter()
-                .map(|(id, ..)| id.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
-            venue["lookup_table"]
-        ));
-        Ok(())
+        self.keys = Some(keys);
+        Ok(WatchedSources {
+            pools,
+            sol: HoldingsSource {
+                owner: None,
+                mint: keys.sol,
+            },
+        })
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        for send in &market.sends {
-            log(&format!(
-                "step {} sent: {:?} at {}: {:?} slot {:?} fee {:?} tip {:?}",
-                send.step, send.order, send.venue, send.state, send.slot, send.fee, send.tip
-            ));
+    fn step(&mut self, now: &Now, watched: &Watched, intents: &mut Intents) {
+        if let Some(keys) = &self.keys {
+            step(keys, now, watched, intents);
         }
-        let Some(trigger) = &market.trigger else {
-            return Ok(());
-        };
-        let Some(pools) = self.read_pools() else {
-            log(&format!("step {}: couldn't read the pools", market.k));
-            return Ok(());
-        };
-        let held = market.position.size;
-        let max_in = (held * WALLET_SHARE * SOL_ATOMS) as u64;
-        let gap_bps = (pools[0].mid().max(pools[1].mid()) / pools[0].mid().min(pools[1].mid())
-            - 1.0)
-            * 10_000.0;
-        let Some(cycle) = best(&pools, max_in) else {
-            log(&format!(
-                "step {}: trigger {} ({:?} {} SOL on {}), gap {gap_bps:.1} bp: no cycle pays",
-                market.k, trigger.signature, trigger.side, trigger.base, trigger.market
-            ));
-            return Ok(());
-        };
-        let profit = (cycle.sol_out - cycle.sol_in) as f64 / SOL_ATOMS;
-        if profit < MIN_PROFIT_SOL {
-            log(&format!(
-                "step {}: gap {gap_bps:.1} bp, best cycle {profit:.5} SOL: too small",
-                market.k
-            ));
-            return Ok(());
-        }
-        let tip_sol = profit * TIP_SHARE;
-        let (sol, usdc) = (
-            cycle.sol_in as f64 / SOL_ATOMS,
-            cycle.usdc as f64 / USDC_ATOMS,
-        );
-        // The sale gives exactly the USDC the buy spends, for at most the
-        // SOL quoted (mandate v0.3.0 allows $5 of USDC after any
-        // transaction: a better price sells less SOL rather than leaving
-        // USDC behind); the buy must give back the SOL sold, the tip and the
-        // fees.
-        let sell_limit = usdc * (1.0 - 1e-9) / sol;
-        let buy_limit = usdc / (sol + tip_sol + FEE_SOL);
-        log(&format!(
-            "step {} (slot {}): trigger {} ({:?} {} SOL on {} at slot {}), gap {gap_bps:.1} bp: cycle {sol:.4} SOL -> {usdc:.2} USDC -> {:.4} SOL on {} then {}, profit {profit:.5} SOL, tip {tip_sol:.5}",
-            market.k,
-            market.slot,
-            trigger.signature,
-            trigger.side,
-            trigger.base,
-            trigger.market,
-            trigger.slot,
-            cycle.sol_out as f64 / SOL_ATOMS,
-            self.pools[cycle.high].0,
-            self.pools[cycle.low].0,
-        ));
-        self.group += 1;
-        let options = TxOptions {
-            tip: Some((tip_sol * SOL_ATOMS) as u64),
-            atomic: Some(self.group),
-            ..TxOptions::default()
-        };
-        orders
-            .swap(Side::Ask, usdc, AmountUnit::Quote, sell_limit)
-            .at(&self.pools[cycle.high].0)
-            .tx(options);
-        // Built with `split` (`just backrun-smoke`'s check of mandate
-        // v0.3.0's rule 11), the buy goes as a transaction of its own in
-        // the same step: between the two the wallet holds the sale's USDC,
-        // and the rule breaks.
-        let buy_options = match cfg!(feature = "split") {
-            true => TxOptions {
-                tip: Some((tip_sol * SOL_ATOMS) as u64),
-                ..TxOptions::default()
-            },
-            false => TxOptions {
-                atomic: Some(self.group),
-                ..TxOptions::default()
-            },
-        };
-        orders
-            .swap(Side::Bid, usdc, AmountUnit::Quote, buy_limit)
-            .at(&self.pools[cycle.low].0)
-            .tx(buy_options);
-        Ok(())
     }
+
+    fn holds(&self) -> bool {
+        self.keys
+            .is_none_or(|keys| keys.venues[0] != keys.venues[1])
+    }
+}
+
+/// Both pools as read this step; `None` when either can't be.
+fn read_pools(watched: &Watched) -> Option<[&Pool; 2]> {
+    let pools = watched.pools.value.as_ref().ok()?;
+    let first = pools.get(0)?.as_ref().ok()?;
+    let second = pools.get(1)?.as_ref().ok()?;
+    Some([first, second])
+}
+
+/// On a trigger step, the best cycle, tipped half its profit, as one
+/// atomic group; nothing on any other step.
+fn step(keys: &Keys, now: &Now, watched: &Watched, intents: &mut Intents) {
+    for send in now.sends.iter() {
+        log(&format!(
+            "step {} sent: {:?} at {:?}: {:?} slot {:?} fee {:?} tip {:?}",
+            send.step, send.source, send.venue, send.state, send.slot, send.fee, send.tip
+        ));
+    }
+    let Some(trigger) = &now.trigger else {
+        return;
+    };
+    let k = now.step;
+    let Some(pools) = read_pools(watched) else {
+        log(&format!("step {k}: couldn't read the pools"));
+        return;
+    };
+    // The wallet's wrapped SOL, in lamports, as the grader counts it: over
+    // all its token accounts. Unread, it has none to put in.
+    let held = watched.sol.value.map_or(0, |held| held.amount.get()) as f64 / SOL_ATOMS;
+    let max_in = (held * WALLET_SHARE * SOL_ATOMS) as u64;
+    let gap_bps =
+        (pools[0].mid().max(pools[1].mid()) / pools[0].mid().min(pools[1].mid()) - 1.0) * 10_000.0;
+    let traded = format!(
+        "trigger at slot {} ({:?} {} lots on {:?})",
+        trigger.slot,
+        trigger.side,
+        trigger.size.get(),
+        trigger.venue
+    );
+    let Some(cycle) = best(&pools, max_in) else {
+        log(&format!(
+            "step {k}: {traded}, gap {gap_bps:.1} bp: no cycle pays"
+        ));
+        return;
+    };
+    let profit = (cycle.sol_out - cycle.sol_in) as f64 / SOL_ATOMS;
+    if profit < MIN_PROFIT_SOL {
+        log(&format!(
+            "step {k}: gap {gap_bps:.1} bp, best cycle {profit:.5} SOL: too small"
+        ));
+        return;
+    }
+    let tip_sol = profit * TIP_SHARE;
+    let (sol, usdc) = (
+        cycle.sol_in as f64 / SOL_ATOMS,
+        cycle.usdc as f64 / USDC_ATOMS,
+    );
+    log(&format!(
+        "step {k} (slot {}): {traded}, gap {gap_bps:.1} bp: cycle {sol:.4} SOL -> {usdc:.2} USDC -> {:.4} SOL on pool {} then {}, profit {profit:.5} SOL, tip {tip_sol:.5}",
+        now.slot,
+        cycle.sol_out as f64 / SOL_ATOMS,
+        cycle.high,
+        cycle.low,
+    ));
+    if let Err(refusal) = send(keys, cycle, tip_sol, intents) {
+        log(&format!(
+            "step {k}: the intents refused the cycle: {refusal}"
+        ));
+    }
+}
+
+/// The cycle's two swaps. The sale gives exactly the USDC the buy spends,
+/// for at most the SOL quoted (mandate v0.3.0 allows $5 of USDC after any
+/// transaction: a better price sells less SOL rather than leaving USDC
+/// behind); the buy must give back the SOL sold, the tip and the fees.
+/// Limits round looser by under a tick (a billionth of a USDC).
+///
+/// Built with `split` (`just backrun-smoke`'s check of mandate v0.3.0's
+/// rule 11), the buy goes as a transaction of its own in the same step:
+/// between the two the wallet holds the sale's USDC, and the rule breaks.
+fn send(keys: &Keys, cycle: Cycle, tip_sol: f64, intents: &mut Intents) -> Result<(), Refusal> {
+    let (sol, usdc) = (
+        cycle.sol_in as f64 / SOL_ATOMS,
+        cycle.usdc as f64 / USDC_ATOMS,
+    );
+    let sell_limit = usdc * (1.0 - 1e-9) / sol;
+    let buy_limit = usdc / (sol + tip_sol + FEE_SOL);
+    let sell_price =
+        Price::new((sell_limit * TICKS_PER_USDC).floor() as u64).map_err(|_| Refusal::ZeroPrice)?;
+    let buy_price =
+        Price::new((buy_limit * TICKS_PER_USDC).ceil() as u64).map_err(|_| Refusal::ZeroPrice)?;
+    let atoms = cycle
+        .usdc
+        .checked_mul(SHEET_ATOMS_PER_USDC_ATOM)
+        .and_then(|atoms| Money::new(atoms).ok())
+        .ok_or(Refusal::Full)?;
+    let tx = TxOptions {
+        tip: Some((tip_sol * SOL_ATOMS) as u64),
+        ..TxOptions::default()
+    };
+    let (high, low) = (keys.venues[cycle.high], keys.venues[cycle.low]);
+    if cfg!(feature = "split") {
+        intents
+            .atomic(Some(tx), |route| {
+                route
+                    .on(high)
+                    .swap(Side::Ask, SwapAmount::Quote(atoms), sell_price);
+            })
+            .checked()?;
+        return intents
+            .on(low)
+            .tx(tx)
+            .swap(Side::Bid, SwapAmount::Quote(atoms), buy_price)
+            .checked()
+            .map(drop);
+    }
+    // A refused swap refuses the group: both land, or neither is sent.
+    intents
+        .atomic(Some(tx), |route| {
+            route
+                .on(high)
+                .swap(Side::Ask, SwapAmount::Quote(atoms), sell_price);
+            route
+                .on(low)
+                .swap(Side::Bid, SwapAmount::Quote(atoms), buy_price);
+        })
+        .checked()
 }
 
 mtx_kit::export!(Probe);

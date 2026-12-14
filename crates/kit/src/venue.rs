@@ -260,7 +260,7 @@ pub fn perp_position_live(
     global_trader_index: &[&[u8]],
     active_trader_buffer: &[&[u8]],
 ) -> Result<Option<crate::Position>, String> {
-    let traders = Traders::decode(global_trader_index, active_trader_buffer)?;
+    let traders = ActiveTraders::decode(global_trader_index, active_trader_buffer)?;
     Ok(traders.position(trader, market.asset_id).map(|position| {
         position_of(
             market,
@@ -366,7 +366,8 @@ pub fn perp_top_levels(
     accounts: &PerpBookAccounts<'_>,
     current_slot: u64,
 ) -> Result<TopLevels, String> {
-    let traders = Traders::decode(accounts.global_trader_index, accounts.active_trader_buffer)?;
+    let traders =
+        ActiveTraders::decode(accounts.global_trader_index, accounts.active_trader_buffer)?;
     top_of_book(venue, symbol, accounts, current_slot, &traders)
 }
 
@@ -380,7 +381,8 @@ pub fn perp_top_and_position(
     current_slot: u64,
 ) -> Result<(TopOfBook, Option<crate::Position>), String> {
     let market = venue.market(symbol)?;
-    let traders = Traders::decode(accounts.global_trader_index, accounts.active_trader_buffer)?;
+    let traders =
+        ActiveTraders::decode(accounts.global_trader_index, accounts.active_trader_buffer)?;
     let top = top_of_book(venue, symbol, accounts, current_slot, &traders)?.top();
     let position = traders.position(trader, market.asset_id).map(|position| {
         position_of(
@@ -397,7 +399,7 @@ fn top_of_book(
     symbol: &str,
     accounts: &PerpBookAccounts<'_>,
     current_slot: u64,
-    traders: &Traders<'_>,
+    traders: &ActiveTraders<'_>,
 ) -> Result<TopLevels, String> {
     use phoenix_rise::accounts::{orderbook::Orderbook, spline_collection::SplineCollection};
     type Stream = Box<dyn Iterator<Item = (u64, u64)>>;
@@ -505,7 +507,8 @@ pub fn perp_top_of_book_profile(
     let marks = Marks::decode(venue, accounts.perp_asset_map)?;
     stages.push(("marks", us(t)));
     let t = std::time::Instant::now();
-    let traders = Traders::decode(accounts.global_trader_index, accounts.active_trader_buffer)?;
+    let traders =
+        ActiveTraders::decode(accounts.global_trader_index, accounts.active_trader_buffer)?;
     stages.push(("traders", us(t)));
     let t = std::time::Instant::now();
     let splines = SplineCollection::try_from_account_bytes(accounts.spline_collection)
@@ -696,7 +699,8 @@ fn add_splines(
     current_slot: u64,
 ) -> Result<(), String> {
     use phoenix_rise::accounts::spline_collection::SplineCollection;
-    let traders = Traders::decode(accounts.global_trader_index, accounts.active_trader_buffer)?;
+    let traders =
+        ActiveTraders::decode(accounts.global_trader_index, accounts.active_trader_buffer)?;
     let splines = SplineCollection::try_from_account_bytes(accounts.spline_collection)
         .map_err(|e| format!("the spline collection: {e}"))?;
     for spline in splines.splines() {
@@ -717,7 +721,7 @@ fn spline_capacity(
     spline: &phoenix_rise::accounts::spline_collection::Spline,
     market: &ExchangeMarketConfig,
     marks: &Marks<'_>,
-    traders: &Traders<'_>,
+    traders: &ActiveTraders<'_>,
 ) -> (u64, u64) {
     let trader = Pubkey::new_from_array(spline.trader());
     let position_lots = traders
@@ -793,9 +797,11 @@ fn add_spline(
     }
 }
 
-/// The active traders: who is where in the global trader index, and their
-/// live positions in the active trader buffer.
-struct Traders<'a> {
+/// Phoenix's active traders: who is where in the global trader index, and
+/// their live positions in the active trader buffer, as the matching engine
+/// holds them. The one decoder of both accounts: the book's makers and the
+/// `PhoenixTraders` watch read through it.
+pub struct ActiveTraders<'a> {
     index: phoenix_rise::accounts::global_trader_index::GlobalTraderIndex<'a>,
     buffer: phoenix_rise::accounts::active_trader_buffer::ActiveTraderBuffer<'a>,
     /// Every trader's positions, by node, read in one pass the first time a
@@ -812,8 +818,10 @@ struct Held {
     quote_lots: i64,
 }
 
-impl<'a> Traders<'a> {
-    fn decode(
+impl<'a> ActiveTraders<'a> {
+    /// The index and the buffer, each from its accounts' bytes in order (a
+    /// header account and its overflow accounts).
+    pub fn decode(
         global_trader_index: &[&'a [u8]],
         active_trader_buffer: &[&'a [u8]],
     ) -> Result<Self, String> {
@@ -871,8 +879,13 @@ impl<'a> Traders<'a> {
         })
     }
 
+    /// Whether `trader` (a trader account) is in the global trader index.
+    pub fn contains(&self, trader: &Pubkey) -> bool {
+        self.index.contains(trader)
+    }
+
     /// `trader`'s position in the asset, if it is active there.
-    fn position(
+    pub fn position(
         &self,
         trader: &Pubkey,
         asset_id: u32,

@@ -709,8 +709,8 @@ macro_rules! export {
         struct MtxStrategyComponent;
 
         thread_local! {
-            static MTX_STRATEGY: ::std::cell::RefCell<$strategy> =
-                ::std::cell::RefCell::new(<$strategy as ::std::default::Default>::default());
+            static MTX_STRATEGY: ::std::cell::RefCell<$crate::Driver<$strategy>> =
+                ::std::cell::RefCell::new($crate::Driver::new(<$strategy as ::std::default::Default>::default()));
         }
 
         impl $crate::component::bindings::Guest for MtxStrategyComponent {
@@ -719,7 +719,7 @@ macro_rules! export {
             ) -> ::std::result::Result<(), ::std::string::String> {
                 let session = $crate::component::session(session)?;
                 MTX_STRATEGY.with(|s| {
-                    $crate::Strategy::start(&mut *s.borrow_mut(), &session).map_err(|e| e.to_string())
+                    $crate::Driver::start(&mut *s.borrow_mut(), &session).map_err(|e| e.to_string())
                 })
             }
 
@@ -732,7 +732,7 @@ macro_rules! export {
                 let market = $crate::component::market(market);
                 let mut orders = $crate::Orders::new();
                 MTX_STRATEGY.with(|s| {
-                    $crate::Strategy::step(&mut *s.borrow_mut(), &market, &mut orders)
+                    $crate::Driver::step(&mut *s.borrow_mut(), &market, &mut orders)
                         .map_err(|e| e.to_string())
                 })?;
                 Ok(orders.into_lines().into_iter().map($crate::component::intent).collect())
@@ -740,7 +740,7 @@ macro_rules! export {
 
             fn end(last: ::std::option::Option<$crate::component::bindings::mtx::strategy::types::Market>) {
                 let last = last.map($crate::component::market);
-                MTX_STRATEGY.with(|s| $crate::Strategy::end(&mut *s.borrow_mut(), last.as_ref()))
+                MTX_STRATEGY.with(|s| $crate::Driver::end(&mut *s.borrow_mut(), last.as_ref()))
             }
         }
 

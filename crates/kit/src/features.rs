@@ -1,8 +1,10 @@
 //! Rolling features a strategy feeds one value a step: what a model reads.
 //!
 //! A strategy sees one [`Market`](crate::Market) a step and keeps its own
-//! history. These types keep it in fixed memory: each is made with a
-//! capacity, holds at most that many samples, and forgets the oldest.
+//! history. These types keep it in fixed memory, inline: each has its
+//! capacity in its type, holds at most that many samples, and forgets the
+//! oldest. They are plain `Copy` values, so a strategy's state can hold
+//! them.
 //!
 //! - [`Window`]: the last N values, with returns over a lag
 //!   ([`Window::simple_return`], [`Window::log_return`]), the mean and
@@ -14,9 +16,9 @@
 //! ```
 //! use mtx_kit::features::{Bars, Ema, Window};
 //!
-//! let mut marks = Window::new(64)?;
+//! let mut marks = Window::<64>::new()?;
 //! let mut trend = Ema::new(20)?;
-//! let mut bars = Bars::new(10, 32)?;
+//! let mut bars = Bars::<32>::new(10)?;
 //! for mark in [100.0, 100.5, 99.8] {
 //!     marks.push(mark)?;
 //!     trend.update(mark)?;
@@ -41,7 +43,9 @@
 
 /// The most samples a [`Window`] or bars a [`Bars`] may hold. Sessions run
 /// for hundreds to a few thousand steps, so this already covers a whole
-/// session; at 8 bytes a sample it is 32 KiB a window.
+/// session; at 8 bytes a sample it is 32 KiB a window, copied with the
+/// strategy's state each step, so a window should be no larger than its
+/// features need.
 pub const WINDOW_CAPACITY_MAX: usize = 4_096;
 
 /// The most steps one [`Bar`] may span, and the longest [`Ema`] span. A bar
@@ -72,19 +76,17 @@ pub enum FeatureError {
     NotFinite,
 }
 
-/// The last `capacity` values pushed, oldest forgotten first.
-#[derive(Debug, Clone)]
-pub struct Window {
-    ring: Ring<f64>,
+/// The last `N` values pushed, oldest forgotten first.
+#[derive(Debug, Clone, Copy)]
+pub struct Window<const N: usize> {
+    ring: Ring<f64, N>,
 }
 
-impl Window {
-    /// A window of at most `capacity` values, between 1 and
+impl<const N: usize> Window<N> {
+    /// A window of at most `N` values, between 1 and
     /// [`WINDOW_CAPACITY_MAX`].
-    pub fn new(capacity: usize) -> Result<Self, FeatureError> {
-        Ok(Self {
-            ring: Ring::new(capacity)?,
-        })
+    pub fn new() -> Result<Self, FeatureError> {
+        Ok(Self { ring: Ring::new()? })
     }
 
     /// Adds this step's value, forgetting the oldest when full. A value
@@ -298,23 +300,23 @@ impl Bar {
 }
 
 /// Open, high, low and close over every `steps_per_bar` prices pushed. It
-/// keeps the last `capacity` closed bars and the one still forming.
-#[derive(Debug, Clone)]
-pub struct Bars {
+/// keeps the last `N` closed bars and the one still forming.
+#[derive(Debug, Clone, Copy)]
+pub struct Bars<const N: usize> {
     steps_per_bar: u32,
-    closed: Ring<Bar>,
+    closed: Ring<Bar, N>,
     forming: Option<Bar>,
 }
 
-impl Bars {
+impl<const N: usize> Bars<N> {
     /// Bars of `steps_per_bar` prices each (between 1 and
-    /// [`SPAN_STEPS_MAX`]), keeping the last `capacity` closed ones
-    /// (between 1 and [`WINDOW_CAPACITY_MAX`]).
-    pub fn new(steps_per_bar: u32, capacity: usize) -> Result<Self, FeatureError> {
+    /// [`SPAN_STEPS_MAX`]), keeping the last `N` closed ones (between 1 and
+    /// [`WINDOW_CAPACITY_MAX`]).
+    pub fn new(steps_per_bar: u32) -> Result<Self, FeatureError> {
         check_span(steps_per_bar)?;
         Ok(Self {
             steps_per_bar,
-            closed: Ring::new(capacity)?,
+            closed: Ring::new()?,
             forming: None,
         })
     }
@@ -372,33 +374,33 @@ impl Bars {
 }
 
 /// A fixed-capacity ring: the last `capacity` items pushed.
-#[derive(Debug, Clone)]
-struct Ring<T> {
-    /// Allocated once, to the capacity; never grows.
-    slots: Box<[T]>,
+#[derive(Debug, Clone, Copy)]
+struct Ring<T: Copy, const N: usize> {
+    /// Inline, at the capacity; never grows.
+    slots: [T; N],
     /// Where the next item goes.
     next: usize,
     /// How many slots hold an item.
     len: usize,
 }
 
-impl<T: Copy + Default> Ring<T> {
-    fn new(capacity: usize) -> Result<Self, FeatureError> {
-        if capacity == 0 {
+impl<T: Copy + Default, const N: usize> Ring<T, N> {
+    fn new() -> Result<Self, FeatureError> {
+        if N == 0 {
             return Err(FeatureError::CapacityZero);
         }
-        if capacity > WINDOW_CAPACITY_MAX {
-            return Err(FeatureError::CapacityTooLarge { capacity });
+        if N > WINDOW_CAPACITY_MAX {
+            return Err(FeatureError::CapacityTooLarge { capacity: N });
         }
         Ok(Self {
-            slots: vec![T::default(); capacity].into_boxed_slice(),
+            slots: [T::default(); N],
             next: 0,
             len: 0,
         })
     }
 
     fn capacity(&self) -> usize {
-        self.slots.len()
+        N
     }
 
     fn push(&mut self, item: T) {
@@ -485,8 +487,8 @@ fn std<I: Iterator<Item = f64>>(values: impl Fn() -> I) -> Option<f64> {
 mod tests {
     use super::*;
 
-    fn window_of(capacity: usize, values: &[f64]) -> Window {
-        let mut window = Window::new(capacity).unwrap();
+    fn window_of<const N: usize>(values: &[f64]) -> Window<N> {
+        let mut window = Window::<N>::new().unwrap();
         for value in values {
             window.push(*value).unwrap();
         }
@@ -499,11 +501,11 @@ mod tests {
 
     #[test]
     fn capacities_and_spans_are_checked() {
-        assert_eq!(Window::new(0).unwrap_err(), FeatureError::CapacityZero);
-        assert!(Window::new(1).is_ok());
-        assert!(Window::new(WINDOW_CAPACITY_MAX).is_ok());
+        assert_eq!(Window::<0>::new().unwrap_err(), FeatureError::CapacityZero);
+        assert!(Window::<1>::new().is_ok());
+        assert!(Window::<WINDOW_CAPACITY_MAX>::new().is_ok());
         assert_eq!(
-            Window::new(WINDOW_CAPACITY_MAX + 1).unwrap_err(),
+            Window::<{ WINDOW_CAPACITY_MAX + 1 }>::new().unwrap_err(),
             FeatureError::CapacityTooLarge {
                 capacity: WINDOW_CAPACITY_MAX + 1
             }
@@ -514,13 +516,13 @@ mod tests {
         );
         assert!(Ema::new(SPAN_STEPS_MAX).is_ok());
         assert!(Ema::new(SPAN_STEPS_MAX + 1).is_err());
-        assert!(Bars::new(0, 4).is_err());
-        assert_eq!(Bars::new(5, 0).unwrap_err(), FeatureError::CapacityZero);
+        assert!(Bars::<4>::new(0).is_err());
+        assert_eq!(Bars::<0>::new(5).unwrap_err(), FeatureError::CapacityZero);
     }
 
     #[test]
     fn an_empty_window_has_no_features() {
-        let window = window_of(8, &[]);
+        let window = window_of::<8>(&[]);
         assert!(window.is_empty());
         assert_eq!(window.len(), 0);
         assert_eq!(window.last(), None);
@@ -538,7 +540,7 @@ mod tests {
 
     #[test]
     fn one_sample_has_a_mean_and_no_spread() {
-        let window = window_of(8, &[100.0]);
+        let window = window_of::<8>(&[100.0]);
         assert_eq!(window.last(), Some(100.0));
         assert_eq!(window.mean(), Some(100.0));
         assert_eq!(window.simple_return(0), Some(0.0));
@@ -551,14 +553,14 @@ mod tests {
     #[test]
     fn two_samples_have_a_spread_and_no_volatility() {
         // Two prices are one return: a spread of prices, not yet of returns.
-        let window = window_of(8, &[100.0, 102.0]);
+        let window = window_of::<8>(&[100.0, 102.0]);
         assert!(close(window.std().unwrap(), 2.0_f64.sqrt()));
         assert_eq!(window.volatility(), None);
     }
 
     #[test]
     fn returns_over_a_lag() {
-        let window = window_of(8, &[100.0, 110.0, 121.0]);
+        let window = window_of::<8>(&[100.0, 110.0, 121.0]);
         assert!(close(window.simple_return(1).unwrap(), 0.1));
         assert!(close(window.simple_return(2).unwrap(), 0.21));
         assert!(close(window.log_return(2).unwrap(), 1.21_f64.ln()));
@@ -568,10 +570,10 @@ mod tests {
 
     #[test]
     fn returns_refuse_a_base_that_is_not_positive() {
-        let window = window_of(8, &[0.0, 5.0]);
+        let window = window_of::<8>(&[0.0, 5.0]);
         assert_eq!(window.simple_return(1), None);
         assert_eq!(window.log_return(1), None);
-        let window = window_of(8, &[-2.0, 5.0]);
+        let window = window_of::<8>(&[-2.0, 5.0]);
         assert!(close(window.simple_return(1).unwrap(), -3.5));
         assert_eq!(window.log_return(1), None);
         assert_eq!(window.volatility(), None);
@@ -579,7 +581,7 @@ mod tests {
 
     #[test]
     fn statistics_match_values_worked_by_hand() {
-        let window = window_of(8, &[2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]);
+        let window = window_of::<8>(&[2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]);
         assert!(close(window.mean().unwrap(), 5.0));
         // Sum of squared distances is 32, over n - 1 = 7.
         let std = (32.0_f64 / 7.0).sqrt();
@@ -591,7 +593,7 @@ mod tests {
 
     #[test]
     fn a_flat_window_has_no_z_score() {
-        let window = window_of(4, &[3.0, 3.0, 3.0]);
+        let window = window_of::<4>(&[3.0, 3.0, 3.0]);
         assert_eq!(window.std(), Some(0.0));
         assert_eq!(window.z_score(), None);
         assert_eq!(window.volatility(), Some(0.0));
@@ -602,21 +604,21 @@ mod tests {
     #[test]
     fn a_flat_window_of_inexact_values_has_no_z_score() {
         for count in 2..=7 {
-            let window = window_of(8, &vec![0.1; count]);
+            let window = window_of::<8>(&vec![0.1; count]);
             assert_eq!(window.z_score(), None, "{count} values of 0.1");
         }
     }
 
     #[test]
     fn a_mean_too_large_for_an_f64_is_none() {
-        let window = window_of(4, &[1e308, 1e308]);
+        let window = window_of::<4>(&[1e308, 1e308]);
         assert_eq!(window.mean(), None);
         assert_eq!(window.z_score(), None);
     }
 
     #[test]
     fn volatility_is_the_spread_of_step_log_returns() {
-        let window = window_of(8, &[100.0, 110.0, 99.0, 108.9]);
+        let window = window_of::<8>(&[100.0, 110.0, 99.0, 108.9]);
         let returns = [1.1_f64.ln(), 0.9_f64.ln(), 1.1_f64.ln()];
         let mean = returns.iter().sum::<f64>() / 3.0;
         let variance = returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / 2.0;
@@ -625,7 +627,7 @@ mod tests {
 
     #[test]
     fn a_full_window_forgets_the_oldest() {
-        let mut window = window_of(3, &[1.0, 2.0, 3.0]);
+        let mut window = window_of::<3>(&[1.0, 2.0, 3.0]);
         assert!(window.is_full());
         window.push(4.0).unwrap();
         assert_eq!(window.len(), 3);
@@ -643,7 +645,7 @@ mod tests {
 
     #[test]
     fn a_window_of_one_holds_the_latest() {
-        let mut window = window_of(1, &[1.0, 2.0]);
+        let mut window = window_of::<1>(&[1.0, 2.0]);
         assert_eq!(window.iter().collect::<Vec<_>>(), [2.0]);
         window.push(3.0).unwrap();
         assert_eq!(window.last(), Some(3.0));
@@ -652,7 +654,7 @@ mod tests {
 
     #[test]
     fn a_value_that_is_not_finite_is_refused_and_changes_nothing() {
-        let mut window = window_of(4, &[1.0, 2.0]);
+        let mut window = window_of::<4>(&[1.0, 2.0]);
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(window.push(bad).unwrap_err(), FeatureError::NotFinite);
         }
@@ -665,7 +667,7 @@ mod tests {
         assert!(ema.update(f64::INFINITY).is_err());
         assert_eq!(ema.value(), Some(10.0));
 
-        let mut bars = Bars::new(2, 4).unwrap();
+        let mut bars = Bars::<4>::new(2).unwrap();
         bars.push(10.0).unwrap();
         assert!(bars.push(f64::NAN).is_err());
         assert_eq!(bars.forming().unwrap().steps, 1);
@@ -705,7 +707,7 @@ mod tests {
 
     #[test]
     fn bars_close_every_n_steps() {
-        let mut bars = Bars::new(3, 4).unwrap();
+        let mut bars = Bars::<4>::new(3).unwrap();
         assert_eq!(bars.forming(), None);
         assert_eq!(bars.push(10.0).unwrap(), None);
         assert_eq!(bars.push(12.0).unwrap(), None);
@@ -733,7 +735,7 @@ mod tests {
 
     #[test]
     fn bars_of_one_step_close_every_push() {
-        let mut bars = Bars::new(1, 2).unwrap();
+        let mut bars = Bars::<2>::new(1).unwrap();
         let bar = bars.push(5.0).unwrap().unwrap();
         assert_eq!(
             (bar.open, bar.high, bar.low, bar.close),
@@ -744,7 +746,7 @@ mod tests {
 
     #[test]
     fn closed_bars_are_forgotten_past_the_capacity() {
-        let mut bars = Bars::new(1, 2).unwrap();
+        let mut bars = Bars::<2>::new(1).unwrap();
         for price in [1.0, 2.0, 3.0] {
             bars.push(price).unwrap();
         }

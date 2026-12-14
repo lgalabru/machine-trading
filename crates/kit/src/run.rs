@@ -8,16 +8,20 @@
 //! ```no_run
 //! use mtx_kit::prelude::*;
 //!
-//! #[derive(Default)]
+//! #[derive(Clone, Copy)]
 //! struct Flat;
 //!
 //! impl Strategy for Flat {
-//!     fn step(&mut self, _market: &Market, _orders: &mut Orders) -> BotResult {
+//!     type Watch = ();
+//!
+//!     fn start(&mut self, _session: &Session) -> Result<(), Unresolved> {
 //!         Ok(())
 //!     }
+//!
+//!     fn step(&mut self, _now: &Now, _: &(), _intents: &mut Intents) {}
 //! }
 //!
-//! fn main() -> BotResult {
+//! fn main() -> mtx_kit::BotResult {
 //!     mtx_kit::run(Flat)
 //! }
 //! ```
@@ -28,8 +32,8 @@ use solana_rpc_client_api::request::RpcRequest;
 use tracing::{info, warn};
 
 use crate::{
-    Action, BotEnv, BotResult, Market, Orders, Planned, SendSource, SendStatus, Session, Strategy,
-    Trader, Turns, VenueInfo, phoenix_market_address, plan_sheet_with, resting_after, rpc_client,
+    Action, BotEnv, BotResult, Market, Orders, Planned, SendSource, SendStatus, Session, Trader,
+    Turns, VenueInfo, phoenix_market_address, plan_sheet_with, resting_after, rpc_client,
     venue_views,
 };
 
@@ -69,11 +73,47 @@ pub(crate) fn process_rpc(method: &str, params: &str) -> Result<String, String> 
 /// `main`.
 ///
 /// It answers the grader's hello, reads the session, connects to the venue,
-/// and calls [`Strategy::start`]. Then, every step, it reads the market,
-/// calls [`Strategy::step`], sends the sheet, and hands the turn back, until
+/// and starts the strategy. Then, every step, it reads the market, has the
+/// strategy decide, sends the sheet, and hands the turn back, until
 /// the grader ends the session. Logs go to standard error, at the level
 /// `RUST_LOG` names.
-pub fn run<S: Strategy>(strategy: S) -> BotResult {
+pub fn run<S: crate::Strategy>(strategy: S) -> BotResult {
+    run_session(crate::decide::Driver::new(strategy))
+}
+
+/// [`run`], for a probe of the host rather than a strategy (feature
+/// `host-probe`): something that acts on the host's orders directly, past
+/// the sheet's caps (to check the mandate's audit catches it), or sends its
+/// own transactions. Not a way to write a strategy: a component can't use
+/// it, and the mandate's audit grades a probe like anything else.
+#[cfg(feature = "host-probe")]
+pub fn run_probe(probe: impl crate::probe::HostProbe) -> BotResult {
+    run_session(crate::probe::Probing(probe))
+}
+
+/// What the run loop calls each turn: a strategy's driver, or a probe.
+pub(crate) trait Hooks {
+    fn start(&mut self, session: &Session) -> BotResult;
+    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult;
+    fn end(&mut self, last: Option<&Market>);
+}
+
+impl<S: crate::Strategy> Hooks for crate::decide::Driver<S> {
+    fn start(&mut self, session: &Session) -> BotResult {
+        crate::decide::Driver::start(self, session)
+    }
+
+    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
+        crate::decide::Driver::step(self, market, orders)
+    }
+
+    fn end(&mut self, last: Option<&Market>) {
+        crate::decide::Driver::end(self, last)
+    }
+}
+
+fn run_session(hooks: impl Hooks) -> BotResult {
+    // A subscriber another caller set up first stays: this one is a default.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -84,10 +124,10 @@ pub fn run<S: Strategy>(strategy: S) -> BotResult {
         .worker_threads(2)
         .enable_all()
         .build()?
-        .block_on(session(strategy))
+        .block_on(session(hooks))
 }
 
-async fn session<S: Strategy>(mut strategy: S) -> BotResult {
+async fn session(mut strategy: impl Hooks) -> BotResult {
     // First: the world waits for the bot's answer to the hello.
     let mut turns = Turns::connect()?;
     let hello = turns.hello().clone();

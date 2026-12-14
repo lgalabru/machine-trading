@@ -386,8 +386,12 @@ impl<R: RawDesk> WasmBot<R> {
         if let Some(strategy) = strategy.as_mut() {
             let failed = match strategy.start(&session).await {
                 Outcome::Done(()) => None,
+                // A start that fails has refused the session (a market it
+                // names isn't in the universe): the kit's driver steps
+                // nothing after it, so the strategy plays no more of it.
                 Outcome::Failed(e) => {
-                    tracing::warn!(error = %e, "the strategy's start failed; it plays on");
+                    tracing::warn!(error = %e, "the strategy's start failed; it plays no more of the session");
+                    stopped = Some(format!("start failed: {e}"));
                     Some(e)
                 }
                 Outcome::Trapped(e) => {

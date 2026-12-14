@@ -5,11 +5,7 @@
 //! The informed bot includes this file (`#[path]`), so the two differ only
 //! in whose trades they read and how far they trust them.
 
-use mtx_kit::{
-    Pubkey, log,
-    prelude::*,
-    venue::{PhoenixVenue, perp_position, perp_position_live},
-};
+use mtx_kit::{decide::units::FINE_BITS, log, prelude::*};
 
 /// How much of the weekend's move the reopen keeps, and the spread of the
 /// open around that, in percent: the instruction's numbers, from 21
@@ -35,6 +31,8 @@ pub const EXPECTED_GAP_MIN_PCT: f64 = 0.08;
 /// Past this drawdown, in USD, it closes and stops: under the 1,000 limit,
 /// with room for the close.
 pub const HALT_DRAWDOWN_USD: f64 = 600.0;
+/// The market it trades, as the mandate's universe names it.
+pub const MARKET: &str = "phoenix:perp:SPCX";
 
 /// Market orders of at most this many shares (one order that crosses much
 /// of the book doesn't fit a transaction's compute budget), at most this
@@ -56,7 +54,7 @@ pub enum Phase {
 }
 
 /// The session's clock against the reopen.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Clock {
     pub start_slot: u64,
     pub reopen_slot: u64,
@@ -109,8 +107,24 @@ pub fn expected_gap_pct(weekend_pct: f64) -> f64 {
     (REOPEN_KEEP - 1.0) * weekend_pct
 }
 
+/// A position in base units.
+pub fn base_units(scale: &Scale, position: Position) -> f64 {
+    let magnitude = scale.base(position.magnitude());
+    if position.get() < 0 {
+        -magnitude
+    } else {
+        magnitude
+    }
+}
+
+/// A precise price in dollars: the mark between ticks.
+pub fn usd(scale: &Scale, price: FinePrice) -> f64 {
+    let one_tick = Price::new(1).expect("one tick is in range");
+    price.bits() as f64 / (1u128 << FINE_BITS) as f64 * scale.price(one_tick)
+}
+
 /// Its account's value at the mark, its peak and whether it has halted.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Account {
     last_mark: Option<f64>,
     value_usd: f64,
@@ -132,21 +146,46 @@ impl Account {
         }
         self.halted
     }
+
+    pub fn holds(&self) -> bool {
+        self.value_usd.is_finite() && self.peak_usd >= self.value_usd
+    }
 }
 
 /// Market orders toward `target`, in slices, at most [`MAX_STEP_TRADE`] a
-/// turn.
-pub fn trade_toward(orders: &mut Orders, position: f64, target: f64, mid: f64) {
+/// turn: sizes to the nearest lot and limits to the tick on the order's
+/// side, as the trader rounds them.
+pub fn trade_toward(
+    intents: &mut Intents,
+    perp: &Perp,
+    scale: &Scale,
+    position: f64,
+    target: f64,
+    mid: f64,
+) {
     assert!(mid > 0.0 && target.is_finite());
     let mut left = (target - position).clamp(-MAX_STEP_TRADE, MAX_STEP_TRADE);
     let mut slices = 0;
     while left.abs() >= 0.5 {
         let size = left.abs().min(SLICE);
-        if left > 0.0 {
-            orders.buy(size, mid * (1.0 + SLIPPAGE_PCT / 100.0));
+        let (side, reach) = if left > 0.0 {
+            (Side::Bid, 1.0 + SLIPPAGE_PCT / 100.0)
         } else {
-            orders.sell(size, mid * (1.0 - SLIPPAGE_PCT / 100.0));
-        }
+            (Side::Ask, 1.0 - SLIPPAGE_PCT / 100.0)
+        };
+        let (Ok(lots), Ok(limit)) = (
+            scale.lots(size, Rounding::Nearest),
+            scale.fine_price(mid * reach),
+        ) else {
+            // A size or a price the units can't hold: nothing to send.
+            return;
+        };
+        let limit = match side {
+            Side::Bid => limit.floor(),
+            Side::Ask => limit.ceil(),
+        };
+        // A refusal (no room under the cap) is a step with less to do.
+        let _ = intents.on(perp).take(side, lots, limit);
         left -= size * left.signum();
         slices += 1;
         assert!(slices <= (MAX_STEP_TRADE / SLICE).ceil() as u32 + 1);
@@ -185,9 +224,6 @@ pub fn expected_gap_given_votes(
 pub const VOTES_MAX: f64 = ACCOUNTS_MAX as f64;
 /// The most accounts it watches.
 pub const ACCOUNTS_MAX: usize = 16;
-/// The most accounts a trader index or active trader buffer spans, as the
-/// runtime bounds them.
-const ARENA_ACCOUNTS_MAX: usize = 16;
 
 fn normal_pdf(z: f64) -> f64 {
     (-0.5 * z * z).exp() / (2.0 * std::f64::consts::PI).sqrt()
@@ -208,80 +244,6 @@ pub fn normal_cdf(z: f64) -> f64 {
     } else {
         0.5 * (1.0 - erf)
     }
-}
-
-/// Reads Phoenix positions of the accounts it is given, by their signing
-/// keys, as anyone can: their trader accounts and the market's arenas.
-#[derive(Debug, Default)]
-pub struct Positions {
-    trader_index: Vec<String>,
-    trader_buffer: Vec<String>,
-}
-
-impl Positions {
-    pub fn new(venue: &PhoenixVenue) -> Result<Self, String> {
-        let keys = &venue.exchange().keys;
-        if keys.global_trader_index.len() > ARENA_ACCOUNTS_MAX
-            || keys.active_trader_buffer.len() > ARENA_ACCOUNTS_MAX
-        {
-            return Err("the trader arenas span more accounts than the bot reads".into());
-        }
-        Ok(Self {
-            trader_index: keys.global_trader_index.clone(),
-            trader_buffer: keys.active_trader_buffer.clone(),
-        })
-    }
-
-    /// Each authority's position on `symbol`, in base units (0 for an
-    /// account not onboarded yet).
-    pub fn read(
-        &self,
-        venue: &PhoenixVenue,
-        symbol: &str,
-        authorities: &[Pubkey],
-    ) -> Result<Vec<f64>, String> {
-        assert!(authorities.len() <= ACCOUNTS_MAX);
-        let market = venue.market(symbol)?;
-        let traders: Vec<String> = authorities
-            .iter()
-            .map(|a| venue.trader_account(a).to_string())
-            .collect();
-        let addresses: Vec<&str> = traders
-            .iter()
-            .chain(&self.trader_index)
-            .chain(&self.trader_buffer)
-            .map(String::as_str)
-            .collect();
-        let accounts = mtx_kit::rpc_accounts(&addresses)?;
-        assert_eq!(accounts.len(), addresses.len());
-        let (own, arenas) = accounts.split_at(traders.len());
-        let (index, buffer) = arenas.split_at(self.trader_index.len());
-        let index: Vec<&[u8]> = arenas_of(index)?;
-        let buffer: Vec<&[u8]> = arenas_of(buffer)?;
-        let mut positions = Vec::with_capacity(traders.len());
-        for (authority, account) in authorities.iter().zip(own) {
-            let trader = venue.trader_account(authority);
-            let live = perp_position_live(market, &trader, &index, &buffer)?;
-            positions.push(match (live, account) {
-                (Some(position), _) => position.size,
-                (None, Some(data)) => perp_position(market, data)?.size,
-                (None, None) => 0.0,
-            });
-        }
-        assert_eq!(positions.len(), authorities.len());
-        Ok(positions)
-    }
-}
-
-/// Each arena account's data: every one must exist.
-fn arenas_of(accounts: &[Option<Vec<u8>>]) -> Result<Vec<&[u8]>, String> {
-    accounts
-        .iter()
-        .map(|a| {
-            a.as_deref()
-                .ok_or_else(|| "a trader arena account is missing".to_string())
-        })
-        .collect()
 }
 
 #[cfg(test)]

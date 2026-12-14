@@ -10,43 +10,33 @@
 #[path = "../../../../reference/src/backrunner.rs"]
 pub mod backrunner;
 
-use backrunner::{Backrunner, Bidding, MIN_TIP_LAMPORTS, Opportunity, TIP_SHARE};
+use backrunner::{Backrun, Bidding, MIN_TIP_LAMPORTS, Opportunity, TIP_SHARE};
 use mtx_kit::prelude::*;
 
 /// The clip, in SOL.
 const CLIP_SOL: f64 = 200.0;
 
-struct FixedShare;
+#[derive(Debug, Clone, Copy)]
+pub struct Clipped;
 
-impl Bidding for FixedShare {
+impl Bidding for Clipped {
+    fn of_session(_: &Session) -> Option<Self> {
+        Some(Clipped)
+    }
+
     fn tip(&self, found: &Opportunity) -> Option<u64> {
         let profit_sol = found.profit_sol();
         assert!(profit_sol > 0.0, "a cycle that profits");
         Some(((TIP_SHARE * profit_sol * 1e9) as u64).max(MIN_TIP_LAMPORTS))
     }
-}
 
-pub struct FixedClip {
-    backrunner: Backrunner,
-}
-
-impl Default for FixedClip {
-    fn default() -> Self {
-        let mut backrunner = Backrunner::default();
-        backrunner.clip_sol = Some(CLIP_SOL);
-        Self { backrunner }
+    fn clip_sol(&self) -> Option<f64> {
+        Some(CLIP_SOL)
     }
 }
 
-impl Strategy for FixedClip {
-    fn start(&mut self, session: &Session) -> BotResult {
-        self.backrunner.start(session)
-    }
-
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        self.backrunner.step(market, orders, &FixedShare)
-    }
-}
+/// The rung: the backrunner, trading a fixed clip at the reference's share.
+pub type FixedClip = Backrun<Clipped>;
 
 #[cfg(target_arch = "wasm32")]
 mtx_kit::export!(FixedClip);

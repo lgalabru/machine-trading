@@ -6,35 +6,40 @@
 
 use mtx_kit::prelude::*;
 
-/// How far below the start the mark must fall before buying, in percent.
-const DIP_PCT: f64 = 1.0;
-/// How far below the start the mark must fall before cutting, in percent.
-const CUT_PCT: f64 = 3.0;
+/// How far below the start the mark must fall before buying.
+const DIP: Bps = pct(1);
+/// How far below the start the mark must fall before cutting.
+const CUT: Bps = pct(3);
 
-#[derive(Default)]
+/// Where the session started, and whether it has cut: it cuts once and then
+/// holds what is left.
+#[derive(Clone, Copy, Default)]
 struct BuyAndCut {
-    start_mark: f64,
+    start: Price,
     cut: bool,
 }
 
 impl Strategy for BuyAndCut {
-    fn start(&mut self, session: &Session) -> BotResult {
-        self.start_mark = session.start_mark;
-        Ok(())
+    type Watch = Perp;
+
+    // The task's own perp: a smoke bot, run on whichever perp its check
+    // names.
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        let perp = session.task_perp()?;
+        self.start = perp.mark_at_start()?;
+        Ok(perp.id)
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let change_pct = (market.mark / self.start_mark - 1.0) * 100.0;
+    fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
         if self.cut {
-            return Ok(());
+            return;
         }
-        if market.position.size == 0.0 && change_pct <= -DIP_PCT {
-            orders.target_position(market.cap / 2.0);
-        } else if market.position.size > 0.0 && change_pct <= -CUT_PCT {
-            orders.target_position(market.cap / 8.0);
+        if perp.flat() && perp.mark.below(self.start, DIP) {
+            intents.on(perp).target(perp.cap.half());
+        } else if perp.long() && perp.mark.below(self.start, CUT) {
+            intents.on(perp).target(perp.cap.div_floor(8));
             self.cut = true;
         }
-        Ok(())
     }
 }
 

@@ -5529,10 +5529,7 @@ dependencies = [
 name = "mtx-bot-kamino-probe"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
- "bs58",
  "mtx-kit",
- "serde_json",
 ]
 
 [[package]]
@@ -5554,6 +5551,8 @@ dependencies = [
 name = "mtx-bot-liquidation-flash"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "flate2",
  "mtx-kit",
 ]
 
@@ -5589,10 +5588,7 @@ dependencies = [
 name = "mtx-bot-liquidation-probe"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
- "bs58",
  "mtx-kit",
- "serde_json",
 ]
 
 [[package]]
@@ -5695,6 +5691,13 @@ dependencies = [
 
 [[package]]
 name = "mtx-bot-wit-probe"
+version = "0.1.0"
+dependencies = [
+ "mtx-kit",
+]
+
+[[package]]
+name = "mtx-check-keeper-dip-buyer"
 version = "0.1.0"
 dependencies = [
  "mtx-kit",

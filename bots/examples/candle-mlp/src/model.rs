@@ -43,24 +43,25 @@ const BARS_KEPT: usize = 2;
 pub const FEATURE_ABS_MAX: f64 = 8.0;
 
 /// The rolling state the features are computed from, fed one mark a step.
+#[derive(Debug, Clone, Copy)]
 pub struct Inputs {
     /// The last `WINDOW_STEPS` marks.
-    marks: Window,
+    marks: Window<WINDOW_STEPS>,
     /// The fast and slow averages of the mark.
     fast: Ema,
     slow: Ema,
     /// The mark's bars of `BAR_STEPS` steps.
-    bars: Bars,
+    bars: Bars<BARS_KEPT>,
 }
 
 impl Inputs {
     /// Empty state, at the start of a session or a training path.
     pub fn new() -> Result<Self, FeatureError> {
         Ok(Self {
-            marks: Window::new(WINDOW_STEPS)?,
+            marks: Window::new()?,
             fast: Ema::new(EMA_FAST_STEPS)?,
             slow: Ema::new(EMA_SLOW_STEPS)?,
-            bars: Bars::new(BAR_STEPS, BARS_KEPT)?,
+            bars: Bars::new(BAR_STEPS)?,
         })
     }
 

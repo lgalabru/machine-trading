@@ -88,7 +88,8 @@ before, on your machine, and shipped inside the component.
 ## Features
 
 `mtx_kit::features` keeps the history a strategy needs, in fixed memory.
-Each type is made with a capacity and forgets its oldest value.
+Each type holds its capacity in its type, forgets its oldest value, and is
+`Copy`, so it is a field of the strategy's struct like any other.
 
 | Type | Feed it | Read from it |
 | --- | --- | --- |
@@ -99,8 +100,12 @@ Each type is made with a capacity and forgets its oldest value.
 ```rust
 use mtx_kit::features::Window;
 
-let mut marks = Window::new(64)?;        // at most 64 marks
-marks.push(market.mark)?;                // every step
+// A field of the strategy: the last 64 marks, in dollars.
+let mut marks: Window<64> = Window::new().expect("a window of 64 marks");
+// Every step:
+if marks.push(perp.scale.price(perp.mark)).is_err() {
+    return; // a mark that isn't finite isn't kept
+}
 let momentum = marks.log_return(16);     // None until 17 marks are in
 let stretch = marks.z_score();           // None on a flat window
 ```
@@ -128,17 +133,67 @@ regression model. It refuses categorical splits, missing-value routing,
 losses with a link (`poisson`, `gamma`), classifiers, linear trees and
 random-forest averaging.
 
-```rust
-use mtx_kit::trees::Trees;
+A model holds its trees' nodes, so it can't be a field of the strategy's
+`Copy` struct: it lives beside it, in a `static` loaded once.
 
-let trees = Trees::from_bytes(include_bytes!("../model.bin"))?;   // in start
-let prediction = trees.predict(&features)?;                       // in step
+```rust
+use std::sync::OnceLock;
+
+use mtx_kit::{features::Window, prelude::*, trees::Trees};
+
+/// The model, loaded once, beside the strategy.
+static TREES: OnceLock<Trees> = OnceLock::new();
+
+#[derive(Clone, Copy)]
+struct Model {
+    /// The last 64 marks, in dollars.
+    marks: Window<64>,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Model { marks: Window::new().expect("a window of 64 marks") }
+    }
+}
+
+impl Strategy for Model {
+    type Watch = Perp;
+
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        TREES.get_or_init(|| {
+            Trees::from_bytes(include_bytes!("../model.bin")).expect("model.bin is checked when it is exported")
+        });
+        // The perp it was trained for, as the mandate's universe names it.
+        Ok(session.perp("phoenix:perp:SPCX")?.id)
+    }
+
+    fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
+        // A mark that isn't finite isn't kept: nothing to decide on.
+        if self.marks.push(perp.scale.price(perp.mark)).is_err() {
+            return;
+        }
+        let (Some(momentum), Some(stretch)) = (self.marks.log_return(16), self.marks.z_score()) else {
+            return; // not enough marks yet, or a flat window: stay as we are
+        };
+        let Some(trees) = TREES.get() else { return };
+        match trees.predict(&[momentum, stretch]) {
+            Ok(prediction) if prediction > 0.0 => {
+                intents.on(perp).target(perp.cap);
+            }
+            Ok(_) => {
+                intents.on(perp).target(Position::FLAT);
+            }
+            Err(why) => log(&format!("no prediction: {why}")),
+        }
+    }
+}
 ```
 
-`Trees::from_bytes` checks the whole file and returns an error on bad bytes.
+`Trees::from_bytes` checks the whole file and returns an error on bad bytes:
+check it in a unit test, so a bad file fails the build, not a session.
 `predict` returns an error on a slice shorter than `feature_count()` and on
-a NaN feature. Return those errors from `start` and `step`: an error skips a
-step, a panic ends the strategy.
+a NaN feature. `step` can't return an error: handle it there (the example
+logs it and leaves the position as it is). A panic ends the strategy.
 
 `predict` rounds each feature to `f32` before it compares it to a threshold.
 Train on `float32` features (`X.astype(np.float32)`), and the Rust
@@ -159,10 +214,12 @@ mtx-kit = { path = "...", default-features = false, features = ["component", "ve
 ```rust
 use mtx_kit::{candle::Module, candle_nn, nn};
 
+// Once, into a static beside the strategy, as the trees are:
 let weights = nn::var_builder(include_bytes!("../model.safetensors"))?;
-let hidden = candle_nn::linear(8, 32, weights.pp("hidden"))?;     // in start
+let hidden = candle_nn::linear(8, 32, weights.pp("hidden"))?;
 let out = candle_nn::linear(32, 1, weights.pp("out"))?;
-let prediction = out.forward(&hidden.forward(&features)?.relu()?)?;   // in step
+// In step:
+let prediction = out.forward(&hidden.forward(&features)?.relu()?)?;
 ```
 
 The file holds one tensor a name: `hidden.weight` (shape `[32, 8]`, as
@@ -184,28 +241,32 @@ code and one network. It shows the plumbing, not an edge.
 
 A call to `start`, `step` or `end` may run ten billion WebAssembly
 instructions, and a session two billion a step in all. Measured with `mtx
-grade` on two generated flash-crash sessions (272 and 360 steps), features
-included, in millions of instructions:
+grade --evidence-only` on two generated flash-crash sessions (`mtx scenario
+generate --family flash-crash --count 2 --seed 1`: 175 and 220 steps),
+features included, in millions of instructions:
 
-| Strategy | Largest call | All calls, a step | `bot.wasm` |
-| --- | --- | --- | --- |
-| The starter, which prints a line | 0.05 | 0.01 | 0.3 MB |
-| Network, 8-32-32-1, 8 features (`bots/examples/candle-mlp`) | 0.13 | 0.09 | 1.2 MB |
-| Network, 8-64-64-64-1, weights drawn at random in `start` | 4.6 | 0.22 | 1.2 MB |
-| 280 trees, 17,080 nodes, 8 features | 5.1 | 0.10 | 0.9 MB |
-| 1,900 trees, 188,082 nodes, 46 features | 52 | 0.73 | 6.3 MB |
-| **The budget** | **10,000** | **2,000** | |
+| Strategy | Largest call | All calls, a step | Steps alone | `bot.wasm` |
+| --- | --- | --- | --- | --- |
+| The starter, which prints a line | 2.4 | 0.066 | 0.053 | 0.5 MB |
+| Network, 8-32-32-1, 8 features (`bots/examples/candle-mlp`) | 2.1 | 0.17 | 0.16 | 1.5 MB |
+| Network, 8-64-64-64-1, weights drawn at random in `start` | 2.3 | 0.28 | 0.26 | 1.2 MB |
+| 1,900 trees, 188,082 nodes, 46 features | 55 | 1.0 | 0.75 | 6.6 MB |
+| **The budget** | **10,000** | **2,000** | | |
 
 The largest call is `turns.fuel_max_call` in the grader's report, and the
-last column but one is `turns.fuel_used` over the session's steps (`mtx bot
-practice --json`). For trees the largest call is `start`, where
-`Trees::from_bytes` checks every node, once; their steps alone cost 0.08
-and 0.55 million. Drawing a network's weights at random works in the
-sandbox too (the randomness is the session's), though a strategy has no
-use for an untrained network.
+next column is `turns.fuel_used` over the session's steps (`mtx bot
+practice --json` reports both); steps alone leave out that largest call.
+For every strategy here the largest call is `start`: the kit reads the
+session's venue metadata for its units there, about 2 million for every
+strategy, and the trees' `Trees::from_bytes` checks every node, once. The
+1,900 trees are `crates/kit/tests/fixtures/carry-trees.bin`, fed the
+candle example's eight features repeated to 46. The candle example names
+SPCX, so it was measured watching the sessions' own NVDA perp instead. Drawing a network's
+weights at random works in the sandbox too (the randomness is the
+session's), though a strategy has no use for an untrained network.
 
-The largest model here spends 0.04% of a step's budget. The budget is not
-what limits a model: the data is.
+The largest model here spends 0.05% of a step's budget, and its `start`
+0.55% of a call's. The budget is not what limits a model: the data is.
 
 ## Where it goes wrong
 
@@ -227,8 +288,9 @@ what limits a model: the data is.
 - **NaN.** `Trees::predict` refuses it, and a network turns it into a NaN
   prediction. Check the prediction before sizing an order from it.
 - **The model only knows what it was shown.** A session hands the strategy
-  `start`, `step` and `rpc`, and nothing else. A model trained on one task's
-  family has seen that family's markets. Size from `market.cap`, keep the
+  its session, each step's `Now` and its watch, and nothing else. A model
+  trained on one task's family has seen that family's markets. Size from
+  `perp.cap`, keep the
   mandate's drawdown in mind, and let the strategy stay flat when the
   features are outside what the model was trained on.
 - **Overfitting.** Five hundred sessions are few. Prefer a small model, test

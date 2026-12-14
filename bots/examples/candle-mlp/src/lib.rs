@@ -19,6 +19,8 @@
 
 mod model;
 
+use std::sync::OnceLock;
+
 use mtx_kit::prelude::*;
 
 use crate::model::{Inputs, Mlp};
@@ -37,167 +39,87 @@ const PREDICTION_AT_CAP: f64 = 0.5;
 /// step.
 const REBALANCE_SHARE_MIN: f64 = 0.2;
 
-/// The strategy: the network and the rolling state its features need. Both
-/// are made in `start`, which can fail; before it they are `None`.
-#[derive(Default)]
+/// The network, built once from the embedded weights: it reads only those
+/// bytes, no file, clock or network. It lives beside the strategy, not in
+/// it: a strategy is a plain value the host copies each step, and the
+/// network is fixed data it only reads. `None` if the weights don't fit it.
+fn model() -> Option<&'static Mlp> {
+    static MODEL: OnceLock<Option<Mlp>> = OnceLock::new();
+    MODEL
+        .get_or_init(|| match Mlp::from_safetensors(WEIGHTS) {
+            Ok(model) => Some(model),
+            Err(why) => {
+                log(&format!("the network didn't load: {why}"));
+                None
+            }
+        })
+        .as_ref()
+}
+
+/// The strategy: the rolling state its features need. `None` until the
+/// session starts, or if the features can't be built.
+#[derive(Clone, Copy, Default)]
 struct CandleMlp {
-    model: Option<Mlp>,
     inputs: Option<Inputs>,
 }
 
-impl CandleMlp {
-    /// Builds the network from the embedded weights, and empty features.
-    /// It reads only those bytes: no file, clock or network.
-    fn load(&mut self) -> BotResult {
-        self.model = Some(Mlp::from_safetensors(WEIGHTS)?);
-        self.inputs = Some(Inputs::new()?);
-        Ok(())
+impl Strategy for CandleMlp {
+    type Watch = Perp;
+
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        // The perp it trades, as the practice scenarios' universe names it.
+        let spcx = session.perp("phoenix:perp:SPCX")?;
+        match Inputs::new() {
+            Ok(inputs) => self.inputs = Some(inputs),
+            Err(why) => log(&format!("the features can't be built: {why}")),
+        }
+        if model().is_some() {
+            println!("loaded the network for {}", spcx.symbol);
+        }
+        Ok(spcx.id)
+    }
+
+    fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
+        let (Some(model), Some(inputs)) = (model(), self.inputs.as_mut()) else {
+            log("no network or no features: holding");
+            return;
+        };
+        // Feed the mark first: this step's features include this step.
+        let mark = perp.scale.price(perp.mark);
+        if let Err(why) = inputs.push(mark) {
+            log(&format!("the mark {mark} wasn't taken: {why}"));
+            return;
+        }
+        // While the window fills there is no prediction: stay as we are.
+        let Some(features) = inputs.features() else {
+            return;
+        };
+        match model.predict(&features) {
+            Ok(prediction) => rebalance(prediction, perp, intents),
+            Err(why) => log(&format!("no prediction: {why}")),
+        }
     }
 }
 
-impl Strategy for CandleMlp {
-    fn start(&mut self, session: &Session) -> BotResult {
-        // An error here is logged, and every step then reports it again.
-        self.load()?;
-        println!("loaded the network for {}", session.symbol);
-        Ok(())
-    }
-
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let (Some(model), Some(inputs)) = (&self.model, &mut self.inputs) else {
-            return Err("start did not load the network".into());
-        };
-        // Feed the mark first: this step's features include this step.
-        inputs.push(market.mark)?;
-        // While the window fills there is no prediction: stay as we are.
-        let Some(features) = inputs.features() else {
-            return Ok(());
-        };
-        let prediction = model.predict(&features)?;
-        // The share of the cap to hold: long when a rise is predicted.
-        let share = (prediction / PREDICTION_AT_CAP).clamp(-1.0, 1.0);
-        let target = market.cap * share;
-        // Sized from the cap, so it works on a market of any unit size.
-        let change = (target - market.position.size).abs();
-        if change >= market.cap * REBALANCE_SHARE_MIN {
-            println!("predicted {prediction:.3}: target {target:.2}");
-            orders.target_position(target);
-        }
-        Ok(())
+/// Hold a share of the cap in proportion to `prediction`, when the change
+/// is worth a trade.
+fn rebalance(prediction: f64, perp: &Perp, intents: &mut Intents) {
+    // The share of the cap to hold: long when a rise is predicted.
+    let share = (prediction / PREDICTION_AT_CAP).clamp(-1.0, 1.0);
+    let cap = perp.cap.get() as f64;
+    // Within the cap by the clamp; rounded to whole lots.
+    let target = (cap * share).round() as i64;
+    let held = perp.position.get();
+    // Sized from the cap, so it works on a market of any unit size.
+    if (target - held).unsigned_abs() as f64 >= cap * REBALANCE_SHARE_MIN {
+        println!("predicted {prediction:.3}: target {target} lots");
+        intents
+            .on(perp)
+            .target(Position::new(target).expect("a share of the cap is in range"));
     }
 }
 
 mtx_kit::export!(CandleMlp);
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::{FEATURE_ABS_MAX, FEATURE_COUNT};
-
-    /// A market at `mark`, flat, with a cap of 70.
-    fn market_at(mark: f64) -> Market {
-        Market {
-            mark,
-            cap: 70.0,
-            ..Market::default()
-        }
-    }
-
-    /// A strategy with its network loaded, as `start` leaves it.
-    fn started() -> CandleMlp {
-        let mut bot = CandleMlp::default();
-        bot.load().unwrap();
-        bot
-    }
-
-    /// A deterministic path that wobbles around 100.
-    fn wobble(step: u32) -> f64 {
-        100.0 + (f64::from(step) * 0.7).sin() + 0.5 * (f64::from(step) * 0.13).cos()
-    }
-
-    #[test]
-    fn the_embedded_weights_fit_the_network() {
-        let model = Mlp::from_safetensors(WEIGHTS).unwrap();
-        let prediction = model.predict(&[0.0; FEATURE_COUNT]).unwrap();
-        assert!(prediction.is_finite());
-        // At the clamp on every feature, the output is still a number.
-        assert!(model.predict(&[FEATURE_ABS_MAX; FEATURE_COUNT]).is_ok());
-        assert!(model.predict(&[-FEATURE_ABS_MAX; FEATURE_COUNT]).is_ok());
-    }
-
-    #[test]
-    fn it_stays_flat_while_the_window_fills() {
-        let mut bot = started();
-        for step in 0..31 {
-            let intents = step_offline(&mut bot, &market_at(wobble(step))).unwrap();
-            assert!(intents.is_empty(), "step {step} traded without features");
-        }
-    }
-
-    #[test]
-    fn it_stays_flat_on_a_market_that_does_not_move() {
-        let mut bot = started();
-        for _ in 0..100 {
-            assert!(
-                step_offline(&mut bot, &market_at(100.0))
-                    .unwrap()
-                    .is_empty()
-            );
-        }
-    }
-
-    #[test]
-    fn its_targets_stay_within_the_cap() {
-        let mut bot = started();
-        let mut targets = 0;
-        for step in 0..300 {
-            let market = market_at(wobble(step));
-            for intent in step_offline(&mut bot, &market).unwrap() {
-                let Intent::Target { position, .. } = intent else {
-                    panic!("only targets are sent, not {intent:?}");
-                };
-                assert!(position.abs() <= market.cap);
-                targets += 1;
-            }
-        }
-        assert!(targets > 0, "the network never asked for a position");
-    }
-
-    #[test]
-    fn a_mark_that_is_not_finite_skips_the_step_and_changes_nothing() {
-        let (mut bot, mut twin) = (started(), started());
-        for step in 0..40 {
-            step_offline(&mut bot, &market_at(wobble(step))).unwrap();
-            step_offline(&mut twin, &market_at(wobble(step))).unwrap();
-        }
-        assert!(step_offline(&mut bot, &market_at(f64::NAN)).is_err());
-        // The bad mark left no trace: both now see the same features.
-        let features = |bot: &CandleMlp| bot.inputs.as_ref().unwrap().features();
-        assert_eq!(features(&bot), features(&twin));
-    }
-
-    #[test]
-    fn step_before_start_is_an_error_not_a_panic() {
-        let mut bot = CandleMlp::default();
-        assert!(step_offline(&mut bot, &market_at(100.0)).is_err());
-    }
-
-    #[test]
-    fn features_depend_only_on_the_past() {
-        // The features at step 60 are the same whatever comes after: feed
-        // one copy the path, and another the path then a crash.
-        let features_at_60 = |later: &[f64]| {
-            let mut inputs = Inputs::new().unwrap();
-            let mut seen = None;
-            for step in 0..=60 {
-                inputs.push(wobble(step)).unwrap();
-                seen = inputs.features();
-            }
-            for mark in later {
-                inputs.push(*mark).unwrap();
-            }
-            seen.unwrap()
-        };
-        assert_eq!(features_at_60(&[]), features_at_60(&[50.0, 10.0]));
-    }
-}
+mod tests;

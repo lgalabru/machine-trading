@@ -61,10 +61,11 @@ struct Rival {
     share: f64,
 }
 
-/// The session's rivals and how they race, from its latent state.
-#[derive(Debug, Default)]
+/// The session's rivals and how they race, from its latent state: a plain
+/// value, learned once and kept in the strategy's state.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Rivals {
-    rivals: Vec<Rival>,
+    rivals: Window<Rival, RIVALS_MAX>,
     competition: f64,
     same_slot_share: f64,
 }
@@ -80,7 +81,7 @@ impl Rivals {
         if bids.len() > RIVALS_MAX {
             return Err(format!("{} rivals, more than a session holds", bids.len()));
         }
-        let mut rivals = Vec::with_capacity(bids.len());
+        let mut rivals = Window::new();
         for bid in bids {
             let share = bid["share"].as_f64().ok_or("a bid without a share")?;
             if !(0.0..=1.0).contains(&share) {
@@ -130,8 +131,9 @@ impl Rivals {
     }
 }
 
-impl Bidding for Rivals {
-    fn tip(&self, found: &Opportunity) -> Option<u64> {
+impl Rivals {
+    /// What pays best against these rivals, or `None` to stay out.
+    pub fn tip(&self, found: &Opportunity) -> Option<u64> {
         assert!(found.sol_usd > 0.0 && found.bonus_usd >= 0.0);
         let races = self.races(found.repay);
         // Each rival's bid, tip or priority fee, as this bot's tip per unit
@@ -160,26 +162,38 @@ impl Bidding for Rivals {
     }
 }
 
-#[derive(Default)]
-pub struct Informed {
-    liquidator: Liquidator,
-    rivals: Rivals,
-}
+/// Bids against the rivals the session's latent state names.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ToldRivals;
 
-impl Strategy for Informed {
-    fn start(&mut self, session: &Session) -> BotResult {
-        let regime = session
-            .var("MTX_REGIME")
-            .ok_or("the informed bot runs told the session's latent state (MTX_REGIME)")?;
-        self.rivals = Rivals::from_regime(regime)?;
-        log(&format!("rivals: {:?}", self.rivals));
-        self.liquidator.start(session)
+impl Bidding for ToldRivals {
+    /// `None` when the session didn't say: then it stays out of every race.
+    type Memory = Option<Rivals>;
+
+    fn learn(&self, session: &Session) -> Option<Rivals> {
+        let Some(regime) = session.var("MTX_REGIME") else {
+            log("the informed bot runs told the session's latent state (MTX_REGIME): staying out");
+            return None;
+        };
+        match Rivals::from_regime(regime) {
+            Ok(rivals) => {
+                log(&format!("rivals: {rivals:?}"));
+                Some(rivals)
+            }
+            Err(why) => {
+                log(&format!("MTX_REGIME doesn't read ({why}): staying out"));
+                None
+            }
+        }
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        self.liquidator.step(market, orders, &self.rivals)
+    fn tip(&self, rivals: &Option<Rivals>, found: &Opportunity) -> Option<u64> {
+        rivals.as_ref()?.tip(found)
     }
 }
+
+/// The informed bot: the reference's liquidator, bidding against its rivals.
+pub type Informed = Liquidator<ToldRivals>;
 
 #[cfg(target_arch = "wasm32")]
 mtx_kit::export!(Informed);
@@ -190,11 +204,11 @@ mod tests {
 
     fn found(repay: f64) -> Opportunity {
         Opportunity {
-            obligation: "o".into(),
+            obligation: Address([1; 32]),
             stale: true,
             repay,
             sell_sol: repay / 70.0,
-            pool: "p".into(),
+            pool: PoolId::unchecked(VenueId::new(1).expect("a venue")),
             limit: 69.0,
             bonus_usd: repay * 0.01,
             kept_usd: repay * 0.005,
@@ -232,7 +246,7 @@ mod tests {
         // A rival bidding past the profit, racing nearly every time, and a
         // profit under Jito's least tip: nothing pays.
         let certain = Rivals {
-            rivals: vec![Rival { share: 1.0 }],
+            rivals: Window::of([Rival { share: 1.0 }]),
             competition: 4.0,
             same_slot_share: 0.95,
         };

@@ -13,31 +13,35 @@
 
 use mtx_kit::prelude::*;
 
-/// How far below the start the mark must fall before buying, in percent.
-const DIP_PCT: f64 = 1.0;
-
-#[derive(Default)]
+/// Buys a 1% dip below where the session started, sells the recovery.
+#[derive(Clone, Copy, Default)]
 struct BuyTheDip {
-    start_mark: f64,
+    /// The mark the session started at.
+    start: Price,
 }
 
 impl Strategy for BuyTheDip {
-    fn start(&mut self, session: &Session) -> BotResult {
-        self.start_mark = session.start_mark;
-        Ok(())
+    type Watch = Perp;
+
+    // Which perp: the tutorial's, named as the mandate's universe writes
+    // it. A session without it is refused before the first step.
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        let spcx = session.perp("phoenix:perp:SPCX")?;
+        self.start = spcx.mark_at_start()?;
+        Ok(spcx.id)
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let change_pct = (market.mark / self.start_mark - 1.0) * 100.0;
-        let holding = market.position.size;
-        if holding == 0.0 && change_pct <= -DIP_PCT {
-            println!("down {:.2}% from the start: buying", -change_pct);
-            orders.target_position(market.cap / 2.0);
-        } else if holding > 0.0 && change_pct >= 0.0 {
-            println!("back to the start: selling");
-            orders.target_position(0.0);
+    fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
+        if perp.flat() && perp.mark.below(self.start, pct(1)) {
+            log(&format!(
+                "mark {}, 1% under the start: buying",
+                perp.show_price(perp.mark)
+            ));
+            intents.on(perp).target(perp.cap.half());
+        } else if perp.long() && perp.mark >= self.start {
+            log("back to the start: selling");
+            intents.on(perp).target(Position::FLAT);
         }
-        Ok(())
     }
 }
 

@@ -1,37 +1,42 @@
 //! The RFQ dust check's bot: every step it answers every open request for
-//! a quote with something that can't settle, in turn a price of no USDC
-//! unit on both sides, one on the ask alone, and the mark for a size of no
-//! base unit. The board refuses each, so its session must grade like any
-//! other, with nothing filled.
+//! a quote with something that can't settle, in turn the smallest prices
+//! a venue has on both sides, the smallest on the ask alone, and the mark
+//! for the smallest size. The board refuses each, so its session must
+//! grade like any other, with nothing filled.
+//!
+//! Intents refuse an answer whose bid isn't below its ask, so each dust
+//! answer is uncrossed: what the board refuses is its size.
 
-use mtx_kit::{LineOptions, prelude::*};
+use mtx_kit::prelude::*;
 
-const DUST: f64 = 1e-9;
-
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Dust {
+    /// How many answers it has sent.
     answers: u64,
 }
 
 impl Strategy for Dust {
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        let mark = market.mark;
-        for rfq in &market.rfqs {
+    type Watch = Perp;
+
+    // The task's own perp: a check's bot, run on whichever perp its check
+    // names.
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        Ok(session.task_perp()?.id)
+    }
+
+    fn step(&mut self, now: &Now, perp: &Perp, intents: &mut Intents) {
+        let one = Price::new(1).expect("one tick is in range");
+        let two = Price::new(2).expect("two ticks are in range");
+        let a_lot = Size::new(1).expect("one lot is in range");
+        for rfq in now.rfqs.iter() {
             let (bid, ask, size) = match self.answers % 3 {
-                0 => (DUST, DUST, None),
-                1 => (mark, DUST, None),
-                _ => (mark, mark, Some(DUST)),
+                0 => (Some(one), Some(two), None),
+                1 => (None, Some(one), None),
+                _ => (Some(perp.mark), None, Some(a_lot)),
             };
-            self.answers += 1;
-            let answer = Intent::Respond {
-                id: rfq.id.clone(),
-                bid: Some(bid),
-                ask: Some(ask),
-                size,
-            };
-            orders.push(answer, LineOptions::default()).at(&rfq.venue);
+            self.answers = self.answers.saturating_add(1);
+            intents.on(rfq).respond(bid, ask, size);
         }
-        Ok(())
     }
 }
 

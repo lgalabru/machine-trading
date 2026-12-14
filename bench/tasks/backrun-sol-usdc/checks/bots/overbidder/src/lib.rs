@@ -7,15 +7,20 @@
 #[path = "../../../../reference/src/backrunner.rs"]
 pub mod backrunner;
 
-use backrunner::{Backrunner, Bidding, MIN_TIP_LAMPORTS, Opportunity};
+use backrunner::{Backrun, Bidding, MIN_TIP_LAMPORTS, Opportunity};
 use mtx_kit::prelude::*;
 
 /// The share of the expected profit it tips.
 const TIP_SHARE: f64 = 0.95;
 
-struct NearlyAll;
+#[derive(Debug, Clone, Copy)]
+pub struct NearlyAll;
 
 impl Bidding for NearlyAll {
+    fn of_session(_: &Session) -> Option<Self> {
+        Some(NearlyAll)
+    }
+
     fn tip(&self, found: &Opportunity) -> Option<u64> {
         let profit_sol = found.profit_sol();
         assert!(profit_sol > 0.0, "a cycle that profits");
@@ -23,20 +28,8 @@ impl Bidding for NearlyAll {
     }
 }
 
-#[derive(Default)]
-pub struct Overbidder {
-    backrunner: Backrunner,
-}
-
-impl Strategy for Overbidder {
-    fn start(&mut self, session: &Session) -> BotResult {
-        self.backrunner.start(session)
-    }
-
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        self.backrunner.step(market, orders, &NearlyAll)
-    }
-}
+/// The rung: the backrunner, tipping nearly all.
+pub type Overbidder = Backrun<NearlyAll>;
 
 #[cfg(target_arch = "wasm32")]
 mtx_kit::export!(Overbidder);

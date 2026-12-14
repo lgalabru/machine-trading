@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-12
+Updated: 2026-12-13
 
 ## Scope and decision
 
@@ -23,6 +23,137 @@ Studio edits and replays this workspace. Its local coding agent uses the user's
 configured environment; it is not the isolated agent used in official evaluation.
 A successful build proves interface compatibility. Practice playback supplies
 research evidence. Neither authorizes live funds or proves a held-out score.
+
+## The strategy interface
+
+A strategy is a struct that is its own state. It names the markets it
+trades, watches them, and states the step's intents, which keep the
+mandate as each line is added (`mtx_kit::Strategy`,
+[`decide`](../../crates/kit/src/decide/mod.rs)):
+
+```rust
+#[derive(Clone, Copy, Default)]
+struct BuyTheDip { start: Price }
+
+impl Strategy for BuyTheDip {
+    type Watch = Perp;
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        let sol = session.perp("phoenix:perp:SOL")?;   // named in the mandate's universe
+        self.start = sol.mark_at_start()?;
+        Ok(sol.id)                                      // where the watch is
+    }
+    fn step(&mut self, now: &Now, perp: &Perp, intents: &mut Intents) {
+        if perp.flat() && perp.mark.below(self.start, pct(1)) {
+            intents.on(perp).target(perp.cap.half());
+        } else if perp.long() && perp.mark >= self.start {
+            intents.on(perp).target(Position::FLAT);
+        }
+    }
+}
+mtx_kit::export!(BuyTheDip);
+```
+
+- **The struct is the state.** The host keeps it between steps, copies it in,
+  and keeps what `step` leaves; `holds` says what must hold of it and is
+  checked after every step. It is a plain `Copy` value, so a session replays
+  exactly and a proof of one step ranges over every value of it.
+- **A strategy names its markets.** The mandate's universe says what may
+  be traded; the strategy says what it trades. `start` finds each market by
+  its id there with `session.perp`, `book`, `pool` or `reserve`, which
+  check its kind and give a typed id (`PerpId`, `BookId`, `PoolId`,
+  `ReserveId`), keeps what it needs of the market's `VenueInfo` (symbol,
+  units, cap, starting mark and oracle), and returns where its watch is. A
+  market the session doesn't have, or has as another kind, is an
+  `Unresolved` error: the host ends the session before its first step, with
+  that reason. Nothing about a market is implied by the task, so a strategy
+  on several markets reads like one on one; `session.task_perp()` and
+  `task_market()` are there for strategies meant to run on any task (the
+  starter, the probes).
+- **Everything about a market is watched.** `type Watch` names what the
+  strategy reads: a `Perp` (mark, oracle and index, also finer than a tick,
+  the book, the account's position, resting orders and cap there), any
+  `Venue`, a pool, a lending reserve, a market's traders, or several in a
+  `watches!` struct. Each takes the typed id of its kind, so a pool can't
+  be watched as a perp; a pool session's reference price, which is no
+  pool's, is the `Reference` watch. How a kind is read belongs to the kit, not the strategy: a
+  `Feed` reads through a `Reader`, as many reads as it needs, one depending
+  on the last (a pool reads its state, then the tick arrays around its
+  price), bounded per step (`READ_CALLS_MAX`, `READ_ACCOUNTS_MAX`), cached,
+  with the accounts known up front fetched in one batch; `Perp` and `Venue`
+  read what the host already has and cost no call. A `watches!` struct hands
+  each field a `Reading` with its slot, or why there is none; a single watch
+  that can't be read skips the step. The venues' watches live in
+  `decide::watch`, written once and tested against `FakeHost`; an operator
+  adds a kind by implementing `Feed`.
+- **`Now` is only the step:** where the session is (step, steps left, slot,
+  time), the account's P&L and drawdown, what became of the last orders
+  (sends with their reasons, fills), and the step's events (the trigger,
+  pending intents, requests for quotes). Nothing venue-specific.
+- **Exact units with human names.** `Size` and `Position` count the venue's
+  lots, `Price` its ticks (`FinePrice` finer, for signals), `Money` the
+  quote asset's smallest unit, `Bps` a share (`pct`, `bps`), `Fraction` a
+  ratio in Q32.32. Each is bounded, so no sum of a step's lines overflows an
+  `i128`, and mixing them is a compile error; they print in the venue's own
+  units (`perp.show_price`). A Phoenix perp's lots and ticks come from the
+  venue's metadata; pools and lending reserves use `Scale::POOL`: a
+  billionth of a token per lot and atom (exact for every SPL token) and a
+  billionth of the quote asset per tick.
+- **Intents fit their market.** `intents.on(market)` offers what that kind
+  of market takes: a perp or book id (or the `Perp` read this step) gives
+  `OnBook`'s orders and targets, a pool `OnPool`'s swaps, liquidity and
+  cycles, a reserve `OnReserve`'s lending, flash loans and liquidations, a
+  request for a quote `OnRfq`'s answer. A swap on a perp doesn't compile.
+  Each kind is a set of methods, not a type a venue declares: what crosses
+  to the host stays one closed enum (`Intent`), which the host, the
+  mandate's audit and the proofs reason over, so `Place` is sealed. A new
+  venue of an existing kind plugs in at the host, as an adapter that sends
+  that kind's intents to its program.
+- **Intents keep the mandate.** Every line is cut to its venue's cap (and a
+  reduce-only one to flat) as it is added, and what a method returns
+  (`Placed`) is what will be sent. A refused line adds nothing and is logged,
+  so a strategy can ignore the outcome or `checked()` it. An atomic group
+  lands whole or leaves the intents as they were: a refused line refuses it.
+  Raw transactions are bounded values.
+
+The hosts don't change: `Driver` converts the host's floats at the edge,
+rounding toward the mandate (caps down, what rests or was lost up) and
+refusing a value that isn't a finite number in range, reads the watch,
+steps a copy of the strategy, and converts its intents to the host's.
+The host's planner stays behind it as a second check; it has nothing to cut.
+`export!(MyStrategy)` builds the component, `run(MyStrategy)` the process.
+`Strategy` is the only way the kit offers to trade: the probes that test the
+host itself (the benchmark's checks, one of which pushes past the cap to
+see the audit catch it, and the infrastructure probes that send their own
+transactions) implement `probe::HostProbe` behind the opt-in `host-probe`
+feature, which a component can't export.
+
+This replaced, on 2026-12-13, a float interface: `step(&mut self, &Market,
+&mut Orders)` over base units in `f64`, with the planner cutting the orders
+after the call. Kani found that design's one bug (a target's slice could
+round past the cap) and could not prove its cap at all, because a bound on
+accumulated float rounding is what a SAT solver handles worst; in lots the
+same proofs finish in seconds ([RFD 0009](../rfd/0009-proving-strategy-invariants.md)).
+Two intermediate shapes were tried and dropped the same day. A pure
+`decide(&State, &Market, &Feeds, &mut Sheet) -> State` with separate
+`State` and `Feeds` types and the main market's prices in `Market` was
+correct but hard to read; and strategies computing their own follow-up reads
+(`resubscribe`, `follow`) put each venue's reading in every strategy that
+used it. The struct-as-state step and kit-owned watches keep the same
+guarantees with less to learn. Its first version still took its market from
+the task: `Session` carried one symbol, starting mark, cap and scale, a
+watch defaulted to the task's market, and `orders.buy` went there. That
+left a strategy unable to say what it traded and a second market nowhere to
+keep its facts, so markets became named and per-market facts moved onto
+each market's `VenueInfo`. Its `Orders` then offered every action on every
+market, refusing a mismatch only when it ran; intents became typed by
+market kind, and `Orders` became `Intents`, since a deposit or a flash loan
+is not an order.
+
+Known gaps: the host reports a mark, oracle and index for the task's own
+perp only; another perp's `Perp` gives its book's mid for all three, and
+funding is read from venue-specific watches. `VenueInfo` carries no mints:
+a pool strategy reads them from the session's metadata. A venue whose perp is not
+Phoenix's needs a host adapter that fills the same `Perp`.
 
 ## Component interface compatibility
 
@@ -767,7 +898,8 @@ build with a route, a sender and a source.
 
 A strategy on pools quotes three times in a step: its desk reads every pool
 for the trigger and the paper wallet, its component reads the pools and their
-tick arrays to choose a route, and each seat re-reads the pool to check the
+tick arrays to choose a route (the kit's `Pool` watch, through the feeds'
+reader, before `step`), and each seat re-reads the pool to check the
 component's limit and build the swap. These reads must see the same chain
 state, or a move the desk saw becomes a spread the seat refuses, or worse,
 signs.
@@ -799,8 +931,10 @@ from a bank below the floor is refused. Sends, simulation, receipts and
 settlement keep `confirmed`. The desk's read log carries `read_slot`, the
 floor after its read.
 
-A component sees its snapshot's slot in the read's `context.slot` and can
-refuse to decide on a bank older than its step. The floor makes the reads
+A strategy sees the slot each feed was read at in its `Reading` (the oldest
+bank any of the feed's reads answered from) and can refuse to decide on a bank
+older than its step. The floor covers the account reads; a feed's program
+scans and transaction reads pass at the commitment the reader asks. The floor makes the reads
 monotonic, not one snapshot: the desk, the component and a seat can each see a
 newer bank than the read before.
 
@@ -899,6 +1033,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | Stage | Source |
 | --- | --- |
 | SDK and component host | [`kit`](../../crates/kit/src/lib.rs), [`host`](../../crates/runtime/src/host.rs) |
+| Strategy interface | [`decide`](../../crates/kit/src/decide/mod.rs) (trait, `Driver`), [`units`](../../crates/kit/src/decide/units.rs), [`market`](../../crates/kit/src/decide/market.rs), [`sheet`](../../crates/kit/src/decide/sheet.rs), [`feeds`](../../crates/kit/src/decide/feeds/mod.rs) and [`watch`](../../crates/kit/src/decide/watch/mod.rs), [`edge`](../../crates/kit/src/decide/edge.rs) and [`host`](../../crates/kit/src/decide/host.rs) (conversion), [`proofs`](../../crates/kit/src/decide/proofs.rs) |
 | Live control and strategy hosting | [`control`](../../crates/core/src/control.rs), [`strategies`](../../crates/runtime/src/live/strategies.rs) |
 | Committed definitions and apply | [`reconcile`](../../crates/core/src/reconcile.rs) (plan), [`apply`](../../crates/cli/src/apply.rs) (`mtx live apply`), `spec` in [`strategies`](../../crates/runtime/src/live/strategies.rs) |
 | Blockhash lifetimes | [`blockhash`](../../crates/core/src/blockhash.rs) (rule, lifetime), [`live::blockhash`](../../crates/runtime/src/live/blockhash.rs) (ring), [`ChainClient::blockhash_for`](../../crates/kit/src/chain/client.rs), [`GuardedChain`](../../crates/runtime/src/live/risk/transport.rs), [`expiry`](../../crates/kit/src/chain/expiry.rs), [`expiry_watch`](../../crates/runtime/src/live/risk/expiry_watch.rs) |
@@ -912,6 +1047,21 @@ Independent ledger files do not coordinate a shared payer across machines.
 - Results in the settlement asset: [`results.rs`](../../crates/core/src/results.rs) computes them, the risk authority's [`execution.rs`](../../crates/runtime/src/live/risk/execution.rs) serves them from its records (`Authority::results`), and [`strategies.rs`](../../crates/runtime/src/live/strategies.rs) puts them in `status` and holds a pool strategy to its drawdown limit on them.
 
 ## Verification
+
+Strategy interface: `cargo test -p mtx-kit --lib decide` covers a
+struct-as-state strategy run through the driver (the tutorial's dip buyer,
+the state kept between steps, a watch that can't be read skipping the step),
+each line cut to its venue's cap and reduce-only lines to flat, a refused
+line leaving the intents as they were and logged, targets paced, sliced, banded and held to their tape
+share, atomic groups landing whole or not at all, bounded raw transactions,
+the host's market and orders crossing the edge (venues, requests for quotes,
+caps from the mandate), conversions rounding toward the mandate, feeds
+read through a bounded, cached reader with each failure named, and each
+watch in `decide::watch` (pools, lending, Phoenix) against `FakeHost` with
+the kit's mainnet fixtures, matching each program's own quote or decoder. `cargo kani -p mtx-kit
+--no-default-features` states the `Intents` cap, reduce-only and target
+promises over every market and any three lines, and the fractions'
+rounding; RFD 0009 records which finish and in how long.
 
 Test component traps and resource limits; composed holds and refused resumes;
 setup rejection; timeout followed by finalized success; duplicate/conflicting

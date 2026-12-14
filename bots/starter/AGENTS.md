@@ -20,9 +20,36 @@ change the strategy, every line you touch says what it does and why:
 
 ## Sizes
 
-Sizes are in units of the market: 70 SPCX, 0.15 BTC. Size orders and
-thresholds from the cap (`market.cap`), never in whole units: a rule like
-"trade only when the change is at least 1 unit" never trades BTC.
+Sizes are in the market's lots and prices in its ticks (`Size`, `Price`):
+exact whole numbers, never floats. Size orders and thresholds from the cap
+(`perp.cap`, in lots), never in whole units of the asset: a rule like "trade
+only when the change is at least 1 unit" never trades BTC. Convert a
+parameter written in units or dollars once, in `start`, and keep it in the
+strategy's struct: `market.units(..)` for a size, `market.at_price(..)` for
+a price, on the market's `VenueInfo`.
+
+## Markets
+
+The strategy names every market it trades. In `start` it finds each by its
+id in the mandate's universe (`session.perp("phoenix:perp:SPCX")?`, or
+`session.pool`, `session.reserve`, `session.book`), keeps its typed `id`
+(`PerpId`, `PoolId`, `ReserveId`, `BookId`) in the struct, and returns where
+its watch is. A session without that market, or with one of another kind, is
+refused before the first step. Every intent names its market too, and the
+market's kind says what it takes: `intents.on(perp).target(..)` on a perp or
+book, `intents.on(pool).swap(..)` on a pool, `intents.on(reserve).deposit(..)`
+on a lending reserve. A swap on a perp doesn't compile. This starter uses
+`session.task_market()`, the task's own market, and watches it as a `Venue`,
+which any kind of market is, because it runs on any task; a strategy
+written for one market names it with its kind instead.
+
+## State
+
+The strategy's struct is its state: the host keeps it between steps, and
+what `step` leaves in it is what the next step sees. It is `Copy`, a plain
+value with no heap: keep windows in fixed arrays (`mtx_kit::features`), not
+`Vec`s. What it reads of a venue comes from what it watches (`type Watch`,
+a `Perp` for one perp), not from the step's `Now`.
 
 ## A trained model
 

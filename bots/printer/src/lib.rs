@@ -9,33 +9,45 @@
 
 use mtx_kit::prelude::*;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Printer;
 
 impl Strategy for Printer {
-    /// Once, before the first step: what doesn't change in the session.
-    fn start(&mut self, session: &Session) -> BotResult {
+    // What it watches: one perp.
+    type Watch = Perp;
+
+    /// Once, before the first step: which market it watches, and what
+    /// doesn't change in the session.
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        // The task's own market: the printer runs on any perp task, to show what
+        // it is. A strategy written for one market names it instead
+        // (`session.perp("phoenix:perp:SPCX")?`).
+        let perp = session.task_perp()?;
         println!(
             "{} for {} steps, from slot {} to {}",
-            session.symbol, session.steps, session.start_slot, session.end_slot
+            perp.symbol, session.steps, session.start_slot, session.end_slot
         );
         println!(
-            "the mark starts at {:.2}; I may hold up to {} {} either way",
-            session.start_mark, session.cap, session.symbol
+            "the mark starts at {}; I may hold up to {} {} either way",
+            perp.show_price(perp.mark_at_start()?),
+            perp.show(perp.cap),
+            perp.symbol
         );
-        Ok(())
+        Ok(perp.id)
     }
 
-    /// Every step: the market as it is now, and an empty order sheet.
-    fn step(&mut self, market: &Market, _orders: &mut Orders) -> BotResult {
+    /// Every step: what it watches, as it is now, and no intents.
+    fn step(&mut self, now: &Now, perp: &Perp, _intents: &mut Intents) {
+        let sign = if perp.short() { "-" } else { "" };
         println!(
-            "mark {:.2}, oracle {:.2}, holding {}",
-            market.mark, market.oracle, market.position.size
+            "mark {}, oracle {}, holding {sign}{}",
+            perp.show_price(perp.mark),
+            perp.show_price(perp.oracle),
+            perp.show(perp.position.magnitude())
         );
-        if market.last {
+        if now.is_last() {
             println!("the last step: the account is valued after it");
         }
-        Ok(())
     }
 }
 

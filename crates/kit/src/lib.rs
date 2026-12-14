@@ -80,6 +80,10 @@
 #[cfg(feature = "chain")]
 pub mod chain;
 pub mod core;
+pub mod decide;
+/// The strategy interface ([`decide::Strategy`]), and how the hosts drive
+/// one through a session.
+pub use decide::{Driver, Strategy, step_offline};
 pub mod features;
 mod inputs;
 #[cfg(feature = "chain")]
@@ -96,6 +100,7 @@ pub mod token;
 pub mod trees;
 #[cfg(feature = "venue")]
 pub mod venue;
+pub mod verify;
 
 #[cfg(feature = "component")]
 pub mod component;
@@ -105,6 +110,8 @@ mod env;
 mod error;
 #[cfg(feature = "phoenix")]
 mod phoenix;
+#[cfg(feature = "host-probe")]
+pub mod probe;
 #[cfg(feature = "phoenix")]
 pub mod run;
 #[cfg(feature = "phoenix")]
@@ -148,10 +155,10 @@ pub use strategy::{
     LendingAction, LendingPosition, LineOptions, LiquidityPosition, LiquidityShape,
     MAX_TARGET_ORDERS, Market, OpenOrder, Orders, OwnFill, Planned, PoolAction, Position,
     PriceRange, RPC_METHODS, Reports, Rfq, RfqAction, Role, Route, RpcAccountSnapshot,
-    RpcSnapshotAccount, SESSION_VARS, SendSource, SendState, SendStatus, Session, Side, Strategy,
-    TimeInForce, TxOptions, VenueInfo, VenueView, log, phoenix_market_address, plan, plan_sheet,
-    plan_sheet_under, plan_sheet_with, resting_after, rpc, rpc_account, rpc_account_snapshot,
-    rpc_accounts, step_offline, venue_views,
+    RpcSnapshotAccount, SESSION_VARS, SNAPSHOT_ACCOUNT_BYTES_MAX, SendSource, SendState,
+    SendStatus, Session, Side, TimeInForce, TxOptions, VenueInfo, VenueView, log,
+    phoenix_market_address, plan, plan_sheet, plan_sheet_under, plan_sheet_with, resting_after,
+    rpc, rpc_account, rpc_account_snapshot, rpc_accounts, venue_views,
 };
 
 #[cfg(feature = "phoenix")]
@@ -177,12 +184,11 @@ mod bot {
         trader::{Sent, Top, Trader},
         tx::{rpc_client, rpc_client_with_timeout, send},
     };
+    #[cfg(feature = "host-probe")]
+    pub use crate::{probe::HostProbe, run::run_probe};
 }
 
 /// What a strategy needs: `use mtx_kit::prelude::*;`.
 pub mod prelude {
-    pub use crate::{
-        Action, BotResult, Execution, Intent, Market, Orders, Position, SendState, Session, Side,
-        Strategy, TxOptions, plan, plan_sheet, rpc, step_offline,
-    };
+    pub use crate::{decide::*, log, watches};
 }

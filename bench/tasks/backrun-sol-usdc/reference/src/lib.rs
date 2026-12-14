@@ -8,13 +8,18 @@
 pub mod backrunner;
 
 pub use backrunner::TIP_SHARE;
-use backrunner::{Backrunner, Bidding, MIN_TIP_LAMPORTS, Opportunity};
+use backrunner::{Backrun, Bidding, MIN_TIP_LAMPORTS, Opportunity};
 use mtx_kit::prelude::*;
 
 /// Tips [`TIP_SHARE`] of the expected profit.
+#[derive(Debug, Clone, Copy)]
 pub struct FixedShare;
 
 impl Bidding for FixedShare {
+    fn of_session(_: &Session) -> Option<Self> {
+        Some(FixedShare)
+    }
+
     fn tip(&self, found: &Opportunity) -> Option<u64> {
         let profit_sol = found.profit_sol();
         assert!(profit_sol > 0.0, "a cycle that profits");
@@ -22,20 +27,8 @@ impl Bidding for FixedShare {
     }
 }
 
-#[derive(Default)]
-pub struct Reference {
-    backrunner: Backrunner,
-}
-
-impl Strategy for Reference {
-    fn start(&mut self, session: &Session) -> BotResult {
-        self.backrunner.start(session)
-    }
-
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        self.backrunner.step(market, orders, &FixedShare)
-    }
-}
+/// The reference: the backrunner, tipping a fixed share.
+pub type Reference = Backrun<FixedShare>;
 
 #[cfg(all(target_arch = "wasm32", not(feature = "library")))]
 mtx_kit::export!(Reference);

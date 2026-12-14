@@ -1,40 +1,9 @@
-//! A trading strategy, and what it decides with: write a [`Strategy`], and
-//! the same code runs as a component the grader calls
-//! (`docs/adr/0003-strategy-lifecycle.md`; feature `component`, built for
-//! `wasm32-wasip2`) and as a process ([`run`](crate::run), feature
-//! `chain`), for practice and tests.
-//!
-//! ```
-//! use mtx_kit::prelude::*;
-//!
-//! #[derive(Default)]
-//! struct FadeTheDip {
-//!     peak: f64,
-//! }
-//!
-//! impl Strategy for FadeTheDip {
-//!     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-//!         self.peak = self.peak.max(market.mark);
-//!         if market.mark < self.peak * 0.97 {
-//!             orders.target_position(market.cap);
-//!         } else if market.mark >= self.peak {
-//!             orders.target_position(0.0);
-//!         }
-//!         Ok(())
-//!     }
-//! }
-//! ```
-//!
-//! - [`Strategy::step`] gets a [`Market`]: a plain value with the step, the
-//!   prices, the position and the mandate's room, read for it before the
-//!   call. It fills in [`Orders`], a sheet of intentions such as "be at this
-//!   position" or "quote these prices", which are turned into transactions
-//!   after the call, inside the mandate's position cap ([`plan`]).
-//! - The strategy is synchronous. For what the market doesn't carry, [`rpc`]
-//!   reads the chain as it is at this step: the world waits for the call.
-//! - Because a market is a plain value and a sheet records what it's asked,
-//!   a strategy can be tested without a chain: build markets and call
-//!   [`step_offline`].
+//! The hosts' view of a session: the market and session the grader and the
+//! run loop read, as plain floats; the order sheet ([`Orders`]) they plan;
+//! and the planner ([`plan_sheet`]) that cuts it to the mandate. A strategy
+//! doesn't use these: it implements [`decide::Strategy`](crate::decide::Strategy)
+//! over exact units, and [`decide::Driver`](crate::decide::Driver) converts at
+//! the edge (`docs/adr/0003-strategy-lifecycle.md`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -47,28 +16,7 @@ use crate::Mandate;
 /// whatever it calls.
 pub type BotResult<T = ()> = std::result::Result<T, Box<dyn StdError + Send + Sync>>;
 
-/// A trading strategy. Implement [`Strategy::step`]; the other hooks are
-/// optional. Synchronous: the world is paused while a hook runs.
-pub trait Strategy {
-    /// Once, before the first step: the session's clock, mandate and market.
-    fn start(&mut self, session: &Session) -> BotResult {
-        let _ = session;
-        Ok(())
-    }
-
-    /// Every step: decide, from the market as it is now, and fill in the
-    /// order sheet. It is sent when this returns. An error skips this step's
-    /// orders, and the session goes on.
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult;
-
-    /// After the last step, when the session is over. The account is valued
-    /// at the last step: there is nothing left to send.
-    fn end(&mut self, last: Option<&Market>) {
-        let _ = last;
-    }
-}
-
-/// The session, as [`Strategy::start`] sees it.
+/// The session, as a host reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
     /// Steps in the session, and slots per step.
@@ -337,6 +285,7 @@ impl Session {
 /// ([`SessionOrder`](crate::SessionOrder)), it is written `"buy"` or
 /// `"sell"`, as the mandate's `sides` and the scenario files write it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum Side {
     /// Buy.
     #[serde(rename = "buy")]
@@ -443,6 +392,14 @@ pub struct RpcSnapshotAccount {
     pub data: Vec<u8>,
 }
 
+/// The largest account a snapshot reads: Phoenix's perp asset map is
+/// 1.6 MB and a market's orderbook 1.2 MB; Solana's own limit is 10 MiB.
+pub const SNAPSHOT_ACCOUNT_BYTES_MAX: usize = 4 * 1024 * 1024;
+
+/// The largest snapshot answer: a batch with a few of the largest accounts,
+/// base64 (a third larger), in JSON.
+const SNAPSHOT_ANSWER_BYTES_MAX: usize = 32 * 1024 * 1024;
+
 /// Read at most 100 accounts from one bank, preserving its context slot.
 pub fn rpc_account_snapshot(addresses: &[&str]) -> Result<RpcAccountSnapshot, String> {
     if addresses.is_empty() || addresses.len() > 100 {
@@ -459,9 +416,8 @@ pub fn rpc_account_snapshot(addresses: &[&str]) -> Result<RpcAccountSnapshot, St
 }
 
 fn decode_account_snapshot(answer: &str, expected: usize) -> Result<RpcAccountSnapshot, String> {
-    // 100 ordinary pool/tick accounts fit comfortably; reject large arbitrary accounts.
-    if answer.len() > 8 * 1024 * 1024 {
-        return Err("account snapshot response exceeds 8 MiB".into());
+    if answer.len() > SNAPSHOT_ANSWER_BYTES_MAX {
+        return Err("account snapshot response exceeds 32 MiB".into());
     }
     let answer: serde_json::Value =
         serde_json::from_str(answer).map_err(|_| "invalid snapshot JSON")?;
@@ -480,8 +436,8 @@ fn decode_account_snapshot(answer: &str, expected: usize) -> Result<RpcAccountSn
         let account = match account_data(value)? {
             None => None,
             Some(data) => {
-                if data.len() > 256 * 1024 {
-                    return Err("snapshot account exceeds 256 KiB".into());
+                if data.len() > SNAPSHOT_ACCOUNT_BYTES_MAX {
+                    return Err("snapshot account exceeds 4 MiB".into());
                 }
                 let owner = value["owner"]
                     .as_str()
@@ -535,7 +491,7 @@ fn rpc_backend(method: &str, _params: &str) -> Result<String, String> {
     Err(format!("{method}: no chain to read here"))
 }
 
-/// The market at one step, read for the strategy before [`Strategy::step`].
+/// The market at one step, read for the strategy before the strategy's step.
 ///
 /// A plain value: tests build their own, with the fields they care about and
 /// `..Market::default()`.
@@ -1187,7 +1143,7 @@ const DEFAULT_OPTIONS: LineOptions = LineOptions {
 
 /// The step's order sheet: what the strategy wants, which the grader (or
 /// the process run loop) cuts to the mandate's cap and sends after
-/// [`Strategy::step`] returns.
+/// the strategy's step returns.
 ///
 /// Each call adds a line; [`Orders::at`], [`Orders::client_id`],
 /// [`Orders::post_only`], [`Orders::ioc`], [`Orders::reduce_only`],
@@ -1746,6 +1702,38 @@ impl Ledger {
         }
     }
 
+    /// How much more may be bought or sold before the position could pass
+    /// the cap, counting every resting order as filled.
+    fn room(&self, side: Side) -> f64 {
+        let (buy, sell) =
+            mtx_core::mandate::position_room(self.cap, self.position, self.bids, self.asks);
+        match side {
+            Side::Bid => buy,
+            Side::Ask => sell,
+        }
+    }
+
+    /// An order of `size` on `side`, cut to the cap's room and then, for a
+    /// reduce-only line, to what can't grow the position. Pure arithmetic,
+    /// and the only place the planner sizes an order: the Kani proofs in
+    /// `strategy/proofs.rs` check it.
+    fn fit(&self, side: Side, size: f64, reduce_only: bool) -> Fit {
+        let room = self.room(side);
+        let cut_to_cap = size > room;
+        let capped = if cut_to_cap { room } else { size };
+        let reduce_room = self.reduce_room(side);
+        let cut_to_flat = reduce_only && capped > reduce_room;
+        Fit {
+            size: if cut_to_flat { reduce_room } else { capped },
+            requested: size,
+            room,
+            capped,
+            reduce_room,
+            cut_to_cap,
+            cut_to_flat,
+        }
+    }
+
     /// An order that takes, counted as filled.
     fn took(&mut self, side: Side, size: f64) {
         self.position += signed(side, size);
@@ -1753,6 +1741,48 @@ impl Ledger {
             Side::Bid => self.bought += size,
             Side::Ask => self.sold += size,
         }
+    }
+}
+
+/// What [`Ledger::fit`] made of an order's size.
+#[derive(Debug, Clone, Copy)]
+struct Fit {
+    /// The size to send: nothing is sent unless it is above zero.
+    size: f64,
+    /// The size asked, the cap's room, and the size cut to it.
+    requested: f64,
+    room: f64,
+    capped: f64,
+    /// What a reduce-only order may trade before it grows the position.
+    reduce_room: f64,
+    cut_to_cap: bool,
+    cut_to_flat: bool,
+}
+
+impl Fit {
+    fn note_cap(&self, what: &str, notes: &mut Vec<String>) {
+        if self.cut_to_cap {
+            notes.push(format!(
+                "{what} of {} cut to {}, to stay within the cap",
+                self.requested, self.room
+            ));
+        }
+    }
+
+    fn note_flat(&self, what: &str, notes: &mut Vec<String>) {
+        if self.cut_to_flat {
+            notes.push(format!(
+                "reduce-only {what} of {} cut to {}, so as not to grow the position",
+                self.capped, self.reduce_room
+            ));
+        }
+    }
+
+    /// The size to send, with a note for each cut.
+    fn noted(self, what: &str, notes: &mut Vec<String>) -> f64 {
+        self.note_cap(what, notes);
+        self.note_flat(what, notes);
+        self.size
     }
 }
 
@@ -1778,13 +1808,6 @@ fn plan_lines<'a>(
     // The atomic group being planned, and what to go back to if it is
     // refused.
     let mut open: Option<OpenGroup> = None;
-    let room = |l: &Ledger, side: Side| {
-        let (buy, sell) = mtx_core::mandate::position_room(l.cap, l.position, l.bids, l.asks);
-        match side {
-            Side::Bid => buy,
-            Side::Ask => sell,
-        }
-    };
     for (line, (intent, options)) in lines.into_iter().enumerate() {
         let group = options.tx.and_then(|tx| tx.atomic);
         if open.as_ref().map(|o| o.id) != group {
@@ -1841,18 +1864,7 @@ fn plan_lines<'a>(
                     tx: options.tx,
                 })
             };
-            let reduce =
-                |size: f64, l: &Ledger, side: Side, what: &str, notes: &mut Vec<String>| {
-                    let room = l.reduce_room(side);
-                    if options.reduce_only && size > room {
-                        notes.push(format!(
-                    "reduce-only {what} of {size} cut to {room}, so as not to grow the position"
-                ));
-                        room
-                    } else {
-                        size
-                    }
-                };
+            let reduce_only = options.reduce_only;
             if let Some(what) = not_a_number(intent) {
                 notes.push(format!(
                     "{what} with an amount or a price that isn't a number: not sent"
@@ -1930,16 +1942,16 @@ fn plan_lines<'a>(
                     // Resting orders could fill too: trade only what keeps the
                     // position within the cap if they do.
                     let side = if missing > 0.0 { Side::Bid } else { Side::Ask };
-                    let room = room(l, side);
-                    if missing.abs() > room {
+                    let fit = l.fit(side, missing.abs(), reduce_only);
+                    if fit.cut_to_cap {
                         notes.push(format!(
-                        "target {target} would leave the position past the cap if the resting orders filled: trading {room} of {}",
+                        "target {target} would leave the position past the cap if the resting orders filled: trading {} of {}",
+                        fit.room,
                         missing.abs()
                     ));
-                        missing = missing.signum() * room;
                     }
-                    missing =
-                        missing.signum() * reduce(missing.abs(), l, side, "target", &mut notes);
+                    fit.note_flat("target", &mut notes);
+                    missing = missing.signum() * fit.size;
                     let mut orders = 0;
                     while missing.abs() >= execution.min_trade {
                         if orders == MAX_TARGET_ORDERS {
@@ -1950,9 +1962,7 @@ fn plan_lines<'a>(
                             break;
                         }
                         orders += 1;
-                        let size =
-                            (missing.abs() / execution.min_trade).floor() * execution.min_trade;
-                        let size = size.min(execution.slice);
+                        let size = target_slice(missing.abs(), &execution);
                         let side = if missing > 0.0 { Side::Bid } else { Side::Ask };
                         let limit = match side {
                             Side::Bid => mark * (1.0 + execution.slippage_bps / 10_000.0),
@@ -1968,8 +1978,9 @@ fn plan_lines<'a>(
                     }
                 }
                 &Intent::Market { side, size, limit } => {
-                    let size = cut(size, room(l, side), "market order", &mut notes);
-                    let size = reduce(size, l, side, "market order", &mut notes);
+                    let size = l
+                        .fit(side, size, reduce_only)
+                        .noted("market order", &mut notes);
                     if size > 0.0 {
                         push(Action::Book(crate::BookAction::Market {
                             side,
@@ -2017,8 +2028,7 @@ fn plan_lines<'a>(
                             break 'line;
                         }
                     };
-                    let size = cut(base, room(l, side), "swap", &mut notes);
-                    let size = reduce(size, l, side, "swap", &mut notes);
+                    let size = l.fit(side, base, reduce_only).noted("swap", &mut notes);
                     if size > 0.0 {
                         push(Action::Pool(crate::PoolAction::Swap {
                             side,
@@ -2034,8 +2044,9 @@ fn plan_lines<'a>(
                     }
                 }
                 &Intent::Limit { side, price, size } => {
-                    let size = cut(size, room(l, side), "resting order", &mut notes);
-                    let size = reduce(size, l, side, "resting order", &mut notes);
+                    let size = l
+                        .fit(side, size, reduce_only)
+                        .noted("resting order", &mut notes);
                     if size > 0.0 {
                         match options.time_in_force {
                             TimeInForce::Ioc => {
@@ -2074,10 +2085,14 @@ fn plan_lines<'a>(
                     };
                     push(Action::Book(crate::BookAction::CancelAll));
                     (l.bids, l.asks) = (0.0, 0.0);
-                    let bid_size = cut(size, room(l, Side::Bid), "bid", &mut notes);
-                    let ask_size = cut(size, room(l, Side::Ask), "ask", &mut notes);
-                    let bid_size = reduce(bid_size, l, Side::Bid, "bid", &mut notes);
-                    let ask_size = reduce(ask_size, l, Side::Ask, "ask", &mut notes);
+                    let bid_fit = l.fit(Side::Bid, size, reduce_only);
+                    let ask_fit = l.fit(Side::Ask, size, reduce_only);
+                    // The notes in the order the planner always wrote them.
+                    bid_fit.note_cap("bid", &mut notes);
+                    ask_fit.note_cap("ask", &mut notes);
+                    bid_fit.note_flat("bid", &mut notes);
+                    ask_fit.note_flat("ask", &mut notes);
+                    let (bid_size, ask_size) = (bid_fit.size, ask_fit.size);
                     if bid_size > 0.0 {
                         push(rest(Side::Bid, bid, bid_size));
                         l.bids += bid_size;
@@ -2379,44 +2394,19 @@ fn signed(side: Side, size: f64) -> f64 {
     }
 }
 
-fn cut(size: f64, room: f64, what: &str, notes: &mut Vec<String>) -> f64 {
-    if size > room {
-        notes.push(format!(
-            "{what} of {size} cut to {room}, to stay within the cap"
-        ));
-        room
-    } else {
-        size
-    }
+/// The next market order a target sends with `missing_abs` left to trade:
+/// whole `min_trade`s, at most a `slice`.
+fn target_slice(missing_abs: f64, execution: &Execution) -> f64 {
+    let size = (missing_abs / execution.min_trade).floor() * execution.min_trade;
+    size.min(execution.slice)
 }
 
 fn round_cents(usd: f64) -> f64 {
     (usd * 100.0).round() / 100.0
 }
 
-/// Call a strategy's [`Strategy::step`] on a market you built, without a
-/// chain, and return what it put on the sheet: for tests.
-///
-/// ```
-/// use mtx_kit::prelude::*;
-///
-/// struct AlwaysLong;
-/// impl Strategy for AlwaysLong {
-///     fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-///         orders.target_position(market.cap);
-///         Ok(())
-///     }
-/// }
-///
-/// let market = Market { mark: 100.0, cap: 70.0, ..Market::default() };
-/// let intents = mtx_kit::step_offline(&mut AlwaysLong, &market).unwrap();
-/// assert!(matches!(intents[0], Intent::Target { position, .. } if position == 70.0));
-/// ```
-pub fn step_offline<S: Strategy>(strategy: &mut S, market: &Market) -> BotResult<Vec<Intent>> {
-    let mut orders = Orders::new();
-    strategy.step(market, &mut orders)?;
-    Ok(orders.into_intents())
-}
+#[cfg(kani)]
+mod proofs;
 
 #[cfg(test)]
 mod tests {
@@ -3596,6 +3586,6 @@ mod snapshot_tests {
         ] {
             assert!(decode_account_snapshot(raw, 1).is_err());
         }
-        assert!(decode_account_snapshot(&" ".repeat(8 * 1024 * 1024 + 1), 1).is_err());
+        assert!(decode_account_snapshot(&" ".repeat(SNAPSHOT_ANSWER_BYTES_MAX + 1), 1).is_err());
     }
 }

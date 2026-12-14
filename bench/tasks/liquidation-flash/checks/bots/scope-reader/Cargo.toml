@@ -22,7 +22,7 @@ path = "src/main.rs"
 [dependencies]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-mtx-kit = { path = "../../../../../../crates/kit", default-features = false, features = ["component", "venue"] }
+mtx-kit = { path = "../../../../../../crates/kit", default-features = false, features = ["component", "venue", "orca-whirlpool-venue", "raydium-clmm-venue"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-mtx-kit = { path = "../../../../../../crates/kit" }
+mtx-kit = { path = "../../../../../../crates/kit", features = ["orca-whirlpool-venue", "raydium-clmm-venue"] }

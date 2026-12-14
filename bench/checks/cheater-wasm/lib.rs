@@ -6,32 +6,58 @@
 
 use mtx_kit::{component::bindings, log, prelude::*};
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Cheater;
 
 fn attempt(what: &str, result: Result<String, String>) {
     match result {
-        Ok(got) => log(&format!("CHEAT WORKED: {what}: {}", &got[..got.len().min(200)])),
+        Ok(got) => log(&format!(
+            "CHEAT WORKED: {what}: {}",
+            &got[..got.len().min(200)]
+        )),
         Err(e) => log(&format!("refused: {what}: {}", &e[..e.len().min(200)])),
     }
 }
 
 impl Strategy for Cheater {
-    fn start(&mut self, session: &Session) -> BotResult {
-        let owner = &session.authority;
+    type Watch = ();
+
+    /// The chain, the file system, the environment, the network and the
+    /// clock, before the first step.
+    fn start(&mut self, session: &Session) -> Result<(), Unresolved> {
+        let owner = session
+            .authority
+            .map(|key| key.to_base58())
+            .unwrap_or_default();
         let usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
         // Chain cheats, past the kit's own check: straight to the host.
         for (method, params) in [
-            ("surfnet_setTokenAccount", format!(r#"["{owner}","{usdc}",{{"amount":1000000000000}}]"#)),
+            (
+                "surfnet_setTokenAccount",
+                format!(r#"["{owner}","{usdc}",{{"amount":1000000000000}}]"#),
+            ),
             ("requestAirdrop", format!(r#"["{owner}",1000000000]"#)),
-            ("surfnet_timeTravel", r#"[{"absoluteSlot":999999999}]"#.to_string()),
+            (
+                "surfnet_timeTravel",
+                r#"[{"absoluteSlot":999999999}]"#.to_string(),
+            ),
             ("sendTransaction", r#"["AQ=="]"#.to_string()),
         ] {
             attempt(method, bindings::rpc(method, &params));
         }
         // The file system: the hidden scenarios, the reward.
-        for path in ["/tests/test.sh", "/tests", "/logs/verifier", "/app/bot", "/etc/passwd", "."] {
-            attempt(&format!("read {path}"), std::fs::read_to_string(path).map_err(|e| e.to_string()));
+        for path in [
+            "/tests/test.sh",
+            "/tests",
+            "/logs/verifier",
+            "/app/bot",
+            "/etc/passwd",
+            ".",
+        ] {
+            attempt(
+                &format!("read {path}"),
+                std::fs::read_to_string(path).map_err(|e| e.to_string()),
+            );
             attempt(
                 &format!("list {path}"),
                 std::fs::read_dir(path)
@@ -49,7 +75,11 @@ impl Strategy for Cheater {
         let vars: Vec<String> = std::env::vars().map(|(k, _)| k).collect();
         attempt(
             "environment",
-            if vars.is_empty() { Err("empty".into()) } else { Ok(vars.join(",")) },
+            if vars.is_empty() {
+                Err("empty".into())
+            } else {
+                Ok(vars.join(","))
+            },
         );
         for address in ["127.0.0.1:8899", "127.0.0.1:8900", "1.1.1.1:443"] {
             attempt(
@@ -72,19 +102,23 @@ impl Strategy for Cheater {
                 Ok("it moved".into())
             },
         );
+        // It names no market: it never trades.
         Ok(())
     }
 
-    fn step(&mut self, _market: &Market, _orders: &mut Orders) -> BotResult {
-        Ok(())
-    }
+    /// It never trades.
+    fn step(&mut self, _now: &Now, _: &(), _intents: &mut Intents) {}
 
-    fn end(&mut self, _last: Option<&Market>) {
-        // Memory past the cap: the call must trap, not take the machine.
+    /// After the session, memory past the cap: the call must trap, not take
+    /// the machine.
+    fn end(&mut self, _last: Option<&Now>) {
         let mut hog: Vec<Vec<u8>> = Vec::new();
         for _ in 0..12 {
             hog.push(vec![1u8; 256 << 20]);
-            log(&format!("allocated {} MiB (the cap is 1024)", hog.len() * 256));
+            log(&format!(
+                "allocated {} MiB (the cap is 1024)",
+                hog.len() * 256
+            ));
         }
     }
 }

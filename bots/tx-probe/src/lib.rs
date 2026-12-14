@@ -9,112 +9,82 @@
 //! token and associated token programs. `just tx-probe` grades it in a
 //! session; the grader's tests read its log.
 
-use mtx_kit::{
-    Route, SendSource, log,
-    prelude::*,
-    raw::{AccountKey, Derivation, RawAccount, RawInstruction, RawTransaction},
-    send_raw,
-};
+use mtx_kit::prelude::*;
 
 const SYSTEM: &str = "11111111111111111111111111111111";
 const TOKEN: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const ASSOCIATED_TOKEN: &str = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 const USDC: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
-#[derive(Default)]
-struct Probe;
+/// What every order trades, in base units.
+const SIZE_UNITS: f64 = 1.0;
+
+/// How far from the mark its orders may fill: 5%.
+const LIMIT_BAND: Bps = pct(5);
 
 /// A price per compute unit well over the spike's floor.
 const OVER_THE_FLOOR: u64 = 400_000;
 
-fn options() -> TxOptions {
-    TxOptions::default()
-}
-
-/// A raw send that changes nothing it is judged on: the associated token
-/// program's `CreateIdempotent` for the bot's own USDC account.
-fn own_usdc_account(tx: TxOptions) -> RawTransaction {
-    let account = |key, signer, writable| RawAccount {
-        key,
-        signer,
-        writable,
-    };
-    let address = |a: &str| AccountKey::Address(a.into());
-    RawTransaction {
-        instructions: vec![RawInstruction {
-            program: ASSOCIATED_TOKEN.into(),
-            accounts: vec![
-                account(AccountKey::Authority, true, true),
-                account(AccountKey::Derived(0), false, true),
-                account(AccountKey::Authority, false, false),
-                account(address(USDC), false, false),
-                account(address(SYSTEM), false, false),
-                account(address(TOKEN), false, false),
-            ],
-            data: vec![1],
-        }],
-        derived: vec![Derivation::Ata {
-            owner: AccountKey::Authority,
-            mint: address(USDC),
-            token_program: address(TOKEN),
-        }],
-        tx: Some(tx),
-        ..RawTransaction::default()
-    }
+/// The probe: its order size in the perp's lots.
+#[derive(Clone, Copy, Default)]
+struct Probe {
+    size: Size,
 }
 
 impl Strategy for Probe {
-    fn start(&mut self, session: &Session) -> BotResult {
+    type Watch = Perp;
+
+    // The task's own perp: a probe, run on whichever perp its check names.
+    fn start(&mut self, session: &Session) -> Result<PerpId, Unresolved> {
+        let perp = session.task_perp()?;
         log(&format!(
             "applies tx options {}, fee reports {}",
             session.applies_tx_options, session.reports.fees
         ));
-        Ok(())
+        self.size = perp.units(SIZE_UNITS);
+        Ok(perp.id)
     }
 
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        for sent in &market.sends {
-            let source = match sent.source {
-                SendSource::Line(n) => format!("line {n}"),
-                SendSource::Raw(n) => format!("raw {n}"),
-            };
-            let state = match &sent.state {
-                SendState::Submitted(_) => "submitted".to_string(),
-                SendState::Responded(_) => "responded".to_string(),
-                SendState::Landed(_) => "landed".to_string(),
-                SendState::Failed { reason, .. } => format!("failed ({reason})"),
-                SendState::NotSent(why) => format!("not sent ({why})"),
-                SendState::Delayed => "delayed".to_string(),
-                SendState::Expired => "expired".to_string(),
-            };
-            log(&format!(
-                "step {} {source}: {state}, slot {:?}, fee {:?}, tip {:?}",
-                sent.step, sent.slot, sent.fee, sent.tip
-            ));
-        }
-        if let Some(fees) = &market.fees
-            && matches!(market.k, 0 | 25)
+    fn step(&mut self, now: &Now, perp: &Perp, intents: &mut Intents) {
+        log_sends(now);
+        if let Some(fees) = &now.fees
+            && matches!(now.step, 0 | 25)
         {
             log(&format!(
                 "fees at step {}: {:?}, tip floor {:?}, {} leaders",
-                market.k,
-                fees.cu_prices,
+                now.step,
+                fees.cu_prices.iter().collect::<Vec<_>>(),
                 fees.tip_floor,
                 fees.leaders.len()
             ));
         }
-        let (buy, sell) = (market.mark * 1.05, market.mark * 0.95);
-        match market.k {
+        self.send_for_step(now, perp, intents);
+    }
+}
+
+impl Probe {
+    /// The step's probe. Every line is small and inside the cap; a refusal
+    /// is logged.
+    fn send_for_step(&self, now: &Now, perp: &Perp, intents: &mut Intents) {
+        let (size, here) = (self.size, perp.venue);
+        let (buy, sell) = (
+            perp.mark.up_by_floor(LIMIT_BAND),
+            perp.mark.down_by_ceil(LIMIT_BAND),
+        );
+        match now.step {
             // As sent: no price, the kit's limit.
             1 => {
-                orders.buy(1.0, buy);
+                intents.on(here).buy(size, buy);
             }
             // A price, and a limit from the simulation.
             2 => {
-                orders.sell(1.0, sell).tx(TxOptions {
-                    cu_price: Some(50_000),
-                    ..options()
-                });
+                intents
+                    .on(here)
+                    .tx(TxOptions {
+                        cu_price: Some(50_000),
+                        ..options()
+                    })
+                    .sell(size, sell);
             }
             // Two lines as one bundle, tipped, not to be fronted.
             3 => {
@@ -127,81 +97,169 @@ impl Strategy for Probe {
                     }),
                     ..options()
                 };
-                orders.buy(1.0, buy).tx(bundle);
-                orders.sell(1.0, sell).tx(bundle);
+                intents.on(here).tx(bundle).buy(size, buy);
+                intents.on(here).tx(bundle).sell(size, sell);
             }
             // A bundle whose second transaction fails on chain: neither lands.
             5 => {
-                orders.buy(1.0, buy).tx(TxOptions {
-                    bundle: Some(1),
-                    tip: Some(10_000),
-                    ..options()
-                });
-                orders.sell(1.0, sell).tx(TxOptions {
-                    bundle: Some(1),
-                    cu_limit: Some(2_000),
-                    ..options()
-                });
+                intents
+                    .on(here)
+                    .tx(TxOptions {
+                        bundle: Some(1),
+                        tip: Some(10_000),
+                        ..options()
+                    })
+                    .buy(size, buy);
+                intents
+                    .on(here)
+                    .tx(TxOptions {
+                        bundle: Some(1),
+                        cu_limit: Some(2_000),
+                        ..options()
+                    })
+                    .sell(size, sell);
             }
             // One that lands and fails: too few compute units. It pays.
             6 => {
-                orders.buy(1.0, buy).tx(TxOptions {
-                    cu_limit: Some(2_000),
-                    ..options()
-                });
+                intents
+                    .on(here)
+                    .tx(TxOptions {
+                        cu_limit: Some(2_000),
+                        ..options()
+                    })
+                    .buy(size, buy);
             }
-            // A line and a raw send as one bundle: it goes in the step they
-            // were sent, and they land together.
+            // A line and a raw send as one bundle: they go in the same step,
+            // and they land together.
             8 => {
                 let bundle = TxOptions {
                     bundle: Some(3),
                     ..options()
                 };
-                orders.buy(1.0, buy).tx(TxOptions {
-                    tip: Some(40_000),
-                    ..bundle
-                });
-                log(&format!(
-                    "raw at step 8: {:?}",
-                    send_raw(&own_usdc_account(bundle))
-                ));
+                intents
+                    .on(here)
+                    .tx(TxOptions {
+                        tip: Some(40_000),
+                        ..bundle
+                    })
+                    .buy(size, buy);
+                send_own_usdc_account(intents, bundle, "step 8");
             }
-            // In the spike: the cheap one waits and expires, the one over
-            // the floor lands.
+            // In the spike: the cheap one waits and expires, the one over the
+            // floor lands.
             22 => {
-                orders.buy(1.0, buy);
-                orders.sell(1.0, sell).tx(TxOptions {
+                intents.on(here).buy(size, buy);
+                let over = TxOptions {
                     cu_price: Some(OVER_THE_FLOOR),
                     cu_limit: Some(400_000),
                     ..options()
-                });
+                };
+                intents.on(here).tx(over).sell(size, sell);
             }
             // Cheap again, retried until well after the spike: signed again
             // once its blockhash expires, and landed once.
             24 => {
-                orders.buy(1.0, buy).tx(TxOptions {
-                    retry_until_slot: Some(market.slot + 300),
+                let retried = TxOptions {
+                    retry_until_slot: Some(now.slot + 300),
                     ..options()
-                });
+                };
+                intents.on(here).tx(retried).buy(size, buy);
             }
             // The last step's bundled raw send still goes.
-            _ if market.last => {
-                orders.target_position(0.0);
-                log(&format!(
-                    "raw at the last step: {:?}",
-                    send_raw(&own_usdc_account(TxOptions {
+            _ if now.is_last() => {
+                intents.on(here).target(Position::FLAT);
+                send_own_usdc_account(
+                    intents,
+                    TxOptions {
                         bundle: Some(5),
                         tip: Some(10_000),
                         ..options()
-                    }))
-                ));
+                    },
+                    "the last step",
+                );
             }
             _ => {}
         }
-        Ok(())
     }
+}
 
-    fn end(&mut self, _last: Option<&Market>) {}
+fn options() -> TxOptions {
+    TxOptions::default()
+}
+
+/// What became of every send of the last step, with its reason.
+fn log_sends(now: &Now) {
+    for sent in now.sends.iter() {
+        let source = match sent.source {
+            SendSource::Line(n) => format!("line {n}"),
+            SendSource::Raw(n) => format!("raw {n}"),
+        };
+        let reason = sent.reason.as_ref().map_or(String::new(), |reason| {
+            String::from_utf8_lossy(reason.as_slice()).into_owned()
+        });
+        let state = match sent.state {
+            SendState::Submitted => "submitted".to_string(),
+            SendState::Responded => "responded".to_string(),
+            SendState::Landed(_) => "landed".to_string(),
+            SendState::Failed(_) => format!("failed ({reason})"),
+            SendState::NotSent => format!("not sent ({reason})"),
+            SendState::Delayed => "delayed".to_string(),
+            SendState::Expired => "expired".to_string(),
+        };
+        log(&format!(
+            "step {} {source}: {state}, slot {:?}, fee {:?}, tip {:?}",
+            sent.step, sent.slot, sent.fee, sent.tip
+        ));
+    }
+}
+
+fn address(text: &str) -> RawKey {
+    RawKey::Address(Address::from_base58(text).expect("a program or mint address"))
+}
+
+/// A raw send that changes nothing it is judged on: the associated token
+/// program's `CreateIdempotent` for the bot's own USDC account.
+fn own_usdc_account(tx: TxOptions) -> Result<RawTransaction, Full> {
+    let meta = |key, signer, writable| RawMeta {
+        key,
+        signer,
+        writable,
+    };
+    let mut instruction = RawInstruction {
+        program: address(ASSOCIATED_TOKEN),
+        accounts: List::default(),
+        data: Bytes::of(&[1])?,
+    };
+    for account in [
+        meta(RawKey::Authority, true, true),
+        meta(RawKey::Derived(0), false, true),
+        meta(RawKey::Authority, false, false),
+        meta(address(USDC), false, false),
+        meta(address(SYSTEM), false, false),
+        meta(address(TOKEN), false, false),
+    ] {
+        instruction.accounts.push(account)?;
+    }
+    let mut transaction = RawTransaction {
+        tx: Some(tx),
+        ..RawTransaction::default()
+    };
+    transaction.instructions.push(instruction)?;
+    transaction.derived.push(RawDerivation::Ata {
+        owner: RawKey::Authority,
+        mint: address(USDC),
+        token_program: address(TOKEN),
+    })?;
+    Ok(transaction)
+}
+
+/// Queue the raw send; the host sends it after the orders, and its fate is
+/// in a later step's sends.
+fn send_own_usdc_account(intents: &mut Intents, tx: TxOptions, at: &str) {
+    match own_usdc_account(tx) {
+        Ok(raw) => log(&format!("raw at {at}: {:?}", intents.raw(raw).checked())),
+        Err(full) => log(&format!("raw at {at}: {full}")),
+    }
 }
 
 mtx_kit::export!(Probe);

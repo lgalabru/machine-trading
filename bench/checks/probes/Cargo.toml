@@ -17,7 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-mtx-kit = { path = "../../../crates/kit" }
+mtx-kit = { path = "../../../crates/kit", features = ["host-probe"] }
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 

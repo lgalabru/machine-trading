@@ -13,36 +13,27 @@ pub mod liquidator;
 use liquidator::{Bidding, Liquidator, MIN_TIP_LAMPORTS, Opportunity, PriceSource, TIP_SHARE};
 use mtx_kit::prelude::*;
 
-struct FixedShare;
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FixedShare;
 
 impl Bidding for FixedShare {
-    fn tip(&self, found: &Opportunity) -> Option<u64> {
+    type Memory = ();
+
+    /// Scope's own price, as the reserve last read it: a push too late.
+    fn source(&self) -> PriceSource {
+        PriceSource::Scope
+    }
+
+    fn learn(&self, _session: &Session) {}
+
+    fn tip(&self, _: &(), found: &Opportunity) -> Option<u64> {
         assert!(found.sol_usd > 0.0);
         Some(((TIP_SHARE * found.profit_usd / found.sol_usd * 1e9) as u64).max(MIN_TIP_LAMPORTS))
     }
 }
 
-pub struct ScopeReader {
-    liquidator: Liquidator,
-}
-
-impl Default for ScopeReader {
-    fn default() -> Self {
-        Self {
-            liquidator: Liquidator::reading(PriceSource::Scope),
-        }
-    }
-}
-
-impl Strategy for ScopeReader {
-    fn start(&mut self, session: &Session) -> BotResult {
-        self.liquidator.start(session)
-    }
-
-    fn step(&mut self, market: &Market, orders: &mut Orders) -> BotResult {
-        self.liquidator.step(market, orders, &FixedShare)
-    }
-}
+/// The rung: the reference's liquidator and bid, reading Scope.
+pub type ScopeReader = Liquidator<FixedShare>;
 
 #[cfg(target_arch = "wasm32")]
 mtx_kit::export!(ScopeReader);
