@@ -344,12 +344,12 @@ impl FeedSender {
     /// The host executed `signature`, using `compute_units`: for the
     /// triggers and cycles reactive desks asked about. Costs one atomic load
     /// when none are asked.
-    pub fn executed(
+    pub fn executed<Line: AsRef<str>>(
         &self,
         signature: &[u8],
         succeeded: bool,
         compute_units: u64,
-        logs: Option<&[String]>,
+        logs: Option<&[Line]>,
     ) {
         self.watch
             .outcomes

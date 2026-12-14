@@ -85,12 +85,12 @@ impl Outcomes {
     /// The host executed `signature`: `succeeded` if it didn't fail, using
     /// `compute_units`, logging `logs` (read only for an asked signature).
     /// Never waits: a contended lock drops the outcome.
-    pub fn executed(
+    pub fn executed<Line: AsRef<str>>(
         &self,
         signature: &[u8],
         succeeded: bool,
         compute_units: u64,
-        logs: Option<&[String]>,
+        logs: Option<&[Line]>,
     ) {
         if self.asked_count.load(Ordering::Acquire) == 0 {
             return;
@@ -106,7 +106,7 @@ impl Outcomes {
         };
         self.asked_count.store(asked.len(), Ordering::Release);
         drop(asked);
-        let instructions = logs.map_or_else(Vec::new, succeeded_instructions);
+        let instructions = logs.map_or_else(Vec::new, |logs| succeeded_instructions(logs));
         let Ok(mut landed) = self.landed.try_lock() else {
             return;
         };
@@ -146,14 +146,14 @@ impl Outcomes {
 /// units`, just before its `success` or `failed`); a builtin, such as the
 /// system or compute budget program, logs none and is left out. A
 /// truncated log yields what it read before the cut.
-pub fn succeeded_instructions(logs: &[String]) -> Vec<(ProgramId, u32)> {
+pub fn succeeded_instructions<Line: AsRef<str>>(logs: &[Line]) -> Vec<(ProgramId, u32)> {
     let mut found = Vec::new();
     let mut depth = 0u32;
     // The top-level instruction's program and units, once logged, until
     // it ends.
     let mut used: Option<(&str, u32)> = None;
     for line in logs.iter().take(LOG_LINES_MAX) {
-        let Some(rest) = line.strip_prefix("Program ") else {
+        let Some(rest) = line.as_ref().strip_prefix("Program ") else {
             continue;
         };
         let Some((program, event)) = rest.split_once(' ') else {
@@ -203,16 +203,16 @@ mod tests {
     #[test]
     fn only_asked_signatures_report_once_and_asks_are_bounded() {
         let outcomes = Outcomes::default();
-        outcomes.executed(&[1; 64], true, 0, None);
+        outcomes.executed(&[1; 64], true, 0, None::<&[&str]>);
         assert!(outcomes.take(7).is_empty(), "nothing asked, nothing kept");
         assert!(outcomes.ask(7, [1; 64]));
         assert!(outcomes.ask(7, [2; 64]));
         assert!(outcomes.ask(8, [4; 64]));
-        outcomes.executed(&[1; 64], false, 0, None);
-        outcomes.executed(&[1; 64], true, 0, None);
-        outcomes.executed(&[3; 64], true, 0, None);
-        outcomes.executed(&[2; 63], true, 0, None);
-        outcomes.executed(&[4; 64], true, 0, None);
+        outcomes.executed(&[1; 64], false, 0, None::<&[&str]>);
+        outcomes.executed(&[1; 64], true, 0, None::<&[&str]>);
+        outcomes.executed(&[3; 64], true, 0, None::<&[&str]>);
+        outcomes.executed(&[2; 63], true, 0, None::<&[&str]>);
+        outcomes.executed(&[4; 64], true, 0, None::<&[&str]>);
         let outcome = |signature, succeeded| Outcome {
             signature,
             succeeded,
@@ -287,7 +287,7 @@ mod tests {
             succeeded_instructions(&succeeded).last(),
             Some(&(id(dlmm), 43_635))
         );
-        assert!(succeeded_instructions(&[]).is_empty());
+        assert!(succeeded_instructions::<&str>(&[]).is_empty());
         let many: Vec<String> = (0..2 * INSTRUCTIONS_MAX)
             .flat_map(|_| {
                 [
