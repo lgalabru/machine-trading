@@ -353,7 +353,11 @@ impl GeyserPlugin for MtxGeyser {
             // Whether a trigger a reactive desk saw landed: one atomic load
             // unless a desk asked about some.
             let feed = self.feed()?;
-            feed.executed(info.signature.as_ref(), meta.status.is_ok());
+            feed.executed(
+                info.signature.as_ref(),
+                meta.status.is_ok(),
+                meta.compute_units_consumed.unwrap_or(0),
+            );
             if feed.rivals_watched() {
                 // Who wrote a watched send's accounts before it ran: built
                 // only while a send is watched (a few seconds per send).

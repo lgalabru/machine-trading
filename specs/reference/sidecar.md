@@ -414,6 +414,8 @@ the code, a person reads the error. A code a newer runtime adds reads as
   `compute_budget_bps` (none: 10,000) 2,000–10,000: the share of each
   venue's round-trip compute budget a cycle requests, overhead aside, so its
   bid buys priority per unit it uses rather than per unit of the worst case,
+  until the route has learned what its cycles use (eight successes: then
+  the most of the last 32 plus a quarter, within that budget),
   `bundle` (none) `{"tip_bps_of_profit": 4000, "tip_lamports_min": 1000,
   "tip_lamports_max": 2500000, "otherwise": "plain", "harmonic": true}`
   (the `pools.bundle` shape): send each cycle as a tipped, revert-protected

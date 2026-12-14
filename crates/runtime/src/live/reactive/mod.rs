@@ -18,6 +18,7 @@
 //! - [`propprobe`]: prop-AMM cycles simulated at the node's bank, evidence
 //!   of their lag, never sent.
 
+pub mod compute;
 pub mod cycle;
 pub mod desk;
 pub mod discovery;

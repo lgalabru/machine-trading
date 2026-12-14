@@ -774,7 +774,15 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    99th percentile of mainnet arbitrage transactions through each venue)
    plus the overhead, not each kit's worst case: leaders and BAM nodes
    rank by priority per requested unit, and an Orca leg asking for the
-   whole 1.4M ceiling divided the bid by several times what it used; the risk authority admits
+   whole 1.4M ceiling divided the bid by several times what it used.
+   Once a route (its pool programs in order) has eight successful cycles,
+   a cycle asks for the most any of its last 32 used plus a quarter, never
+   above that budget nor below 40,000 (`reactive::compute`): the host
+   reports each executed transaction's compute units, and the desk asks
+   about its own cycles under an asker of their own, apart from its
+   triggers'. A failed cycle teaches nothing, having stopped early. A
+   DLMM-then-Raydium cycle asked for 200,000 units on 2026-12-14 and lost
+   to a rival bidding four times as much per unit with fewer lamports; the risk authority admits
    its fee as for any round trip, and the leader-aware sender takes it to
    the leaders now producing. Bounds: `candidates_per_slot_max`,
    `sends_per_minute_max`, and the wallet lease, one unresolved transaction

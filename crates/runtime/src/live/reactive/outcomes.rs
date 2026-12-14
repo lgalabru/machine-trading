@@ -28,13 +28,23 @@ pub type Signature = [u8; 64];
 /// Who asked: each desk takes only its own outcomes.
 pub type Asker = u32;
 
+/// How an asked-about transaction ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outcome {
+    pub signature: Signature,
+    /// Whether it ran without error.
+    pub succeeded: bool,
+    /// The compute units it used, as the host reports them.
+    pub compute_units: u64,
+}
+
 #[derive(Debug, Default)]
 pub struct Outcomes {
     /// How many signatures are asked about: zero lets the host return at
     /// once.
     asked_count: AtomicUsize,
     asked: Mutex<HashMap<Signature, Asker>>,
-    landed: Mutex<VecDeque<(Signature, bool, Asker)>>,
+    landed: Mutex<VecDeque<(Outcome, Asker)>>,
 }
 
 impl Outcomes {
@@ -57,9 +67,9 @@ impl Outcomes {
         self.asked_count.store(asked.len(), Ordering::Release);
     }
 
-    /// The host executed `signature`: `succeeded` if it didn't fail. Never
-    /// waits: a contended lock drops the outcome.
-    pub fn executed(&self, signature: &[u8], succeeded: bool) {
+    /// The host executed `signature`: `succeeded` if it didn't fail, using
+    /// `compute_units`. Never waits: a contended lock drops the outcome.
+    pub fn executed(&self, signature: &[u8], succeeded: bool, compute_units: u64) {
         if self.asked_count.load(Ordering::Acquire) == 0 {
             return;
         }
@@ -80,18 +90,25 @@ impl Outcomes {
         if landed.len() == OUTCOMES_MAX {
             landed.pop_front();
         }
-        landed.push_back((signature, succeeded, asker));
+        landed.push_back((
+            Outcome {
+                signature,
+                succeeded,
+                compute_units,
+            },
+            asker,
+        ));
         assert!(landed.len() <= OUTCOMES_MAX, "bounded outcomes");
     }
 
     /// `asker`'s outcomes reported since its last call, oldest first.
-    pub fn take(&self, asker: Asker) -> Vec<(Signature, bool)> {
+    pub fn take(&self, asker: Asker) -> Vec<Outcome> {
         let mut landed = self.landed.lock().expect("outcomes never poisoned");
         let mut taken = Vec::new();
-        landed.retain(|(signature, succeeded, by)| {
+        landed.retain(|(outcome, by)| {
             let mine = *by == asker;
             if mine {
-                taken.push((*signature, *succeeded));
+                taken.push(*outcome);
             }
             !mine
         });
@@ -111,20 +128,29 @@ mod tests {
     #[test]
     fn only_asked_signatures_report_once_and_asks_are_bounded() {
         let outcomes = Outcomes::default();
-        outcomes.executed(&[1; 64], true);
+        outcomes.executed(&[1; 64], true, 0);
         assert!(outcomes.take(7).is_empty(), "nothing asked, nothing kept");
         assert!(outcomes.ask(7, [1; 64]));
         assert!(outcomes.ask(7, [2; 64]));
         assert!(outcomes.ask(8, [4; 64]));
-        outcomes.executed(&[1; 64], false);
-        outcomes.executed(&[1; 64], true);
-        outcomes.executed(&[3; 64], true);
-        outcomes.executed(&[2; 63], true);
-        outcomes.executed(&[4; 64], true);
-        assert_eq!(outcomes.take(7), vec![([1; 64], false)], "once, as it ran");
+        outcomes.executed(&[1; 64], false, 0);
+        outcomes.executed(&[1; 64], true, 0);
+        outcomes.executed(&[3; 64], true, 0);
+        outcomes.executed(&[2; 63], true, 0);
+        outcomes.executed(&[4; 64], true, 0);
+        let outcome = |signature, succeeded| Outcome {
+            signature,
+            succeeded,
+            compute_units: 0,
+        };
+        assert_eq!(
+            outcomes.take(7),
+            vec![outcome([1; 64], false)],
+            "once, as it ran"
+        );
         assert_eq!(
             outcomes.take(8),
-            vec![([4; 64], true)],
+            vec![outcome([4; 64], true)],
             "each asker its own"
         );
         assert_eq!(outcomes.asked(), 1);
