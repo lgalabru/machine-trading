@@ -43,7 +43,7 @@ use crate::Error;
 pub mod v5 {
     wasmtime::component::bindgen!({
         world: "strategy",
-        path: "../kit/wit/strategy.wit",
+        path: "../kit/wit/0.5.0/strategy.wit",
         imports: { default: async },
         exports: { default: async },
     });
@@ -1964,6 +1964,15 @@ mod tests {
         plays_frozen(
             include_bytes!("../tests/fixtures/starter-v4.wasm.gz"),
             "0.4.0",
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn version_five_component_remains_compatible() {
+        plays_frozen(
+            include_bytes!("../tests/fixtures/starter-v5.wasm.gz"),
+            "0.5.0",
         )
         .await;
     }
