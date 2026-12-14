@@ -4,15 +4,16 @@
 
 use std::collections::BTreeMap;
 
+use mtx_kit_core::core::{AssetId, MeterError, SpotBalances};
+pub use mtx_kit_solana::fills::{MarketFill, recorded_for};
+use mtx_kit_solana::{
+    USDC_MINT,
+    chain::{ChainClient, ChainError},
+};
 use rust_decimal::Decimal;
 use solana_pubkey::Pubkey;
 
-pub use super::fills::{MarketFill, recorded_for};
-use crate::{
-    chain::{ChainClient, ChainError},
-    core::{AssetId, MeterError, SpotBalances},
-    protocols::{USDC_MINT, pyth},
-};
+use crate as pyth;
 
 /// What `balances`, one per market, are worth in USD. Each asset counts
 /// once: its wallet once, however many markets trade it, plus what each
@@ -58,24 +59,23 @@ pub fn meter_error(error: ChainError) -> MeterError {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod testing {
+#[cfg(any(test, feature = "test-util"))]
+#[doc(hidden)]
+pub mod testing {
     //! Accounts a spot meter reads, for tests: token accounts and a Pyth
     //! price.
 
+    use mtx_kit_solana::chain::{mock::MockChainClient, token};
     use solana_account::Account;
     use solana_program_pack::Pack;
     use solana_pubkey::Pubkey;
     use spl_token_interface::state::{Account as TokenState, AccountState};
 
-    use crate::{
-        chain::{mock::MockChainClient, token},
-        protocols::pyth,
-    };
+    use crate as pyth;
 
     /// A token account at `address` holding `amount` atoms of `mint` for
     /// `owner`.
-    pub(crate) fn token_account(
+    pub fn token_account(
         chain: &MockChainClient,
         address: Pubkey,
         owner: Pubkey,
@@ -104,7 +104,7 @@ pub(crate) mod testing {
     }
 
     /// The SOL/USD feed's account, at `price_e8` × 10^-8.
-    pub(crate) fn sol_usd(chain: &MockChainClient, price_e8: i64) {
+    pub fn sol_usd(chain: &MockChainClient, price_e8: i64) {
         let mut d = pyth::PRICE_UPDATE_V2_DISCRIMINATOR.to_vec();
         d.extend_from_slice(&[7; 32]);
         d.push(1);

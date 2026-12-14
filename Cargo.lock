@@ -5826,6 +5826,7 @@ dependencies = [
  "futures 0.3.34",
  "mtx-core",
  "mtx-kit-core",
+ "mtx-kit-pyth",
  "mtx-kit-solana",
  "phoenix-rise",
  "proptest",
@@ -5882,6 +5883,21 @@ dependencies = [
  "tokio",
  "uuid",
  "wit-bindgen 0.63.0",
+]
+
+[[package]]
+name = "mtx-kit-pyth"
+version = "0.1.0"
+dependencies = [
+ "mtx-kit-core",
+ "mtx-kit-solana",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "solana-account 4.7.0",
+ "solana-program-pack 3.1.0",
+ "solana-pubkey 4.3.0",
+ "spl-token-interface 3.0.0",
+ "tokio",
 ]
 
 [[package]]

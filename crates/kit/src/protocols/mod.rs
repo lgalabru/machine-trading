@@ -44,12 +44,11 @@ pub mod propamm;
 #[cfg(feature = "pumpswap-venue")]
 pub mod pumpswap;
 #[cfg(feature = "pyth")]
-pub mod pyth;
+pub use mtx_kit_pyth as pyth;
 #[cfg(feature = "raydium-clmm-venue")]
 pub mod raydium;
 #[cfg(any(feature = "openbook-v2", feature = "phoenix-v1"))]
-pub mod spot;
-
+pub use mtx_kit_pyth::spot;
 /// The fills every order-book venue records ([`mtx_kit_solana::fills`]).
 pub use mtx_kit_solana::fills;
 #[cfg(any(feature = "openbook-v2", feature = "phoenix-v1"))]

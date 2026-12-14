@@ -117,7 +117,7 @@ propamm = ["chain", "propamm-venue"]
 propamm-venue = ["spot-venue"]
 # Pyth push-oracle price feeds: PriceUpdateV2 decoding and feed addresses;
 # the spot venues value their base assets at them.
-pyth = ["chain"]
+pyth = ["chain", "dep:mtx-kit-pyth"]
 # Probes of the host, not strategies: the benchmark's checks and the
 # infrastructure probes, which act on the host's orders directly or send
 # their own transactions (mtx_kit::probe, run_probe). Off by default, so a
@@ -135,6 +135,7 @@ candle = ["mtx-kit-core/candle"]
 mtx-core = { path = "../core" }
 mtx-kit-core = { path = "../addons/kit" }
 mtx-kit-solana = { path = "../addons/solana", optional = true }
+mtx-kit-pyth = { path = "../addons/pyth", optional = true }
 async-trait = "0.1"
 base64 = "0.22"
 bs58 = "0.5"
@@ -177,6 +178,7 @@ bytemuck = { version = "1", optional = true }
 [dev-dependencies]
 # The in-memory chain client, for the protocols' tests.
 mtx-kit-solana = { path = "../addons/solana", features = ["test-util"] }
+mtx-kit-pyth = { path = "../addons/pyth", features = ["test-util"] }
 # Property tests for the PropAMM router (src/protocols/propamm/tests.rs).
 proptest = "1"
 spl-associated-token-account-interface = "2"
