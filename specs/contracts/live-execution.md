@@ -437,7 +437,9 @@ it was sent to make, in order, at most four (`mtx_core::execution::LEGS_MAX`),
 whether or not it landed. Each leg has its `protocol` (as in `failure`), its
 `pool`, its `input_mint` and `output_mint`, its `mode` (`exact_in` or
 `exact_out`), and `input_units` and `output_units` in integer token units: the
-side its mode fixes exactly, the other as the pool quoted it. The host stages
+side its mode fixes exactly, the other as the pool quoted it. `input_decimals` and
+`output_decimals` give each mint's decimals (absent on legs recorded before
+them). The host stages
 the legs as it builds a plan (the round-trip guard when it authorizes one, the
 reactive desk before it sends a cycle); admission attaches them only to a
 transaction that carries every staged swap's program and data, so a

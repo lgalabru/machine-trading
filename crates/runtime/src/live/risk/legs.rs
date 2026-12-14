@@ -91,6 +91,8 @@ mod tests {
             mode: Mode::ExactIn,
             input_units: input,
             output_units: 7,
+            input_decimals: Some(9),
+            output_decimals: Some(6),
         }
     }
     fn swap(program: Pubkey, data: &[u8]) -> Instruction {

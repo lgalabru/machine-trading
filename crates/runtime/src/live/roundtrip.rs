@@ -569,6 +569,8 @@ pub(crate) fn leg_of(pool: &Pool, order: SwapOrder, quoted_atoms: u64) -> mtx_co
         mode,
         input_units,
         output_units,
+        input_decimals: Some(input.asset.decimals),
+        output_decimals: Some(output.asset.decimals),
     }
 }
 
@@ -1040,6 +1042,8 @@ mod tests {
                     mode: mtx_core::execution::Mode::ExactIn,
                     input_units: 50,
                     output_units: if index == 0 { 100 } else { QUOTED_RETURN },
+                    input_decimals: None,
+                    output_decimals: None,
                 },
             })
             .collect();
@@ -1123,6 +1127,13 @@ mod tests {
         assert_eq!((buy.input_units, buy.output_units), (55, 50));
         assert_eq!(buy.protocol, pool.program.protocol());
         assert_eq!(buy.pool, pool.address.to_string());
+        assert_eq!(
+            (buy.input_decimals, buy.output_decimals),
+            (
+                Some(pool.quote.asset.decimals),
+                Some(pool.base.asset.decimals)
+            )
+        );
         buy.validate().unwrap();
     }
 

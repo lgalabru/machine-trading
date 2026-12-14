@@ -111,6 +111,12 @@ pub struct Leg {
     pub input_units: u64,
     /// Atoms received: exact for [`Mode::ExactOut`], quoted otherwise.
     pub output_units: u64,
+    /// Each mint's decimals, so a reader can show whole tokens. Absent on
+    /// legs recorded before them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_decimals: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_decimals: Option<u8>,
 }
 
 /// Which side of a swap is fixed.
@@ -135,6 +141,14 @@ impl Leg {
         }
         if self.input_units == 0 || self.output_units == 0 {
             return Err("a leg moves atoms both ways");
+        }
+        let decimals = [self.input_decimals, self.output_decimals];
+        if decimals
+            .iter()
+            .flatten()
+            .any(|decimals| *decimals > crate::asset::MAX_DECIMALS)
+        {
+            return Err("a leg's mint has at most MAX_DECIMALS decimals");
         }
         Ok(())
     }
@@ -226,6 +240,8 @@ mod tests {
             mode: Mode::ExactIn,
             input_units: 12_500_000,
             output_units: 1_700_000,
+            input_decimals: Some(9),
+            output_decimals: Some(6),
         }
     }
 
@@ -261,6 +277,23 @@ mod tests {
             .validate()
             .is_err()
         );
+        let too_fine = Leg {
+            output_decimals: Some(crate::asset::MAX_DECIMALS + 1),
+            ..leg()
+        };
+        assert!(too_fine.validate().is_err());
+        let older = Leg {
+            input_decimals: None,
+            output_decimals: None,
+            ..leg()
+        };
+        older.validate().unwrap();
+        let json = serde_json::to_value(&older).unwrap();
+        assert!(
+            json.get("input_decimals").is_none(),
+            "absent, as legs before them"
+        );
+        assert_eq!(serde_json::from_value::<Leg>(json).unwrap(), older);
         assert!(validate_legs(&vec![leg(); LEGS_MAX]).is_ok());
         assert!(validate_legs(&vec![leg(); LEGS_MAX + 1]).is_err());
     }
