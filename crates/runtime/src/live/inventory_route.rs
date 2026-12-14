@@ -474,10 +474,14 @@ mod tests {
             Side::Buy => ([settlement, inventory], Direction::QuoteIn),
             Side::Sell => ([inventory, settlement], Direction::BaseIn),
         };
+        // Each hop's order mode and threshold, paired by type with its pool:
+        // the first buys an exact amount out, the second sells all of it.
+        let orders: [(Mode, u64); 2] = [(Mode::ExactOut, 100), (Mode::ExactIn, 3)];
         let quotes: VecDeque<_> = pools
             .into_iter()
+            .zip(orders)
             .enumerate()
-            .map(|(index, pool)| {
+            .map(|(index, (pool, (mode, other_amount_threshold)))| {
                 let mut data = vec![0; 41];
                 data[0] = index as u8;
                 let instruction = Instruction {
@@ -489,13 +493,9 @@ mod tests {
                     pool,
                     order: SwapOrder {
                         direction,
-                        mode: if index == 0 {
-                            Mode::ExactOut
-                        } else {
-                            Mode::ExactIn
-                        },
+                        mode,
                         amount: 20,
-                        other_amount_threshold: if index == 0 { 100 } else { 3 },
+                        other_amount_threshold,
                     },
                     instructions: vec![instruction; 3],
                     started: Instant::now(),

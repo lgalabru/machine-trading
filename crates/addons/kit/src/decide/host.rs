@@ -80,17 +80,20 @@ impl Edge {
             // A session past VENUES_MAX venues keeps the first ones.
             let Some(id) = VenueId::new(index) else { break };
             let name = listed.id;
-            let scale = match (index, own) {
-                (0, Some(scale)) => scale,
-                _ => venue_scale(&entry, session, &name, listed.kind),
+            // The task's own market is listed first: the host's scale, cap
+            // and starting prices are its.
+            let is_own = id == VenueId::OWN;
+            let scale = match (is_own, own) {
+                (true, Some(scale)) => scale,
+                (true, None) | (false, _) => venue_scale(&entry, session, &name, listed.kind),
             };
-            let cap = if index == 0 {
+            let cap = if is_own {
                 session.cap
             } else {
                 venue_cap(&session.mandate, &name).unwrap_or(session.cap)
             };
             // The host reports starting prices for the task's own market only.
-            let (start_mark, start_oracle) = if index == 0 {
+            let (start_mark, start_oracle) = if is_own {
                 (
                     Some(scale.ticks(session.start_mark)?),
                     Some(scale.ticks(session.start_oracle)?),
