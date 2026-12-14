@@ -10,13 +10,13 @@
 //! in order; the program skips any it doesn't need at the front, and stops
 //! reading at the first account that is neither.
 
+#[cfg(feature = "chain")]
+use mtx_kit_solana::chain::token::create_ata_idempotent_for;
+use mtx_kit_solana::token::{TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, associated_token_address};
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
 use super::{PROGRAM_ID, SwapDirection, SwapMode, state::Pool};
-#[cfg(feature = "raydium-clmm")]
-use crate::chain::token::create_ata_idempotent_for;
-use crate::token::{TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, associated_token_address};
 
 /// sha256("global:swap_v2")[..8].
 pub const SWAP_V2_DISCRIMINATOR: [u8; 8] = [0x2b, 0x04, 0xed, 0x0b, 0x1a, 0xc9, 0x1e, 0x62];
@@ -158,9 +158,9 @@ pub fn swap_v2(
 
 /// Creates `owner`'s associated token accounts for both of the pool's
 /// mints, if they don't exist. Wrapping SOL into the input account is
-/// [`chain::token::wrap_sol`](crate::chain::token::wrap_sol). With the
+/// [`chain::token::wrap_sol`](mtx_kit_solana::chain::token::wrap_sol). With the
 /// chain only (feature `raydium-clmm`).
-#[cfg(feature = "raydium-clmm")]
+#[cfg(feature = "chain")]
 pub fn create_token_accounts(
     payer: &Pubkey,
     owner: &Pubkey,

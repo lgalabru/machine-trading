@@ -45,19 +45,14 @@ pub mod propamm;
 pub mod pumpswap;
 #[cfg(feature = "pyth")]
 pub use mtx_kit_pyth as pyth;
-#[cfg(feature = "raydium-clmm-venue")]
-pub mod raydium;
 #[cfg(any(feature = "openbook-v2", feature = "phoenix-v1"))]
 pub use mtx_kit_pyth::spot;
+#[cfg(feature = "raydium-clmm-venue")]
+pub use mtx_kit_raydium as raydium;
 /// The fills every order-book venue records ([`mtx_kit_solana::fills`]).
 pub use mtx_kit_solana::fills;
 #[cfg(any(feature = "openbook-v2", feature = "phoenix-v1"))]
 pub(crate) use mtx_kit_solana::holdings_from_atoms;
-#[cfg(any(
-    feature = "orca-whirlpool-venue",
-    feature = "raydium-clmm-venue",
-    feature = "meteora-damm-v2-venue",
-    feature = "meteora-dlmm-venue"
-))]
+#[cfg(any(feature = "meteora-damm-v2-venue", feature = "meteora-dlmm-venue"))]
 pub(crate) use mtx_kit_solana::wide;
 pub use mtx_kit_solana::{DecodeError, NamedMarket, USDC_MINT, WRAPPED_SOL_MINT};

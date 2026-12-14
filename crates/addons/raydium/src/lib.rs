@@ -7,7 +7,6 @@
 //!
 //! Raydium's constant-product programs (AMM v4, CPMM) are not adapted yet.
 
-#[cfg(feature = "raydium-clmm-venue")]
 pub mod clmm;
 
 /// The venue every Raydium instrument trades on.

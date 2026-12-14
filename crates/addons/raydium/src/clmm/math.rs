@@ -10,8 +10,9 @@
 //! overflow, an inherent `as_u128()` or `as_u64()` of a value too large)
 //! the transaction fails, and these functions return an error.
 
+use mtx_kit_solana::wide::U256;
+
 use super::ClmmError;
-use crate::protocols::wide::U256;
 
 /// The lowest tick (`tick_math::MIN_TICK`).
 pub const MIN_TICK: i32 = -443636;

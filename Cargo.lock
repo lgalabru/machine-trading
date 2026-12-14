@@ -5828,6 +5828,7 @@ dependencies = [
  "mtx-kit-core",
  "mtx-kit-orca",
  "mtx-kit-pyth",
+ "mtx-kit-raydium",
  "mtx-kit-solana",
  "phoenix-rise",
  "proptest",
@@ -5909,6 +5910,16 @@ dependencies = [
  "solana-pubkey 4.3.0",
  "spl-token-interface 3.0.0",
  "tokio",
+]
+
+[[package]]
+name = "mtx-kit-raydium"
+version = "0.1.0"
+dependencies = [
+ "mtx-kit-solana",
+ "solana-instruction 3.5.1",
+ "solana-pubkey 4.3.0",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

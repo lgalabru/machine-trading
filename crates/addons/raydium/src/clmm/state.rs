@@ -13,10 +13,10 @@
 //! the pool around tick 0, and the extension's 14 × 512 on either side
 //! beyond that, which only pools with a tick spacing under 15 can reach.
 
+use mtx_kit_solana::DecodeError;
 use solana_pubkey::Pubkey;
 
 use super::{ClmmError, math};
-use crate::protocols::DecodeError;
 
 /// A tick array holds 60 ticks (`TICK_ARRAY_SIZE`).
 pub const TICK_ARRAY_SIZE: usize = 60;

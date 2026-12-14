@@ -881,7 +881,7 @@ pub fn tick_arrays_in_direction(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocols::raydium::clmm::state::{FeeOn, TICK_ARRAY_SIZE};
+    use crate::clmm::state::{FeeOn, TICK_ARRAY_SIZE};
 
     const POOL_ADDRESS: Pubkey = Pubkey::new_from_array([7; 32]);
 

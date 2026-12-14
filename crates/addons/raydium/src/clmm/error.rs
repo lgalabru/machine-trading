@@ -1,6 +1,5 @@
+use mtx_kit_solana::DecodeError;
 use thiserror::Error;
-
-use crate::protocols::DecodeError;
 
 /// Why a Raydium CLMM quote failed: each variant is a way the program's
 /// swap fails (its `ErrorCode`, or a panic in its integer math), so a
