@@ -299,6 +299,9 @@ pub struct Config {
     pub bundles: Option<super::super::roundtrip::Bundles>,
     /// Where the watch list is kept between runs, if anywhere.
     pub watchlist: Option<std::path::PathBuf>,
+    /// The risk authority `sends` admits through: told each cycle's swaps
+    /// before it is sent, so its execution record says what it was for.
+    pub risk: Arc<std::sync::Mutex<super::super::risk::Authority>>,
 }
 
 /// The desk running for each strategy, by name: a strategy started again
@@ -1875,9 +1878,55 @@ async fn send(
             .unwrap_or(mtx_core::reactive::BPS),
     )?;
     timeline.built = Some(Instant::now());
+    stage_legs(config, decision, &plan)?;
     crate::venue::send_plan(config.sends.as_ref(), &config.keypair, &plan)
         .await
         .map(|signature| signature.to_string())
+}
+
+/// Tell the risk authority what `plan`'s swaps are, as `decision` quoted
+/// them: its swaps are the plan's pool-program instructions, in order.
+fn stage_legs(config: &Config, decision: &Decision, plan: &TransactionPlan) -> Result<(), String> {
+    let (swaps, legs) = legs_of(decision, plan)?;
+    config
+        .risk
+        .lock()
+        .expect("risk poisoned")
+        .stage_legs(config.keypair.pubkey(), &swaps, legs)
+}
+
+/// `plan`'s swaps, and the leg each makes as `decision` quoted it.
+fn legs_of(
+    decision: &Decision,
+    plan: &TransactionPlan,
+) -> Result<(Vec<Instruction>, Vec<mtx_core::execution::Leg>), String> {
+    let swaps: Vec<Instruction> = plan
+        .instructions
+        .iter()
+        .filter(|instruction| crate::venue::amm::Program::of_id(&instruction.program_id).is_some())
+        .cloned()
+        .collect();
+    if swaps.len() != decision.swaps.len() {
+        return Err("a cycle's plan carries one swap per planned swap".into());
+    }
+    let legs = decision
+        .swaps
+        .iter()
+        .zip(&swaps)
+        .map(|(planned, swap)| {
+            assert_eq!(
+                swap.program_id,
+                planned.pool.program.id(),
+                "swaps in planned order"
+            );
+            let quoted_atoms = match planned.order.mode {
+                Mode::ExactIn => planned.quoted.amount_out,
+                Mode::ExactOut => planned.quoted.amount_in,
+            };
+            super::super::roundtrip::leg_of(&planned.pool, planned.order, quoted_atoms)
+        })
+        .collect();
+    Ok((swaps, legs))
 }
 
 /// `decision`'s transaction, refused if it doesn't fit one.
@@ -2650,6 +2699,34 @@ mod tests {
                 let size = plan.serialized_size(&keypair.pubkey());
                 eprintln!("three-pool transaction without a lookup table: {size} bytes");
                 assert!(size <= mtx_kit::chain::tx::MAX_TRANSACTION_SIZE);
+                let (swaps, legs) = legs_of(&decision, &plan).unwrap();
+                assert_eq!(swaps.len(), 3);
+                assert_eq!(legs.len(), 3);
+                assert_eq!(
+                    legs[0].input_units, decision.input_atoms,
+                    "the entry pays the quoted input"
+                );
+                assert_eq!(
+                    legs[2].output_mint,
+                    wsol.to_string(),
+                    "the cycle returns to settlement"
+                );
+                assert!(
+                    legs.windows(2)
+                        .all(|pair| pair[0].output_mint == pair[1].input_mint)
+                );
+                mtx_core::execution::validate_legs(&legs).unwrap();
+                let mut short = plan.clone();
+                let last = short
+                    .instructions
+                    .iter()
+                    .rposition(|i| i.program_id == swaps[2].program_id && i.data == swaps[2].data)
+                    .unwrap();
+                short.instructions.remove(last);
+                assert!(
+                    legs_of(&decision, &short).is_err(),
+                    "a plan missing a swap describes none"
+                );
                 assert_eq!(
                     plan.instructions
                         .iter()

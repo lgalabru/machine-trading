@@ -551,7 +551,7 @@ impl ExecutionGuard for Guard {
 
 /// `order` on `pool`, with the pool's quote for its other side, as an
 /// execution record describes it.
-fn leg_of(pool: &Pool, order: SwapOrder, quoted_atoms: u64) -> mtx_core::execution::Leg {
+pub(crate) fn leg_of(pool: &Pool, order: SwapOrder, quoted_atoms: u64) -> mtx_core::execution::Leg {
     use mtx_core::execution::{Leg, Mode as LegMode};
     let (input, output) = match order.direction {
         Direction::BaseIn => (&pool.base, &pool.quote),
