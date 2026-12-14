@@ -11,19 +11,17 @@
 //! Both lot sizes are powers of ten, so every conversion here is exact.
 //! Fees are in millionths of the notional.
 
+use mtx_kit_core::core::{
+    Asset, FeeSchedule, Instrument, InstrumentError, InstrumentId, InstrumentKind, OrderBook,
+    PriceLevel, VenueId,
+};
+use mtx_kit_solana::NamedMarket;
 use rust_decimal::Decimal;
 use solana_pubkey::Pubkey;
 
 use super::{
     MARKETS, VENUE,
     state::{LeafOrder, MarketAccount},
-};
-use crate::{
-    core::{
-        Asset, FeeSchedule, Instrument, InstrumentError, InstrumentId, InstrumentKind, OrderBook,
-        PriceLevel, VenueId,
-    },
-    protocols::NamedMarket,
 };
 
 /// What an OpenBook instruction needs to know about its market.
@@ -172,14 +170,14 @@ impl OpenBookV2Market {
         data: &[u8],
         base_symbol: &str,
         quote_symbol: &str,
-    ) -> Result<Self, crate::protocols::DecodeError> {
+    ) -> Result<Self, mtx_kit_solana::DecodeError> {
         Self::new(
             address,
             MarketAccount::decode(data)?,
             base_symbol,
             quote_symbol,
         )
-        .map_err(|e| crate::protocols::DecodeError::new("openbook v2 market", e.to_string()))
+        .map_err(|e| mtx_kit_solana::DecodeError::new("openbook v2 market", e.to_string()))
     }
 
     /// The instrument's reference, as a mandate names it:
@@ -261,7 +259,7 @@ mod tests {
     use rust_decimal_macros::dec;
 
     use super::*;
-    use crate::protocols::openbook::v2::state::testing::{book_side_bytes, market_bytes};
+    use crate::v2::state::testing::{book_side_bytes, market_bytes};
 
     fn market() -> OpenBookV2Market {
         let keys: [Pubkey; 8] = std::array::from_fn(|i| Pubkey::new_from_array([i as u8 + 1; 32]));
@@ -293,10 +291,8 @@ mod tests {
     fn levels_aggregate_best_first() {
         let m = market();
         let owner = Pubkey::new_unique();
-        let side = |leaves: &[_]| {
-            crate::protocols::openbook::v2::state::book_side_orders(&book_side_bytes(leaves))
-                .unwrap()
-        };
+        let side =
+            |leaves: &[_]| crate::v2::state::book_side_orders(&book_side_bytes(leaves)).unwrap();
         let bids = side(&[
             (149_990, 1, 1_000, owner, 0),
             (150_000, 2, 500, owner, 0),

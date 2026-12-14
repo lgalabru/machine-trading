@@ -1,0 +1,49 @@
+# No workspace inheritance: like mtx-kit, this crate ships inside the task
+# image at /opt/mtx/sdk, where bots build against it outside this workspace.
+# Versions match the workspace's [workspace.dependencies].
+[package]
+name = "mtx-kit-openbook"
+description = "OpenBook v2 spot order books for the mtx kit: market, book side, open orders and indexer decoding, exact lot conversions and the trader's instructions; with chain, its holdings, a trader, an ExecutionDriver and a meter."
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[features]
+default = []
+# Trading through the chain layer: the meter, its holdings, a trader and an
+# ExecutionDriver, valued at Pyth's prices. Off, the crate is what a
+# strategy reads of OpenBook v2, and builds for wasm32-wasip2.
+chain = [
+    "mtx-kit-solana/chain",
+    "dep:mtx-kit-pyth",
+    "dep:async-trait",
+    "dep:base64",
+    "dep:solana-transaction",
+]
+# Writers of OpenBook's accounts, for tests in dependent crates.
+test-util = []
+
+[dependencies]
+mtx-kit-core = { path = "../kit" }
+mtx-kit-solana = { path = "../solana" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+rust_decimal = { version = "1.39", features = ["serde-with-str", "maths"] }
+solana-instruction = "3.5"
+solana-pubkey = { version = "4", features = ["curve25519"] }
+thiserror = "2"
+
+mtx-kit-pyth = { path = "../pyth", optional = true }
+async-trait = { version = "0.1", optional = true }
+base64 = { version = "0.22", optional = true }
+solana-transaction = { version = "4.3", features = ["wincode"], optional = true }
+
+[dev-dependencies]
+mtx-kit-pyth = { path = "../pyth", features = ["test-util"] }
+mtx-kit-solana = { path = "../solana", features = ["test-util"] }
+rust_decimal_macros = "1.39"
+solana-account = "4"
+solana-keypair = "3"
+solana-program-pack = "3"
+solana-signer = "3"
+spl-token-interface = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

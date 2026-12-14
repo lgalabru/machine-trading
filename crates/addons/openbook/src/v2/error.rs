@@ -1,9 +1,6 @@
+use mtx_kit_core::core::InstrumentError;
+use mtx_kit_solana::chain::{ChainError, PlanError};
 use thiserror::Error;
-
-use crate::{
-    chain::{ChainError, PlanError},
-    core::InstrumentError,
-};
 
 /// Errors from the OpenBook v2 adapter.
 #[derive(Debug, Error)]
@@ -23,8 +20,8 @@ pub enum OpenBookV2Error {
     InvalidOrder(String),
 }
 
-impl From<crate::protocols::DecodeError> for OpenBookV2Error {
-    fn from(err: crate::protocols::DecodeError) -> Self {
+impl From<mtx_kit_solana::DecodeError> for OpenBookV2Error {
+    fn from(err: mtx_kit_solana::DecodeError) -> Self {
         Self::Chain(err.into())
     }
 }

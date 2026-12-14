@@ -73,11 +73,11 @@ phoenix-v1-venue = ["spot-venue"]
 # market, book side, open orders and indexer decoding, exact lot
 # conversions, the trader's instructions, its holdings, a trader and an
 # ExecutionDriver.
-openbook-v2 = ["chain", "pyth", "openbook-v2-venue"]
+openbook-v2 = ["chain", "pyth", "openbook-v2-venue", "mtx-kit-openbook/chain"]
 # What a strategy reads of OpenBook v2 without the chain: market, book side
 # and open orders decoding, exact lot conversions, the book, and the
 # trader's instructions. Builds for wasm32-wasip2.
-openbook-v2-venue = ["spot-venue"]
+openbook-v2-venue = ["spot-venue", "dep:mtx-kit-openbook"]
 # What both spot venues share without the chain: named markets, token
 # program addresses and associated token accounts, and Token-2022 mint and
 # account decoding.
@@ -141,6 +141,7 @@ mtx-kit-raydium = { path = "../addons/raydium", optional = true }
 mtx-kit-meteora = { path = "../addons/meteora", optional = true }
 mtx-kit-pumpswap = { path = "../addons/pumpswap", optional = true }
 mtx-kit-propamm = { path = "../addons/propamm", optional = true }
+mtx-kit-openbook = { path = "../addons/openbook", optional = true }
 async-trait = "0.1"
 base64 = "0.22"
 bs58 = "0.5"
@@ -184,6 +185,7 @@ bytemuck = { version = "1", optional = true }
 # The in-memory chain client, for the protocols' tests.
 mtx-kit-solana = { path = "../addons/solana", features = ["test-util"] }
 mtx-kit-pyth = { path = "../addons/pyth", features = ["test-util"] }
+mtx-kit-openbook = { path = "../addons/openbook", features = ["test-util"] }
 spl-associated-token-account-interface = "2"
 # Encodes Phoenix's market events, for tests that decode them.
 borsh = "1.7"

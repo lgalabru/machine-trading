@@ -34,7 +34,7 @@
 #[cfg(any(feature = "meteora-damm-v2-venue", feature = "meteora-dlmm-venue"))]
 pub use mtx_kit_meteora as meteora;
 #[cfg(feature = "openbook-v2-venue")]
-pub mod openbook;
+pub use mtx_kit_openbook as openbook;
 #[cfg(feature = "orca-whirlpool-venue")]
 pub use mtx_kit_orca as orca;
 #[cfg(any(feature = "phoenix", feature = "phoenix-v1-venue"))]

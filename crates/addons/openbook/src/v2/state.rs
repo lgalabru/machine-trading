@@ -9,9 +9,8 @@
 //! (the low 64, bitwise inverted on the bid side, so that earlier orders
 //! sort first at a price).
 
+use mtx_kit_solana::DecodeError;
 use solana_pubkey::Pubkey;
-
-use crate::protocols::DecodeError;
 
 /// Size of a `Market` account.
 pub const MARKET_SIZE: usize = 8 + 840;
@@ -337,21 +336,22 @@ impl OpenOrdersIndexer {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod testing {
+#[cfg(any(test, feature = "test-util"))]
+#[doc(hidden)]
+pub mod testing {
     //! Writers for small accounts, for tests.
 
     use super::*;
 
-    pub(crate) fn put(data: &mut [u8], at: usize, bytes: &[u8]) {
+    pub fn put(data: &mut [u8], at: usize, bytes: &[u8]) {
         data[at..at + bytes.len()].copy_from_slice(bytes);
     }
 
     /// An open orders account of `owner` on `market`: `asks_base_lots` and
     /// `base_free_native`, `bids_quote_lots` and `quote_free_native`. For
     /// the trader's and the meter's tests, which the chain half builds.
-    #[cfg(feature = "openbook-v2")]
-    pub(crate) fn open_orders_bytes(
+    #[cfg(feature = "chain")]
+    pub fn open_orders_bytes(
         owner: &Pubkey,
         market: &Pubkey,
         asks_base_lots: i64,
@@ -371,8 +371,8 @@ pub(crate) mod testing {
     }
 
     /// An `OpenOrdersIndexer` listing `addresses`, for the same tests.
-    #[cfg(feature = "openbook-v2")]
-    pub(crate) fn indexer_bytes(addresses: &[Pubkey]) -> Vec<u8> {
+    #[cfg(feature = "chain")]
+    pub fn indexer_bytes(addresses: &[Pubkey]) -> Vec<u8> {
         let mut d = OPEN_ORDERS_INDEXER_DISCRIMINATOR.to_vec();
         d.push(255);
         d.extend_from_slice(&(addresses.len() as u32).to_le_bytes());
@@ -385,7 +385,7 @@ pub(crate) mod testing {
 
     /// A SOL/USDC-shaped market: 9 and 6 decimals, 0.001 SOL lots, 1-atom
     /// quote lots, 10 bps both ways.
-    pub(crate) fn market_bytes(keys: &[Pubkey; 8]) -> Vec<u8> {
+    pub fn market_bytes(keys: &[Pubkey; 8]) -> Vec<u8> {
         let mut d = vec![0u8; MARKET_SIZE];
         d[9] = 9;
         d[10] = 6;
@@ -406,11 +406,11 @@ pub(crate) mod testing {
     }
 
     /// One leaf to write: `(price lots, sequence key, base lots, owner, timestamp)`.
-    pub(crate) type Leaf = (i64, u64, i64, Pubkey, u64);
+    pub type Leaf = (i64, u64, i64, Pubkey, u64);
 
     /// [`book_side_bytes`], every leaf with `time_in_force` seconds from its
     /// timestamp.
-    pub(crate) fn expiring_book_side_bytes(leaves: &[Leaf], time_in_force: u16) -> Vec<u8> {
+    pub fn expiring_book_side_bytes(leaves: &[Leaf], time_in_force: u16) -> Vec<u8> {
         let mut d = book_side_bytes(leaves);
         let n = leaves.len();
         for i in 0..n {
@@ -421,7 +421,7 @@ pub(crate) mod testing {
     }
 
     /// A book side whose leaves hang off a chain of inner nodes, in order.
-    pub(crate) fn book_side_bytes(leaves: &[Leaf]) -> Vec<u8> {
+    pub fn book_side_bytes(leaves: &[Leaf]) -> Vec<u8> {
         let mut d = vec![0u8; NODES_OFFSET + NODE_SIZE * MAX_NODES as usize];
         if leaves.is_empty() {
             return d;

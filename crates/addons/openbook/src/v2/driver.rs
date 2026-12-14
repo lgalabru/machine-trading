@@ -1,13 +1,12 @@
 //! [`ExecutionDriver`] over OpenBook v2.
 
-use super::{OpenBookV2Error, OpenBookV2Order, OpenBookV2Trader};
-use crate::{
-    chain::{ChainError, TransactionSigner},
-    core::{
-        ExecutionDriver, ExecutionError, ExecutionReport, InstrumentId, Order, OrderBook, OrderId,
-        OrderStatus, OrderType, TimeInForce,
-    },
+use mtx_kit_core::core::{
+    ExecutionDriver, ExecutionError, ExecutionReport, InstrumentId, Order, OrderBook, OrderId,
+    OrderStatus, OrderType, TimeInForce,
 };
+use mtx_kit_solana::chain::{ChainError, TransactionSigner};
+
+use super::{OpenBookV2Error, OpenBookV2Order, OpenBookV2Trader};
 
 /// An [`OpenBookV2Trader`] and the signer it sends with, as an
 /// [`ExecutionDriver`] for its one market.
@@ -126,10 +125,10 @@ impl<S: TransactionSigner> ExecutionDriver for OpenBookV2Driver<S> {
 
 #[cfg(test)]
 mod tests {
+    use mtx_kit_core::core::{Side, VenueId};
     use rust_decimal_macros::dec;
 
     use super::*;
-    use crate::core::{Side, VenueId};
 
     #[test]
     fn core_orders_map_onto_openbook() {

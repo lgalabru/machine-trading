@@ -9,6 +9,11 @@
 
 use std::sync::Arc;
 
+use mtx_kit_core::core::{OrderBook, Side, SpotBalances};
+use mtx_kit_solana::chain::{
+    self, ChainClient, ChainError, ExecutionPlan, InstructionGroup, RpcChainClient, SendMode,
+    TransactionSigner,
+};
 use rust_decimal::Decimal;
 use solana_pubkey::Pubkey;
 use solana_transaction::{Instruction, Signature};
@@ -17,13 +22,6 @@ use super::{
     COMPUTE_UNIT_LIMIT, OpenBookV2Error, OpenBookV2Market,
     ix::{self, NO_QUOTE_LIMIT, OrderSide, PlaceOrderArgs, PlaceOrderType, SelfTradeBehavior},
     state::{LeafOrder, OpenOrdersPosition, book_side_orders},
-};
-use crate::{
-    chain::{
-        self, ChainClient, ChainError, ExecutionPlan, InstructionGroup, RpcChainClient, SendMode,
-        TransactionSigner,
-    },
-    core::{OrderBook, Side, SpotBalances},
 };
 
 /// The open orders account this adapter trades from: the trader's first.
@@ -368,18 +366,16 @@ impl OpenBookV2Trader {
 
 #[cfg(test)]
 mod tests {
+    use mtx_kit_solana::chain::{FireAndForgetOptions, mock::MockChainClient, token};
     use rust_decimal_macros::dec;
     use solana_account::Account;
     use solana_keypair::Keypair;
     use solana_signer::Signer;
 
     use super::*;
-    use crate::{
-        chain::{FireAndForgetOptions, mock::MockChainClient, token},
-        protocols::openbook::v2::{
-            PROGRAM_ID,
-            state::testing::{book_side_bytes, market_bytes},
-        },
+    use crate::v2::{
+        PROGRAM_ID,
+        state::testing::{book_side_bytes, market_bytes},
     };
 
     fn trader(chain: Arc<MockChainClient>, authority: Pubkey) -> OpenBookV2Trader {
@@ -515,7 +511,7 @@ mod tests {
         use solana_program_pack::Pack;
         use spl_token_interface::state::{Account as TokenState, AccountState};
 
-        use crate::protocols::openbook::v2::state::testing::{indexer_bytes, open_orders_bytes};
+        use crate::v2::state::testing::{indexer_bytes, open_orders_bytes};
 
         let chain = Arc::new(MockChainClient::new());
         let authority = Pubkey::new_unique();

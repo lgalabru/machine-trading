@@ -6,11 +6,11 @@
 //! the open orders admin, a referrer) are passed as the program's own
 //! address, Anchor's convention for `None`.
 
+use mtx_kit_solana::token::{SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID, associated_token_address};
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
 use super::{PROGRAM_ID, market::MarketKeys};
-use crate::token::{SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID, associated_token_address};
 
 /// The trader's associated token account for `mint`: the program trades
 /// SPL Token mints only.

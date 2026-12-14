@@ -3,6 +3,15 @@
 
 use std::sync::Arc;
 
+use mtx_kit_core::core::{
+    AccountMeter, InstrumentId, Measurement, MeterError, RecordedFill, SpotBalances,
+};
+use mtx_kit_pyth::spot::{MarketFill, meter_error, recorded_for, value_usd};
+use mtx_kit_solana::{
+    NamedMarket,
+    chain::{ChainClient, ChainError, token},
+    holdings_from_atoms,
+};
 use solana_pubkey::Pubkey;
 
 use super::{
@@ -10,14 +19,6 @@ use super::{
     fills::{heap_fills, logged_fills},
     ix,
     state::{OpenOrdersIndexer, OpenOrdersPosition},
-};
-use crate::{
-    chain::{ChainClient, ChainError, token},
-    core::{AccountMeter, InstrumentId, Measurement, MeterError, RecordedFill, SpotBalances},
-    protocols::{
-        NamedMarket, holdings_from_atoms,
-        spot::{MarketFill, meter_error, recorded_for, value_usd},
-    },
 };
 
 /// What `owner` holds on `market`: every token account it owns for the
@@ -215,22 +216,20 @@ impl AccountMeter for OpenBookV2Meter {
 
 #[cfg(test)]
 mod tests {
+    use mtx_kit_core::core::Side;
+    use mtx_kit_pyth::spot::testing::{sol_usd, token_account};
+    use mtx_kit_solana::{
+        USDC_MINT, WRAPPED_SOL_MINT,
+        chain::{TransactionSummary, mock::MockChainClient},
+    };
     use rust_decimal_macros::dec;
     use solana_account::Account;
 
     use super::*;
-    use crate::{
-        chain::{TransactionSummary, mock::MockChainClient},
-        core::Side,
-        protocols::{
-            USDC_MINT, WRAPPED_SOL_MINT,
-            openbook::v2::{
-                PROGRAM_ID,
-                fills::testing::{EventSpec, fill_log_line, heap},
-                state::testing::{indexer_bytes, market_bytes, open_orders_bytes},
-            },
-            spot::testing::{sol_usd, token_account},
-        },
+    use crate::v2::{
+        PROGRAM_ID,
+        fills::testing::{EventSpec, fill_log_line, heap},
+        state::testing::{indexer_bytes, market_bytes, open_orders_bytes},
     };
 
     #[tokio::test]
@@ -240,7 +239,7 @@ mod tests {
         let mut keys: [Pubkey; 8] =
             std::array::from_fn(|i| Pubkey::new_from_array([i as u8 + 1; 32]));
         (keys[4], keys[5]) = (WRAPPED_SOL_MINT, USDC_MINT);
-        let named = crate::protocols::openbook::v2::MARKETS[0];
+        let named = crate::v2::MARKETS[0];
         let address = named.address;
         let program = |data| Account {
             lamports: 1,
@@ -301,7 +300,7 @@ mod tests {
         let mut keys: [Pubkey; 8] =
             std::array::from_fn(|i| Pubkey::new_from_array([i as u8 + 1; 32]));
         (keys[4], keys[5]) = (WRAPPED_SOL_MINT, USDC_MINT);
-        let named = crate::protocols::openbook::v2::MARKETS[0];
+        let named = crate::v2::MARKETS[0];
         let program = |data| Account {
             lamports: 1,
             data,
