@@ -1,7 +1,7 @@
 //! A pool, read ready to quote: [`Pool`], watched by its venue.
 //!
 //! A strategy names a pool by its [`PoolId`], which
-//! [`Session::pool`](crate::decide::Session::pool) gives; the kit reads the
+//! [`Session::pool`](mtx_kit_core::decide::Session::pool) gives; the kit reads the
 //! rest. The pool's address comes from the session, the program from the pool
 //! account's owner, and then what that program's exact quote needs, each
 //! read depending on the last:
@@ -32,25 +32,22 @@
     feature = "pumpswap-venue",
 ))]
 
-use solana_pubkey::Pubkey;
-
-#[cfg(feature = "meteora-damm-v2-venue")]
-use crate::protocols::meteora::damm_v2;
-#[cfg(feature = "meteora-dlmm-venue")]
-use crate::protocols::meteora::dlmm;
-#[cfg(feature = "orca-whirlpool-venue")]
-use crate::protocols::orca::whirlpool;
-#[cfg(feature = "pumpswap-venue")]
-use crate::protocols::pumpswap;
-#[cfg(feature = "raydium-clmm-venue")]
-use crate::protocols::raydium::clmm;
-use crate::{
-    decide::{
-        Address, ChainAccount, ChainClock, Decode, Feed, FeedError, Money, PoolId, Price, Reader,
-        Size, VenueId, Watched,
-    },
-    token,
+use mtx_kit_core::decide::{
+    Address, ChainAccount, ChainClock, Decode, Feed, FeedError, Money, PoolId, Price, Reader, Size,
+    VenueId, Watched,
 };
+#[cfg(feature = "meteora-damm-v2-venue")]
+use mtx_kit_meteora::damm_v2;
+#[cfg(feature = "meteora-dlmm-venue")]
+use mtx_kit_meteora::dlmm;
+#[cfg(feature = "orca-whirlpool-venue")]
+use mtx_kit_orca::whirlpool;
+#[cfg(feature = "pumpswap-venue")]
+use mtx_kit_pumpswap as pumpswap;
+#[cfg(feature = "raydium-clmm-venue")]
+use mtx_kit_raydium::clmm;
+use mtx_kit_solana::token;
+use solana_pubkey::Pubkey;
 
 /// The most pools one [`Pools`] watches: the largest benchmark universe
 /// has twelve (`backrun-thin-pools`).
@@ -1286,14 +1283,14 @@ mod tests {
     use std::{collections::BTreeMap, io::Read as _};
 
     use base64::Engine as _;
+    use mtx_kit_core::decide::{FakeHost, PoolUnits, Session, exact_session};
 
     use super::*;
-    use crate::decide::{FakeHost, PoolUnits, Session, exact_session};
 
     /// A fixture's accounts by address, as a fake chain holds them.
     fn fixture(name: &str) -> (Address, BTreeMap<Address, ChainAccount>) {
         let path = format!(
-            "{}/tests/fixtures/{name}/accounts.json.gz",
+            "{}/../../kit/tests/fixtures/{name}/accounts.json.gz",
             env!("CARGO_MANIFEST_DIR")
         );
         let compressed = std::fs::read(path).expect("the fixture is checked in");
@@ -1366,14 +1363,14 @@ mod tests {
         let venues = pools
             .iter()
             .enumerate()
-            .map(|(index, address)| crate::VenueInfo {
+            .map(|(index, address)| mtx_kit_core::VenueInfo {
                 id: format!("orca:amm:pool-{index}"),
-                kind: crate::InterfaceKind::Amm,
+                kind: mtx_kit_core::InterfaceKind::Amm,
                 address: address.map(|address| address.to_base58()),
                 tradable: true,
             })
             .collect();
-        let legacy = crate::Session {
+        let legacy = mtx_kit_core::Session {
             steps: 10,
             slots_per_step: 1,
             start_slot: 0,
@@ -1383,13 +1380,13 @@ mod tests {
             start_oracle: 100.0,
             cap: f64::INFINITY,
             max_drawdown: 50.0,
-            mandate: crate::Mandate::perp("phoenix", "SOL", 1.0, 50.0),
+            mandate: mtx_kit_core::Mandate::perp("phoenix", "SOL", 1.0, 50.0),
             venue: String::new(),
             authority: String::new(),
             vars: Vec::new(),
             seed: 7,
             venues,
-            reports: crate::Reports::default(),
+            reports: mtx_kit_core::Reports::default(),
             applies_tx_options: false,
         };
         exact_session::<PoolUnits>(&legacy, None).expect("a session in the pools' units")

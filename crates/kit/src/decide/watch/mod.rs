@@ -8,4 +8,11 @@ pub use mtx_kit_core::decide::watch::*;
 
 pub mod lending;
 pub mod phoenix;
-pub mod pools;
+#[cfg(any(
+    feature = "orca-whirlpool-venue",
+    feature = "raydium-clmm-venue",
+    feature = "meteora-dlmm-venue",
+    feature = "meteora-damm-v2-venue",
+    feature = "pumpswap-venue",
+))]
+pub use mtx_kit_pools as pools;
