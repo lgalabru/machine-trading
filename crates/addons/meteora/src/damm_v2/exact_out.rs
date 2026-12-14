@@ -1,6 +1,7 @@
 //! Exact-output inverse math from the pinned DAMM v2 liquidity handlers.
+use mtx_kit_solana::wide::U256;
+
 use super::{CollectFee, Direction, Error, Pool, Quote, fee};
-use crate::protocols::wide::U256;
 
 pub fn quote_exact_out(
     pool: &Pool,

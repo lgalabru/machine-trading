@@ -1,8 +1,8 @@
 //! Bounded batched reads. Call from an I/O worker, not a strategy's quote loop.
+use mtx_kit_solana::chain::{ChainClient, ChainError};
 use solana_pubkey::Pubkey;
 
 use super::{AccountView, Observation, Pool, Snapshot};
-use crate::chain::{ChainClient, ChainError};
 pub const CLOCK: Pubkey = solana_pubkey::pubkey!("SysvarC1ock11111111111111111111111111111111");
 /// Decode a trusted bank's clock, refusing negative time and unknown layouts.
 pub fn clock(data: &[u8]) -> Result<Observation, super::Error> {

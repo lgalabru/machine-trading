@@ -100,12 +100,12 @@ raydium-clmm = ["chain", "raydium-clmm-venue", "mtx-kit-raydium/chain"]
 # wasm32-wasip2.
 raydium-clmm-venue = ["spot-venue", "dep:mtx-kit-raydium"]
 # Meteora DAMM v2: validated state, exact-input quotes and bounded swap2 plans.
-meteora-damm-v2 = ["chain", "meteora-damm-v2-venue"]
-meteora-damm-v2-venue = ["spot-venue"]
+meteora-damm-v2 = ["chain", "meteora-damm-v2-venue", "mtx-kit-meteora/chain"]
+meteora-damm-v2-venue = ["spot-venue", "dep:mtx-kit-meteora", "mtx-kit-meteora/damm-v2"]
 # Meteora DLMM: pair, bin array and bitmap decoding, an exact-in quote with
 # the variable fee, and the swap2 instruction.
-meteora-dlmm = ["chain", "meteora-dlmm-venue"]
-meteora-dlmm-venue = ["spot-venue"]
+meteora-dlmm = ["chain", "meteora-dlmm-venue", "mtx-kit-meteora/chain"]
+meteora-dlmm-venue = ["spot-venue", "dep:mtx-kit-meteora", "mtx-kit-meteora/dlmm"]
 # PumpSwap constant-product pools: pool, global config and fee schedule
 # decoding, an exact swap quote with the tiered fees, and the v2 trades.
 pumpswap = ["chain", "pumpswap-venue"]
@@ -138,6 +138,7 @@ mtx-kit-solana = { path = "../addons/solana", optional = true }
 mtx-kit-pyth = { path = "../addons/pyth", optional = true }
 mtx-kit-orca = { path = "../addons/orca", optional = true }
 mtx-kit-raydium = { path = "../addons/raydium", optional = true }
+mtx-kit-meteora = { path = "../addons/meteora", optional = true }
 async-trait = "0.1"
 base64 = "0.22"
 bs58 = "0.5"

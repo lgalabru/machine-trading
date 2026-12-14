@@ -1,0 +1,27 @@
+# No workspace inheritance: like mtx-kit, this crate ships inside the task
+# image at /opt/mtx/sdk, where bots build against it outside this workspace.
+# Versions match the workspace's [workspace.dependencies].
+[package]
+name = "mtx-kit-meteora"
+description = "Meteora pools for the mtx kit: DAMM v2's validated state, exact-input quotes and swap2 plans, and DLMM's pair and bin array decoding, exact-in quote and swap2 instruction."
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[features]
+default = []
+# DAMM v2: validated state, exact-input quotes and bounded swap2 plans.
+damm-v2 = []
+# DLMM: pair, bin array and bitmap decoding, an exact-in quote with the
+# variable fee, and the swap2 instruction.
+dlmm = []
+# What needs the chain layer: reading a DAMM v2 pool, and the token
+# accounts a swap creates and wraps. Off, the crate builds for
+# wasm32-wasip2.
+chain = ["mtx-kit-solana/chain"]
+
+[dependencies]
+mtx-kit-solana = { path = "../solana" }
+solana-instruction = "3.5"
+solana-pubkey = { version = "4", features = ["curve25519"] }
+thiserror = "2"

@@ -7,7 +7,7 @@
 //! observation's epoch on the input and the output, and a plan's minimum is
 //! set on what the trader receives, which is what the program checks.
 //! Exact output on a charging mint, the extensions
-//! [`crate::token::Mint::swap_refusal`] names and unknown extensions fail
+//! [`mtx_kit_solana::token::Mint::swap_refusal`] names and unknown extensions fail
 //! closed. No referral.
 //! Use a coherent bank snapshot, validate it, then build a bounded plan.
 //! Execute through the existing chain simulation/signing/confirmation path.
@@ -16,7 +16,7 @@ mod fee;
 pub use exact_out::quote_exact_out;
 pub mod ix;
 mod quote;
-#[cfg(feature = "meteora-damm-v2")]
+#[cfg(feature = "chain")]
 pub mod read;
 mod snapshot;
 mod state;

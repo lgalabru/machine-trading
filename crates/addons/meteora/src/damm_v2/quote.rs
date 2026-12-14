@@ -1,5 +1,6 @@
+use mtx_kit_solana::wide::U256;
+
 use super::{CollectFee, Error, Pool, fee};
-use crate::protocols::wide::U256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     AToB,

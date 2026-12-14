@@ -1,9 +1,9 @@
 //! Instruction encoding from the pinned SwapCtx/SwapParameters2 ABI.
+use mtx_kit_solana::token::associated_token_address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
 use super::{Direction, PROGRAM_ID, Snapshot};
-use crate::token::associated_token_address;
 pub fn authority() -> Pubkey {
     Pubkey::find_program_address(&[b"pool_authority"], &PROGRAM_ID).0
 }
@@ -67,14 +67,14 @@ pub(super) fn swap_mode(
         data,
     }
 }
-#[cfg(feature = "meteora-damm-v2")]
+#[cfg(feature = "chain")]
 pub fn create_token_accounts(
     payer: Pubkey,
     wallet: Pubkey,
     snapshot: &Snapshot,
 ) -> [Instruction; 2] {
     std::array::from_fn(|i| {
-        crate::chain::token::create_ata_idempotent_for(
+        mtx_kit_solana::chain::token::create_ata_idempotent_for(
             &payer,
             &wallet,
             &snapshot.pool.mints[i],

@@ -10,13 +10,13 @@
 //! transfer-hook slices of `RemainingAccountsInfo`, which this builder
 //! leaves empty: mints with transfer hooks aren't supported.
 
+#[cfg(feature = "chain")]
+use mtx_kit_solana::chain::token::create_ata_idempotent_for;
+use mtx_kit_solana::token::associated_token_address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
 use super::{PROGRAM_ID, state::LbPair};
-#[cfg(feature = "meteora-dlmm")]
-use crate::chain::token::create_ata_idempotent_for;
-use crate::token::associated_token_address;
 
 /// Anchor discriminators from the IDL.
 pub const SWAP_DISCRIMINATOR: [u8; 8] = [248, 198, 158, 145, 225, 117, 135, 200];
@@ -133,7 +133,7 @@ pub fn swap2(
 /// Creates `owner`'s associated token accounts for both of the pair's
 /// mints, if they don't exist. With the chain only (feature
 /// `meteora-dlmm`).
-#[cfg(feature = "meteora-dlmm")]
+#[cfg(feature = "chain")]
 pub fn create_token_accounts(
     payer: &Pubkey,
     owner: &Pubkey,

@@ -1,8 +1,10 @@
+use mtx_kit_solana::token::{
+    self, Extension, Mint, TokenAccountInfo, TransferFeeConfig, Transfers,
+};
 use solana_instruction::Instruction;
 use solana_pubkey::Pubkey;
 
 use super::{Direction, Error, Pool, Quote, TOKEN_DATA_BYTES_MAX, fee, ix, quote_exact_in};
-use crate::token::{self, Extension, Mint, TokenAccountInfo, TransferFeeConfig, Transfers};
 
 /// Borrowed account data from one bank/RPC context. No hot-path RPC calls.
 #[derive(Clone, Copy)]

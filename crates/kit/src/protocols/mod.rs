@@ -32,7 +32,7 @@
 //! Transactions go through [`chain`](crate::chain).
 
 #[cfg(any(feature = "meteora-damm-v2-venue", feature = "meteora-dlmm-venue"))]
-pub mod meteora;
+pub use mtx_kit_meteora as meteora;
 #[cfg(feature = "openbook-v2-venue")]
 pub mod openbook;
 #[cfg(feature = "orca-whirlpool-venue")]
@@ -53,6 +53,4 @@ pub use mtx_kit_raydium as raydium;
 pub use mtx_kit_solana::fills;
 #[cfg(any(feature = "openbook-v2", feature = "phoenix-v1"))]
 pub(crate) use mtx_kit_solana::holdings_from_atoms;
-#[cfg(any(feature = "meteora-damm-v2-venue", feature = "meteora-dlmm-venue"))]
-pub(crate) use mtx_kit_solana::wide;
 pub use mtx_kit_solana::{DecodeError, NamedMarket, USDC_MINT, WRAPPED_SOL_MINT};

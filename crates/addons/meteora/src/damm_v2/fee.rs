@@ -1,8 +1,9 @@
+use mtx_kit_solana::wide::U256;
+
 use super::{
     Error, Pool,
     state::{u16_at, u32_at, u64_at, u128_at},
 };
-use crate::protocols::wide::U256;
 /// DAMM v2 fees use billionths, not basis points.
 pub(super) const DENOMINATOR: u64 = 1_000_000_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
