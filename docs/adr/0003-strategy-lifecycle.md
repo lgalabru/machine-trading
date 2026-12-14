@@ -791,7 +791,9 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    at a time.
 4. **Evidence.** Each cycle sent or refused by the bounds logs a
    `reactive cycle` event: trigger signature and slot, token, both pools,
-   amounts, bid, the leaders' ingress, the time from the deshred read to the
+   amounts, bid, how it was delivered (`delivery`: bundle, Harmonic bundle,
+   plain or priority, with its `tip_lamports`), the leaders' ingress, the
+   time from the deshred read to the
    decision and to the send, and the send's outcome. Whether it landed, in
    which slot, and who took the cycle are read afterwards from the execution
    records and the blocks.

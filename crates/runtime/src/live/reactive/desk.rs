@@ -1842,6 +1842,8 @@ async fn act(
         return_atoms = decision.return_atoms, ahead_applied = decision.ahead_applied,
         return_min = decision.return_min, gross = decision.gross(),
         bid_lamports = decision.bid_lamports, available = decision.available,
+        delivery = decision.route.label(),
+        tip_lamports = decision.route.tip().map(|tip| tip.lamports),
         bank_slot = decision.bank_slot, applied = decision.applied,
         feed_slot = leaders.as_ref().map(|l| l.feed_slot), current_ingress = current,
         next_ingress = next, decided_us, send_us, outcome,
