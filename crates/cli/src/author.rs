@@ -39,6 +39,7 @@ pub const SLOTS_PER_SECOND: u64 = 4;
 /// Coding agents mtx can drive, by their Harbor names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Agent {
+    #[value(alias = "claude")]
     ClaudeCode,
     Codex,
 }

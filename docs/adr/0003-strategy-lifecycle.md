@@ -139,6 +139,8 @@ after the call. Kani found that design's one bug (a target's slice could
 round past the cap) and could not prove its cap at all, because a bound on
 accumulated float rounding is what a SAT solver handles worst; in lots the
 same proofs finish in seconds ([RFD 0009](../rfd/0009-proving-strategy-invariants.md)).
+`mtx bot verify` proves a strategy's own step (`prove_step!`) and reports
+each harness as proved, a counterexample, no answer or vacuous.
 Two intermediate shapes were tried and dropped the same day. A pure
 `decide(&State, &Market, &Feeds, &mut Sheet) -> State` with separate
 `State` and `Feeds` types and the main market's prices in `Market` was

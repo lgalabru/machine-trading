@@ -1,0 +1,311 @@
+Checking harness proofs::adds_no_risk_on_the_last_step...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit arm64 macos
+Reading GOTO program from file /work/mtx/bots/first-strategy/target/mtx-verify/kani-target/adds_no_risk_on_the_last_step/kani/aarch64-apple-darwin/debug/build/mtx-bot-first-strategy/941d4e7454a92b6d/out/mtx_bot_first_strategy__RNvNtCs4UBSsL2I8sC_22mtx_bot_first_strategy6proofs29adds_no_risk_on_the_last_step.out
+Generating GOTO Program
+Adding CPROVER library (arm64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::Size, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1184 column 23 function std::result::Result::<mtx_kit::decide::Size, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::FinePrice, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1184 column 23 function std::result::Result::<mtx_kit::decide::FinePrice, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::Price, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1184 column 23 function std::result::Result::<mtx_kit::decide::Price, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::FinePrice, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1184 column 23 function std::result::Result::<mtx_kit::decide::FinePrice, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::Price, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1184 column 23 function std::result::Result::<mtx_kit::decide::Price, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::FinePrice, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1184 column 23 function std::result::Result::<mtx_kit::decide::FinePrice, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::Price, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+Runtime Symex: 248.871s
+size of program expression: 2578010 steps
+slicing removed 2212999 assignments
+Generated 7563 VCC(s), 2508 remaining after simplification
+Runtime Postprocess Equation: 1.01008s
+Passing problem to propositional reduction
+converting SSA
+Runtime Convert SSA: 16.9457s
+Running propositional reduction
+Post-processing
+Runtime Post-process: 0.218134s
+Solving with CaDiCaL 3.0.0
+31649898 variables, 151486675 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 901.337s
+Runtime decision procedure: 920.131s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+31649899 variables, 151486676 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 5.15931s
+Runtime decision procedure: 5.74903s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+31649900 variables, 151486677 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 2.87656s
+Runtime decision procedure: 3.47274s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+31649901 variables, 151486678 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 3.09648s
+Runtime decision procedure: 3.70519s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+31649902 variables, 151486679 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 3.166s
+Runtime decision procedure: 3.78879s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+31649903 variables, 151486680 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 0.0172548s
+Runtime decision procedure: 0.486031s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+31649904 variables, 151486681 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 0.746404s
+Runtime decision procedure: 1.20694s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+31649905 variables, 151486682 clauses
+SAT checker: instance is SATISFIABLE
+Runtime Solver: 2.30497s
+Runtime decision procedure: 2.76361s
+Running propositional reduction
+Solving with CaDiCaL 3.0.0
+31649906 variables, 151486683 clauses
+SAT checker: instance is UNSATISFIABLE
+Runtime Solver: 1.92897s
+Runtime decision procedure: 1.93021s
+
+RESULTS:
+Check 1: core::slice::index::slice_index_fail::do_panic::runtime.assertion.1
+	 - Status: SUCCESS
+	 - Description: "This is a placeholder message; Kani doesn't support message formatted at runtime"
+	 - Location: ../../../../../../../../runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/slice/index.rs:41:9 in function core::slice::index::slice_index_fail::do_panic::runtime
+
+Check 2: core::slice::index::slice_index_fail::do_panic::runtime.assertion.2
+	 - Status: SUCCESS
+	 - Description: "This is a placeholder message; Kani doesn't support message formatted at runtime"
+	 - Location: ../../../../../../../../runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/slice/index.rs:59:9 in function core::slice::index::slice_index_fail::do_panic::runtime
+
+Check 3: <std::ops::ControlFlow<&mtx_kit::decide::VenueView> as std::ops::Try>::branch.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../../../../../../runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/ops/control_flow.rs:116:15 in function <std::ops::ControlFlow<&mtx_kit::decide::VenueView> as std::ops::Try>::branch
+
+Check 4: std::option::Option::<mtx_kit::decide::Refusal>::as_mut.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../../../../../../runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/option.rs:765:15 in function std::option::Option::<mtx_kit::decide::Refusal>::as_mut
+
+Check 5: mtx_kit::decide::FinePrice::from_bits.assertion.1
+	 - Status: SUCCESS
+	 - Description: "attempt to shift left with overflow"
+	 - Location: crates/addons/kit/src/decide/units.rs:309:20 in function mtx_kit::decide::FinePrice::from_bits
+
+Check 6: mtx_kit::decide::Price::down_by_ceil.assertion.1
+	 - Status: SUCCESS
+	 - Description: "attempt to subtract with overflow"
+	 - Location: crates/addons/kit/src/decide/units.rs:434:42 in function mtx_kit::decide::Price::down_by_ceil
+
+Check 7: mtx_kit::decide::Price::down_by_ceil.assertion.2
+	 - Status: SUCCESS
+	 - Description: "attempt to multiply with overflow"
+	 - Location: crates/addons/kit/src/decide/units.rs:434:25 in function mtx_kit::decide::Price::down_by_ceil
+
+Check 8: mtx_kit::mtx_addon_kit::decide::sheet::Ledger::fit.assertion.1
+	 - Status: SUCCESS
+	 - Description: ""an order is cut, never grown""
+	 - Location: crates/addons/kit/src/decide/sheet.rs:1404:9 in function mtx_kit::mtx_addon_kit::decide::sheet::Ledger::fit
+
+Check 9: std::option::expect_failed.assertion.1
+	 - Status: SUCCESS
+	 - Description: "This is a placeholder message; Kani doesn't support message formatted at runtime"
+	 - Location: ../../../../../../../../runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/option.rs:2257:5 in function std::option::expect_failed
+
+Check 10: kani::rustc_intrinsics::offset::<std::option::Option<mtx_kit::decide::Trade>, *const std::option::Option<mtx_kit::decide::Trade>, usize>.safety_check.1
+	 - Status: SUCCESS
+	 - Description: "Offset in bytes overflows isize"
+	 - Location: library/kani/src/lib.rs:57:1 in function kani::rustc_intrinsics::offset::<std::option::Option<mtx_kit::decide::Trade>, *const std::option::Option<mtx_kit::decide::Trade>, usize>
+
+Check 11: kani::rustc_intrinsics::offset::<std::option::Option<mtx_kit::decide::Trade>, *const std::option::Option<mtx_kit::decide::Trade>, usize>.safety_check.2
+	 - Status: SUCCESS
+	 - Description: "Offset result address must equal original pointer address plus offset"
+	 - Location: library/kani/src/lib.rs:57:1 in function kani::rustc_intrinsics::offset::<std::option::Option<mtx_kit::decide::Trade>, *const std::option::Option<mtx_kit::decide::Trade>, usize>
+
+Check 12: kani::rustc_intrinsics::offset::<std::option::Option<mtx_kit::decide::Trade>, *const std::option::Option<mtx_kit::decide::Trade>, usize>.safety_check.3
+	 - Status: SUCCESS
+	 - Description: "Offset result and original pointer must point to the same allocation"
+	 - Location: library/kani/src/lib.rs:57:1 in function kani::rustc_intrinsics::offset::<std::option::Option<mtx_kit::decide::Trade>, *const std::option::Option<mtx_kit::decide::Trade>, usize>
+
+Check 13: <std::result::Result<&mut mtx_kit::decide::Intents, mtx_kit::decide::Refusal> as std::ops::Try>::branch.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../../../../../../runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs:2177:15 in function <std::result::Result<&mut mtx_kit::decide::Intents, mtx_kit::decide::Refusal> as std::ops::Try>::branch
+
+Check 14: <std::result::Result<&mtx_kit::mtx_addon_kit::decide::sheet::Ledger, mtx_kit::decide::Refusal> as std::ops::Try>::branch.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../../../../../../runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs:2177:15 in function <std::result::Result<&mtx_kit::mtx_addon_kit::decide::sheet::Ledger, mtx_kit::decide::Refusal> as std::ops::Try>::branch
+
+Check 15: std::option::Option::<mtx_kit::decide::Size>::filter::<{closure@mtx_kit::mtx_addon_kit::decide::sheet::Draft<'_>::target_inner::{closure#0}}>.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../../../../../../runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/option.rs:1574:5 in function std::option::Option::<mtx_kit::decide::Size>::filter::<{closure@mtx_kit::mtx_addon_kit::decide::sheet::Draft<'_>::target_inner::{closure#0}}>
+
+Check 16: std::result::Result::<mtx_kit::decide::Price, mtx_kit::decide::OutOfRange>::ok.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../../../../../../runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs:714:15 in function std::result::Result::<mtx_kit::decide::Price, mtx_kit::decide::OutOfRange>::ok
+
+Check 17: std::option::Option::<mtx_kit::decide::Size>::unwrap_or.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: ../../../../../../../../runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/option.rs:1040:15 in function std::option::Option::<mtx_kit::decide::Size>::unwrap_or
+
+Check 18: core::num::<impl i128>::abs.assertion.1
+	 - Status: SUCCESS
+	 - Description: "attempt to negate with overflow"
+	 - Location: ../../../../../../../../runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/num/int_macros.rs:3635:17 in function core::num::<impl i128>::abs
+
+Check 19: mtx_kit::decide::Intents::fit.unreachable.1
+	 - Status: SUCCESS
+	 - Description: "unreachable code"
+	 - Location: crates/addons/kit/src/decide/sheet.rs:617:22 in function mtx_kit::decide::Intents::fit
+
+Check 20: core::slice::index::slice_index_fail::do_panic::runtime.assertion.4
+	 - Status: SUCCESS
+	 - Description: "This is a placeholder message; Kani doesn't support message formatted at runtime"
+	 - Location: ../../../../../../../../runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/slice/index.rs:50:9 in function core::slice::index::slice_index_fail::do_panic::runtime
+
+Check 107: mtx_kit::prove::step::<BuyTheDip>.assertion.4
+	 - Status: FAILURE
+	 - Description: ""mtx-verify: rule: no new risk on the last step""
+	 - Location: crates/addons/kit/src/prove.rs:140:5 in function mtx_kit::prove::step::<BuyTheDip>
+
+Check 110: mtx_kit::prove::step::<BuyTheDip>.cover.1
+	 - Status: SATISFIED
+	 - Description: "mtx-verify: cover: a step places intents"
+	 - Location: crates/addons/kit/src/prove.rs:148:5 in function mtx_kit::prove::step::<BuyTheDip>
+
+Check 111: mtx_kit::prove::step::<BuyTheDip>.cover.2
+	 - Status: SATISFIED
+	 - Description: "mtx-verify: cover: a step places none"
+	 - Location: crates/addons/kit/src/prove.rs:152:5 in function mtx_kit::prove::step::<BuyTheDip>
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer NULL"
+	 - Location: crates/addons/kit/src/decide/sheet.rs:416:13 in function mtx_kit::decide::Intents::reset
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: pointer invalid"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: dead object"
+
+	 - Status: SUCCESS
+	 - Description: "dereference failure: invalid integer address"
+
+
+SUMMARY:
+ ** 1 of 1592 failed (23 unreachable)
+
+ ** 2 of 2 cover properties satisfied
+
+Failed Checks: "mtx-verify: rule: no new risk on the last step"
+ File: "crates/addons/kit/src/prove.rs", line 140, in mtx_kit::prove::step::<BuyTheDip>
+
+VERIFICATION:- FAILED
+Verification Time: 1289.78s
+
+Manual Harness Summary:
+Verification failed for - proofs::adds_no_risk_on_the_last_step
+Complete - 0 successfully verified harnesses, 1 failures, 1 total.

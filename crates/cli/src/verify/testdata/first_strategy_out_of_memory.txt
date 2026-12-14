@@ -1,0 +1,45 @@
+Checking harness proofs::adds_no_risk_on_the_last_step...
+CBMC 6.11.0 (cbmc-6.11.0)
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit arm64 macos
+Reading GOTO program from file /work/mtx/target/kani/aarch64-apple-darwin/debug/build/mtx-bot-first-strategy/a51f35e60680d605/out/mtx_bot_first_strategy__RNvNtCs4UBSsL2I8sC_22mtx_bot_first_strategy6proofs29adds_no_risk_on_the_last_step.out
+Generating GOTO Program
+Adding CPROVER library (arm64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Running with 16 object bits, 48 offset bits (user-specified)
+Starting Bounded Model Checking
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::Size, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1184 column 23 function std::result::Result::<mtx_kit::decide::Size, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::FinePrice, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1184 column 23 function std::result::Result::<mtx_kit::decide::FinePrice, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::Price, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1184 column 23 function std::result::Result::<mtx_kit::decide::Price, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::FinePrice, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1184 column 23 function std::result::Result::<mtx_kit::decide::FinePrice, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::Price, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1184 column 23 function std::result::Result::<mtx_kit::decide::Price, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::FinePrice, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1184 column 23 function std::result::Result::<mtx_kit::decide::FinePrice, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1182 column 15 function std::result::Result::<mtx_kit::decide::Price, mtx_kit::decide::OutOfRange>::expect thread 0
+aborting path on assume(false) at file /Users/runner/.rustup/toolchains/nightly-2026-08-21-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/result.rs line 1871 column 5 function std::result::unwrap_failed thread 0
+Runtime Symex: 386.755s
+size of program expression: 2578010 steps
+simple slicing removed 38 assignments
+Generated 7563 VCC(s), 2508 remaining after simplification
+Runtime Postprocess Equation: 0.535724s
+Passing problem to propositional reduction
+
+CBMC failed
+VERIFICATION:- FAILED
+CBMC appears to have run out of memory. You may want to rerun your proof in an environment with additional memory or use stubbing to reduce the size of the code the verifier reasons about.
+
+The concrete playback feature did not generate unit tests, but there were failing harnesses. Please file a bug report at https://github.com/model-checking/kani/issues/new?labels=bug&template=bug_report.md
+Manual Harness Summary:
+Verification failed for - proofs::adds_no_risk_on_the_last_step
+Complete - 0 successfully verified harnesses, 1 failures, 1 total.
