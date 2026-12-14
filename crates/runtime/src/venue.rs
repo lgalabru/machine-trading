@@ -656,24 +656,16 @@ mod tests {
     use super::*;
 
     /// The compute limit and unit price a signed transaction's budget sets.
+    /// A v1 transaction's compute limit and priority fee in lamports, from
+    /// its config.
     fn budget(transaction: &VersionedTransaction) -> (Option<u32>, Option<u64>) {
-        let message = &transaction.message;
-        let keys = message.static_account_keys();
-        let (mut limit, mut price) = (None, None);
-        for instruction in message.instructions() {
-            let budget_program: Pubkey = "ComputeBudget111111111111111111111111111111"
-                .parse()
-                .unwrap();
-            if keys[usize::from(instruction.program_id_index)] != budget_program {
-                continue;
-            }
-            match instruction.data.split_first() {
-                Some((2, rest)) => limit = Some(u32::from_le_bytes(rest[..4].try_into().unwrap())),
-                Some((3, rest)) => price = Some(u64::from_le_bytes(rest[..8].try_into().unwrap())),
-                _ => {}
-            }
-        }
-        (limit, price)
+        let solana_transaction::VersionedMessage::V1(message) = &transaction.message else {
+            panic!("the kit sends v1")
+        };
+        (
+            message.config.compute_unit_limit,
+            message.config.priority_fee,
+        )
     }
 
     #[tokio::test]
@@ -710,7 +702,7 @@ mod tests {
             });
             plan
         };
-        for (cap, price) in [(20_000, 100_000), (5_000, 43_478)] {
+        for (cap, price) in [(20_000_u64, 100_000_u64), (5_000, 43_478)] {
             let chain = MockChainClient::new();
             chain.push_simulation(SimulationOutcome {
                 units_consumed: Some(95_000),
@@ -728,15 +720,15 @@ mod tests {
                 2,
                 "the exact signed budget is simulated again"
             );
-            let (limit, bid) = budget(&simulated[1]);
+            let (limit, fee) = budget(&simulated[1]);
             assert_eq!(limit, Some(115_000), "the simulated limit, with its margin");
+            let priced = (u128::from(price) * 115_000).div_ceil(1_000_000);
             assert_eq!(
-                bid,
-                Some(price),
+                fee.map(u128::from),
+                Some(priced),
                 "cap {cap}: the floor survives unless the lamport cap binds"
             );
-            let priority = u128::from(bid.unwrap()) * u128::from(limit.unwrap());
-            assert!(priority.div_ceil(1_000_000) <= u128::from(cap));
+            assert!(fee.unwrap() <= cap);
             assert_eq!(
                 chain.simulated().len(),
                 2,
@@ -785,8 +777,9 @@ mod tests {
         });
         let refused = send_plan(&chain, &signer, &plan).await.unwrap_err();
         assert!(refused.contains("quote expiry"), "{refused}");
-        let (limit, price) = budget(&chain.simulated()[1]);
-        let priority = u128::from(price.unwrap()) * u128::from(limit.unwrap()) / 1_000_000;
+        let (limit, fee) = budget(&chain.simulated()[1]);
+        assert!(limit.is_some());
+        let priority = u128::from(fee.unwrap());
         assert!(
             priority >= u128::from(tip),
             "the priority fee pays the tip: {priority}"

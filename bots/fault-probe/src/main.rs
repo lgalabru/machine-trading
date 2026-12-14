@@ -12,7 +12,6 @@ use mtx_kit::{
     chain::{InstructionGroup, TransactionPlan},
     rpc_client,
 };
-use solana_compute_budget_interface::ComputeBudgetInstruction;
 use solana_system_interface::instruction::transfer;
 use tracing::info;
 
@@ -38,13 +37,16 @@ impl Probe {
     fn send(&mut self) -> Result<Signature, String> {
         let (rpc, payer) = (self.rpc.as_ref().unwrap(), self.payer.as_ref().unwrap());
         self.amount += 1;
-        let mut instructions = vec![ComputeBudgetInstruction::set_compute_unit_price(5_000)];
-        instructions.push(transfer(&payer.pubkey(), &payer.pubkey(), self.amount));
+        let instructions = vec![transfer(&payer.pubkey(), &payer.pubkey(), self.amount)];
+        // v1 carries the price in its config; a ComputeBudget instruction
+        // would be a no-op that only burns compute.
         let plan =
-            TransactionPlan::from_group(&InstructionGroup::new("probe", instructions), 20_000);
+            TransactionPlan::from_group(&InstructionGroup::new("probe", instructions), 20_000)
+                .with_compute_unit_price(5_000);
         let blockhash = rpc.get_latest_blockhash().map_err(|e| e.to_string())?;
-        let mut tx = plan.transaction(&payer.pubkey(), blockhash);
-        tx.sign(&[payer], blockhash);
+        let tx = plan
+            .signed(&payer.pubkey(), blockhash, &[payer])
+            .map_err(|e| e.to_string())?;
         rpc.send_transaction(&tx).map_err(|e| e.to_string())
     }
 

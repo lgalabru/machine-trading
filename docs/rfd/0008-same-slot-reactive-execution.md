@@ -94,8 +94,9 @@ venue (an exact-input entry where the venue buys no exact output, as on
 DLMM), and Token-2022 tokens with a transfer fee are watched on the venues
 that quote it (DAMM v2 and DLMM), and three-pool cycles run through
 configured bridge pools (`bridges`). A PumpSwap → DAMM v2 → PumpSwap cycle
-is 1,178 bytes without a lookup table; routes through concentrated pools
-are refused past 1,232 bytes unless the policy lists a lookup table.
+is 1,178 bytes without a lookup table. Since the desk sends v1
+transactions (2026-12-14), routes through concentrated pools fit up to
+4,096 bytes and 64 accounts without one.
 Still open: bundles on this path, and the post-hoc capture of who took
 each cycle inside mtx.
 

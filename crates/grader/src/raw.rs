@@ -66,11 +66,11 @@ use phoenix_rise::{
 };
 use serde_json::{Value, json};
 use solana_keypair::Keypair;
-use solana_message::{AddressLookupTableAccount, VersionedMessage, v0};
+use solana_message::{AddressLookupTableAccount, VersionedMessage};
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use solana_transaction::{
-    AccountMeta, Hash, Instruction, Signature, Transaction, versioned::VersionedTransaction,
+    AccountMeta, Hash, Instruction, Signature, versioned::VersionedTransaction,
 };
 
 use crate::{keys::FreshKeys, session::grader_f64, wasm::Account};
@@ -90,8 +90,6 @@ const SYSTEM: Pubkey = Pubkey::from_str_const("11111111111111111111111111111111"
 const LOOKUP_TABLE_META: usize = 56;
 /// The most lookup tables a raw transaction may name.
 pub const MAX_LOOKUP_TABLES: usize = 32;
-/// The most bytes a transaction may take on the wire.
-const PACKET_BYTES: usize = 1232;
 /// The compute Phoenix's views get when they follow a transaction.
 const VIEW_COMPUTE_UNITS: u32 = 1_400_000;
 /// How many of a failed simulation's last log lines its refusal quotes.
@@ -647,9 +645,13 @@ impl RawSender {
             message,
         };
         let wire = wincode::serialize(&tx).map_err(|e| format!("encoding: {e}"))?;
-        if wire.len() > PACKET_BYTES {
+        let limit = match tx.message {
+            VersionedMessage::V1(_) => mtx_kit::chain::MAX_TRANSACTION_SIZE,
+            _ => mtx_kit::chain::MAX_LEGACY_TRANSACTION_SIZE,
+        };
+        if wire.len() > limit {
             return Err(format!(
-                "{} bytes: a transaction is at most {PACKET_BYTES}",
+                "{} bytes: a transaction is at most {limit}",
                 wire.len()
             ));
         }
@@ -991,10 +993,7 @@ pub(crate) fn view_transactions(
         .map(|view| {
             let mut instructions = vec![compute_limit(VIEW_COMPUTE_UNITS)];
             instructions.extend(view.map_err(|e| format!("Phoenix's views: {e}"))?);
-            let tx = VersionedTransaction::from(Transaction::new_with_payer(
-                &instructions,
-                Some(authority),
-            ));
+            let tx = unsigned(authority, &instructions)?;
             Ok(encode(
                 &wincode::serialize(&tx).map_err(|e| format!("encoding: {e}"))?,
             ))
@@ -1031,10 +1030,7 @@ pub(crate) async fn touch_without(
     let bundle = [cancel, bbo]
         .iter()
         .map(|instructions| {
-            let tx = VersionedTransaction::from(Transaction::new_with_payer(
-                instructions,
-                Some(authority),
-            ));
+            let tx = unsigned(authority, instructions)?;
             Ok(encode(
                 &wincode::serialize(&tx).map_err(|e| format!("encoding: {e}"))?,
             ))
@@ -1163,8 +1159,9 @@ pub fn resolve(
         .collect()
 }
 
-/// A v0 message paid by `payer`: it compiles any instructions, or says why
-/// not, where a legacy message panics on too many keys.
+/// The message paid by `payer`, as the chain layer compiles it: v1 with any
+/// ComputeBudget instructions lifted into its config, or v0 with `tables`
+/// when v1 can't hold it. It says why not rather than panic on too many keys.
 fn compile(
     payer: Pubkey,
     instructions: &[Instruction],
@@ -1174,8 +1171,7 @@ fn compile(
     if instructions.is_empty() {
         return Err("no instructions".into());
     }
-    v0::Message::try_compile(&payer, instructions, tables, blockhash)
-        .map(VersionedMessage::V0)
+    mtx_kit::chain::compile_message(&payer, instructions, tables, blockhash)
         .map_err(|e| format!("compiling it: {e}"))
 }
 
@@ -1335,6 +1331,19 @@ pub(crate) fn view<T: bytemuck::Pod + Copy>(
                 .map_err(|_| fail("return data isn't base64"))
         })?;
     decode_hawkeye_return::<T>(&bytes, kind).map_err(|e| fail(&e.to_string()))
+}
+
+/// An unsigned v1 transaction of `instructions` paid by `payer`, for a
+/// simulation that skips signatures and replaces the blockhash.
+fn unsigned(payer: &Pubkey, instructions: &[Instruction]) -> Result<VersionedTransaction, String> {
+    let message = compile(*payer, instructions, &[], Hash::default())?;
+    Ok(VersionedTransaction {
+        signatures: vec![
+            Signature::default();
+            usize::from(message.header().num_required_signatures)
+        ],
+        message,
+    })
 }
 
 /// The compute budget's `SetComputeUnitLimit`.
@@ -2139,7 +2148,7 @@ mod tests {
         let step = &plan.steps[0];
         let mut instructions = vec![compute_limit(step.compute_unit_limit)];
         instructions.extend(step.instructions.iter().cloned());
-        let tx = Transaction::new_signed_with_payer(
+        let tx = solana_transaction::Transaction::new_signed_with_payer(
             &instructions,
             Some(&owner.pubkey()),
             &[owner],

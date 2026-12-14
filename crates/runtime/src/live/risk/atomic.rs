@@ -40,7 +40,8 @@ impl AtomicPlan {
             return Err("atomic settlement requires canonical USDC and WSOL accounts".into());
         }
         // The route builder emits one instruction. Four lookup tables match
-        // Policy, and all instruction data must fit Solana's 1232-byte packet.
+        // Policy, and all instruction data must fit a v1 transaction's
+        // 4,096 bytes (SIMD-0385).
         if self.plan.instructions.len() != 1
             || self.plan.lookup_tables.len() > 4
             || self
@@ -48,14 +49,15 @@ impl AtomicPlan {
                 .lookup_tables
                 .iter()
                 .any(|table| table.addresses.len() > 256)
-            || !(1..=1_400_000).contains(&self.plan.compute_unit_limit)
+            || !(1..=mtx_kit::chain::tx::COMPUTE_UNIT_LIMIT_MAX)
+                .contains(&self.plan.compute_unit_limit)
         {
             return Err("atomic plan exceeds execution bounds".into());
         }
         let instruction = &self.plan.instructions[0];
         if instruction.program_id != router::PROGRAM
             || instruction.data.len() < 34
-            || instruction.data.len() > 1232
+            || instruction.data.len() > mtx_kit::chain::MAX_TRANSACTION_SIZE
             || instruction.accounts.len() < 17
             || instruction.accounts.len() > 256
             || instruction.data[..8] != [187, 100, 250, 204, 49, 196, 175, 20]

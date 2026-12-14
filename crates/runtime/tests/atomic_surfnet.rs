@@ -223,11 +223,7 @@ async fn send(seats: &[Box<dyn Seat>], group: &[Planned]) -> SendState {
     let (plan, sender) = atomic::build(group, seat, None)
         .await
         .expect("the group builds");
-    println!(
-        "{}: {} instructions",
-        plan.label(),
-        plan.all_instructions().len()
-    );
+    println!("{}: {} instructions", plan.label(), plan.instructions.len());
     sender.send_plan(&plan).await.state
 }
 

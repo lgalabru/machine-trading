@@ -737,6 +737,7 @@ mod tests {
             recent_blockhash: "A".repeat(44),
             compute_unit_limit: Some(u32::MAX),
             compute_unit_price_micro_lamports: Some(u64::MAX),
+            priority_fee_lamports: Some(u64::MAX),
             leader_fanout: 8,
             configured_identity: true,
         };

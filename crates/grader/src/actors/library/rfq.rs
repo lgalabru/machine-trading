@@ -51,7 +51,7 @@ use serde::{Deserialize, Serialize};
 use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
-use solana_transaction::{AccountMeta, Instruction, Transaction};
+use solana_transaction::{AccountMeta, Instruction};
 
 use super::{Rng, Scale, Wallet, finite_at_least_zero, finite_positive};
 use crate::{
@@ -683,12 +683,17 @@ impl Settlement for Swaps {
             let blockhash = rpc
                 .get_latest_blockhash()
                 .map_err(|e| SwapError::Failed(e.to_string()))?;
-            let tx = Transaction::new_signed_with_payer(
-                &instructions,
-                Some(&client.pubkey()),
-                &[&client, &bot],
-                blockhash,
-            );
+            let tx =
+                mtx_kit::chain::compile_message(&client.pubkey(), &instructions, &[], blockhash)
+                    .map_err(|e| e.to_string())
+                    .and_then(|message| {
+                        solana_transaction::versioned::VersionedTransaction::try_new(
+                            message,
+                            &[&client, &bot],
+                        )
+                        .map_err(|e| e.to_string())
+                    })
+                    .map_err(SwapError::Failed)?;
             rpc.send_and_confirm_transaction(&tx)
                 .map(|signature| signature.to_string())
                 // A wallet that can't settle now, though it could a moment

@@ -28,8 +28,12 @@ pub fn send(
         COMPUTE_UNIT_LIMIT,
     );
     let blockhash = rpc.get_latest_blockhash()?;
-    let mut tx = plan.transaction(&payer.pubkey(), blockhash);
-    tx.sign(&[payer], blockhash);
+    let tx = plan
+        .signed(&payer.pubkey(), blockhash, &[payer])
+        .map_err(|e| Error::Transaction {
+            label: label.to_string(),
+            reason: e.to_string(),
+        })?;
 
     // Simulate first: a failed send only says "failed", the simulation logs say why.
     let simulation = rpc.simulate_transaction(&tx)?.value;

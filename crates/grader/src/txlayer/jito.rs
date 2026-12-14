@@ -72,13 +72,10 @@ pub fn tip_transaction(
             AccountMeta::new(*to, false),
         ],
     );
-    let message = solana_message::Message::new_with_blockhash(
-        &[budget, pay],
-        Some(&payer.pubkey()),
-        &blockhash,
-    );
-    VersionedTransaction::try_new(solana_message::VersionedMessage::Legacy(message), &[payer])
-        .map_err(|e| e.to_string())
+    // v1: the limit is lifted into its config.
+    let message = mtx_kit::chain::compile_message(&payer.pubkey(), &[budget, pay], &[], blockhash)
+        .map_err(|e| e.to_string())?;
+    VersionedTransaction::try_new(message, &[payer]).map_err(|e| e.to_string())
 }
 
 pub fn is_tip_account(key: &Pubkey) -> bool {

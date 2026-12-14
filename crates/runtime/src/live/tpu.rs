@@ -663,7 +663,8 @@ impl TpuChainClient {
             initial_attempts: AtomicU16::new(0),
             observed_levels: AtomicU16::new(0),
         });
-        let (compute_unit_limit, compute_unit_price_micro_lamports) = compute_budget(transaction);
+        let (compute_unit_limit, compute_unit_price_micro_lamports, priority_fee_lamports) =
+            compute_budget(transaction);
         let feed_slot = pending.feed_slot();
         pending.trace(Trace::Prepared {
             timing: context.map(|context| {
@@ -678,6 +679,7 @@ impl TpuChainClient {
             recent_blockhash: transaction.message.recent_blockhash().to_string(),
             compute_unit_limit,
             compute_unit_price_micro_lamports,
+            priority_fee_lamports,
             leader_fanout: self.tpu.fanout,
             configured_identity: self.tpu.configured_identity,
         });
@@ -834,8 +836,9 @@ impl ChainClient for TpuChainClient {
     }
 }
 
-/// Solana's maximum packet payload.
-pub(super) const PACKET_BYTES_MAX: usize = 1232;
+/// The largest transaction a leader's TPU takes: a v1 one (SIMD-0385; agave
+/// 4.4 and Firedancer read QUIC streams of up to 4,096 bytes).
+pub(super) const PACKET_BYTES_MAX: usize = mtx_kit::chain::MAX_TRANSACTION_SIZE;
 
 // Serialize once; retries clone the byte handle.
 fn prepare(transaction: &VersionedTransaction) -> Result<bytes::Bytes, String> {
@@ -845,14 +848,33 @@ fn prepare(transaction: &VersionedTransaction) -> Result<bytes::Bytes, String> {
     // unbounded message. Sanitize only after proving the encoded packet fits.
     wincode::serialize_into(&mut remaining, transaction).map_err(|e| e.to_string())?;
     let used = PACKET_BYTES_MAX - remaining.len();
+    // Legacy and v0 keep the old packet size: only v1 may use the rest.
+    let limit = match transaction.message {
+        solana_transaction::VersionedMessage::V1(_) => PACKET_BYTES_MAX,
+        _ => mtx_kit::chain::MAX_LEGACY_TRANSACTION_SIZE,
+    };
+    if used > limit {
+        return Err(format!(
+            "{used} bytes: this transaction's format is at most {limit}"
+        ));
+    }
     transaction.sanitize().map_err(|e| e.to_string())?;
     assert!(used > 0 && used <= PACKET_BYTES_MAX);
     Ok(bytes::Bytes::copy_from_slice(&buffer[..used]))
 }
 
-/// Decode only explicit v0/legacy compute settings. Missing is not zero: the
-/// chain's defaults depend on the message and can change independently of us.
-fn compute_budget(transaction: &VersionedTransaction) -> (Option<u32>, Option<u64>) {
+/// A send's compute settings as its packet states them: the limit, the
+/// price per unit (legacy and v0) and the priority fee in lamports (v1's
+/// config). Missing is not zero: the chain's defaults depend on the message
+/// and can change independently of us.
+fn compute_budget(transaction: &VersionedTransaction) -> (Option<u32>, Option<u64>, Option<u64>) {
+    if let solana_transaction::VersionedMessage::V1(message) = &transaction.message {
+        return (
+            message.config.compute_unit_limit,
+            None,
+            message.config.priority_fee,
+        );
+    }
     let mut limit = None;
     let mut price = None;
     let keys = transaction.message.static_account_keys();
@@ -873,7 +895,7 @@ fn compute_budget(transaction: &VersionedTransaction) -> (Option<u32>, Option<u6
             _ => {}
         }
     }
-    (limit, price)
+    (limit, price, None)
 }
 
 pub(super) fn rpc_send_diagnostic(error: solana_rpc_client_api::client_error::Error) -> String {
@@ -1306,9 +1328,29 @@ mod tests {
         }
     }
 
+    /// A v1 transaction of `data_bytes` instruction data, as the kit signs it.
+    fn transaction_v1(data_bytes: usize) -> VersionedTransaction {
+        use solana_signer::Signer;
+        let payer = solana_keypair::Keypair::new();
+        let instruction = solana_transaction::Instruction::new_with_bytes(
+            Pubkey::new_unique(),
+            &vec![7; data_bytes],
+            vec![],
+        );
+        mtx_kit::chain::TransactionPlan::from_group(
+            &mtx_kit::chain::InstructionGroup::new("v1", vec![instruction]),
+            10_000,
+        )
+        .signed(&payer.pubkey(), Hash::new_unique(), &[&payer])
+        .unwrap()
+    }
+
     #[test]
     fn oversized_or_unsigned_packets_are_refused() {
+        // Legacy keeps its 1,232 bytes; v1 goes to 4,096 and no further.
         assert!(prepare(&transaction(1232)).is_err());
+        assert!(prepare(&transaction_v1(3_000)).is_ok());
+        assert!(prepare(&transaction_v1(4_096)).is_err());
         let mut unsigned = transaction(0);
         unsigned.signatures.clear();
         assert!(prepare(&unsigned).is_err());
@@ -1358,8 +1400,19 @@ mod tests {
                 &[&payer],
                 Hash::new_unique(),
             ));
-        assert_eq!(compute_budget(&signed), (Some(120_000), Some(0)));
-        assert_eq!(compute_budget(&transaction(10)), (None, None));
+        assert_eq!(compute_budget(&signed), (Some(120_000), Some(0), None));
+        assert_eq!(compute_budget(&transaction(10)), (None, None, None));
+        let v1 = mtx_kit::chain::TransactionPlan::from_group(
+            &mtx_kit::chain::InstructionGroup::new("v1", instructions.to_vec()),
+            90_000,
+        )
+        .with_compute_unit_price(10_000);
+        let v1 = v1
+            .signed(&payer.pubkey(), Hash::new_unique(), &[&payer])
+            .unwrap();
+        // The config's, not the ignored instructions': 10,000 µ-lamports
+        // over 90,000 units.
+        assert_eq!(compute_budget(&v1), (Some(90_000), None, Some(900)));
     }
 
     #[test]

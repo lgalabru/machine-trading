@@ -29,7 +29,9 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
+use solana_transaction::versioned::VersionedTransaction;
 
 use crate::scenario::SplitMix64;
 
@@ -619,54 +621,36 @@ impl WireTransaction {
                 .ok()?,
             _ => bs58::decode(wire).into_vec().ok()?,
         };
-        let mut at = 0;
-        let signatures = shortvec(&bytes, &mut at)?;
-        if signatures == 0 {
-            return None;
-        }
-        let signature = bs58::encode(bytes.get(at..at + 64)?).into_string();
-        at += signatures * 64;
-        // A v0 message starts with a version byte.
-        if bytes.get(at)? & 0x80 != 0 {
-            at += 1;
-        }
-        // Header, account keys, recent blockhash.
-        at += 3;
-        let keys = shortvec(&bytes, &mut at)?;
-        let keys_at = at;
-        at += keys * 32 + 32;
-        let compute_budget = bs58::decode(COMPUTE_BUDGET).into_vec().ok()?;
-        let key = |i: usize| -> Option<Pubkey> {
-            if i >= keys {
-                return None;
-            }
-            let from = keys_at + i * 32;
-            let key: [u8; 32] = bytes.get(from..from + 32)?.try_into().ok()?;
-            Some(Pubkey::new_from_array(key))
-        };
+        let tx: VersionedTransaction = wincode::deserialize(&bytes).ok()?;
+        let signature = tx.signatures.first()?.to_string();
+        let message = &tx.message;
+        let keys = message.static_account_keys();
+        let key = |i: u8| keys.get(usize::from(i)).copied();
+        let compute_budget: Pubkey = COMPUTE_BUDGET.parse().expect("a program address");
         let mut unit_price = 0;
         let mut instructions = Vec::new();
-        for _ in 0..shortvec(&bytes, &mut at)? {
-            let program = *bytes.get(at)? as usize;
-            at += 1;
-            let accounts = shortvec(&bytes, &mut at)?;
-            let indexes = bytes.get(at..at + accounts)?;
-            at += accounts;
-            let len = shortvec(&bytes, &mut at)?;
-            let data = bytes.get(at..at + len)?;
-            at += len;
-            let program_at = keys_at + program * 32;
-            if program < keys
-                && bytes.get(program_at..program_at + 32)? == compute_budget.as_slice()
-                && data.first() == Some(&SET_COMPUTE_UNIT_PRICE)
+        for instruction in message.instructions() {
+            let program = key(instruction.program_id_index);
+            if program == Some(compute_budget)
+                && instruction.data.first() == Some(&SET_COMPUTE_UNIT_PRICE)
             {
-                unit_price = u64::from_le_bytes(data.get(1..9)?.try_into().ok()?);
+                unit_price = u64::from_le_bytes(instruction.data.get(1..9)?.try_into().ok()?);
             }
             instructions.push(WireInstruction {
-                program: key(program),
-                accounts: indexes.iter().map(|&i| key(i as usize)).collect(),
-                data: data.to_vec(),
+                program,
+                accounts: instruction.accounts.iter().map(|&i| key(i)).collect(),
+                data: instruction.data.clone(),
             });
+        }
+        // v1 ignores ComputeBudget instructions: its price is its config's
+        // priority fee over its limit (SIMD-0385).
+        if let VersionedMessage::V1(v1) = message {
+            let units = u128::from(v1.config.compute_unit_limit.unwrap_or(0));
+            let fee = u128::from(v1.config.priority_fee.unwrap_or(0));
+            unit_price = match units {
+                0 => 0,
+                units => u64::try_from(fee * 1_000_000 / units).unwrap_or(u64::MAX),
+            };
         }
         Some(Self {
             signature,
@@ -674,20 +658,6 @@ impl WireTransaction {
             instructions,
         })
     }
-}
-
-/// A compact-u16 length, as Solana's wire format writes them.
-fn shortvec(bytes: &[u8], at: &mut usize) -> Option<usize> {
-    let mut value = 0usize;
-    for shift in [0, 7, 14] {
-        let byte = *bytes.get(*at)?;
-        *at += 1;
-        value |= ((byte & 0x7f) as usize) << shift;
-        if byte & 0x80 == 0 {
-            return Some(value);
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -833,6 +803,36 @@ pub(crate) mod tests {
         );
         assert!(WireTransaction::parse(&json!({ "params": ["not a transaction"] })).is_none());
         assert!(WireTransaction::parse(&json!({ "params": [] })).is_none());
+
+        // A v1 send states its price as a priority fee over its limit.
+        use base64::Engine;
+        let payer = solana_keypair::Keypair::new();
+        let v1 = mtx_kit::chain::TransactionPlan::from_group(
+            &mtx_kit::chain::InstructionGroup::new(
+                "v1",
+                vec![solana_transaction::Instruction::new_with_bytes(
+                    Pubkey::new_unique(),
+                    &[1],
+                    vec![],
+                )],
+            ),
+            100_000,
+        )
+        .with_compute_unit_price(12_345);
+        let signed = v1
+            .signed(
+                &solana_signer::Signer::pubkey(&payer),
+                solana_transaction::Hash::new_unique(),
+                &[&payer],
+            )
+            .unwrap();
+        let wire =
+            base64::engine::general_purpose::STANDARD.encode(wincode::serialize(&signed).unwrap());
+        let tx =
+            WireTransaction::parse(&json!({ "params": [wire, { "encoding": "base64" }] })).unwrap();
+        assert_eq!(tx.unit_price, 12_350, "1,235 lamports over 100,000 units");
+        assert_eq!(tx.signature, signed.signatures[0].to_string());
+        assert_eq!(tx.instructions.len(), 1);
     }
 
     fn state(spec: &Faults) -> FaultState {

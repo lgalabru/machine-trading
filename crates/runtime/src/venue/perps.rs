@@ -785,7 +785,8 @@ mod exit_tests {
             .await
             .unwrap();
         let expected: Vec<_> = plan.steps[0]
-            .all_instructions()
+            .instructions
+            .clone()
             .into_iter()
             .map(|i| i.data)
             .collect();

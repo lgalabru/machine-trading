@@ -19,7 +19,7 @@ use std::{
 };
 
 use mtx_core::reactive::PropProbeSpec;
-use mtx_kit::chain::{InstructionGroup, MAX_TRANSACTION_SIZE, TransactionPlan};
+use mtx_kit::chain::{InstructionGroup, TransactionPlan};
 use serde_json::Value;
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
@@ -227,7 +227,7 @@ async fn probe(
         CYCLE_COMPUTE_UNITS,
     )
     .with_lookup_tables(&lookups);
-    if plan.serialized_size(&wallet) > MAX_TRANSACTION_SIZE {
+    if !plan.fits(&wallet) {
         return Err("the cycle is past the packet bound".into());
     }
     let message = plan

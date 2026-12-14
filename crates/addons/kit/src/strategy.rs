@@ -2373,9 +2373,9 @@ fn plan_lines<'a>(
     (planned, notes)
 }
 
-/// The most lines one atomic group may hold: a transaction is at most 1,232
-/// bytes and 64 accounts, and a swap names about fifteen accounts, so more
-/// lines than this can never fit one.
+/// The most lines one atomic group may hold: a v1 transaction is at most
+/// 64 accounts, and a swap names about fifteen accounts, so more lines than
+/// this can never fit one.
 pub const MAX_ATOMIC_LINES: usize = 8;
 
 /// The atomic groups a sheet can't send, and why: one whose lines aren't

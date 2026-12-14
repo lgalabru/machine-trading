@@ -718,7 +718,7 @@ mod tests {
             .unwrap()
             .steps
             .iter()
-            .flat_map(|step| step.all_instructions())
+            .flat_map(|step| step.instructions.clone())
             .map(|ix| ix.data)
             .collect()
     }
@@ -775,7 +775,7 @@ mod tests {
             .unwrap()
             .steps
             .iter()
-            .flat_map(|step| step.all_instructions())
+            .flat_map(|step| step.instructions.clone())
             .map(|ix| ix.data)
             .collect();
         assert_eq!(plain, planned);

@@ -15,13 +15,13 @@ pub const RAW_MAX: usize = 2;
 /// The most instructions in one: a raw send is a small, specific action.
 pub const RAW_INSTRUCTIONS_MAX: usize = 4;
 
-/// The most accounts one instruction names: a v0 transaction's message caps
-/// accounts at 64 in all, and one instruction rarely names more than 24.
+/// The most accounts one instruction names: a v1 transaction names 64
+/// accounts in all, and one instruction rarely names more than 24.
 pub const RAW_ACCOUNTS_MAX: usize = 24;
 
-/// The most data bytes one instruction carries: a transaction is at most
-/// 1,232 bytes on the wire.
-pub const RAW_DATA_MAX: usize = 1_232;
+/// The most data bytes one instruction carries: a v1 transaction is at most
+/// 4,096 bytes on the wire (SIMD-0385).
+pub const RAW_DATA_MAX: usize = 4_096;
 
 /// The most derived addresses, seeds per address, seed bytes and lookup
 /// tables: the host's own limits (`crate::raw`) or less.

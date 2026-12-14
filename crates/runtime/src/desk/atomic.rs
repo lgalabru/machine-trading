@@ -24,6 +24,7 @@ use mtx_kit::{
     Action, Planned, TxOptions,
     chain::{AddressLookupTableAccount, InstructionGroup, TransactionPlan},
 };
+use solana_pubkey::Pubkey;
 use solana_transaction::Instruction;
 
 use crate::venue::{Built, Seat};
@@ -93,12 +94,43 @@ pub async fn build<'a>(
         )
     }))
     .await?;
-    let price = options.and_then(|o| o.cu_price);
-    let budget = 1 + usize::from(price.is_some());
+    let flash = flashes.first().copied();
+    // v1 carries its compute budget in its config, so the borrow sits right
+    // after the pushes. A group v1 can't hold goes as v0 with its lookup
+    // tables, its budget instructions first: the flash is told again.
+    let id = id.unwrap_or_default();
+    let plan = assemble(flash, &pushes, &body, options, id, 0).await?;
+    let payer = payer_of(&plan).ok_or("the group has no signer to pay for it")?;
+    let budget = plan.budget_len(&payer);
+    let plan = match budget {
+        0 => plan,
+        _ => assemble(flash, &pushes, &body, options, id, budget).await?,
+    };
+    assert_eq!(
+        plan.budget_len(&payer),
+        budget,
+        "the flash was told the budget"
+    );
+    if plan.instructions.len() > mtx_kit::chain::MAX_TRANSACTION_INSTRUCTIONS {
+        return Err("the group has more instructions than a transaction can name".into());
+    }
+    Ok((plan, seats[0]))
+}
+
+/// The group as one transaction, its borrow told it sits `budget`
+/// instructions (the compute budget's) and the pushes from the start.
+async fn assemble(
+    flash: Option<&(&Planned, &dyn Seat)>,
+    pushes: &[Built],
+    body: &[Built],
+    options: Option<TxOptions>,
+    id: u32,
+    budget: usize,
+) -> Result<TransactionPlan, String> {
     let pushed: usize = pushes.iter().map(|b| b.instructions.len()).sum();
     let at = u8::try_from(budget + pushed)
         .map_err(|_| "the group has more instructions than a transaction can name")?;
-    let flash = match flashes.first() {
+    let flash = match flash {
         Some((planned, seat)) => Some(
             seat.flash(planned, at)
                 .await
@@ -110,17 +142,18 @@ pub async fn build<'a>(
         Some(flash) => (vec![flash.borrow], flash.repay),
         None => (Vec::new(), Vec::new()),
     };
-    let parts: Vec<&Built> = pushes.iter().chain(&before).chain(&body).collect();
-    let plan = join(&parts, after, options, id.unwrap_or_default());
-    assert_eq!(
-        plan.budget_len(),
-        budget,
-        "the budget is what the flash was told"
-    );
-    if plan.all_instructions().len() > usize::from(u8::MAX) {
-        return Err("the group has more instructions than a transaction can name".into());
-    }
-    Ok((plan, seats[0]))
+    let parts: Vec<&Built> = pushes.iter().chain(&before).chain(body).collect();
+    Ok(join(&parts, after, options, id))
+}
+
+/// Who pays for a group: the first signer its instructions name, the
+/// wallet every line acts for.
+fn payer_of(plan: &TransactionPlan) -> Option<Pubkey> {
+    plan.instructions
+        .iter()
+        .flat_map(|instruction| &instruction.accounts)
+        .find(|meta| meta.is_signer)
+        .map(|meta| meta.pubkey)
 }
 
 /// Each line's instructions, from its seat, in order; the first that can't
@@ -141,7 +174,8 @@ async fn built<'b>(
 
 /// `parts`, in order, then `after`, as one transaction: its compute the
 /// parts' added up and capped, or the options' own limit; its price the
-/// options'; every part's lookup tables, once each.
+/// options'; every part's lookup tables, once each, which it uses only if
+/// v1 can't hold it.
 fn join(
     parts: &[&Built],
     after: Vec<Instruction>,
@@ -193,7 +227,7 @@ mod tests {
     };
     use solana_account::Account;
     use solana_keypair::Keypair;
-    use solana_pubkey::Pubkey;
+
     use solana_signer::Signer;
     use solana_transaction::AccountMeta;
 
@@ -214,8 +248,6 @@ mod tests {
     /// The program a pool seat's swaps call here: each swap is one
     /// instruction whose data is its line, so the order shows.
     const SWAP_PROGRAM: Pubkey = Pubkey::new_from_array([7; 32]);
-    const COMPUTE_BUDGET: Pubkey =
-        solana_pubkey::pubkey!("ComputeBudget111111111111111111111111111111");
 
     /// A pool's seat that builds a swap as one marked instruction, or
     /// refuses to build.
@@ -224,6 +256,9 @@ mod tests {
         chain: Arc<MockChainClient>,
         signer: Keypair,
         builds: bool,
+        /// Accounts the swap names beyond the signer, all in its lookup
+        /// table: past v1's 64 between two swaps, the group goes as v0.
+        wide: Vec<Pubkey>,
     }
 
     #[async_trait]
@@ -245,13 +280,18 @@ mod tests {
                 return Err("the pool moved past the limit".into());
             }
             let line = u8::try_from(planned.line).expect("a short sheet");
+            let mut accounts = vec![AccountMeta::new(self.signer.pubkey(), true)];
+            accounts.extend(self.wide.iter().map(|key| AccountMeta::new(*key, false)));
+            let lookup_tables = match self.wide.is_empty() {
+                true => Vec::new(),
+                false => vec![mtx_kit::chain::AddressLookupTableAccount {
+                    key: Pubkey::new_from_array([line.wrapping_add(1); 32]),
+                    addresses: self.wide.clone(),
+                }],
+            };
             Ok(Built {
-                instructions: vec![Instruction::new_with_bytes(
-                    SWAP_PROGRAM,
-                    &[line],
-                    vec![AccountMeta::new(self.signer.pubkey(), true)],
-                )],
-                lookup_tables: Vec::new(),
+                instructions: vec![Instruction::new_with_bytes(SWAP_PROGRAM, &[line], accounts)],
+                lookup_tables,
                 compute_unit_limit: 200_000,
                 label: format!("swap {line}"),
             })
@@ -382,17 +422,42 @@ mod tests {
     }
 
     fn seats(chain: &Arc<MockChainClient>, signer: &Keypair, builds: bool) -> Vec<Box<dyn Seat>> {
+        seats_naming(chain, signer, builds, 0)
+    }
+
+    /// The seats, each swap naming `wide` accounts of its own beyond the
+    /// signer.
+    fn seats_naming(
+        chain: &Arc<MockChainClient>,
+        signer: &Keypair,
+        builds: bool,
+        wide: usize,
+    ) -> Vec<Box<dyn Seat>> {
         let pool = |market: &str| Pool {
             market: market.into(),
             chain: chain.clone(),
             signer: signer.insecure_clone(),
             builds,
+            wide: (0..wide).map(|_| Pubkey::new_unique()).collect(),
         };
         vec![
             Box::new(pool("orca:amm:A")),
             Box::new(lender(chain, signer)),
             Box::new(pool("raydium:amm:B")),
         ]
+    }
+
+    /// The group's v1 transaction's budget as the chain got it: its compute
+    /// limit and priority fee.
+    fn budget(chain: &MockChainClient) -> (Option<u32>, Option<u64>) {
+        let sent = chain.sent();
+        let solana_transaction::VersionedMessage::V1(message) = &sent[0].message else {
+            panic!("an atomic group is v1")
+        };
+        (
+            message.config.compute_unit_limit,
+            message.config.priority_fee,
+        )
     }
 
     /// The group's transaction as the chain got it: each instruction's
@@ -403,7 +468,7 @@ mod tests {
         let message = &sent[0].message;
         assert!(
             message.address_table_lookups().is_none(),
-            "no lookup tables: a legacy message"
+            "no lookup tables: a v1 message"
         );
         let keys = message.static_account_keys();
         message
@@ -440,8 +505,6 @@ mod tests {
         assert_eq!(
             programs,
             [
-                COMPUTE_BUDGET,
-                COMPUTE_BUDGET,
                 scope::PROGRAM_ID,
                 ata,
                 klend::PROGRAM_ID,
@@ -451,29 +514,30 @@ mod tests {
             ]
         );
         // The limit is every line's added up: two swaps, the push, the loan.
+        // v1 carries the budget in its config: nothing comes before Scope.
         let limit = 200_000u32 + 200_000 + 150_000 + 120_000;
-        assert_eq!(layout[0].1, [&[2][..], &limit.to_le_bytes()].concat());
-        assert_eq!(layout[1].1, [&[3][..], &7u64.to_le_bytes()].concat());
-        assert_eq!(layout[2].1[8..], [1, 0, 0, 0, 5, 0], "entry 5 alone");
+        let fee = (7 * u64::from(limit)).div_ceil(1_000_000);
+        assert_eq!(budget(&chain), (Some(limit), Some(fee)));
+        assert_eq!(layout[0].1[8..], [1, 0, 0, 0, 5, 0], "entry 5 alone");
         assert_eq!(
-            layout[4].1[..8],
+            layout[2].1[..8],
             klend::instruction_tag("flash_borrow_reserve_liquidity")
         );
         assert_eq!(
-            (layout[5].1.as_slice(), layout[6].1.as_slice()),
+            (layout[3].1.as_slice(), layout[4].1.as_slice()),
             (&[0][..], &[3][..])
         );
-        let repay = &layout[7].1;
+        let repay = &layout[5].1;
         assert_eq!(
             repay[..8],
             klend::instruction_tag("flash_repay_reserve_liquidity")
         );
         assert_eq!(repay[8..16], 10_000_000_000u64.to_le_bytes(), "10 SOL back");
-        assert_eq!(repay[16], 4, "the repay names the borrow's index");
+        assert_eq!(repay[16], 2, "the repay names the borrow's index");
     }
 
-    /// Without a priority fee the budget is the limit alone, and the borrow
-    /// moves up one; the options' own limit wins over the sum.
+    /// Without a priority fee the config has the limit alone, and the
+    /// borrow's index doesn't move; the options' own limit wins over the sum.
     #[tokio::test]
     async fn the_borrow_index_follows_the_budget() {
         let chain = Arc::new(MockChainClient::new());
@@ -488,16 +552,62 @@ mod tests {
             .expect("the group builds");
         assert!(seat.send_plan(&plan).await.sent);
         let layout = sent(&chain);
-        assert_eq!(layout[0].1, [&[2][..], &900_000u32.to_le_bytes()].concat());
-        assert_eq!(layout[3].0, klend::PROGRAM_ID, "the borrow");
-        assert_eq!(layout.last().expect("a repay").1[16], 3);
+        assert_eq!(budget(&chain), (Some(900_000), None));
+        assert_eq!(layout[2].0, klend::PROGRAM_ID, "the borrow");
+        assert_eq!(layout.last().expect("a repay").1[16], 2);
 
         // Options the session doesn't apply leave the sum and no price.
         let (plan, _) = build(&route(options), |v| seat_in(&seats, v), None)
             .await
             .expect("the group builds");
-        assert_eq!(plan.budget_len(), 1);
+        assert_eq!(
+            plan.budget_len(&signer.pubkey()),
+            0,
+            "v1: no budget instructions"
+        );
         assert_eq!(plan.compute_unit_limit, 670_000);
+    }
+
+    /// A group v1 can't hold (two swaps of 40 accounts each, past its 64)
+    /// goes as v0 through its tables: the budget instructions come first,
+    /// and the repay names the borrow where it then sits.
+    #[tokio::test]
+    async fn a_group_past_v1_goes_as_v0_and_its_repay_follows_the_borrow() {
+        let chain = Arc::new(MockChainClient::new());
+        let signer = Keypair::new();
+        let seats = seats_naming(&chain, &signer, true, 40);
+        let options = TxOptions {
+            cu_price: Some(7),
+            ..TxOptions::default()
+        };
+        let (plan, seat) = build(&route(options), |v| seat_in(&seats, v), Some(options))
+            .await
+            .expect("the group builds");
+        assert_eq!(
+            plan.format(&signer.pubkey()),
+            mtx_kit::chain::TransactionFormat::V0
+        );
+        assert_eq!(
+            plan.budget_len(&signer.pubkey()),
+            2,
+            "the limit and the price"
+        );
+        assert!(seat.send_plan(&plan).await.sent);
+        let sent = chain.sent();
+        let message = &sent[0].message;
+        let keys = message.static_account_keys();
+        let programs: Vec<Pubkey> = message
+            .instructions()
+            .iter()
+            .map(|ix| keys[usize::from(ix.program_id_index)])
+            .collect();
+        let borrow = programs
+            .iter()
+            .position(|p| *p == klend::PROGRAM_ID)
+            .expect("a borrow");
+        assert_eq!(borrow, 4, "budget, budget, scope, ata, then the borrow");
+        let repay = &message.instructions().last().expect("a repay").data;
+        assert_eq!(usize::from(repay[16]), borrow, "the repay names the borrow");
     }
 
     #[tokio::test]

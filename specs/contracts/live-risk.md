@@ -139,7 +139,9 @@ the cache. No fee, balance, blockhash or receipt RPC is made during warmed hoste
 admission. Transport may still use RPC according to its configured transport.
 
 Supported fee calculation covers legacy/v0 transaction signatures and compute
-budget price/limit instructions, with integer upward rounding. Priced compute
+budget price/limit instructions, with integer upward rounding, and a v1
+transaction's signatures and the priority fee its config states (its
+ComputeBudget instructions configure nothing). Priced compute
 requires an explicit nonzero limit at most 1400000. Duplicate or unknown compute
 instructions, precompiles, durable nonces and unresolved program IDs are refused.
 `GuardedChain::new` retains exact-message synchronous checks for explicit callers;
@@ -162,7 +164,8 @@ read uses confirmed RPC. Hosted `GuardedChain` continues to supply a background
 quoted hash without a submission-path RPC. No retry changes that signed hash.
 
 Both send methods reserve one of 256 shared delivery permits before submitting.
-A packet is at most 1232 bytes. Its TPU wire encoding is retained once; retries
+A packet is at most 4,096 bytes for a v1 transaction (SIMD-0385), the format
+the runtime builds, and 1,232 bytes for legacy and v0. Its TPU wire encoding is retained once; retries
 clone a byte handle. `send` returns on queue acceptance and reports the eventual
 outcome through `Event::Fate`. Queue acceptance is not network delivery.
 

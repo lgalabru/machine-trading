@@ -1262,7 +1262,7 @@ async fn fill_statuses(state: &GuardState, call: &Value, reply: &mut Value) {
             "jsonrpc": "2.0",
             "id": 0,
             "method": "getTransaction",
-            "params": [signature, { "commitment": "confirmed", "encoding": "json", "maxSupportedTransactionVersion": 0 }],
+            "params": [signature, { "commitment": "confirmed", "encoding": "json", "maxSupportedTransactionVersion": 1 }],
         });
         let Ok(response) = state
             .client
@@ -1740,7 +1740,7 @@ mod tests {
     /// a compute-unit price, as a bot sends it.
     async fn v0_transaction(price: u64) -> (Value, String) {
         use base64::Engine;
-        use mtx_kit::chain::{AddressLookupTableAccount, InstructionGroup, TransactionSigner};
+        use mtx_kit::chain::AddressLookupTableAccount;
         use solana_signer::Signer;
         let payer = solana_keypair::Keypair::new();
         let to: Vec<solana_pubkey::Pubkey> = (0..3)
@@ -1767,22 +1767,25 @@ mod tests {
             key: solana_pubkey::Pubkey::new_unique(),
             addresses: to,
         };
-        let plan = mtx_kit::chain::pack_with_lookup_tables(
+        // A bot may still send v0: compiled as written, its price instruction
+        // and all.
+        let message = solana_message::v0::Message::try_compile(
             &payer.pubkey(),
-            &[InstructionGroup::new("v0", instructions)],
-            200_000,
+            &instructions,
             &[table],
+            mtx_kit::Hash::new_unique(),
         )
         .unwrap();
-        let mut tx = plan.steps[0]
-            .versioned(&payer.pubkey(), mtx_kit::Hash::new_unique())
-            .unwrap();
+        let tx = solana_transaction::versioned::VersionedTransaction::try_new(
+            solana_message::VersionedMessage::V0(message),
+            &[&payer],
+        )
+        .unwrap();
         assert!(
             tx.message
                 .address_table_lookups()
                 .is_some_and(|l| l.len() == 1)
         );
-        payer.sign_transaction(&mut tx).await.unwrap();
         let wire =
             base64::engine::general_purpose::STANDARD.encode(wincode::serialize(&tx).unwrap());
         (

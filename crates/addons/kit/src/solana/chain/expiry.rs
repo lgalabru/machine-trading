@@ -187,7 +187,7 @@ impl Reader for RpcReader {
                 "getBlock",
                 serde_json::json!([slot, {
                     "commitment": "finalized", "transactionDetails": "signatures", "rewards": false,
-                    "maxSupportedTransactionVersion": 0
+                    "maxSupportedTransactionVersion": 1
                 }]),
             )
             .await?;

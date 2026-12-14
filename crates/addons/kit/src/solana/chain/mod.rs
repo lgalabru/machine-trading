@@ -41,7 +41,9 @@ pub use error::{ChainError, PlanError, SignerError};
 pub use signer::{TransactionSigner, is_fully_signed, read_keypair_file};
 pub use tx::{
     AddressLookupTableAccount, DEFAULT_COMPUTE_UNIT_LIMIT, ExecuteOptions, ExecutionPlan,
-    ExecutionReceipt, FireAndForgetOptions, InstructionGroup, MAX_TRANSACTION_SIZE, SendMode,
-    StepPreview, TransactionPlan, execute, fire_and_forget, fire_and_forget_step, pack,
+    ExecutionReceipt, FireAndForgetOptions, InstructionGroup, LOADED_ACCOUNTS_DATA_BYTES_MAX,
+    MAX_LEGACY_TRANSACTION_SIZE, MAX_TRANSACTION_ACCOUNTS, MAX_TRANSACTION_INSTRUCTIONS,
+    MAX_TRANSACTION_SIZE, SendMode, StepPreview, TransactionFormat, TransactionPlan,
+    compile_message, execute, fire_and_forget, fire_and_forget_step, lift_compute_budget, pack,
     pack_with_lookup_tables, preview,
 };

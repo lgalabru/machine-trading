@@ -6,7 +6,7 @@ use phoenix_rise::ix::hawkeye::{HawkeyeReturnData, decode_hawkeye_return_data};
 use solana_commitment_config::CommitmentConfig;
 use solana_rpc_client::nonblocking::rpc_client::RpcClient;
 use solana_rpc_client_api::config::RpcSimulateTransactionConfig;
-use solana_transaction::{Signature, Transaction};
+use solana_transaction::{Signature, versioned::VersionedTransaction};
 use solana_transaction_status_client_types::UiReturnDataEncoding;
 
 use super::PhoenixTrader;
@@ -80,7 +80,22 @@ impl PhoenixTrader {
             return Err("unexpected recovery view instruction count".into());
         }
         let program = instructions[0].program_id;
-        let transaction = Transaction::new_with_payer(&instructions, Some(&self.authority));
+        // v1, with the compute a legacy transaction would get by default;
+        // unsigned: the node replaces its blockhash and skips signatures.
+        let message = mtx_addon_kit::solana::chain::compile_message(
+            &self.authority,
+            &instructions,
+            &[],
+            solana_transaction::Hash::default(),
+        )
+        .map_err(|e| e.to_string())?;
+        let transaction = VersionedTransaction {
+            signatures: vec![
+                Signature::default();
+                usize::from(message.header().num_required_signatures)
+            ],
+            message,
+        };
         let rpc = RpcClient::new_with_timeout(self.rpc_url.clone(), Duration::from_secs(5));
         let response = rpc
             .simulate_transaction_with_config(

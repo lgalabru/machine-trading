@@ -386,6 +386,18 @@ pub fn ensure_key(message: &mut VersionedMessage, key: Pubkey) -> Result<u8, Str
             .sum()
     });
     let (keys, header, instructions, v0) = match message {
+        VersionedMessage::V1(m) => {
+            // v1 names every account itself, at most 64 of them.
+            if m.account_keys.len() >= mtx_kit::chain::MAX_TRANSACTION_ACCOUNTS {
+                return Err("no room for another account".into());
+            }
+            (
+                &mut m.account_keys,
+                &mut m.header,
+                &mut m.instructions,
+                false,
+            )
+        }
         VersionedMessage::Legacy(m) => (
             &mut m.account_keys,
             &mut m.header,
@@ -398,7 +410,6 @@ pub fn ensure_key(message: &mut VersionedMessage, key: Pubkey) -> Result<u8, Str
             &mut m.instructions,
             true,
         ),
-        _ => return Err("only legacy and v0 messages take transaction options".into()),
     };
     let at = keys.len();
     if at + loaded >= 256 {
@@ -421,8 +432,11 @@ pub fn ensure_key(message: &mut VersionedMessage, key: Pubkey) -> Result<u8, Str
     Ok(at as u8)
 }
 
-/// Set the message's compute-unit limit and price, where given: an
-/// instruction the message has is changed in place; one it lacks is added
+/// Set the message's compute-unit limit and price, where given. A v1
+/// message carries them in its config: the price becomes the priority fee
+/// over the limit, and a limit without a price keeps the fee in lamports.
+/// In legacy and v0, an instruction the message has is changed in place; one
+/// it lacks is added
 /// at the end of its leading compute-budget instructions. A transaction
 /// whose instructions name each other by index (a flash loan's repay names
 /// its borrow's; Scope's refresh checks that only compute-budget
@@ -436,11 +450,14 @@ pub fn set_budget(
     if limit.is_none() && price.is_none() {
         return Ok(());
     }
+    if let VersionedMessage::V1(m) = message {
+        return set_v1_budget(&mut m.config, limit, price);
+    }
     let program = ensure_key(message, pool::COMPUTE_BUDGET)?;
     let instructions = match message {
         VersionedMessage::Legacy(m) => &mut m.instructions,
         VersionedMessage::V0(m) => &mut m.instructions,
-        _ => return Err("only legacy and v0 messages take transaction options".into()),
+        VersionedMessage::V1(_) => unreachable!("a v1 budget is its config's, set above"),
     };
     let mut set = |tag: u8, data: Vec<u8>| {
         let found = instructions
@@ -474,6 +491,27 @@ pub fn set_budget(
         data.extend(price.to_le_bytes());
         set(3, data);
     }
+    Ok(())
+}
+
+/// A v1 config's limit and the priority fee `price` pays over it.
+fn set_v1_budget(
+    config: &mut solana_message::v1::TransactionConfig,
+    limit: Option<u64>,
+    price: Option<u64>,
+) -> Result<(), String> {
+    if let Some(limit) = limit {
+        let limit = u32::try_from(limit.min(pool::MAX_COMPUTE_UNITS)).expect("capped at 1.4M");
+        config.compute_unit_limit = Some(limit);
+    }
+    if let Some(price) = price {
+        let units = config
+            .compute_unit_limit
+            .ok_or("a price needs a compute limit to pay over")?;
+        let fee = (u128::from(price) * u128::from(units)).div_ceil(1_000_000);
+        config.priority_fee = Some(u64::try_from(fee).map_err(|_| "priority fee overflows u64")?);
+    }
+    assert!(config.compute_unit_limit.is_some() || price.is_none());
     Ok(())
 }
 
@@ -528,6 +566,49 @@ mod tests {
             }
             assert!(parsed.readonly.contains(&jito::DONT_FRONT));
         }
+    }
+
+    /// A v1 message takes its options in its config: no instruction is
+    /// added or moved, the price becomes a priority fee over the limit, and
+    /// the dont-front key joins its own account list.
+    #[test]
+    fn options_set_a_v1_message_s_config() {
+        let payer = Keypair::new();
+        let writes: Vec<Pubkey> = (0..3).map(|_| Pubkey::new_unique()).collect();
+        let plan = mtx_kit::chain::TransactionPlan::from_group(
+            &mtx_kit::chain::InstructionGroup::new("v1", vec![ix(&payer.pubkey(), &writes)]),
+            200_000,
+        );
+        let mut message = plan
+            .versioned_message(&payer.pubkey(), Hash::new_unique())
+            .unwrap();
+        let before = message.instructions().to_vec();
+        set_budget(&mut message, Some(321_000), Some(7_777)).unwrap();
+        ensure_key(&mut message, jito::DONT_FRONT).unwrap();
+        let VersionedMessage::V1(v1) = &message else {
+            panic!("not v1")
+        };
+        assert_eq!(v1.config.compute_unit_limit, Some(321_000));
+        // 7,777 µ-lamports over 321,000 units, rounded up.
+        assert_eq!(v1.config.priority_fee, Some(2_497));
+        assert_eq!(
+            message.instructions(),
+            before.as_slice(),
+            "no instruction added"
+        );
+        let tx = VersionedTransaction::try_new(message, &[&payer]).unwrap();
+        let parsed = PooledTx::parse(wincode::serialize(&tx).unwrap(), &|_: &Pubkey| None).unwrap();
+        assert_eq!(
+            (parsed.cu_limit, parsed.priority_lamports()),
+            (321_000, 2_497)
+        );
+        assert!(parsed.dont_front);
+        for w in &writes {
+            assert!(parsed.writable.contains(w), "{w} writable");
+        }
+        // A price with no limit to pay over is refused, not guessed.
+        let mut bare = solana_message::v1::TransactionConfig::empty();
+        assert!(set_v1_budget(&mut bare, None, Some(1)).is_err());
     }
 
     /// A transaction that already has its budget (an atomic group's, whose

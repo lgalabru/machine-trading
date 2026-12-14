@@ -17,5 +17,4 @@ one-unit = []
 
 [dependencies]
 mtx-kit = { path = "../../crates/kit", features = ["host-probe"] }
-solana-compute-budget-interface = "3"
 tracing = "0.1"

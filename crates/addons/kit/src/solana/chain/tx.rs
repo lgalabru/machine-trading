@@ -7,10 +7,12 @@
 //! result is an [`ExecutionPlan`]: an ordered list of transactions, each with
 //! a compute budget, all paid by one payer.
 //!
-//! A plan packed with address lookup tables ([`pack_with_lookup_tables`])
-//! sends v0 transactions: an account a table holds goes in as a one-byte
-//! index instead of its 32-byte key, so a route across many accounts fits
-//! the wire limit. Without tables, transactions are legacy, as before.
+//! Transactions are v1 (SIMD-0385, active on mainnet since slot 447,120,000):
+//! up to 4,096 bytes, the compute budget in the message's config rather
+//! than in ComputeBudget instructions. v1 has no address lookup tables and
+//! holds at most 64 accounts, so a plan packed with tables
+//! ([`pack_with_lookup_tables`]) falls back to v0, limited to 1,232 bytes,
+//! only for a transaction v1 can't hold.
 //!
 //! Then **plan → preview → execute**:
 //!
@@ -24,11 +26,9 @@ use std::time::Duration;
 
 use solana_compute_budget_interface::ComputeBudgetInstruction;
 pub use solana_message::AddressLookupTableAccount;
-use solana_message::{VersionedMessage, v0};
+use solana_message::{VersionedMessage, v0, v1};
 use solana_pubkey::Pubkey;
-use solana_transaction::{
-    Hash, Instruction, Message, Signature, Transaction, versioned::VersionedTransaction,
-};
+use solana_transaction::{Hash, Instruction, Signature, versioned::VersionedTransaction};
 
 use crate::solana::chain::{
     client::{ChainClient, SimulationOutcome, TransactionSummary},
@@ -41,9 +41,47 @@ use crate::solana::chain::{
 /// 200k default; over-requesting costs nothing without a priority fee.
 pub const DEFAULT_COMPUTE_UNIT_LIMIT: u32 = 600_000;
 
-/// Largest serialized transaction a node accepts: an IPv6 MTU minus the IP
-/// and UDP headers (`1280 − 40 − 8`).
-pub const MAX_TRANSACTION_SIZE: usize = 1232;
+/// Largest serialized v1 transaction a node accepts (SIMD-0385,
+/// `solana_message::v1::MAX_TRANSACTION_SIZE`): the size every plan packs to.
+pub const MAX_TRANSACTION_SIZE: usize = v1::MAX_TRANSACTION_SIZE;
+
+/// The most instructions a v1 transaction holds (`v1::MAX_INSTRUCTIONS`).
+pub const MAX_TRANSACTION_INSTRUCTIONS: usize = v1::MAX_INSTRUCTIONS as usize;
+
+/// The most accounts a v1 transaction names (`v1::MAX_ADDRESSES`): it has no
+/// lookup tables to name more.
+pub const MAX_TRANSACTION_ACCOUNTS: usize = v1::MAX_ADDRESSES as usize;
+
+/// Largest serialized legacy or v0 transaction: an IPv6 MTU minus the IP and
+/// UDP headers (`1280 − 40 − 8`, `solana_packet::PACKET_DATA_SIZE`).
+pub const MAX_LEGACY_TRANSACTION_SIZE: usize = 1232;
+
+/// The account data a v1 transaction may load. v1 reads an unset limit as
+/// zero, where legacy and v0 get the chain's ceiling: so it is set to that
+/// ceiling, 64 MiB (agave's `MAX_LOADED_ACCOUNTS_DATA_SIZE_BYTES`).
+pub const LOADED_ACCOUNTS_DATA_BYTES_MAX: u32 = 64 * 1024 * 1024;
+
+/// How a plan's transaction goes on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransactionFormat {
+    /// SIMD-0385: the compute budget in the message's config, no lookup
+    /// tables, at most 64 accounts and [`MAX_TRANSACTION_SIZE`] bytes.
+    V1,
+    /// Lookup tables and ComputeBudget instructions, at most
+    /// [`MAX_LEGACY_TRANSACTION_SIZE`] bytes: only for a transaction with
+    /// tables whose accounts v1 can't hold.
+    V0,
+}
+
+impl TransactionFormat {
+    /// The largest serialized transaction of this format.
+    pub const fn size_max(self) -> usize {
+        match self {
+            Self::V1 => MAX_TRANSACTION_SIZE,
+            Self::V0 => MAX_LEGACY_TRANSACTION_SIZE,
+        }
+    }
+}
 
 /// Instructions that must execute atomically, in one transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,18 +247,49 @@ impl TransactionPlan {
         self
     }
 
-    /// How many compute-budget instructions [`TransactionPlan::all_instructions`]
-    /// puts before [`TransactionPlan::instructions`]: the index of the first
-    /// of them in the transaction.
-    pub fn budget_len(&self) -> usize {
-        1 + usize::from(self.compute_unit_price.is_some())
-    }
-
-    /// The same transaction, its accounts looked up in `tables`: a v0
-    /// transaction if there are any.
+    /// The same transaction, its accounts looked up in `tables` if v1 can't
+    /// hold them (a v0 transaction then).
     pub fn with_lookup_tables(mut self, tables: &[AddressLookupTableAccount]) -> Self {
         self.lookup_tables = tables.to_vec();
         self
+    }
+
+    /// The format it goes out in: v1, unless it has lookup tables and v1
+    /// can't hold it (over 64 accounts or [`MAX_TRANSACTION_SIZE`] bytes).
+    pub fn format(&self, payer: &Pubkey) -> TransactionFormat {
+        if self.lookup_tables.is_empty() {
+            return TransactionFormat::V1;
+        }
+        match self.v1_message(payer, Hash::default()) {
+            Ok(message) if v1_wire_size(&message) <= MAX_TRANSACTION_SIZE => TransactionFormat::V1,
+            _ => TransactionFormat::V0,
+        }
+    }
+
+    /// How many compute-budget instructions come before
+    /// [`TransactionPlan::instructions`] on chain: the index of the first of
+    /// them. None in v1, whose budget is in the message's config.
+    pub fn budget_len(&self, payer: &Pubkey) -> usize {
+        match self.format(payer) {
+            TransactionFormat::V1 => 0,
+            TransactionFormat::V0 => 1 + usize::from(self.compute_unit_price.is_some()),
+        }
+    }
+
+    /// The priority fee, in lamports, its price pays over its compute limit:
+    /// what a v1 transaction's config carries.
+    pub fn priority_fee_lamports(&self) -> Result<Option<u64>, PlanError> {
+        let Some(price) = self.compute_unit_price else {
+            return Ok(None);
+        };
+        let lamports =
+            (u128::from(price) * u128::from(self.compute_unit_limit)).div_ceil(1_000_000);
+        u64::try_from(lamports)
+            .map(Some)
+            .map_err(|_| PlanError::Compile {
+                label: self.label(),
+                detail: "priority fee overflows u64".into(),
+            })
     }
 
     fn with_group(&self, group: &InstructionGroup) -> Self {
@@ -235,56 +304,74 @@ impl TransactionPlan {
         self.labels.join(" + ")
     }
 
-    /// Full instruction list including the compute-budget prefix: the limit,
-    /// then the price if there is one.
-    pub fn all_instructions(&self) -> Vec<Instruction> {
-        let mut all = Vec::with_capacity(self.instructions.len() + self.budget_len());
-        all.push(ComputeBudgetInstruction::set_compute_unit_limit(
-            self.compute_unit_limit,
-        ));
-        if let Some(price) = self.compute_unit_price {
+    /// The instructions as they run on chain for `payer`: in v0 the
+    /// compute-budget prefix (the limit, then the price if there is one)
+    /// comes first; v1 carries the budget in its config instead.
+    pub fn all_instructions(&self, payer: &Pubkey) -> Vec<Instruction> {
+        let budget = self.budget_len(payer);
+        let mut all = Vec::with_capacity(self.instructions.len() + budget);
+        if budget > 0 {
+            all.push(ComputeBudgetInstruction::set_compute_unit_limit(
+                self.compute_unit_limit,
+            ));
+        }
+        if let (true, Some(price)) = (budget > 1, self.compute_unit_price) {
             all.push(ComputeBudgetInstruction::set_compute_unit_price(price));
         }
-        assert_eq!(all.len(), self.budget_len(), "the budget comes first");
+        assert_eq!(all.len(), budget, "the budget comes first");
         all.extend(self.instructions.iter().cloned());
         all
     }
 
-    /// The legacy message for `payer` at `blockhash`, without the lookup
-    /// tables.
-    pub fn message(&self, payer: &Pubkey, blockhash: Hash) -> Message {
-        Message::new_with_blockhash(&self.all_instructions(), Some(payer), &blockhash)
+    /// The v1 message for `payer` at `blockhash`: its compute limit, priority
+    /// fee and account-data limit in the config.
+    fn v1_message(&self, payer: &Pubkey, blockhash: Hash) -> Result<v1::Message, PlanError> {
+        let mut config = v1::TransactionConfig::empty()
+            .with_compute_unit_limit(self.compute_unit_limit)
+            .with_loaded_accounts_data_size_limit(LOADED_ACCOUNTS_DATA_BYTES_MAX);
+        if let Some(fee) = self.priority_fee_lamports()? {
+            config = config.with_priority_fee(fee);
+        }
+        let compile_error = |detail: String| PlanError::Compile {
+            label: self.label(),
+            detail,
+        };
+        let message =
+            v1::Message::try_compile_with_config(payer, &self.instructions, blockhash, config)
+                .map_err(|e| compile_error(e.to_string()))?;
+        message
+            .validate()
+            .map_err(|e| compile_error(e.to_string()))?;
+        assert_eq!(
+            message.config.compute_unit_limit,
+            Some(self.compute_unit_limit)
+        );
+        Ok(message)
     }
 
-    /// An unsigned transaction for `payer` at `blockhash`.
-    pub fn transaction(&self, payer: &Pubkey, blockhash: Hash) -> Transaction {
-        Transaction::new_unsigned(self.message(payer, blockhash))
-    }
-
-    /// The message for `payer` at `blockhash`: legacy, or v0 when the
-    /// transaction has lookup tables.
+    /// The message for `payer` at `blockhash`, in [`TransactionPlan::format`].
     pub fn versioned_message(
         &self,
         payer: &Pubkey,
         blockhash: Hash,
     ) -> Result<VersionedMessage, PlanError> {
-        if self.lookup_tables.is_empty() {
-            return Ok(VersionedMessage::Legacy(self.message(payer, blockhash)));
+        match self.format(payer) {
+            TransactionFormat::V1 => self.v1_message(payer, blockhash).map(VersionedMessage::V1),
+            TransactionFormat::V0 => v0::Message::try_compile(
+                payer,
+                &self.all_instructions(payer),
+                &self.lookup_tables,
+                blockhash,
+            )
+            .map(VersionedMessage::V0)
+            .map_err(|e| PlanError::Compile {
+                label: self.label(),
+                detail: e.to_string(),
+            }),
         }
-        v0::Message::try_compile(
-            payer,
-            &self.all_instructions(),
-            &self.lookup_tables,
-            blockhash,
-        )
-        .map(VersionedMessage::V0)
-        .map_err(|e| PlanError::Compile {
-            label: self.label(),
-            detail: e.to_string(),
-        })
     }
 
-    /// An unsigned transaction for `payer` at `blockhash`, legacy or v0 as
+    /// An unsigned transaction for `payer` at `blockhash`, as
     /// [`TransactionPlan::versioned_message`] makes it.
     pub fn versioned(
         &self,
@@ -301,17 +388,157 @@ impl TransactionPlan {
         })
     }
 
+    /// The transaction for `payer` at `blockhash`, signed by `signers`: for
+    /// callers that sign with keys in hand rather than a [`TransactionSigner`].
+    pub fn signed<S: solana_signer::signers::Signers + ?Sized>(
+        &self,
+        payer: &Pubkey,
+        blockhash: Hash,
+        signers: &S,
+    ) -> Result<VersionedTransaction, PlanError> {
+        let message = self.versioned_message(payer, blockhash)?;
+        VersionedTransaction::try_new(message, signers).map_err(|e| PlanError::Compile {
+            label: self.label(),
+            detail: e.to_string(),
+        })
+    }
+
     /// Serialized size in bytes once signed, independent of the blockhash.
-    /// A v0 transaction whose accounts don't compile against its tables
-    /// counts as too large.
+    /// A transaction whose accounts don't compile counts as too large.
     pub fn serialized_size(&self, payer: &Pubkey) -> usize {
         let Ok(message) = self.versioned_message(payer, Hash::default()) else {
             return usize::MAX;
         };
-        let signatures = usize::from(message.header().num_required_signatures);
-        // compact-u16 signature count (1 byte below 128) + 64 bytes each.
-        1 + 64 * signatures + message.serialize().len()
+        match message {
+            VersionedMessage::V1(message) => v1_wire_size(&message),
+            other => {
+                let signatures = usize::from(other.header().num_required_signatures);
+                // compact-u16 signature count (1 byte below 128) + 64 bytes each.
+                1 + 64 * signatures + other.serialize().len()
+            }
+        }
     }
+
+    /// Whether it fits its format's wire limit.
+    pub fn fits(&self, payer: &Pubkey) -> bool {
+        self.serialized_size(payer) <= self.format(payer).size_max()
+    }
+}
+
+/// A compute limit no request may exceed (agave's `MAX_COMPUTE_UNIT_LIMIT`).
+pub const COMPUTE_UNIT_LIMIT_MAX: u32 = 1_400_000;
+
+/// What a legacy transaction gets per instruction when it asks for no limit
+/// (agave's `DEFAULT_INSTRUCTION_COMPUTE_UNIT_LIMIT`): v1 has no such default,
+/// so a lifted budget sets it explicitly.
+const INSTRUCTION_COMPUTE_UNITS_DEFAULT: u32 = 200_000;
+
+/// The compute budget program, whose instructions v1 ignores (SIMD-0385).
+const COMPUTE_BUDGET_PROGRAM: Pubkey = solana_compute_budget_interface::id();
+
+/// `instructions` without their ComputeBudget instructions, and what those
+/// asked for as a v1 config: a legacy transaction's budget, kept when it
+/// goes out as v1 (which ignores the instructions, but still runs and
+/// charges them). An absent limit is the legacy default, so the transaction
+/// gets the compute it would have had.
+pub fn lift_compute_budget(
+    instructions: &[Instruction],
+) -> Result<(Vec<Instruction>, v1::TransactionConfig), PlanError> {
+    let refuse = |detail: &str| PlanError::Compile {
+        label: "compute budget".into(),
+        detail: detail.into(),
+    };
+    let mut rest = Vec::with_capacity(instructions.len());
+    let mut asked: [Option<u64>; 5] = [None; 5];
+    for instruction in instructions {
+        // A budget request names no accounts; one that does is kept as
+        // written, a no-op that still loads them.
+        if instruction.program_id != COMPUTE_BUDGET_PROGRAM || !instruction.accounts.is_empty() {
+            rest.push(instruction.clone());
+            continue;
+        }
+        let (tag, value) = match instruction.data.as_slice() {
+            [tag @ (1 | 2 | 4), a, b, c, d] => {
+                (*tag, u64::from(u32::from_le_bytes([*a, *b, *c, *d])))
+            }
+            [3, value @ ..] if value.len() == 8 => (
+                3,
+                u64::from_le_bytes(value.try_into().expect("eight bytes")),
+            ),
+            _ => return Err(refuse("an unknown or malformed ComputeBudget instruction")),
+        };
+        let slot = &mut asked[usize::from(tag)];
+        if slot.replace(value).is_some() {
+            return Err(refuse("a ComputeBudget request appears twice"));
+        }
+    }
+    let default_limit = u32::try_from(rest.len())
+        .unwrap_or(u32::MAX)
+        .saturating_mul(INSTRUCTION_COMPUTE_UNITS_DEFAULT)
+        .min(COMPUTE_UNIT_LIMIT_MAX);
+    let as_u32 = |value: u64| u32::try_from(value).expect("decoded from four bytes");
+    let limit = asked[2]
+        .map_or(default_limit, as_u32)
+        .min(COMPUTE_UNIT_LIMIT_MAX);
+    let mut config = v1::TransactionConfig::empty()
+        .with_compute_unit_limit(limit)
+        .with_loaded_accounts_data_size_limit(
+            asked[4].map_or(LOADED_ACCOUNTS_DATA_BYTES_MAX, as_u32),
+        );
+    if let Some(price) = asked[3] {
+        let fee = (u128::from(price) * u128::from(limit)).div_ceil(1_000_000);
+        config = config.with_priority_fee(
+            u64::try_from(fee).map_err(|_| refuse("priority fee overflows u64"))?,
+        );
+    }
+    if let Some(heap) = asked[1] {
+        config = config.with_heap_size(as_u32(heap));
+    }
+    assert!(
+        rest.iter()
+            .all(|i| i.program_id != COMPUTE_BUDGET_PROGRAM || !i.accounts.is_empty())
+    );
+    assert!(rest.len() <= instructions.len());
+    Ok((rest, config))
+}
+
+/// The message for instructions a caller wrote itself, budget instructions
+/// and all: v1 with the budget lifted into its config, or v0 with `tables`
+/// when v1 can't hold it (over 64 accounts or [`MAX_TRANSACTION_SIZE`]).
+pub fn compile_message(
+    payer: &Pubkey,
+    instructions: &[Instruction],
+    tables: &[AddressLookupTableAccount],
+    blockhash: Hash,
+) -> Result<VersionedMessage, PlanError> {
+    let compile_error = |detail: String| PlanError::Compile {
+        label: "raw transaction".into(),
+        detail,
+    };
+    let (rest, config) = lift_compute_budget(instructions)?;
+    let v1 = v1::Message::try_compile_with_config(payer, &rest, blockhash, config)
+        .map_err(|e| compile_error(e.to_string()))
+        .and_then(|m| {
+            m.validate()
+                .map(|()| m)
+                .map_err(|e| compile_error(e.to_string()))
+        });
+    match v1 {
+        Ok(message) if tables.is_empty() || v1_wire_size(&message) <= MAX_TRANSACTION_SIZE => {
+            Ok(VersionedMessage::V1(message))
+        }
+        Err(error) if tables.is_empty() => Err(error),
+        _ => v0::Message::try_compile(payer, instructions, tables, blockhash)
+            .map(VersionedMessage::V0)
+            .map_err(|e| compile_error(e.to_string())),
+    }
+}
+
+/// A v1 transaction's wire size: its version byte, the message, then its
+/// signatures, with no count before them (SIMD-0385). `size` leaves out the
+/// version byte.
+fn v1_wire_size(message: &v1::Message) -> usize {
+    1 + message.size() + v1::SIGNATURE_SIZE * usize::from(message.header.num_required_signatures)
 }
 
 /// An ordered list of transactions that together perform one action.
@@ -371,7 +598,7 @@ pub fn pack_with_lookup_tables(
             Some(plan) => plan.with_group(group),
             None => fresh(group),
         };
-        if candidate.serialized_size(payer) <= MAX_TRANSACTION_SIZE {
+        if candidate.fits(payer) {
             current = Some(candidate);
             continue;
         }
@@ -379,12 +606,11 @@ pub fn pack_with_lookup_tables(
             steps.push(full);
         }
         let alone = fresh(group);
-        let size = alone.serialized_size(payer);
-        if size > MAX_TRANSACTION_SIZE {
+        if !alone.fits(payer) {
             return Err(PlanError::GroupTooLarge {
                 label: group.label.clone(),
-                size,
-                limit: MAX_TRANSACTION_SIZE,
+                size: alone.serialized_size(payer),
+                limit: alone.format(payer).size_max(),
             });
         }
         current = Some(alone);
@@ -757,13 +983,20 @@ mod tests {
     #[tokio::test]
     async fn lookup_tables_pack_v0_transactions_that_sign_and_send() {
         let payer = Keypair::new();
-        let recipients: Vec<Pubkey> = (0..40).map(|_| Pubkey::new_unique()).collect();
-        let transfers: Vec<Instruction> = recipients
-            .iter()
-            .map(|to| system_instruction::transfer(&payer.pubkey(), to, 1))
-            .collect();
-        let wide = InstructionGroup::new("wide", transfers);
-        // 40 recipients' keys don't fit a legacy transaction.
+        let recipients: Vec<Pubkey> = (0..70).map(|_| Pubkey::new_unique()).collect();
+        // One instruction over 70 accounts: v0 names each in a byte.
+        let wide = InstructionGroup::new(
+            "wide",
+            vec![Instruction::new_with_bytes(
+                Pubkey::new_unique(),
+                &[1],
+                recipients
+                    .iter()
+                    .map(|key| solana_transaction::AccountMeta::new(*key, false))
+                    .collect(),
+            )],
+        );
+        // 70 recipients' keys are more than a v1 transaction holds.
         assert!(matches!(
             pack(&payer.pubkey(), std::slice::from_ref(&wide), 200_000),
             Err(PlanError::GroupTooLarge { .. })
@@ -786,14 +1019,40 @@ mod tests {
             panic!("not a v0 message")
         };
         assert_eq!(message.address_table_lookups.len(), 1);
-        assert_eq!(message.address_table_lookups[0].writable_indexes.len(), 40);
+        assert_eq!(message.address_table_lookups[0].writable_indexes.len(), 70);
+        assert_eq!(step.format(&payer.pubkey()), TransactionFormat::V0);
+        assert_eq!(
+            step.budget_len(&payer.pubkey()),
+            1,
+            "v0 keeps its budget instruction"
+        );
         payer.sign_transaction(&mut tx).await.unwrap();
         assert!(tx.verify_with_results().iter().all(|ok| *ok));
         assert_eq!(
             wincode::serialize(&tx).unwrap().len(),
             step.serialized_size(&payer.pubkey())
         );
-        assert!(step.serialized_size(&payer.pubkey()) <= MAX_TRANSACTION_SIZE);
+        assert!(step.serialized_size(&payer.pubkey()) <= MAX_LEGACY_TRANSACTION_SIZE);
+
+        // Tables v1 doesn't need are left out: a few recipients go as v1.
+        let narrow = InstructionGroup::new(
+            "narrow",
+            recipients[..3]
+                .iter()
+                .map(|to| system_instruction::transfer(&payer.pubkey(), to, 1))
+                .collect(),
+        );
+        let small = pack_with_lookup_tables(
+            &payer.pubkey(),
+            std::slice::from_ref(&narrow),
+            200_000,
+            std::slice::from_ref(&table),
+        )
+        .unwrap();
+        assert_eq!(
+            small.steps[0].format(&payer.pubkey()),
+            TransactionFormat::V1
+        );
 
         // Sending goes out as v0, simulated first.
         let client = MockChainClient::new();
@@ -805,14 +1064,14 @@ mod tests {
         assert!(matches!(sent[0].message, VersionedMessage::V0(_)));
         assert_eq!(client.simulated().len(), 1);
 
-        // Without the tables the same plan is legacy, as before.
-        let legacy = TransactionPlan::from_group(&group("g", &payer.pubkey(), 2), 200_000);
+        // Without tables a plan is v1, never legacy.
+        let plain = TransactionPlan::from_group(&group("g", &payer.pubkey(), 2), 200_000);
         assert!(matches!(
-            legacy
+            plain
                 .versioned(&payer.pubkey(), Hash::default())
                 .unwrap()
                 .message,
-            VersionedMessage::Legacy(_)
+            VersionedMessage::V1(_)
         ));
         // A signer never comes from a table: it stays a static key.
         let signer_in_table = TransactionPlan::from_group(&group("g", &payer.pubkey(), 1), 200_000)
@@ -824,6 +1083,68 @@ mod tests {
             .versioned(&payer.pubkey(), Hash::default())
             .unwrap();
         assert_eq!(tx.message.static_account_keys()[0], payer.pubkey());
+    }
+
+    #[test]
+    fn a_raw_budget_is_lifted_into_the_v1_config() {
+        let payer = Pubkey::new_unique();
+        let transfer = transfer(&payer);
+        let price = ComputeBudgetInstruction::set_compute_unit_price(5_000);
+        let limit = ComputeBudgetInstruction::set_compute_unit_limit(300_000);
+        let heap = ComputeBudgetInstruction::request_heap_frame(64 * 1024);
+        let (rest, config) =
+            lift_compute_budget(&[limit.clone(), price.clone(), heap, transfer.clone()]).unwrap();
+        assert_eq!(rest, vec![transfer.clone()]);
+        assert_eq!(config.compute_unit_limit, Some(300_000));
+        assert_eq!(
+            config.priority_fee,
+            Some(1_500),
+            "5,000 µ-lamports × 300,000 units"
+        );
+        assert_eq!(config.heap_size, Some(64 * 1024));
+        assert_eq!(
+            config.loaded_accounts_data_size_limit,
+            Some(LOADED_ACCOUNTS_DATA_BYTES_MAX)
+        );
+        // No limit asked: the legacy default, 200,000 per instruction.
+        let (_, config) =
+            lift_compute_budget(&[price.clone(), transfer.clone(), transfer.clone()]).unwrap();
+        assert_eq!(config.compute_unit_limit, Some(400_000));
+        assert_eq!(config.priority_fee, Some(2_000));
+        // A request twice, or one the program doesn't define, is refused.
+        assert!(lift_compute_budget(&[price.clone(), price.clone()]).is_err());
+        let unknown = Instruction::new_with_bytes(COMPUTE_BUDGET_PROGRAM, &[9, 0, 0, 0, 0], vec![]);
+        assert!(lift_compute_budget(&[unknown]).is_err());
+        let short = Instruction::new_with_bytes(COMPUTE_BUDGET_PROGRAM, &[3, 1], vec![]);
+        assert!(lift_compute_budget(&[short]).is_err());
+        // One that names accounts isn't a request: it stays, as written.
+        let loader = Instruction::new_with_bytes(
+            COMPUTE_BUDGET_PROGRAM,
+            &[2, 0, 0, 0, 0],
+            vec![solana_transaction::AccountMeta::new_readonly(
+                Pubkey::new_unique(),
+                false,
+            )],
+        );
+        let (rest, config) = lift_compute_budget(std::slice::from_ref(&loader)).unwrap();
+        assert_eq!(rest, vec![loader]);
+        assert_eq!(
+            config.compute_unit_limit,
+            Some(200_000),
+            "the legacy default"
+        );
+
+        let message =
+            compile_message(&payer, &[limit, price, transfer], &[], Hash::default()).unwrap();
+        let VersionedMessage::V1(message) = message else {
+            panic!("not v1")
+        };
+        assert_eq!(
+            message.instructions.len(),
+            1,
+            "the budget left the instructions"
+        );
+        assert_eq!(message.config.priority_fee, Some(1_500));
     }
 
     #[test]
@@ -839,10 +1160,48 @@ mod tests {
     fn serialized_size_matches_wire_encoding_of_signed_transaction() {
         let payer = Pubkey::new_unique();
         let plan = TransactionPlan::from_group(&group("g", &payer, 3), DEFAULT_COMPUTE_UNIT_LIMIT);
-        let mut tx = plan.transaction(&payer, Hash::default());
-        tx.signatures = vec![Signature::default()];
+        let tx = plan.versioned(&payer, Hash::default()).unwrap();
+        assert!(matches!(tx.message, VersionedMessage::V1(_)));
         let wire = wincode::serialize(&tx).unwrap();
         assert_eq!(plan.serialized_size(&payer), wire.len());
+        assert_eq!(
+            wire[0],
+            v1::V1_PREFIX,
+            "a v1 transaction leads with its message"
+        );
+        let priced = plan.with_compute_unit_price(1_000_000);
+        let wire = wincode::serialize(&priced.versioned(&payer, Hash::default()).unwrap()).unwrap();
+        assert_eq!(priced.serialized_size(&payer), wire.len());
+    }
+
+    #[test]
+    fn a_v1_transaction_carries_its_budget_in_its_config() {
+        let payer = Pubkey::new_unique();
+        let plan = TransactionPlan::from_group(&group("g", &payer, 2), 200_000)
+            .with_compute_unit_price(5_000);
+        let VersionedMessage::V1(message) =
+            plan.versioned_message(&payer, Hash::default()).unwrap()
+        else {
+            panic!("not a v1 message")
+        };
+        assert_eq!(message.config.compute_unit_limit, Some(200_000));
+        // 5,000 µ-lamports over 200,000 units is a 1,000-lamport priority fee.
+        assert_eq!(message.config.priority_fee, Some(1_000));
+        assert_eq!(
+            message.config.loaded_accounts_data_size_limit,
+            Some(LOADED_ACCOUNTS_DATA_BYTES_MAX)
+        );
+        assert_eq!(
+            message.instructions.len(),
+            2,
+            "no ComputeBudget instructions"
+        );
+        assert_eq!(plan.budget_len(&payer), 0);
+        assert_eq!(plan.all_instructions(&payer), plan.instructions);
+        // A fee past u64 is refused, not wrapped.
+        let mut absurd = plan.clone().with_compute_unit_price(u64::MAX);
+        absurd.compute_unit_limit = 1_400_000;
+        assert!(absurd.versioned_message(&payer, Hash::default()).is_err());
     }
 
     #[test]
@@ -859,20 +1218,18 @@ mod tests {
         assert_eq!(plan.steps[0].instructions.len(), 4);
         assert_eq!(plan.steps[0].label(), "a + b + c");
         assert_eq!(plan.instruction_count(), 4);
-        // Compute budget prefix is present exactly once.
-        let all = plan.steps[0].all_instructions();
-        assert_eq!(all.len(), 5);
-        assert_eq!(all[0].program_id, solana_compute_budget_interface::id());
+        // v1: the compute budget is the config's, not a prefix.
+        assert_eq!(plan.steps[0].all_instructions(&payer).len(), 4);
     }
 
     #[test]
     fn pack_splits_when_limit_exceeded_and_keeps_groups_atomic() {
         let payer = Pubkey::new_unique();
-        // Each transfer adds a fresh account (32 bytes) plus instruction bytes;
-        // 12 transfers fit, 24 do not.
+        // Each transfer adds a fresh account; v1 holds at most 64 accounts,
+        // so 40 transfers fit and 80 do not.
         let groups = vec![
-            group("a", &payer, 12),
-            group("b", &payer, 12),
+            group("a", &payer, 40),
+            group("b", &payer, 40),
             group("c", &payer, 1),
         ];
         let plan = pack(&payer, &groups, DEFAULT_COMPUTE_UNIT_LIMIT).unwrap();
@@ -888,7 +1245,8 @@ mod tests {
     #[test]
     fn pack_rejects_oversized_group_and_empty_plan() {
         let payer = Pubkey::new_unique();
-        let huge = group("huge", &payer, 40);
+        // 70 fresh accounts: more than v1's 64.
+        let huge = group("huge", &payer, 70);
         let err = pack(&payer, &[huge], DEFAULT_COMPUTE_UNIT_LIMIT).unwrap_err();
         assert!(matches!(err, PlanError::GroupTooLarge { label, .. } if label == "huge"));
 
@@ -919,7 +1277,7 @@ mod tests {
         let signer = Keypair::new();
         let payer = signer.pubkey();
         let client = MockChainClient::new();
-        let groups = vec![group("a", &payer, 12), group("b", &payer, 12)];
+        let groups = vec![group("a", &payer, 40), group("b", &payer, 40)];
         let plan = pack(&payer, &groups, DEFAULT_COMPUTE_UNIT_LIMIT).unwrap();
         assert_eq!(plan.len(), 2);
 
@@ -957,7 +1315,7 @@ mod tests {
         let client = MockChainClient::new();
         let plan = pack(
             &payer,
-            &[group("a", &payer, 12), group("b", &payer, 12)],
+            &[group("a", &payer, 40), group("b", &payer, 40)],
             DEFAULT_COMPUTE_UNIT_LIMIT,
         )
         .unwrap();
@@ -1034,7 +1392,7 @@ mod tests {
         // Two large groups cannot share a transaction, so the plan has two steps.
         let plan = pack(
             &payer,
-            &[group("a", &payer, 12), group("b", &payer, 12)],
+            &[group("a", &payer, 40), group("b", &payer, 40)],
             DEFAULT_COMPUTE_UNIT_LIMIT,
         )
         .unwrap();
@@ -1099,7 +1457,7 @@ mod tests {
         let client = MockChainClient::new();
         let plan = pack(
             &payer,
-            &[group("a", &payer, 12), group("b", &payer, 12)],
+            &[group("a", &payer, 40), group("b", &payer, 40)],
             DEFAULT_COMPUTE_UNIT_LIMIT,
         )
         .unwrap();

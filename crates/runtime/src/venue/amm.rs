@@ -3434,8 +3434,8 @@ pub(crate) mod tests {
             let tx = &chain.sent()[0];
             assert_eq!(
                 tx.message.instructions().len(),
-                4,
-                "the compute budget first"
+                3,
+                "v1: the compute budget is the config's"
             );
         }
     }

@@ -32,7 +32,7 @@ use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
 use solana_rpc_client::rpc_client::RpcClient;
 use solana_signer::Signer;
-use solana_transaction::{AccountMeta, Transaction};
+use solana_transaction::AccountMeta;
 use surfpool_sdk::Surfnet;
 use tracing::info;
 
@@ -320,10 +320,21 @@ fn send(
     let mut all = vec![compute_budget(COMPUTE_UNITS)];
     all.extend(instructions);
     let blockhash = rpc.get_latest_blockhash()?;
-    let mut tx = Transaction::new_with_payer(&all, Some(&payer.pubkey()));
     let mut signers: Vec<&Keypair> = vec![payer];
     signers.extend_from_slice(extra);
-    tx.sign(&signers[..], blockhash);
+    // v1, the limit lifted into its config.
+    let message =
+        mtx_kit::chain::compile_message(&payer.pubkey(), &all, &[], blockhash).map_err(|e| {
+            Error::Transaction {
+                label: label.to_string(),
+                reason: e.to_string(),
+            }
+        })?;
+    let tx = solana_transaction::versioned::VersionedTransaction::try_new(message, &signers[..])
+        .map_err(|e| Error::Transaction {
+            label: label.to_string(),
+            reason: e.to_string(),
+        })?;
     let simulation = rpc.simulate_transaction(&tx)?.value;
     if let Some(err) = simulation.err {
         let logs = simulation.logs.unwrap_or_default();

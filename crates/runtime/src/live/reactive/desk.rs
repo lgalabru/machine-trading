@@ -2030,11 +2030,10 @@ fn transaction(
         compute_unit_price: (price > 0).then_some(price),
         lookup_tables,
     };
-    let size = plan.serialized_size(&wallet);
-    if size > mtx_kit::chain::tx::MAX_TRANSACTION_SIZE {
+    if !plan.fits(&wallet) {
         return Err(format!(
-            "the transaction is {size} bytes, past {}: the route needs an address lookup table",
-            mtx_kit::chain::tx::MAX_TRANSACTION_SIZE
+            "the transaction is {} bytes or past 64 accounts, more than v1 holds: the route needs an address lookup table",
+            plan.serialized_size(&wallet)
         ));
     }
     Ok(plan)

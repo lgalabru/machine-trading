@@ -5666,7 +5666,6 @@ name = "mtx-bot-fault-probe"
 version = "0.1.0"
 dependencies = [
  "mtx-kit",
- "solana-compute-budget-interface",
  "solana-system-interface 3.3.0",
  "tracing",
 ]
@@ -5861,7 +5860,6 @@ name = "mtx-bot-subaccount-probe"
 version = "0.1.0"
 dependencies = [
  "mtx-kit",
- "solana-compute-budget-interface",
  "tracing",
 ]
 
@@ -6088,6 +6086,7 @@ dependencies = [
  "solana-account 4.7.0",
  "solana-commitment-config",
  "solana-keypair",
+ "solana-message 4.6.0",
  "solana-pubkey 4.3.0",
  "solana-rpc-client",
  "solana-rpc-client-api",

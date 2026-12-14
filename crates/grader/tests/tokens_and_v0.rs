@@ -1,7 +1,8 @@
-//! Token-2022 and v0 transactions end to end, on an offline surfnet behind
+//! Token-2022 and v1 transactions end to end, on an offline surfnet behind
 //! the bot's guard: a mint with a transfer fee funded the way spot setup
 //! funds a wallet, a transfer through the guard whose fee the kit predicts,
-//! and a v0 transaction whose accounts come from a lookup table.
+//! and a transfer offered a lookup table it doesn't need, which goes as v1
+//! (a transaction v1 can't hold falls back to v0: the kit's own tests).
 
 use mtx_grader::guard::Guard;
 use mtx_kit::{
@@ -196,7 +197,7 @@ async fn token_2022_and_v0_transactions_through_the_guard() {
     assert_eq!(looked_up.addresses.len(), 4);
 
     let again = InstructionGroup::new(
-        "v0 transfer",
+        "transfer offered a table",
         vec![token::transfer_checked_for(
             &TOKEN_2022_PROGRAM_ID,
             &source,
@@ -207,14 +208,21 @@ async fn token_2022_and_v0_transactions_through_the_guard() {
             DECIMALS,
         )],
     );
-    let v0 = pack_with_lookup_tables(&owner.pubkey(), &[again], 200_000, &[looked_up]).unwrap();
-    let receipts = execute(&v0, &owner, &chain, &[], ExecuteOptions::without_receipts())
-        .await
-        .unwrap();
+    let offered =
+        pack_with_lookup_tables(&owner.pubkey(), &[again], 200_000, &[looked_up]).unwrap();
+    let receipts = execute(
+        &offered,
+        &owner,
+        &chain,
+        &[],
+        ExecuteOptions::without_receipts(),
+    )
+    .await
+    .unwrap();
     let received = token_info(&chain, &destination).await;
     assert_eq!(received.amount, 2 * read.received(sent, epoch));
 
-    // The guard forwarded it and logged it, and the chain ran it as v0.
+    // The guard forwarded it and logged it, and the chain ran it as v1.
     let log = guard.call_log();
     let signature = receipts[0].signature.to_string();
     assert!(
@@ -226,14 +234,15 @@ async fn token_2022_and_v0_transactions_through_the_guard() {
     let found = mtx_grader::chain::call(
         &rpc,
         "getTransaction",
-        serde_json::json!([signature, { "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 0 }]),
+        serde_json::json!([signature, { "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 1 }]),
     )
     .unwrap();
-    assert_eq!(found["version"], 0);
+    assert_eq!(found["version"], 1);
     assert_eq!(
         found["meta"]["loadedAddresses"]["writable"]
             .as_array()
-            .map(Vec::len),
-        Some(2)
+            .map_or(0, Vec::len),
+        0,
+        "v1 names its accounts itself"
     );
 }

@@ -46,8 +46,10 @@ Without `events`, there is no event socket.
 is `prepared`, `attempt_started`, `attempt_finished`, `observation_summary`, or
 `rivals`.
 Preparation includes the exact signed packet as base64, recent blockhash,
-explicit compute budget settings, leader fanout and whether an identity was
-configured. A configured identity does not prove that it has stake.
+explicit compute budget settings (a v1 send's limit and `priority_fee_lamports`
+from its config; a legacy or v0 send's limit and
+`compute_unit_price_micro_lamports` from its ComputeBudget instructions),
+leader fanout and whether an identity was configured. A configured identity does not prove that it has stake.
 
 Each attempt records its route, local feed slot, result and elapsed time.
 Acceptance means the TPU queue or RPC accepted the packet, not that a leader
@@ -68,7 +70,7 @@ counted) and watches at most 32 sends. It's evidence, not a trading input:
 a rival executed before the send was registered, a few milliseconds after its
 broadcast, is missed, and a contended lock drops one.
 
-Emitting a trace adds no RPC calls. Background leader discovery is separate. A packet is bounded to 1,232 bytes and delivery to
+Emitting a trace adds no RPC calls. Background leader discovery is separate. A packet is bounded to 4,096 bytes (v1; legacy and v0 to 1,232) and delivery to
 sixteen attempts. Initial queue refusal can add one RPC fallback within attempt
 one. Poll counters are summarized, not emitted on every poll. Signed packets and
 trace data belong in protected operator logs. The runtime also writes the trace
@@ -449,9 +451,10 @@ the code, a person reads the error. A code a newer runtime adds reads as
   pairing WSOL with a bridge token, such as `"orca:amm:<SOL/USDC pool>"`;
   a watched token's pools paired with a bridge token then join three-pool
   cycles, WSOL → token → bridge → WSOL and the reverse, every hop an exact
-  input with a minimum output per hop. A transaction past 1,232 bytes is
-  refused; the desk compiles against `pools.roundtrip.lookup_tables`,
-  which routes through Orca or Raydium pools may need. Its
+  input with a minimum output per hop. The desk sends v1 transactions (up
+  to 4,096 bytes and 64 accounts); one v1 can't hold is compiled as v0
+  against `pools.roundtrip.lookup_tables`, and refused if it still doesn't
+  fit. Its
   sends skip simulation. For an exact-output entry the maximum input is its
   quote plus half the margin over fee, bid and floor, and the exit's
   minimum return keeps the floor above that, so the chain refuses a cycle

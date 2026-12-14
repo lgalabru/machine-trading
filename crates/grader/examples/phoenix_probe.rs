@@ -30,7 +30,6 @@ use mtx_kit::phoenix_rise::{
 };
 use serde_json::{Value, json};
 use solana_pubkey::Pubkey;
-use solana_transaction::Transaction;
 
 /// An account that exists and holds lamports: a simulation needs a payer,
 /// and signs nothing. Phoenix's own client uses the same one.
@@ -130,7 +129,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         accounts: Vec::new(),
         data: [&[2u8][..], &1_400_000u32.to_le_bytes()].concat(),
     };
-    let transaction = Transaction::new_with_payer(&[budget, view_ix], Some(&PAYER));
+    // v1, unsigned: the limit lifted into its config.
+    let message =
+        mtx_kit::chain::compile_message(&PAYER, &[budget, view_ix], &[], Default::default())?;
+    let transaction = solana_transaction::versioned::VersionedTransaction {
+        signatures: vec![Default::default(); usize::from(message.header().num_required_signatures)],
+        message,
+    };
     let wire = base64::engine::general_purpose::STANDARD.encode(wincode::serialize(&transaction)?);
     let rpc = Rpc {
         http: reqwest::Client::new(),

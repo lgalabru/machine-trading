@@ -145,7 +145,7 @@ impl World {
         crate::chain::call(
             &self.rpc,
             "getTransaction",
-            json!([signature, { "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 0 }]),
+            json!([signature, { "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 1 }]),
         )
         .unwrap()
         .is_object()
@@ -191,8 +191,10 @@ fn transfer(
     if let Some(tip) = tip {
         ixs.push(pay(jito::TIP_ACCOUNTS[0].parse().unwrap(), tip));
     }
-    let message = Message::new_with_blockhash(&ixs, Some(&payer.pubkey()), &blockhash);
-    let tx = VersionedTransaction::try_new(VersionedMessage::Legacy(message), &[payer]).unwrap();
+    // v1: the limit and price are lifted into its config.
+    let message = mtx_kit::chain::compile_message(&payer.pubkey(), &ixs, &[], blockhash)
+        .expect("a few transfers compile");
+    let tx = VersionedTransaction::try_new(message, &[payer]).unwrap();
     (
         wincode::serialize(&tx).unwrap(),
         tx.signatures[0].to_string(),
@@ -672,7 +674,7 @@ async fn sends_outside_the_turn_are_refused_and_pending_ones_cant_be_read() {
     assert!(status["result"]["value"][0].is_null(), "{status}");
     let found = ask(
         "getTransaction",
-        json!([pending_sig, { "encoding": "json", "maxSupportedTransactionVersion": 0 }]),
+        json!([pending_sig, { "encoding": "json", "maxSupportedTransactionVersion": 1 }]),
     )
     .await;
     assert!(found["result"].is_null(), "{found}");

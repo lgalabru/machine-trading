@@ -757,9 +757,10 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    entry pays exactly its quote's input, its minimum output is the amount
    the exit sells, and the exit's minimum return is that input + fee + bid
    + floor. A three-pool cycle's swaps follow their hops, with no close.
-   A transaction past 1,232 bytes is refused before it is sent; the desk
-   compiles against the round-trip policy's `lookup_tables`, which a
-   route through concentrated pools (Orca, Raydium) may need; `mtx
+   The desk sends v1 transactions (SIMD-0385: up to 4,096 bytes and 64
+   accounts, the compute budget in the config); one v1 can't hold is
+   compiled as v0 against the round-trip policy's `lookup_tables`, and
+   refused before it is sent if it still doesn't fit; `mtx
    lookup-table create|extend` makes one owned by the wallet, in batches
    of at most 30 addresses, bounded by `--cost-lamports-max` (an operator
    action outside risk admission, like setup's own transactions). A

@@ -1614,7 +1614,7 @@ pub(crate) fn transactions(
             let found = chain::call(
                 rpc,
                 "getTransaction",
-                json!([signature, { "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 0 }]),
+                json!([signature, { "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 1 }]),
             );
             let transaction = match found {
                 Ok(transaction) if transaction.is_object() => transaction,

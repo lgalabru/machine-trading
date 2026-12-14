@@ -579,7 +579,7 @@ fn faucet_of(rpc: &RpcClient, payer: &Pubkey) -> Result<Pubkey> {
     let transaction = chain::call(
         rpc,
         "getTransaction",
-        json!([first, { "encoding": "json", "maxSupportedTransactionVersion": 0 }]),
+        json!([first, { "encoding": "json", "maxSupportedTransactionVersion": 1 }]),
     )?;
     let key = transaction["transaction"]["message"]["accountKeys"][0]
         .as_str()

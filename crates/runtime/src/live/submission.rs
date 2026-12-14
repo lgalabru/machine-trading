@@ -228,8 +228,9 @@ impl Refusal {
 
 /// A UUID's text form: 32 hex digits and 4 hyphens.
 const UUID_CHARS: usize = 36;
-/// A transaction's wire size limit (Solana's packet data size).
-const WIRE_BYTES_MAX: usize = 1232;
+/// A transaction's wire size limit: v1's (SIMD-0385). The builder and the
+/// risk transport hold legacy and v0 to their 1,232 bytes.
+const WIRE_BYTES_MAX: usize = mtx_kit::chain::MAX_TRANSACTION_SIZE;
 /// A signature or bundle-id acknowledgment is tiny; anything larger is a
 /// provider page or an error body, never read.
 const BODY_BYTES_MAX: usize = 4096;

@@ -5,9 +5,9 @@ use solana_pubkey::Pubkey;
 use solana_transaction::versioned::VersionedTransaction;
 
 use super::{Authority, cycles::Admission};
-// Match the route profile, Solana packet size and u8 account-index space.
+// Match the route profile, the v1 transaction size and u8 account-index space.
 const LOOKUP_TABLES_MAX: usize = 4;
-const INSTRUCTION_BYTES_MAX: usize = 1232;
+const INSTRUCTION_BYTES_MAX: usize = mtx_kit::chain::MAX_TRANSACTION_SIZE;
 const ACCOUNT_KEYS_MAX: usize = 256;
 
 #[derive(Clone)]

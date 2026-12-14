@@ -105,7 +105,11 @@ pub enum Trace {
         packet_base64: String,
         recent_blockhash: String,
         compute_unit_limit: Option<u32>,
+        /// Legacy and v0 sends' price per unit.
         compute_unit_price_micro_lamports: Option<u64>,
+        /// A v1 send's priority fee, from its config (SIMD-0385).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority_fee_lamports: Option<u64>,
         leader_fanout: u8,
         configured_identity: bool,
     },

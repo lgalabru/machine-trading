@@ -12,6 +12,7 @@
 
 use std::collections::BTreeSet;
 
+use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_transaction::{Hash, versioned::VersionedTransaction};
 
@@ -37,9 +38,13 @@ pub struct PooledTx {
     pub signatures: u64,
     /// Who pays its fee: its first account.
     pub payer: Pubkey,
-    /// Requested compute units, and the price per unit in micro-lamports.
+    /// Requested compute units, and the price per unit in micro-lamports
+    /// (a v1 transaction's priority fee over its limit, rounded down).
     pub cu_limit: u64,
     pub cu_price: u64,
+    /// The priority fee it pays, in lamports: a v1 transaction states it,
+    /// a legacy or v0 one pays its price over its limit, rounded up.
+    pub priority_fee: u64,
     pub writable: Vec<Pubkey>,
     pub readonly: Vec<Pubkey>,
     pub blockhash: Hash,
@@ -115,7 +120,8 @@ impl PooledTx {
             let program = keys
                 .get(ix.program_id_index as usize)
                 .ok_or("an instruction names no program")?;
-            if *program == COMPUTE_BUDGET {
+            // v1 ignores ComputeBudget instructions: its config holds the budget.
+            if *program == COMPUTE_BUDGET && !matches!(message, VersionedMessage::V1(_)) {
                 match ix.data.first() {
                     Some(2) if ix.data.len() >= 5 => {
                         cu_limit = Some(u32::from_le_bytes(
@@ -140,9 +146,26 @@ impl PooledTx {
                 tip += u64::from_le_bytes(ix.data[4..12].try_into().expect("8 bytes"));
             }
         }
-        let cu_limit = cu_limit
-            .unwrap_or(counted * DEFAULT_UNITS_PER_INSTRUCTION)
-            .min(MAX_COMPUTE_UNITS);
+        let (cu_limit, priority_fee) = match message {
+            VersionedMessage::V1(m) => {
+                let limit =
+                    u64::from(m.config.compute_unit_limit.unwrap_or(0)).min(MAX_COMPUTE_UNITS);
+                let fee = m.config.priority_fee.unwrap_or(0);
+                cu_price = match limit {
+                    0 => 0,
+                    units => u64::try_from(u128::from(fee) * 1_000_000 / u128::from(units))
+                        .unwrap_or(u64::MAX),
+                };
+                (limit, fee)
+            }
+            _ => {
+                let limit = cu_limit
+                    .unwrap_or(counted * DEFAULT_UNITS_PER_INSTRUCTION)
+                    .min(MAX_COMPUTE_UNITS);
+                let fee = (u128::from(cu_price) * u128::from(limit)).div_ceil(1_000_000);
+                (limit, u64::try_from(fee).unwrap_or(u64::MAX))
+            }
+        };
         let dont_front = keys.iter().any(jito::is_dont_front);
         let payer = *statics.first().ok_or("a transaction without accounts")?;
         Ok(Self {
@@ -151,6 +174,7 @@ impl PooledTx {
             payer,
             cu_limit,
             cu_price,
+            priority_fee,
             writable,
             readonly,
             blockhash: *message.recent_blockhash(),
@@ -166,9 +190,9 @@ impl PooledTx {
         BASE_FEE * self.signatures + self.priority_lamports()
     }
 
-    /// Its priority fee in lamports, rounded up as the runtime charges it.
+    /// Its priority fee in lamports, as the runtime charges it.
     pub fn priority_lamports(&self) -> u64 {
-        (self.cu_price as u128 * self.cu_limit as u128).div_ceil(1_000_000) as u64
+        self.priority_fee
     }
 }
 
@@ -366,7 +390,7 @@ impl Pool {
 #[cfg(test)]
 pub(crate) mod tests {
     use solana_keypair::Keypair;
-    use solana_message::{Message, VersionedMessage};
+    use solana_message::Message;
     use solana_signer::Signer;
     use solana_transaction::{AccountMeta, Instruction};
 

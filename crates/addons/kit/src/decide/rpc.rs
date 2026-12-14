@@ -103,7 +103,7 @@ impl Host for RpcHost {
     fn transaction(&mut self, signature: &Signature) -> Result<Option<TransactionInfo>, FeedError> {
         let text = bs58::encode(signature.0).into_string();
         let params = serde_json::json!([text, {
-            "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 0
+            "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 1
         }]);
         let answer = answer("getTransaction", &params)?;
         if answer.is_null() {

@@ -496,7 +496,7 @@ impl RpcChainClient {
         let config = RpcTransactionConfig {
             encoding: Some(UiTransactionEncoding::Base64),
             commitment: Some(commitment),
-            max_supported_transaction_version: Some(0),
+            max_supported_transaction_version: Some(1),
         };
         match self
             .rpc
@@ -1379,7 +1379,7 @@ mod risk_rpc_tests {
                 }
                 RpcRequest::GetTransaction => {
                     assert_eq!(params[1]["commitment"], "finalized");
-                    assert_eq!(params[1]["maxSupportedTransactionVersion"], 0);
+                    assert_eq!(params[1]["maxSupportedTransactionVersion"], 1);
                     Err(std::io::Error::other("transaction not found").into())
                 }
                 other => panic!("risk evidence must not submit: {other}"),

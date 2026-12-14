@@ -355,7 +355,10 @@ on a venue not in those units it is refused (`Refusal::Unsupported`).
 For what the intents can't say, a component can build a transaction itself:
 `intents.raw(RawTransaction { … })`, sent and signed by the grader after the
 intents. Its instructions, accounts and data have fixed capacities (four
-instructions, 24 accounts each, 1,232 bytes of data), and it names its
+instructions, 24 accounts each, 4,096 bytes of data). The grader sends it as
+a v1 transaction (SIMD-0385, up to 4,096 bytes and 64 accounts), any
+ComputeBudget instructions lifted into its config; one that names lookup
+tables and doesn't fit v1 goes as v0, and it names its
 accounts by address, as the authority, as one of the transaction's fresh
 signers (`RawKey::Fresh(n)`: keys the grader makes for that transaction
 alone, for accounts that must sign their own creation), or as one of its

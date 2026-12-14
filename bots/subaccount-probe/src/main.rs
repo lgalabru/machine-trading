@@ -17,7 +17,6 @@ use mtx_kit::{
     },
     rpc_client,
 };
-use solana_compute_budget_interface::ComputeBudgetInstruction;
 use tracing::info;
 
 /// The isolated subaccount it opens.
@@ -70,7 +69,7 @@ impl Probe {
                     .map_err(|e| e.to_string())?,
             )
             .map_err(|e| e.to_string())?;
-        let mut instructions = vec![ComputeBudgetInstruction::set_compute_unit_price(5_000)];
+        let mut instructions = Vec::new();
         let built = [
             tx.build_register_trader(owner, 0, SUBACCOUNT),
             tx.build_sync_parent_to_child(owner, parent, child),
@@ -84,13 +83,16 @@ impl Probe {
                 .map_err(|e| e.to_string())?
                 .into(),
         );
+        // v1 carries the price in its config, not a ComputeBudget instruction.
         let plan = TransactionPlan::from_group(
             &InstructionGroup::new("subaccount", instructions),
             1_400_000,
-        );
+        )
+        .with_compute_unit_price(5_000);
         let blockhash = rpc.get_latest_blockhash().map_err(|e| e.to_string())?;
-        let mut transaction = plan.transaction(&owner, blockhash);
-        transaction.sign(&[payer], blockhash);
+        let transaction = plan
+            .signed(&owner, blockhash, &[payer])
+            .map_err(|e| e.to_string())?;
         rpc.send_transaction(&transaction)
             .map_err(|e| e.to_string())
     }

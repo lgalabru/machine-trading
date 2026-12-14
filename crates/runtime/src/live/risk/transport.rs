@@ -13,8 +13,9 @@ use solana_transaction::{Hash, Signature, versioned::VersionedTransaction};
 
 use super::Authority;
 
-/// Solana's packet limit bounds validation, hashing and serialization work.
-const TRANSACTION_BYTES_MAX: usize = 1_232;
+/// The largest transaction, v1's (SIMD-0385), bounds validation, hashing and
+/// serialization work; legacy and v0 are held to their own 1,232 bytes.
+const TRANSACTION_BYTES_MAX: usize = mtx_kit::chain::MAX_TRANSACTION_SIZE;
 /// Packet encoding limits bound each collection before allocating wire bytes.
 const SIGNATURES_MAX: usize = 16;
 const ACCOUNT_KEYS_MAX: usize = 256;
@@ -517,7 +518,11 @@ fn validate_transaction(
         .map_err(|_| refused("invalid transaction"))?;
     let bytes =
         wincode::serialize(transaction).map_err(|_| refused("transaction encoding failed"))?;
-    if bytes.len() > TRANSACTION_BYTES_MAX {
+    let size_max = match transaction.message {
+        solana_transaction::VersionedMessage::V1(_) => TRANSACTION_BYTES_MAX,
+        _ => mtx_kit::chain::MAX_LEGACY_TRANSACTION_SIZE,
+    };
+    if bytes.len() > size_max {
         return Err(refused("transaction exceeds packet size"));
     }
     transaction

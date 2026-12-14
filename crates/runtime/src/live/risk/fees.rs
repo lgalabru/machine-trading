@@ -1,4 +1,6 @@
-//! Local fee calculation for supported legacy/v0 messages and a quoted blockhash.
+//! Local fee calculation for supported legacy/v0/v1 messages and a quoted
+//! blockhash. A v1 message states its priority fee in lamports in its config
+//! and ignores ComputeBudget instructions (SIMD-0385).
 use solana_pubkey::{Pubkey, pubkey};
 use solana_transaction::versioned::VersionedTransaction;
 
@@ -18,6 +20,9 @@ pub(super) fn calculate(
 ) -> Result<u64, &'static str> {
     let message = &transaction.message;
     let keys = message.static_account_keys();
+    if let solana_transaction::VersionedMessage::V1(v1) = message {
+        return v1_fee(v1, keys, base_fee);
+    }
     let mut limit = None;
     let mut price = 0_u64;
     let mut seen = 0_u8;
@@ -76,6 +81,35 @@ pub(super) fn calculate(
         .ok_or("total fee overflow")
 }
 
+/// A v1 message's fee: the base fee per signature and the priority fee its
+/// config states. Its ComputeBudget instructions configure nothing.
+fn v1_fee(
+    message: &solana_message::v1::Message,
+    keys: &[Pubkey],
+    base_fee: u64,
+) -> Result<u64, &'static str> {
+    for instruction in &message.instructions {
+        let program = keys
+            .get(usize::from(instruction.program_id_index))
+            .ok_or("unresolved fee program")?;
+        if PRECOMPILES.contains(program) {
+            return Err("precompile fee shape unsupported");
+        }
+        if *program == Pubkey::default() && instruction.data.get(..4) == Some(&[4, 0, 0, 0]) {
+            return Err("durable nonce fee shape unsupported");
+        }
+    }
+    if message.config.compute_unit_limit.unwrap_or(0) > COMPUTE_UNITS_MAX {
+        return Err("compute unit ceiling exceeded");
+    }
+    let priority = message.config.priority_fee.unwrap_or(0);
+    let signatures = u64::from(message.header.num_required_signatures);
+    base_fee
+        .checked_mul(signatures)
+        .and_then(|base| base.checked_add(priority))
+        .ok_or("total fee overflow")
+}
+
 #[cfg(test)]
 mod tests {
     use solana_transaction::{Instruction, Message};
@@ -116,6 +150,33 @@ mod tests {
             )
             .is_err()
         );
+    }
+    /// A v1 fee is the base fee and the config's priority fee: its
+    /// ComputeBudget instructions configure nothing (SIMD-0385).
+    #[test]
+    fn a_v1_fee_is_its_config_s() {
+        let payer = Pubkey::new_unique();
+        let plan = mtx_kit::chain::TransactionPlan::from_group(
+            &mtx_kit::chain::InstructionGroup::new(
+                "v1",
+                vec![compute(3, &1_000_000_u64.to_le_bytes())],
+            ),
+            200_000,
+        )
+        .with_compute_unit_price(5_000);
+        let tx = plan
+            .versioned(&payer, solana_transaction::Hash::default())
+            .unwrap();
+        // 5,000 µ-lamports over 200,000 units: 1,000 lamports; the stray
+        // price instruction asks for nothing.
+        assert_eq!(calculate(&tx, 5_000), Ok(6_000));
+        assert!(calculate(&tx, u64::MAX).is_err());
+        let mut over = plan.clone();
+        over.compute_unit_limit = COMPUTE_UNITS_MAX + 1;
+        let tx = over
+            .versioned(&payer, solana_transaction::Hash::default())
+            .unwrap();
+        assert!(calculate(&tx, 5_000).is_err());
     }
     #[test]
     fn unknown_and_duplicate_fee_inputs_are_refused() {

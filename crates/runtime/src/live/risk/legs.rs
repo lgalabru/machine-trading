@@ -121,6 +121,19 @@ mod tests {
             authority.take_legs(wallet, &sent).is_empty(),
             "spent once taken"
         );
+        // A v1 send, as the kit builds them, carries its swaps the same way.
+        authority.stage_legs(wallet, &swaps, legs.clone()).unwrap();
+        let plan = mtx_kit::chain::TransactionPlan::from_group(
+            &mtx_kit::chain::InstructionGroup::new("swaps", swaps.to_vec()),
+            200_000,
+        )
+        .with_compute_unit_price(1_000);
+        let v1 = plan.versioned(&wallet, Hash::default()).unwrap();
+        assert!(matches!(
+            v1.message,
+            solana_transaction::VersionedMessage::V1(_)
+        ));
+        assert_eq!(authority.take_legs(wallet, &v1), legs);
     }
 
     #[test]

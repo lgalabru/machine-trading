@@ -36,8 +36,7 @@ fn main() -> Result<()> {
         );
         let plan = TransactionPlan::from_group(&group, 20_000);
         let blockhash = rpc.get_latest_blockhash()?;
-        let mut tx = plan.transaction(&payer.pubkey(), blockhash);
-        tx.sign(&[&payer], blockhash);
+        let tx = plan.signed(&payer.pubkey(), blockhash, &[&payer])?;
         let signature = rpc.send_transaction(&tx)?;
         info!(step = step.k, %signature, balance, "drain: sent all SOL away");
     }

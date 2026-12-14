@@ -2464,7 +2464,7 @@ impl LendingAccount {
             let transaction = crate::chain::call(
                 &rpc,
                 "getTransaction",
-                serde_json::json!([signature, { "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 0 }]),
+                serde_json::json!([signature, { "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 1 }]),
             )?;
             found.insert(signature.clone(), transaction);
         }

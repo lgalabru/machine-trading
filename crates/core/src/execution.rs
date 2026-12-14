@@ -6,7 +6,8 @@ pub const PAGE_MAX: u32 = 64;
 /// Preserve common swap flows without allowing large receipts to inflate telemetry.
 pub const FLOWS_MAX: usize = 8;
 /// The most swaps one execution records: a round trip has two, and a
-/// route through a third token four at most fits Solana's 1232-byte packet.
+/// concentrated-liquidity swap names some fifteen accounts, so a v1
+/// transaction's 64 accounts hold four at most.
 pub const LEGS_MAX: usize = 4;
 /// A Solana address in base58 is at most 44 characters.
 const ADDRESS_CHARS_MAX: usize = 44;

@@ -30,7 +30,7 @@ use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
 use solana_rpc_client::rpc_client::RpcClient;
 use solana_signer::Signer as _;
-use solana_transaction::{AccountMeta, Hash, Instruction, Transaction};
+use solana_transaction::{AccountMeta, Hash, Instruction, versioned::VersionedTransaction};
 use surfpool_sdk::{AccountSnapshot, BlockProductionMode, Surfnet};
 
 use crate::{Error, Result, chain};
@@ -505,14 +505,22 @@ fn action_name(action: Action) -> String {
         .unwrap_or_default()
 }
 
-/// The accounts a signed, base64 legacy transaction loads.
+/// The accounts a signed, base64 transaction this fixture built loads: a v1
+/// one names them all itself.
 fn loaded_keys(encoded: &str) -> Result<Vec<Pubkey>> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .map_err(|e| Error::Prediction(format!("an encoded transaction: {e}")))?;
-    let transaction: Transaction = wincode::deserialize(&bytes)
+    let transaction: VersionedTransaction = wincode::deserialize(&bytes)
         .map_err(|e| Error::Prediction(format!("an encoded transaction: {e}")))?;
-    Ok(transaction.message.account_keys)
+    if transaction
+        .message
+        .address_table_lookups()
+        .is_some_and(|l| !l.is_empty())
+    {
+        return Err(Error::Prediction("a transaction with lookup tables".into()));
+    }
+    Ok(transaction.message.static_account_keys().to_vec())
 }
 
 /// Frames, chain reads and the mandate's audit.
@@ -702,12 +710,17 @@ impl Market {
             .as_str()
             .and_then(|text| text.parse().ok())
             .ok_or_else(|| Error::Prediction("no latest blockhash".into()))?;
-        let transaction = Transaction::new_signed_with_payer(
+        // v1, its limit lifted into the config: each limit differs, so
+        // each signature does.
+        let message = mtx_kit::chain::compile_message(
+            &self.admin.pubkey(),
             &[budget, instruction],
-            Some(&self.admin.pubkey()),
-            &[&self.admin],
+            &[],
             blockhash,
-        );
+        )
+        .map_err(|e| Error::Prediction(format!("compiling a transaction: {e}")))?;
+        let transaction = VersionedTransaction::try_new(message, &[&self.admin])
+            .map_err(|e| Error::Prediction(format!("signing a transaction: {e}")))?;
         let wire = wincode::serialize(&transaction)
             .map_err(|e| Error::Prediction(format!("encoding a transaction: {e}")))?;
         Ok(base64::engine::general_purpose::STANDARD.encode(wire))
@@ -739,7 +752,7 @@ impl Market {
             let receipt = self.call(
                 "getTransaction",
                 json!([signature, {"encoding": "json", "commitment": "processed",
-                    "maxSupportedTransactionVersion": 0}]),
+                    "maxSupportedTransactionVersion": 1}]),
             )?;
             if !receipt.is_null() {
                 if !receipt["meta"]["err"].is_null() {

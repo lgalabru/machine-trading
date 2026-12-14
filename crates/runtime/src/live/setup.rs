@@ -258,7 +258,7 @@ impl Request {
             COMPUTE_MAX,
         );
         let owner = self.signer.address();
-        if plan.serialized_size(&owner) > mtx_kit::chain::MAX_TRANSACTION_SIZE {
+        if !plan.fits(&owner) {
             return Err("setup transaction oversized".into());
         }
         let blockhash = self

@@ -530,7 +530,7 @@ impl TxEngine {
                 let found = self
                     .rpc(
                         "getTransaction",
-                        json!([signature, { "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 0 }]),
+                        json!([signature, { "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 1 }]),
                     )
                     .await
                     .unwrap_or(Value::Null);
