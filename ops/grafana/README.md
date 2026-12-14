@@ -49,7 +49,9 @@ In the plugin's configuration (`/home/sol/mtx/geyser.json`), next to
 }
 ```
 
-Without `otlp_endpoint`, only the JSON log is written. The plugin reads
+Without `otlp_endpoint`, only the JSON log is written. Past 32 GiB the log
+is moved aside to `runtime.jsonl.1`, replacing the one there, so the two
+hold at most 64 GiB: about a week of a busy node at `info`. The plugin reads
 this at load, so a change needs a validator restart.
 
 ## Grafana Cloud instead
