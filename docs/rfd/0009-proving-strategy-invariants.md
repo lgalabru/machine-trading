@@ -254,6 +254,11 @@ buyer (`bots/first-strategy/src/proofs.rs`), on an x86-64 server
   progress in 30 minutes under CaDiCaL on the laptop; Bitwuzla handles it
   as fast as without. Formatting is what makes a step expensive to prove.
 
+`mtx bot verify` (`crates/cli/src/verify/`) runs these harnesses with a
+deadline each, reads every result into proved, counterexample, no answer
+or vacuous, replays a counterexample for its values, and has an agent
+explain it read-only; `--init` scaffolds the harnesses for a strategy.
+
 Next: the last-step rule on the dip buyer (expected to fail: it buys a dip
 on the last step), a verified contract for the kit's `target` so each
 strategy's proof doesn't re-explore its pacing, and harnesses for

@@ -84,6 +84,8 @@ mod tasks;
 mod tools;
 #[cfg(feature = "host")]
 mod ui;
+#[cfg(feature = "host")]
+mod verify;
 mod versions;
 #[cfg(feature = "host")]
 mod wallet;
@@ -587,6 +589,60 @@ enum BotCommand {
     Check {
         #[arg(default_value = ".")]
         dir: PathBuf,
+    },
+    /// Prove a strategy's step with Kani: every harness's verdict (proved,
+    /// counterexample, no answer, vacuous), a counterexample's values, and
+    /// an agent's read-only explanation. `--init` writes the proofs first.
+    #[cfg(feature = "host")]
+    Verify {
+        /// The strategy crate.
+        #[arg(long, default_value = ".")]
+        bot: PathBuf,
+        /// Scaffold the proofs (src/proofs.rs and three harnesses) instead
+        /// of running them.
+        #[arg(long, conflicts_with = "setup")]
+        init: bool,
+        /// Build the pinned Kani Docker image, for a machine without
+        /// `cargo kani`.
+        #[arg(long)]
+        setup: bool,
+        /// A harness to run (repeatable); every harness in the crate when
+        /// left out.
+        #[arg(long = "harness", value_name = "NAME")]
+        harnesses: Vec<String>,
+        /// Minutes one harness may run before it is killed: a timeout is no
+        /// answer, never a pass.
+        #[arg(long, value_name = "MIN", default_value_t = verify::TIMEOUT_MIN_DEFAULT)]
+        timeout: u64,
+        /// Harnesses to run at once (default: from the cores and memory, at
+        /// about 180 GB a harness).
+        #[arg(long)]
+        jobs: Option<usize>,
+        /// The solver for every harness (default: the harness's own, else
+        /// CaDiCaL).
+        #[arg(long, value_enum)]
+        solver: Option<verify::Solver>,
+        /// Docker's memory limit for each harness, in GiB (default: none).
+        #[arg(long, value_name = "GIB")]
+        memory: Option<u64>,
+        /// After the verdicts, extract each counterexample's concrete values
+        /// (Kani's concrete playback, replayed natively). It can take far
+        /// longer than finding the counterexample.
+        #[arg(long)]
+        values: bool,
+        /// Minutes extracting one counterexample's values may take; past
+        /// them, the verdict stands without its values.
+        #[arg(long, value_name = "MIN", default_value_t = verify::VALUES_TIMEOUT_MIN_DEFAULT, requires = "values")]
+        values_timeout: u64,
+        /// Print the report's JSON instead of the summary.
+        #[arg(long)]
+        json: bool,
+        /// Skip the agent's explanation.
+        #[arg(long)]
+        no_explain: bool,
+        /// The coding agent that explains the result, read-only, over ACP.
+        #[arg(long, value_enum, default_value = "claude-code")]
+        agent: author::Agent,
     },
     /// Package a bot's source (no builds, no logs) into one archive, with a
     /// manifest naming its task and the mtx it was made with.
@@ -2223,6 +2279,40 @@ async fn run() -> Result<()> {
                     anyhow::bail!(out);
                 }
                 out
+            }
+            #[cfg(feature = "host")]
+            BotCommand::Verify {
+                bot,
+                init,
+                setup,
+                harnesses,
+                timeout,
+                jobs,
+                solver,
+                memory,
+                values,
+                values_timeout,
+                json,
+                no_explain,
+                agent,
+            } => {
+                if setup {
+                    verify::setup()?
+                } else if init {
+                    verify::scaffold(&bot)?
+                } else {
+                    verify::run(&verify::Options {
+                        bot: &bot,
+                        harnesses: &harnesses,
+                        timeout_min: timeout,
+                        jobs,
+                        solver,
+                        json,
+                        explain: (!no_explain).then_some(agent),
+                        memory_gib: memory,
+                        values_timeout_min: values.then_some(values_timeout),
+                    })?
+                }
             }
             #[cfg(feature = "host")]
             BotCommand::Pack {

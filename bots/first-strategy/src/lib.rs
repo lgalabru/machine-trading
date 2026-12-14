@@ -14,7 +14,7 @@
 use mtx_kit::prelude::*;
 
 /// Buys a 1% dip below where the session started, sells the recovery.
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 struct BuyTheDip {
     /// The mark the session started at.
     start: Price,

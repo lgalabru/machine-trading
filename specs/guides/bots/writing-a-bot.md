@@ -601,6 +601,48 @@ of their own, so the grader still keeps one value from step to step.
 A component is the same file on any machine: what practises on your laptop
 is what the benchmark grades.
 
+### Verifying a strategy
+
+Practice shows what a strategy did on a few markets; a proof covers every
+market in a range. `mtx bot verify` proves one step of a strategy that
+watches a `Perp` with [Kani](https://model-checking.github.io/kani/): from
+any state where `holds()` is true, on any perp and moment in the harness's
+`Domain`, the step must not panic, must leave `holds()` true and must keep
+the rules you state.
+
+```sh
+mtx bot verify --init     # writes src/proofs.rs: three harnesses to start from
+mtx bot verify            # runs them, one line a harness, then an explanation
+mtx bot verify --harness adds_no_risk_on_the_last_step --no-explain
+```
+
+`--init` reads the strategy `export!` names and draws its state field by
+field with `kani::any()`, adds `Debug` to its derive, and writes harnesses
+for no panic and a 5% band, no new risk on the last step, and no new risk
+without drawdown room. `verify` uses `cargo kani` when it is installed, or
+else a pinned Docker image (`mtx bot verify --setup` builds it). It prints
+each verdict as it lands, naming the broken rule or panic and where, writes
+`target/mtx-verify/report.json`, and unless `--no-explain` a coding agent,
+read-only, explains the result: what it means, the counterexample walked
+through your code, and a fix it doesn't apply.
+
+A counterexample's concrete values (the state, the perp and the intents
+that broke the rule) are a separate step: `--values` replays it after
+every verdict is in, within `--values-timeout` minutes (30 by default).
+Extracting them can take far longer than finding the counterexample, and
+a verdict never waits for them.
+
+| Verdict | What it means |
+| --- | --- |
+| proved | Every check passed and both covers were reached: the step keeps the rules for every input in the domain. |
+| counterexample | Some input in the domain breaks a rule or panics. mtx replays it and prints the state, the perp and the intents that broke it. |
+| no answer | The solver timed out, ran out of memory or couldn't decide. Nothing is known either way. |
+| vacuous | A cover can't be reached: the assumptions rule out the steps the proof is about, so the passing checks say nothing. |
+
+A timeout is not safety. A proof can take an hour and well over 100 GB
+(`--timeout`, `--jobs`, `--memory`); one that didn't finish proved nothing.
+Kani doesn't run in CI for the same reason.
+
 A strategy may carry a model trained before the session, trees or a small
 neural network: [a strategy with a trained model](models.md) shows how.
 

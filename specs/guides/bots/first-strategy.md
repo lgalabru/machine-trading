@@ -43,6 +43,7 @@ Record a level from 0 to 5 for each skill using the learning method. Aim for
 | Observations versus intents | Unassessed | |
 | Dip entry and exit | Unassessed | |
 | Failure cases and grading | Unassessed | |
+| Verifying a rule, reading a counterexample | Unassessed | |
 
 ### Predict, test, explain
 
@@ -55,6 +56,7 @@ Pause before each debug step and write the expected observation, decision, and r
 - **It prints:** with `println!` or `log!`, into the session's log
 - **You watch it:** `mtx bot run --debug`, a block per step
 - **It trades:** by filling in the step's intents, which keep the position cap for it
+- **You verify it:** `mtx bot verify`, every market in a range, not only the ones you played
 :::
 
 ## 1. Set up
@@ -200,7 +202,7 @@ all once the mark is back:
 use mtx_kit::prelude::*;
 
 /// Buys a 1% dip below where the session started, sells the recovery.
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 struct BuyTheDip {
     /// The mark the session started at.
     start: Price,
@@ -342,6 +344,86 @@ limit, scores the whole grade 0. The intents keep the cap for you; the
 drawdown is the strategy's to watch (`now.drawdown_room()`). The [guide to
 writing a bot](writing-a-bot.md) covers those rules, the intents in full,
 and how to watch anything else on the chain.
+
+## 6. Verify it
+
+Grading plays a strategy on a few sessions. It can't tell you what the
+strategy does on the market nobody drew. `mtx bot verify` answers a
+different question: is there *any* market, within ranges you set, where
+one step of the strategy breaks a rule? It uses [Kani](https://model-checking.github.io/kani/),
+which checks every input at once rather than trying them one by one.
+
+**ELI5.** A test is "I tried it on these markets and it behaved". A
+verification is "I looked for a market where it misbehaves, and either
+found one, or there is none in the range".
+
+Set it up once:
+
+```sh
+mtx bot verify --init
+```
+
+It writes `src/proofs.rs`: one proof per rule, over any perp with prices up
+to a million ticks, a cap up to a million lots, any moment of a session of
+up to a thousand steps, and any state of your strategy. The rules start as
+sensible defaults:
+
+- never panic, and keep whatever `holds()` says must hold;
+- every price within 5% of the mark;
+- no new risk on the last step;
+- no new risk once the drawdown limit is used up.
+
+Then run it:
+
+```sh
+mtx bot verify --harness adds_no_risk_on_the_last_step
+```
+
+```
+adds_no_risk_on_the_last_step: counterexample in 17:34: rule: no new risk on the last step
+```
+
+Each proof ends in one of four verdicts:
+
+| Verdict | Means |
+| --- | --- |
+| **proved** | no market in the range breaks the rule |
+| **counterexample** | a market that breaks it exists; `--values` replays it for its numbers |
+| **no answer** | the proof ran out of time or memory: nothing is known, which is *not* a pass |
+| **vacuous** | the ranges rule out every step that does anything, so the proof says nothing |
+
+After the verdicts, a coding agent explains them: in one sentence, then
+simply, then walking the counterexample through your `step`, then exactly
+what was proven and what wasn't, and how to fix it (`--no-explain` skips
+it).
+
+Here the verdict is right: the dip buyer can open a position on the last
+step. If the mark is 1% under the start when the session's final step
+comes, `perp.flat() && perp.mark.below(self.start, pct(1))` is true and
+the strategy targets half the cap, with no time left to sell. `step` never
+looks at `now`, so it can't know it's the last step.
+
+:::check Predict before you fix
+Which one condition, added to the first `if`, removes the counterexample?
+Would you also change the second branch, and why?
+:::
+
+A fix: buy only when there is time to sell, and close on the last step.
+
+```rust
+if perp.flat() && !now.is_last() && perp.mark.below(self.start, pct(1)) {
+    intents.on(perp).target(perp.cap.half());
+} else if perp.long() && (perp.mark >= self.start || now.is_last()) {
+    intents.on(perp).target(Position::FLAT);
+}
+```
+
+Proofs take minutes to hours and a lot of memory: the band proof on this
+strategy needs about 180 GB. Run the proof you're working on with
+`--harness`, give a big machine the rest, and read a "no answer" as
+unknown, never as safe. A log line formats numbers, which is what a proof
+pays for most: `log!` compiles to nothing under Kani. [Verifying a
+strategy](writing-a-bot.md#verifying-a-strategy) covers the options.
 
 ## Final challenge
 
