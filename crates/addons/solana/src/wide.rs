@@ -19,11 +19,6 @@ use std::cmp::Ordering;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct U256([u64; 4]);
 
-// Each adapter uses a different subset; together they use all of it.
-#[cfg_attr(
-    not(all(feature = "orca-whirlpool-venue", feature = "raydium-clmm-venue")),
-    allow(dead_code)
-)]
 impl U256 {
     #[cfg(test)]
     pub const ZERO: Self = Self([0; 4]);
@@ -87,11 +82,14 @@ impl U256 {
 
     /// `self << bits`; bits shifted past the top are dropped, as the `uint`
     /// crate's `<<` drops them.
+    // A method, not `Shl`: the programs' math shifts by a checked count.
+    #[allow(clippy::should_implement_trait)]
     pub fn shl(self, bits: u32) -> Self {
         assert!(bits < 256, "shift of {bits} bits");
         Self(shl_words(&self.0, bits))
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn shr(self, bits: u32) -> Self {
         assert!(bits < 256, "shift of {bits} bits");
         Self(shr_words(&self.0, bits))
@@ -163,10 +161,6 @@ impl PartialOrd for U256 {
     }
 }
 
-#[cfg_attr(
-    not(all(feature = "orca-whirlpool-venue", feature = "raydium-clmm-venue")),
-    allow(dead_code)
-)]
 fn one_words<const N: usize>() -> [u64; N] {
     let mut one = [0u64; N];
     one[0] = 1;

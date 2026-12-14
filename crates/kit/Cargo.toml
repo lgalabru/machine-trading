@@ -18,6 +18,8 @@ default = ["phoenix"]
 # protocol adapters. Off, the kit is the strategy and the trading model,
 # which build for wasm32-wasip2 (with `component`).
 chain = [
+    "dep:mtx-kit-solana",
+    "mtx-kit-solana/chain",
     "dep:reqwest",
     "dep:tokio",
     "dep:solana-account",
@@ -79,7 +81,7 @@ openbook-v2-venue = ["spot-venue"]
 # What both spot venues share without the chain: named markets, token
 # program addresses and associated token accounts, and Token-2022 mint and
 # account decoding.
-spot-venue = ["dep:solana-pubkey", "solana-pubkey/curve25519", "dep:solana-instruction"]
+spot-venue = ["dep:mtx-kit-solana", "dep:solana-pubkey", "solana-pubkey/curve25519", "dep:solana-instruction"]
 # Orca Whirlpool concentrated-liquidity pools: pool, tick array (fixed
 # and dynamic) and oracle decoding, an exact-in and exact-out swap quote
 # that reproduces the program's integer math, and the `swap_v2`
@@ -122,7 +124,7 @@ pyth = ["chain"]
 # strategy crate can't reach past the sheet by accident.
 host-probe = []
 # The deterministic in-memory chain client, for tests in dependent crates.
-test-util = ["chain"]
+test-util = ["chain", "mtx-kit-solana/test-util"]
 # Small neural networks in a strategy: candle, re-exported as
 # `mtx_kit::candle` and `mtx_kit::candle_nn`, and `mtx_kit::nn`, which loads
 # weights embedded with `include_bytes!`. Builds for wasm32-wasip2 with
@@ -132,6 +134,7 @@ candle = ["mtx-kit-core/candle"]
 [dependencies]
 mtx-core = { path = "../core" }
 mtx-kit-core = { path = "../addons/kit" }
+mtx-kit-solana = { path = "../addons/solana", optional = true }
 async-trait = "0.1"
 base64 = "0.22"
 bs58 = "0.5"
@@ -172,6 +175,8 @@ bytemuck = { version = "1", optional = true }
 
 
 [dev-dependencies]
+# The in-memory chain client, for the protocols' tests.
+mtx-kit-solana = { path = "../addons/solana", features = ["test-util"] }
 # Property tests for the PropAMM router (src/protocols/propamm/tests.rs).
 proptest = "1"
 spl-associated-token-account-interface = "2"

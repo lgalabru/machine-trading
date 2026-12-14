@@ -80,19 +80,18 @@
 // The minimal kit: the strategy interface, the trading model, models and
 // proofs. Its modules and items are this crate's, at the same paths.
 pub use mtx_kit_core::*;
-
 #[cfg(feature = "chain")]
-pub mod chain;
+pub use mtx_kit_solana::chain;
 pub mod decide;
 /// The strategy interface ([`decide::Strategy`]), and how the hosts drive
 /// one through a session.
 pub use decide::{Driver, Strategy, step_offline};
 #[cfg(feature = "chain")]
-pub mod lending;
+pub use mtx_kit_solana::lending;
 #[cfg(any(feature = "chain", feature = "spot-venue"))]
 pub mod protocols;
 #[cfg(any(feature = "chain", feature = "spot-venue"))]
-pub mod token;
+pub use mtx_kit_solana::token;
 #[cfg(feature = "venue")]
 pub mod venue;
 
@@ -107,9 +106,9 @@ pub mod probe;
 #[cfg(feature = "phoenix")]
 pub mod run;
 #[cfg(feature = "phoenix")]
-mod trader;
+mod send;
 #[cfg(feature = "phoenix")]
-mod tx;
+mod trader;
 
 #[cfg(feature = "phoenix")]
 pub use bot::*;
@@ -137,6 +136,7 @@ pub use mtx_kit_core as __core;
 
 #[cfg(feature = "phoenix")]
 mod bot {
+    pub use mtx_kit_solana::tx::{rpc_client, rpc_client_with_timeout};
     pub use solana_keypair::Keypair;
     pub use solana_rpc_client::rpc_client::RpcClient;
     pub use solana_signer::Signer;
@@ -155,8 +155,8 @@ mod bot {
             phoenix_rise,
         },
         run::run,
+        send::send,
         trader::{Sent, Top, Trader},
-        tx::{rpc_client, rpc_client_with_timeout, send},
     };
     #[cfg(feature = "host-probe")]
     pub use crate::{probe::HostProbe, run::run_probe};

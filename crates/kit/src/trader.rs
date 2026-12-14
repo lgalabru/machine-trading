@@ -96,7 +96,7 @@ impl Trader {
         self.inner = self.inner.with_chain(std::sync::Arc::new(
             crate::chain::RpcChainClient::with_timeout(&self.env.rpc_url, timeout),
         ));
-        self.rpc = crate::tx::rpc_client_with_timeout(&self.env.rpc_url, timeout);
+        self.rpc = mtx_kit_solana::tx::rpc_client_with_timeout(&self.env.rpc_url, timeout);
         self
     }
 

@@ -83,8 +83,8 @@ pub enum ChainError {
     Plan(#[from] PlanError),
 }
 
-impl From<crate::protocols::DecodeError> for ChainError {
-    fn from(err: crate::protocols::DecodeError) -> Self {
+impl From<crate::DecodeError> for ChainError {
+    fn from(err: crate::DecodeError) -> Self {
         Self::Decode {
             what: err.what,
             detail: err.detail,

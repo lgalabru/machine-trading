@@ -16,7 +16,7 @@
 
 use solana_pubkey::Pubkey;
 
-use crate::protocols::DecodeError;
+use crate::DecodeError;
 
 /// The SPL Token program.
 pub const TOKEN_PROGRAM_ID: Pubkey =

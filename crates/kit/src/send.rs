@@ -1,4 +1,7 @@
-use solana_commitment_config::CommitmentConfig;
+//! A blocking send for the bot plumbing: it reports the bot's own
+//! [`Error`], so it lives beside it, with Phoenix's compute limit. The
+//! blocking RPC clients are the chain layer's (`mtx_kit_solana::tx`).
+
 use solana_keypair::Keypair;
 use solana_rpc_client::rpc_client::RpcClient;
 use solana_signer::Signer;
@@ -10,19 +13,6 @@ use crate::{
     chain::{InstructionGroup, TransactionPlan},
     protocols::phoenix::eternal::COMPUTE_UNIT_LIMIT,
 };
-
-/// An RPC client that waits for `confirmed`, not the default `finalized`,
-/// which on a surfnet costs ~8s per transaction.
-pub fn rpc_client(url: impl Into<String>) -> RpcClient {
-    RpcClient::new_with_commitment(url.into(), CommitmentConfig::confirmed())
-}
-
-/// [`rpc_client`] whose requests may take up to `timeout` (the default is
-/// 30 s): for a caller that would rather wait out a starved server than
-/// treat a slow answer as a failure.
-pub fn rpc_client_with_timeout(url: impl Into<String>, timeout: std::time::Duration) -> RpcClient {
-    RpcClient::new_with_timeout_and_commitment(url.into(), timeout, CommitmentConfig::confirmed())
-}
 
 /// Sign, simulate, send and confirm `instructions` with a raised compute
 /// limit, on the blocking RPC client.
