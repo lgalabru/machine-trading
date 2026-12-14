@@ -2835,7 +2835,7 @@ mod tests {
         );
         assert_eq!(
             offered(&["bot"]),
-            ["check", "new", "pack", "practice", "run"]
+            ["check", "new", "pack", "practice", "run", "verify"]
         );
         assert_eq!(offered(&["scenario"]), ["check", "new", "play"]);
         assert!(!grade_takes("draw"));
