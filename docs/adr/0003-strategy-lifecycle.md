@@ -157,20 +157,32 @@ Phoenix's needs a host adapter that fills the same `Perp`.
 
 ## Component interface compatibility
 
-The current world is `mtx:strategy@0.5.0`. It adds pending intents to the
-market (`market.pending`, the intents that woke a live step, see *Pending
-intents*) and `trigger.predicted`, so a component can tell a trigger quoted
+The current world is `mtx:strategy@0.6.0`. It adds one import, `accounts`:
+up to 100 accounts from one bank at `processed`, as bytes (owner and data)
+rather than `getMultipleAccounts` JSON with base64, each with the bank the
+component last read it at, so a host that knows an account wasn't written
+since may answer it `unchanged` (see *Pool reads*). Each call counts against
+the step's `rpc` calls. The kit's watches read through it, and keep the
+accounts they read (at most 1,024, 64 MiB) to resolve `unchanged`; strategy
+code doesn't change. A host whose source is JSON (the grader's surfnet)
+answers every account whole through the same `getMultipleAccounts`.
+
+0.5.0 added pending intents to the market (`market.pending`, the intents
+that woke a live step, see *Pending intents*) and `trigger.predicted`, so a
+component can tell a trigger quoted
 from a transaction not yet executed from an observed one. A host fills both
 only for a strategy that opted in (`pending` in its `add`, or
 `predict_from_deshred` on a pool desk); every other step has none. 0.4.0's
 cycle intent names a bounded, immutable host quote digest; it cannot carry
 arbitrary instructions or override transaction options. Hosts retain the
-`0.4.0`, `0.3.0`, `0.2.0` and `0.1.0` worlds and select the newest matching
-interface before running component code; an older world gets neither pending
+`0.5.0`, `0.4.0`, `0.3.0`, `0.2.0` and `0.1.0` worlds and select the newest
+matching interface before running component code. 0.6.0 adds an import and
+no type, so a 0.5.0 component also fits its world: one that doesn't import
+`accounts` is hosted as 0.5.0. A world before 0.5.0 gets neither pending
 field. Older worlds never receive a cycle as a different order kind.
 Unsupported seats refuse the action. The public WIT probe exercises the cycle
-through the actual component boundary, and frozen 0.3.0 and 0.4.0 starters
-(`crates/runtime/tests/fixtures`) play a woken, predicted step through the
+through the actual component boundary, and frozen 0.3.0, 0.4.0 and 0.5.0
+starters (`crates/runtime/tests/fixtures`) play a woken, predicted step through the
 current host.
 
 ## Evaluation and promotion
@@ -942,6 +954,18 @@ the node's snapshot is taken whole, so an answer never mixes two banks, and
 what it returned is kept and watched for the next step. The answer has the
 node's shape and slot, behind the same floor, so a strategy can't tell the
 two apart. Other reads pass to the node as before.
+
+That JSON costs more than the read: 28 cached pool accounts (about 330 KiB as
+JSON) took 0.28 ms a step to encode, parse and decode back to bytes. A 0.6.0
+component's watches read through `accounts` instead (`Reads::accounts`,
+which `ChainReads` answers from `CachedReads::written_snapshot`): the bytes
+cross as they are, 12 µs a step for the same 28 accounts on a first read. The
+cache knows the slot of each account's latest write, so an account the
+component last read at a bank no older than that write, and no newer than
+the answer's, is answered `unchanged` and not copied: 1.2 µs a step when none
+moved. Only the cache's answer says `unchanged`; the node's snapshot doesn't
+say when an account was written, so every account it answers is whole.
+`FreshComponentReads` puts the same floor on `accounts` as on the JSON reads.
 
 A strategy sees the slot each feed was read at in its `Reading` (the oldest
 bank any of the feed's reads answered from) and can refuse to decide on a bank

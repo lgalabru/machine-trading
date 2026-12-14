@@ -31,7 +31,7 @@ use solana_pubkey::Pubkey;
 use solana_rpc_client_api::filter::RpcFilterType;
 use solana_transaction::{Hash, Signature, versioned::VersionedTransaction};
 
-use super::feed::{AccountCache, FeedProgress, Watch};
+use super::feed::{AccountCache, CachedAccount, FeedProgress, Watch};
 
 /// Accounts this client added to the watch set at most: a desk's watched
 /// tokens (256 of up to 6 pools) each need a few more accounts than their
@@ -41,9 +41,11 @@ use super::feed::{AccountCache, FeedProgress, Watch};
 pub const ADOPTED_MAX: usize = 4_096;
 
 /// What the cache says of one account at the processed slot.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 enum Lookup {
-    Held(Account),
+    /// Its latest write, at or before the processed slot, its bytes shared
+    /// with the cache.
+    Held(CachedAccount),
     /// Known not to exist: closed, or answered absent and watched since.
     Absent,
     /// Not held, not watched, or written past the processed slot.
@@ -51,14 +53,45 @@ enum Lookup {
 }
 
 impl Lookup {
-    /// The account as a read answers it. Only for a known lookup.
+    fn is_known(&self) -> bool {
+        !matches!(self, Lookup::Unknown)
+    }
+
+    /// The account as a read answers it, its bytes copied. Only for a known
+    /// lookup.
     fn known(self) -> Option<Account> {
         match self {
-            Lookup::Held(account) => Some(account),
+            Lookup::Held(held) => Some(Account {
+                lamports: held.lamports,
+                data: held.data.as_ref().clone(),
+                owner: Pubkey::new_from_array(held.owner),
+                executable: false,
+                rent_epoch: u64::MAX,
+            }),
             Lookup::Absent => None,
             Lookup::Unknown => unreachable!("an unknown account is read through, not answered"),
         }
     }
+}
+
+/// An account of a [`WrittenSnapshot`], its bytes shared with the cache
+/// when the cache answered.
+#[derive(Debug, Clone)]
+pub struct WrittenAccount {
+    pub owner: Pubkey,
+    pub data: Arc<Vec<u8>>,
+}
+
+/// A snapshot of one bank, as [`ChainClient::account_snapshot`] answers it,
+/// and, when the cache answered it, the slot of each account's latest write:
+/// what tells a reader that an account it read before is unchanged.
+#[derive(Debug)]
+pub struct WrittenSnapshot {
+    pub slot: u64,
+    pub accounts: Vec<Option<WrittenAccount>>,
+    /// One a key when the cache answered (0 for an absent account), none
+    /// when the node did: the node doesn't say when an account was written.
+    pub written_slots: Option<Vec<u64>>,
 }
 
 /// A [`ChainClient`] that reads accounts from the runtime's cache and
@@ -130,13 +163,7 @@ impl CachedReads {
                 // No lamports: closed, or adopted as absent. The account is
                 // watched, so its creation would have been written since.
                 Some(held) if held.lamports == 0 => Lookup::Absent,
-                Some(held) => Lookup::Held(Account {
-                    lamports: held.lamports,
-                    data: held.data.as_ref().clone(),
-                    owner: Pubkey::new_from_array(held.owner),
-                    executable: false,
-                    rent_epoch: u64::MAX,
-                }),
+                Some(held) => Lookup::Held(held),
                 None => Lookup::Unknown,
             })
             .collect();
@@ -186,7 +213,7 @@ impl CachedReads {
     async fn read(&self, keys: &[Pubkey]) -> Result<Vec<Option<Account>>, ChainError> {
         let (lookups, newest) = self.cached(keys);
         let missing: Vec<usize> = (0..keys.len())
-            .filter(|i| lookups[*i] == Lookup::Unknown)
+            .filter(|i| !lookups[*i].is_known())
             .collect();
         // An unknown account's place is filled by the read through below.
         let mut accounts: Vec<Option<Account>> = lookups
@@ -214,6 +241,79 @@ impl CachedReads {
         self.fresh.observed(newest.max(snapshot.slot));
         Ok(accounts)
     }
+
+    /// [`ChainClient::account_snapshot`], with the slot of each account's
+    /// latest write when the cache answers: one bank either way, the
+    /// cache's when it holds every account, else the node's, whole. The
+    /// cache's bytes are shared, not copied.
+    pub async fn written_snapshot(&self, keys: &[Pubkey]) -> Result<WrittenSnapshot, ChainError> {
+        if let Some((processed, lookups)) = self.cached_snapshot(keys) {
+            let mut accounts = Vec::with_capacity(keys.len());
+            let mut written_slots = Vec::with_capacity(keys.len());
+            for lookup in lookups {
+                let (account, written_slot) = match lookup {
+                    Lookup::Held(held) => {
+                        assert!(held.slot <= processed, "a held write is processed");
+                        let owner = Pubkey::new_from_array(held.owner);
+                        (
+                            Some(WrittenAccount {
+                                owner,
+                                data: held.data,
+                            }),
+                            held.slot,
+                        )
+                    }
+                    Lookup::Absent => (None, 0),
+                    Lookup::Unknown => unreachable!("a cached snapshot knows every account"),
+                };
+                accounts.push(account);
+                written_slots.push(written_slot);
+            }
+            return Ok(WrittenSnapshot {
+                slot: processed,
+                accounts,
+                written_slots: Some(written_slots),
+            });
+        }
+        let snapshot = self.snapshot_through(keys).await?;
+        let accounts = snapshot
+            .accounts
+            .into_iter()
+            .map(|account| {
+                account.map(|account| WrittenAccount {
+                    owner: account.owner,
+                    data: Arc::new(account.data),
+                })
+            })
+            .collect();
+        Ok(WrittenSnapshot {
+            slot: snapshot.slot,
+            accounts,
+            written_slots: None,
+        })
+    }
+
+    /// `keys` from the cache at the processed slot, if it holds them all:
+    /// one bank's state. The floor is raised to it.
+    fn cached_snapshot(&self, keys: &[Pubkey]) -> Option<(u64, Vec<Lookup>)> {
+        let (lookups, processed) = self.cached(keys);
+        if processed == 0 || !lookups.iter().all(Lookup::is_known) {
+            return None;
+        }
+        assert_eq!(lookups.len(), keys.len(), "one answer a key");
+        self.fresh.observed(processed);
+        Some((processed, lookups))
+    }
+
+    /// The node's snapshot of `keys`, whole; what it answered is kept and
+    /// watched, and the floor raised to its bank.
+    async fn snapshot_through(&self, keys: &[Pubkey]) -> Result<AccountSnapshot, ChainError> {
+        let snapshot = self.inner.account_snapshot(keys).await?;
+        assert_eq!(snapshot.accounts.len(), keys.len(), "one answer a key");
+        self.adopt(keys, &snapshot);
+        self.fresh.observed(snapshot.slot);
+        Ok(snapshot)
+    }
 }
 
 #[async_trait]
@@ -235,21 +335,13 @@ impl ChainClient for CachedReads {
     /// Otherwise the node's snapshot, whole, so the answer is never two
     /// banks mixed; what it answered is kept and watched.
     async fn account_snapshot(&self, keys: &[Pubkey]) -> Result<AccountSnapshot, ChainError> {
-        let (lookups, processed) = self.cached(keys);
-        if processed > 0 && lookups.iter().all(|lookup| *lookup != Lookup::Unknown) {
-            self.fresh.observed(processed);
-            let accounts: Vec<Option<Account>> = lookups.into_iter().map(Lookup::known).collect();
-            assert_eq!(accounts.len(), keys.len(), "one answer a key");
+        if let Some((processed, lookups)) = self.cached_snapshot(keys) {
             return Ok(AccountSnapshot {
                 slot: processed,
-                accounts,
+                accounts: lookups.into_iter().map(Lookup::known).collect(),
             });
         }
-        let snapshot = self.inner.account_snapshot(keys).await?;
-        assert_eq!(snapshot.accounts.len(), keys.len(), "one answer a key");
-        self.adopt(keys, &snapshot);
-        self.fresh.observed(snapshot.slot);
-        Ok(snapshot)
+        self.snapshot_through(keys).await
     }
 
     async fn get_program_accounts(
@@ -427,17 +519,9 @@ mod tests {
     }
 
     /// A step's pool reads: 4 pools, their configs and 6 tick arrays each
-    /// (28 accounts, ~10 KiB of tick array each), answered as a strategy
-    /// asks them, from the cache. Run with `cargo test --release -p
-    /// mtx-runtime --features live --lib component_snapshot_cost --
-    /// --ignored --nocapture`.
-    #[tokio::test]
-    #[ignore = "a benchmark: run it in release"]
-    async fn component_snapshot_cost() {
-        use base64::Engine as _;
-
-        use crate::host::Reads as _;
-        const ROUNDS: u32 = 2_000;
+    /// (28 accounts, ~10 KiB of tick array each), all in the cache at slot
+    /// 100, and the reads a component's watch goes through.
+    fn step_reads() -> (super::super::chain_reads::ChainReads, Vec<Pubkey>) {
         let f = fixture();
         f.receiver.slot_processed(100);
         let keys: Vec<Pubkey> = (0..28).map(|_| Pubkey::new_unique()).collect();
@@ -445,7 +529,8 @@ mod tests {
             f.watch.add(key.to_bytes()).unwrap();
             let bytes = if i % 7 == 0 { 1_544 } else { 10_136 };
             f.cache.lock().unwrap().apply(mtx_core::feed::AccountWrite {
-                slot: 100,
+                // Written before the bank the next step read at: unchanged then.
+                slot: 99,
                 address: key.to_bytes(),
                 owner: [7; 32],
                 lamports: 1,
@@ -453,11 +538,25 @@ mod tests {
                 write_version: 1,
             });
         }
-        let reads = Arc::new(f.reads);
-        let mut adapter = super::super::chain_reads::ChainReads {
-            chain: reads,
+        let reads = super::super::chain_reads::ChainReads {
+            chain: Arc::new(f.reads),
             fallback: crate::live::bot::LiveReads::boxed("http://127.0.0.1:1", None, false),
         };
+        (reads, keys)
+    }
+
+    /// [`step_reads`] answered as a 0.5.0 component asks them, as JSON,
+    /// from the cache. Run with `cargo test --release -p mtx-runtime
+    /// --features live --lib component_snapshot_cost -- --ignored
+    /// --nocapture`.
+    #[tokio::test]
+    #[ignore = "a benchmark: run it in release"]
+    async fn component_snapshot_cost() {
+        use base64::Engine as _;
+
+        use crate::host::Reads as _;
+        const ROUNDS: u32 = 2_000;
+        let (mut adapter, keys) = step_reads();
         let names: Vec<String> = keys.iter().map(Pubkey::to_string).collect();
         let params = serde_json::json!([names, {"encoding": "base64", "commitment": "processed"}]);
         let started = std::time::Instant::now();
@@ -485,6 +584,37 @@ mod tests {
             bytes / 1024,
             started.elapsed() / ROUNDS
         );
+    }
+
+    /// [`step_reads`] answered as a 0.6.0 component asks them, as bytes:
+    /// a first step that never read them (every account whole, copied
+    /// once more as it crosses into the component), and a step that read
+    /// them at the bank before (every account unchanged). Run as
+    /// [`component_snapshot_cost`].
+    #[tokio::test]
+    #[ignore = "a benchmark: run it in release"]
+    async fn component_binary_snapshot_cost() {
+        use crate::host::Reads as _;
+        const ROUNDS: u32 = 2_000;
+        let (mut adapter, keys) = step_reads();
+        for (step, read_at_slot) in [("first", 0_u64), ("next", 100)] {
+            let read_at = vec![read_at_slot; keys.len()];
+            let started = std::time::Instant::now();
+            for _ in 0..ROUNDS {
+                let reads = adapter.accounts(&keys, &read_at, 0).await.unwrap();
+                reads.check(&read_at).unwrap();
+                for read in &reads.accounts {
+                    if let mtx_kit::AccountRead::Changed { data, .. } = read {
+                        // Lowered into the component's memory: a copy.
+                        std::hint::black_box(data.clone());
+                    }
+                }
+            }
+            println!(
+                "28 accounts as bytes, {step} step: {:?} a step, cache to the component",
+                started.elapsed() / ROUNDS
+            );
+        }
     }
 
     #[tokio::test]

@@ -9,15 +9,27 @@
 //! cache when it holds every account asked, one bank's state, and the node
 //! otherwise. The answer has the node's shape, so a strategy can't tell the
 //! two apart, and needn't. Every other method passes to `fallback`.
+//!
+//! A component on `mtx:strategy@0.6.0` reads them through `accounts`
+//! instead, as bytes: no JSON, no base64. An account the cache answers and
+//! hasn't seen written since the bank the component last read it at is
+//! answered `unchanged`, and not copied at all.
 
 use std::sync::Arc;
 
 use base64::Engine as _;
-use mtx_kit::chain::{ChainClient, client::SNAPSHOT_ACCOUNTS_MAX};
+use mtx_kit::{
+    AccountRead, AccountReads,
+    chain::{ChainClient, client::SNAPSHOT_ACCOUNTS_MAX},
+};
 use solana_account::Account;
 use solana_pubkey::Pubkey;
 
+use super::cached_reads::{CachedReads, WrittenSnapshot};
 use crate::host::Reads;
+
+// The kit bounds a strategy's account read by the chain client's own limit.
+const _: () = assert!(mtx_kit::ACCOUNT_READS_MAX == SNAPSHOT_ACCOUNTS_MAX);
 
 /// The error text a node gives a read below its `minContextSlot`: the
 /// floor's retry ([`super::pooldesk::FreshComponentReads`]) waits on it.
@@ -25,7 +37,7 @@ pub const BELOW_MIN_CONTEXT_SLOT: &str = "Minimum context slot has not been reac
 
 /// Answers account snapshots from `chain`, the rest from `fallback`.
 pub struct ChainReads {
-    pub chain: Arc<dyn ChainClient>,
+    pub chain: Arc<CachedReads>,
     pub fallback: Box<dyn Reads>,
 }
 
@@ -54,6 +66,79 @@ impl Reads for ChainReads {
         }
         Ok(answer(snapshot.slot, &snapshot.accounts))
     }
+
+    async fn accounts(
+        &mut self,
+        keys: &[Pubkey],
+        read_at: &[u64],
+        min_context_slot: u64,
+    ) -> Result<AccountReads, String> {
+        assert_eq!(keys.len(), read_at.len(), "one read slot a key");
+        let snapshot = self
+            .chain
+            .written_snapshot(keys)
+            .await
+            .map_err(|error| error.to_string())?;
+        assert_eq!(snapshot.accounts.len(), keys.len(), "one answer a key");
+        if snapshot.slot < min_context_slot {
+            return Err(BELOW_MIN_CONTEXT_SLOT.into());
+        }
+        Ok(account_reads(snapshot, read_at))
+    }
+}
+
+/// `snapshot` as a reader who last read each account at `read_at` sees it:
+/// unchanged where the cache says so, every other account whole.
+fn account_reads(snapshot: WrittenSnapshot, read_at: &[u64]) -> AccountReads {
+    assert_eq!(
+        snapshot.accounts.len(),
+        read_at.len(),
+        "one read slot a key"
+    );
+    let written_slots = snapshot.written_slots.as_deref();
+    let accounts = snapshot
+        .accounts
+        .into_iter()
+        .enumerate()
+        .map(|(at, account)| match account {
+            None => AccountRead::Absent,
+            Some(account) => {
+                let written_slot = written_slots.map(|slots| slots[at]);
+                if is_unchanged(written_slot, read_at[at], snapshot.slot) {
+                    AccountRead::Unchanged
+                } else {
+                    AccountRead::Changed {
+                        owner: account.owner.to_bytes(),
+                        // The cache's bytes are copied; the node's moved.
+                        data: Arc::unwrap_or_clone(account.data),
+                    }
+                }
+            }
+        })
+        .collect();
+    AccountReads {
+        slot: snapshot.slot,
+        accounts,
+    }
+}
+
+/// Whether an account last written at `written_slot` (none: the node
+/// answered, which doesn't say) is unchanged for a reader who read it at
+/// `read_at_slot` (0: never), at the bank of `bank_slot`. A reader's bank
+/// past this one is one this answer can't speak for. A write in the very
+/// slot the reader read at counts as a change: the reader's copy may have
+/// been the node's answer for another fork's block of that slot, which the
+/// feed's write then replaced. Sending it once more is cheap; a wrong
+/// `unchanged` would price a pool on bytes the bank doesn't hold.
+fn is_unchanged(written_slot: Option<u64>, read_at_slot: u64, bank_slot: u64) -> bool {
+    let Some(written_slot) = written_slot else {
+        return false;
+    };
+    if read_at_slot == 0 || read_at_slot > bank_slot {
+        return false;
+    }
+    assert!(written_slot <= bank_slot, "a bank holds no later write");
+    written_slot < read_at_slot
 }
 
 /// A `getMultipleAccounts` this module answers: base64 at `processed`,
@@ -120,6 +205,7 @@ mod tests {
     use mtx_kit::chain::mock::MockChainClient;
 
     use super::*;
+    use crate::live::feed::{AccountCache, FeedReceiver, Watch, channel};
 
     struct Refuses;
 
@@ -134,11 +220,135 @@ mod tests {
         }
     }
 
-    fn reads(chain: Arc<MockChainClient>) -> ChainReads {
-        ChainReads {
-            chain,
-            fallback: Box::new(Refuses),
+    /// Reads over the plugin's cache, read through to `node`.
+    struct Fixture {
+        reads: ChainReads,
+        cache: Arc<std::sync::Mutex<AccountCache>>,
+        watch: Arc<Watch>,
+        receiver: FeedReceiver,
+    }
+
+    fn fixture(node: Arc<MockChainClient>) -> Fixture {
+        let watch = Arc::new(Watch::new([]));
+        let (_sender, receiver) = channel(watch.clone());
+        let cache = Arc::new(std::sync::Mutex::new(AccountCache::default()));
+        let chain = CachedReads::new(
+            cache.clone(),
+            watch.clone(),
+            receiver.progress(),
+            node,
+            mtx_kit::chain::FreshReads::new(),
+        );
+        Fixture {
+            reads: ChainReads {
+                chain: Arc::new(chain),
+                fallback: Box::new(Refuses),
+            },
+            cache,
+            watch,
+            receiver,
         }
+    }
+
+    fn reads(node: Arc<MockChainClient>) -> ChainReads {
+        fixture(node).reads
+    }
+
+    /// A watched account the feed wrote at `slot`: `lamports` 0 is closed.
+    fn written(f: &Fixture, key: Pubkey, slot: u64, lamports: u64, byte: u8) {
+        f.watch.add(key.to_bytes()).unwrap();
+        f.cache.lock().unwrap().apply(mtx_core::feed::AccountWrite {
+            slot,
+            address: key.to_bytes(),
+            owner: [7; 32],
+            lamports,
+            data: vec![byte; 4],
+            write_version: 1,
+        });
+    }
+
+    fn changed(byte: u8) -> AccountRead {
+        AccountRead::Changed {
+            owner: [7; 32],
+            data: vec![byte; 4],
+        }
+    }
+
+    #[tokio::test]
+    async fn the_cache_answers_unchanged_only_what_wasnt_written_since_the_read() {
+        let mut f = fixture(Arc::new(MockChainClient::new()));
+        let (held, older, closed) = (
+            Pubkey::new_unique(),
+            Pubkey::new_unique(),
+            Pubkey::new_unique(),
+        );
+        f.receiver.slot_processed(100);
+        written(&f, held, 100, 5, 1);
+        written(&f, older, 90, 5, 2);
+        written(&f, closed, 95, 0, 3);
+        let keys = [held, older, closed];
+        let answer = f.reads.accounts(&keys, &[100, 0, 99], 0).await.unwrap();
+        assert_eq!(answer.slot, 100);
+        assert_eq!(
+            answer.accounts,
+            [changed(1), changed(2), AccountRead::Absent],
+            "written in the slot read: whole; never read: whole; closed: absent"
+        );
+        written(&f, held, 101, 5, 4);
+        f.receiver.slot_processed(101);
+        let answer = f.reads.accounts(&keys, &[100, 100, 100], 0).await.unwrap();
+        assert_eq!(
+            answer.accounts,
+            [changed(4), AccountRead::Unchanged, AccountRead::Absent]
+        );
+        // A read said to be from a bank past this one: whole.
+        let answer = f.reads.accounts(&[older], &[102], 0).await.unwrap();
+        assert_eq!(answer.accounts, [changed(2)]);
+        assert!(answer.check(&[102]).is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_node_s_snapshot_is_never_answered_unchanged() {
+        let node = Arc::new(MockChainClient::new());
+        let (held, unknown) = (Pubkey::new_unique(), Pubkey::new_unique());
+        let account = Account {
+            lamports: 1,
+            data: vec![9; 4],
+            owner: Pubkey::new_from_array([7; 32]),
+            executable: false,
+            rent_epoch: u64::MAX,
+        };
+        node.set_account(held, account.clone())
+            .set_account(unknown, account)
+            .set_slot(103);
+        let mut f = fixture(node);
+        f.receiver.slot_processed(100);
+        written(&f, held, 90, 5, 1);
+        // One account the cache doesn't hold: the node's bank, whole, even
+        // for the one the cache would call unchanged.
+        let answer = f
+            .reads
+            .accounts(&[held, unknown], &[100, 100], 0)
+            .await
+            .unwrap();
+        assert_eq!(answer.slot, 103);
+        assert_eq!(answer.accounts, [changed(9), changed(9)]);
+        let floor = f.reads.accounts(&[held, unknown], &[0, 0], 104).await;
+        assert_eq!(floor.unwrap_err(), BELOW_MIN_CONTEXT_SLOT);
+    }
+
+    #[test]
+    fn unchanged_needs_the_cache_a_read_and_no_later_write() {
+        assert!(is_unchanged(Some(90), 100, 100));
+        assert!(
+            !is_unchanged(Some(100), 100, 105),
+            "written in the slot read"
+        );
+        assert!(is_unchanged(Some(99), 100, 105));
+        assert!(!is_unchanged(None, 100, 100), "the node doesn't say");
+        assert!(!is_unchanged(Some(90), 0, 100), "never read");
+        assert!(!is_unchanged(Some(101), 100, 101), "written since");
+        assert!(!is_unchanged(Some(90), 101, 100), "read past this bank");
     }
 
     fn params(keys: &[Pubkey], config: serde_json::Value) -> serde_json::Value {

@@ -33,7 +33,11 @@
 /// trigger was predicted from one rather than observed
 /// (`trigger.predicted`). A host fills them only for a strategy that opted
 /// in; every other step has none.
-package mtx:strategy@0.5.0;
+///
+/// 0.6.0 keeps 0.5.0's fields and meanings, and adds `accounts`: account
+/// reads as bytes rather than JSON and base64, where an account the caller
+/// already holds and nobody wrote since may be answered `unchanged`.
+package mtx:strategy@0.6.0;
 
 interface types {
   /// The session, as `start` sees it.
@@ -801,16 +805,51 @@ interface types {
     /// they created are called.
     fresh-signers: list<string>,
   }
+
+  /// An account as `accounts` reads it.
+  record account {
+    /// The program that owns it: 32 bytes.
+    owner: list<u8>,
+    /// Its data, raw.
+    data: list<u8>,
+  }
+
+  /// What `accounts` answers for one address.
+  variant account-read {
+    /// No account lives there.
+    absent,
+    /// Not written since the bank the caller said it read it at: it is
+    /// what the caller already holds.
+    unchanged,
+    /// The account as it stands at the snapshot's bank.
+    changed(account),
+  }
+
+  /// Accounts all read from one bank, in the order asked.
+  record account-snapshot {
+    /// The bank's slot.
+    slot: u64,
+    accounts: list<account-read>,
+  }
 }
 
 world strategy {
-  use types.{session, market, intent, raw-transaction, raw-receipt};
+  use types.{session, market, intent, raw-transaction, raw-receipt, account-snapshot};
 
   /// A line in the strategy's log.
   import log: func(line: string);
   /// A read-only JSON-RPC call against the session's chain, answered by the
   /// grader before it returns: `params` and the result are JSON.
   import rpc: func(method: string, params: string) -> result<string, string>;
+  /// The accounts at `addresses` (32 bytes each; 1 to 100 of them), all
+  /// from one bank at `processed`, in order: what `getMultipleAccounts`
+  /// reads, without JSON. `read-at` has one slot per address: the bank the
+  /// caller last read it at, or 0 if it never did. An account not written
+  /// since that bank may be answered `unchanged`; a host that can't tell
+  /// answers it `changed`. Each call counts as an `rpc` call. Lists of
+  /// unequal length, an address that isn't 32 bytes, or more than 100 are
+  /// refused.
+  import accounts: func(addresses: list<list<u8>>, read-at: list<u64>) -> result<account-snapshot, string>;
   /// A transaction the grader makes its fresh signers for, simulates
   /// against the paused chain, signs with the bot's key and the fresh
   /// signers, and sends after the step's sheet, in the order sent.
