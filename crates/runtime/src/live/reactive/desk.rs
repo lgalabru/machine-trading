@@ -268,6 +268,12 @@ fn kind_of(transaction: &DeshredTransaction) -> super::reliability::Kind {
 /// Each desk's name for its outcome asks ([`super::outcomes::Asker`]).
 static ASKERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
+/// A new desk's compute budgets, under an asker of their own.
+pub fn cycle_compute() -> Arc<super::compute::CycleCompute> {
+    let asker = ASKERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Arc::new(super::compute::CycleCompute::new(asker))
+}
+
 /// What the desk of one strategy needs.
 pub struct Config {
     pub name: String,
@@ -302,6 +308,9 @@ pub struct Config {
     /// The risk authority `sends` admits through: told each cycle's swaps
     /// before it is sent, so its execution record says what it was for.
     pub risk: Arc<std::sync::Mutex<super::super::risk::Authority>>,
+    /// What its cycles used, per route, which sizes the compute they ask
+    /// for ([`super::compute`]).
+    pub compute: Arc<super::compute::CycleCompute>,
 }
 
 /// The desk running for each strategy, by name: a strategy started again
@@ -620,6 +629,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
                 kinds, awaited, outcomes_landed = tally.landed, outcomes_reverted = tally.reverted,
                 no_cycle = tally.no_cycle, under_floor = tally.under_floor, refused = tally.refused,
                 sent = tally.sent, not_sent = tally.not_sent, reasons = ?tally.reasons,
+                compute_routes = config.compute.sizes().0, compute_awaited = config.compute.sizes().1,
                 "reactive desk minute");
             tally = Tally::default();
             tallied_at = Instant::now();
@@ -627,10 +637,25 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
         if arrived.is_err() && cursor.is_some() {
             continue;
         }
-        let outcomes = config.watch.outcomes.take(asker);
+        let outcomes: Vec<(super::outcomes::Signature, bool)> = config
+            .watch
+            .outcomes
+            .take(asker)
+            .iter()
+            .map(|outcome| (outcome.signature, outcome.succeeded))
+            .collect();
         tally.landed += outcomes.iter().filter(|(_, landed)| *landed).count() as u64;
         tally.reverted += outcomes.iter().filter(|(_, landed)| !*landed).count() as u64;
         for signature in reliability.absorb(&outcomes, Instant::now()) {
+            config.watch.outcomes.forget(&signature);
+        }
+        // What our own cycles used teaches their routes' compute limits.
+        for outcome in config.watch.outcomes.take(config.compute.asker) {
+            config
+                .compute
+                .ran(&outcome.signature, outcome.succeeded, outcome.compute_units);
+        }
+        for signature in config.compute.expire(Instant::now()) {
             config.watch.outcomes.forget(&signature);
         }
         let (read, next) = config.watch.deshreds.since(cursor);
@@ -1865,6 +1890,8 @@ async fn send(
                 config.spec.blockhash,
             )
         });
+    let route =
+        super::compute::Route::of(decision.swaps.iter().map(|planned| planned.pool.program));
     let plan = transaction(
         decision,
         &config.keypair,
@@ -1872,16 +1899,34 @@ async fn send(
         blockhash,
         config.lookup_tables.clone(),
         Duration::from_millis(config.policy.quote_age_ms_max),
-        config
-            .spec
-            .compute_budget_bps
-            .unwrap_or(mtx_core::reactive::BPS),
+        (
+            config
+                .spec
+                .compute_budget_bps
+                .unwrap_or(mtx_core::reactive::BPS),
+            |budget| route.map_or(budget, |route| config.compute.limit(route, budget)),
+        ),
     )?;
     timeline.built = Some(Instant::now());
     stage_legs(config, decision, &plan)?;
-    crate::venue::send_plan(config.sends.as_ref(), &config.keypair, &plan)
-        .await
-        .map(|signature| signature.to_string())
+    let signature = crate::venue::send_plan(config.sends.as_ref(), &config.keypair, &plan).await?;
+    if let Some(route) = route {
+        learn_from(config, *signature.as_array(), route);
+    }
+    Ok(signature.to_string())
+}
+
+/// Ask the host how the cycle sent as `signature` runs, so what it used
+/// teaches `route`'s compute limit; and stop asking about cycles that can
+/// no longer land.
+fn learn_from(config: &Config, signature: super::compute::Signature, route: super::compute::Route) {
+    if !config.watch.outcomes.ask(config.compute.asker, signature) {
+        // The host's asks are full: this cycle teaches nothing.
+        return;
+    }
+    for forgotten in config.compute.sent(signature, route, Instant::now()) {
+        config.watch.outcomes.forget(&forgotten);
+    }
 }
 
 /// Tell the risk authority what `plan`'s swaps are, as `decision` quoted
@@ -1929,6 +1974,26 @@ fn legs_of(
     Ok((swaps, legs))
 }
 
+/// The compute a cycle on `decision`'s route is budgeted before anything is
+/// learned: `compute_budget_bps` of each venue's round-trip budget, and the
+/// overhead around the swaps, at most the transaction ceiling.
+fn compute_budget(decision: &Decision, compute_budget_bps: u32) -> u32 {
+    let legs: u32 = decision
+        .swaps
+        .iter()
+        .map(|planned| planned.pool.program.round_trip_compute_unit_limit())
+        .sum();
+    assert!(
+        compute_budget_bps <= mtx_core::reactive::BPS,
+        "a validated share"
+    );
+    let legs = u32::try_from(
+        u64::from(legs) * u64::from(compute_budget_bps) / u64::from(mtx_core::reactive::BPS),
+    )
+    .expect("a share of a u32 fits a u32");
+    (legs + OVERHEAD_COMPUTE_UNITS).min(COMPUTE_UNITS_MAX)
+}
+
 /// `decision`'s transaction, refused if it doesn't fit one.
 fn transaction(
     decision: &Decision,
@@ -1937,7 +2002,7 @@ fn transaction(
     blockhash: mtx_core::blockhash::BlockhashLifetime,
     lookup_tables: Vec<mtx_kit::chain::AddressLookupTableAccount>,
     quote_age: Duration,
-    compute_budget_bps: u32,
+    (compute_budget_bps, learned): (u32, impl FnOnce(u32) -> u32),
 ) -> Result<TransactionPlan, String> {
     let wallet = keypair.pubkey();
     let seat = |pool: &Pool| {
@@ -1989,21 +2054,11 @@ fn transaction(
         | super::super::bundle::Decision::Priority { tip } => Some(tip.lamports),
         _ => None,
     };
-    let legs: u32 = decision
-        .swaps
-        .iter()
-        .map(|planned| planned.pool.program.round_trip_compute_unit_limit())
-        .sum();
-    assert!(
-        compute_budget_bps <= mtx_core::reactive::BPS,
-        "a validated share"
-    );
-    let legs = u32::try_from(
-        u64::from(legs) * u64::from(compute_budget_bps) / u64::from(mtx_core::reactive::BPS),
-    )
-    .expect("a share of a u32 fits a u32");
-    let compute_unit_limit = (legs + OVERHEAD_COMPUTE_UNITS).min(COMPUTE_UNITS_MAX);
-    assert!(compute_unit_limit <= COMPUTE_UNITS_MAX);
+    let budget = compute_budget(decision, compute_budget_bps);
+    // What the route's recent cycles used, once known: never more than the
+    // budget, so learning only ever tightens the request.
+    let compute_unit_limit = learned(budget);
+    assert!(compute_unit_limit <= budget && compute_unit_limit <= COMPUTE_UNITS_MAX);
     let price =
         mtx_kit::chain::tx::price_for_priority_fee(0, compute_unit_limit, decision.bid_lamports)
             .map_err(str::to_string)?;
@@ -2692,7 +2747,7 @@ mod tests {
             Default::default(),
             Vec::new(),
             Duration::from_secs(1),
-            mtx_core::reactive::BPS,
+            (mtx_core::reactive::BPS, |budget| budget),
         ) {
             Ok(plan) => {
                 let size = plan.serialized_size(&keypair.pubkey());

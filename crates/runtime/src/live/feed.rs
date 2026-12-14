@@ -341,10 +341,13 @@ impl FeedSender {
         &self.watch.tape
     }
 
-    /// The host executed `signature`: for the triggers reactive desks asked
-    /// about. Costs one atomic load when none are asked.
-    pub fn executed(&self, signature: &[u8], succeeded: bool) {
-        self.watch.outcomes.executed(signature, succeeded);
+    /// The host executed `signature`, using `compute_units`: for the
+    /// triggers and cycles reactive desks asked about. Costs one atomic load
+    /// when none are asked.
+    pub fn executed(&self, signature: &[u8], succeeded: bool, compute_units: u64) {
+        self.watch
+            .outcomes
+            .executed(signature, succeeded, compute_units);
     }
 
     /// Whether any send is watched for rivals: the host builds an

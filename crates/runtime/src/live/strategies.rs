@@ -1141,6 +1141,7 @@ impl Ctx {
                         .join(format!("{}.watchlist.json", spec.name)),
                 ),
                 risk: self.risk_authority().map_err(|e| e.error)?,
+                compute: super::reactive::desk::cycle_compute(),
             });
         }
         bot::start_pools(bot::PoolBotSpec {
