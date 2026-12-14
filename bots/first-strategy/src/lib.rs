@@ -33,13 +33,13 @@ impl Strategy for BuyTheDip {
 
     fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
         if perp.flat() && perp.mark.below(self.start, pct(1)) {
-            log(&format!(
+            log!(
                 "mark {}, 1% under the start: buying",
                 perp.show_price(perp.mark)
-            ));
+            );
             intents.on(perp).target(perp.cap.half());
         } else if perp.long() && perp.mark >= self.start {
-            log("back to the start: selling");
+            log!("back to the start: selling");
             intents.on(perp).target(Position::FLAT);
         }
     }

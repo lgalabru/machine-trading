@@ -192,8 +192,10 @@ it went on. If the market can't be read in exact units (a price that isn't a
 number), or a single watch can't be read, the grader skips the step. A
 `watches!` struct hands each field the reading or why there is none, and the
 step goes on. A `holds()` that turns false is a bug: the strategy stops.
-What the strategy prints (`println!`, `eprintln!`, or `log`) goes to the
-session's log, up to 1 MiB a call; `mtx bot run` shows it.
+What the strategy prints (`println!`, `eprintln!`, or `log!`) goes to the
+session's log, up to 1 MiB a call; `mtx bot run` shows it. `log!` takes
+`format!`'s arguments and, in a Kani proof, compiles to nothing: formatting
+a number is what a proof pays for most.
 
 `Session` holds what doesn't change: the clock (`steps`, `slots_per_step`,
 `start_slot`, `end_slot`), the account's drawdown limit (`drawdown_max`, in
@@ -409,7 +411,7 @@ impl Strategy for Treasurer {
 
     fn step(&mut self, now: &Now, inputs: &Inputs, _intents: &mut Intents) {
         if let Ok(balance) = inputs.treasury.fresh(now.slot, 4) {
-            log(&format!("treasury: {} atoms", balance.amount.get()));
+            log!("treasury: {} atoms", balance.amount.get());
         }
     }
 }

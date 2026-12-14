@@ -341,6 +341,29 @@ pub fn log(line: &str) {
     eprintln!("{line}");
 }
 
+/// A formatted line in the strategy's log: `log!("mark {}", perp.show_price(perp.mark))`,
+/// [`log`] of `format!`. Under Kani (`cfg(kani)`) it writes nothing and
+/// formats nothing: formatting a number is what a proof pays for most, and
+/// a log line changes no intent. Its arguments still type-check there.
+#[cfg(not(kani))]
+#[macro_export]
+macro_rules! log {
+    ($($argument:tt)*) => {
+        $crate::log(&::std::format!($($argument)*))
+    };
+}
+
+/// See the other [`log!`]: the same, compiled out under Kani.
+#[cfg(kani)]
+#[macro_export]
+macro_rules! log {
+    ($($argument:tt)*) => {
+        if false {
+            $crate::log(&::std::format!($($argument)*));
+        }
+    };
+}
+
 /// The data of the account at `address` (base58), read through [`rpc`]:
 /// `None` if there is no such account.
 pub fn rpc_account(address: &str) -> Result<Option<Vec<u8>>, String> {

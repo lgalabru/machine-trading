@@ -52,7 +52,7 @@ Pause before each debug step and write the expected observation, decision, and r
 :::glance
 - **You write:** a `Strategy`, in Rust, built into `bot.wasm`
 - **It counts:** in whole lots and ticks, never in floating-point dollars
-- **It prints:** with `println!` or `log`, into the session's log
+- **It prints:** with `println!` or `log!`, into the session's log
 - **You watch it:** `mtx bot run --debug`, a block per step
 - **It trades:** by filling in the step's intents, which keep the position cap for it
 :::
@@ -219,13 +219,13 @@ impl Strategy for BuyTheDip {
 
     fn step(&mut self, _now: &Now, perp: &Perp, intents: &mut Intents) {
         if perp.flat() && perp.mark.below(self.start, pct(1)) {
-            log(&format!(
+            log!(
                 "mark {}, 1% under the start: buying",
                 perp.show_price(perp.mark)
-            ));
+            );
             intents.on(perp).target(perp.cap.half());
         } else if perp.long() && perp.mark >= self.start {
-            log("back to the start: selling");
+            log!("back to the start: selling");
             intents.on(perp).target(Position::FLAT);
         }
     }

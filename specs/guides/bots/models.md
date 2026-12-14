@@ -183,7 +183,7 @@ impl Strategy for Model {
             Ok(_) => {
                 intents.on(perp).target(Position::FLAT);
             }
-            Err(why) => log(&format!("no prediction: {why}")),
+            Err(why) => log!("no prediction: {why}"),
         }
     }
 }
