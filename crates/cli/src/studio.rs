@@ -1424,8 +1424,8 @@ impl Control {
             "state": match state.mode {
                 Mode::Stopped => "stopped",
                 Mode::Terminating | Mode::Finished => "terminated",
-                _ if !state.started => "starting",
-                _ => "running",
+                Mode::Running | Mode::Step | Mode::Pause if !state.started => "starting",
+                Mode::Running | Mode::Step | Mode::Pause => "running",
             },
             "k": state.k,
             "msPerStep": state.ms_per_step,
@@ -1549,10 +1549,11 @@ impl StepObserver for Control {
                 match state.mode {
                     Mode::Pause => self.stop(state, "pause", Some(k)),
                     Mode::Step => self.stop(state, "step", Some(k)),
-                    _ => {}
+                    Mode::Running | Mode::Stopped | Mode::Terminating | Mode::Finished => {}
                 }
             }
-            _ => {}
+            // Unpaced and no breakpoint hit, or not running: nothing to wait for.
+            Mode::Running | Mode::Stopped | Mode::Terminating | Mode::Finished => {}
         }
     }
 }

@@ -57,30 +57,52 @@ pub enum Verb {
 }
 
 impl Verb {
-    /// What a run's summary says before this verb's objects: "read a.rs,
-    /// b.rs". In the imperative, like every action's words, so a summary
-    /// reads the same running or done.
-    fn past(self) -> &'static str {
+    /// How a run's summary lists this verb's objects, when it merges them
+    /// ("read a.rs, b.rs") rather than keeping each call's own words: the
+    /// words before the objects, in the imperative like every action's, so a
+    /// summary reads the same running or done; and what the objects are
+    /// called when counted ("edit 3 files").
+    fn listing(self) -> Option<Listing> {
+        let listing = |past, plural| Some(Listing { past, plural });
         match self {
-            Verb::Read => "read",
-            Verb::Write => "write",
-            Verb::Edit => "edit",
-            Verb::Delete => "delete",
-            Verb::Move => "move",
-            Verb::List => "list",
-            Verb::Find => "find",
-            Verb::Search => "search for",
-            Verb::Fetch => "fetch",
-            Verb::WebSearch => "search the web for",
-            _ => "",
+            Verb::Read => listing("read", "files"),
+            Verb::Write => listing("write", "files"),
+            Verb::Edit => listing("edit", "files"),
+            Verb::Delete => listing("delete", "files"),
+            Verb::Move => listing("move", "files"),
+            Verb::List => listing("list", "places"),
+            Verb::Find => listing("find", "places"),
+            Verb::Search => listing("search for", "patterns"),
+            Verb::Fetch => listing("fetch", "URLs"),
+            Verb::WebSearch => listing("search the web for", "patterns"),
+            Verb::Build
+            | Verb::Test
+            | Verb::Lint
+            | Verb::Format
+            | Verb::Git
+            | Verb::GitHub
+            | Verb::Install
+            | Verb::Run
+            | Verb::Stop
+            | Verb::Plan
+            | Verb::Agent
+            | Verb::Ask
+            | Verb::Tool
+            | Verb::Described
+            | Verb::Other => None,
         }
     }
 
-    /// Whether a run lists this verb's objects ("read a.rs, b.rs") rather
-    /// than each call's own words.
     fn merges(self) -> bool {
-        !self.past().is_empty()
+        self.listing().is_some()
     }
+}
+
+/// How a summary lists one merging verb's objects ([`Verb::listing`]).
+#[derive(Clone, Copy)]
+struct Listing {
+    past: &'static str,
+    plural: &'static str,
 }
 
 /// One call, in words.
@@ -1631,9 +1653,9 @@ pub fn summarize(actions: &[Action], room: usize) -> String {
         }
     }
     let render = |(v, items): &(Verb, Vec<String>), objects: usize| -> String {
-        if !v.merges() {
+        let Some(listing) = v.listing() else {
             return items[0].clone();
-        }
+        };
         let shown = items
             .iter()
             .take(objects)
@@ -1645,7 +1667,7 @@ pub fn summarize(actions: &[Action], room: usize) -> String {
         } else {
             String::new()
         };
-        format!("{} {shown}{more}", v.past())
+        format!("{} {shown}{more}", listing.past)
     };
     // As many objects per verb as fit, fewer until it does, then fewer parts.
     for objects in [3, 2, 1] {
@@ -1661,14 +1683,8 @@ pub fn summarize(actions: &[Action], room: usize) -> String {
     // Still too long: a verb's objects as a count ("edit 3 files"), and the
     // parts that don't fit as "and N more".
     let counted = |(v, items): &(Verb, Vec<String>)| -> String {
-        if v.merges() && items.len() > 1 {
-            let what = match v {
-                Verb::Search | Verb::WebSearch => "patterns",
-                Verb::Fetch => "URLs",
-                Verb::List | Verb::Find => "places",
-                _ => "files",
-            };
-            format!("{} {} {what}", v.past(), items.len())
+        if let Some(listing) = v.listing().filter(|_| items.len() > 1) {
+            format!("{} {} {}", listing.past, items.len(), listing.plural)
         } else {
             render(&(*v, items.clone()), 1)
         }

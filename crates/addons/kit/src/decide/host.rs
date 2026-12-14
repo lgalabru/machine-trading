@@ -440,7 +440,23 @@ impl Edge {
                     .rfqs
                     .get(rfq.0 as usize)
                     .map(|(_, board)| board.clone()),
-                _ => (line.venue != VenueId::OWN).then(|| venue.name.clone()),
+                // Every other intent goes to its line's venue, named unless
+                // it is the session's own.
+                Intent::Take { .. }
+                | Intent::Rest { .. }
+                | Intent::CancelAll
+                | Intent::Cancel { .. }
+                | Intent::Swap { .. }
+                | Intent::AddLiquidity { .. }
+                | Intent::RemoveLiquidity { .. }
+                | Intent::Deposit { .. }
+                | Intent::Withdraw { .. }
+                | Intent::Borrow { .. }
+                | Intent::Repay { .. }
+                | Intent::Liquidate { .. }
+                | Intent::Flash { .. }
+                | Intent::PushPrice
+                | Intent::Cycle { .. } => (line.venue != VenueId::OWN).then(|| venue.name.clone()),
             };
             let options = LineOptions {
                 venue: venue_name,

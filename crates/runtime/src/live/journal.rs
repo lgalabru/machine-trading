@@ -484,7 +484,10 @@ fn action_brief(action: &Action) -> String {
         }
         Action::Book(mtx_kit::BookAction::CancelAll) => "cancel-all".into(),
         Action::Book(mtx_kit::BookAction::Cancel { client_id }) => format!("cancel {client_id}"),
-        _ => "other".into(),
+        Action::Cycle { .. } => "cycle".into(),
+        Action::Rfq(_) => "rfq".into(),
+        Action::Pool(_) => "pool".into(),
+        Action::Lending(_) => "lending".into(),
     }
 }
 

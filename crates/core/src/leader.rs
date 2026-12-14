@@ -325,7 +325,10 @@ impl ClientBehavior for JitoBehavior {
             Scheduler::JitoCentral => Ordering::RewardPerCostThenArrival,
             Scheduler::JitoBundle => Ordering::ReceivedBundleOrder,
             // A reported Jito identity does not prove which scheduler is active.
-            _ => Ordering::Unknown,
+            Scheduler::Unknown
+            | Scheduler::AgaveCentral
+            | Scheduler::FiredancerPack
+            | Scheduler::HarmonicSalsa(_) => Ordering::Unknown,
         }
     }
 

@@ -247,7 +247,26 @@ fn taken(sheet: &Intents) -> (i128, i128) {
             Intent::Rest { side, size, .. } if line.options.time_in_force == TimeInForce::Ioc => {
                 Some((side, size))
             }
-            _ => None,
+            // Resting orders may never trade; a quote-sized swap names no
+            // base size; the rest trade no base at all.
+            Intent::Rest { .. }
+            | Intent::Swap {
+                amount: SwapAmount::Quote(_),
+                ..
+            }
+            | Intent::CancelAll
+            | Intent::Cancel { .. }
+            | Intent::AddLiquidity { .. }
+            | Intent::RemoveLiquidity { .. }
+            | Intent::Deposit { .. }
+            | Intent::Withdraw { .. }
+            | Intent::Borrow { .. }
+            | Intent::Repay { .. }
+            | Intent::Liquidate { .. }
+            | Intent::Flash { .. }
+            | Intent::PushPrice
+            | Intent::Respond { .. }
+            | Intent::Cycle { .. } => None,
         };
         if let Some((side, size)) = side_size {
             match side {

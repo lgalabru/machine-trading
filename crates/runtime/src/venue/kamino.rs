@@ -835,7 +835,13 @@ impl LendingSeat {
                     min,
                 ));
             }
-            _ => return Err("not a lending action".into()),
+            // The caller builds these itself, or refuses them, before here.
+            Action::Lending(
+                mtx_kit::LendingAction::Flash { .. } | mtx_kit::LendingAction::PushPrice,
+            ) => return Err("a flash loan or price push has its own builder".into()),
+            Action::Cycle { .. } | Action::Book(_) | Action::Rfq(_) | Action::Pool(_) => {
+                return Err("not a lending action".into());
+            }
         }
         Ok(out)
     }
@@ -921,7 +927,18 @@ impl Seat for LendingSeat {
                     ..self.built(&format!("{} push price", self.market), vec![refresh])
                 });
             }
-            _ => {}
+            // Built from the action alone, below.
+            Action::Lending(
+                mtx_kit::LendingAction::Deposit { .. }
+                | mtx_kit::LendingAction::Withdraw { .. }
+                | mtx_kit::LendingAction::Borrow { .. }
+                | mtx_kit::LendingAction::Repay { .. }
+                | mtx_kit::LendingAction::Liquidate { .. },
+            )
+            | Action::Cycle { .. }
+            | Action::Book(_)
+            | Action::Rfq(_)
+            | Action::Pool(_) => {}
         }
         let instructions = self.action_instructions(&planned.action).await?;
         let label = format!("{} {:?}", self.market, planned.action);

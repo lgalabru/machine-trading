@@ -776,7 +776,7 @@ pub fn score(
 /// Whose drawdowns the near-breach charge holds the bot's to: the informed
 /// bot's when it is the ceiling and every session has its drawdown, else
 /// the reference's when every session has its, else none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter)]
 enum RiskAnchor {
     Informed,
     Reference,
@@ -809,13 +809,13 @@ impl RiskAnchor {
         }
     }
 
-    /// Back from [`Self::name`], as a report gives it.
+    /// Back from [`Self::name`], as a report gives it. A name no anchor
+    /// has (a report from before anchors) holds the bot to none.
     fn named(name: &str) -> Self {
-        match name {
-            "informed" => Self::Informed,
-            "reference" => Self::Reference,
-            _ => Self::None,
-        }
+        use strum::IntoEnumIterator;
+        Self::iter()
+            .find(|anchor| anchor.name() == name)
+            .unwrap_or(Self::None)
     }
 }
 
@@ -1178,7 +1178,7 @@ impl Sums {
         // `E_A`: what the anchor whose risk the bot is held to earned.
         let earned = match anchor {
             RiskAnchor::Informed => self.ceiling,
-            _ => self.anchor(phi),
+            RiskAnchor::Reference | RiskAnchor::None => self.anchor(phi),
         };
         let allowance = if earned > 0.0 {
             (self.bot / earned).max(1.0)
@@ -1187,7 +1187,7 @@ impl Sums {
         };
         let charge = match anchor {
             RiskAnchor::None => 0.0,
-            _ => {
+            RiskAnchor::Informed | RiskAnchor::Reference => {
                 let excess = (dd_rms - allowance * dd_rms_anchor).max(0.0);
                 (lambda * k * self.limit * excess * excess).min(self.bot.max(0.0))
             }
@@ -1548,6 +1548,17 @@ impl SplitMix64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn risk_anchors_round_trip_their_names() {
+        use strum::IntoEnumIterator;
+        let names: Vec<_> = RiskAnchor::iter().map(RiskAnchor::name).collect();
+        assert_eq!(names, ["informed", "reference", "none"]);
+        for anchor in RiskAnchor::iter() {
+            assert_eq!(RiskAnchor::named(anchor.name()), anchor);
+        }
+        assert_eq!(RiskAnchor::named(""), RiskAnchor::None);
+    }
+
     #[test]
     fn the_spec_hash_moves_with_every_setting_and_only_with_them() {
         let base = Params::new(Ceiling::Informed { eta_override: None });

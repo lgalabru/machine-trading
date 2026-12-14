@@ -821,7 +821,7 @@ impl MeasuredFamily {
                 let sign = if rng.next_f64() < 0.5 { -1.0 } else { 1.0 };
                 sign * rng.range_f64(self.trend_drift_pct)
             }
-            _ => 0.0,
+            MeasuredRegime::Calm | MeasuredRegime::Jump => 0.0,
         };
         let jump = match regime {
             MeasuredRegime::Jump => {
@@ -829,7 +829,7 @@ impl MeasuredFamily {
                 let sign = if rng.next_f64() < 0.5 { -1.0 } else { 1.0 };
                 Some((slot, sign * rng.range_f64(self.jump_pct)))
             }
-            _ => None,
+            MeasuredRegime::Calm | MeasuredRegime::Trend => None,
         };
         let mut pending = jump.into_iter().peekable();
         let mut path = Vec::new();
