@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 pub const OPERATOR_ROUTES_MAX: usize = 8;
 
 /// The route a delivery attempt took.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, strum::EnumIter)]
 #[serde(rename_all = "snake_case")]
 pub enum Transport {
     Tpu,
@@ -29,6 +29,29 @@ pub enum Transport {
     /// reader older than this variant fails on the line, and only runtimes
     /// with operator routes write it.
     Operator(u8),
+}
+
+impl Transport {
+    /// The name a configuration gives a built-in route, as serde writes
+    /// it; `None` for an operator's route, which a configuration names by
+    /// its label instead.
+    pub fn builtin_name(self) -> Option<&'static str> {
+        match self {
+            Self::Tpu => Some("tpu"),
+            Self::Rpc => Some("rpc"),
+            Self::IndependentRpc => Some("independent_rpc"),
+            Self::Jito => Some("jito"),
+            Self::HarmonicBundle => Some("harmonic_bundle"),
+            Self::JitoBundle => Some("jito_bundle"),
+            Self::Operator(_) => None,
+        }
+    }
+
+    /// The built-in route `name` names.
+    pub fn builtin(name: &str) -> Option<Self> {
+        use strum::IntoEnumIterator;
+        Self::iter().find(|transport| transport.builtin_name() == Some(name))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -135,4 +158,26 @@ pub struct Rival {
     pub signer_gain_lamports: i64,
     /// How many of the send's writable accounts it wrote.
     pub accounts_shared: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_route_names_are_their_serde_names() {
+        use strum::IntoEnumIterator;
+        let mut named = 0;
+        for transport in Transport::iter() {
+            let Some(name) = transport.builtin_name() else {
+                continue;
+            };
+            named += 1;
+            assert_eq!(serde_json::to_value(transport).unwrap(), name);
+            assert_eq!(Transport::builtin(name), Some(transport));
+        }
+        assert_eq!(named, 6);
+        assert_eq!(Transport::builtin("operator"), None);
+        assert_eq!(Transport::builtin("unknown"), None);
+    }
 }

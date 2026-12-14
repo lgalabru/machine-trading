@@ -149,8 +149,8 @@ impl Outgoing {
     }
 }
 
-/// A route, as a configuration names it: `tpu`, `rpc`, `independent_rpc`,
-/// `jito`, `harmonic_bundle`, `jito_bundle`, or `operator:<label>`.
+/// A route, as a configuration names it: a built-in route's name
+/// ([`Transport::builtin_name`]), or `operator:<label>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteName {
     Builtin(Transport),
@@ -166,21 +166,13 @@ impl<'de> Deserialize<'de> for RouteName {
 
 impl RouteName {
     fn parse(text: &str) -> Result<Self, String> {
-        let builtin = match text {
-            "tpu" => Transport::Tpu,
-            "rpc" => Transport::Rpc,
-            "independent_rpc" => Transport::IndependentRpc,
-            "jito" => Transport::Jito,
-            "harmonic_bundle" => Transport::HarmonicBundle,
-            "jito_bundle" => Transport::JitoBundle,
-            _ => {
-                return match text.strip_prefix("operator:") {
-                    Some(label) if !label.is_empty() => Ok(Self::Operator(label.into())),
-                    _ => Err(format!("unknown route {text}")),
-                };
-            }
-        };
-        Ok(Self::Builtin(builtin))
+        if let Some(builtin) = Transport::builtin(text) {
+            return Ok(Self::Builtin(builtin));
+        }
+        match text.strip_prefix("operator:") {
+            Some(label) if !label.is_empty() => Ok(Self::Operator(label.into())),
+            _ => Err(format!("unknown route {text}")),
+        }
     }
 
     fn resolve(&self, routes: &RouteSet) -> Result<Transport, String> {
