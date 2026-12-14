@@ -26,6 +26,21 @@ use mtx_grader::versions::{GRADER_VERSION, hash_parts};
 #[cfg(feature = "host")]
 use serde_json::{Value, json};
 
+/// The starter every task's model begins from: the image copies it to
+/// `/app/bot` and the SDK, so its code and notes are part of every task.
+#[cfg(feature = "generate")]
+pub const STARTER_DIR: &str = "bots/starter";
+
+/// The image's definition outside any task's folder: what it installs, the
+/// SDK's workspace, and the helpers a model runs.
+#[cfg(feature = "generate")]
+pub const IMAGE_FILES: [&str; 4] = [
+    "bench/image/Dockerfile",
+    "bench/image/sdk-workspace.toml",
+    "bench/image/mtx-practice",
+    "bench/image/time-left",
+];
+
 /// Where the verifier finds its task's fingerprint, written there by
 /// `mtx task sync` (from `bench/tasks/<task>/tests/task.fingerprint`).
 pub const VERIFIER_FINGERPRINT: &str = "/tests/task.fingerprint";
@@ -99,10 +114,13 @@ const COSMETIC_KEYS: &[&str] = &[
 /// public draw of its generator, as large as the verifier's, and the
 /// generator's parameters; every file of the snapshot; the grader's version
 /// and `tests/anchor.digest` (its fields, not its comments), which says what the engine does to the
-/// anchors (see [`crate::anchors`]). The files are the ones git tracks
-/// (see [`tracked_files`]). Out: READMEs, DESIGN.md, the checks' ladder and
-/// other bots, the verifier's Dockerfile, and the engine's source: an edit
-/// to it moves a fingerprint only if it changes how the anchors play.
+/// anchors (see [`crate::anchors`]); and what the image gives every task's
+/// model: the starter it begins from, its notes included ([`STARTER_DIR`]),
+/// and the image's definition ([`IMAGE_FILES`]) without digests. The files
+/// are the ones git tracks (see [`tracked_files`]). Out: READMEs,
+/// DESIGN.md, the checks' ladder and other bots, the verifier's Dockerfile,
+/// and the engine's and the SDK's source: an edit to it moves a fingerprint
+/// only if it changes how the anchors play.
 pub fn fingerprint(
     root: &Path,
     task: &str,
@@ -146,6 +164,25 @@ pub fn fingerprint(
             let bytes = read(&rel).unwrap_or_default();
             parts.push((rel.display().to_string(), bytes));
         }
+    }
+    // What the image gives every task's model besides the task's folder:
+    // the starter it begins from, with its notes, and the image's own
+    // definition. Image digests are left out, as above.
+    for rel in tracked_files(
+        root,
+        Path::new(STARTER_DIR),
+        &["target", "bin", "node_modules"],
+    ) {
+        let bytes = read(&rel).unwrap_or_default();
+        parts.push((rel.display().to_string(), bytes));
+    }
+    for file in IMAGE_FILES {
+        let text = String::from_utf8_lossy(&read(Path::new(file)).unwrap_or_default())
+            .lines()
+            .map(|l| l.split("@sha256:").next().unwrap_or(l).to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        parts.push((file.to_string(), text.into_bytes()));
     }
     // The digest's fields, not the file's bytes: its header and comments can
     // be reworded without moving a fingerprint. A file that doesn't parse
@@ -697,6 +734,34 @@ pub(crate) mod tests {
                 assert!(!seen.contains(&one), "{rel}");
                 seen.push(one);
             }
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[test]
+        fn the_starter_and_the_image_are_in_the_fingerprint_but_not_its_digests() {
+            let task = "flash-crash-nvda";
+            let root = scratch(task);
+            let mut seen = vec![fingerprint(&root, task, &disk(&root)).unwrap()];
+            for rel in [
+                "bots/starter/AGENTS.md",
+                "bots/starter/src/lib.rs",
+                "bench/image/Dockerfile",
+                "bench/image/time-left",
+            ] {
+                let path = root.join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, format!("{rel}\n")).unwrap();
+                track(&root);
+                let fp = fingerprint(&root, task, &disk(&root)).unwrap();
+                assert!(!seen.contains(&fp), "{rel} didn't move the fingerprint");
+                seen.push(fp);
+            }
+            // A rebuilt base image's digest isn't the task changing.
+            let image = root.join("bench/image/Dockerfile");
+            std::fs::write(&image, "FROM rust@sha256:aa\n").unwrap();
+            let one = fingerprint(&root, task, &disk(&root)).unwrap();
+            std::fs::write(&image, "FROM rust@sha256:bb\n").unwrap();
+            assert_eq!(one, fingerprint(&root, task, &disk(&root)).unwrap());
             std::fs::remove_dir_all(&root).unwrap();
         }
 
