@@ -23,4 +23,3 @@ mtx_kit::prove_step! {
     domain: Domain::default(),
     rules: Rules { no_new_risk_on_last_step: true, ..Rules::default() },
 }
-
