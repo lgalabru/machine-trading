@@ -134,6 +134,7 @@ candle = ["mtx-kit-core/candle"]
 [dependencies]
 mtx-core = { path = "../core" }
 mtx-kit-core = { path = "../addons/kit" }
+mtx-kit-kamino = { path = "../addons/kamino" }
 mtx-kit-solana = { path = "../addons/solana", optional = true }
 mtx-kit-pyth = { path = "../addons/pyth", optional = true }
 mtx-kit-orca = { path = "../addons/orca", optional = true }

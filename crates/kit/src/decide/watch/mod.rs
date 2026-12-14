@@ -5,8 +5,7 @@
 //! ([`phoenix`]).
 
 pub use mtx_kit_core::decide::watch::*;
-
-pub mod lending;
+pub use mtx_kit_kamino as lending;
 pub mod phoenix;
 #[cfg(any(
     feature = "orca-whirlpool-venue",

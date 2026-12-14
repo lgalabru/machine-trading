@@ -5826,6 +5826,7 @@ dependencies = [
  "futures 0.3.34",
  "mtx-core",
  "mtx-kit-core",
+ "mtx-kit-kamino",
  "mtx-kit-meteora",
  "mtx-kit-openbook",
  "mtx-kit-orca",
@@ -5889,6 +5890,13 @@ dependencies = [
  "tokio",
  "uuid",
  "wit-bindgen 0.63.0",
+]
+
+[[package]]
+name = "mtx-kit-kamino"
+version = "0.1.0"
+dependencies = [
+ "mtx-kit-core",
 ]
 
 [[package]]
