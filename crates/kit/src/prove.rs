@@ -10,7 +10,7 @@
 //! - not panic (an overflow, an `unwrap` on `None`, an index out of range);
 //! - leave `holds()` true: with the first point, an inductive proof that the
 //!   state stays sound for every step of every session;
-//! - keep the author's [`Rules`] (a price band around the mark, no new risk
+//! - keep the author's [`Rules`](crate::decide::Rules) (a price band around the mark, no new risk
 //!   on the last step or with no drawdown left).
 //!
 //! What every strategy gets from the kit without a proof of its own stays
@@ -260,7 +260,7 @@ fn in_range(min: u64, max: u64) -> u64 {
     value
 }
 
-/// Write a Kani proof of one step of a strategy that watches a [`Perp`]:
+/// Write a Kani proof of one step of a strategy that watches a [`Perp`](crate::decide::Perp):
 /// see [`prove`](crate::prove). Attributes before `fn` go on the harness
 /// (`#[kani::solver(bitwuzla)]` for arithmetic-heavy steps).
 ///
