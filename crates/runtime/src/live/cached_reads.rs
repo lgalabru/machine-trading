@@ -40,6 +40,27 @@ use super::feed::{AccountCache, FeedProgress, Watch};
 /// asked.
 pub const ADOPTED_MAX: usize = 4_096;
 
+/// What the cache says of one account at the processed slot.
+#[derive(Debug, Clone, PartialEq)]
+enum Lookup {
+    Held(Account),
+    /// Known not to exist: closed, or answered absent and watched since.
+    Absent,
+    /// Not held, not watched, or written past the processed slot.
+    Unknown,
+}
+
+impl Lookup {
+    /// The account as a read answers it. Only for a known lookup.
+    fn known(self) -> Option<Account> {
+        match self {
+            Lookup::Held(account) => Some(account),
+            Lookup::Absent => None,
+            Lookup::Unknown => unreachable!("an unknown account is read through, not answered"),
+        }
+    }
+}
+
 /// A [`ChainClient`] that reads accounts from the runtime's cache and
 /// everything else from `inner`.
 pub struct CachedReads {
@@ -75,15 +96,15 @@ impl CachedReads {
     /// at. Served only while
     /// the feed is caught up: a dropped event or a backlog leaves the cache
     /// behind the node, and then everything is read through.
-    fn cached(&self, keys: &[Pubkey]) -> (Vec<Option<Account>>, u64) {
+    fn cached(&self, keys: &[Pubkey]) -> (Vec<Lookup>, u64) {
         let caught_up = self.progress.dropped() == 0 && self.progress.slots_behind() == 0;
         let processed = self.progress.newest_processed_slot();
         if !caught_up || processed == 0 || processed < self.fresh.floor() {
-            return (vec![None; keys.len()], 0);
+            return (vec![Lookup::Unknown; keys.len()], 0);
         }
         // Poisoned: the feed's thread panicked holding it; read through.
         let Ok(cache) = self.cache.lock() else {
-            return (vec![None; keys.len()], 0);
+            return (vec![Lookup::Unknown; keys.len()], 0);
         };
         // Only a watched account is kept current: one no longer watched (a
         // discovered pool evicted, an adoption past the bound) keeps its last
@@ -102,18 +123,21 @@ impl CachedReads {
         drop(cache);
         let accounts = held
             .into_iter()
-            .map(|held| {
-                // A closed account is written with no lamports: absent, as
-                // the node would answer, so read through to be sure. One
-                // written in a slot still replaying is past the processed state.
-                let held = held.filter(|held| held.lamports > 0 && held.slot <= processed)?;
-                Some(Account {
+            .map(|held| match held {
+                // One written in a slot still replaying is past the
+                // processed state: read through.
+                Some(held) if held.slot > processed => Lookup::Unknown,
+                // No lamports: closed, or adopted as absent. The account is
+                // watched, so its creation would have been written since.
+                Some(held) if held.lamports == 0 => Lookup::Absent,
+                Some(held) => Lookup::Held(Account {
                     lamports: held.lamports,
                     data: held.data.as_ref().clone(),
                     owner: Pubkey::new_from_array(held.owner),
                     executable: false,
                     rent_epoch: u64::MAX,
-                })
+                }),
+                None => Lookup::Unknown,
             })
             .collect();
         (accounts, processed)
@@ -132,9 +156,6 @@ impl CachedReads {
         };
         for (key, account) in keys.iter().zip(&snapshot.accounts) {
             let address = key.to_bytes();
-            let Some(account) = account else {
-                continue;
-            };
             if self.watch.add(address).is_err() {
                 continue;
             }
@@ -147,12 +168,15 @@ impl CachedReads {
             }
             // At the slot the node read it at: a write the feed tells of
             // from that slot on replaces it, an older one doesn't.
+            // An account that doesn't exist is kept as one with no lamports:
+            // watched, its creation replaces it, and until then a read needn't
+            // ask the node again.
             cache.apply(mtx_core::feed::AccountWrite {
                 slot: snapshot.slot,
                 address,
-                owner: account.owner.to_bytes(),
-                lamports: account.lamports,
-                data: account.data.clone(),
+                owner: account.as_ref().map_or([0; 32], |a| a.owner.to_bytes()),
+                lamports: account.as_ref().map_or(0, |a| a.lamports),
+                data: account.as_ref().map_or_else(Vec::new, |a| a.data.clone()),
                 write_version: 0,
             });
         }
@@ -160,8 +184,18 @@ impl CachedReads {
     }
 
     async fn read(&self, keys: &[Pubkey]) -> Result<Vec<Option<Account>>, ChainError> {
-        let (mut accounts, newest) = self.cached(keys);
-        let missing: Vec<usize> = (0..keys.len()).filter(|i| accounts[*i].is_none()).collect();
+        let (lookups, newest) = self.cached(keys);
+        let missing: Vec<usize> = (0..keys.len())
+            .filter(|i| lookups[*i] == Lookup::Unknown)
+            .collect();
+        // An unknown account's place is filled by the read through below.
+        let mut accounts: Vec<Option<Account>> = lookups
+            .into_iter()
+            .map(|lookup| match lookup {
+                Lookup::Unknown => None,
+                known => known.known(),
+            })
+            .collect();
         if missing.is_empty() {
             self.fresh.observed(newest);
             return Ok(accounts);
@@ -196,9 +230,26 @@ impl ChainClient for CachedReads {
         self.read(pubkeys).await
     }
 
+    /// The cache's state at the newest processed slot is that bank's, for
+    /// every account it holds: when it holds them all, they are one bank's.
+    /// Otherwise the node's snapshot, whole, so the answer is never two
+    /// banks mixed; what it answered is kept and watched.
     async fn account_snapshot(&self, keys: &[Pubkey]) -> Result<AccountSnapshot, ChainError> {
-        // A coherent snapshot is the node's to give: the cache is per account.
-        self.inner.account_snapshot(keys).await
+        let (lookups, processed) = self.cached(keys);
+        if processed > 0 && lookups.iter().all(|lookup| *lookup != Lookup::Unknown) {
+            self.fresh.observed(processed);
+            let accounts: Vec<Option<Account>> = lookups.into_iter().map(Lookup::known).collect();
+            assert_eq!(accounts.len(), keys.len(), "one answer a key");
+            return Ok(AccountSnapshot {
+                slot: processed,
+                accounts,
+            });
+        }
+        let snapshot = self.inner.account_snapshot(keys).await?;
+        assert_eq!(snapshot.accounts.len(), keys.len(), "one answer a key");
+        self.adopt(keys, &snapshot);
+        self.fresh.observed(snapshot.slot);
+        Ok(snapshot)
     }
 
     async fn get_program_accounts(
@@ -373,6 +424,52 @@ mod tests {
         let got = f.reads.get_account(&key).await.unwrap().unwrap();
         assert_eq!(got.data[0], 9, "read through to the node");
         assert!(f.watch.has(&key.to_bytes()), "and watched again");
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_is_one_bank_from_the_cache_or_from_the_node_never_mixed() {
+        let f = fixture();
+        let (held, other) = (Pubkey::new_unique(), Pubkey::new_unique());
+        f.watch.add(held.to_bytes()).unwrap();
+        f.receiver.slot_processed(100);
+        write(&f.cache, held, 100, 5, 1);
+        f.node
+            .set_account(held, account(9, 9))
+            .set_account(other, account(9, 8))
+            .set_slot(103);
+        // One of two held: the node's snapshot, whole, at its bank.
+        let snapshot = f.reads.account_snapshot(&[held, other]).await.unwrap();
+        assert_eq!(snapshot.slot, 103);
+        assert_eq!(snapshot.accounts[0].as_ref().unwrap().data[0], 9, "not mixed");
+        // Both now held and watched: the cache's, at the processed slot,
+        // without the node (which now says something else).
+        f.receiver.slot_processed(104);
+        f.node.set_account(held, account(1, 1)).set_slot(105);
+        let snapshot = f.reads.account_snapshot(&[held, other]).await.unwrap();
+        assert_eq!(snapshot.slot, 104);
+        assert_eq!(snapshot.accounts[1].as_ref().unwrap().data[0], 8);
+        assert_eq!(f.fresh.floor(), 104, "raised to the bank the cache answered at");
+    }
+
+    #[tokio::test]
+    async fn an_absent_account_is_remembered_until_it_is_written() {
+        let f = fixture();
+        let missing = Pubkey::new_unique();
+        f.receiver.slot_processed(100);
+        f.node.set_slot(100);
+        let snapshot = f.reads.account_snapshot(&[missing]).await.unwrap();
+        assert!(snapshot.accounts[0].is_none());
+        assert!(f.watch.has(&missing.to_bytes()), "watched for its creation");
+        // The node would now say it exists; the cache knows it doesn't,
+        // until the feed writes it.
+        f.node.set_account(missing, account(9, 9)).set_slot(101);
+        f.receiver.slot_processed(101);
+        let snapshot = f.reads.account_snapshot(&[missing]).await.unwrap();
+        assert_eq!(snapshot.slot, 101);
+        assert!(snapshot.accounts[0].is_none(), "answered by the cache");
+        write(&f.cache, missing, 101, 3, 4);
+        let snapshot = f.reads.account_snapshot(&[missing]).await.unwrap();
+        assert_eq!(snapshot.accounts[0].as_ref().unwrap().data[0], 4);
     }
 
     #[tokio::test]
