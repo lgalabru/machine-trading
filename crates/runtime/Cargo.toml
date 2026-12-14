@@ -10,6 +10,8 @@ publish = false
 base64 = { version = "0.22", optional = true }
 libc.workspace = true
 async-trait = "0.1"
+# Iterating a closed set (`EnumIter`) keeps lookups over it exhaustive.
+strum = { version = "0.28", features = ["derive"] }
 mtx-core.workspace = true
 # The kit's strategy types, which the host converts to and from the WIT
 # world's, and its venues, which the seats trade on.

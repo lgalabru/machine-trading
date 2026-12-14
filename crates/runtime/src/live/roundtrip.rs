@@ -964,6 +964,7 @@ mod evidence_only_tests {
 
 #[cfg(test)]
 mod tests {
+    use mtx_core::execution::Mode as LegMode;
     use mtx_kit::chain::InstructionGroup;
 
     use super::*;
@@ -982,71 +983,93 @@ mod tests {
     /// The quoted exit return of the fixture: 3 atoms above its minimum.
     const QUOTED_RETURN: u64 = 106;
 
-    fn fixture() -> (TransactionPlan, VecDeque<Quote>, Policy) {
-        let quotes: VecDeque<_> = (0..2_u8)
-            .map(|index| Quote {
-                settlement_is_base: false,
-                program: if index == 0 {
-                    Program::Whirlpool
-                } else {
-                    Program::RaydiumClmm
+    /// The fixture's two legs. Everything that differs between them is
+    /// decided once, in [`Side::spec`]: a match the compiler holds
+    /// exhaustive, iterated in order by [`strum::IntoEnumIterator`].
+    #[derive(Debug, Clone, Copy, strum::EnumIter, strum::EnumCount)]
+    enum Side {
+        Entry,
+        Exit,
+    }
+
+    struct Spec {
+        program: Program,
+        direction: Direction,
+        mode: Mode,
+        threshold: u64,
+        quoted_atoms: u64,
+    }
+
+    impl Side {
+        fn spec(self) -> Spec {
+            match self {
+                Self::Entry => Spec {
+                    program: Program::Whirlpool,
+                    direction: Direction::QuoteIn,
+                    mode: Mode::ExactOut,
+                    threshold: 100,
+                    quoted_atoms: 100,
                 },
-                quoted_atoms: if index == 0 { 100 } else { QUOTED_RETURN },
+                Self::Exit => Spec {
+                    program: Program::RaydiumClmm,
+                    direction: Direction::BaseIn,
+                    mode: Mode::ExactIn,
+                    threshold: 103,
+                    quoted_atoms: QUOTED_RETURN,
+                },
+            }
+        }
+
+        /// This leg's quote: two unrelated instructions, then its swap.
+        fn quote(self) -> Quote {
+            const AMOUNT: u64 = 50;
+            let spec = self.spec();
+            let filler = |instruction: u8| Instruction {
+                program_id: Pubkey::new_unique(),
+                accounts: Vec::new(),
+                data: vec![self as u8, instruction],
+            };
+            let swap = Instruction {
+                program_id: spec.program.id(),
+                accounts: Vec::new(),
+                data: swap_data(AMOUNT, spec.threshold),
+            };
+            let (leg_mode, input_units, output_units) = match spec.mode {
+                Mode::ExactIn => (LegMode::ExactIn, AMOUNT, spec.quoted_atoms),
+                Mode::ExactOut => (LegMode::ExactOut, spec.quoted_atoms, AMOUNT),
+            };
+            Quote {
+                settlement_is_base: false,
+                program: spec.program,
+                quoted_atoms: spec.quoted_atoms,
                 pool: Pubkey::new_unique(),
                 order: SwapOrder {
-                    direction: if index == 0 {
-                        Direction::QuoteIn
-                    } else {
-                        Direction::BaseIn
-                    },
-                    mode: if index == 0 {
-                        Mode::ExactOut
-                    } else {
-                        Mode::ExactIn
-                    },
-                    amount: 50,
-                    other_amount_threshold: if index == 0 { 100 } else { 103 },
+                    direction: spec.direction,
+                    mode: spec.mode,
+                    amount: AMOUNT,
+                    other_amount_threshold: spec.threshold,
                 },
-                instructions: (0..3_u8)
-                    .map(|instruction| {
-                        if instruction < 2 {
-                            return Instruction {
-                                program_id: Pubkey::new_unique(),
-                                accounts: Vec::new(),
-                                data: vec![index, instruction],
-                            };
-                        }
-                        let (program, threshold) = if index == 0 {
-                            (Program::Whirlpool, 100)
-                        } else {
-                            (Program::RaydiumClmm, 103)
-                        };
-                        Instruction {
-                            program_id: program.id(),
-                            accounts: Vec::new(),
-                            data: swap_data(50, threshold),
-                        }
-                    })
-                    .collect(),
+                instructions: vec![filler(0), filler(1), swap],
                 started: Instant::now(),
                 leg: mtx_core::execution::Leg {
-                    protocol: if index == 0 {
-                        Program::Whirlpool
-                    } else {
-                        Program::RaydiumClmm
-                    }
-                    .protocol(),
+                    protocol: spec.program.protocol(),
                     pool: Pubkey::new_unique().to_string(),
                     input_mint: Pubkey::new_unique().to_string(),
                     output_mint: Pubkey::new_unique().to_string(),
-                    mode: mtx_core::execution::Mode::ExactIn,
-                    input_units: 50,
-                    output_units: if index == 0 { 100 } else { QUOTED_RETURN },
+                    mode: leg_mode,
+                    input_units,
+                    output_units,
                     input_decimals: None,
                     output_decimals: None,
                 },
-            })
-            .collect();
+            }
+        }
+    }
+
+    fn fixture() -> (TransactionPlan, VecDeque<Quote>, Policy) {
+        use strum::IntoEnumIterator;
+        let quotes: VecDeque<_> = Side::iter().map(Side::quote).collect();
+        assert_eq!(quotes.len(), <Side as strum::EnumCount>::COUNT);
         let instructions = quotes
             .iter()
             .flat_map(|quote| quote.instructions.clone())

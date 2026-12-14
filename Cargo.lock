@@ -6091,6 +6091,7 @@ dependencies = [
  "solana-system-interface 3.3.0",
  "solana-tpu-client-next",
  "solana-transaction 4.3.0",
+ "strum 0.28.0",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

@@ -98,8 +98,10 @@ const CLOCK_SYSVAR: Pubkey = solana_pubkey::pubkey!("SysvarC1ock1111111111111111
 const WRAPPED_SOL_MINT: Pubkey =
     solana_pubkey::pubkey!("So11111111111111111111111111111111111111112");
 
-/// The pool programs this module trades.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The pool programs this module trades. Every lookup by id, venue or
+/// protocol iterates or matches all of them, so a new program can't be
+/// forgotten by one of them (`programs_are_exhaustive_and_distinct`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter, strum::EnumCount)]
 pub enum Program {
     MeteoraDammV2,
     Whirlpool,
@@ -111,27 +113,25 @@ pub enum Program {
 impl Program {
     /// The program a venue's pools run on.
     pub fn of_venue(venue: &str) -> Option<Self> {
-        match venue {
-            "meteora" => Some(Self::MeteoraDammV2),
-            whirlpool::VENUE => Some(Self::Whirlpool),
-            clmm::VENUE => Some(Self::RaydiumClmm),
-            pump::VENUE => Some(Self::PumpSwap),
-            dlmm::VENUE => Some(Self::MeteoraDlmm),
-            _ => None,
+        use strum::IntoEnumIterator;
+        Self::iter().find(|program| program.venue() == venue)
+    }
+
+    /// The venue name pools of this program are listed under.
+    pub fn venue(self) -> &'static str {
+        match self {
+            Self::MeteoraDammV2 => "meteora",
+            Self::Whirlpool => whirlpool::VENUE,
+            Self::RaydiumClmm => clmm::VENUE,
+            Self::PumpSwap => pump::VENUE,
+            Self::MeteoraDlmm => dlmm::VENUE,
         }
     }
 
     /// The program whose id is `id`, if this module trades it.
     pub fn of_id(id: &Pubkey) -> Option<Self> {
-        [
-            Self::MeteoraDammV2,
-            Self::Whirlpool,
-            Self::RaydiumClmm,
-            Self::PumpSwap,
-            Self::MeteoraDlmm,
-        ]
-        .into_iter()
-        .find(|program| program.id() == *id)
+        use strum::IntoEnumIterator;
+        Self::iter().find(|program| program.id() == *id)
     }
 
     /// The program as execution records and failure catalogs name it.
@@ -2451,6 +2451,31 @@ fn meteora_instruction(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn programs_are_exhaustive_and_distinct() {
+        use strum::{EnumCount, IntoEnumIterator};
+        let mut ids = std::collections::BTreeSet::new();
+        let mut venues = std::collections::BTreeSet::new();
+        let mut protocols = Vec::new();
+        for program in Program::iter() {
+            assert_eq!(Program::of_id(&program.id()), Some(program));
+            assert_eq!(Program::of_venue(program.venue()), Some(program));
+            assert!(ids.insert(program.id()), "{program:?} shares its id");
+            assert!(
+                venues.insert(program.venue()),
+                "{program:?} shares its venue"
+            );
+            assert!(
+                !protocols.contains(&program.protocol()),
+                "{program:?} shares its protocol"
+            );
+            protocols.push(program.protocol());
+        }
+        assert_eq!(ids.len(), Program::COUNT);
+        assert_eq!(Program::of_id(&Pubkey::new_unique()), None);
+        assert_eq!(Program::of_venue("unknown"), None);
+    }
+
     use std::{collections::HashMap, io::Read as _};
 
     use base64::Engine as _;
