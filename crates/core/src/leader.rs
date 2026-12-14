@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 /// Registry from Agave `version/src/client_ids.rs` at the revision below.
 /// Unknown and unreported identities never inherit another client's policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::EnumIter)]
 #[serde(rename_all = "snake_case")]
 pub enum Client {
     SolanaLabs,
@@ -24,44 +24,41 @@ pub enum Client {
 }
 
 impl Client {
-    pub fn from_reported(value: &str) -> Self {
-        match value {
-            "SolanaLabs" => Self::SolanaLabs,
-            "JitoLabs" => Self::JitoLabs,
-            "Frankendancer" => Self::Frankendancer,
-            "Agave" => Self::Agave,
-            "AgavePaladin" => Self::AgavePaladin,
-            "Firedancer" => Self::Firedancer,
-            "AgaveBam" => Self::AgaveBam,
-            "Sig" => Self::Sig,
-            "Rakurai" => Self::Rakurai,
-            "HarmonicFiredancer" => Self::HarmonicFiredancer,
-            "HarmonicAgave" => Self::HarmonicAgave,
-            "HarmonicFrankendancer" => Self::HarmonicFrankendancer,
-            "FireBAM" => Self::FireBAM,
-            "Raiku" => Self::Raiku,
-            _ => Self::Unknown,
+    /// The client's entry in Agave's registry: its id, and the name a node
+    /// reports. One exhaustive match, so both lookups below agree.
+    pub fn registry(self) -> Option<(u16, &'static str)> {
+        match self {
+            Self::SolanaLabs => Some((0, "SolanaLabs")),
+            Self::JitoLabs => Some((1, "JitoLabs")),
+            Self::Frankendancer => Some((2, "Frankendancer")),
+            Self::Agave => Some((3, "Agave")),
+            Self::AgavePaladin => Some((4, "AgavePaladin")),
+            Self::Firedancer => Some((5, "Firedancer")),
+            Self::AgaveBam => Some((6, "AgaveBam")),
+            Self::Sig => Some((7, "Sig")),
+            Self::Rakurai => Some((8, "Rakurai")),
+            Self::HarmonicFiredancer => Some((9, "HarmonicFiredancer")),
+            Self::HarmonicAgave => Some((10, "HarmonicAgave")),
+            Self::HarmonicFrankendancer => Some((11, "HarmonicFrankendancer")),
+            Self::FireBAM => Some((12, "FireBAM")),
+            Self::Raiku => Some((13, "Raiku")),
+            Self::Unknown => None,
         }
     }
 
+    pub fn from_reported(value: &str) -> Self {
+        Self::find(|(_, name)| name == value)
+    }
+
     pub fn from_id(value: u16) -> Self {
-        match value {
-            0 => Self::SolanaLabs,
-            1 => Self::JitoLabs,
-            2 => Self::Frankendancer,
-            3 => Self::Agave,
-            4 => Self::AgavePaladin,
-            5 => Self::Firedancer,
-            6 => Self::AgaveBam,
-            7 => Self::Sig,
-            8 => Self::Rakurai,
-            9 => Self::HarmonicFiredancer,
-            10 => Self::HarmonicAgave,
-            11 => Self::HarmonicFrankendancer,
-            12 => Self::FireBAM,
-            13 => Self::Raiku,
-            _ => Self::Unknown,
-        }
+        Self::find(|(id, _)| id == value)
+    }
+
+    fn find(matches: impl Fn((u16, &'static str)) -> bool) -> Self {
+        use strum::IntoEnumIterator;
+        Self::iter()
+            .find(|client| client.registry().is_some_and(&matches))
+            .unwrap_or(Self::Unknown)
     }
 }
 
@@ -619,6 +616,12 @@ mod tests {
             assert_ne!(Client::from_reported(name), Client::Unknown);
         }
         assert_eq!(Client::from_id(u16::MAX), Client::Unknown);
+        assert_eq!(Client::from_reported("Unknown"), Client::Unknown);
+        // Every client but Unknown has one distinct registry entry.
+        use strum::IntoEnumIterator;
+        let entries: Vec<_> = Client::iter().filter_map(Client::registry).collect();
+        assert_eq!(entries.len(), names.len());
+        assert_eq!(Client::iter().count(), names.len() + 1);
         assert_eq!(Client::from_reported("Agave-next"), Client::Unknown);
         assert_eq!(Client::from_reported(""), Client::Unknown);
     }

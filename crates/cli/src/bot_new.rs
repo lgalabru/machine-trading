@@ -39,7 +39,10 @@ pub enum Template {
 }
 
 impl Template {
-    const ALL: [Template; 2] = [Template::Starter, Template::FirstStrategy];
+    /// Every template, in declaration order (clap's `ValueEnum`).
+    fn all() -> &'static [Template] {
+        <Template as clap::ValueEnum>::value_variants()
+    }
 
     fn name(self) -> &'static str {
         match self {
@@ -486,12 +489,12 @@ impl Prompts for Terminal {
     }
 
     fn template(&mut self) -> Result<Template> {
-        let width = Template::ALL
+        let width = Template::all()
             .iter()
             .map(|t| t.name().len())
             .max()
             .unwrap_or(0);
-        let items: Vec<String> = Template::ALL
+        let items: Vec<String> = Template::all()
             .iter()
             .map(|t| format!("{:width$}  {}", t.name(), t.about()))
             .collect();
@@ -500,7 +503,7 @@ impl Prompts for Terminal {
             .items(&items)
             .default(0)
             .interact()?;
-        Ok(Template::ALL[chosen])
+        Ok(Template::all()[chosen])
     }
 
     fn install_target(&mut self) -> Result<bool> {
@@ -542,6 +545,15 @@ impl Prompts for NoPrompts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_names_are_their_command_line_names() {
+        for template in Template::all() {
+            let value = clap::ValueEnum::to_possible_value(template).unwrap();
+            assert_eq!(value.get_name(), template.name());
+        }
+        assert_eq!(Template::all().len(), 2);
+    }
 
     fn scratch() -> PathBuf {
         std::env::temp_dir().join(format!("mtx-bot-new-{}", uuid::Uuid::new_v4()))

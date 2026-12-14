@@ -38,7 +38,7 @@ use crate::pricing;
 
 /// One of a plan's usage windows, as harnesses report them. (Axel's
 /// `axel_store::LimitWindow`.)
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumIter)]
 pub enum LimitWindow {
     /// The rolling five hours (Claude's and Codex's session limit).
     FiveHour,
@@ -72,12 +72,10 @@ impl std::str::FromStr for LimitWindow {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, String> {
-        match s {
-            "five_hour" => Ok(LimitWindow::FiveHour),
-            "week" => Ok(LimitWindow::Week),
-            "month" => Ok(LimitWindow::Month),
-            other => Err(format!("unknown limit window {other}")),
-        }
+        use strum::IntoEnumIterator;
+        LimitWindow::iter()
+            .find(|window| window.as_str() == s)
+            .ok_or_else(|| format!("unknown limit window {s}"))
     }
 }
 
@@ -634,6 +632,17 @@ pub fn codex_limits(params: &Value) -> Vec<Limit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limit_windows_round_trip_their_names() {
+        use strum::IntoEnumIterator;
+        let names: Vec<_> = LimitWindow::iter().map(LimitWindow::as_str).collect();
+        assert_eq!(names, ["five_hour", "week", "month"]);
+        for window in LimitWindow::iter() {
+            assert_eq!(window.as_str().parse::<LimitWindow>(), Ok(window));
+        }
+        assert!("seven_day".parse::<LimitWindow>().is_err());
+    }
 
     fn assistant(id: &str, input: u64, output: u64, cache_read: u64) -> Value {
         json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "id": id, "model": "claude-opus-5-5",

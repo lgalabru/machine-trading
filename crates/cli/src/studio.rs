@@ -1788,11 +1788,10 @@ fn agent_id(agent: Agent) -> &'static str {
 }
 
 fn agent_named(id: &str) -> Option<Agent> {
-    match id {
-        "claude-code" => Some(Agent::ClaudeCode),
-        "codex" => Some(Agent::Codex),
-        _ => None,
-    }
+    clap::ValueEnum::value_variants()
+        .iter()
+        .copied()
+        .find(|agent| agent_id(*agent) == id)
 }
 
 fn agent_pick(studio: &Studio) -> Value {
@@ -1805,8 +1804,9 @@ fn discover_agents() -> Vec<Value> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
-    [Agent::ClaudeCode, Agent::Codex]
-        .into_iter()
+    <Agent as clap::ValueEnum>::value_variants()
+        .iter()
+        .copied()
         .map(|agent| {
             // Each agent is mtx's own (`mtx claude-acp`, `mtx codex-acp`):
             // it needs the harness's command, not an adapter or Node.
@@ -2522,6 +2522,14 @@ fn report_agent_error(studio: &Studio, reply_to: Option<&str>, error: &anyhow::E
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agents_round_trip_their_ids() {
+        for agent in <Agent as clap::ValueEnum>::value_variants() {
+            assert_eq!(agent_named(agent_id(*agent)), Some(*agent));
+        }
+        assert_eq!(agent_named("unknown"), None);
+    }
 
     /// A studio on `dir`, with no task or snapshot behind it: enough for the
     /// steps of a Play before its session.

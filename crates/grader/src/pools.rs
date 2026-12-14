@@ -318,7 +318,7 @@ fn default_tick_arrays() -> u32 {
 }
 
 /// The pool programs `clone-pool` knows, by the pool account's owner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter)]
 pub enum PoolProgram {
     OrcaWhirlpool,
     RaydiumClmm,
@@ -326,13 +326,8 @@ pub enum PoolProgram {
 
 impl PoolProgram {
     pub fn of_owner(owner: &Pubkey) -> Option<Self> {
-        if *owner == whirlpool::PROGRAM_ID {
-            Some(Self::OrcaWhirlpool)
-        } else if *owner == clmm::PROGRAM_ID {
-            Some(Self::RaydiumClmm)
-        } else {
-            None
-        }
+        use strum::IntoEnumIterator;
+        Self::iter().find(|program| program.program_id() == *owner)
     }
 
     pub fn program_id(self) -> Pubkey {

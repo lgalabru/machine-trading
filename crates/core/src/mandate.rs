@@ -17,7 +17,19 @@ use crate::{Error, Holding, InstrumentId, Result, error::io_error, order::Side};
 /// reader refuses, a patch changes no member a reader checks. Written as
 /// its string (`"v0.1.0"`), and read from the spellings before semantic
 /// versioning too (`"v0"`, `"v0.1"`), so older documents still load.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    strum::EnumIter,
+)]
 #[serde(try_from = "String", into = "&'static str")]
 pub enum Version {
     /// `"v0.1.0"` (was `"v0"`): perpetuals, spot and money markets, with
@@ -37,13 +49,10 @@ pub enum Version {
 }
 
 impl Version {
-    /// Every version this crate reads, oldest first.
-    pub const SUPPORTED: [Version; 4] = [
-        Version::V0_1_0,
-        Version::V0_2_0,
-        Version::V0_3_0,
-        Version::V0_4_0,
-    ];
+    /// Every version this crate reads, oldest first (declaration order).
+    pub fn supported() -> impl Iterator<Item = Version> {
+        <Version as strum::IntoEnumIterator>::iter()
+    }
 
     /// The version's name in a document: `"v0.1.0"`.
     pub fn as_str(self) -> &'static str {
@@ -59,11 +68,9 @@ impl Version {
     /// before semantic versioning (`"v0"`, `"v0.1"`).
     fn from_name(name: &str) -> Option<Version> {
         match name {
-            "v0.1.0" | "v0" => Some(Version::V0_1_0),
-            "v0.2.0" | "v0.1" => Some(Version::V0_2_0),
-            "v0.3.0" => Some(Version::V0_3_0),
-            "v0.4.0" => Some(Version::V0_4_0),
-            _ => None,
+            "v0" => Some(Version::V0_1_0),
+            "v0.1" => Some(Version::V0_2_0),
+            _ => Version::supported().find(|version| version.as_str() == name),
         }
     }
 }
@@ -79,8 +86,7 @@ impl TryFrom<String> for Version {
 
     fn try_from(name: String) -> std::result::Result<Self, String> {
         Version::from_name(&name).ok_or_else(|| {
-            let known = Version::SUPPORTED
-                .iter()
+            let known = Version::supported()
                 .map(|version| format!("{:?}", version.as_str()))
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -2508,6 +2514,34 @@ impl FromStr for MarketKind {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn market_kinds_round_trip_their_names() {
+        let kinds = [
+            (
+                MarketKind::OrderBook(crate::InstrumentKind::Perpetual),
+                "perp",
+            ),
+            (MarketKind::OrderBook(crate::InstrumentKind::Spot), "spot"),
+            (MarketKind::Lending, "money-market"),
+            (MarketKind::Amm, "amm"),
+        ];
+        for (kind, name) in kinds {
+            assert_eq!(kind.to_string(), name);
+            assert_eq!(name.parse::<MarketKind>().unwrap(), kind);
+        }
+        // Exhaustive: a new kind fails to compile here until it's pinned above.
+        for (kind, _) in kinds {
+            match kind {
+                MarketKind::OrderBook(
+                    crate::InstrumentKind::Perpetual | crate::InstrumentKind::Spot,
+                )
+                | MarketKind::Lending
+                | MarketKind::Amm => {}
+            }
+        }
+        assert!("future".parse::<MarketKind>().is_err());
+    }
+
+    #[test]
     fn audit_distinguishes_missing_inventory_from_an_excess() {
         let mandate = backrun();
         let unknown = transacted(vec![transaction(TransactionOutcome::Landed, None)]);
@@ -2761,7 +2795,12 @@ mod tests {
         }
         assert!(Version::V0_1_0 < Version::V0_2_0);
         assert!(Version::V0_2_0 < Version::V0_3_0);
-        assert_eq!(Version::SUPPORTED.first(), Some(&Version::V0_1_0));
+        assert_eq!(Version::supported().next(), Some(Version::V0_1_0));
+        assert!(
+            Version::supported()
+                .zip(Version::supported().skip(1))
+                .all(|(a, b)| a < b)
+        );
     }
 
     #[test]

@@ -9,6 +9,8 @@ version = "0.1.0"
 license = "MIT"
 
 [dependencies]
+# Iterating a closed set (`EnumIter`) keeps lookups over it exhaustive.
+strum = { version = "0.28", features = ["derive"] }
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 rust_decimal = { version = "1.39", features = ["serde-with-str", "maths"] }

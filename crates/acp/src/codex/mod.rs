@@ -210,7 +210,7 @@ pub fn serve_stdio() -> anyhow::Result<()> {
 }
 
 /// The session modes, by the ids the host asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumIter)]
 enum Mode {
     Default,
     AcceptEdits,
@@ -229,15 +229,31 @@ impl Mode {
         }
     }
 
+    /// The name and description the host shows for the mode.
+    fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Mode::Default => (
+                "Default",
+                "Asks before anything that isn't known to be safe",
+            ),
+            Mode::AcceptEdits => (
+                "Accept Edits",
+                "Edits inside the workspace go through; anything else asks",
+            ),
+            Mode::Plan => ("Read Only", "Read-only sandbox: looks and proposes"),
+            Mode::BypassPermissions => ("Full Access", "No sandbox and never asks"),
+        }
+    }
+
     /// A mode id: ours, or one of codex-acp's preset ids.
     fn parse(id: &str) -> Option<Mode> {
-        Some(match id {
-            "default" => Mode::Default,
-            "acceptEdits" | "auto" => Mode::AcceptEdits,
-            "plan" | "read-only" => Mode::Plan,
-            "bypassPermissions" | "full-access" => Mode::BypassPermissions,
-            _ => return None,
-        })
+        use strum::IntoEnumIterator;
+        match id {
+            "auto" => Some(Mode::AcceptEdits),
+            "read-only" => Some(Mode::Plan),
+            "full-access" => Some(Mode::BypassPermissions),
+            _ => Mode::iter().find(|mode| mode.as_str() == id),
+        }
     }
 }
 
@@ -269,15 +285,14 @@ fn policy(mode: Mode) -> (&'static str, Value, &'static str) {
 }
 
 fn modes(current: Mode) -> Value {
-    json!({
-        "currentModeId": current.as_str(),
-        "availableModes": [
-            { "id": "default", "name": "Default", "description": "Asks before anything that isn't known to be safe" },
-            { "id": "acceptEdits", "name": "Accept Edits", "description": "Edits inside the workspace go through; anything else asks" },
-            { "id": "plan", "name": "Read Only", "description": "Read-only sandbox: looks and proposes" },
-            { "id": "bypassPermissions", "name": "Full Access", "description": "No sandbox and never asks" }
-        ]
-    })
+    use strum::IntoEnumIterator;
+    let available: Vec<Value> = Mode::iter()
+        .map(|mode| {
+            let (name, description) = mode.label();
+            json!({ "id": mode.as_str(), "name": name, "description": description })
+        })
+        .collect();
+    json!({ "currentModeId": current.as_str(), "availableModes": available })
 }
 
 impl Agent {
@@ -1231,6 +1246,25 @@ fn commands() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modes_round_trip_their_ids_and_aliases() {
+        use strum::IntoEnumIterator;
+        let ids: Vec<_> = Mode::iter().map(Mode::as_str).collect();
+        assert_eq!(ids, ["default", "acceptEdits", "plan", "bypassPermissions"]);
+        for mode in Mode::iter() {
+            assert_eq!(Mode::parse(mode.as_str()), Some(mode));
+        }
+        assert_eq!(Mode::parse("auto"), Some(Mode::AcceptEdits));
+        assert_eq!(Mode::parse("read-only"), Some(Mode::Plan));
+        assert_eq!(Mode::parse("full-access"), Some(Mode::BypassPermissions));
+        assert_eq!(Mode::parse("unknown"), None);
+        let listed = modes(Mode::Plan)["availableModes"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(listed, ids.len());
+    }
 
     #[test]
     fn the_inspector_provider_is_set_only_for_a_plain_loopback_url() {

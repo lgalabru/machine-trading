@@ -5348,6 +5348,7 @@ dependencies = [
  "chrono",
  "libc",
  "serde_json",
+ "strum 0.28.0",
  "tempfile",
 ]
 
@@ -5947,6 +5948,7 @@ dependencies = [
  "rust_decimal_macros",
  "serde",
  "serde_json",
+ "strum 0.28.0",
  "thiserror 2.0.21",
  "uuid",
 ]

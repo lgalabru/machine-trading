@@ -138,7 +138,7 @@ impl Session {
 
 /// Claude Code's permission modes (`--permission-mode`, `set_permission_mode`),
 /// which are also this adapter's ACP session modes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::EnumIter)]
 enum PermissionMode {
     Default,
     AcceptEdits,
@@ -160,14 +160,27 @@ impl PermissionMode {
     }
 
     fn parse(id: &str) -> Option<PermissionMode> {
-        Some(match id {
-            "default" => PermissionMode::Default,
-            "acceptEdits" => PermissionMode::AcceptEdits,
-            "plan" => PermissionMode::Plan,
-            "dontAsk" => PermissionMode::DontAsk,
-            "bypassPermissions" => PermissionMode::BypassPermissions,
-            _ => return None,
-        })
+        use strum::IntoEnumIterator;
+        PermissionMode::iter().find(|mode| mode.as_str() == id)
+    }
+
+    /// The name and description the host shows for the mode.
+    fn label(self) -> (&'static str, &'static str) {
+        match self {
+            PermissionMode::Default => (
+                "Default",
+                "Standard behavior, prompts for dangerous operations",
+            ),
+            PermissionMode::AcceptEdits => ("Accept Edits", "Auto-accept file edit operations"),
+            PermissionMode::Plan => ("Plan Mode", "Planning mode, no actual tool execution"),
+            PermissionMode::DontAsk => (
+                "Don't Ask",
+                "Don't prompt for permissions, deny if not pre-approved",
+            ),
+            PermissionMode::BypassPermissions => {
+                ("Bypass Permissions", "Bypass all permission checks")
+            }
+        }
     }
 }
 
@@ -1406,16 +1419,14 @@ fn select_model(session: &Session, init: &Value, cwd: &Path) -> Value {
 /// The ACP session modes: Claude Code's permission modes, bypass only where
 /// it works (see [`allow_bypass`]).
 fn available_modes() -> Vec<Value> {
-    let mut modes = vec![
-        json!({ "id": PermissionMode::Default.as_str(), "name": "Default", "description": "Standard behavior, prompts for dangerous operations" }),
-        json!({ "id": PermissionMode::AcceptEdits.as_str(), "name": "Accept Edits", "description": "Auto-accept file edit operations" }),
-        json!({ "id": PermissionMode::Plan.as_str(), "name": "Plan Mode", "description": "Planning mode, no actual tool execution" }),
-        json!({ "id": PermissionMode::DontAsk.as_str(), "name": "Don't Ask", "description": "Don't prompt for permissions, deny if not pre-approved" }),
-    ];
-    if allow_bypass() {
-        modes.push(json!({ "id": PermissionMode::BypassPermissions.as_str(), "name": "Bypass Permissions", "description": "Bypass all permission checks" }));
-    }
-    modes
+    use strum::IntoEnumIterator;
+    PermissionMode::iter()
+        .filter(|mode| *mode != PermissionMode::BypassPermissions || allow_bypass())
+        .map(|mode| {
+            let (name, description) = mode.label();
+            json!({ "id": mode.as_str(), "name": name, "description": description })
+        })
+        .collect()
 }
 
 /// How a `result` ends the prompt: its stop reason, or the error it
@@ -2128,6 +2139,26 @@ fn strip_nulls(v: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_modes_round_trip_their_ids() {
+        use strum::IntoEnumIterator;
+        let ids: Vec<_> = PermissionMode::iter().map(PermissionMode::as_str).collect();
+        assert_eq!(
+            ids,
+            [
+                "default",
+                "acceptEdits",
+                "plan",
+                "dontAsk",
+                "bypassPermissions"
+            ]
+        );
+        for mode in PermissionMode::iter() {
+            assert_eq!(PermissionMode::parse(mode.as_str()), Some(mode));
+        }
+        assert_eq!(PermissionMode::parse("auto"), None);
+    }
 
     #[test]
     fn elicitation_array_choices_keep_values_titles_and_selection_bounds() {
