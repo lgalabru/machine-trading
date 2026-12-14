@@ -2160,7 +2160,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs a built component"]
     async fn the_starter_is_hosted_on_the_newest_world() {
-        let path = PathBuf::from(std::env::var("MTX_TEST_STARTER_WASM").unwrap());
+        let path = PathBuf::from(
+            std::env::var("MTX_TEST_STARTER_WASM")
+                .expect("MTX_TEST_STARTER_WASM names the starter built for wasm32-wasip2"),
+        );
         plays(&path, "0.6.0").await;
     }
 
