@@ -139,6 +139,7 @@ resolve its questions.
 | [0009: Proving strategy invariants](rfd/0009-proving-strategy-invariants.md) | Adopted into ADR 0003: strategies as pure steps over exact units, proved with Kani. |
 | [0010: Strategies in Lean](rfd/0010-strategies-in-lean.md) | Parked: could a strategy be written and proved in Lean, compiled to sBPF with lean-svm? |
 | [0011: Pure strategy components](rfd/0011-pure-strategy-components.md) | Can the strategy world drop `rpc`, with the host reading the declared watches? |
+| [0012: Execution arena](rfd/0012-execution-arena.md) | Up to 20 strategies in one world, ordered by fees, tips and arrival: does it rank them as mainnet would? |
 
 ## Maintain themes, not a stream of mini-ADRs
 
