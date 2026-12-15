@@ -26,6 +26,7 @@ use std::{
 
 use async_trait::async_trait;
 use base64::Engine;
+use futures_util::{Stream, StreamExt};
 use mtx_core::{
     delivery::{Trace, Transport},
     feed::SlotStatus,
@@ -44,7 +45,6 @@ use solana_tpu_client_next::{
 };
 use solana_transaction::{Hash, Signature, versioned::VersionedTransaction};
 use tokio::sync::mpsc;
-use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -229,8 +229,11 @@ pub fn slot_events() -> (SlotEvents, mpsc::Receiver<SlotEvent>) {
 fn observed_slots(
     slots: mpsc::Receiver<SlotEvent>,
     newest: Arc<AtomicU64>,
-) -> impl tokio_stream::Stream<Item = SlotEvent> + Send + Unpin + 'static {
-    tokio_stream::wrappers::ReceiverStream::new(slots).map(move |event| {
+) -> impl Stream<Item = SlotEvent> + Send + Unpin + 'static {
+    let mut slots = slots;
+    // A receiver polled as a stream: `poll_recv` is ready with `None` once
+    // the channel is closed and empty, which is the stream's end.
+    futures_util::stream::poll_fn(move |context| slots.poll_recv(context)).map(move |event| {
         let value = match event {
             SlotEvent::Start(slot) | SlotEvent::End(slot) => slot,
         };
@@ -1500,9 +1503,7 @@ mod tests {
 
     /// The next event if one is ready, without waiting: `None` while the
     /// stream is pending, `Some(None)` once it has ended.
-    fn ready(
-        stream: &mut (impl tokio_stream::Stream<Item = SlotEvent> + Unpin),
-    ) -> Option<Option<SlotEvent>> {
+    fn ready(stream: &mut (impl Stream<Item = SlotEvent> + Unpin)) -> Option<Option<SlotEvent>> {
         use futures_util::FutureExt;
         stream.next().now_or_never()
     }

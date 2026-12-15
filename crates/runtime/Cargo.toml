@@ -37,7 +37,6 @@ solana-commitment-config = { workspace = true, optional = true }
 chrono = { workspace = true, features = ["clock", "std"], optional = true }
 core_affinity = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
-tokio-stream = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 wincode = { workspace = true, optional = true }
 # The live runtime's telemetry, as pay's services do it: tracing spans to
@@ -96,7 +95,7 @@ required-features = ["live"]
 # The runtime that runs strategies against a live chain
 # (docs/adr/0003-strategy-lifecycle.md): the feed, the account cache and
 # the readers over it. Off in the grader.
-live = ["dep:base64", "dep:tokio-tungstenite", "dep:futures-util", "dep:rustls", "dep:webpki-roots", "dep:chrono", "dep:core_affinity", "dep:solana-tpu-client-next", "dep:tokio-util", "dep:tokio-stream", "dep:bytes", "dep:wincode", "dep:solana-rpc-client", "dep:solana-account", "dep:solana-commitment-config", "dep:tracing-subscriber", "dep:tracing-opentelemetry", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-appender-tracing"]
+live = ["dep:base64", "dep:tokio-tungstenite", "dep:futures-util", "dep:rustls", "dep:webpki-roots", "dep:chrono", "dep:core_affinity", "dep:solana-tpu-client-next", "dep:tokio-util", "dep:bytes", "dep:wincode", "dep:solana-rpc-client", "dep:solana-account", "dep:solana-commitment-config", "dep:tracing-subscriber", "dep:tracing-opentelemetry", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-appender-tracing"]
 # The reactive desk's compute estimator: each sent cycle simulated again in
 # a surfnet's SVM, in process (live::reactive::estimate).
 estimator = ["live", "dep:surfpool-sdk"]

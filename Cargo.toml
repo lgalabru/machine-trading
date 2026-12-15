@@ -145,7 +145,6 @@ tar = "0.4"
 tempfile = "3"
 thiserror = "2"
 tokio = "1"
-tokio-stream = "0.1"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 tokio-util = "0.7"
 toml = "1"
