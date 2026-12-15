@@ -45,3 +45,6 @@ Wagers and payout infrastructure are outside the proposed initial play-money eve
 [session loop](../../crates/grader/src/session.rs) provide building blocks only.
 The twelve earlier sketches are preserved in
 [the pre-reboot revision](https://github.com/lgalabru/machine-trading/tree/20e39f1b/docs/botshot).
+
+2026-12-15: [RFD 0012](0012-execution-arena.md) takes up the shared-market step:
+up to 20 strategies in one world, with explicit ordering rules per leader.
