@@ -114,19 +114,39 @@ pub fn tick_array_start_indexes(pool: &Whirlpool, direction: SwapDirection) -> V
         .collect()
 }
 
-/// The start of the tick array one past [`tick_array_start_indexes`]'s
-/// last in `direction`, if valid: the array a swap reaches when the price
-/// moves one array further before it runs, which the program then requires
-/// (`sparse_swap.rs`, `get_start_tick_indexes`).
-pub fn next_tick_array_start_index(pool: &Whirlpool, direction: SwapDirection) -> Option<i32> {
+/// The tick arrays either side of [`tick_array_start_indexes`]'s, to pass
+/// as supplemental arrays: the one past its last in `direction`, and the one
+/// before its first. The program picks the arrays its swap needs from the
+/// price at execution (`sparse_swap.rs`, `get_start_tick_indexes`), and the
+/// first must hold the current tick. When the price moves an array either
+/// way before the swap runs, the arrays it then needs are among the quote's
+/// three and these two, so the swap doesn't fail 6038.
+pub fn supplemental_tick_array_start_indexes(
+    pool: &Whirlpool,
+    direction: SwapDirection,
+) -> Vec<i32> {
     let starts = tick_array_start_indexes(pool, direction);
-    let last = *starts.last()?;
-    let ticks_in_array = pool.ticks_in_array();
-    let next = match direction {
-        SwapDirection::AToB => last.checked_sub(ticks_in_array)?,
-        SwapDirection::BToA => last.checked_add(ticks_in_array)?,
+    let (Some(&first), Some(&last)) = (starts.first(), starts.last()) else {
+        return Vec::new();
     };
-    is_valid_start_tick(next, pool.tick_spacing).then_some(next)
+    let ticks_in_array = pool.ticks_in_array();
+    let (past, before) = match direction {
+        SwapDirection::AToB => (
+            last.checked_sub(ticks_in_array),
+            first.checked_add(ticks_in_array),
+        ),
+        SwapDirection::BToA => (
+            last.checked_add(ticks_in_array),
+            first.checked_sub(ticks_in_array),
+        ),
+    };
+    let neighbors: Vec<i32> = [past, before]
+        .into_iter()
+        .flatten()
+        .filter(|&start| is_valid_start_tick(start, pool.tick_spacing) && !starts.contains(&start))
+        .collect();
+    assert!(neighbors.len() <= 2, "at most one array either side");
+    neighbors
 }
 
 /// The addresses of [`tick_array_start_indexes`].
@@ -737,17 +757,54 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_next_array_is_one_past_the_three_in_the_swaps_direction() {
-        let next = |tick, direction| next_tick_array_start_index(&pool(1, 0, tick), direction);
-        assert_eq!(next(0, SwapDirection::AToB), Some(-264));
-        assert_eq!(next(86, SwapDirection::BToA), Some(264));
-        assert_eq!(next(87, SwapDirection::BToA), Some(352), "a shifted start");
+    fn the_supplemental_arrays_are_either_side_of_the_three() {
+        let either_side =
+            |tick, direction| supplemental_tick_array_start_indexes(&pool(1, 0, tick), direction);
+        assert_eq!(either_side(0, SwapDirection::AToB), vec![-264, 88]);
+        assert_eq!(either_side(86, SwapDirection::BToA), vec![264, -88]);
         assert_eq!(
-            next(-443608, SwapDirection::AToB),
-            None,
+            either_side(87, SwapDirection::BToA),
+            vec![352, 0],
+            "a shifted start"
+        );
+        assert_eq!(
+            either_side(-443608, SwapDirection::AToB),
+            vec![-443520],
             "nothing past the tick range's end"
         );
-        assert_eq!(next(443600, SwapDirection::BToA), None);
+        assert_eq!(either_side(443600, SwapDirection::BToA), vec![443432]);
+    }
+
+    /// The property the supplemental arrays exist for: whichever way the price
+    /// moves before the swap runs, by up to one array, every array the program
+    /// then asks for is in the transaction.
+    #[test]
+    fn a_price_that_moves_an_array_either_way_still_finds_its_arrays() {
+        for tick_spacing in [1_u16, 8, 64] {
+            let span = pool(tick_spacing, 0, 0).ticks_in_array();
+            for direction in [SwapDirection::AToB, SwapDirection::BToA] {
+                // Every tick of a few arrays, around zero and an array boundary.
+                for quoted_tick in (-3 * span)..(3 * span) {
+                    let quoted = pool(tick_spacing, 0, quoted_tick);
+                    let mut supplied = tick_array_start_indexes(&quoted, direction);
+                    supplied.extend(supplemental_tick_array_start_indexes(&quoted, direction));
+                    for moved_tick in [
+                        quoted_tick - span,
+                        quoted_tick - 1,
+                        quoted_tick + 1,
+                        quoted_tick + span,
+                    ] {
+                        let needed =
+                            tick_array_start_indexes(&pool(tick_spacing, 0, moved_tick), direction);
+                        assert!(
+                            needed.iter().all(|start| supplied.contains(start)),
+                            "spacing {tick_spacing} {direction:?}: quoted at {quoted_tick}, ran at \
+                             {moved_tick}, needs {needed:?}, has {supplied:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

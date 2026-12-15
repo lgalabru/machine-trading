@@ -2119,14 +2119,14 @@ impl PoolSeat {
                     other_amount_threshold: order.other_amount_threshold,
                     sqrt_price_limit_x64,
                 };
-                // The array past the quote's in its direction: when the price
-                // moves an array further before the swap runs, the program
-                // requires it, and a swap without it fails 6038.
+                // The arrays either side of the quote's: when the price moves
+                // an array either way before the swap runs, the program
+                // requires one of them, and a swap without it fails 6038.
                 let supplemental: Vec<Pubkey> =
-                    whirlpool::next_tick_array_start_index(decoded, args.direction)
+                    whirlpool::supplemental_tick_array_start_indexes(decoded, args.direction)
+                        .into_iter()
                         .map(|start| whirlpool::ix::tick_array_address(&pool.address, start))
                         .filter(|array| !tick_arrays.contains(array))
-                        .into_iter()
                         .collect();
                 let mut out =
                     whirlpool::ix::create_token_accounts(&owner, &owner, decoded, &programs)
@@ -2527,6 +2527,52 @@ pub(crate) mod tests {
     #[derive(serde::Deserialize)]
     struct FixtureAccount {
         data: String,
+    }
+
+    /// An Orca swap carries the tick arrays either side of its quote's as
+    /// supplemental accounts, after the oracle: a price that moved an array
+    /// either way before the swap ran still finds the array it starts in.
+    #[tokio::test]
+    async fn an_orca_swap_carries_the_tick_arrays_either_side_of_its_quote() {
+        /// `swap_v2`'s fixed accounts, the oracle last; supplemental arrays follow.
+        const SWAP_V2_ACCOUNTS: usize = 15;
+        let (chain, instrument) = chain_of(ORCA.0, ORCA.1);
+        let pool = Pool::read(&*chain, &instrument).await.expect("pool");
+        let state = State::read(&*chain, &pool).await.expect("state");
+        let State::Whirlpool { pool: decoded, .. } = &state else {
+            unreachable!("an Orca fixture")
+        };
+        let seat = PoolSeat::new(pool.clone(), chain.clone(), Keypair::new());
+        for direction in [Direction::BaseIn, Direction::QuoteIn] {
+            let quoted = state
+                .quote(&pool.address, direction, Mode::ExactIn, 1_000)
+                .expect("a small swap");
+            let order = SwapOrder {
+                direction,
+                mode: Mode::ExactIn,
+                amount: quoted.amount_in,
+                other_amount_threshold: quoted.amount_out,
+            };
+            let instructions = seat
+                .swap_instructions(&state, &order, &quoted)
+                .expect("instructions");
+            let swap = instructions.last().expect("the swap");
+            assert_eq!(swap.program_id, whirlpool::PROGRAM_ID);
+            let carried: Vec<Pubkey> = swap.accounts[SWAP_V2_ACCOUNTS..]
+                .iter()
+                .map(|meta| meta.pubkey)
+                .collect();
+            let expected: Vec<Pubkey> = whirlpool::supplemental_tick_array_start_indexes(
+                decoded,
+                whirlpool_direction(direction),
+            )
+            .into_iter()
+            .map(|start| whirlpool::ix::tick_array_address(&pool.address, start))
+            .filter(|array| !quoted.tick_arrays.contains(array))
+            .collect();
+            assert_eq!(carried, expected, "{direction:?}");
+            assert_eq!(carried.len(), 2, "{direction:?}: one array either side");
+        }
     }
 
     /// A Raydium swap carries one loaded tick array past those its quote
