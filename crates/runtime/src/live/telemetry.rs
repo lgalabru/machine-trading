@@ -389,6 +389,36 @@ mod tests {
         assert!(serde_json::from_str::<TelemetryConfig>(r#"{ "log": "x", "otlp": "y" }"#).is_err());
     }
 
+    /// What a collector reads off every span, metric and log record: the
+    /// attribute keys and the schema they are named under are OpenTelemetry's
+    /// semantic conventions, written out here so a change to either shows.
+    #[test]
+    fn the_resource_names_the_service_under_the_semantic_conventions() {
+        let config: TelemetryConfig = serde_json::from_str(
+            r#"{ "log": "x", "service": "mtx-desk", "environment": "devnet" }"#,
+        )
+        .unwrap();
+        let resource = resource(&config);
+        let attribute = |key: &'static str| {
+            resource
+                .get(&opentelemetry::Key::from_static_str(key))
+                .map(|value| value.to_string())
+        };
+        assert_eq!(
+            resource.schema_url(),
+            Some("https://opentelemetry.io/schemas/1.42.0")
+        );
+        assert_eq!(attribute("service.name").as_deref(), Some("mtx-desk"));
+        assert_eq!(
+            attribute("service.version").as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            attribute("deployment.environment").as_deref(),
+            Some("devnet")
+        );
+    }
+
     #[test]
     fn the_log_is_moved_aside_at_its_bound_and_keeps_one() {
         let directory = tempfile::tempdir().unwrap();
