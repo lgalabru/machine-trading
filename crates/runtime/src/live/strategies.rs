@@ -363,8 +363,28 @@ fn strategies_runtime(config: &ControlConfig) -> std::io::Result<tokio::runtime:
 
 /// Pin the calling thread to one core, by its index. Whether it was pinned:
 /// not when the machine has no such core, or the process may not run on it.
+#[cfg(target_os = "linux")]
 fn pin_current_thread(core: usize) -> bool {
-    core_affinity::set_for_current(core_affinity::CoreId { id: core })
+    // `CPU_SET` writes into a fixed bitmap: an index past it is no core.
+    if core >= libc::CPU_SETSIZE as usize {
+        return false;
+    }
+    // SAFETY: `cpu_set_t` is a plain bitmap, valid when zeroed; `core` is
+    // inside it (checked above); and the kernel reads the size given from a
+    // live value. Thread 0 is the calling thread.
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_SET(core, &mut set);
+        libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) == 0
+    }
+}
+
+/// Off Linux a thread is never pinned: the live runtime runs on Linux
+/// nodes, and other kernels take a core only as a hint, if at all. The
+/// caller warns, as for any pin that fails.
+#[cfg(not(target_os = "linux"))]
+fn pin_current_thread(_core: usize) -> bool {
+    false
 }
 
 /// A command and where its reply goes.
@@ -4629,6 +4649,15 @@ mod tests {
         })
         .join()
         .expect("the thread does not panic");
+    }
+
+    #[test]
+    fn a_core_index_past_the_kernel_s_bitmap_is_refused() {
+        // 1024 on Linux (`CPU_SETSIZE`), where setting such a bit would
+        // write outside the bitmap; no pin succeeds anywhere else.
+        for core in [1024, usize::MAX] {
+            assert!(!pin_current_thread(core));
+        }
     }
 
     #[test]
