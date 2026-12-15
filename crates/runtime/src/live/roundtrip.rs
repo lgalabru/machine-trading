@@ -105,7 +105,12 @@ pub struct Bundles {
     /// Whether Jito bundles carry a whitelisted block-engine key, without
     /// which a BAM leader takes none.
     pub jito_authenticated: bool,
+    /// Jito's landed tips now, for tips that aim from them.
+    pub tip_floor: TipFloorSource,
 }
+
+/// Jito's latest landed-tip distribution, read when a send is decided.
+pub type TipFloorSource = Arc<dyn Fn() -> Option<mtx_core::tip::TipFloor> + Send + Sync + 'static>;
 
 /// A route's tokens: the one it starts and ends in, and the one it holds
 /// between its two swaps.
@@ -591,11 +596,20 @@ impl Guard {
             leaders,
             slot,
             bundles.jito_authenticated,
-            || {
+            |auction| {
+                // A round trip has no rivals of its own pools on record:
+                // a rivals tip aims at its unseen share.
+                let market = mtx_core::tip::TipMarket {
+                    floor: (bundles.tip_floor)(),
+                    rival: None,
+                    compute_unit_limit: 0,
+                };
                 bundles.delivery.tip(
+                    auction,
                     surplus.quoted_units,
                     native_price_units_max,
                     self.policy.profit_atoms_min,
+                    &market,
                 )
             },
         );
@@ -1458,19 +1472,24 @@ mod tests {
         // A minimum return at the floor guarantees nothing above it; the
         // quote's 30,200 units above input and cost do.
         let bundle = mtx_core::roundtrip::BundleDelivery {
-            tip_bps_of_profit: 5_000,
-            tip_lamports_min: 1_000,
-            tip_lamports_max: 100_000,
+            jito: Some(mtx_core::tip::TipPolicy::share_of_profit(
+                5_000, 1_000, 100_000,
+            )),
+            harmonic: None,
             otherwise: mtx_core::roundtrip::NonBundleLeader::Skip,
-            harmonic: false,
             blockhash: None,
         };
+        use mtx_core::tip::{Auction, TipMarket};
         let price = 200_000_000;
         assert!(
-            bundle.tip(10_000, price, 10_000).is_err(),
+            bundle
+                .tip(Auction::Jito, 10_000, price, 10_000, &TipMarket::default())
+                .is_err(),
             "guaranteed surplus"
         );
-        let tip = bundle.tip(30_200, price, 10_000).unwrap();
+        let tip = bundle
+            .tip(Auction::Jito, 30_200, price, 10_000, &TipMarket::default())
+            .unwrap();
         assert_eq!(
             tip.settlement_units, 10_100,
             "half of what clears the floor"

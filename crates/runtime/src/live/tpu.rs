@@ -105,6 +105,10 @@ pub struct TpuConfig {
     /// without it, only a Jito relayer's does. Never logged.
     #[serde(default)]
     pub jito_auth_uuid: Option<String>,
+    /// Jito's landed-tip distribution (`https://bundles.jito.wtf/api/v1/bundles/tip_floor`),
+    /// read every 15 s for tips that aim from it ([`super::tipfloor`]).
+    #[serde(default)]
+    pub jito_tip_floor_url: Option<String>,
     #[serde(default)]
     pub priority: Option<super::priority::Config>,
     /// The default policy's route roles; without it, the RPC flags of
@@ -129,6 +133,7 @@ impl std::fmt::Debug for TpuConfig {
             .field("harmonic_bundle", &self.harmonic_bundle_url.is_some())
             .field("jito_bundle", &self.jito_bundle_url.is_some())
             .field("jito_auth", &self.jito_auth_uuid.is_some())
+            .field("jito_tip_floor", &self.jito_tip_floor_url.is_some())
             .field("priority", &self.priority.is_some())
             .field("routes", &self.routes)
             .field("sender", &self.sender)
@@ -232,6 +237,8 @@ pub struct Tpu {
     /// Whether Jito bundles carry a whitelisted block-engine key, which BAM
     /// leaders require (`TpuConfig::jito_auth_uuid`).
     jito_bundle_authenticated: bool,
+    /// Jito's landed tips, when `jito_tip_floor_url` is set.
+    tip_floors: Option<Arc<super::tipfloor::TipFloors>>,
     delivery: DeliveryConfig,
     /// A permit for each send watched for its fate
     /// ([`CONFIRMS_IN_FLIGHT_MAX`]).
@@ -381,7 +388,13 @@ impl Tpu {
             extensions.routes,
         )?;
         let sender_policy = sender_policy(config, &routes, extensions.senders)?;
+        let tip_floors = config
+            .jito_tip_floor_url
+            .as_deref()
+            .map(|url| super::tipfloor::TipFloors::start(url, cancel.child_token()))
+            .transpose()?;
         Ok(Self {
+            tip_floors,
             priority,
             leaders,
             slot,
@@ -426,6 +439,11 @@ impl Tpu {
     /// key, so the block engine forwards them to BAM leaders.
     pub fn jito_bundle_authenticated(&self) -> bool {
         self.jito_bundle_authenticated
+    }
+
+    /// Jito's latest landed-tip distribution, unless none was read lately.
+    pub fn tip_floor(&self) -> Option<mtx_core::tip::TipFloor> {
+        self.tip_floors.as_ref().and_then(|floors| floors.latest())
     }
 
     /// Cached discovery evidence for policy adapters. No discovery RPC runs here.
@@ -1523,6 +1541,7 @@ mod tests {
             harmonic_bundle_url: None,
             jito_bundle_url: None,
             jito_auth_uuid: None,
+            jito_tip_floor_url: None,
             priority: None,
             routes: None,
             sender: None,

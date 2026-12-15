@@ -950,6 +950,14 @@ impl Found {
             Self::Chain(_, chain) => chain.gross(),
         }
     }
+
+    /// The pools it trades through, by index, in order.
+    fn pools(&self) -> Vec<usize> {
+        match self {
+            Self::Pair(entry, exit, _) => vec![*entry, *exit],
+            Self::Chain(hops, _) => hops.iter().map(|(i, _)| *i).collect(),
+        }
+    }
 }
 
 /// The best cycle `swap` through `trigger` leaves among the token's pools
@@ -1408,11 +1416,13 @@ async fn decide(
             config.policy.cost_atoms_max
         ));
     }
+    let market = tip_market(config, &pools, &found, bank_slot);
     let route = route(
         config.bundles.as_ref(),
         config.policy.profit_atoms_min,
         gross,
         cost,
+        market,
     )?;
     // A tip is paid from the cycle's return: the exit's minimum rises by it,
     // so a cycle that can't pay it reverts, and a bundle reverting pays nothing.
@@ -1469,6 +1479,7 @@ fn route(
     profit_atoms_min: u64,
     gross: u64,
     cost: u64,
+    market: mtx_core::tip::TipMarket,
 ) -> Result<super::super::bundle::Decision, String> {
     use super::super::bundle::{self, Decision};
     let Some(bundles) = bundles else {
@@ -1485,10 +1496,18 @@ fn route(
         leaders,
         slot,
         bundles.jito_authenticated,
-        || {
-            bundles
-                .delivery
-                .tip(surplus, LAMPORTS_PER_SOL, profit_atoms_min)
+        |auction| {
+            let market = mtx_core::tip::TipMarket {
+                floor: (bundles.tip_floor)(),
+                ..market
+            };
+            bundles.delivery.tip(
+                auction,
+                surplus,
+                LAMPORTS_PER_SOL,
+                profit_atoms_min,
+                &market,
+            )
         },
     )
     .map_err(str::to_string)?;
@@ -1502,6 +1521,52 @@ fn route(
         );
     }
     Ok(decision)
+}
+
+/// How long a pool's rivals' bids are remembered for: about an hour of
+/// slots, a few dozen contests on a busy pool.
+const RIVAL_MEMORY_SLOTS: u64 = 9_000;
+
+/// What `found`'s tip is sized from besides its profit: the strongest bid
+/// of the rivals that took its pools' recent opportunities
+/// ([`super::super::rivals::Rivals::strongest`]), and the compute it will
+/// ask for, which a priority tip buys per unit of. Jito's tip floor is
+/// added where the bundles are known.
+fn tip_market(
+    config: &Config,
+    pools: &[Pool],
+    found: &Found,
+    bank_slot: u64,
+) -> mtx_core::tip::TipMarket {
+    let indexes = found.pools();
+    let addresses: Vec<[u8; 32]> = indexes
+        .iter()
+        .map(|&i| pools[i].address.to_bytes())
+        .collect();
+    let rival = config
+        .watch
+        .rivals
+        .strongest(&addresses, bank_slot.saturating_sub(RIVAL_MEMORY_SLOTS))
+        .map(|bid| mtx_core::tip::RivalBid {
+            paid_lamports: bid.paid_lamports,
+            priority_micro_lamports_per_cu: bid.priority_micro_lamports_per_cu,
+        });
+    let swaps = swap_budgets(
+        indexes.iter().map(|&i| pools[i].program),
+        config
+            .spec
+            .compute_budget_bps
+            .unwrap_or(mtx_core::reactive::BPS),
+    );
+    let compute_unit_limit =
+        config
+            .compute
+            .limit(&swaps, OVERHEAD_COMPUTE_UNITS, compute_budget(&swaps));
+    mtx_core::tip::TipMarket {
+        floor: None,
+        rival,
+        compute_unit_limit,
+    }
 }
 
 /// The direction that pays `mint` into `pool`.
@@ -2184,18 +2249,18 @@ fn legs_of(
     Ok((swaps, legs))
 }
 
-/// Each of `decision`'s swaps with the compute it is budgeted before its
+/// Each swap on `programs` with the compute it is budgeted before its
 /// venue is learned: `compute_budget_bps` of the venue's round-trip budget.
-fn swap_budgets(decision: &Decision, compute_budget_bps: u32) -> Vec<(Program, u32)> {
+fn swap_budgets(
+    programs: impl Iterator<Item = Program>,
+    compute_budget_bps: u32,
+) -> Vec<(Program, u32)> {
     assert!(
         compute_budget_bps <= mtx_core::reactive::BPS,
         "a validated share"
     );
-    decision
-        .swaps
-        .iter()
-        .map(|planned| {
-            let program = planned.pool.program;
+    programs
+        .map(|program| {
             let share = u64::from(program.round_trip_compute_unit_limit())
                 * u64::from(compute_budget_bps)
                 / u64::from(mtx_core::reactive::BPS);
@@ -2274,7 +2339,10 @@ fn transaction(
         | super::super::bundle::Decision::Priority { tip } => Some(tip.lamports),
         _ => None,
     };
-    let swaps = swap_budgets(decision, compute_budget_bps);
+    let swaps = swap_budgets(
+        decision.swaps.iter().map(|planned| planned.pool.program),
+        compute_budget_bps,
+    );
     let budget = compute_budget(&swaps);
     // What the venues' recent swaps used, once known: never more than the
     // budget, so learning only ever tightens the request.
@@ -3217,16 +3285,69 @@ mod tests {
         };
         crate::live::roundtrip::Bundles {
             delivery: mtx_core::roundtrip::BundleDelivery {
-                tip_bps_of_profit: 4_000,
-                tip_lamports_min: 1_000,
-                tip_lamports_max: 5_000_000,
+                jito: Some(mtx_core::tip::TipPolicy::share_of_profit(
+                    4_000, 1_000, 5_000_000,
+                )),
+                harmonic: Some(mtx_core::tip::TipPolicy::share_of_profit(
+                    4_000, 1_000, 5_000_000,
+                )),
                 otherwise,
-                harmonic: true,
                 blockhash: None,
             },
             leaders: Arc::new(move || Some(context.clone())),
             jito_authenticated: false,
+            tip_floor: Arc::new(|| None),
         }
+    }
+
+    #[test]
+    fn where_no_leader_bundles_a_priority_tip_outbids_the_pools_rivals() {
+        use mtx_core::{
+            leader::Client,
+            roundtrip::NonBundleLeader,
+            tip::{PastCap, RivalBid, TipMarket, TipPolicy, TipStrategy},
+        };
+
+        use crate::live::bundle::Decision;
+        let policy = TipPolicy {
+            strategy: TipStrategy::Rivals {
+                outbid_bps: 1_000,
+                unseen_bps: 0,
+            },
+            lamports_min: 0,
+            lamports_max: 1_000_000,
+            profit_bps_max: 9_000,
+            past_cap: PastCap::Skip,
+        };
+        let native = bundles(Client::Agave, NonBundleLeader::Priority(policy));
+        let (gross, cost, floor) = (100_000, 5_000, 10_000);
+        let seen = TipMarket {
+            floor: None,
+            rival: Some(RivalBid {
+                paid_lamports: 0,
+                priority_micro_lamports_per_cu: 150_000,
+            }),
+            compute_unit_limit: 100_000,
+        };
+        let Decision::Priority { tip } = route(Some(&native), floor, gross, cost, seen).unwrap()
+        else {
+            panic!("a priority tip")
+        };
+        assert_eq!(
+            tip.lamports, 16_500,
+            "150,000 µlamports a unit over 100,000 units, a tenth more"
+        );
+        let outbid = TipMarket {
+            rival: Some(RivalBid {
+                paid_lamports: 0,
+                priority_micro_lamports_per_cu: 1_000_000,
+            }),
+            ..seen
+        };
+        assert!(
+            route(Some(&native), floor, gross, cost, outbid).is_err(),
+            "110,000 lamports to win is past 90% of the 85,000 above the floor: skipped"
+        );
     }
 
     #[test]
@@ -3236,7 +3357,7 @@ mod tests {
         use crate::live::bundle::Decision;
         let (gross, cost, floor) = (1_000_000, 10_000, 50_000);
         assert_eq!(
-            route(None, floor, gross, cost).unwrap(),
+            route(None, floor, gross, cost, Default::default()).unwrap(),
             Decision::Plain,
             "no bundles: plain"
         );
@@ -3245,6 +3366,7 @@ mod tests {
             floor,
             gross,
             cost,
+            Default::default(),
         )
         .unwrap();
         let Decision::Bundle { tip, .. } = jito else {
@@ -3261,6 +3383,7 @@ mod tests {
             floor,
             gross,
             cost,
+            Default::default(),
         )
         .unwrap();
         assert!(
@@ -3269,18 +3392,18 @@ mod tests {
         );
         let native = Some(&bundles(Client::Agave, NonBundleLeader::Plain));
         assert_eq!(
-            route(native, floor, gross, cost).unwrap(),
+            route(native, floor, gross, cost, Default::default()).unwrap(),
             Decision::Plain,
             "otherwise plain"
         );
         let skip = Some(&bundles(Client::Agave, NonBundleLeader::Skip));
         assert!(
-            route(skip, floor, gross, cost).is_err(),
+            route(skip, floor, gross, cost, Default::default()).is_err(),
             "otherwise skip: not sent"
         );
         let bam = Some(&bundles(Client::AgaveBam, NonBundleLeader::Plain));
         assert_eq!(
-            route(bam, floor, gross, cost).unwrap(),
+            route(bam, floor, gross, cost, Default::default()).unwrap(),
             Decision::Plain,
             "BAM takes no bundle without a whitelisted key"
         );
@@ -3289,7 +3412,8 @@ mod tests {
                 Some(&bundles(Client::JitoLabs, NonBundleLeader::Plain)),
                 floor,
                 cost + floor - 1,
-                cost
+                cost,
+                Default::default()
             )
             .is_err(),
             "under the floor: refused"

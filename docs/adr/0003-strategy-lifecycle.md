@@ -519,7 +519,7 @@ takes a bundle decides it:
 - A **Jito** leader (`Ingress::takes_jito_bundles`) gets a system transfer to a
   Jito tip account as the last instruction, so only a bundle whose swaps both
   ran pays it, and `SubmissionContext::only_route` is `jito_bundle`.
-- A **Harmonic** leader, when the delivery opts in (`pools.bundle.harmonic`,
+- A **Harmonic** leader, when the delivery has a Harmonic policy (`pools.bundle.harmonic`,
   `Ingress::takes_harmonic_bundles`), gets no transfer: Harmonic's auction
   values what goes to the validator, so its tip is the priority fee
   ([Harmonic's searcher docs](https://docs.harmonic.gg/searchers/harmonic-bundles)).
@@ -547,10 +547,22 @@ Every bundle's exact message is simulated before it's signed, so one that
 would revert isn't sent, and its tip per compute unit over the simulated limit
 is logged (`bundle tip per compute unit`), the quantity BAM ranks by. For any other leader no tip is built: the candidate is
 skipped (the default) or sent untipped over
-the usual plan. The tip is a share of what the quoted return clears above the
+the usual plan, or sent with a tip paid as priority fee. Each auction a
+delivery enters has its own tip policy (`mtx_core::tip::TipPolicy`): a
+strategy (a static amount, a share of the profit, a percentile of Jito's
+landed tips read from its `tip_floor` feed (`live::tipfloor`), or the
+strongest recent bid of the rivals that took the same pools'
+opportunities, outbid) capped at a share of the profit above the floor; an
+aim past the cap is paid at the cap or skipped, as the policy says. The
+rivals strategy reads `live::rivals::Rivals::strongest`: after each send,
+the strongest priority and payment among the transactions that wrote its
+accounts within two slots of its decision are kept per account. Before
+2026-12-15 a delivery had one share of profit for every auction and could
+only send untipped where no leader bundled; a desk that lost Jito auctions
+at 40% of the profit to rivals tipping 70% to 90% had no other lever. The
+profit a tip is sized against is what the quoted return clears above the
 input ceiling, the fee cost and the profit floor, converted at the priority
-configuration's native price ceiling and clamped to the configured bounds. It
-is sized on the quote, not on the exit swap's minimum return: a strategy sets
+configuration's native price ceiling. It is sized on the quote, not on the exit swap's minimum return: a strategy sets
 that minimum at its floor, so the guaranteed surplus is the floor and leaves
 nothing to tip (the first version sized it there and refused every
 candidate). To keep the tip paid out of real profit, the guard raises the

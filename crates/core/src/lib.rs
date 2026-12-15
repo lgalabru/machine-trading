@@ -69,6 +69,7 @@ pub mod roundtrip;
 pub mod router;
 pub mod session;
 pub mod setup;
+pub mod tip;
 pub mod turns;
 pub mod venue;
 

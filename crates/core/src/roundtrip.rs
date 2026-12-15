@@ -73,43 +73,32 @@ pub struct Cost {
     pub settlement_units_max: u64,
 }
 
-/// The least tip a Jito bundle may carry: the block engine refuses bundles
-/// tipping under 1,000 lamports (Jito's low-latency sending docs,
-/// `docs.jito.wtf/lowlatencytxnsend`).
-pub const BUNDLE_TIP_LAMPORTS_MIN: u64 = 1_000;
-/// The most tip one round trip may pay: 0.01 SOL, far above what a bundle
-/// behind a small round trip needs, so a misconfigured share can't drain the
-/// wallet's fee budget in one send.
-pub const BUNDLE_TIP_LAMPORTS_MAX: u64 = 10_000_000;
-/// Basis points in a whole: a tip share is at most all of the profit.
-const BPS_PER_WHOLE: u64 = 10_000;
 /// Lamports per SOL: settlement prices are per whole native token.
 const LAMPORTS_PER_SOL: u128 = 1_000_000_000;
 
-/// How a round trip travels when it may tip: a one-transaction bundle whose
-/// tip is paid only if it lands (a Jito tip account's transfer as its last
-/// instruction, or, for a Harmonic leader, its priority fee), sent only where a leader takes
-/// bundles. The bundle lands whole or not at all, so a race lost to another
-/// searcher costs nothing; the tip is paid only by a bundle that lands.
+/// How a round trip travels when it may tip, per auction its leaders run
+/// ([`crate::tip`]): a one-transaction bundle whose tip is paid only if it
+/// lands (a Jito tip account's transfer as its last instruction, or, for a
+/// Harmonic leader, its priority fee), and what it does where no leader
+/// takes bundles. A bundle lands whole or not at all, so a race lost to
+/// another searcher costs nothing.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, try_from = "BundleDeliveryShapes")]
 pub struct BundleDelivery {
-    /// The share of the quoted profit, after fees, offered as the tip.
-    pub tip_bps_of_profit: u16,
-    /// The tip's floor, from [`BUNDLE_TIP_LAMPORTS_MIN`].
-    pub tip_lamports_min: u64,
-    /// The tip's ceiling, up to [`BUNDLE_TIP_LAMPORTS_MAX`].
-    pub tip_lamports_max: u64,
+    /// Bundle for Jito leaders (and BAM ones, with a whitelisted block
+    /// engine key), tipping by this policy. Not to Jito when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jito: Option<crate::tip::TipPolicy>,
+    /// Bundle for Harmonic leaders through Harmonic's block engine
+    /// (`tpu.harmonic_bundle_url`), tipping by this policy as priority fee:
+    /// the bundle is dropped, unpaid, if its transaction reverts. Not to
+    /// Harmonic when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harmonic: Option<crate::tip::TipPolicy>,
     /// What a candidate does when neither the current nor the next leader
-    /// takes bundles.
+    /// takes its bundles.
     #[serde(default)]
     pub otherwise: NonBundleLeader,
-    /// Also bundle for Harmonic leaders, through Harmonic's block engine
-    /// (`tpu.harmonic_bundle_url`). Harmonic's tip is the priority fee, not a
-    /// transfer: the same tip is paid as compute-unit price, and the bundle
-    /// is dropped, unpaid, if its transaction reverts.
-    #[serde(default)]
-    pub harmonic: bool,
     /// The blockhash a bundled cycle is signed on, in place of the
     /// strategy's own. A block engine holds a bundle for the next leader
     /// that takes it, which may be several slots away, and refuses one whose
@@ -119,7 +108,88 @@ pub struct BundleDelivery {
     pub blockhash: Option<crate::blockhash::BlockhashLifetime>,
 }
 
-/// A candidate's delivery when no leader in reach takes bundles.
+/// The shapes a bundle delivery is read from: today's, or the single share
+/// of profit every auction tipped by before 2026-12-15, which a runtime's
+/// stored specs still hold.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum BundleDeliveryShapes {
+    Current(CurrentShape),
+    Shared(SharedShape),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CurrentShape {
+    #[serde(default)]
+    jito: Option<crate::tip::TipPolicy>,
+    #[serde(default)]
+    harmonic: Option<crate::tip::TipPolicy>,
+    #[serde(default)]
+    otherwise: NonBundleLeader,
+    #[serde(default)]
+    blockhash: Option<crate::blockhash::BlockhashLifetime>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SharedShape {
+    tip_bps_of_profit: u16,
+    tip_lamports_min: u64,
+    tip_lamports_max: u64,
+    #[serde(default)]
+    otherwise: SharedOtherwise,
+    #[serde(default)]
+    harmonic: bool,
+    #[serde(default)]
+    blockhash: Option<crate::blockhash::BlockhashLifetime>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SharedOtherwise {
+    #[default]
+    Skip,
+    Plain,
+    Priority,
+}
+
+impl TryFrom<BundleDeliveryShapes> for BundleDelivery {
+    type Error = &'static str;
+
+    fn try_from(shape: BundleDeliveryShapes) -> Result<Self, Self::Error> {
+        let delivery = match shape {
+            BundleDeliveryShapes::Current(current) => BundleDelivery {
+                jito: current.jito,
+                harmonic: current.harmonic,
+                otherwise: current.otherwise,
+                blockhash: current.blockhash,
+            },
+            // The same share in every auction it entered: Jito always,
+            // Harmonic when asked, priority fee when asked.
+            BundleDeliveryShapes::Shared(shared) => {
+                let policy = crate::tip::TipPolicy::share_of_profit(
+                    shared.tip_bps_of_profit,
+                    shared.tip_lamports_min,
+                    shared.tip_lamports_max,
+                );
+                BundleDelivery {
+                    jito: Some(policy),
+                    harmonic: shared.harmonic.then_some(policy),
+                    otherwise: match shared.otherwise {
+                        SharedOtherwise::Skip => NonBundleLeader::Skip,
+                        SharedOtherwise::Plain => NonBundleLeader::Plain,
+                        SharedOtherwise::Priority => NonBundleLeader::Priority(policy),
+                    },
+                    blockhash: shared.blockhash,
+                }
+            }
+        };
+        Ok(delivery)
+    }
+}
+
+/// A candidate's delivery when no leader in reach takes its bundles.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NonBundleLeader {
@@ -129,10 +199,10 @@ pub enum NonBundleLeader {
     /// Send it untipped over the strategy's usual routes, where a lost race
     /// lands and fails for its fee.
     Plain,
-    /// Send it over the strategy's usual routes with the tip paid as
-    /// priority fee, and the exit's minimum return raised by the tip, so a
-    /// lost race reverts for its fee and a win pays the tip from profit.
-    Priority,
+    /// Send it over the strategy's usual routes with a tip by this policy
+    /// paid as priority fee, and the exit's minimum return raised by it: a
+    /// lost race reverts and still pays the tip, a win pays it from profit.
+    Priority(crate::tip::TipPolicy),
 }
 
 /// A tip, in both units it is checked in.
@@ -145,14 +215,15 @@ pub struct Tip {
 
 impl BundleDelivery {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.tip_bps_of_profit == 0 || u64::from(self.tip_bps_of_profit) > BPS_PER_WHOLE {
-            return Err("bundle tip share must be within 1..=10000 bps of profit");
+        use crate::tip::Auction;
+        if let Some(policy) = &self.jito {
+            policy.validate(Auction::Jito)?;
         }
-        if self.tip_lamports_min < BUNDLE_TIP_LAMPORTS_MIN
-            || self.tip_lamports_max > BUNDLE_TIP_LAMPORTS_MAX
-            || self.tip_lamports_min > self.tip_lamports_max
-        {
-            return Err("bundle tip bounds must be within 1000..=10000000 lamports, min <= max");
+        if let Some(policy) = &self.harmonic {
+            policy.validate(Auction::Harmonic)?;
+        }
+        if let NonBundleLeader::Priority(policy) = &self.otherwise {
+            policy.validate(Auction::Priority)?;
         }
         if let Some(blockhash) = self.blockhash
             && blockhash.validate().is_err()
@@ -162,12 +233,26 @@ impl BundleDelivery {
         Ok(())
     }
 
-    /// The tip for a round trip whose quote clears its fees by
+    /// The policy `auction`'s tips are sized by, if the delivery enters it.
+    pub fn policy(&self, auction: crate::tip::Auction) -> Option<&crate::tip::TipPolicy> {
+        use crate::tip::Auction;
+        match auction {
+            Auction::Jito => self.jito.as_ref(),
+            Auction::Harmonic => self.harmonic.as_ref(),
+            Auction::Priority => match &self.otherwise {
+                NonBundleLeader::Priority(policy) => Some(policy),
+                NonBundleLeader::Skip | NonBundleLeader::Plain => None,
+            },
+        }
+    }
+
+    /// The tip in `auction` for a round trip whose quote clears its fees by
     /// `surplus_units` (settlement units: the quoted return less the input
-    /// ceiling and the fee cost): `tip_bps_of_profit` of what the surplus
-    /// holds above `profit_units_min`, converted at `native_price_units_max`
-    /// settlement units per SOL and clamped to the tip bounds. Refused when
-    /// paying it would leave less than `profit_units_min`.
+    /// ceiling and the fee cost): the auction's policy applied to what the
+    /// surplus holds above `profit_units_min`, converted at
+    /// `native_price_units_max` settlement units per SOL. Refused when the
+    /// delivery doesn't enter the auction, or paying would leave less than
+    /// `profit_units_min`.
     ///
     /// The surplus is the quote's, not the guaranteed one: a strategy sets
     /// its minimum return at the floor, so the guaranteed surplus is the
@@ -175,25 +260,29 @@ impl BundleDelivery {
     /// raising the exit's minimum return by the tip's `settlement_units`.
     pub fn tip(
         &self,
+        auction: crate::tip::Auction,
         surplus_units: u64,
         native_price_units_max: u64,
         profit_units_min: u64,
+        market: &crate::tip::TipMarket,
     ) -> Result<Tip, &'static str> {
         self.validate()?;
+        let policy = self
+            .policy(auction)
+            .ok_or("the delivery doesn't enter this auction")?;
         if native_price_units_max == 0 {
             return Err("bundle tip requires a native price");
         }
         let excess_units = surplus_units
             .checked_sub(profit_units_min)
             .ok_or("bundle tip leaves the round trip below its profit floor")?;
-        let share_units = u128::from(excess_units) * u128::from(self.tip_bps_of_profit)
-            / u128::from(BPS_PER_WHOLE);
         // Converting at the price ceiling buys the fewest lamports a unit can:
         // the tip never exceeds its share at the true price.
-        let share_lamports = share_units * LAMPORTS_PER_SOL / u128::from(native_price_units_max);
-        let lamports = u64::try_from(share_lamports)
-            .unwrap_or(u64::MAX)
-            .clamp(self.tip_lamports_min, self.tip_lamports_max);
+        let excess_lamports = u64::try_from(
+            u128::from(excess_units) * LAMPORTS_PER_SOL / u128::from(native_price_units_max),
+        )
+        .unwrap_or(u64::MAX);
+        let lamports = policy.lamports(auction, excess_lamports, market)?;
         let settlement_units = u64::try_from(
             (u128::from(lamports) * u128::from(native_price_units_max)).div_ceil(LAMPORTS_PER_SOL),
         )
@@ -204,7 +293,6 @@ impl BundleDelivery {
         if kept < profit_units_min {
             return Err("bundle tip leaves the round trip below its profit floor");
         }
-        assert!((self.tip_lamports_min..=self.tip_lamports_max).contains(&lamports));
         assert!(settlement_units + profit_units_min <= surplus_units);
         Ok(Tip {
             lamports,
@@ -492,33 +580,52 @@ mod tests {
 
     fn bundle() -> BundleDelivery {
         BundleDelivery {
-            tip_bps_of_profit: 5_000,
-            tip_lamports_min: 1_000,
-            tip_lamports_max: 100_000,
+            jito: Some(crate::tip::TipPolicy {
+                strategy: crate::tip::TipStrategy::ShareOfProfit { bps: 5_000 },
+                lamports_min: 1_000,
+                lamports_max: 100_000,
+                profit_bps_max: 10_000,
+                past_cap: crate::tip::PastCap::Cap,
+            }),
+            harmonic: None,
             otherwise: NonBundleLeader::Skip,
-            harmonic: false,
             blockhash: None,
         }
+    }
+
+    fn jito_tip(
+        delivery: BundleDelivery,
+        surplus: u64,
+        price: u64,
+        floor: u64,
+    ) -> Result<Tip, &'static str> {
+        delivery.tip(
+            crate::tip::Auction::Jito,
+            surplus,
+            price,
+            floor,
+            &crate::tip::TipMarket::default(),
+        )
     }
 
     #[test]
     fn a_tip_is_a_share_of_profit_within_its_bounds() {
         // 200 SOL at 6 decimals: 1 settlement unit buys 5 lamports.
         let price = 200_000_000;
-        let tip = bundle().tip(20_000, price, 0).unwrap();
+        let tip = jito_tip(bundle(), 20_000, price, 0).unwrap();
         assert_eq!(
             tip.lamports, 50_000,
             "half of 20,000 units at 5 lamports each"
         );
         assert_eq!(tip.settlement_units, 10_000);
-        let above_floor = bundle().tip(30_000, price, 10_000).unwrap();
+        let above_floor = jito_tip(bundle(), 30_000, price, 10_000).unwrap();
         assert_eq!(
             above_floor.lamports, 50_000,
             "the share is of what clears the floor"
         );
-        let capped = bundle().tip(1_000_000, price, 1).unwrap();
+        let capped = jito_tip(bundle(), 1_000_000, price, 1).unwrap();
         assert_eq!(capped.lamports, 100_000, "the ceiling holds");
-        let floored = bundle().tip(400, price, 1).unwrap();
+        let floored = jito_tip(bundle(), 400, price, 1).unwrap();
         assert_eq!(floored.lamports, 1_000, "the floor holds");
         assert_eq!(floored.settlement_units, 200);
     }
@@ -528,43 +635,69 @@ mod tests {
         let price = 200_000_000;
         // The minimum tip costs 200 units at this price.
         assert!(
-            bundle().tip(10_200, price, 10_000).is_ok(),
+            jito_tip(bundle(), 10_200, price, 10_000).is_ok(),
             "the minimum tip exactly fits above the floor"
         );
-        assert!(bundle().tip(10_199, price, 10_000).is_err());
+        assert!(jito_tip(bundle(), 10_199, price, 10_000).is_err());
         assert!(
-            bundle().tip(9_999, price, 10_000).is_err(),
+            jito_tip(bundle(), 9_999, price, 10_000).is_err(),
             "below the floor before any tip"
         );
         assert!(
-            bundle().tip(150, price, 1).is_err(),
+            jito_tip(bundle(), 150, price, 1).is_err(),
             "the floor tip exceeds the profit"
         );
-        assert!(bundle().tip(20_000, 0, 1).is_err());
+        assert!(jito_tip(bundle(), 20_000, 0, 1).is_err());
     }
 
     #[test]
     fn bundle_bounds_are_validated() {
         let mut bad = bundle();
-        bad.tip_bps_of_profit = 0;
-        assert!(bad.validate().is_err());
+        bad.jito.as_mut().unwrap().lamports_min = 999;
+        assert!(bad.validate().is_err(), "a Jito tip is at least 1,000");
         bad = bundle();
-        bad.tip_bps_of_profit = 10_001;
-        assert!(bad.validate().is_err());
-        bad = bundle();
-        bad.tip_lamports_min = 999;
-        assert!(bad.validate().is_err());
-        bad = bundle();
-        bad.tip_lamports_max = BUNDLE_TIP_LAMPORTS_MAX + 1;
-        assert!(bad.validate().is_err());
-        bad = bundle();
-        bad.tip_lamports_min = 200_000;
-        assert!(bad.validate().is_err());
+        bad.harmonic = Some(crate::tip::TipPolicy {
+            strategy: crate::tip::TipStrategy::TipFloor {
+                percentile: crate::tip::FloorPercentile::P50,
+                outbid_bps: 0,
+            },
+            ..bundle().jito.unwrap()
+        });
+        assert!(bad.validate().is_err(), "Harmonic publishes no tip floor");
         let parsed: BundleDelivery = serde_json::from_value(serde_json::json!({
-            "tip_bps_of_profit": 5000, "tip_lamports_min": 1000, "tip_lamports_max": 100000
+            "jito": {"strategy": {"kind": "share_of_profit", "bps": 5000},
+                     "lamports_min": 1000, "lamports_max": 100000, "profit_bps_max": 9000},
+            "otherwise": {"priority": {"strategy": {"kind": "rivals", "outbid_bps": 1000, "unseen_bps": 0},
+                     "lamports_min": 0, "lamports_max": 100000, "profit_bps_max": 9000}}
         }))
         .unwrap();
-        assert_eq!(parsed.otherwise, NonBundleLeader::Skip, "skip unless asked");
+        assert!(parsed.harmonic.is_none(), "no Harmonic unless asked");
+        assert!(matches!(parsed.otherwise, NonBundleLeader::Priority(_)));
+        // A stored spec of the shared shape reads as the same tips.
+        let shared: BundleDelivery = serde_json::from_value(serde_json::json!({
+            "tip_bps_of_profit": 4000, "tip_lamports_min": 1000, "tip_lamports_max": 2500000,
+            "otherwise": "priority", "harmonic": true
+        }))
+        .unwrap();
+        let policy = crate::tip::TipPolicy::share_of_profit(4_000, 1_000, 2_500_000);
+        assert_eq!(shared.jito, Some(policy));
+        assert_eq!(shared.harmonic, Some(policy));
+        assert_eq!(shared.otherwise, NonBundleLeader::Priority(policy));
+        let round = serde_json::to_value(shared).unwrap();
+        assert_eq!(
+            serde_json::from_value::<BundleDelivery>(round).unwrap(),
+            shared
+        );
+        assert!(
+            serde_json::from_value::<BundleDelivery>(serde_json::json!({"tip_bps": 1})).is_err(),
+            "neither shape"
+        );
+        let skip: BundleDelivery = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(skip.otherwise, NonBundleLeader::Skip, "skip unless asked");
+        assert!(
+            jito_tip(skip, 20_000, 200_000_000, 0).is_err(),
+            "no policy for the auction, no tip"
+        );
     }
 }
 

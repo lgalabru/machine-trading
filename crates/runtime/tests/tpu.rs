@@ -131,6 +131,7 @@ async fn a_transfer_sent_over_the_tpu_lands_without_an_rpc_send() {
                 harmonic_bundle_url: None,
                 jito_bundle_url: None,
                 jito_auth_uuid: None,
+                jito_tip_floor_url: None,
                 priority: None,
                 routes: None,
                 sender: None,

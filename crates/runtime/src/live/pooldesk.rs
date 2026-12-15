@@ -783,11 +783,11 @@ mod tests {
     #[test]
     fn a_bundle_tips_round_trips_only_within_its_bounds() {
         let bundle = mtx_core::roundtrip::BundleDelivery {
-            tip_bps_of_profit: 5_000,
-            tip_lamports_min: 1_000,
-            tip_lamports_max: 100_000,
+            jito: Some(mtx_core::tip::TipPolicy::share_of_profit(
+                5_000, 1_000, 100_000,
+            )),
+            harmonic: None,
             otherwise: mtx_core::roundtrip::NonBundleLeader::Skip,
-            harmonic: false,
             blockhash: None,
         };
         let without_roundtrip = PoolsSpec {
@@ -797,7 +797,8 @@ mod tests {
         assert!(validate(&without_roundtrip).is_err());
         let parsed: PoolsSpec = serde_json::from_value(serde_json::json!({
             "venues": [], "paper_base": 1.0,
-            "bundle": {"tip_bps_of_profit": 0, "tip_lamports_min": 1000, "tip_lamports_max": 2000}
+            "bundle": {"jito": {"strategy": {"kind": "share_of_profit", "bps": 0},
+                       "lamports_min": 1000, "lamports_max": 2000, "profit_bps_max": 9000}}
         }))
         .unwrap();
         assert!(parsed.bundle.unwrap().validate().is_err());
