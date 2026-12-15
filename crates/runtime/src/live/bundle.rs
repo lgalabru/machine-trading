@@ -26,6 +26,7 @@ use mtx_core::{
     delivery::Transport,
     leader::{Ingress, LeaderContext},
     roundtrip::{BundleDelivery, NonBundleLeader, Tip},
+    tip::Auction,
 };
 use solana_pubkey::{Pubkey, pubkey};
 use solana_transaction::{AccountMeta, Instruction, versioned::VersionedTransaction};
@@ -130,35 +131,40 @@ pub fn reachable(context: Option<&LeaderContext>) -> [Option<Ingress>; 2] {
     ]
 }
 
-/// Decide a candidate's delivery: a tip sized by `bundle` for the first
-/// reachable leader whose engine takes it (the newest slot's, then the
-/// next's), else what `bundle.otherwise` says. A BAM leader takes Jito
-/// bundles only from a whitelisted block-engine key (`jito_authenticated`).
-/// An unknown schedule or client counts as a leader that takes neither.
-/// `tip` sizes it; its refusal (the profit floor) refuses the candidate.
+/// Decide a candidate's delivery: a tip in the auction of the first
+/// reachable leader whose engine the delivery enters (the newest slot's,
+/// then the next's), else what `bundle.otherwise` says. A BAM leader takes
+/// Jito bundles only from a whitelisted block-engine key
+/// (`jito_authenticated`). An unknown schedule or client counts as a leader
+/// that takes neither. `tip` sizes it in the auction it is given; its
+/// refusal (the profit floor, a cap the aim passes) refuses the candidate.
 pub fn decide(
     bundle: &BundleDelivery,
     leaders: [Option<Ingress>; 2],
     slot: u64,
     jito_authenticated: bool,
-    tip: impl FnOnce() -> Result<Tip, &'static str>,
+    tip: impl FnOnce(Auction) -> Result<Tip, &'static str>,
 ) -> Result<Decision, &'static str> {
     for ingress in leaders.into_iter().flatten() {
-        if ingress.takes_jito_bundles(jito_authenticated) {
+        if bundle.jito.is_some() && ingress.takes_jito_bundles(jito_authenticated) {
             let account = TIP_ACCOUNTS[usize::try_from(slot % 8).expect("below eight")];
             return Ok(Decision::Bundle {
-                tip: tip()?,
+                tip: tip(Auction::Jito)?,
                 account,
             });
         }
-        if bundle.harmonic && ingress.takes_harmonic_bundles() {
-            return Ok(Decision::HarmonicBundle { tip: tip()? });
+        if bundle.harmonic.is_some() && ingress.takes_harmonic_bundles() {
+            return Ok(Decision::HarmonicBundle {
+                tip: tip(Auction::Harmonic)?,
+            });
         }
     }
     Ok(match bundle.otherwise {
         NonBundleLeader::Skip => Decision::Skip,
         NonBundleLeader::Plain => Decision::Plain,
-        NonBundleLeader::Priority => Decision::Priority { tip: tip()? },
+        NonBundleLeader::Priority(_) => Decision::Priority {
+            tip: tip(Auction::Priority)?,
+        },
     })
 }
 
@@ -217,7 +223,7 @@ pub fn declared_tip(transaction: &VersionedTransaction) -> Result<u64, &'static 
             return Err("two tips in one transaction");
         }
         let lamports = u64::from_le_bytes(instruction.data[4..].try_into().expect("12 bytes"));
-        if lamports > mtx_core::roundtrip::BUNDLE_TIP_LAMPORTS_MAX {
+        if lamports > mtx_core::tip::TIP_LAMPORTS_MAX {
             return Err("tip above its ceiling");
         }
         tip = Some(lamports);
@@ -254,20 +260,30 @@ mod tests {
         }
     }
 
+    fn policy() -> mtx_core::tip::TipPolicy {
+        mtx_core::tip::TipPolicy {
+            strategy: mtx_core::tip::TipStrategy::ShareOfProfit { bps: 5_000 },
+            lamports_min: 1_000,
+            lamports_max: 100_000,
+            profit_bps_max: 10_000,
+            past_cap: mtx_core::tip::PastCap::Cap,
+        }
+    }
+
+    const PRIORITY: fn() -> NonBundleLeader = || NonBundleLeader::Priority(policy());
+
     fn bundle(otherwise: NonBundleLeader) -> BundleDelivery {
         BundleDelivery {
-            tip_bps_of_profit: 5_000,
-            tip_lamports_min: 1_000,
-            tip_lamports_max: 100_000,
+            jito: Some(policy()),
+            harmonic: None,
             otherwise,
-            harmonic: false,
             blockhash: None,
         }
     }
 
     fn with_harmonic(otherwise: NonBundleLeader) -> BundleDelivery {
         BundleDelivery {
-            harmonic: true,
+            harmonic: Some(policy()),
             ..bundle(otherwise)
         }
     }
@@ -336,7 +352,7 @@ mod tests {
             10,
             [(8, 11, Client::JitoLabs), (12, 15, Client::Agave)],
         )));
-        let decision = decide(&bundle(NonBundleLeader::Plain), leaders, 10, false, || {
+        let decision = decide(&bundle(NonBundleLeader::Plain), leaders, 10, false, |_| {
             Ok(TIP)
         })
         .unwrap();
@@ -354,7 +370,7 @@ mod tests {
             [(8, 11, Client::HarmonicAgave), (12, 15, Client::JitoLabs)],
         )));
         assert!(matches!(
-            decide(&bundle(NonBundleLeader::Skip), leaders, 11, false, || Ok(
+            decide(&bundle(NonBundleLeader::Skip), leaders, 11, false, |_| Ok(
                 TIP
             )),
             Ok(Decision::Bundle { .. })
@@ -372,7 +388,7 @@ mod tests {
         ] {
             let leaders = reachable(Some(&context(10, [(8, 11, client), (12, 15, client)])));
             let never =
-                || -> Result<Tip, &'static str> { panic!("no tip is sized for {client:?}") };
+                |_| -> Result<Tip, &'static str> { panic!("no tip is sized for {client:?}") };
             assert_eq!(
                 decide(&bundle(NonBundleLeader::Skip), leaders, 10, false, never),
                 Ok(Decision::Skip)
@@ -391,11 +407,11 @@ mod tests {
         )));
         let skip = bundle(NonBundleLeader::Skip);
         assert_eq!(
-            decide(&skip, leaders, 10, false, || Ok(TIP)),
+            decide(&skip, leaders, 10, false, |_| Ok(TIP)),
             Ok(Decision::Skip)
         );
         assert!(matches!(
-            decide(&skip, leaders, 10, true, || Ok(TIP)),
+            decide(&skip, leaders, 10, true, |_| Ok(TIP)),
             Ok(Decision::Bundle { .. })
         ));
     }
@@ -411,7 +427,7 @@ mod tests {
             leaders,
             10,
             false,
-            || Ok(TIP),
+            |_| Ok(TIP),
         )
         .unwrap();
         assert_eq!(decision, Decision::HarmonicBundle { tip: TIP });
@@ -419,7 +435,7 @@ mod tests {
         assert_eq!(decision.tip(), Some(TIP));
         // Not opted in: Harmonic is a leader that takes no bundle.
         assert_eq!(
-            decide(&bundle(NonBundleLeader::Skip), leaders, 10, false, || Ok(
+            decide(&bundle(NonBundleLeader::Skip), leaders, 10, false, |_| Ok(
                 TIP
             )),
             Ok(Decision::Skip)
@@ -438,7 +454,7 @@ mod tests {
                 harmonic_then_jito,
                 11,
                 false,
-                || Ok(TIP)
+                |_| Ok(TIP)
             ),
             Ok(Decision::HarmonicBundle { tip: TIP })
         );
@@ -452,7 +468,7 @@ mod tests {
                 jito_then_harmonic,
                 11,
                 false,
-                || Ok(TIP)
+                |_| Ok(TIP)
             ),
             Ok(Decision::Bundle { .. })
         ));
@@ -467,7 +483,7 @@ mod tests {
                 bam_then_harmonic,
                 11,
                 false,
-                || Ok(TIP)
+                |_| Ok(TIP)
             ),
             Ok(Decision::HarmonicBundle { tip: TIP })
         );
@@ -482,7 +498,7 @@ mod tests {
         )));
         assert_eq!(far, [None, None]);
         assert_eq!(
-            decide(&bundle(NonBundleLeader::Skip), far, 30, false, || Ok(TIP)),
+            decide(&bundle(NonBundleLeader::Skip), far, 30, false, |_| Ok(TIP)),
             Ok(Decision::Skip)
         );
     }
@@ -491,7 +507,7 @@ mod tests {
     fn a_tip_that_breaks_the_floor_refuses_the_candidate() {
         let leaders = [Some(Ingress::Jito), None];
         assert!(
-            decide(&bundle(NonBundleLeader::Plain), leaders, 1, false, || Err(
+            decide(&bundle(NonBundleLeader::Plain), leaders, 1, false, |_| Err(
                 "floor"
             ))
             .is_err()
@@ -539,11 +555,7 @@ mod tests {
         let foreign =
             solana_system_interface::instruction::transfer(&stranger, &TIP_ACCOUNTS[0], 5);
         assert!(declared_tip(&transaction(&[foreign], payer)).is_err());
-        let huge = tip_instruction(
-            payer,
-            TIP_ACCOUNTS[0],
-            mtx_core::roundtrip::BUNDLE_TIP_LAMPORTS_MAX + 1,
-        );
+        let huge = tip_instruction(payer, TIP_ACCOUNTS[0], mtx_core::tip::TIP_LAMPORTS_MAX + 1);
         assert!(declared_tip(&transaction(&[huge], payer)).is_err());
     }
 
@@ -554,35 +566,21 @@ mod tests {
             lamports: 5_000,
             settlement_units: 1,
         };
-        let decision = decide(
-            &bundle(NonBundleLeader::Priority),
-            leaders,
-            10,
-            false,
-            || Ok(tip),
-        )
-        .unwrap();
+        let decision = decide(&bundle(PRIORITY()), leaders, 10, false, |_| Ok(tip)).unwrap();
         assert_eq!(decision, Decision::Priority { tip });
         assert_eq!(decision.label(), "priority");
         assert_eq!(decision.tip(), Some(tip));
         assert_eq!(decision.only_route(), None, "the usual routes");
         // A tip that leaves too little profit refuses the candidate.
         assert!(
-            decide(
-                &bundle(NonBundleLeader::Priority),
-                leaders,
-                10,
-                false,
-                || Err("too small")
-            )
+            decide(&bundle(PRIORITY()), leaders, 10, false, |_| Err(
+                "too small"
+            ))
             .is_err()
         );
         // A Jito leader still takes the revert-protected bundle.
         let jito = [Some(Ingress::Jito), Some(Ingress::Native)];
-        let bundled = decide(&bundle(NonBundleLeader::Priority), jito, 10, false, || {
-            Ok(tip)
-        })
-        .unwrap();
+        let bundled = decide(&bundle(PRIORITY()), jito, 10, false, |_| Ok(tip)).unwrap();
         assert!(matches!(bundled, Decision::Bundle { .. }));
     }
 }

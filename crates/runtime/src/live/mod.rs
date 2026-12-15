@@ -52,6 +52,7 @@ pub mod stopping;
 pub mod strategies;
 pub mod tape;
 pub mod telemetry;
+pub mod tipfloor;
 pub mod tpu;
 pub mod watching;
 

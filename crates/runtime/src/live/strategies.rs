@@ -868,13 +868,17 @@ impl Ctx {
         if !tpu.has_route(mtx_core::delivery::Transport::JitoBundle) {
             return Err("bundle delivery needs `tpu.jito_bundle_url`".into());
         }
-        if delivery.harmonic && !tpu.has_route(mtx_core::delivery::Transport::HarmonicBundle) {
+        if delivery.harmonic.is_some()
+            && !tpu.has_route(mtx_core::delivery::Transport::HarmonicBundle)
+        {
             return Err("Harmonic bundle delivery needs `tpu.harmonic_bundle_url`".into());
         }
+        let floors = tpu.clone();
         Ok(super::roundtrip::Bundles {
             delivery,
             jito_authenticated: tpu.jito_bundle_authenticated(),
             leaders: Arc::new(move || tpu.leader_context()),
+            tip_floor: Arc::new(move || floors.tip_floor()),
         })
     }
 

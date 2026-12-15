@@ -283,6 +283,7 @@ async fn tpu_transport(
                 harmonic_bundle_url: None,
                 jito_bundle_url: None,
                 jito_auth_uuid: None,
+                jito_tip_floor_url: None,
                 priority: None,
                 routes: None,
                 sender: None,

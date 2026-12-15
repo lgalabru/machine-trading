@@ -37,6 +37,16 @@ pub const RIVALS_MAX: usize = 64;
 /// of 150 blocks, and the fate watch forgets a send long before.
 pub const SLOTS_MAX: u64 = 160;
 
+/// Slots after a send's decision whose rivals count as having competed
+/// for its opportunity: the decision's slot and the next two. A rival
+/// later than that traded something else on the same pool.
+pub const CONTEST_SLOTS: u64 = 2;
+/// Accounts whose recent winning bids are kept at most: a desk watches a
+/// few hundred pools, each written through a few accounts.
+pub const BID_ACCOUNTS_MAX: usize = 4_096;
+/// Winning bids kept per account at most: the most recent contests.
+pub const BIDS_PER_ACCOUNT_MAX: usize = 8;
+
 /// A transaction signature.
 pub type Signature = [u8; 64];
 /// An account address.
@@ -82,6 +92,63 @@ pub struct Rivals {
     /// How many sends are watched: zero lets the host return at once.
     count: AtomicUsize,
     inner: Mutex<Inner>,
+    /// What the rivals that beat recent sends bid, per account they wrote.
+    bids: Mutex<Bids>,
+}
+
+/// The strongest bids among the rivals that competed for one send's
+/// opportunity: the most any paid to land (priority fee and tip, in
+/// lamports) and the highest priority per compute unit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Bid {
+    pub slot: u64,
+    pub paid_lamports: u64,
+    pub priority_micro_lamports_per_cu: u64,
+}
+
+impl Bid {
+    /// The stronger of two bids, measure by measure.
+    fn max(self, other: Bid) -> Bid {
+        Bid {
+            slot: self.slot.max(other.slot),
+            paid_lamports: self.paid_lamports.max(other.paid_lamports),
+            priority_micro_lamports_per_cu: self
+                .priority_micro_lamports_per_cu
+                .max(other.priority_micro_lamports_per_cu),
+        }
+    }
+}
+
+/// Recent winning bids per account, bounded both ways.
+#[derive(Debug, Default)]
+struct Bids {
+    by_account: HashMap<Address, std::collections::VecDeque<Bid>>,
+    /// The order accounts were first recorded in, to forget the oldest.
+    order: std::collections::VecDeque<Address>,
+}
+
+impl Bids {
+    fn record(&mut self, accounts: &HashSet<Address>, bid: Bid) {
+        for account in accounts {
+            if !self.by_account.contains_key(account) {
+                if self.order.len() == BID_ACCOUNTS_MAX {
+                    let oldest = self.order.pop_front().expect("full");
+                    self.by_account.remove(&oldest);
+                }
+                self.order.push_back(*account);
+            }
+            let bids = self.by_account.entry(*account).or_default();
+            if bids.len() == BIDS_PER_ACCOUNT_MAX {
+                bids.pop_front();
+            }
+            bids.push_back(bid);
+            assert!(bids.len() <= BIDS_PER_ACCOUNT_MAX, "bounded bids");
+        }
+        assert!(
+            self.by_account.len() <= BID_ACCOUNTS_MAX,
+            "bounded accounts"
+        );
+    }
 }
 
 #[derive(Debug, Default)]
@@ -117,10 +184,34 @@ impl Rivals {
         true
     }
 
-    /// Stop watching `signature` and return what was seen.
+    /// Stop watching `signature` and return what was seen. The strongest
+    /// bids among its rivals within [`CONTEST_SLOTS`] of its decision are
+    /// kept for the accounts it wrote ([`Self::strongest`]).
     pub fn take(&self, signature: &Signature) -> Option<Seen> {
         let mut inner = self.inner.lock().expect("rivals never poisoned");
         let watched = inner.sends.remove(signature)?;
+        let contest = watched
+            .seen
+            .rivals
+            .iter()
+            .filter(|rival| rival.slot <= watched.from_slot.saturating_add(CONTEST_SLOTS))
+            .map(|rival| Bid {
+                slot: rival.slot,
+                paid_lamports: rival.tip_lamports.saturating_add(
+                    rival
+                        .priority_micro_lamports_per_cu
+                        .saturating_mul(rival.compute_units)
+                        / 1_000_000,
+                ),
+                priority_micro_lamports_per_cu: rival.priority_micro_lamports_per_cu,
+            })
+            .reduce(Bid::max);
+        if let Some(bid) = contest {
+            self.bids
+                .lock()
+                .expect("bids never poisoned")
+                .record(&watched.accounts, bid);
+        }
         for account in &watched.accounts {
             if let Some(count) = inner.union.get_mut(account) {
                 *count -= 1;
@@ -131,6 +222,19 @@ impl Rivals {
         }
         self.count.store(inner.sends.len(), Ordering::Release);
         Some(watched.seen)
+    }
+
+    /// The strongest recent bids, from `since_slot` on, of the rivals that
+    /// competed with sends writing any of `accounts`; `None` when none did.
+    pub fn strongest(&self, accounts: &[Address], since_slot: u64) -> Option<Bid> {
+        let bids = self.bids.lock().expect("bids never poisoned");
+        accounts
+            .iter()
+            .filter_map(|account| bids.by_account.get(account))
+            .flatten()
+            .filter(|bid| bid.slot >= since_slot)
+            .copied()
+            .reduce(Bid::max)
     }
 
     /// Sends watched now.
@@ -292,6 +396,38 @@ mod tests {
         assert_eq!(rival.signer_gain_lamports, 3_000_000, "fees added back");
         assert_eq!(rivals.watched(), 0);
         assert!(rivals.take(&[5; 64]).is_none());
+    }
+
+    #[test]
+    fn a_send_s_contest_leaves_its_strongest_rival_bid_on_its_accounts() {
+        let rivals = Rivals::default();
+        let (pool, other) = ([1u8; 32], [2u8; 32]);
+        assert!(rivals.watch([7; 64], &[pool], 10));
+        let writes: [&[u8]; 1] = [&pool];
+        // In the contest: 100,000 lamports of priority over 100,000 units.
+        rivals.executed(&executed(10, 3, &[8; 64], &writes, true));
+        // Past the contest's two slots: another trade on the same pool.
+        let mut late = executed(20, 0, &[9; 64], &writes, true);
+        late.tip_lamports = 9_000_000;
+        rivals.executed(&late);
+        let seen = rivals.take(&[7; 64]).expect("watched");
+        assert_eq!(seen.rivals.len(), 2, "both are evidence");
+        let bid = rivals.strongest(&[pool], 0).expect("one contest");
+        assert_eq!(
+            bid.paid_lamports, 100_000,
+            "the late tip isn't the contest's"
+        );
+        assert_eq!(bid.priority_micro_lamports_per_cu, 1_000_000);
+        assert_eq!(rivals.strongest(&[other], 0), None);
+        assert_eq!(rivals.strongest(&[pool], 11), None, "older than asked");
+        // The record is bounded by accounts.
+        let mut bids = Bids::default();
+        for n in 0..=BID_ACCOUNTS_MAX {
+            let mut account = [0u8; 32];
+            account[..8].copy_from_slice(&(n as u64).to_le_bytes());
+            bids.record(&HashSet::from([account]), Bid::default());
+        }
+        assert_eq!(bids.by_account.len(), BID_ACCOUNTS_MAX);
     }
 
     #[test]

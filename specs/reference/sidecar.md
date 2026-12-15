@@ -420,14 +420,17 @@ the code, a person reads the error. A code a newer runtime adds reads as
   sent cycle again after its send, in process, so its swaps teach their
   venues even when it loses on chain (a runtime built with the
   `estimator` feature; refused otherwise),
-  `bundle` (none) `{"tip_bps_of_profit": 4000, "tip_lamports_min": 1000,
-  "tip_lamports_max": 2500000, "otherwise": "plain", "harmonic": true}`
-  (the `pools.bundle` shape): send each cycle as a tipped, revert-protected
-  bundle to the first leader in reach whose engine takes one (Jito; BAM
-  with a whitelisted block-engine key; Harmonic when `harmonic`), the tip a
-  share of what the cycle keeps above its profit floor, paid only if it
-  lands; `otherwise` says what a cycle does when no such leader is in reach
-  (`skip`, `plain`, `priority`). WSOL settlement only,
+  `bundle` (none, the `pools.bundle` shape below): send each cycle as a
+  tipped, revert-protected bundle to the first leader in reach whose
+  auction the delivery enters (`jito`: Jito, and BAM with a whitelisted
+  block-engine key; `harmonic`: Harmonic), each auction tipping by its own
+  policy, paid only if it lands; `otherwise` says what a cycle does when no
+  such leader is in reach (`skip`, `plain`, `{"priority": <policy>}`). A
+  cycle's `rivals` tip aims at the strongest bid of the transactions that
+  wrote its pools ahead of the desk's recent sends (within two slots of
+  each send's decision, over the last 9,000 slots); a priority tip buys
+  that bid's price per compute unit at the cycle's own compute limit.
+  WSOL settlement only,
   `candidates_per_slot_max` 1–256. `unmodelled_triggers`
   (`ignore_disjoint`): what to do with a trigger whose transaction also
   calls a program no decoder models. `ignore_disjoint` acts on it, applying
@@ -499,28 +502,47 @@ the code, a person reads the error. A code a newer runtime adds reads as
   `router_url` https only; 1–12 venues each; up to 4 pinned and 4 watched
   tokens; `input_lamports` up to 1 SOL; `every_ms` at least 10,000.
 - `pools.bundle` (none), with a `roundtrip` profile: send each round trip
-  as a tipped, revert-protected bundle, where a leader takes one:
-  `"bundle": {"tip_bps_of_profit": 5000, "tip_lamports_min": 1000, "tip_lamports_max": 200000, "otherwise": "skip", "harmonic": true}`.
-  Needs `tpu.jito_bundle_url` and `tpu.priority`, and
-  `tpu.harmonic_bundle_url` with `"harmonic": true` (default false); the
-  strategy is refused without them. Before signing, the host reads the
+  as a tipped, revert-protected bundle, where a leader takes one, each
+  auction it enters with its own tip policy:
+  `"bundle": {"jito": <policy>, "harmonic": <policy>, "otherwise": "skip"}`,
+  a policy being
+  `{"strategy": <strategy>, "lamports_min": 1000, "lamports_max": 200000, "profit_bps_max": 9000, "past_cap": "skip"}`.
+  `jito` and `harmonic` are each optional: an auction without a policy is
+  not entered. A policy's `strategy` (`mtx_core::tip`) is one of
+  `{"kind": "static", "lamports": n}`;
+  `{"kind": "share_of_profit", "bps": n}`;
+  `{"kind": "tip_floor", "percentile": "p25"|"p50"|"p75"|"p95"|"p99"|"ema50", "outbid_bps": n}`
+  (Jito only: the percentile of Jito's landed tips, read every 15 s from
+  `tpu.jito_tip_floor_url`, such as
+  `https://bundles.jito.wtf/api/v1/bundles/tip_floor`, and refused while
+  none was read in the last minute); or
+  `{"kind": "rivals", "outbid_bps": n, "unseen_bps": n}` (the strongest
+  recent rival on the same pools, outbid; `unseen_bps` of the profit
+  where none was seen; a round trip records no rivals, so it always tips
+  its unseen share). Whatever the aim, a tip is at most `profit_bps_max`
+  of the profit above the floor and `lamports_max`: an aim past that is
+  paid at the cap with `"past_cap": "cap"`, and skips the candidate with
+  `"skip"` (the default). `lamports_min` is at least 1,000 for Jito;
+  `outbid_bps` at most 10,000. Needs `tpu.jito_bundle_url` and
+  `tpu.priority`, and `tpu.harmonic_bundle_url` with a `harmonic` policy;
+  the strategy is refused without them. Before signing, the host reads the
   leaders the tracker expects for the newest slot and then the next; the
   first whose engine takes a bundle decides it:
   - a `jito` leader: a system transfer to one of Jito's eight tip accounts
     is the transaction's last instruction, and it goes over `jito_bundle`
     alone;
-  - a `harmonic` leader, with `"harmonic": true`: no transfer; the tip is
+  - a `harmonic` leader, with a `harmonic` policy: no transfer; the tip is
     paid as priority fee (the price is raised over the simulated compute
     limit to pay it), and it goes over `harmonic_bundle` alone.
 
   A `bam` leader takes a Jito bundle only with `tpu.jito_auth_uuid` set:
   the block engine forwards bundles to BAM nodes only from a whitelisted
   key. Without it, it takes none. Either way the bundle lands whole or not at all, so a lost race
-  costs nothing, and only a bundle that lands pays its tip. The tip is
-  `tip_bps_of_profit` of what the quoted return clears above the input
+  costs nothing, and only a bundle that lands pays its tip. The profit a
+  tip is sized against is what the quoted return clears above the input
   ceiling, the fee cost and `profit_atoms_min`, converted at
-  `priority.native_price_settlement_units_max`, then clamped to
-  `[tip_lamports_min, tip_lamports_max]` (1,000 to 10,000,000 lamports).
+  `priority.native_price_settlement_units_max`; tips are at most
+  10,000,000 lamports.
   `blockhash` (none: the strategy's own) is the blockhash lifetime a
   bundled cycle is signed on, in the strategy `blockhash` shape, e.g.
   `{"kind": "expires_within", "blocks": 20}`. A block engine refuses a
@@ -534,12 +556,13 @@ the code, a person reads the error. A code a newer runtime adds reads as
   sent at most three times, the same swaps at most once in two seconds,
   and at most six bundles a minute per strategy; a refusal there reserves
   nothing. With no leader whose engine takes a bundle (a native or unknown
-  client, BAM without a block-engine key, Harmonic without `"harmonic": true`, or a slot the
-  schedule doesn't place), no tip is built: `"otherwise": "skip"` (the
-  default) doesn't send, `"plain"` sends it untipped over the usual
-  routes, and `"priority"` sends it over the usual routes with the tip
-  paid as priority fee and the exit's minimum return raised by it, so a
-  lost race reverts for its fee (decision `priority`). Risk admission reserves a Jito tip with the fee, against the
+  client, BAM without a block-engine key, Harmonic without a `harmonic`
+  policy, or a slot the schedule doesn't place), no bundle is built:
+  `"otherwise": "skip"` (the default) doesn't send, `"plain"` sends it
+  untipped over the usual routes, and `{"priority": <policy>}` sends it
+  over the usual routes with a tip by that policy paid as priority fee and
+  the exit's minimum return raised by it, so a lost race reverts and still
+  pays the tip (decision `priority`). Risk admission reserves a Jito tip with the fee, against the
   same budgets and `transaction_fee_lamports_max`, and settlement consumes
   it only when the transaction succeeded; a Harmonic tip is part of the
   fee, reserved and settled as one. Each decision is logged (`bundle
