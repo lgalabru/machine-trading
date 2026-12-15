@@ -3,6 +3,11 @@
 # built on it, its crates (crates/addons: the minimal kit, the chain layer
 # and one crate per protocol), and the starter bot, laid out as in the mtx
 # repository.
+#
+# This is the head of /opt/mtx/sdk/Cargo.toml. bench/image/Dockerfile appends
+# the repository's [workspace.package] and [workspace.dependencies] (the root
+# Cargo.toml from [workspace.package] down), which the SDK's crates inherit
+# their versions from: one table for both workspaces.
 [workspace]
 members = ["crates/core", "crates/kit", "crates/addons/*", "bots/starter"]
 resolver = "3"

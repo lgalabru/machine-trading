@@ -29,47 +29,133 @@ version = "0.1.0"
 license = "MIT"
 
 [workspace.dependencies]
+# Every dependency of the crates under crates/ is named here, once: a crate
+# inherits it (`name.workspace = true`) and adds only the features that are
+# its own. An entry holds the version and the features all its users share;
+# `default-features = false` here lets a crate that wants the defaults ask
+# for them. Bots (bots/, bench/) name the kit by path instead: a bot is a
+# folder that builds outside this workspace too.
+#
+# The task image ships the SDK crates (mtx-core, mtx-kit, crates/addons) at
+# /opt/mtx/sdk under their own workspace root, which bench/image/Dockerfile
+# composes from bench/image/sdk-workspace.toml and everything in this file
+# from [workspace.package] down. Keep [workspace.package] and this table
+# the last two sections of this file.
+
+# The workspace's own crates.
+mtx-acp = { path = "crates/acp" }
+mtx-addon-kamino = { path = "crates/addons/kamino" }
+mtx-addon-kit = { path = "crates/addons/kit" }
+mtx-addon-meteora = { path = "crates/addons/meteora" }
+mtx-addon-openbook = { path = "crates/addons/openbook" }
+mtx-addon-orca = { path = "crates/addons/orca" }
+mtx-addon-phoenix = { path = "crates/addons/phoenix" }
+mtx-addon-pools = { path = "crates/addons/pools" }
+mtx-addon-propamm = { path = "crates/addons/propamm" }
+mtx-addon-pumpswap = { path = "crates/addons/pumpswap" }
+mtx-addon-pyth = { path = "crates/addons/pyth" }
+mtx-addon-raydium = { path = "crates/addons/raydium" }
 mtx-core = { path = "crates/core" }
 mtx-grader = { path = "crates/grader" }
 mtx-kit = { path = "crates/kit" }
-mtx-runtime = { path = "crates/runtime" }
-mtx-acp = { path = "crates/acp" }
 mtx-mcp = { path = "crates/mcp" }
+mtx-runtime = { path = "crates/runtime" }
 
+# Third-party crates, in alphabetical order.
+agave-geyser-plugin-interface = { version = "=4.3.2", default-features = false }
+agave-geyser-plugin-interface-5 = { package = "agave-geyser-plugin-interface", version = "=5.0.0", default-features = false }
 anyhow = "1"
+async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
-clap = { version = "4", features = ["derive"] }
-futures = "0.3"
-phoenix-rise = { version = "=0.10.2", default-features = false, features = ["api", "sdk", "tx-builder", "serde"] }
+base64 = "0.22"
+borsh = "1.7"
+bs58 = "0.5"
+bytemuck = "1"
+bytes = "1"
+# CPU only: no default features, so no BLAS, GPU or network crates.
+candle-core = { version = "0.9", default-features = false }
+candle-nn = { version = "0.9", default-features = false }
+chrono = { version = "0.4", default-features = false }
+clap = { version = "4", features = ["derive", "env"] }
+core_affinity = "0.8"
+dialoguer = { version = "0.11", default-features = false }
+ed25519-dalek = "2"
+flate2 = "1"
+futures = { version = "0.3", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+include_dir = "0.7"
+libc = "0.2"
+litesvm = "0.18.3"
+mimalloc = { version = "0.1", default-features = false }
+opentelemetry = "0.32"
+opentelemetry-appender-tracing = "0.32"
+opentelemetry-otlp = { version = "0.32", default-features = false, features = ["http-proto", "logs", "metrics", "reqwest-blocking-client", "reqwest-rustls", "trace"] }
+opentelemetry-semantic-conventions = "0.32.1"
+opentelemetry_sdk = { version = "0.32.1", features = ["logs"] }
+phoenix-rise = { version = "=0.10.2", default-features = false, features = ["serde"] }
+proptest = "1"
+qrcode = { version = "0.14", default-features = false }
+rand = { version = "0.10.1", default-features = false, features = ["std_rng"] }
+reed-solomon-erasure = { version = "6", features = ["simd-accel"] }
+reqwest = { version = "0.12", default-features = false }
+# The MCP server (`mtx-mcp`): the protocol, and the JSON Schemas its tools'
+# arguments and results publish.
+rmcp = { version = "3.8", default-features = false, features = ["elicitation", "macros", "server", "transport-io"] }
+rust_decimal = { version = "1.39", features = ["maths", "serde-with-str"] }
+rust_decimal_macros = "1.39"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
-# Floats parse back to the exact value written: a grade scored again from
-# its reports (`mtx rescore`) must come out the same, to the last bit.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+# The crates that read a grade's reports back (`mtx rescore`) turn on
+# `float_roundtrip`: a float must parse back to the exact value written, so
+# a grade scored again comes out the same, to the last bit.
+serde_json = "1"
+sha2 = "0.10"
+solana-account = "4"
+solana-account-decoder-client-types = "4.3"
+solana-address-lookup-table-interface = { version = "3.2", features = ["bincode"] }
+solana-clock = { version = "3.2", default-features = false }
 solana-commitment-config = "3"
 solana-compute-budget-interface = "3"
+solana-instruction = "3.5"
 solana-keypair = "3"
+solana-message = "4.6"
+solana-program-pack = "3"
 solana-pubkey = "4"
 solana-rpc-client = "4.3"
 solana-rpc-client-api = "4.3"
 solana-signer = "3"
+solana-system-interface = "3"
+solana-tpu-client-next = { version = "=4.3.2", features = ["agave-unstable-api", "tracing"] }
 solana-transaction = { version = "4.3", features = ["wincode"] }
+solana-transaction-status-client-types = "4.3"
+spl-associated-token-account-interface = "2"
+spl-token-2022-interface = "3.1"
+spl-token-interface = "3"
+spl-token-metadata-interface = "1"
+strum = { version = "0.28", features = ["derive"] }
 # Surfpool #1025, the top of the stack #934, #1022, #1023, #1027, #1024:
 # secret RPC paths, scenario scripts, direct SVM access (Surfnet::vm), a
 # surfnet that drops its snapshot once loaded, Jupiter Forecast controls
 # and HumidiFi schema 9. Pin the revision validated
 # by its offline replay CI; all Surfpool crates must use the same source.
-surfpool-sdk = { git = "https://github.com/solana-foundation/surfpool", rev = "329074c3cab6e49be54db4d641f4ecffc99e1675" }
 surfpool-core = { git = "https://github.com/solana-foundation/surfpool", rev = "329074c3cab6e49be54db4d641f4ecffc99e1675" }
+surfpool-sdk = { git = "https://github.com/solana-foundation/surfpool", rev = "329074c3cab6e49be54db4d641f4ecffc99e1675" }
 surfpool-types = { git = "https://github.com/solana-foundation/surfpool", rev = "329074c3cab6e49be54db4d641f4ecffc99e1675" }
-reqwest = { version = "0.12", default-features = false }
-# The MCP server (`mtx-mcp`): the protocol, and the JSON Schemas its tools'
-# arguments and results publish.
-rmcp = { version = "3.8", default-features = false, features = ["server", "macros", "transport-io", "elicitation"] }
-schemars = "1"
+tar = "0.4"
+tempfile = "3"
 thiserror = "2"
-libc = "0.2"
-tokio = { version = "1", features = ["full"] }
+tokio = "1"
+tokio-stream = "0.1"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tokio-util = "0.7"
+toml = "1"
 tracing = "0.1"
-uuid = { version = "1", features = ["v4"] }
+tracing-opentelemetry = "0.33"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
+uuid = { version = "1", features = ["v4"] }
+wasmtime = "50.0.1"
+wasmtime-wasi = "50.0.1"
+webpki-roots = "1"
+wincode = "0.6"
+wit-bindgen = "0.63"

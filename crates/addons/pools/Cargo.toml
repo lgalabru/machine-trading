@@ -1,12 +1,12 @@
-# No workspace inheritance: like mtx-kit, this crate ships inside the task
-# image at /opt/mtx/sdk, where bots build against it outside this workspace.
-# Versions match the workspace's [workspace.dependencies].
+# Ships inside the task image at /opt/mtx/sdk, where bots build against it
+# outside this repository. Its versions are the workspace's: the image's
+# workspace root carries the same [workspace.dependencies] (root Cargo.toml).
 [package]
 name = "mtx-addon-pools"
 description = "The mtx kit's pool watch: a pool read ready to quote, whichever program runs it, over the AMM crates behind their features."
-edition = "2024"
-version = "0.1.0"
-license = "MIT"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
 
 [features]
 default = []
@@ -18,16 +18,16 @@ meteora-damm-v2-venue = ["dep:mtx-addon-meteora", "mtx-addon-meteora/damm-v2"]
 pumpswap-venue = ["dep:mtx-addon-pumpswap"]
 
 [dependencies]
-mtx-addon-kit = { path = "../kit", features = ["solana"] }
-solana-pubkey = { version = "4", features = ["curve25519"] }
+mtx-addon-kit = { workspace = true, features = ["solana"] }
+solana-pubkey = { workspace = true, features = ["curve25519"] }
 
-mtx-addon-meteora = { path = "../meteora", optional = true }
-mtx-addon-orca = { path = "../orca", optional = true }
-mtx-addon-pumpswap = { path = "../pumpswap", optional = true }
-mtx-addon-raydium = { path = "../raydium", optional = true }
+mtx-addon-meteora = { workspace = true, optional = true }
+mtx-addon-orca = { workspace = true, optional = true }
+mtx-addon-pumpswap = { workspace = true, optional = true }
+mtx-addon-raydium = { workspace = true, optional = true }
 
 [dev-dependencies]
-base64 = "0.22"
+base64.workspace = true
 # Reads the gzipped account fixtures (already in the tree, through the grader).
-flate2 = "1"
-serde_json = "1"
+flate2.workspace = true
+serde_json.workspace = true

@@ -1,7 +1,7 @@
 # ADR 0001: Codebase design
 
 Status: accepted · Living design
-Updated: 2026-12-05
+Updated: 2026-12-15
 
 ## Context
 
@@ -30,6 +30,16 @@ zero dependencies between all workspace crates.
   abstraction or a small standard-library implementation. Gate optional
   venue, live and host capabilities with features. Check minimal builds as
   well as the feature combination that uses the new dependency.
+- Name each dependency of the crates under `crates/` once, in the root
+  manifest's `[workspace.dependencies]`: the version and the features every
+  user shares. A crate inherits the entry and adds only its own features, so
+  a minimal build stays minimal. The task image's SDK workspace
+  (`/opt/mtx/sdk`) carries the same table: `bench/image/Dockerfile` appends
+  the root manifest's `[workspace.package]` and `[workspace.dependencies]`
+  to `bench/image/sdk-workspace.toml`, so those two tables stay last in the
+  root manifest. Bots (`bots/`, `bench/`) are the exception: a bot is a
+  folder that also builds outside the workspace, so it names the kit by
+  path and its few other dependencies by version.
 - Compose capabilities instead of growing a universal interface. Shared
   mechanisms have one implementation; venue-specific behavior stays at the
   edge. Closed sets use enums, external identifiers remain explicit values.

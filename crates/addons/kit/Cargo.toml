@@ -1,12 +1,12 @@
-# No workspace inheritance: like mtx-kit, this crate ships inside the task
-# image at /opt/mtx/sdk, where bots build against it outside this workspace.
-# Versions match the workspace's [workspace.dependencies].
+# Ships inside the task image at /opt/mtx/sdk, where bots build against it
+# outside this repository. Its versions are the workspace's: the image's
+# workspace root carries the same [workspace.dependencies] (root Cargo.toml).
 [package]
 name = "mtx-addon-kit"
 description = "The minimal strategy kit for mtx bots: the strategy interface, the watches every strategy shares, the trading model, models and proofs. No protocol, no chain; builds for wasm32-wasip2."
-edition = "2024"
-version = "0.1.0"
-license = "MIT"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
 
 # Kani (`cargo kani`) sets `cfg(kani)` for its proofs (src/prove.rs,
 # src/decide/proofs.rs, src/strategy/proofs.rs).
@@ -55,57 +55,53 @@ test-util = ["chain"]
 candle = ["dep:candle-core", "dep:candle-nn"]
 
 [dependencies]
-mtx-core = { path = "../../core" }
-wit-bindgen = { version = "0.63", optional = true }
-async-trait = "0.1"
-base64 = "0.22"
-bs58 = "0.5"
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-rust_decimal = { version = "1.39", features = ["serde-with-str", "maths"] }
-serde = { version = "1", features = ["derive"] }
-thiserror = "2"
-serde_json = "1"
-uuid = { version = "1", features = ["v4", "serde"] }
+mtx-core.workspace = true
+wit-bindgen = { workspace = true, optional = true }
+async-trait.workspace = true
+base64.workspace = true
+bs58.workspace = true
+chrono = { workspace = true, features = ["clock", "serde", "std"] }
+rust_decimal.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+serde_json.workspace = true
+uuid = { workspace = true, features = ["serde"] }
 
 # CPU only: no default features, so no BLAS, GPU or network crates.
-solana-pubkey = { version = "4", features = ["curve25519"], optional = true }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"], optional = true }
-tracing = { version = "0.1", optional = true }
-solana-account = { version = "4", optional = true }
-solana-account-decoder-client-types = { version = "4.3", optional = true }
-solana-commitment-config = { version = "3", optional = true }
-solana-compute-budget-interface = { version = "3", optional = true }
-solana-keypair = { version = "3", optional = true }
-solana-message = { version = "4.6", optional = true }
-solana-address-lookup-table-interface = { version = "3.2", features = ["bincode"], optional = true }
-solana-program-pack = { version = "3", optional = true }
-solana-rpc-client = { version = "4.3", optional = true }
-solana-rpc-client-api = { version = "4.3", optional = true }
-solana-signer = { version = "3", optional = true }
-solana-system-interface = { version = "3", features = ["wincode"], optional = true }
-solana-transaction = { version = "4.3", features = ["wincode"], optional = true }
-solana-transaction-status-client-types = { version = "4.3", optional = true }
-spl-associated-token-account-interface = { version = "2", optional = true }
-spl-token-interface = { version = "3", optional = true }
-candle-core = { version = "0.9", default-features = false, optional = true }
-candle-nn = { version = "0.9", default-features = false, optional = true }
-
+solana-pubkey = { workspace = true, features = ["curve25519"], optional = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"], optional = true }
+tracing = { workspace = true, optional = true }
+solana-account = { workspace = true, optional = true }
+solana-account-decoder-client-types = { workspace = true, optional = true }
+solana-commitment-config = { workspace = true, optional = true }
+solana-compute-budget-interface = { workspace = true, optional = true }
+solana-keypair = { workspace = true, optional = true }
+solana-message = { workspace = true, optional = true }
+solana-address-lookup-table-interface = { workspace = true, optional = true }
+solana-program-pack = { workspace = true, optional = true }
+solana-rpc-client = { workspace = true, optional = true }
+solana-rpc-client-api = { workspace = true, optional = true }
+solana-signer = { workspace = true, optional = true }
+solana-system-interface = { workspace = true, features = ["wincode"], optional = true }
+solana-transaction = { workspace = true, optional = true }
+solana-transaction-status-client-types = { workspace = true, optional = true }
+spl-associated-token-account-interface = { workspace = true, optional = true }
+spl-token-interface = { workspace = true, optional = true }
+candle-core = { workspace = true, optional = true }
+candle-nn = { workspace = true, optional = true }
 # The RPC stack already uses reqwest. Direct access bounds inventory response bodies.
-[dependencies.reqwest]
-version = "0.12"
-optional = true
-default-features = false
-features = ["json", "rustls-tls"]
+reqwest = { workspace = true, features = ["json", "rustls-tls"], optional = true }
+
 
 [dev-dependencies]
 # Property tests for the making blocks (src/making.rs).
-proptest = "1"
-rust_decimal_macros = "1.39"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+proptest.workspace = true
+rust_decimal_macros.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 # Signature verification, for tests that check what was signed.
-solana-transaction = { version = "4.3", features = ["wincode", "verify"] }
-spl-associated-token-account-interface = "2"
-wincode = "0.6"
+solana-transaction = { workspace = true, features = ["verify"] }
+spl-associated-token-account-interface.workspace = true
+wincode.workspace = true
 # Checks the kit's own Token-2022 decoding against the program's crate.
-spl-token-2022-interface = "3.1"
-spl-token-metadata-interface = "1"
+spl-token-2022-interface.workspace = true
+spl-token-metadata-interface.workspace = true

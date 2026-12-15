@@ -1,12 +1,12 @@
-# No workspace inheritance: like mtx-kit, this crate ships inside the task
-# image at /opt/mtx/sdk, where bots build against it outside this workspace.
-# Versions match the workspace's [workspace.dependencies].
+# Ships inside the task image at /opt/mtx/sdk, where bots build against it
+# outside this repository. Its versions are the workspace's: the image's
+# workspace root carries the same [workspace.dependencies] (root Cargo.toml).
 [package]
 name = "mtx-addon-raydium"
 description = "Raydium CLMM pools for the mtx kit: pool, config, tick array and bitmap decoding, an exact swap quote, and the swap_v2 instruction."
-edition = "2024"
-version = "0.1.0"
-license = "MIT"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
 
 [features]
 default = []
@@ -15,7 +15,7 @@ default = []
 chain = ["mtx-addon-kit/chain"]
 
 [dependencies]
-mtx-addon-kit = { path = "../kit", features = ["solana"] }
-solana-instruction = "3.5"
-solana-pubkey = { version = "4", features = ["curve25519"] }
-thiserror = "2"
+mtx-addon-kit = { workspace = true, features = ["solana"] }
+solana-instruction.workspace = true
+solana-pubkey = { workspace = true, features = ["curve25519"] }
+thiserror.workspace = true

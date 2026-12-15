@@ -13,15 +13,15 @@ author = []
 
 [dependencies]
 # Iterating a closed set (`EnumIter`) keeps lookups over it exhaustive.
-strum = { version = "0.28", features = ["derive"] }
+strum.workspace = true
 mtx-core.workspace = true
 mtx-grader.workspace = true
 rmcp.workspace = true
 schemars.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["full"] }
 
 [dev-dependencies]
 # The tests drive each tool through a real client over an in-memory pipe.

@@ -52,15 +52,15 @@ bot-tools = ["dep:mtx-mcp"]
 
 [dependencies]
 anyhow.workspace = true
-clap = { workspace = true, features = ["env"] }
+clap.workspace = true
 # glibc's allocator holds on to what a session frees: a verifier grading
 # 144 sessions grows past its memory limit.
-mimalloc = { version = "0.1", default-features = false }
+mimalloc.workspace = true
 mtx-core.workspace = true
 mtx-grader.workspace = true
 serde.workspace = true
-serde_json.workspace = true
-tokio.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+tokio = { workspace = true, features = ["full"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
@@ -68,25 +68,25 @@ tracing-subscriber.workspace = true
 # itself (the grader it runs has its own).
 axum = { workspace = true, optional = true }
 # `mtx bot new`'s prompts: an arrow-key menu and line editing on a terminal.
-dialoguer = { version = "0.11", default-features = false, optional = true }
-flate2 = { version = "1", optional = true }
-futures = { workspace = true, optional = true }
-include_dir = { version = "0.7", optional = true }
+dialoguer = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+futures = { workspace = true, default-features = true, optional = true }
+include_dir = { workspace = true, optional = true }
 # The Claude Code and Codex ACP agents the composer and `scenario new` talk to.
 mtx-acp = { workspace = true, optional = true }
 mtx-kit = { workspace = true, optional = true }
-qrcode = { version = "0.14", default-features = false, optional = true }
+qrcode = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["json", "rustls-tls"], optional = true }
-sha2 = { version = "0.10", optional = true }
+sha2 = { workspace = true, optional = true }
 solana-keypair = { workspace = true, optional = true }
 solana-pubkey = { workspace = true, optional = true }
 solana-rpc-client = { workspace = true, optional = true }
 solana-signer = { workspace = true, optional = true }
 surfpool-core = { workspace = true, optional = true }
 surfpool-types = { workspace = true, optional = true }
-tar = { version = "0.4", optional = true }
+tar = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
-toml = { version = "1", optional = true }
+toml = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 
 # `mtx mcp`: the bot tools with `bot-tools`, the author tools with `generate`.

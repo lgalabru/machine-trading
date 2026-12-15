@@ -1,13 +1,12 @@
-# No workspace inheritance: this crate ships inside the task image at
-# /opt/mtx/sdk, with mtx-core and the kit's addons (crates/addons), where
-# bots build against it outside this workspace. Versions match the
-# workspace's [workspace.dependencies].
+# Ships inside the task image at /opt/mtx/sdk, where bots build against it
+# outside this repository. Its versions are the workspace's: the image's
+# workspace root carries the same [workspace.dependencies] (root Cargo.toml).
 [package]
 name = "mtx-kit"
 description = "Trading on Solana for mtx bots, in one dependency: the minimal kit (mtx-addon-kit) and, behind features, the chain layer and one crate per protocol, at stable paths."
-edition = "2024"
-version = "0.1.0"
-license = "MIT"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
 
 # Every feature keeps its name and what it turns on: each now turns on the
 # addon crate (crates/addons/*) that holds the code.
@@ -119,43 +118,43 @@ candle = ["mtx-addon-kit/candle"]
 # The minimal kit, and what every session needs beside it: the Kamino
 # watches (no chain) and a Phoenix perp's units from the session's
 # metadata (mtx-addon-phoenix without features).
-mtx-addon-kit = { path = "../addons/kit" }
-mtx-addon-kamino = { path = "../addons/kamino" }
-mtx-addon-phoenix = { path = "../addons/phoenix" }
+mtx-addon-kit.workspace = true
+mtx-addon-kamino.workspace = true
+mtx-addon-phoenix.workspace = true
 
-mtx-addon-meteora = { path = "../addons/meteora", optional = true }
-mtx-addon-openbook = { path = "../addons/openbook", optional = true }
-mtx-addon-orca = { path = "../addons/orca", optional = true }
-mtx-addon-pools = { path = "../addons/pools", optional = true }
-mtx-addon-propamm = { path = "../addons/propamm", optional = true }
-mtx-addon-pumpswap = { path = "../addons/pumpswap", optional = true }
-mtx-addon-pyth = { path = "../addons/pyth", optional = true }
-mtx-addon-raydium = { path = "../addons/raydium", optional = true }
+mtx-addon-meteora = { workspace = true, optional = true }
+mtx-addon-openbook = { workspace = true, optional = true }
+mtx-addon-orca = { workspace = true, optional = true }
+mtx-addon-pools = { workspace = true, optional = true }
+mtx-addon-propamm = { workspace = true, optional = true }
+mtx-addon-pumpswap = { workspace = true, optional = true }
+mtx-addon-pyth = { workspace = true, optional = true }
+mtx-addon-raydium = { workspace = true, optional = true }
 
 # The Solana types the kit's signatures use, re-exported at its root.
-solana-keypair = { version = "3", optional = true }
-solana-pubkey = { version = "4", features = ["curve25519"], optional = true }
-solana-rpc-client = { version = "4.3", optional = true }
-solana-signer = { version = "3", optional = true }
-solana-transaction = { version = "4.3", features = ["wincode"], optional = true }
+solana-keypair = { workspace = true, optional = true }
+solana-pubkey = { workspace = true, features = ["curve25519"], optional = true }
+solana-rpc-client = { workspace = true, optional = true }
+solana-signer = { workspace = true, optional = true }
+solana-transaction = { workspace = true, optional = true }
 
 # The protocols' integration tests (tests/) and examples (examples/).
 [dev-dependencies]
-base64 = "0.22"
+base64.workspace = true
 # Reads the gzipped account fixtures (already in the tree, through the grader).
-flate2 = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-solana-commitment-config = "3"
-solana-compute-budget-interface = "3"
-solana-instruction = "3.5"
-solana-keypair = "3"
-solana-pubkey = { version = "4", features = ["curve25519"] }
-solana-rpc-client = "4.3"
-solana-rpc-client-api = "4.3"
-solana-signer = "3"
-solana-transaction = { version = "4.3", features = ["wincode"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+solana-commitment-config.workspace = true
+solana-compute-budget-interface.workspace = true
+solana-instruction.workspace = true
+solana-keypair.workspace = true
+solana-pubkey = { workspace = true, features = ["curve25519"] }
+solana-rpc-client.workspace = true
+solana-rpc-client-api.workspace = true
+solana-signer.workspace = true
+solana-transaction.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [[example]]
 name = "meteora_quote"
