@@ -53,13 +53,14 @@ solana-rpc-client = "4.3"
 solana-rpc-client-api = "4.3"
 solana-signer = "3"
 solana-transaction = { version = "4.3", features = ["wincode"] }
-# Surfpool #1020, stacked on #1002, #953 and #934: in-process simulation,
-# sandbox controls, secret RPC paths, scenario scripts and Forecast issuer
-# overrides. Pin the revision validated
+# Surfpool #1025, the top of the stack #934, #1022, #1023, #1027, #1024:
+# secret RPC paths, scenario scripts, direct SVM access (Surfnet::vm), a
+# surfnet that drops its snapshot once loaded, Jupiter Forecast controls
+# and HumidiFi schema 9. Pin the revision validated
 # by its offline replay CI; all Surfpool crates must use the same source.
-surfpool-sdk = { git = "https://github.com/solana-foundation/surfpool", rev = "2072ed7d13a76adbc4ad0d14f830537b2ce353de" }
-surfpool-core = { git = "https://github.com/solana-foundation/surfpool", rev = "2072ed7d13a76adbc4ad0d14f830537b2ce353de" }
-surfpool-types = { git = "https://github.com/solana-foundation/surfpool", rev = "2072ed7d13a76adbc4ad0d14f830537b2ce353de" }
+surfpool-sdk = { git = "https://github.com/solana-foundation/surfpool", rev = "329074c3cab6e49be54db4d641f4ecffc99e1675" }
+surfpool-core = { git = "https://github.com/solana-foundation/surfpool", rev = "329074c3cab6e49be54db4d641f4ecffc99e1675" }
+surfpool-types = { git = "https://github.com/solana-foundation/surfpool", rev = "329074c3cab6e49be54db4d641f4ecffc99e1675" }
 reqwest = { version = "0.12", default-features = false }
 # The MCP server (`mtx-mcp`): the protocol, and the JSON Schemas its tools'
 # arguments and results publish.
@@ -71,3 +72,4 @@ tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
