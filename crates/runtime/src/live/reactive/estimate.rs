@@ -5,7 +5,7 @@
 //! chain ([`super::compute`]), but a cycle that loses its race fails at
 //! its first slippage check, and the swaps after it never run: a desk that
 //! keeps losing learns slowly. The estimator runs each sent cycle again in
-//! a surfnet's SVM (surfpool's `Simulator`, in process: no RPC round trip,
+//! a surfnet's SVM (surfpool's `Surfnet::vm`, in process: no RPC round trip,
 //! no preflight), so every swap in it teaches its venue within seconds.
 //!
 //! It runs after the send, on a task of its own, never on the send path:
@@ -220,13 +220,13 @@ fn top_up(account: &mut Account, mint: &Pubkey) {
 mod engine {
     use std::{collections::BTreeMap, time::Instant};
 
-    use surfpool_sdk::{AccountSnapshot, Simulator};
+    use surfpool_sdk::{AccountSnapshot, Surfnet};
 
     use super::*;
 
-    /// A started simulator and when its snapshot was last written.
+    /// A started surfnet and when its snapshot was last written.
     pub struct Warm {
-        simulator: Simulator,
+        surfnet: Surfnet,
         saved: Instant,
     }
 
@@ -252,8 +252,9 @@ mod engine {
                 continue;
             }
             if warm
-                .simulator
-                .account(pubkey)
+                .surfnet
+                .vm()
+                .get_account(pubkey)
                 .map_err(|e| e.to_string())?
                 .is_none()
             {
@@ -262,20 +263,23 @@ mod engine {
             }
         }
         if cold {
-            warm.simulator
-                .fetch(&transaction)
+            warm.surfnet
+                .vm()
+                .fetch_transaction_accounts(&transaction)
                 .await
                 .map_err(|e| e.to_string())?;
         }
         let accounts = named.len();
         let fetched = Instant::now();
-        warm.simulator
+        warm.surfnet
+            .vm()
             .set_accounts(moving)
             .map_err(|e| e.to_string())?;
         let refreshed = Instant::now();
         let simulation = warm
-            .simulator
-            .simulate(transaction)
+            .surfnet
+            .vm()
+            .estimate_transaction_cu(transaction)
             .map_err(|e| e.to_string())?;
         let simulated = Instant::now();
         let micros = |from: Instant, to: Instant| {
@@ -283,7 +287,7 @@ mod engine {
         };
         let estimate = Estimate {
             error: simulation.error.map(|error| error.to_string()),
-            compute_units: simulation.compute_units_consumed,
+            compute_units: simulation.units_consumed,
             instructions: super::super::outcomes::succeeded_instructions(&simulation.logs),
             accounts,
             fetch_us: micros(started, fetched),
@@ -292,7 +296,7 @@ mod engine {
         };
         if warm.saved.elapsed() >= SNAPSHOT_EVERY {
             warm.saved = Instant::now();
-            if save(estimator, &warm.simulator)? {
+            if save(estimator, &warm.surfnet)? {
                 // Too many accounts: start afresh at the next estimate.
                 *state = None;
             }
@@ -317,13 +321,12 @@ mod engine {
         named
     }
 
-    /// A simulator warming from the estimator's RPC, its snapshot loaded
-    /// when there is one; one that can't be loaded is set aside.
+    /// A surfnet warming from the estimator's RPC, its snapshot loaded when
+    /// there is one; one that can't be read is set aside.
     async fn start(estimator: &Estimator) -> Result<Warm, String> {
-        let builder = || Simulator::builder().remote_rpc_url(estimator.rpc_url.clone());
-        let simulator = match &estimator.snapshot {
-            Some(path) if path.exists() => match builder().snapshot_file(path).start().await {
-                Ok(simulator) => simulator,
+        let surfnet = match &estimator.snapshot {
+            Some(path) if path.exists() => match started(estimator, Some(path.clone())).await {
+                Ok(surfnet) => surfnet,
                 Err(error) => {
                     tracing::warn!(path = %path.display(), %error,
                             "the estimator's snapshot was set aside");
@@ -331,25 +334,50 @@ mod engine {
                     if let Err(error) = std::fs::rename(path, &aside) {
                         tracing::warn!(%error, "the bad snapshot couldn't be moved");
                     }
-                    builder().start().await.map_err(|e| e.to_string())?
+                    started(estimator, None).await?
                 }
             },
-            _ => builder().start().await.map_err(|e| e.to_string())?,
+            _ => started(estimator, None).await?,
         };
         Ok(Warm {
-            simulator,
+            surfnet,
             saved: Instant::now(),
         })
     }
 
-    /// Write the simulator's accounts to the snapshot, through a file
-    /// renamed into place. Returns whether it holds past [`ACCOUNTS_MAX`],
-    /// when it is written empty instead.
-    fn save(estimator: &Estimator, simulator: &Simulator) -> Result<bool, String> {
+    /// A surfnet for estimates: its remote the node's RPC, `snapshot`
+    /// loaded, no profiling (each profile runs a transaction again), and
+    /// its RPC behind a random secret path, so nothing else on the host
+    /// reaches it. A surfnet's start blocks while it waits to be ready, so
+    /// it runs on a blocking thread.
+    async fn started(estimator: &Estimator, snapshot: Option<PathBuf>) -> Result<Surfnet, String> {
+        let rpc_url = estimator.rpc_url.clone();
+        // 64 random bytes from the OS, in base58: letters and digits only,
+        // as a secret path must be.
+        let secret = solana_keypair::Keypair::new().to_base58_string();
+        tokio::task::spawn_blocking(move || {
+            let mut builder = Surfnet::builder()
+                .remote_rpc_url(rpc_url)
+                .instruction_profiling(false)
+                .secret_path(secret);
+            if let Some(path) = snapshot {
+                builder = builder.snapshot_file(path);
+            }
+            tokio::runtime::Handle::current().block_on(builder.start())
+        })
+        .await
+        .map_err(|e| format!("the estimator's surfnet start: {e}"))?
+        .map_err(|e| e.to_string())
+    }
+
+    /// Write the surfnet's accounts to the snapshot, through a file renamed
+    /// into place. Returns whether it holds past [`ACCOUNTS_MAX`], when it
+    /// is written empty instead.
+    fn save(estimator: &Estimator, surfnet: &Surfnet) -> Result<bool, String> {
         let Some(path) = &estimator.snapshot else {
             return Ok(false);
         };
-        let accounts = simulator.snapshot().map_err(|e| e.to_string())?;
+        let accounts = surfnet.vm().export_snapshot().map_err(|e| e.to_string())?;
         let full = accounts.len() > ACCOUNTS_MAX;
         let kept: BTreeMap<String, Option<AccountSnapshot>> =
             if full { BTreeMap::new() } else { accounts };
