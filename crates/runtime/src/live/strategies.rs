@@ -353,12 +353,18 @@ fn strategies_runtime(config: &ControlConfig) -> std::io::Result<tokio::runtime:
     if !cores.is_empty() {
         builder.on_thread_start(move || {
             let core = cores[next.fetch_add(1, Ordering::Relaxed) % cores.len()];
-            if !core_affinity::set_for_current(core_affinity::CoreId { id: core }) {
+            if !pin_current_thread(core) {
                 tracing::warn!(core, "a strategies' thread couldn't be pinned");
             }
         });
     }
     builder.build()
+}
+
+/// Pin the calling thread to one core, by its index. Whether it was pinned:
+/// not when the machine has no such core, or the process may not run on it.
+fn pin_current_thread(core: usize) -> bool {
+    core_affinity::set_for_current(core_affinity::CoreId { id: core })
 }
 
 /// A command and where its reply goes.
@@ -4573,6 +4579,57 @@ fn apply_restored_setup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cores the calling thread may run on, by index. Linux only: the
+    /// kernel's own answer, to check a pin against.
+    #[cfg(target_os = "linux")]
+    fn cores_allowed() -> Vec<usize> {
+        // SAFETY: `cpu_set_t` is a plain bitmap, valid when zeroed; the
+        // kernel writes at most the size given, into a live value; and
+        // `CPU_ISSET` is asked only for indexes inside the bitmap.
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            let read = libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set);
+            assert_eq!(read, 0, "the thread's affinity can be read");
+            (0..libc::CPU_SETSIZE as usize)
+                .filter(|&core| libc::CPU_ISSET(core, &set))
+                .collect()
+        }
+    }
+
+    // As core_affinity's own `test_linux_set_for_current`: after a pin, the
+    // kernel reports that core and no other. On a thread of its own, so the
+    // test runner's threads keep their cores.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pinned_thread_runs_on_its_core_only() {
+        std::thread::spawn(|| {
+            let allowed = cores_allowed();
+            assert!(!allowed.is_empty(), "a thread runs somewhere");
+            for &core in allowed.iter().take(2) {
+                assert!(pin_current_thread(core), "core {core} is allowed");
+                assert_eq!(cores_allowed(), vec![core]);
+            }
+        })
+        .join()
+        .expect("the pinned thread does not panic");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_core_the_machine_lacks_is_refused_and_the_thread_stays_where_it_was() {
+        std::thread::spawn(|| {
+            let before = cores_allowed();
+            // The last index of the kernel's bitmap: no machine these tests
+            // run on has 1024 cores.
+            let absent = libc::CPU_SETSIZE as usize - 1;
+            assert!(!before.contains(&absent));
+            assert!(!pin_current_thread(absent));
+            assert_eq!(cores_allowed(), before);
+        })
+        .join()
+        .expect("the thread does not panic");
+    }
 
     #[test]
     fn a_refused_control_connection_is_told_why() {
