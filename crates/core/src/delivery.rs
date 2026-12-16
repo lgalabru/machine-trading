@@ -166,6 +166,23 @@ pub struct Rival {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn builtin_names_resolve_to_their_routes_and_nothing_else() {
+        let table = [
+            ("tpu", Transport::Tpu),
+            ("rpc", Transport::Rpc),
+            ("independent_rpc", Transport::IndependentRpc),
+            ("jito", Transport::Jito),
+            ("harmonic_bundle", Transport::HarmonicBundle),
+            ("jito_bundle", Transport::JitoBundle),
+        ];
+        for (name, transport) in table {
+            assert_eq!(Transport::builtin(name), Some(transport));
+        }
+        for name in ["", "operator", "Tpu", "TPU", "jito-bundle"] {
+            assert_eq!(Transport::builtin(name), None);
+        }
+    }
     use super::*;
 
     #[test]

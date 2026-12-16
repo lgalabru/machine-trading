@@ -334,6 +334,20 @@ impl Lifecycle {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_hold_in_declaration_order() {
+        let every: Vec<Hold> = Hold::all().collect();
+        assert_eq!(
+            every,
+            [
+                Hold::Operator,
+                Hold::Setup,
+                Hold::Kill,
+                Hold::Feed,
+                Hold::Mandate
+            ]
+        );
+    }
     use super::*;
 
     const CURED: Cures = Cures {

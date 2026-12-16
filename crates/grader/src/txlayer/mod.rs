@@ -325,6 +325,20 @@ pub fn hash(seed: u64, tag: &str, keys: &[u64], bytes: &[u8]) -> u64 {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn every_route_kind_in_declaration_order() {
+        use strum::IntoEnumIterator;
+        let every: Vec<super::RouteKind> = super::RouteKind::iter().collect();
+        assert_eq!(
+            every,
+            [
+                super::RouteKind::Rpc,
+                super::RouteKind::Staked,
+                super::RouteKind::Jito
+            ]
+        );
+    }
+
     use super::*;
 
     pub(crate) fn layer() -> TxLayer {

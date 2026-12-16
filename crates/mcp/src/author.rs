@@ -517,6 +517,20 @@ fn checklist<S: Copy>(task: &str, steps: Vec<StepView<S>>) -> TaskStatus<S> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_form_in_declaration_order() {
+        use strum::IntoEnumIterator;
+        let every: Vec<super::Form> = super::Form::iter().collect();
+        assert_eq!(
+            every,
+            [
+                super::Form::Basics,
+                super::Form::Skill,
+                super::Form::Mandate
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]

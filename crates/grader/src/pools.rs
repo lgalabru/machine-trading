@@ -625,6 +625,19 @@ fn invalid(name: &str, reason: String) -> Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_pool_program_in_declaration_order() {
+        use strum::IntoEnumIterator;
+        let every: Vec<super::PoolProgram> = super::PoolProgram::iter().collect();
+        assert_eq!(
+            every,
+            [
+                super::PoolProgram::OrcaWhirlpool,
+                super::PoolProgram::RaydiumClmm
+            ]
+        );
+    }
+
     use super::*;
 
     fn whirlpool(tick_current_index: i32, tick_spacing: u16) -> Whirlpool {

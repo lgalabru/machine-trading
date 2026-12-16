@@ -2514,6 +2514,21 @@ impl FromStr for MarketKind {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn every_supported_version_in_declaration_order() {
+        use super::Version;
+        let every: Vec<Version> = Version::supported().collect();
+        assert_eq!(
+            every,
+            [
+                Version::V0_1_0,
+                Version::V0_2_0,
+                Version::V0_3_0,
+                Version::V0_4_0
+            ]
+        );
+    }
+
+    #[test]
     fn market_kinds_round_trip_their_names() {
         let kinds = [
             (

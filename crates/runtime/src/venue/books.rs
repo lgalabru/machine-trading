@@ -816,6 +816,13 @@ fn not_a_book(venue: &str) -> Error {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn every_book_in_declaration_order() {
+        use strum::IntoEnumIterator;
+        let every: Vec<super::Book> = super::Book::iter().collect();
+        assert_eq!(every, [super::Book::Phoenix, super::Book::OpenBook]);
+    }
+
+    #[test]
     fn book_venues_are_the_books() {
         use strum::IntoEnumIterator;
         let names: Vec<_> = Book::iter().map(Book::name).collect();

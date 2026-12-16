@@ -715,6 +715,16 @@ fn mandate() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_order_pool_in_declaration_order() {
+        use strum::IntoEnumIterator;
+        let every: Vec<super::OrderPool> = super::OrderPool::iter().collect();
+        assert_eq!(
+            every,
+            [super::OrderPool::Raydium, super::OrderPool::Whirlpool]
+        );
+    }
+
     use super::*;
 
     /// Every scenario reads back, and the draw is a pure function of the

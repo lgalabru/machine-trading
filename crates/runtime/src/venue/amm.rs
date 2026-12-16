@@ -2453,6 +2453,29 @@ fn meteora_instruction(
 #[cfg(test)]
 pub(crate) mod tests {
     #[test]
+    fn every_direction_in_declaration_order() {
+        use strum::IntoEnumIterator;
+        let every: Vec<super::Direction> = super::Direction::iter().collect();
+        assert_eq!(every, [super::Direction::BaseIn, super::Direction::QuoteIn]);
+    }
+
+    #[test]
+    fn every_program_in_declaration_order() {
+        use strum::IntoEnumIterator;
+        let every: Vec<super::Program> = super::Program::iter().collect();
+        assert_eq!(
+            every,
+            [
+                super::Program::MeteoraDammV2,
+                super::Program::Whirlpool,
+                super::Program::RaydiumClmm,
+                super::Program::PumpSwap,
+                super::Program::MeteoraDlmm
+            ]
+        );
+    }
+
+    #[test]
     fn programs_are_exhaustive_and_distinct() {
         use strum::{EnumCount, IntoEnumIterator};
         let mut ids = std::collections::BTreeSet::new();

@@ -1549,6 +1549,20 @@ impl SplitMix64 {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn every_risk_anchor_in_declaration_order() {
+        use strum::IntoEnumIterator;
+        let every: Vec<super::RiskAnchor> = super::RiskAnchor::iter().collect();
+        assert_eq!(
+            every,
+            [
+                super::RiskAnchor::Informed,
+                super::RiskAnchor::Reference,
+                super::RiskAnchor::None
+            ]
+        );
+    }
+
+    #[test]
     fn risk_anchors_round_trip_their_names() {
         use strum::IntoEnumIterator;
         let names: Vec<_> = RiskAnchor::iter().map(RiskAnchor::name).collect();
