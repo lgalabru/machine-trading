@@ -14,7 +14,7 @@
 //! mtx-kit --test perp_book -- --ignored` checks every sample a run of the
 //! sampler took (the directory is named by the symbol).
 
-#![cfg(feature = "venue")]
+#![cfg(feature = "venue-phoenix")]
 
 use std::{
     io::Read as _,

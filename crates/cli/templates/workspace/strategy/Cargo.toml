@@ -13,8 +13,13 @@ path = "src/lib.rs"
 
 # The SDK at the commit this mtx was built against. To build against a local
 # checkout instead, add a [patch."{{repo_url}}"] section naming its crates/kit.
+# `component` alone is the strategy interface and every venue's market data.
+# Add a protocol's `venue-` feature only to decode its accounts yourself:
+# `venue-phoenix`, `venue-orca-whirlpool`, ..., or a group: `venue-books`
+# (every order book), `venue-pools` (every pool). The list is in mtx-kit's
+# Cargo.toml.
 [dependencies]
-mtx-kit = { git = "{{repo_url}}", rev = "{{kit_commit}}", default-features = false, features = ["component", "venue"] }
+mtx-kit = { git = "{{repo_url}}", rev = "{{kit_commit}}", default-features = false, features = ["component"] }
 
 # Kani (`cargo kani`, which `mtx bot verify` runs) sets `cfg(kani)` for the
 # strategy's proofs in src/proofs.rs.

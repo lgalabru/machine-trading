@@ -15,7 +15,7 @@ flate2.workspace = true
 libc.workspace = true
 mtx-core.workspace = true
 # Whirlpool and Raydium CLMM: the pools a recipe clones (src/pools.rs).
-mtx-kit = { workspace = true, features = ["openbook-v2", "orca-whirlpool", "phoenix-v1", "raydium-clmm"] }
+mtx-kit = { workspace = true, features = ["openbook", "orca-whirlpool", "phoenix", "raydium-clmm"] }
 phoenix-rise = { workspace = true, features = ["api", "sdk", "tx-builder"] }
 reqwest.workspace = true
 serde.workspace = true
@@ -56,7 +56,7 @@ litesvm.workspace = true
 solana-instruction.workspace = true
 solana-compute-budget-interface.workspace = true
 # A chain held in memory, for reading wallets without a surfnet.
-mtx-kit = { workspace = true, features = ["propamm-venue", "test-util"] }
+mtx-kit = { workspace = true, features = ["venue-propamm", "test-util"] }
 solana-account.workspace = true
 # The scenario script engine, to run the impact script without a surfnet.
 surfpool-core.workspace = true

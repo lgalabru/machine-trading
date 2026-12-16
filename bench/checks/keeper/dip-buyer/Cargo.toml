@@ -14,4 +14,4 @@ crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [dependencies]
-mtx-kit = { path = "../../../../crates/kit", default-features = false, features = ["component", "venue"] }
+mtx-kit = { path = "../../../../crates/kit", default-features = false, features = ["component"] }

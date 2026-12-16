@@ -4,7 +4,7 @@
 //! the snapshot's quote at the swap's own slot, epoch and block time must
 //! give what the program's `EvtSwap2` reports, to the atom
 //! (`fixtures/meteora-damm-v2-token-2022`).
-#![cfg(feature = "meteora-damm-v2")]
+#![cfg(feature = "meteora-damm")]
 use std::{collections::HashMap, io::Read};
 
 use base64::Engine as _;

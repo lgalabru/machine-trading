@@ -22,10 +22,10 @@ path = "src/main.rs"
 [dependencies]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-mtx-kit = { path = "../../../../crates/kit", default-features = false, features = ["component", "venue", "orca-whirlpool-venue", "raydium-clmm-venue"] }
+mtx-kit = { path = "../../../../crates/kit", default-features = false, features = ["component", "venue-orca-whirlpool", "venue-raydium-clmm"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-mtx-kit = { path = "../../../../crates/kit", features = ["orca-whirlpool-venue", "raydium-clmm-venue"] }
+mtx-kit = { path = "../../../../crates/kit", features = ["venue-orca-whirlpool", "venue-raydium-clmm"] }
 
 # The session test reads the kit's gzipped pool fixture.
 [dev-dependencies]

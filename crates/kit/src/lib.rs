@@ -83,20 +83,21 @@
 //!
 //! | Feature | Crate | Adds |
 //! |---------|-------|------|
-//! | `phoenix` (default) | `mtx-addon-phoenix` | [`protocols::phoenix`]: Phoenix Eternal perpetuals; and the bot plumbing on them ([`run`](mod@run), [`Trader`]) |
-//! | `venue` | `mtx-addon-phoenix` | [`venue`]: Phoenix's metadata and conversions, and its traders watch, for `wasm32-wasip2` |
-//! | `phoenix-v1` | `mtx-addon-phoenix` | [`protocols::phoenix::v1`]: Phoenix v1 spot order books |
-//! | `phoenix-v1-venue` | `mtx-addon-phoenix` | Phoenix v1's decoding, conversions and instructions alone, for `wasm32-wasip2` |
-//! | `openbook-v2` | `mtx-addon-openbook` | [`protocols::openbook::v2`]: OpenBook v2 spot order books |
-//! | `openbook-v2-venue` | `mtx-addon-openbook` | OpenBook v2's decoding, conversions and instructions alone, for `wasm32-wasip2` |
-//! | `orca-whirlpool`, `-venue` | `mtx-addon-orca`, `mtx-addon-pools` | [`protocols::orca::whirlpool`]: Orca Whirlpool pools, exact quotes and `swap_v2`; the pool watch |
-//! | `raydium-clmm`, `-venue` | `mtx-addon-raydium`, `mtx-addon-pools` | [`protocols::raydium::clmm`]: Raydium CLMM pools, exact quotes and `swap_v2`; the pool watch |
-//! | `meteora-damm-v2`, `meteora-dlmm`, `-venue` | `mtx-addon-meteora`, `mtx-addon-pools` | [`protocols::meteora`]: Meteora DAMM v2 and DLMM; the pool watch |
-//! | `pumpswap`, `-venue` | `mtx-addon-pumpswap`, `mtx-addon-pools` | [`protocols::pumpswap`]: PumpSwap pools; the pool watch |
-//! | `propamm`, `-venue` | `mtx-addon-propamm` | [`protocols::propamm`]: BisonFi and HumidiFi observations |
+//! | `phoenix` (default) | `mtx-addon-phoenix` | [`protocols::phoenix`]: Phoenix Eternal perpetuals and Phoenix v1 spot order books; and the bot plumbing on them ([`run`](mod@run), [`Trader`]) |
+//! | `venue-phoenix` | `mtx-addon-phoenix` | [`venue`]: Phoenix's metadata, conversions and decoding, its traders watch, and its spot books, for `wasm32-wasip2` |
+//! | `venue-phoenix` | `mtx-addon-phoenix` | [`venue`]: Phoenix's metadata, conversions and decoding, its traders watch, and its spot books, for `wasm32-wasip2` |
+//! | `openbook` | `mtx-addon-openbook` | [`protocols::openbook::v2`]: OpenBook spot order books |
+//! | `venue-openbook` | `mtx-addon-openbook` | OpenBook's decoding, conversions and instructions alone, for `wasm32-wasip2` |
+//! | `orca-whirlpool`, `venue-orca-whirlpool` | `mtx-addon-orca`, `mtx-addon-pools` | [`protocols::orca::whirlpool`]: Orca Whirlpool pools, exact quotes and `swap_v2`; the pool watch |
+//! | `raydium-clmm`, `venue-raydium-clmm` | `mtx-addon-raydium`, `mtx-addon-pools` | [`protocols::raydium::clmm`]: Raydium CLMM pools, exact quotes and `swap_v2`; the pool watch |
+//! | `meteora-damm`, `meteora-dlmm`, `venue-` each | `mtx-addon-meteora`, `mtx-addon-pools` | [`protocols::meteora`]: Meteora DAMM v2 and DLMM; the pool watch |
+//! | `pumpswap`, `venue-pumpswap` | `mtx-addon-pumpswap`, `mtx-addon-pools` | [`protocols::pumpswap`]: PumpSwap pools; the pool watch |
+//! | `propamm`, `venue-propamm` | `mtx-addon-propamm` | [`protocols::propamm`]: BisonFi and HumidiFi observations |
 //! | `pyth` | `mtx-addon-pyth` | [`protocols::pyth`]: Pyth push-oracle price feeds |
 //! | `chain` | `mtx-addon-kit` (`chain`) | [`chain`], [`lending`] and [`token`]: the RPC and transaction layer |
-//! | `spot-venue` | `mtx-addon-kit` (`solana`) | [`token`] and [`protocols::NamedMarket`] without the chain |
+//! | `venue-spot` | `mtx-addon-kit` (`solana`) | [`token`] and [`protocols::NamedMarket`] without the chain |
+//! | `venue-books` | | Every order book without the chain: `venue-phoenix` and `venue-openbook` |
+//! | `venue-pools` | | Every pool the pool watch reads, without the chain: `venue-orca-whirlpool`, `venue-raydium-clmm`, `venue-meteora-damm`, `venue-meteora-dlmm` and `venue-pumpswap` |
 //! | `host-probe` | `mtx-addon-phoenix` | [`probe`] and `run_probe`: probes of the host, not strategies |
 //! | `test-util` | `mtx-addon-kit` (`test-util`) | [`chain::mock::MockChainClient`] for downstream tests |
 //! | `component` | `mtx-addon-kit` | [`component`] and [`export!`]: the WIT world `mtx:strategy`, for `wasm32-wasip2` |
@@ -128,18 +129,18 @@ pub use mtx_addon_kit::solana::lending;
 pub use mtx_addon_phoenix::probe;
 #[cfg(feature = "phoenix")]
 pub use mtx_addon_phoenix::run;
-#[cfg(feature = "venue")]
+#[cfg(feature = "venue-phoenix")]
 pub use mtx_addon_phoenix::venue;
-#[cfg(any(feature = "chain", feature = "spot-venue"))]
+#[cfg(any(feature = "chain", feature = "venue-spot"))]
 pub mod protocols;
 #[cfg(feature = "phoenix")]
 pub use bot::*;
-#[cfg(any(feature = "chain", feature = "spot-venue"))]
+#[cfg(any(feature = "chain", feature = "venue-spot"))]
 pub use mtx_addon_kit::solana::token;
 pub use mtx_addon_phoenix::phoenix_market_address;
 /// The Solana types the kit's signatures use, so callers need not pin
 /// matching versions of the Solana crates themselves.
-#[cfg(any(feature = "chain", feature = "venue", feature = "spot-venue"))]
+#[cfg(any(feature = "chain", feature = "venue-phoenix", feature = "venue-spot"))]
 pub use solana_pubkey::Pubkey;
 #[cfg(feature = "chain")]
 pub use solana_transaction::{Hash, Instruction, Signature};

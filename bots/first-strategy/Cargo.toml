@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [dependencies]
-mtx-kit = { path = "../../crates/kit", default-features = false, features = ["component", "venue"] }
+mtx-kit = { path = "../../crates/kit", default-features = false, features = ["component"] }
 
 # Kani (`cargo kani`) sets `cfg(kani)` for the strategy's proofs (src/proofs.rs).
 [lints.rust]

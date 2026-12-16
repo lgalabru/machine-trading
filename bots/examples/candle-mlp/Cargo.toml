@@ -23,4 +23,4 @@ name = "train"
 path = "src/train.rs"
 
 [dependencies]
-mtx-kit = { path = "../../../crates/kit", default-features = false, features = ["component", "venue", "candle"] }
+mtx-kit = { path = "../../../crates/kit", default-features = false, features = ["component", "candle"] }
