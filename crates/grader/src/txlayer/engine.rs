@@ -27,18 +27,48 @@ use super::{
     report::{BlockRecord, Landed, Refused, SendRecord, SenderRecord, TxLayerReport},
 };
 
-/// The sender the bot's entries carry.
+/// The sender the bot's entries carry: the first entrant's (see
+/// [`entrant_sender`]).
 pub const BOT: &str = "bot";
+/// The most strategies one session grades side by side: RFD 0012's twenty
+/// seats, a field large enough to be a contest whose cost per step is still
+/// known.
+pub const ENTRANTS_MAX: usize = 20;
+
+/// The sender entrant `index`'s entries carry: [`BOT`] for the first, so a
+/// session with one strategy reads as it always has, `bot/{index}` for the
+/// others. The name keys the sender's latency, loss and tie draws, so a
+/// seat, not a strategy, owns them.
+pub fn entrant_sender(index: usize) -> String {
+    assert!(index < ENTRANTS_MAX, "entrant {index} past {ENTRANTS_MAX}");
+    match index {
+        0 => BOT.to_string(),
+        _ => format!("{BOT}/{index}"),
+    }
+}
+
+/// Whether `sender` names a graded strategy (an entrant), not an actor.
+pub fn is_entrant(sender: &str) -> bool {
+    match sender.strip_prefix(BOT) {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix('/')
+            .and_then(|index| index.parse::<usize>().ok())
+            .is_some_and(|index| index > 0 && index < ENTRANTS_MAX),
+        None => false,
+    }
+}
 /// How many blocks a blockhash stays valid for.
 pub const BLOCKHASH_BLOCKS: u64 = 150;
 
 /// A send for the pool: one transaction, or a bundle of them, signed.
 #[derive(Debug, Clone)]
 pub struct Submission {
-    /// Who sent it: [`BOT`], or an actor's name (`kamino-liquidator/2`).
-    /// The builder ranks every sender's entries by the same rules; the
-    /// sender only names them in the report, draws their latency and
-    /// losses, and decides whose wallet the fee ledger follows (the bot's).
+    /// Who sent it: an entrant ([`BOT`], `bot/1`, …), or an actor's name
+    /// (`kamino-liquidator/2`). The builder ranks every sender's entries by
+    /// the same rules; the sender only names them in the report, draws
+    /// their latency and losses, and decides whose fee ledger, if any,
+    /// books them (an entrant's).
     pub sender: String,
     pub wires: Vec<Vec<u8>>,
     pub route: RouteKind,
@@ -68,7 +98,7 @@ pub struct Refusal {
     pub message: String,
 }
 
-/// Why a stopped-out session's pooled sends failed.
+/// Why a stopped-out entrant's pooled sends failed.
 const STOPPED_OUT: &str = "the risk desk closed the account";
 
 /// A rate-limited node's code.
@@ -106,25 +136,34 @@ struct State {
     latest: Hash,
     /// Lookup tables read so far.
     tables: BTreeMap<Pubkey, Vec<Pubkey>>,
-    /// The bot's key, for sends the grader made and may sign again.
-    signer: Keypair,
-    ledger: FeeLedger,
+    /// The strategies the session grades, by sender: each one's key, fee
+    /// ledger and whether the risk desk retired it.
+    graded: BTreeMap<String, Graded>,
     blocks: Vec<BlockRecord>,
     /// Errors of landed transactions, by signature.
     errors: BTreeMap<String, String>,
-    /// The risk desk took the account over: nothing more is pooled or
-    /// lands.
-    closed: bool,
     /// A trigger step's turns are under way: what is sent now reaches the
     /// trigger's open slot with no route latency (see
     /// [`TxEngine::set_trigger_open`]).
     trigger_open: bool,
 }
 
+/// One graded strategy, an entrant.
+struct Graded {
+    /// Its key, for sends the grader made and may sign again.
+    signer: Keypair,
+    ledger: FeeLedger,
+    /// The risk desk took its account over: nothing more of its is pooled
+    /// or lands. Once every entrant is retired, the layer lands nothing.
+    retired: bool,
+}
+
 impl TxEngine {
     /// The layer for a session whose steps start at `base_slot`, through
     /// the grader's own endpoint `rpc_url`. `congestion`: the scenario's
-    /// congestion fault, compiled into the background demand.
+    /// congestion fault, compiled into the background demand. `entrants`:
+    /// the graded strategies' keys, the `i`th sending as
+    /// [`entrant_sender`]`(i)`; one for a session with one bot.
     pub async fn start(
         layer: &TxLayer,
         rpc_url: &str,
@@ -132,7 +171,7 @@ impl TxEngine {
         end_slot: u64,
         slots_per_step: u64,
         congestion: Option<(u64, u64, u64)>,
-        signer: Keypair,
+        entrants: Vec<Keypair>,
     ) -> crate::Result<Arc<Self>> {
         let calibration =
             Calibration::builtin(&layer.calibration).map_err(crate::Error::TxLayer)?;
@@ -144,32 +183,10 @@ impl TxEngine {
             slots_per_step,
             congestion,
         );
-        let leaders = Leaders::new(layer.seed, layer.validators, &calibration);
         let engine = Arc::new(Self {
             rpc_url: rpc_url.to_string(),
             http: reqwest::Client::new(),
-            state: Mutex::new(State {
-                layer: layer.clone(),
-                calibration,
-                ghost,
-                leaders,
-                base_slot,
-                pool: Pool::default(),
-                step: 0,
-                step_seq: 0,
-                sender_seqs: BTreeMap::new(),
-                slot: base_slot,
-                height: 0,
-                blockhashes: BTreeMap::new(),
-                latest: Hash::default(),
-                tables: BTreeMap::new(),
-                signer,
-                ledger: FeeLedger::default(),
-                blocks: Vec::new(),
-                errors: BTreeMap::new(),
-                closed: false,
-                trigger_open: false,
-            }),
+            state: Mutex::new(State::new(layer, calibration, ghost, base_slot, entrants)),
         });
         engine.observe(base_slot).await?;
         Ok(engine)
@@ -229,6 +246,12 @@ impl TxEngine {
     }
 
     /// The bot's turn `k` begins: its sends count from 0 again.
+    /// The step the layer counts sends in: the one [`Self::set_step`] last
+    /// set.
+    pub fn step(&self) -> u64 {
+        self.state().step
+    }
+
     pub fn set_step(&self, k: u64) {
         let mut state = self.state();
         state.step = k;
@@ -348,7 +371,7 @@ impl TxEngine {
     /// return what to commit, in order.
     pub fn plan(&self, slot: u64) -> Vec<(u64, bool, Vec<Vec<u8>>)> {
         let mut state = self.state();
-        if state.closed {
+        if state.closed() {
             return Vec::new();
         }
         state.advance(slot);
@@ -442,9 +465,14 @@ impl TxEngine {
 
     /// Commit slot `slot`'s picks to the chain, in order, each awaited:
     /// bundles through `sendBundle`, transactions through
-    /// `sendTransaction`. Returns the bot's transactions that landed.
-    pub async fn commit(&self, slot: u64, picks: Vec<(u64, bool, Vec<Vec<u8>>)>) -> Vec<String> {
-        let mut landed_bot = Vec::new();
+    /// `sendTransaction`. Returns the entrants' transactions that landed,
+    /// each with its sender, in the order they landed.
+    pub async fn commit(
+        &self,
+        slot: u64,
+        picks: Vec<(u64, bool, Vec<Vec<u8>>)>,
+    ) -> Vec<(String, String)> {
+        let mut landed_entrants = Vec::new();
         let mut bundles = 0u32;
         for (id, is_bundle, wires) in picks {
             // A transaction that already ran isn't sent again: it would be
@@ -565,7 +593,6 @@ impl TxEngine {
             });
             let mut state = self.state();
             let state = &mut *state;
-            let bot = state.signer.pubkey();
             let index = state.blocks.last().map_or(0, |b| b.landed.len()) as u32;
             let entry = state
                 .pool
@@ -587,13 +614,13 @@ impl TxEngine {
                         .errors
                         .insert(tx.signature.clone(), meta["meta"]["err"].to_string());
                 }
-                if entry.sender == BOT {
-                    if tx.payer == bot {
-                        state.ledger.landed(ok, fee, BASE_FEE * tx.signatures, tip);
+                if let Some(graded) = state.graded.get_mut(&entry.sender) {
+                    if tx.payer == graded.signer.pubkey() {
+                        graded.ledger.landed(ok, fee, BASE_FEE * tx.signatures, tip);
                     } else {
-                        state.ledger.paid_by_others += fee + tip;
+                        graded.ledger.paid_by_others += fee + tip;
                     }
-                    landed_bot.push(tx.signature.clone());
+                    landed_entrants.push((entry.sender.clone(), tx.signature.clone()));
                 }
                 if let Some(record) = state.blocks.last_mut() {
                     record.landed.push(Landed {
@@ -612,7 +639,7 @@ impl TxEngine {
                 ok: all_ok,
             };
         }
-        landed_bot
+        landed_entrants
     }
 
     /// The slot was produced: read the chain's height and blockhash there.
@@ -620,14 +647,15 @@ impl TxEngine {
         self.observe(slot).await
     }
 
-    /// Where each of the bot's transactions that ran landed, by
+    /// Where each of `sender`'s transactions that ran landed, by
     /// signature: the layer's slot and its index in that slot's block. Read
     /// in that order, they are the chain's order, which the order they
     /// were sent in isn't: a later send that pays more lands first.
-    pub fn landing_order(&self) -> BTreeMap<String, (u64, u64)> {
+    pub fn landing_order(&self, sender: &str) -> BTreeMap<String, (u64, u64)> {
         let state = self.state();
+        assert!(state.graded.contains_key(sender), "{sender} is graded");
         let mut out = BTreeMap::new();
-        for entry in state.pool.entries.iter().filter(|e| e.sender == BOT) {
+        for entry in state.pool.entries.iter().filter(|e| e.sender == sender) {
             let EntryState::Landed { slot, index, .. } = entry.state else {
                 continue;
             };
@@ -812,122 +840,38 @@ impl TxEngine {
         self.state().layer.routes.staked.is_some()
     }
 
-    /// The risk desk took the account over (see [`crate::risk`]): every
-    /// send of the bot's still pooled fails unpaid, and the layer takes and
-    /// lands nothing more, so none of them can reopen the position during
-    /// the close. Returns how many it dropped.
-    pub fn stop_out(&self) -> usize {
-        let mut state = self.state();
-        state.closed = true;
-        let slot = state.slot;
-        let mut dropped = 0;
-        for entry in &mut state.pool.entries {
-            if entry.sender == BOT && entry.is_pending() {
-                entry.state = EntryState::Failed {
-                    slot,
-                    reason: STOPPED_OUT.into(),
-                };
-                dropped += 1;
-            }
-        }
-        dropped
+    /// The risk desk took `sender`'s account over (see [`crate::risk`]):
+    /// every send of its still pooled fails unpaid, and the layer takes
+    /// nothing more of its, so none of them can reopen the position during
+    /// the close. The other entrants play on; once every entrant is
+    /// retired, the layer takes and lands nothing at all. Returns how many
+    /// sends it dropped.
+    pub fn stop_out(&self, sender: &str) -> usize {
+        self.state().stop_out(sender)
     }
 
-    /// Lamports the risk desk's close took from the bot's wallet in fees:
-    /// it lands past the layer, so the ledger books it here.
-    pub fn forced_close_paid(&self, lamports: u64) {
-        self.state().ledger.forced_close += lamports;
+    /// Lamports the risk desk's close took from `sender`'s wallet in fees:
+    /// it lands past the layer, so the sender's ledger books it here.
+    pub fn forced_close_paid(&self, sender: &str, lamports: u64) {
+        self.state().graded_mut(sender).ledger.forced_close += lamports;
     }
 
-    /// The SOL a route charges per send, counted in the ledger.
-    pub fn charge_route(&self, lamports: u64) {
-        self.state().ledger.route_fees += lamports;
-    }
-
-    /// The session's report, its ledger checked against the wallet's SOL
-    /// `change` and the lamports moved into accounts it can close.
+    /// The session's report, from the first entrant's side ([`BOT`]): its
+    /// sends, and its ledger checked against the wallet's SOL `change` and
+    /// the lamports moved into accounts it can close. Every actor's sends
+    /// are counted by sender; the other entrants' are in their own
+    /// [`TxEngine::entrant_report`].
     pub fn report(&self, wallet: Option<(i64, i64)>) -> TxLayerReport {
         let state = self.state();
-        let mut fees = state.ledger.clone();
-        if let Some((change, closable)) = wallet {
-            fees.reconcile(change, closable);
-        }
-        let base = state.base_slot;
-        let sends = state
+        let entrant = state.entrant_report(BOT, wallet);
+        let mut senders: BTreeMap<String, SenderRecord> = BTreeMap::new();
+        for entry in state
             .pool
             .entries
             .iter()
-            .filter(|e| e.sender == BOT)
-            .map(|e| {
-                let (state_name, at, reason) = match &e.state {
-                    EntryState::Pending => (super::report::SendRecordState::Pending, None, None),
-                    EntryState::Lost => (super::report::SendRecordState::Lost, None, None),
-                    EntryState::Landed { slot, ok, .. } => (
-                        if *ok {
-                            super::report::SendRecordState::Landed
-                        } else {
-                            super::report::SendRecordState::Failed
-                        },
-                        Some(slot - base),
-                        None,
-                    ),
-                    EntryState::Failed { slot, reason } => (
-                        super::report::SendRecordState::Failed,
-                        Some(slot.saturating_sub(base)),
-                        Some(reason.clone()),
-                    ),
-                    EntryState::Expired { .. } => {
-                        (super::report::SendRecordState::Expired, None, None)
-                    }
-                    EntryState::Merged { into } => (
-                        super::report::SendRecordState::Merged,
-                        None,
-                        Some(format!(
-                            "signed again, it became the transactions of pool entry {into}"
-                        )),
-                    ),
-                };
-                let landed = matches!(e.state, EntryState::Landed { .. });
-                SendRecord {
-                    step: e.arrival.step,
-                    seq: e.arrival.seq,
-                    route: e.route,
-                    transactions: e.txs.len(),
-                    bundle: e.is_bundle(),
-                    state: state_name,
-                    at,
-                    fee: if landed { e.fee() } else { 0 },
-                    tip: if matches!(e.state, EntryState::Landed { ok: true, .. }) {
-                        e.tip()
-                    } else {
-                        0
-                    },
-                    attempts: e.attempts,
-                    resigned: e.resigned_from.len() as u64,
-                    reason,
-                }
-            })
-            .collect();
-        let mut senders: BTreeMap<String, SenderRecord> = BTreeMap::new();
-        for entry in state.pool.entries.iter().filter(|e| e.sender != BOT) {
-            let record = senders.entry(entry.sender.clone()).or_default();
-            record.sends += 1;
-            match &entry.state {
-                EntryState::Landed { ok: true, .. } => {
-                    record.landed += 1;
-                    record.fees += entry.fee();
-                    record.tips += entry.tip();
-                }
-                EntryState::Landed { ok: false, .. } => {
-                    record.failed_on_chain += 1;
-                    record.fees += entry.fee();
-                }
-                EntryState::Failed { .. } => record.refused += 1,
-                EntryState::Expired { .. } => record.expired += 1,
-                EntryState::Pending | EntryState::Lost | EntryState::Merged { .. } => {
-                    record.pending += 1;
-                }
-            }
+            .filter(|e| !state.graded.contains_key(&e.sender))
+        {
+            count(senders.entry(entry.sender.clone()).or_default(), entry);
         }
         TxLayerReport {
             senders,
@@ -938,24 +882,216 @@ impl TxEngine {
                 .filter(|b| b.skipped || !b.landed.is_empty() || !b.refused.is_empty())
                 .cloned()
                 .collect(),
-            sends,
-            fees,
+            sends: entrant.sends,
+            fees: entrant.fees,
             pending_at_end: state.pool.entries.iter().filter(|e| e.is_pending()).count(),
         }
     }
 
-    /// What the bot's routes charged so far, off chain, in lamports.
-    pub fn route_fees(&self) -> u64 {
-        self.state().ledger.route_fees
+    /// One entrant's part of the layer: each of `sender`'s entries, in the
+    /// order sent, and its ledger checked against its own wallet's SOL
+    /// `change` and closable rent, as [`TxEngine::report`] checks the
+    /// first's.
+    pub fn entrant_report(&self, sender: &str, wallet: Option<(i64, i64)>) -> EntrantLayer {
+        self.state().entrant_report(sender, wallet)
     }
 
-    /// What the bot paid so far, in lamports, on chain and off.
-    pub fn paid(&self) -> u64 {
-        self.state().ledger.total()
+    /// What `sender`'s routes charged so far, off chain, in lamports.
+    pub fn route_fees(&self, sender: &str) -> u64 {
+        self.state().graded_mut(sender).ledger.route_fees
+    }
+
+    /// What `sender` paid so far, in lamports, on chain and off.
+    pub fn paid(&self, sender: &str) -> u64 {
+        self.state().graded_mut(sender).ledger.total()
+    }
+}
+
+/// One entrant's sends and fees, as [`TxEngine::entrant_report`] reads them.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EntrantLayer {
+    pub sends: Vec<SendRecord>,
+    pub fees: FeeLedger,
+}
+
+/// Count `entry` in its sender's record by what became of it.
+fn count(record: &mut SenderRecord, entry: &Entry) {
+    record.sends += 1;
+    match &entry.state {
+        EntryState::Landed { ok: true, .. } => {
+            record.landed += 1;
+            record.fees += entry.fee();
+            record.tips += entry.tip();
+        }
+        EntryState::Landed { ok: false, .. } => {
+            record.failed_on_chain += 1;
+            record.fees += entry.fee();
+        }
+        EntryState::Failed { .. } => record.refused += 1,
+        EntryState::Expired { .. } => record.expired += 1,
+        EntryState::Pending | EntryState::Lost | EntryState::Merged { .. } => {
+            record.pending += 1;
+        }
+    }
+}
+
+/// One of an entrant's entries, as its report shows it.
+fn send_record(entry: &Entry, base_slot: u64) -> SendRecord {
+    use super::report::SendRecordState;
+    let (state_name, at, reason) = match &entry.state {
+        EntryState::Pending => (SendRecordState::Pending, None, None),
+        EntryState::Lost => (SendRecordState::Lost, None, None),
+        EntryState::Landed { slot, ok, .. } => (
+            if *ok {
+                SendRecordState::Landed
+            } else {
+                SendRecordState::Failed
+            },
+            Some(slot - base_slot),
+            None,
+        ),
+        EntryState::Failed { slot, reason } => (
+            SendRecordState::Failed,
+            Some(slot.saturating_sub(base_slot)),
+            Some(reason.clone()),
+        ),
+        EntryState::Expired { .. } => (SendRecordState::Expired, None, None),
+        EntryState::Merged { into } => (
+            SendRecordState::Merged,
+            None,
+            Some(format!(
+                "signed again, it became the transactions of pool entry {into}"
+            )),
+        ),
+    };
+    let landed = matches!(entry.state, EntryState::Landed { .. });
+    SendRecord {
+        step: entry.arrival.step,
+        seq: entry.arrival.seq,
+        route: entry.route,
+        transactions: entry.txs.len(),
+        bundle: entry.is_bundle(),
+        state: state_name,
+        at,
+        fee: if landed { entry.fee() } else { 0 },
+        tip: if matches!(entry.state, EntryState::Landed { ok: true, .. }) {
+            entry.tip()
+        } else {
+            0
+        },
+        attempts: entry.attempts,
+        resigned: entry.resigned_from.len() as u64,
+        reason,
     }
 }
 
 impl State {
+    fn new(
+        layer: &TxLayer,
+        calibration: Calibration,
+        ghost: GhostPath,
+        base_slot: u64,
+        entrants: Vec<Keypair>,
+    ) -> Self {
+        assert!(
+            !entrants.is_empty() && entrants.len() <= ENTRANTS_MAX,
+            "1 to {ENTRANTS_MAX} entrants, not {}",
+            entrants.len()
+        );
+        let graded: BTreeMap<String, Graded> = entrants
+            .into_iter()
+            .enumerate()
+            .map(|(index, signer)| {
+                let graded = Graded {
+                    signer,
+                    ledger: FeeLedger::default(),
+                    retired: false,
+                };
+                (entrant_sender(index), graded)
+            })
+            .collect();
+        let keys: std::collections::BTreeSet<Pubkey> =
+            graded.values().map(|g| g.signer.pubkey()).collect();
+        assert_eq!(keys.len(), graded.len(), "each entrant has its own key");
+        Self {
+            leaders: Leaders::new(layer.seed, layer.validators, &calibration),
+            layer: layer.clone(),
+            calibration,
+            ghost,
+            base_slot,
+            pool: Pool::default(),
+            step: 0,
+            step_seq: 0,
+            sender_seqs: BTreeMap::new(),
+            slot: base_slot,
+            height: 0,
+            blockhashes: BTreeMap::new(),
+            latest: Hash::default(),
+            tables: BTreeMap::new(),
+            graded,
+            blocks: Vec::new(),
+            errors: BTreeMap::new(),
+            trigger_open: false,
+        }
+    }
+
+    /// Every entrant is retired: the layer takes and lands nothing more.
+    fn closed(&self) -> bool {
+        self.graded.values().all(|g| g.retired)
+    }
+
+    /// `sender`'s graded state; it must be an entrant's.
+    fn graded_mut(&mut self, sender: &str) -> &mut Graded {
+        self.graded
+            .get_mut(sender)
+            .unwrap_or_else(|| panic!("{sender} is not an entrant of the session"))
+    }
+
+    /// See [`TxEngine::stop_out`].
+    fn stop_out(&mut self, sender: &str) -> usize {
+        let graded = self.graded_mut(sender);
+        assert!(!graded.retired, "{sender} is stopped out once");
+        graded.retired = true;
+        let slot = self.slot;
+        let mut dropped = 0;
+        for entry in &mut self.pool.entries {
+            if entry.sender == sender && entry.is_pending() {
+                entry.state = EntryState::Failed {
+                    slot,
+                    reason: STOPPED_OUT.into(),
+                };
+                dropped += 1;
+            }
+        }
+        assert_eq!(
+            self.pool.pending(sender),
+            0,
+            "a retired entrant pools nothing"
+        );
+        dropped
+    }
+
+    /// See [`TxEngine::entrant_report`].
+    fn entrant_report(&self, sender: &str, wallet: Option<(i64, i64)>) -> EntrantLayer {
+        let graded = self
+            .graded
+            .get(sender)
+            .unwrap_or_else(|| panic!("{sender} is not an entrant of the session"));
+        let mut fees = graded.ledger.clone();
+        if let Some((change, closable)) = wallet {
+            fees.reconcile(change, closable);
+        }
+        let sends: Vec<SendRecord> = self
+            .pool
+            .entries
+            .iter()
+            .filter(|e| e.sender == sender)
+            .map(|e| send_record(e, self.base_slot))
+            .collect();
+        assert!(sends.len() <= self.pool.entries.len());
+        EntrantLayer { sends, fees }
+    }
+
     fn ghost_end(&self) -> u64 {
         self.slot + 1
     }
@@ -974,7 +1110,11 @@ impl State {
     }
 
     fn submit(&mut self, submission: Submission, txs: Vec<PooledTx>) -> Result<Accepted, Refusal> {
-        if self.closed {
+        let retired = self
+            .graded
+            .get(&submission.sender)
+            .is_some_and(|g| g.retired);
+        if retired || self.closed() {
             return Err(Refusal {
                 code: INVALID_PARAMS,
                 message: STOPPED_OUT.into(),
@@ -1084,8 +1224,10 @@ impl State {
             true => 0,
             false => latency(seed, &route, &sender, sender_seq, 1),
         };
-        if sender == BOT && route.fee_lamports > 0 {
-            self.ledger.route_fees += route.fee_lamports;
+        if let Some(graded) = self.graded.get_mut(&sender)
+            && route.fee_lamports > 0
+        {
+            graded.ledger.route_fees += route.fee_lamports;
         }
         let id = self.pool.entries.len() as u64;
         self.pool.entries.push(Entry {
@@ -1140,7 +1282,12 @@ impl State {
                 if retrying && entry.resign && latest != Hash::default() {
                     // Signed again on the latest blockhash, now that the old
                     // one can no longer land.
-                    if let Some(resigned) = resign(&entry.txs, &self.signer, latest) {
+                    // Each entrant's sends are signed again with its own key;
+                    // an actor's, which the grader holds no key for, expire.
+                    let signer = self.graded.get(&entry.sender).map(|g| &g.signer);
+                    if let Some(resigned) =
+                        signer.and_then(|signer| resign(&entry.txs, signer, latest))
+                    {
                         // Signing is deterministic: the bot may have sent
                         // these very transactions itself. Then they are one
                         // send, which runs once: this entry merges into it,
@@ -1191,8 +1338,8 @@ impl State {
                         entry.dropped = false;
                         entry.ready_slot = slot
                             + latency(seed, route, &entry.sender, entry.sender_seq, entry.attempts);
-                        if entry.sender == BOT && route.fee_lamports > 0 {
-                            charges.push(route.fee_lamports);
+                        if route.fee_lamports > 0 && self.graded.contains_key(&entry.sender) {
+                            charges.push((entry.sender.clone(), route.fee_lamports));
                         }
                         continue;
                     }
@@ -1249,7 +1396,9 @@ impl State {
                 }
             }
         }
-        self.ledger.route_fees += charges.iter().sum::<u64>();
+        for (sender, lamports) in charges {
+            self.graded_mut(&sender).ledger.route_fees += lamports;
+        }
     }
 
     /// The ghosts' tip on each contended hot account in `slot`.

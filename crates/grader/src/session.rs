@@ -145,6 +145,10 @@ pub struct SessionOptions<'a> {
     /// loads its component nor starts a process, and plays the turn
     /// protocol with the host instead (`docs/rfd/0004`, step 3).
     pub host: Option<std::sync::Arc<dyn TurnHost>>,
+    /// Other strategies that trade the same world as the bot, each with
+    /// its own wallet and report (see [`crate::entrants`]): their
+    /// directories, entrants 1 and on. Empty for an ordinary session.
+    pub entrants: &'a [PathBuf],
 }
 
 /// What plays a session's turns outside the grader: the live runtime, run
@@ -290,6 +294,13 @@ pub struct SessionReport {
     /// each of the bot's sends, and what it paid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tx_layer: Option<crate::txlayer::report::TxLayerReport>,
+    /// A session with several entrants (see [`crate::entrants`]): what each
+    /// made, the bot first, and how they rank against each other. Empty for
+    /// an ordinary session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entrants: Vec<crate::entrants::EntrantReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<crate::entrants::FieldScore>,
     /// A lending session: the bot's supply and debt, its health, and what
     /// the borrowers and liquidators did.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -694,6 +705,9 @@ pub(crate) struct Prepared {
     /// What lands the scenario's triggers, if it has any: its steps then
     /// end on them (see [`crate::trigger`]).
     pub triggers: Option<Box<dyn crate::trigger::Triggers>>,
+    /// The session's other entrants, one for each of
+    /// [`SessionOptions::entrants`].
+    pub entrants: Vec<crate::entrants::EntrantSetup>,
 }
 
 /// The bot's account as a session measures it, and what the session's
@@ -856,6 +870,9 @@ pub(crate) fn static_name<'de, D: Deserializer<'de>>(
 async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result<SessionReport> {
     let began = Instant::now();
     let scenario = opts.scenario;
+    if !opts.entrants.is_empty() {
+        crate::entrants::validate(opts.bot_dir, opts.entrants, scenario)?;
+    }
     let Prepared {
         world,
         internal,
@@ -875,6 +892,7 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
         cranks: kind_cranks,
         mut account,
         mut triggers,
+        entrants: mut entrant_setups,
     } = if scenario.lending.is_some() {
         crate::lending::prepare(&opts).await?
     } else if scenario.amm.is_some() {
@@ -905,10 +923,12 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
                 end_slot,
                 SLOTS_PER_STEP,
                 congestion,
-                bot_key.insecure_clone(),
+                std::iter::once(bot_key.insecure_clone())
+                    .chain(entrant_setups.iter().map(|e| e.key.insecure_clone()))
+                    .collect(),
             )
             .await?;
-            guard.set_tx_layer(engine.clone());
+            guard.set_tx_layer(engine.clone(), crate::txlayer::engine::BOT.to_string());
             cast.attach_tx(&engine);
             let wallet = crate::txlayer::fees::Wallet::read(&rpc, &bot_key.pubkey())?;
             Some((engine, layer.clone(), wallet))
@@ -960,6 +980,13 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
     // grader calls (`crate::wasm`, RFD 0002).
     let mut process: Option<(Option<Child>, _, _)> = None;
     let mut wasm_bot = None;
+    // Each entrant's wallet before anything is sent, for what it paid.
+    let entrant_wallets = entrant_setups
+        .iter()
+        .map(|e| crate::txlayer::fees::Wallet::read(&rpc, &e.key.pubkey()))
+        .collect::<Result<Vec<_>>>()?;
+    let mut entrants: Vec<crate::entrants::Entrant> = Vec::with_capacity(entrant_setups.len());
+    let entrant_reports = reports;
     let mut take_gate: Option<std::sync::Arc<crate::taking::TakeGate>> = None;
     let legacy;
     // What a component is told beyond the task's variables.
@@ -1052,6 +1079,40 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
             scenario = scenario.name,
             start_slot, end_slot, steps, "strategy component loaded"
         );
+        // The session's other entrants, started as the bot is: each its own
+        // desk through its own guard, into the same layer.
+        if let Some((engine, ..)) = &tx {
+            let clock = || crate::wasm::Clock {
+                seed: opts.keys.strategy_seed(&scenario.name),
+                steps,
+                slots_per_step: SLOTS_PER_STEP,
+                start_slot,
+                vars: component_vars
+                    .iter()
+                    .cloned()
+                    .chain(vars.iter().cloned())
+                    .collect(),
+                reports: entrant_reports.into(),
+                step_deadline: None,
+            };
+            let launch = crate::entrants::Launch {
+                engine,
+                env: &env,
+                mandate: &mandate,
+                clock: &clock,
+                end_slot,
+                logs: opts.bot_log.parent().unwrap_or(Path::new(".")),
+            };
+            for (i, (dir, setup)) in opts
+                .entrants
+                .iter()
+                .zip(entrant_setups.drain(..))
+                .enumerate()
+            {
+                entrants.push(crate::entrants::Entrant::start(i + 1, dir, setup, &launch).await?);
+            }
+        }
+        assert!(entrant_setups.is_empty(), "every entrant started");
     } else {
         if hosted.is_none() && user.is_none() {
             return Err(Error::NoBotUser);
@@ -1155,7 +1216,7 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
             // Once the risk desk has the account, it lands nothing.
             if let Some((engine, ..)) = tx.as_ref().filter(|_| closing.is_none()) {
                 let picks = engine.plan(slot + 1);
-                for signature in engine.commit(slot + 1, picks).await {
+                for (_, signature) in engine.commit(slot + 1, picks).await {
                     guard.landed(&signature, k);
                 }
             }
@@ -1211,7 +1272,11 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
             && let Some(sol_usd) = layer.sol_usd.filter(|_| layer.fees_in_pnl)
         {
             let paid = crate::txlayer::fees::Wallet::read(&rpc, &bot_key.pubkey())?
-                .value_change_usd(start, engine.route_fees(), sol_usd);
+                .value_change_usd(
+                    start,
+                    engine.route_fees(crate::txlayer::engine::BOT),
+                    sol_usd,
+                );
             measured.value_usd += paid;
             measured.pnl_usd += paid;
         }
@@ -1251,7 +1316,7 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
             // bot (retries, rebroadcasts, bundles): it fails unpaid, and the
             // layer takes nothing more.
             if let Some((engine, ..)) = &tx {
-                let dropped = engine.stop_out();
+                let dropped = engine.stop_out(crate::txlayer::engine::BOT);
                 if dropped > 0 {
                     info!(dropped, "the risk desk dropped the bot's pooled sends");
                 }
@@ -1276,6 +1341,9 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
             });
         }
         steps_seen.push(measured);
+        for entrant in entrants.iter_mut() {
+            entrant.measure(k, slot, at).await?;
+        }
         if let Some(close) = closing.as_mut() {
             let slice = scenario.stop_out.as_ref().and_then(|stop| stop.slice_base);
             // The close goes through the grader's own endpoint, past the
@@ -1291,7 +1359,10 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
             if let (Some((engine, ..)), Some(before)) = (&tx, before) {
                 let after = crate::txlayer::fees::Wallet::read(&rpc, &bot_key.pubkey())?;
                 let (change, closable) = after.change_since(&before);
-                engine.forced_close_paid((-(change + closable)).max(0) as u64);
+                engine.forced_close_paid(
+                    crate::txlayer::engine::BOT,
+                    (-(change + closable)).max(0) as u64,
+                );
             }
             close.orders.extend(done.orders);
             if done.flat {
@@ -1302,62 +1373,87 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
             // Not flat yet: the next step closes more. The bot has no turn.
             continue;
         }
-        if bot_exit.is_none()
-            && let Some((Some(child), _, _)) = process.as_mut()
-            && let Some(status) = child.try_wait().map_err(io_error(opts.bot_dir))?
-        {
-            if status.success() {
-                info!(%status, "bot exited before the session ended");
-            } else {
-                warn!(%status, "bot exited before the session ended");
+        // The bot's turn, then the other entrants' (see `crate::entrants`):
+        // the bot's leaves the block early when it has none.
+        'turn: {
+            if bot_exit.is_none()
+                && let Some((Some(child), _, _)) = process.as_mut()
+                && let Some(status) = child.try_wait().map_err(io_error(opts.bot_dir))?
+            {
+                if status.success() {
+                    info!(%status, "bot exited before the session ended");
+                } else {
+                    warn!(%status, "bot exited before the session ended");
+                }
+                bot_exit = Some(status.to_string());
             }
-            bot_exit = Some(status.to_string());
-        }
-        if bot_exit.is_some() {
-            continue;
-        }
+            if bot_exit.is_some() {
+                break 'turn;
+            }
 
-        // The bot's turn.
-        guard.set_step(k);
-        if let Some((engine, ..)) = &tx {
-            engine.set_step(k);
-        }
-        guard.set_turn(true);
-        let mut step = Step::new(k, slot, k + 1 == steps);
-        step.trigger = trigger;
-        if let Some(bot) = wasm_bot.as_mut() {
-            if let Some(now) = steps_seen.last() {
-                let peak = steps_seen
-                    .iter()
-                    .map(|r| r.value_usd - r.hold_usd)
-                    .fold(account.start_value_usd(), f64::max);
-                let before = steps_seen
-                    .len()
-                    .checked_sub(2)
-                    .map_or(0.0, |i| steps_seen[i].position);
-                bot.measured(crate::wasm::Account {
-                    value_usd: now.value_usd,
-                    pnl_usd: now.pnl_usd,
-                    drawdown_usd: peak - (now.value_usd - now.hold_usd),
-                    position: now.position,
-                    position_change: now.position - before,
-                    level_usd: now.level_usd,
-                    impact_bps: now.impact_bps,
-                    trades: now.trades,
-                    valued_at_usd: match scenario.primary_valuation() {
-                        "oracle" => Some(now.level_usd),
-                        "book" => now.book_usd,
-                        _ => None,
-                    },
-                });
+            // The bot's turn.
+            guard.set_step(k);
+            if let Some((engine, ..)) = &tx {
+                engine.set_step(k);
             }
-            if bot.refused_takes().is_some() {
-                bot.touched(account.net_touch(slot).await?);
+            guard.set_turn(true);
+            let mut step = Step::new(k, slot, k + 1 == steps);
+            step.trigger = trigger.clone();
+            if let Some(bot) = wasm_bot.as_mut() {
+                if let Some(now) = steps_seen.last() {
+                    let peak = steps_seen
+                        .iter()
+                        .map(|r| r.value_usd - r.hold_usd)
+                        .fold(account.start_value_usd(), f64::max);
+                    let before = steps_seen
+                        .len()
+                        .checked_sub(2)
+                        .map_or(0.0, |i| steps_seen[i].position);
+                    bot.measured(crate::wasm::Account {
+                        value_usd: now.value_usd,
+                        pnl_usd: now.pnl_usd,
+                        drawdown_usd: peak - (now.value_usd - now.hold_usd),
+                        position: now.position,
+                        position_change: now.position - before,
+                        level_usd: now.level_usd,
+                        impact_bps: now.impact_bps,
+                        trades: now.trades,
+                        valued_at_usd: match scenario.primary_valuation() {
+                            "oracle" => Some(now.level_usd),
+                            "book" => now.book_usd,
+                            _ => None,
+                        },
+                    });
+                }
+                if bot.refused_takes().is_some() {
+                    bot.touched(account.net_touch(slot).await?);
+                }
+                let started = Instant::now();
+                account.turn_data(&mut step).await?;
+                let answered = bot.turn(&step, account.wallet()).await;
+                let took = started.elapsed();
+                if !answered {
+                    turns.overran += 1;
+                }
+                turns.wall_ms += took.as_millis() as u64;
+                if let Some(record) = steps_seen.last_mut() {
+                    record.turn_ms = Some(took.as_millis() as u64);
+                    record.answered = Some(answered);
+                }
+                break 'turn;
+            }
+            let Some((_, writer, reader)) = process.as_mut() else {
+                break 'turn;
+            };
+            if legacy {
+                tokio::time::sleep(TURN_BUDGET_PER_STEP).await;
+                break 'turn;
             }
             let started = Instant::now();
             account.turn_data(&mut step).await?;
-            let answered = bot.turn(&step, account.wallet()).await;
+            let answered = take_turn(writer, reader, step, walls.turn(spent)).await;
             let took = started.elapsed();
+            spent += took;
             if !answered {
                 turns.overran += 1;
             }
@@ -1366,27 +1462,19 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
                 record.turn_ms = Some(took.as_millis() as u64);
                 record.answered = Some(answered);
             }
-            continue;
         }
-        let Some((_, writer, reader)) = process.as_mut() else {
-            continue;
-        };
-        if legacy {
-            tokio::time::sleep(TURN_BUDGET_PER_STEP).await;
-            continue;
-        }
-        let started = Instant::now();
-        account.turn_data(&mut step).await?;
-        let answered = take_turn(writer, reader, step, walls.turn(spent)).await;
-        let took = started.elapsed();
-        spent += took;
-        if !answered {
-            turns.overran += 1;
-        }
-        turns.wall_ms += took.as_millis() as u64;
-        if let Some(record) = steps_seen.last_mut() {
-            record.turn_ms = Some(took.as_millis() as u64);
-            record.answered = Some(answered);
+        for entrant in entrants.iter_mut() {
+            // The bot's turn opened the step; with the bot gone, the first
+            // entrant's does. Opened twice, a step would count its sends
+            // from zero again.
+            if let Some((engine, ..)) = &tx
+                && engine.step() != k
+            {
+                engine.set_step(k);
+            }
+            let mut step = Step::new(k, slot, k + 1 == steps);
+            step.trigger = trigger.clone();
+            entrant.turn(step).await?;
         }
     }
     // And what the last turn left.
@@ -1474,7 +1562,7 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
             transactions,
             landing: tx
                 .as_ref()
-                .map(|(engine, _, _)| engine.landing_order())
+                .map(|(engine, _, _)| engine.landing_order(crate::txlayer::engine::BOT))
                 .unwrap_or_default(),
             calls,
             actors,
@@ -1493,9 +1581,32 @@ async fn run_session(opts: SessionOptions<'_>, bot_started: &mut bool) -> Result
         if let Some(sol_usd) = layer.sol_usd.filter(|_| layer.fees_in_pnl) {
             fees_in_pnl(
                 &mut report,
-                end.value_change_usd(start, engine.route_fees(), sol_usd),
+                end.value_change_usd(
+                    start,
+                    engine.route_fees(crate::txlayer::engine::BOT),
+                    sol_usd,
+                ),
             );
         }
+    }
+    if !entrants.is_empty() {
+        let Some((engine, layer, start)) = &tx else {
+            unreachable!("validated: entrants trade under the transaction layer");
+        };
+        let fees_usd = layer.sol_usd.filter(|_| layer.fees_in_pnl);
+        let end = crate::txlayer::fees::Wallet::read(&rpc, &bot_key.pubkey())?;
+        let mut field = vec![crate::entrants::bot_entry(
+            &report,
+            opts.bot_dir,
+            &bot_key.pubkey(),
+            engine.entrant_report(crate::txlayer::engine::BOT, Some(end.change_since(start))),
+        )];
+        assert_eq!(entrants.len(), entrant_wallets.len(), "a start wallet each");
+        for (entrant, start) in entrants.into_iter().zip(&entrant_wallets) {
+            field.push(entrant.finish(engine, &rpc, start, fees_usd).await?);
+        }
+        report.field = Some(crate::entrants::field_score(&field));
+        report.entrants = field;
     }
     let end_value_usd = report.end_value_usd;
     // Flat on every market: a session on several lists each in `markets`.

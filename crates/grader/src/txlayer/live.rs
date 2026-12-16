@@ -85,12 +85,12 @@ async fn world(layer: TxLayer, floor: Option<(u64, u64, u64)>) -> World {
         slot + 600,
         2,
         floor,
-        bot.insecure_clone(),
+        vec![bot.insecure_clone()],
     )
     .await
     .unwrap();
     let guard = Guard::start(world.surfnet.rpc_url()).await.unwrap();
-    guard.set_tx_layer(engine.clone());
+    guard.set_tx_layer(engine.clone(), super::engine::BOT.to_string());
     guard.set_step(0);
     engine.set_step(0);
     World {
@@ -110,7 +110,7 @@ impl World {
     async fn slot(&mut self) {
         let next = self.slot + 1;
         let picks = self.engine.plan(next);
-        for signature in self.engine.commit(next, picks).await {
+        for (_, signature) in self.engine.commit(next, picks).await {
             self.guard.landed(&signature, 0);
         }
         self.world
@@ -861,7 +861,7 @@ async fn a_transaction_that_already_ran_is_never_sent_or_charged_again() {
     let next = w.slot + 1;
     w.engine.plan(next);
     let picks = vec![(1, true, vec![t, x.clone()]), (0, false, vec![x])];
-    for signature in w.engine.commit(next, picks).await {
+    for (_, signature) in w.engine.commit(next, picks).await {
         w.guard.landed(&signature, 0);
     }
     w.slots(4).await;
@@ -1242,7 +1242,7 @@ async fn a_stop_out_drops_the_bots_pooled_sends_and_lands_nothing_more() {
     .await;
     w.slots(4).await;
     // The risk desk takes the account over.
-    assert_eq!(w.engine.stop_out(), 3);
+    assert_eq!(w.engine.stop_out(super::engine::BOT), 3);
     let (late, _) = custom(&w.bot, &[pay(&me, q, SOL / 100)], w.blockhash());
     let refused = send(w.guard.url(), &late, json!({ "encoding": "base64" })).await;
     assert!(
@@ -1272,7 +1272,7 @@ async fn a_stop_out_drops_the_bots_pooled_sends_and_lands_nothing_more() {
     );
     assert_eq!(report.fees.transactions, 0);
     // What the close paid, landing past the layer, is booked.
-    w.engine.forced_close_paid(5_000);
+    w.engine.forced_close_paid(super::engine::BOT, 5_000);
     let report = w.engine.report(Some((-5_000, 0)));
     assert_eq!(report.fees.unexplained, Some(0), "{:?}", report.fees);
 }
@@ -1345,6 +1345,7 @@ async fn the_tx_probe_pays_for_what_it_lands_and_replays() {
             observer: None,
             rules: crate::session::Rules::default(),
             host: None,
+            entrants: &[],
         })
         .await
         .unwrap();

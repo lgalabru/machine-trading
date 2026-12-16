@@ -1831,6 +1831,7 @@ impl SessionWork {
                 keys: self.keys.session(self.index, &self.scenario.name),
                 rules: self.rules,
                 host: self.host.clone(),
+                entrants: &[],
             })
         };
         let result = match run().await {
@@ -2112,6 +2113,8 @@ pub(crate) mod tests {
             takes_unjudged: Vec::new(),
             obligations: None,
             tx_layer: None,
+            entrants: Vec::new(),
+            field: None,
             lending: None,
             amm: None,
             crank_refusals: Vec::new(),

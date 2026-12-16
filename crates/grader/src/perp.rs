@@ -823,6 +823,7 @@ pub(crate) async fn prepare(opts: &SessionOptions<'_>) -> Result<Prepared> {
             .collect(),
         account: Box::new(account),
         triggers: None,
+        entrants: Vec::new(),
     })
 }
 
@@ -2525,6 +2526,8 @@ impl Account for PerpAccount {
             takes_unjudged,
             obligations,
             tx_layer: None,
+            entrants: Vec::new(),
+            field: None,
             lending: None,
             amm: None,
             crank_refusals: done.crank_refusals,

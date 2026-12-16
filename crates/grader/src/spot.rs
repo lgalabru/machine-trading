@@ -820,6 +820,7 @@ pub(crate) async fn prepare(opts: &SessionOptions<'_>) -> Result<Prepared> {
         cranks: Vec::new(),
         account: Box::new(account),
         triggers: None,
+        entrants: Vec::new(),
     })
 }
 
@@ -1143,6 +1144,8 @@ impl Account for SpotAccount {
             takes_unjudged: Vec::new(),
             obligations: None,
             tx_layer: None,
+            entrants: Vec::new(),
+            field: None,
             lending: None,
             amm: None,
             crank_refusals: done.crank_refusals,

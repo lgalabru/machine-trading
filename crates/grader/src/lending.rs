@@ -1348,6 +1348,7 @@ pub(crate) async fn prepare(opts: &SessionOptions<'_>) -> Result<Prepared> {
         cranks: vec![Box::new(KaminoCrank { books, keeper })],
         account: Box::new(account),
         triggers: None,
+        entrants: Vec::new(),
     })
 }
 
@@ -2266,6 +2267,8 @@ impl Account for LendingAccount {
             }),
             amm: None,
             tx_layer: None,
+            entrants: Vec::new(),
+            field: None,
             crank_refusals: done.crank_refusals,
             markets: Vec::new(),
             turns: done.turns,

@@ -2861,6 +2861,7 @@ mod tests {
                 observer: None,
                 rules: crate::session::Rules::default(),
                 host: None,
+                entrants: &[],
             })
             .await
             .unwrap();

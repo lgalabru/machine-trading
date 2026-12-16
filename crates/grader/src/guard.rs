@@ -247,8 +247,9 @@ struct GuardState {
     /// The scenario's execution faults, if it has any.
     faults: Mutex<Option<FaultState>>,
     /// The session's transaction layer, if the scenario has one: sends go
-    /// to its pool instead of the surfnet.
+    /// to its pool instead of the surfnet, under the entrant's sender name.
     tx: Mutex<Option<Arc<TxEngine>>>,
+    sender: Mutex<String>,
 }
 
 impl GuardState {
@@ -301,6 +302,7 @@ impl Guard {
             calls: tokio::sync::RwLock::new(()),
             faults: Mutex::default(),
             tx: Mutex::default(),
+            sender: Mutex::new(crate::txlayer::engine::BOT.to_string()),
         });
         let host_path = format!("/host/{}", uuid::Uuid::new_v4().simple());
         let app = Router::new()
@@ -406,9 +408,15 @@ impl Guard {
     }
 
     /// Send the bot's transactions to the session's transaction layer from
-    /// now on, rather than to the surfnet.
-    pub fn set_tx_layer(&self, engine: Arc<TxEngine>) {
+    /// now on, rather than to the surfnet, as `sender`: the entrant whose
+    /// guard this is ([`crate::txlayer::engine::entrant_sender`]).
+    pub fn set_tx_layer(&self, engine: Arc<TxEngine>, sender: String) {
+        assert!(
+            crate::txlayer::engine::is_entrant(&sender),
+            "a guard sends for an entrant, not {sender}"
+        );
         *self.state.tx.lock().expect("guard lock") = Some(engine);
+        *self.state.sender.lock().expect("guard lock") = sender;
     }
 
     /// The transaction layer landed the bot's transaction `signature` in
@@ -808,7 +816,8 @@ fn wires_of(transactions: &Value, config: &Value) -> std::result::Result<Vec<Vec
 
 /// Put a send in the transaction layer's pool, under the scenario's faults:
 /// an expired blockhash is refused, a dropped delivery is pooled lost, a
-/// latency delays its arrival. Logged as the bot's.
+/// latency delays its arrival. Logged as the bot's, and pooled under the
+/// guard's entrant's sender name.
 #[allow(clippy::too_many_arguments)]
 async fn pool_send(
     state: &GuardState,
@@ -838,9 +847,10 @@ async fn pool_send(
             message: "Transaction simulation failed: Blockhash not found".into(),
         }),
         PooledSend::Dropped | PooledSend::Delayed(_) => {
+            let sender = state.sender.lock().expect("guard lock").clone();
             engine
                 .submit(Submission {
-                    sender: crate::txlayer::engine::BOT.into(),
+                    sender,
                     wires,
                     route,
                     bundle,
@@ -1383,6 +1393,7 @@ mod tests {
             calls: tokio::sync::RwLock::new(()),
             faults: Mutex::default(),
             tx: Mutex::default(),
+            sender: Mutex::new(crate::txlayer::engine::BOT.to_string()),
         }
     }
 
