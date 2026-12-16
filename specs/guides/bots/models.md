@@ -205,7 +205,7 @@ module's documentation.
 Turn the feature on in the bot's `Cargo.toml`:
 
 ```toml
-mtx-kit = { path = "...", default-features = false, features = ["component", "venue", "candle"] }
+mtx-kit = { path = "...", default-features = false, features = ["component", "candle"] }
 ```
 
 `mtx_kit::candle` and `mtx_kit::candle_nn` are candle's crates, CPU only.

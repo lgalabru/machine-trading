@@ -95,7 +95,7 @@ What the grader and the kit implement of this profile (2026-11-21):
 - **Venues**: `orca` Whirlpool and `raydium` CLMM, with exact quotes in the
   kit (`mtx_kit::protocols::orca::whirlpool`,
   `mtx_kit::protocols::raydium::clmm`), which a strategy component can also
-  build in (features `orca-whirlpool-venue` and `raydium-clmm-venue`). The
+  build in (features `venue-orca-whirlpool` and `venue-raydium-clmm`). The
   runtime's `amm` venue swaps through them (`crates/runtime/src/venue/amm.rs`).
   Raydium AMM v4 and CPMM and the Meteora programs aren't implemented.
 - **Swaps only**: no liquidity positions, so the position is the wallet's
