@@ -40,6 +40,15 @@ zero dependencies between all workspace crates.
   root manifest. Bots (`bots/`, `bench/`) are the exception: a bot is a
   folder that also builds outside the workspace, so it names the kit by
   path and its few other dependencies by version.
+- Keep the SDK's own tree small: every dependency of `mtx-core`, `mtx-kit`
+  and `crates/addons` is compiled into every bot. A few lines in the SDK
+  replace a crate for a small job: `mtx_core::variants!` lists a closed
+  set's variants, exhaustive by construction (in place of strum's
+  `EnumIter`); `mtx_core::dec!` builds a `Decimal` literal in a const (in
+  place of `rust_decimal_macros`); `mtx_kit::base58` reads and writes
+  Solana's base58, bounded by a v1 transaction (in place of `bs58`).
+  Replace a dependency test-first: pin its behaviour in tests against the
+  crate, commit, then swap the implementation under the same tests.
 - Compose capabilities instead of growing a universal interface. Shared
   mechanisms have one implementation; venue-specific behavior stays at the
   edge. Closed sets use enums, external identifiers remain explicit values.
