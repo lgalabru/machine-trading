@@ -132,7 +132,8 @@ API key is needed. A coding agent is optional for this manual test.
 3. Choose **Run scenario** or **Run prediction**. After completion, inspect
    the measured frames: YES purchase, NO purchase, NO resolution and
    redemption. Check holdings, collateral and mandate findings. Look in
-   `prediction-runs/` for the result and its frozen `.scenario.json` input.
+   the strategy's `prediction-runs/`
+   (`../forecast-studio-test/strategies/starter/prediction-runs/`) for the result and its frozen `.scenario.json` input.
    The runner has required matching results from two fresh instances.
 
 4. Test refusal: change the first mandate entry's `max_position` from `10`

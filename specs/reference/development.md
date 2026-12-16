@@ -101,12 +101,17 @@ mtx bot check ~/my-bot                     # a bot.wasm that is a component, not
 mtx bot pack ~/my-bot -o my-bot.tar.gz     # the source and a manifest, no builds
 ```
 
-- `new` starts from `bots/starter`, a `Strategy` on `mtx-kit`'s run
+- `new` makes a workspace: an `mtx.yaml` at its root, which marks it, and
+  the strategy's crate in `strategies/starter`. The other `mtx bot` commands
+  and `mtx studio` take either directory: given a workspace, they use the
+  one strategy under `strategies/`, and refuse to guess between several.
+  The strategy starts from `bots/starter`, a `Strategy` on `mtx-kit`'s run
   loop (`mtx_kit::run`): the same starter the task images hand to
-  agents. It depends on
-  `mtx-kit` by path to the checkout `mtx` was built
-  from, or with `--git` by git at the commit it was built from, and copies
-  the workspace's `Cargo.lock`. A bot inside this checkout is refused: the
+  agents; `--101` starts from `bots/first-strategy`, the tutorial's. It
+  depends on `mtx-kit` by path to the checkout `mtx` was built from, or to
+  the one `--repo` names. With `--git`, or when the checkout `mtx` was
+  built from is gone, it depends on it by git at the commit `mtx` was built
+  from. It copies the repository's `Cargo.lock`. A bot inside this checkout is refused: the
   workspace's `bots/*` would claim it.
 - `practice` runs the same `grade::grade` as the verifier, on the task's
   snapshot and `environment/practice` scenarios, with logs in

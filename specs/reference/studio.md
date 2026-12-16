@@ -10,8 +10,10 @@ cd ~/my-strategy
 mtx studio                    # or, from anywhere: mtx studio --bot-path ~/my-strategy
 ```
 
-The bot directory must contain `Cargo.toml` and `src/lib.rs`. `--bot-path` also
-accepts the manifest itself. `--task` selects a task, `--repo` selects the MTX
+`--bot-path` takes the workspace `mtx bot new` makes (Studio opens the one
+strategy under its `strategies/`), a strategy's directory, which must contain
+`Cargo.toml` and `src/lib.rs`, or the manifest itself. Studio keeps its
+scenarios, prediction plans and runs in the strategy's directory. `--task` selects a task, `--repo` selects the MTX
 checkout, `--port` selects a port and `--no-open` suppresses browser launch.
 The default task resolves through the CLI's bot helper.
 
