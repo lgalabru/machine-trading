@@ -108,7 +108,13 @@ cd ~/my-bot && mtx bot new arb             # add strategies/arb; then name the s
   one strategy under `strategies/`, and refuse to guess between several.
   Run inside a workspace (`mtx.yaml` in the current directory or above),
   `new <name>` takes a strategy's name, not a path, and adds
-  `strategies/<name>` next to `mtx.yaml`.
+  `strategies/<name>` next to `mtx.yaml`. A new workspace also gets
+  `submission/`: a geyser plugin crate (mtx's runtime with one inclusion
+  policy, `submission`, starting as mtx's own) that plans how the
+  strategies' competitive sends land when a strategy's bundle delivery
+  names it (`"inclusion": "submission"`). Nothing builds it until its author
+  deploys it; its `README.md` says how, and its `Cargo.toml` pins mtx at the
+  same commit as the strategies' SDK.
   The strategy starts from `bots/starter`, a `Strategy` on `mtx-kit`'s run
   loop (`mtx_kit::run`): the same starter the task images hand to
   agents; `--101` starts from `bots/first-strategy`, the tutorial's. It

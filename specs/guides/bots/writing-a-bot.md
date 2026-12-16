@@ -74,7 +74,10 @@ studio` take the workspace or the strategy's directory, and find the
 strategy either way; once a workspace holds several strategies, run them
 from the one you mean. Inside a workspace, `mtx bot new <name>` adds
 another strategy as `strategies/<name>`, wherever below `mtx.yaml` you run
-it. It lists each file it makes, checks the toolchain and
+it. A new workspace also holds `submission/`, the plugin that decides how
+your strategies' contested sends try to land on a live runtime (which
+auction, what tip); it starts as mtx's own and needs nothing until you
+deploy. It lists each file it makes, checks the toolchain and
 offers to install the `wasm32-wasip2` target if it's missing; `--101` starts
 from the tutorial's strategy instead of the starter, and `--yes` asks
 nothing. The strategy is in `strategies/starter/src/lib.rs`, and `just build`

@@ -18,7 +18,12 @@ its WebAssembly component. `mtx bot new` makes the crate inside a workspace:
 `strategies/`. The file carries no settings yet, so the strategies on disk are
 the only list of them. Run inside a workspace (`mtx.yaml` in the current
 directory or an ancestor), `mtx bot new <name>` adds `strategies/<name>` beside
-the others instead of making a workspace. Commands that take a strategy's directory also take the
+the others instead of making a workspace. A new workspace also gets
+`submission/`, an operator plugin crate whose one inclusion policy starts as
+mtx's own ([Inclusion policies](#inclusion-policies)): the place for the
+workspace's own bidding, built only when its author deploys a runtime. Its
+source is mtx-geyser's `submission` example, so CI builds and tests what a
+workspace starts from. Commands that take a strategy's directory also take the
 workspace and use its one strategy; with several they refuse rather than guess
 (`crates/cli/src/workspace.rs`). Every file it writes is embedded in the
 binary: the workspace's own from `crates/cli/templates/workspace`, and the

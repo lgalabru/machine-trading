@@ -69,8 +69,9 @@ mtx bot new ~/my-bot          # a strategy that watches the market and never tra
 cd ~/my-bot
 ```
 
-`mtx bot new` makes a workspace: an `mtx.yaml` that marks it, and the
-strategy's crate in `strategies/starter`. The `mtx` commands in this guide
+`mtx bot new` makes a workspace: an `mtx.yaml` that marks it, the
+strategy's crate in `strategies/starter`, and `submission/`, which this
+guide doesn't need (it decides how sends land on a live runtime). The `mtx` commands in this guide
 run from the workspace and find the strategy there. It checks for `just` and
 the `wasm32-wasip2` target, and on a terminal offers to install the target if
 it's missing; `--yes` asks nothing. `--101` starts from this guide's finished
