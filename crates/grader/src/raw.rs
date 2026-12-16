@@ -2914,7 +2914,7 @@ mod tests {
             (0, "isn't a program this session's raw sends may run"),
             (2, "over the $50 limit"),
             (3, "can't sign"),
-            (4, "a transaction is at most 1232"),
+            (4, "a transaction is at most 4096"),
             (5, "is not a base58 address"),
             (6, "no instructions"),
         ] {
