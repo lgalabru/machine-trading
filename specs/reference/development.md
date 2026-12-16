@@ -94,7 +94,7 @@ Legacy reports use unsupported scoring contracts and must be rerun; see
 `mtx bot` is the developer's side of grading, without Harbor or Docker:
 
 ```sh
-mtx bot new ~/my-bot                       # from bots/starter, outside this checkout
+mtx bot new ~/my-bot                       # a workspace, its strategy from bots/starter
 mtx bot practice --bot ~/my-bot            # just build, then mtx grade on the practice set
 mtx bot practice --task <name> --bot ~/my-bot   # another task in bench/tasks
 mtx bot check ~/my-bot                     # a bot.wasm that is a component, not stale
@@ -108,11 +108,12 @@ mtx bot pack ~/my-bot -o my-bot.tar.gz     # the source and a manifest, no build
   The strategy starts from `bots/starter`, a `Strategy` on `mtx-kit`'s run
   loop (`mtx_kit::run`): the same starter the task images hand to
   agents; `--101` starts from `bots/first-strategy`, the tutorial's. It
-  depends on `mtx-kit` by path to the checkout `mtx` was built from, or to
-  the one `--repo` names. With `--git`, or when the checkout `mtx` was
-  built from is gone, it depends on it by git at the commit `mtx` was built
-  from. It copies the repository's `Cargo.lock`. A bot inside this checkout is refused: the
-  workspace's `bots/*` would claim it.
+  depends on `mtx-kit` by git, at the newest commit of the build's history
+  on `origin/main`, and copies the repository's `Cargo.lock`. Every file is
+  embedded in the binary (`crates/cli/templates/workspace` and `bots/`), so
+  `new` reads no checkout. To build against a local SDK, add a
+  `[patch."https://github.com/lgalabru/machine-trading"]` section to the
+  strategy's `Cargo.toml`.
 - `practice` runs the same `grade::grade` as the verifier, on the task's
   snapshot and `environment/practice` scenarios, with logs in
   `<bot>/target/mtx-practice-logs`. `--json` prints the full report.

@@ -18,9 +18,13 @@ its WebAssembly component. `mtx bot new` makes the crate inside a workspace:
 `strategies/`. The file carries no settings yet, so the strategies on disk are
 the only list of them. Commands that take a strategy's directory also take the
 workspace and use its one strategy; with several they refuse rather than guess
-(`crates/cli/src/workspace.rs`). The crate depends on the SDK by path to the
-checkout `mtx` was built from, or by git at its build commit when that
-checkout no longer exists, so an installed `mtx` can still create a strategy.
+(`crates/cli/src/workspace.rs`). Every file it writes is embedded in the
+binary: the workspace's own from `crates/cli/templates/workspace`, and the
+strategy source, Justfile and AGENTS.md from `bots/`, which the task images
+share. The crate depends on the SDK by git, pinned to the newest commit of
+`mtx`'s build history on `origin/main` (`crates/cli/build.rs`); a local or
+branch commit could vanish once squash-merged. So `mtx bot new` reads no
+checkout, and its strategy builds wherever it is copied.
 Practice, playback and Studio still read tasks and snapshots from a checkout. The component receives permitted observations and
 returns proposed orders. The host owns signing, transport and enforcement.
 Fitted models and hand-written strategies face the same declared resource and

@@ -599,7 +599,7 @@ of their own, so the grader still keeps one value from step to step.
 | `mtx bot practice more/*.json` | Grades on scenarios `mtx scenario generate` drew. |
 | `mtx bot practice --json` | The grader's full report instead of the summary. |
 | `mtx bot check` | Checks the bot directory: a `bot.wasm` that is a component, built from the current source. |
-| `mtx bot pack -o my-bot.tar.gz` | Packages the source, without builds or logs, with a manifest of the task and the `mtx` it was made with. A bot made by `mtx bot new` depends on `mtx-kit` by a path on your machine when the checkout `mtx` was built from is there, and `pack` says so: `mtx bot new --git` depends on it by git instead, so the archive builds anywhere. |
+| `mtx bot pack -o my-bot.tar.gz` | Packages the source, without builds or logs, with a manifest of the task and the `mtx` it was made with. A bot made by `mtx bot new` depends on `mtx-kit` by git at a pinned commit, so the archive builds anywhere; `pack` warns when the manifest names a local path instead. |
 
 A component is the same file on any machine: what practises on your laptop
 is what the benchmark grades.
