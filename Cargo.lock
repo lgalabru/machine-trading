@@ -5442,7 +5442,7 @@ dependencies = [
  "bytemuck",
  "chrono",
  "flate2",
- "futures 0.3.34",
+ "futures-util",
  "mtx-addon-kit",
  "mtx-addon-openbook",
  "mtx-addon-pyth",

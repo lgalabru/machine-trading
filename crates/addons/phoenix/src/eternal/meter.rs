@@ -11,7 +11,7 @@ use std::{
     sync::Arc,
 };
 
-use futures::future::join_all;
+use futures_util::future::join_all;
 use mtx_addon_kit::{
     core::{AccountMeter, Holding, InstrumentId, Measurement, MeterError, Position, RecordedFill},
     solana::{

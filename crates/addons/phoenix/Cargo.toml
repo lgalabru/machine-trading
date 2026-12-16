@@ -20,7 +20,7 @@ phoenix = [
     "phoenix-rise/events",
     "phoenix-rise/tx-builder",
     "dep:tracing-subscriber",
-    "dep:futures",
+    "dep:futures-util",
 ]
 # What a strategy reads of Phoenix without the chain: the market metadata a
 # session hands it, tick and lot conversions, account addresses, Phoenix's
@@ -76,7 +76,7 @@ base64 = { workspace = true, optional = true }
 borsh = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"], optional = true }
 # Joins the meter's Phoenix view reads (already in the workspace's lock).
-futures = { workspace = true, features = ["std"], optional = true }
+futures-util = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 
