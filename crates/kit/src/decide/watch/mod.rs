@@ -8,10 +8,10 @@ pub use mtx_addon_kamino as lending;
 pub use mtx_addon_kit::decide::watch::*;
 pub use mtx_addon_phoenix::watch as phoenix;
 #[cfg(any(
-    feature = "orca-whirlpool-venue",
-    feature = "raydium-clmm-venue",
-    feature = "meteora-dlmm-venue",
-    feature = "meteora-damm-v2-venue",
-    feature = "pumpswap-venue",
+    feature = "venue-orca-whirlpool",
+    feature = "venue-raydium-clmm",
+    feature = "venue-meteora-dlmm",
+    feature = "venue-meteora-damm",
+    feature = "venue-pumpswap",
 ))]
 pub use mtx_addon_pools as pools;

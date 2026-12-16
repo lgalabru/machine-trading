@@ -37,7 +37,7 @@ pub struct Session {
     pub mandate: Mandate,
     /// The venue's metadata, as it publishes it: for Phoenix, its
     /// `/exchange` response, the file `MTX_EXCHANGE` names (read it with
-    /// `mtx_kit::venue::PhoenixVenue`, feature `venue`).
+    /// `mtx_kit::venue::PhoenixVenue`, feature `venue-phoenix`).
     pub venue: String,
     /// The bot's authority: the key its orders are signed with, and its
     /// trader account's owner, base58.

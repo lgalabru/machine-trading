@@ -940,10 +940,7 @@ mod tests {
             "{kit}"
         );
         assert!(kit.contains(&format!(r#"rev = "{COMMIT}""#)), "{kit}");
-        assert!(
-            kit.contains(r#"features = ["component", "venue"]"#),
-            "{kit}"
-        );
+        assert!(kit.contains(r#"features = ["component"]"#), "{kit}");
         assert!(!manifest.contains("path = \"/"), "{manifest}");
         assert!(
             manifest.contains("[workspace]"),

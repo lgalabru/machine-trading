@@ -1,7 +1,7 @@
 //! PumpSwap quotes against mainnet trades: each trade's own event gives the
 //! reserves before it and the fee rates it paid, and the quote must give
 //! the amounts the program moved, to the atom (`fixtures/pumpswap`).
-#![cfg(feature = "pumpswap-venue")]
+#![cfg(feature = "venue-pumpswap")]
 use std::io::Read;
 
 use mtx_kit::protocols::pumpswap::{

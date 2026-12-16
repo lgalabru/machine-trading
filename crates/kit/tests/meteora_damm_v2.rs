@@ -1,4 +1,4 @@
-#![cfg(feature = "meteora-damm-v2-venue")]
+#![cfg(feature = "venue-meteora-damm")]
 use std::io::Read;
 
 use mtx_kit::protocols::meteora::damm_v2::{self as damm, Direction, Pool};
@@ -435,7 +435,7 @@ fn transfer_fees_are_quoted_on_both_transfers() {
 /// MTX_METEORA_FORK_URL=http://127.0.0.1:18879 cargo test -p mtx-kit
 /// --no-default-features --features meteora-damm-v2 --test meteora_damm_v2
 /// fork_round_trip -- --ignored --nocapture
-#[cfg(feature = "meteora-damm-v2")]
+#[cfg(feature = "meteora-damm")]
 #[test]
 #[ignore = "requires an isolated Surfpool fork with cheatcodes"]
 fn fork_round_trip() {
@@ -777,7 +777,7 @@ fn exact_output_plans_bind_maximum_spend_and_reject_adverse_changes() {
 ///   cargo test -p mtx-kit --features meteora-damm-v2 --test meteora_damm_v2 \
 ///   fork_transfer_fee -- --ignored --nocapture
 /// ```
-#[cfg(feature = "meteora-damm-v2")]
+#[cfg(feature = "meteora-damm")]
 #[test]
 #[ignore = "requires an isolated Surfpool fork with cheatcodes"]
 fn fork_transfer_fee_swaps_move_exactly_the_quoted_amounts() {

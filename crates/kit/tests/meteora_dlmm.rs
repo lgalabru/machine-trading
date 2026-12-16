@@ -2,7 +2,7 @@
 //! accounts read at one slot and the first swap that landed on the pair
 //! after it, so the quote from those accounts at the swap's own block time
 //! must give what the program did, to the atom (`fixtures/meteora-dlmm`).
-#![cfg(feature = "meteora-dlmm-venue")]
+#![cfg(feature = "venue-meteora-dlmm")]
 use std::{collections::HashMap, io::Read};
 
 use base64::Engine as _;

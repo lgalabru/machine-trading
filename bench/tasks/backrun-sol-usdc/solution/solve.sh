@@ -5,7 +5,7 @@
 # starter's place, with the kit's two pool decoders turned on.
 set -euo pipefail
 cp /solution/src/*.rs /app/bot/src/
-sed -i 's|features = \["component", "venue"\]|features = ["component", "venue", "orca-whirlpool-venue", "raydium-clmm-venue"]|' /app/bot/Cargo.toml
-grep -q 'raydium-clmm-venue' /app/bot/Cargo.toml
+sed -i 's|features = \["component"\]|features = ["component", "venue-orca-whirlpool", "venue-raydium-clmm"]|' /app/bot/Cargo.toml
+grep -q 'venue-raydium-clmm' /app/bot/Cargo.toml
 printf '\n[features]\nlibrary = []\n' >> /app/bot/Cargo.toml
 just --justfile /app/bot/Justfile build

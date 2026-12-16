@@ -31,32 +31,31 @@
 //! trader and its meter read the account with the same function.
 //! Transactions go through [`chain`](crate::chain).
 
-#[cfg(any(feature = "meteora-damm-v2-venue", feature = "meteora-dlmm-venue"))]
+#[cfg(any(feature = "venue-meteora-damm", feature = "venue-meteora-dlmm"))]
 pub use mtx_addon_meteora as meteora;
-#[cfg(feature = "openbook-v2-venue")]
+#[cfg(feature = "venue-openbook")]
 pub use mtx_addon_openbook as openbook;
-#[cfg(feature = "orca-whirlpool-venue")]
+#[cfg(feature = "venue-orca-whirlpool")]
 pub use mtx_addon_orca as orca;
-/// Phoenix, the venue: Phoenix Eternal's perpetuals (feature `phoenix`) and
-/// Phoenix v1's spot books (feature `phoenix-v1`), from `mtx-addon-phoenix`.
-#[cfg(any(feature = "phoenix", feature = "phoenix-v1-venue"))]
+/// Phoenix, the venue: Phoenix Eternal's perpetuals (with the chain, feature
+/// `phoenix`) and Phoenix v1's spot books (feature `venue-phoenix`), from
+/// `mtx-addon-phoenix`.
+#[cfg(feature = "venue-phoenix")]
 pub mod phoenix {
-    pub use mtx_addon_phoenix::VENUE;
     #[cfg(feature = "phoenix")]
     pub use mtx_addon_phoenix::eternal;
-    #[cfg(feature = "phoenix-v1-venue")]
-    pub use mtx_addon_phoenix::v1;
+    pub use mtx_addon_phoenix::{VENUE, v1};
 }
 /// The fills every order-book venue records ([`mtx_addon_kit::solana::fills`]).
 pub use mtx_addon_kit::solana::fills;
 pub use mtx_addon_kit::solana::{DecodeError, NamedMarket, USDC_MINT, WRAPPED_SOL_MINT};
-#[cfg(feature = "propamm-venue")]
+#[cfg(feature = "venue-propamm")]
 pub use mtx_addon_propamm as propamm;
-#[cfg(feature = "pumpswap-venue")]
+#[cfg(feature = "venue-pumpswap")]
 pub use mtx_addon_pumpswap as pumpswap;
 #[cfg(feature = "pyth")]
 pub use mtx_addon_pyth as pyth;
-#[cfg(any(feature = "openbook-v2", feature = "phoenix-v1"))]
+#[cfg(any(feature = "openbook", feature = "phoenix"))]
 pub use mtx_addon_pyth::spot;
-#[cfg(feature = "raydium-clmm-venue")]
+#[cfg(feature = "venue-raydium-clmm")]
 pub use mtx_addon_raydium as raydium;

@@ -457,9 +457,9 @@ Phoenix market's traders by its `PerpId`, a spot book by its `BookId`), and hand
 
 | Watch | What it reads |
 | --- | --- |
-| `pools::Pool`, `pools::Pools` | A pool ready to quote exactly as its program would (Orca Whirlpool, Raydium CLMM, Meteora DLMM and DAMM v2, PumpSwap): the pool, then what its quote needs, such as tick arrays, configs and mints. A `Reach` limits it to one way or fewer tick arrays. Each pool kind needs the kit's feature for it (`orca-whirlpool-venue`, …). |
+| `pools::Pool`, `pools::Pools` | A pool ready to quote exactly as its program would (Orca Whirlpool, Raydium CLMM, Meteora DLMM and DAMM v2, PumpSwap): the pool, then what its quote needs, such as tick arrays, configs and mints. A `Reach` limits it to one way or fewer tick arrays. Each pool kind needs the kit's feature for it (`venue-orca-whirlpool`, …). |
 | `lending::Reserve`, `LendingMarket`, `Obligations<N>`, `ScopePrice` | A lending reserve, its market, the market's obligations, and Scope's prices. |
-| `phoenix::PhoenixTraders<N>`, `PerpPositions`, `SpotBook` | A Phoenix perp market's recent traders and their positions (feature `venue`), and a spot book's top levels in exact units (features `phoenix-v1-venue` and `openbook-v2-venue`). |
+| `phoenix::PhoenixTraders<N>`, `PerpPositions`, `SpotBook` | A Phoenix perp market's recent traders and their positions (feature `venue-phoenix`), and a spot book's top levels in exact units (features `venue-phoenix` and `venue-openbook`). |
 
 An operator adds a kind by implementing `Feed` for it: its source, and how
 it reads through the `Reader`.

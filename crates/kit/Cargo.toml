@@ -25,79 +25,84 @@ chain = [
 # (crates/addons/kit/wit/strategy.wit) and `export!`. Build for
 # wasm32-wasip2.
 component = ["mtx-addon-kit/component"]
-# Phoenix Eternal perpetuals: market metadata, exact tick/lot conversions, a
-# trader, an ExecutionDriver and a meter (fills from Phoenix's market
-# events); and the bot plumbing, which trades on them (mtx-addon-phoenix).
+# Phoenix, the venue: Phoenix Eternal's perpetuals (market metadata, exact
+# tick/lot conversions, a trader, an ExecutionDriver and a meter, fills from
+# Phoenix's market events) and the bot plumbing on them; and Phoenix v1's
+# spot order books (market and seat decoding, the trader's instructions, its
+# holdings, a trader and an ExecutionDriver), valued at Pyth's feeds
+# (mtx-addon-phoenix).
 phoenix = [
     "chain",
-    "venue",
+    "pyth",
+    "venue-phoenix",
     "mtx-addon-phoenix/phoenix",
+    "mtx-addon-phoenix/phoenix-v1",
     "dep:solana-keypair",
     "dep:solana-rpc-client",
     "dep:solana-signer",
 ]
-# What a strategy reads of Phoenix without the chain: the market metadata a
-# session hands it (Session::venue), tick and lot conversions, account
-# addresses, and Phoenix's account decoding. Builds for wasm32-wasip2.
-venue = ["mtx-addon-phoenix/venue", "dep:solana-pubkey"]
-# Phoenix v1 spot order books, as the Phoenix venue profile's spot markets:
-# market and seat decoding, exact tick/lot conversions, the trader's
-# instructions, its holdings, a trader and an ExecutionDriver.
-phoenix-v1 = ["chain", "pyth", "phoenix-v1-venue", "mtx-addon-phoenix/phoenix-v1"]
-# What a strategy reads of Phoenix v1 without the chain: market and seat
-# decoding, exact tick/lot conversions, the book, and the trader's
-# instructions. Builds for wasm32-wasip2.
-phoenix-v1-venue = ["spot-venue", "mtx-addon-phoenix/phoenix-v1-venue"]
-# OpenBook v2 spot order books, as the OpenBook venue profile defines them:
+# What a strategy reads of Phoenix without the chain: the perpetuals' market
+# metadata a session hands it (Session::venue), tick and lot conversions,
+# account addresses and account decoding, and the spot books' market and
+# seat decoding. Builds for wasm32-wasip2. A strategy needs it only to
+# decode Phoenix's accounts itself: the session's markets, books and
+# positions come with `component` alone.
+venue-phoenix = ["venue-spot", "mtx-addon-phoenix/venue", "mtx-addon-phoenix/phoenix-v1-venue"]
+# OpenBook's spot order books, as the OpenBook venue profile defines them:
 # market, book side, open orders and indexer decoding, exact lot
 # conversions, the trader's instructions, its holdings, a trader and an
 # ExecutionDriver (mtx-addon-openbook).
-openbook-v2 = ["chain", "pyth", "openbook-v2-venue", "mtx-addon-openbook/chain"]
-# What a strategy reads of OpenBook v2 without the chain: market, book side
+openbook = ["chain", "pyth", "venue-openbook", "mtx-addon-openbook/chain"]
+# What a strategy reads of OpenBook without the chain: market, book side
 # and open orders decoding, exact lot conversions, the book, and the
 # trader's instructions. Builds for wasm32-wasip2.
-openbook-v2-venue = ["spot-venue", "dep:mtx-addon-openbook", "mtx-addon-phoenix/openbook-v2-venue"]
+venue-openbook = ["venue-spot", "dep:mtx-addon-openbook", "mtx-addon-phoenix/openbook-v2-venue"]
 # What both spot venues share without the chain: named markets, token
 # program addresses and associated token accounts, and Token-2022 mint and
 # account decoding (mtx-addon-kit's `solana` module without its chain).
-spot-venue = ["mtx-addon-kit/solana", "dep:solana-pubkey"]
+venue-spot = ["mtx-addon-kit/solana", "dep:solana-pubkey"]
 # Orca Whirlpool concentrated-liquidity pools: pool, tick array (fixed
 # and dynamic) and oracle decoding, an exact-in and exact-out swap quote
 # that reproduces the program's integer math, and the `swap_v2`
 # instruction with its token accounts (mtx-addon-orca).
-orca-whirlpool = ["chain", "orca-whirlpool-venue", "mtx-addon-orca/chain"]
+orca-whirlpool = ["chain", "venue-orca-whirlpool", "mtx-addon-orca/chain"]
 # What a strategy reads of a Whirlpool without the chain: the decoding, the
 # exact quote and the `swap_v2` instruction, and the pool watch. Builds for
 # wasm32-wasip2.
-orca-whirlpool-venue = ["spot-venue", "dep:mtx-addon-orca", "mtx-addon-pools/orca-whirlpool-venue"]
+venue-orca-whirlpool = ["venue-spot", "dep:mtx-addon-orca", "mtx-addon-pools/orca-whirlpool-venue"]
 # Raydium CLMM concentrated-liquidity pools: pool, config, tick array and
 # bitmap extension decoding, an exact-in and exact-out swap quote that
 # reproduces the program's integer math, and the `swap_v2` instruction
 # with its token accounts (mtx-addon-raydium).
-raydium-clmm = ["chain", "raydium-clmm-venue", "mtx-addon-raydium/chain"]
+raydium-clmm = ["chain", "venue-raydium-clmm", "mtx-addon-raydium/chain"]
 # What a strategy reads of a Raydium CLMM pool without the chain: the
 # decoding, the exact quote and the `swap_v2` instruction, and the pool
 # watch. Builds for wasm32-wasip2.
-raydium-clmm-venue = ["spot-venue", "dep:mtx-addon-raydium", "mtx-addon-pools/raydium-clmm-venue"]
-# Meteora DAMM v2: validated state, exact-input quotes and bounded swap2
+venue-raydium-clmm = ["venue-spot", "dep:mtx-addon-raydium", "mtx-addon-pools/raydium-clmm-venue"]
+# Meteora DAMM: validated state, exact-input quotes and bounded swap2
 # plans (mtx-addon-meteora).
-meteora-damm-v2 = ["chain", "meteora-damm-v2-venue", "mtx-addon-meteora/chain"]
-meteora-damm-v2-venue = ["spot-venue", "dep:mtx-addon-meteora", "mtx-addon-meteora/damm-v2", "mtx-addon-pools/meteora-damm-v2-venue"]
+meteora-damm = ["chain", "venue-meteora-damm", "mtx-addon-meteora/chain"]
+venue-meteora-damm = ["venue-spot", "dep:mtx-addon-meteora", "mtx-addon-meteora/damm-v2", "mtx-addon-pools/meteora-damm-v2-venue"]
 # Meteora DLMM: pair, bin array and bitmap decoding, an exact-in quote with
 # the variable fee, and the swap2 instruction (mtx-addon-meteora).
-meteora-dlmm = ["chain", "meteora-dlmm-venue", "mtx-addon-meteora/chain"]
-meteora-dlmm-venue = ["spot-venue", "dep:mtx-addon-meteora", "mtx-addon-meteora/dlmm", "mtx-addon-pools/meteora-dlmm-venue"]
+meteora-dlmm = ["chain", "venue-meteora-dlmm", "mtx-addon-meteora/chain"]
+venue-meteora-dlmm = ["venue-spot", "dep:mtx-addon-meteora", "mtx-addon-meteora/dlmm", "mtx-addon-pools/meteora-dlmm-venue"]
 # PumpSwap constant-product pools: pool, global config and fee schedule
 # decoding, an exact swap quote with the tiered fees, and the v2 trades
 # (mtx-addon-pumpswap).
-pumpswap = ["chain", "pumpswap-venue", "mtx-addon-pumpswap/chain"]
+pumpswap = ["chain", "venue-pumpswap", "mtx-addon-pumpswap/chain"]
 # What a strategy reads of a PumpSwap pool without the chain, and the pool
 # watch. Builds for wasm32-wasip2.
-pumpswap-venue = ["spot-venue", "dep:mtx-addon-pumpswap", "mtx-addon-pools/pumpswap-venue"]
+venue-pumpswap = ["venue-spot", "dep:mtx-addon-pumpswap", "mtx-addon-pools/pumpswap-venue"]
 # Read-only proprietary market-maker observations. No swap or quote builder
 # (mtx-addon-propamm).
-propamm = ["chain", "propamm-venue", "mtx-addon-propamm/chain"]
-propamm-venue = ["spot-venue", "dep:mtx-addon-propamm"]
+propamm = ["chain", "venue-propamm", "mtx-addon-propamm/chain"]
+venue-propamm = ["venue-spot", "dep:mtx-addon-propamm"]
+# Shorthands over the venues above, without the chain: every order book
+# (Phoenix's perpetuals and spot books, OpenBook's), and every pool the pool
+# watch reads (mtx_kit::decide::watch::pools).
+venue-books = ["venue-phoenix", "venue-openbook"]
+venue-pools = ["venue-orca-whirlpool", "venue-raydium-clmm", "venue-meteora-damm", "venue-meteora-dlmm", "venue-pumpswap"]
 # Pyth push-oracle price feeds: PriceUpdateV2 decoding and feed addresses;
 # the spot venues value their base assets at them (mtx-addon-pyth).
 pyth = ["chain", "dep:mtx-addon-pyth"]
@@ -111,7 +116,7 @@ test-util = ["chain", "mtx-addon-kit/test-util"]
 # Small neural networks in a strategy: candle, re-exported as
 # `mtx_kit::candle` and `mtx_kit::candle_nn`, and `mtx_kit::nn`, which loads
 # weights embedded with `include_bytes!`. Builds for wasm32-wasip2 with
-# `component` and `venue`.
+# `component`.
 candle = ["mtx-addon-kit/candle"]
 
 [dependencies]
@@ -158,7 +163,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [[example]]
 name = "meteora_quote"
-required-features = ["meteora-damm-v2"]
+required-features = ["meteora-damm"]
 
 [[example]]
 name = "propamm_observe"

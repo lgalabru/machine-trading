@@ -18,5 +18,5 @@ path = "src/lib.rs"
 split = []
 
 [dependencies]
-mtx-kit = { path = "../../crates/kit", default-features = false, features = ["component", "orca-whirlpool-venue", "raydium-clmm-venue"] }
+mtx-kit = { path = "../../crates/kit", default-features = false, features = ["component", "venue-orca-whirlpool", "venue-raydium-clmm"] }
 serde_json = "1"

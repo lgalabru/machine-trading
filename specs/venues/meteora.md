@@ -26,8 +26,8 @@ to the caller's strategy. A separate route leg needs a separate allowance.
 
 ## Supported execution
 
-The `meteora-damm-v2-venue` kit feature validates accounts and quotes exact
-input with integer rounding. `meteora-damm-v2` adds batched RPC snapshots.
+The `venue-meteora-damm` kit feature validates accounts and quotes exact
+input with integer rounding. `meteora-damm` adds batched RPC snapshots.
 `swap2` encodes exact input and a positive minimum output. A zero floor,
 expired observation, unsupported layout, unknown token extension, insufficient
 real or tracked liquidity, or fee beyond the caller's limit refuses the plan.
@@ -65,7 +65,7 @@ compounding pool is not predicted.
 
 `meteora-dlmm:amm:<PAIR>` names a DLMM pair (`LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`)
 by its address; its base is token X and its quote token Y. The
-`meteora-dlmm-venue` kit feature decodes the pair, its bin arrays and its
+`venue-meteora-dlmm` kit feature decodes the pair, its bin arrays and its
 bitmap extension, quotes exact input bin by bin with the base and variable
 fees, the volatility references' decay and the protocol share, and advances a
 pair through a quote; `meteora-dlmm` adds `swap2` with a minimum output and
