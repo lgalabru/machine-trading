@@ -1,6 +1,6 @@
 # RFD 0006: Operator-supplied chain intake and transaction routes
 
-State: adopted ([ADR 0003](../adr/0003-strategy-lifecycle.md#operator-extensions-feed-sources-routes-and-senders))
+State: adopted ([ADR 0003](../adr/0003-strategy-lifecycle.md#operator-extensions-feed-sources-routes-senders-and-inclusion-policies))
 Authors: MTX maintainers · Started: 2026-12-06
 
 ## Problem

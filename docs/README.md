@@ -15,7 +15,7 @@ end-to-end flow and its limits before changing an implementation detail.
 | --- | --- |
 | [0001: Codebase design](adr/0001-codebase-design.md) | Dependency direction, minimal dependencies, composability, public/private ownership and testing rules |
 | [0002: Shared trading contracts](adr/0002-shared-trading-contracts.md) | Positions, market/venue boundaries, capabilities and atomic composition |
-| [0003: Strategy lifecycle](adr/0003-strategy-lifecycle.md) | Source → component → research/evaluation → configured execution → holds, finality and recovery; operator feed sources, routes and senders; pending intents ([guide](../specs/reference/pending-intents.md)) |
+| [0003: Strategy lifecycle](adr/0003-strategy-lifecycle.md) | Source → component → research/evaluation → configured execution → holds, finality and recovery; operator feed sources, routes, senders and inclusion policies; pending intents ([guide](../specs/reference/pending-intents.md)) |
 | [0004: Mandate and authority](adr/0004-mandate-and-authority.md) | Policy scope, evidence, shared budgets and who may authorize actions |
 | [0006: Benchmark methodology](adr/0006-benchmark-methodology.md) | What is measured, private draws, anchors, scoring, aggregation, uncertainty and costs |
 | [0007: Evaluation lifecycle](adr/0007-eval-lifecycle.md) | Task readiness, artifact capture, verification, bounded sessions, caches, checkpoints and regrading |
@@ -140,6 +140,7 @@ resolve its questions.
 | [0010: Strategies in Lean](rfd/0010-strategies-in-lean.md) | Parked: could a strategy be written and proved in Lean, compiled to sBPF with lean-svm? |
 | [0011: Pure strategy components](rfd/0011-pure-strategy-components.md) | Can the strategy world drop `rpc`, with the host reading the declared watches? |
 | [0012: Execution arena](rfd/0012-execution-arena.md) | Up to 20 strategies in one world, ordered by fees, tips and arrival: does it rank them as mainnet would? |
+| [0013: Inclusion policies](rfd/0013-inclusion-policies.md) | Trait, default and native policies adopted in ADR 0003; open: richer context, Wasm policies, every send or only competitive ones |
 
 ## Maintain themes, not a stream of mini-ADRs
 
