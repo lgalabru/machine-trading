@@ -8,4 +8,4 @@
 format: 1
 anchors: reference and informed bot
 inputs: 2024a02e4afcd3de13779abe57fdff684f928a03666fcce1f525d300d33e76fc
-digest: pending: run `mtx task sync --anchors` on Linux
+digest: d1c663e25d8067328bfb140953be48954b13ce90393b828e430c34c7dab60bea
