@@ -59,7 +59,6 @@ mtx-core.workspace = true
 wit-bindgen = { workspace = true, optional = true }
 async-trait.workspace = true
 base64.workspace = true
-bs58.workspace = true
 chrono = { workspace = true, features = ["clock", "serde", "std"] }
 rust_decimal.workspace = true
 serde.workspace = true

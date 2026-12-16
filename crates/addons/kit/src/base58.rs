@@ -10,6 +10,23 @@ pub const DECODED_BYTES_MAX: usize = 4096;
 /// [`DECODED_BYTES_MAX`]-byte value, ⌊32768 / log₂ 58⌋ + 1 = 5594.
 pub const TEXT_BYTES_MAX: usize = 5594;
 
+/// Bitcoin's alphabet: the digits 0 to 57, without 0, O, I and l.
+const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+/// What [`DIGIT_VALUES`] holds for a byte that isn't a digit.
+const NOT_A_DIGIT: u8 = u8::MAX;
+
+/// Each byte's digit value, or [`NOT_A_DIGIT`]: [`ALPHABET`] inverted.
+const DIGIT_VALUES: [u8; 256] = {
+    let mut values = [NOT_A_DIGIT; 256];
+    let mut value = 0;
+    while value < ALPHABET.len() {
+        values[ALPHABET[value] as usize] = value as u8;
+        value += 1;
+    }
+    values
+};
+
 /// Why a text isn't base58 of the expected size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Base58Error {
@@ -29,7 +46,34 @@ pub fn encode(bytes: &[u8]) -> String {
         "base58 input of {} bytes",
         bytes.len()
     );
-    bs58::encode(bytes).into_string()
+    // Each leading zero byte is a leading '1'; the rest is the number the
+    // remaining bytes write (big-endian), in base 58.
+    let zeros = bytes.iter().take_while(|&&byte| byte == 0).count();
+    let mut digits: Vec<u8> = Vec::with_capacity(TEXT_BYTES_MAX.min(bytes.len() * 2));
+    for &byte in &bytes[zeros..] {
+        // `digits` holds base-58 digits, least significant first: multiply
+        // by 256 and add `byte`. A carry stays below 58 × 256 + 256.
+        let mut carry = u32::from(byte);
+        for digit in digits.iter_mut() {
+            carry += u32::from(*digit) << 8;
+            *digit = (carry % 58) as u8;
+            carry /= 58;
+        }
+        while carry > 0 {
+            digits.push((carry % 58) as u8);
+            carry /= 58;
+        }
+    }
+    let mut text = String::with_capacity(zeros + digits.len());
+    text.extend(std::iter::repeat_n('1', zeros));
+    text.extend(
+        digits
+            .iter()
+            .rev()
+            .map(|&digit| char::from(ALPHABET[usize::from(digit)])),
+    );
+    debug_assert!(text.len() <= TEXT_BYTES_MAX);
+    text
 }
 
 /// The bytes base58 `text` writes, refused past [`TEXT_BYTES_MAX`] digits
@@ -39,14 +83,35 @@ pub fn decode(text: &str) -> Result<Vec<u8>, Base58Error> {
     if text.len() > TEXT_BYTES_MAX {
         return Err(Base58Error::TooLong);
     }
-    let bytes = bs58::decode(text).into_vec().map_err(|error| match error {
-        bs58::decode::Error::InvalidCharacter { index, .. }
-        | bs58::decode::Error::NonAsciiCharacter { index } => Base58Error::InvalidDigit { index },
-        _ => unreachable!("into_vec grows its buffer, so only a bad digit fails: {error}"),
-    })?;
-    if bytes.len() > DECODED_BYTES_MAX {
+    // Each leading '1' is a leading zero byte; the rest is a base-58
+    // number, written out in bytes (big-endian).
+    let zeros = text.bytes().take_while(|&digit| digit == b'1').count();
+    let mut number: Vec<u8> = Vec::with_capacity(text.len());
+    for (index, character) in text.bytes().enumerate().skip(zeros) {
+        let value = DIGIT_VALUES[usize::from(character)];
+        if value == NOT_A_DIGIT {
+            return Err(Base58Error::InvalidDigit { index });
+        }
+        // `number` holds bytes, least significant first: multiply by 58 and
+        // add `value`. A carry stays below 256 × 58 + 58.
+        let mut carry = u32::from(value);
+        for byte in number.iter_mut() {
+            carry += u32::from(*byte) * 58;
+            *byte = carry as u8;
+            carry >>= 8;
+        }
+        while carry > 0 {
+            number.push(carry as u8);
+            carry >>= 8;
+        }
+    }
+    let length = zeros + number.len();
+    if length > DECODED_BYTES_MAX {
         return Err(Base58Error::TooLong);
     }
+    let mut bytes = vec![0; zeros];
+    bytes.extend(number.iter().rev());
+    debug_assert_eq!(bytes.len(), length);
     Ok(bytes)
 }
 
@@ -65,6 +130,18 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn the_digit_table_inverts_the_alphabet() {
+        for (value, &digit) in ALPHABET.iter().enumerate() {
+            assert_eq!(usize::from(DIGIT_VALUES[usize::from(digit)]), value);
+        }
+        let digits = DIGIT_VALUES
+            .iter()
+            .filter(|&&value| value != NOT_A_DIGIT)
+            .count();
+        assert_eq!(digits, ALPHABET.len());
+    }
 
     #[test]
     fn known_texts_encode_and_decode_both_ways() {
