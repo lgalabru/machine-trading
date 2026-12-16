@@ -111,7 +111,9 @@ cd ~/my-bot && mtx bot new arb             # add strategies/arb; then name the s
   `strategies/<name>` next to `mtx.yaml`.
   The strategy starts from `bots/starter`, a `Strategy` on `mtx-kit`'s run
   loop (`mtx_kit::run`): the same starter the task images hand to
-  agents; `--101` starts from `bots/first-strategy`, the tutorial's. It
+  agents, with its submission in `src/submission.rs` (how it bids to land
+  a contested trade: a `mtx_kit::Submission` starting as mtx's default
+  share of the edge); `--101` starts from `bots/first-strategy`, the tutorial's. It
   depends on `mtx-kit` by git, at the newest commit of the build's history
   on `origin/main`, and copies the repository's `Cargo.lock`. Every file is
   embedded in the binary (`crates/cli/templates/workspace` and `bots/`), so

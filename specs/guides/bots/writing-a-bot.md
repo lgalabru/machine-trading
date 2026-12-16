@@ -77,7 +77,8 @@ another strategy as `strategies/<name>`, wherever below `mtx.yaml` you run
 it. It lists each file it makes, checks the toolchain and
 offers to install the `wasm32-wasip2` target if it's missing; `--101` starts
 from the tutorial's strategy instead of the starter, and `--yes` asks
-nothing. The strategy is in `strategies/starter/src/lib.rs`, and `just build`
+nothing. The strategy is in `strategies/starter/src/lib.rs`, how it bids to
+land a trade others race for in `src/submission.rs` beside it, and `just build`
 (the `Justfile` beside its `Cargo.toml`) builds it into `bot.wasm`. `mtx bot practice` builds it, runs the same
 grader the benchmark uses on the task's practice scenarios, and prints one
 line a session, then the grade:
