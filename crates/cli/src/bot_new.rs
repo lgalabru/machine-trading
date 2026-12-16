@@ -88,6 +88,17 @@ impl Template {
             Template::FirstStrategy => include_str!("../../../bots/first-strategy/src/lib.rs"),
         }
     }
+
+    /// The Kani proofs its `lib.rs` declares (`#[cfg(kani)] mod proofs;`),
+    /// when it has them: `mtx bot verify` runs them.
+    fn proofs(self) -> Option<&'static str> {
+        match self {
+            Template::Starter => None,
+            Template::FirstStrategy => {
+                Some(include_str!("../../../bots/first-strategy/src/proofs.rs"))
+            }
+        }
+    }
 }
 
 pub struct Options<'a> {
@@ -313,6 +324,14 @@ fn write_strategy(
     for (file, contents) in files {
         write_file(root, &relative.join(file), contents)?;
     }
+    if let Some(proofs) = template.proofs() {
+        write_file(root, &relative.join("src/proofs.rs"), proofs)?;
+    }
+    assert_eq!(
+        template.lib().contains("mod proofs;"),
+        template.proofs().is_some(),
+        "a template's lib.rs declares its proofs exactly when it has them"
+    );
     ui::note(format!(
         "from the {} template: {}",
         template.name(),
@@ -727,6 +746,9 @@ mod tests {
         let lib =
             std::fs::read_to_string(dir.join("strategies/first-strategy/src/lib.rs")).unwrap();
         assert_eq!(lib, Template::FirstStrategy.lib());
+        let proofs =
+            std::fs::read_to_string(dir.join("strategies/first-strategy/src/proofs.rs")).unwrap();
+        assert_eq!(Some(proofs.as_str()), Template::FirstStrategy.proofs());
         assert!(!dir.join("strategies/starter").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -926,6 +948,11 @@ mod tests {
         assert!(
             manifest.contains("[workspace]"),
             "its own workspace: {manifest}"
+        );
+        // Kani's cfg is declared, so a strategy's proofs build without a warning.
+        assert!(
+            manifest.contains(r#"check-cfg = ["cfg(kani)"]"#),
+            "{manifest}"
         );
     }
 

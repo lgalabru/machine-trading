@@ -16,5 +16,10 @@ path = "src/lib.rs"
 [dependencies]
 mtx-kit = { git = "{{repo_url}}", rev = "{{kit_commit}}", default-features = false, features = ["component", "venue"] }
 
+# Kani (`cargo kani`, which `mtx bot verify` runs) sets `cfg(kani)` for the
+# strategy's proofs in src/proofs.rs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
 # Its own workspace, wherever it's created.
 [workspace]
