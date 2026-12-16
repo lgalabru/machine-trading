@@ -1,0 +1,25 @@
+# The workspace's submission plugin: how its strategies' competitive sends
+# try to land. Built as the geyser plugin a validator loads, with mtx's
+# runtime inside and this crate's inclusion policy registered beside mtx's.
+[package]
+name = "submission"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+# mtx at the commit this mtx was built against. The plugin interface must
+# be the host's: `agave-4-4` for an Agave v4.4 validator (built with the
+# toolchain its operator's guide names), `agave-4-3` for surfpool. To build
+# against a local checkout instead, add a [patch."{{repo_url}}"] section.
+[dependencies]
+mtx-geyser = { git = "{{repo_url}}", rev = "{{kit_commit}}", default-features = false, features = ["agave-4-4"] }
+mtx-core = { git = "{{repo_url}}", rev = "{{kit_commit}}" }
+mtx-runtime = { git = "{{repo_url}}", rev = "{{kit_commit}}", features = ["live"] }
+serde_json = "1"
+
+# Its own workspace, apart from the strategies' wasm builds.
+[workspace]

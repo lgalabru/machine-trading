@@ -7,7 +7,12 @@
 //!   mtx.yaml              marks the workspace
 //!   strategies/
 //!     starter/            the strategy's crate
+//!   submission/           the plugin that plans how its sends land
 //! ```
+//!
+//! `submission/` is an operator plugin with one inclusion policy
+//! (`docs/rfd/0013-inclusion-policies.md`), starting as mtx's own: the place
+//! for a workspace's own bidding, built only when its author deploys it.
 //!
 //! Inside a workspace (`mtx.yaml` in the current directory or above it), the
 //! argument is the new strategy's name and its crate goes beside the others,
@@ -51,6 +56,14 @@ const WORKSPACE_MANIFEST: &str = include_str!("../templates/workspace/mtx.yaml")
 /// A strategy's manifest, with `{{repo_url}}` and `{{kit_commit}}` to fill in.
 const STRATEGY_MANIFEST: &str = include_str!("../templates/workspace/strategy/Cargo.toml");
 const STRATEGY_GITIGNORE: &str = include_str!("../templates/workspace/strategy/gitignore");
+/// The workspace's submission plugin: its manifest, with the same
+/// placeholders as a strategy's; its source, mtx-geyser's `submission`
+/// example, so mtx's CI builds and tests what a workspace starts from.
+const SUBMISSION_DIR: &str = "submission";
+const SUBMISSION_MANIFEST: &str = include_str!("../templates/workspace/submission/Cargo.toml");
+const SUBMISSION_LIB: &str = include_str!("../../geyser/examples/submission.rs");
+const SUBMISSION_README: &str = include_str!("../templates/workspace/submission/README.md");
+const SUBMISSION_GITIGNORE: &str = include_str!("../templates/workspace/submission/gitignore");
 /// The commit a strategy's SDK is pinned to, when this mtx was built from a
 /// git checkout (see `build.rs`).
 const KIT_COMMIT: Option<&str> = option_env!("MTX_KIT_COMMIT");
@@ -196,13 +209,16 @@ pub fn create(
     } else {
         shown_strategy.clone()
     };
+    let shown_submission =
+        is_new_workspace.then(|| format!("{}/{SUBMISSION_DIR}", shown_path(&root)));
     Ok(Made {
-        next_steps: next_steps(&start_in, &shown_strategy),
+        next_steps: next_steps(&start_in, &shown_strategy, shown_submission.as_deref()),
         strategy_dir,
     })
 }
 
-/// Make a workspace with `mtx.yaml` and the template's strategy, and return
+/// Make a workspace with `mtx.yaml`, the template's strategy and the
+/// submission plugin, and return
 /// its canonical root and the strategy's directory.
 fn new_workspace(
     options: &Options<'_>,
@@ -221,6 +237,7 @@ fn new_workspace(
     write_file(&root, Path::new(workspace::MANIFEST), WORKSPACE_MANIFEST)?;
     let name = options.template.name();
     let strategy_dir = write_strategy(&root, name, options.template, kit_commit)?;
+    write_submission(&root, kit_commit)?;
     assert!(
         workspace::strategy_dir(&root).is_ok_and(|found| found == strategy_dir),
         "a new workspace resolves to the strategy it was made with"
@@ -345,6 +362,30 @@ fn write_strategy(
     Ok(strategy_dir)
 }
 
+/// Write the submission plugin into `submission/` under `root`.
+fn write_submission(root: &Path, kit_commit: &str) -> Result<()> {
+    let relative = Path::new(SUBMISSION_DIR);
+    std::fs::create_dir_all(root.join(relative).join("src"))
+        .with_context(|| root.join(relative).display().to_string())?;
+    let cargo = fill(SUBMISSION_MANIFEST, kit_commit);
+    // mtx's lockfile, as a strategy gets: the plugin builds against the
+    // versions mtx is tested with, not whatever is newest.
+    let files: [(&str, &str); 5] = [
+        ("Cargo.toml", &cargo),
+        ("Cargo.lock", bot::LOCKFILE),
+        ("src/lib.rs", SUBMISSION_LIB),
+        ("README.md", SUBMISSION_README),
+        (".gitignore", SUBMISSION_GITIGNORE),
+    ];
+    for (file, contents) in files {
+        write_file(root, &relative.join(file), contents)?;
+    }
+    ui::note(
+        "submission/ plans how the strategies' competitive sends land: mtx's policy, to change",
+    );
+    Ok(())
+}
+
 /// Write one file below `root` and say so.
 fn write_file(root: &Path, relative: &Path, contents: &str) -> Result<()> {
     let shown = format!("{}/{}", shown_path(root), relative.display());
@@ -355,18 +396,23 @@ fn write_file(root: &Path, relative: &Path, contents: &str) -> Result<()> {
 
 /// The strategy's Cargo.toml: the template with the SDK's source filled in.
 fn strategy_manifest(kit_commit: &str) -> String {
+    fill(STRATEGY_MANIFEST, kit_commit)
+}
+
+/// `template` with mtx's repository and `kit_commit` filled in.
+fn fill(template: &str, kit_commit: &str) -> String {
     assert!(
         kit_commit.len() == 40 && kit_commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "build.rs records a full commit hash: {kit_commit:?}"
     );
-    let manifest = STRATEGY_MANIFEST
+    let filled = template
         .replace("{{repo_url}}", bot::REPO_URL)
         .replace("{{kit_commit}}", kit_commit);
     assert!(
-        !manifest.contains("{{"),
-        "every placeholder in the strategy template is filled"
+        !filled.contains("{{"),
+        "every placeholder in a template is filled"
     );
-    manifest
+    filled
 }
 
 /// How to show `dir`: relative to where the command ran, when it's below it.
@@ -525,7 +571,7 @@ fn fetch_in_background(dir: &Path) {
 
 /// What to run next, aligned, for stdout: `shown` is the workspace, where
 /// the commands run, and `shown_strategy` its strategy's crate.
-pub fn next_steps(shown: &str, shown_strategy: &str) -> String {
+pub fn next_steps(shown: &str, shown_strategy: &str, shown_submission: Option<&str>) -> String {
     let rows = [
         (format!("cd {shown}"), ""),
         (
@@ -560,6 +606,12 @@ pub fn next_steps(shown: &str, shown_strategy: &str) -> String {
         ui::bold(format!("{shown_strategy}/src/lib.rs")),
         ui::dim(GUIDE_URL)
     ));
+    if let Some(submission) = shown_submission {
+        text.push_str(&format!(
+            "\n  How its sends land, to bid your way: {}",
+            ui::bold(format!("{submission}/src/lib.rs"))
+        ));
+    }
     text
 }
 
@@ -697,7 +749,23 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
-        assert_eq!(at_the_root.len(), 2, "{at_the_root:?}");
+        assert_eq!(at_the_root.len(), 3, "{at_the_root:?}");
+        let submission = dir.join("submission");
+        for file in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "src/lib.rs",
+            "README.md",
+            ".gitignore",
+        ] {
+            assert!(submission.join(file).is_file(), "no submission/{file}");
+        }
+        let manifest = std::fs::read_to_string(submission.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains(COMMIT), "{manifest}");
+        assert!(!manifest.contains("{{"), "{manifest}");
+        let plugin = std::fs::read_to_string(submission.join("src/lib.rs")).unwrap();
+        assert_eq!(plugin, SUBMISSION_LIB);
+        assert!(plugin.contains("export_plugin!") && plugin.contains("\"submission\""));
         let lib = std::fs::read_to_string(strategy.join("src/lib.rs")).unwrap();
         assert_eq!(lib, Template::Starter.lib(), "the starter by default");
         let next = made.next_steps;
@@ -705,6 +773,7 @@ mod tests {
         assert!(next.contains("mtx bot practice"), "{next}");
         assert!(next.contains("mtx studio"), "{next}");
         assert!(next.contains("/strategies/starter/src/lib.rs"), "{next}");
+        assert!(next.contains("/submission/src/lib.rs"), "{next}");
         assert!(!next.contains('\x1b'), "no color off a terminal: {next:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -857,6 +926,11 @@ mod tests {
         assert!(
             root.join("strategies/starter/Cargo.toml").is_file(),
             "the first one kept"
+        );
+        assert!(
+            !made.next_steps.contains("submission"),
+            "the workspace already has its plugin: {}",
+            made.next_steps
         );
         assert!(
             made.next_steps.contains("strategies/test2"),
