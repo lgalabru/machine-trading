@@ -29,7 +29,14 @@ fn main() {
 /// A git command's trimmed output, or `None` when git is missing or fails
 /// (a build from a source archive has no repository).
 fn git(args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git").args(args).output().ok()?;
+    // A container build (CI's, a release's) runs as root over a checkout
+    // another user owns, which git refuses as "dubious ownership" unless the
+    // directory is declared safe. This build only reads the commit.
+    let out = std::process::Command::new("git")
+        .args(["-c", "safe.directory=*"])
+        .args(args)
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }

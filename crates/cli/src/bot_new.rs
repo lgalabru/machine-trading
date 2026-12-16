@@ -118,9 +118,16 @@ pub fn run(options: Options<'_>) -> Result<String> {
     let toolchain = probe();
     let here = std::env::current_dir().context("reading the current directory")?;
     let made = if interactive {
-        create(options, &here, &mut Terminal::new(), toolchain, true)?
+        create(
+            options,
+            &here,
+            KIT_COMMIT,
+            &mut Terminal::new(),
+            toolchain,
+            true,
+        )?
     } else {
-        create(options, &here, &mut NoPrompts, toolchain, false)?
+        create(options, &here, KIT_COMMIT, &mut NoPrompts, toolchain, false)?
     };
     if interactive {
         fetch_in_background(&made.strategy_dir);
@@ -137,16 +144,18 @@ pub struct Made {
 }
 
 /// Make the strategy and report on it: in the workspace `here` is in, or
-/// else in a new workspace. Asks `prompts` only when `interactive`.
+/// else in a new workspace, its SDK pinned to `kit_commit` ([`KIT_COMMIT`]
+/// from the command line). Asks `prompts` only when `interactive`.
 pub fn create(
     options: Options<'_>,
     here: &Path,
+    kit_commit: Option<&str>,
     prompts: &mut dyn Prompts,
     toolchain: Toolchain,
     interactive: bool,
 ) -> Result<Made> {
     ui::header("mtx bot new");
-    let kit_commit = KIT_COMMIT.context(
+    let kit_commit = kit_commit.context(
         "this mtx wasn't built from a git checkout, so it has no SDK commit to pin a strategy to",
     )?;
     let workspace_root = workspace::root_of(here);
@@ -609,6 +618,8 @@ impl Prompts for NoPrompts {
 mod tests {
     use super::*;
 
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
     fn scratch() -> PathBuf {
         std::env::temp_dir().join(format!("mtx-bot-new-{}", uuid::Uuid::new_v4()))
     }
@@ -644,6 +655,7 @@ mod tests {
         let made = create(
             options(Some(&dir), true),
             &outside(),
+            Some(COMMIT),
             &mut NoPrompts,
             READY,
             false,
@@ -689,6 +701,7 @@ mod tests {
         create(
             options(Some(&dir), true),
             &outside(),
+            Some(COMMIT),
             &mut NoPrompts,
             bare,
             false,
@@ -702,7 +715,15 @@ mod tests {
         let dir = scratch();
         let mut asked = options(Some(&dir), true);
         asked.template = Template::FirstStrategy;
-        create(asked, &outside(), &mut NoPrompts, READY, false).unwrap();
+        create(
+            asked,
+            &outside(),
+            Some(COMMIT),
+            &mut NoPrompts,
+            READY,
+            false,
+        )
+        .unwrap();
         let lib =
             std::fs::read_to_string(dir.join("strategies/first-strategy/src/lib.rs")).unwrap();
         assert_eq!(lib, Template::FirstStrategy.lib());
@@ -711,10 +732,27 @@ mod tests {
     }
 
     #[test]
+    fn without_a_commit_to_pin_the_sdk_to_nothing_is_written() {
+        let dir = scratch();
+        let error = create(
+            options(Some(&dir), true),
+            &outside(),
+            None,
+            &mut NoPrompts,
+            READY,
+            false,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("no SDK commit"), "{error}");
+        assert!(!dir.exists(), "refused, but made {}", dir.display());
+    }
+
+    #[test]
     fn without_a_terminal_a_directory_is_required() {
         let error = create(
             options(None, true),
             &outside(),
+            Some(COMMIT),
             &mut NoPrompts,
             READY,
             false,
@@ -732,6 +770,7 @@ mod tests {
             create(
                 options(Some(&dir), true),
                 &outside(),
+                Some(COMMIT),
                 &mut NoPrompts,
                 READY,
                 false
@@ -752,6 +791,7 @@ mod tests {
         create(
             options(Some(&root), true),
             &outside(),
+            Some(COMMIT),
             &mut NoPrompts,
             READY,
             false,
@@ -769,6 +809,7 @@ mod tests {
         let made = create(
             options(Some(Path::new("test2")), true),
             &here,
+            Some(COMMIT),
             &mut NoPrompts,
             READY,
             false,
@@ -810,7 +851,7 @@ mod tests {
         let root = made_workspace();
         let mut asked = options(Some(Path::new("dip")), true);
         asked.template = Template::FirstStrategy;
-        create(asked, &root, &mut NoPrompts, READY, false).unwrap();
+        create(asked, &root, Some(COMMIT), &mut NoPrompts, READY, false).unwrap();
         let lib = std::fs::read_to_string(root.join("strategies/dip/src/lib.rs")).unwrap();
         assert_eq!(lib, Template::FirstStrategy.lib());
         std::fs::remove_dir_all(&root).unwrap();
@@ -820,9 +861,16 @@ mod tests {
     fn inside_a_workspace_a_taken_name_a_path_or_no_name_is_refused() {
         let root = made_workspace();
         let refused = |given: Option<&Path>| {
-            create(options(given, true), &root, &mut NoPrompts, READY, false)
-                .unwrap_err()
-                .to_string()
+            create(
+                options(given, true),
+                &root,
+                Some(COMMIT),
+                &mut NoPrompts,
+                READY,
+                false,
+            )
+            .unwrap_err()
+            .to_string()
         };
         let taken = refused(Some(Path::new("starter")));
         assert!(taken.contains("already has strategies/starter"), "{taken}");
@@ -842,13 +890,19 @@ mod tests {
     fn interactively_in_a_workspace_it_asks_a_name_and_never_to_make_a_repository() {
         let root = made_workspace();
         let mut answers = Answers { asked: vec![] };
-        create(options(None, false), &root, &mut answers, READY, true).unwrap();
+        create(
+            options(None, false),
+            &root,
+            Some(COMMIT),
+            &mut answers,
+            READY,
+            true,
+        )
+        .unwrap();
         assert_eq!(answers.asked, ["name"]);
         assert!(root.join("strategies/neo/Cargo.toml").is_file());
         std::fs::remove_dir_all(&root).unwrap();
     }
-
-    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
     /// The SDK comes by git at a pinned commit, never by a path on this
     /// machine, so a strategy builds wherever it's copied.
@@ -937,6 +991,7 @@ mod tests {
         create(
             options(Some(&dir), false),
             &outside(),
+            Some(COMMIT),
             &mut answers,
             missing,
             true,
