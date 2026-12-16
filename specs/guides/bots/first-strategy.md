@@ -69,11 +69,15 @@ mtx bot new ~/my-bot          # a strategy that watches the market and never tra
 cd ~/my-bot
 ```
 
-On a terminal, `mtx bot new` asks what to start from (the starter, or this
-guide's finished strategy), checks for `just` and the `wasm32-wasip2` target,
-and offers to install the target if it's missing. `--yes` takes the defaults
-and asks nothing. The strategy is in `src/lib.rs`. `just build` builds it into `bot.wasm`, a
-WebAssembly component: the one file the grader loads.
+`mtx bot new` makes a workspace: an `mtx.yaml` that marks it, and the
+strategy's crate in `strategies/starter`. The `mtx` commands in this guide
+run from the workspace and find the strategy there. It checks for `just` and
+the `wasm32-wasip2` target, and on a terminal offers to install the target if
+it's missing; `--yes` asks nothing. `--101` starts from this guide's finished
+strategy instead, in `strategies/first-strategy`. The strategy is in
+`strategies/starter/src/lib.rs`, called `src/lib.rs` from here on. `just
+build`, in the strategy's directory, builds it into `bot.wasm`, a WebAssembly
+component: the one file the grader loads.
 
 ## 2. A strategy that prints
 

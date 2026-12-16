@@ -1,0 +1,20 @@
+# A bot for the machine-trading bench. What the grader runs and allows:
+# https://lgalabru.github.io/machine-trading/guides/bots/writing-a-bot.html
+[package]
+name = "bot"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+# A strategy component: `just build` builds it for wasm32-wasip2 into bot.wasm.
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+# The SDK at the commit this mtx was built against. To build against a local
+# checkout instead, add a [patch."{{repo_url}}"] section naming its crates/kit.
+[dependencies]
+mtx-kit = { git = "{{repo_url}}", rev = "{{kit_commit}}", default-features = false, features = ["component", "venue"] }
+
+# Its own workspace, wherever it's created.
+[workspace]

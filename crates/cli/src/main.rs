@@ -89,6 +89,7 @@ mod verify;
 mod versions;
 #[cfg(feature = "host")]
 mod wallet;
+mod workspace;
 
 #[cfg(feature = "host")]
 /// The snapshot `scenario new` and `play` start from: the checkout's, by
@@ -244,8 +245,8 @@ enum Command {
     /// by step against the market's chart.
     #[cfg(feature = "host")]
     Studio {
-        /// The strategy, as `mtx bot new` makes it: its directory, or its
-        /// Cargo.toml.
+        /// The strategy, as `mtx bot new` makes it: its workspace, its
+        /// directory, or its Cargo.toml.
         #[arg(long, default_value = ".")]
         bot_path: PathBuf,
         /// The task its scenarios come from, as named in bench/tasks
@@ -496,36 +497,29 @@ enum Command {
 
 #[derive(Subcommand)]
 enum BotCommand {
-    /// Make a bot from a template: by default one that connects, watches the
-    /// market and never trades, so the plumbing works and the strategy is
-    /// yours. On a terminal it asks for what it isn't given and offers to
-    /// install the wasm32-wasip2 target if it's missing.
+    /// Make a workspace (mtx.yaml, and a strategy under strategies/) whose
+    /// strategy connects, watches the market and never trades, so the
+    /// plumbing works and the strategy is yours. On a terminal it asks for a
+    /// name when it isn't given one and offers to install the wasm32-wasip2
+    /// target if it's missing.
     #[cfg(feature = "host")]
     New {
-        /// Where to make it: an empty or new directory, outside this checkout.
+        /// Where to make it: an empty or new directory.
         /// Asked for on a terminal when left out.
         dir: Option<PathBuf>,
-        /// What it starts from (asked for on a terminal when left out;
-        /// otherwise the starter).
-        #[arg(long, value_enum)]
-        template: Option<bot_new::Template>,
+        /// Start from the tutorial's finished strategy, which buys a 1% dip
+        /// and sells the recovery, instead of the starter.
+        #[arg(long = "101")]
+        tutorial: bool,
         /// Take every default and ask nothing, as off a terminal.
         #[arg(long, short)]
         yes: bool,
-        /// Depend on the bot SDK by git, at the commit this mtx was built
-        /// from, instead of by path to this checkout.
-        #[arg(long)]
-        git: bool,
-        /// The machine-trading checkout to use (default: the one this mtx was
-        /// built from).
-        #[arg(long, env = "MTX_REPO")]
-        repo: Option<PathBuf>,
     },
     /// Build a bot with `just build`, then grade it on a task's practice
     /// scenarios, exactly as the verifier grades the hidden ones.
     #[cfg(feature = "host")]
     Practice {
-        /// The bot directory.
+        /// The strategy's directory, or its workspace's.
         #[arg(long, default_value = ".")]
         bot: PathBuf,
         /// The task to practise, as named in bench/tasks (default: the
@@ -554,7 +548,7 @@ enum BotCommand {
     /// printed; with --debug, step by step.
     #[cfg(feature = "host")]
     Run {
-        /// The bot directory.
+        /// The strategy's directory, or its workspace's.
         #[arg(long, default_value = ".")]
         bot: PathBuf,
         /// The task, as named in bench/tasks (default: the flash-crash task).
@@ -587,6 +581,7 @@ enum BotCommand {
     /// Check a bot directory against the bot contract's shape: a bot.wasm
     /// that is a component, built from the current source.
     Check {
+        /// The strategy's directory, or its workspace's.
         #[arg(default_value = ".")]
         dir: PathBuf,
     },
@@ -595,7 +590,7 @@ enum BotCommand {
     /// an agent's read-only explanation. `--init` writes the proofs first.
     #[cfg(feature = "host")]
     Verify {
-        /// The strategy crate.
+        /// The strategy crate, or its workspace.
         #[arg(long, default_value = ".")]
         bot: PathBuf,
         /// Scaffold the proofs (src/proofs.rs and three harnesses) instead
@@ -648,6 +643,7 @@ enum BotCommand {
     /// manifest naming its task and the mtx it was made with.
     #[cfg(feature = "host")]
     Pack {
+        /// The strategy's directory, or its workspace's.
         #[arg(default_value = ".")]
         dir: PathBuf,
         /// The task the bot is for, as named in bench/tasks (default: the
@@ -2206,17 +2202,13 @@ async fn run() -> Result<()> {
         }
         Command::Bot(command) => match command {
             #[cfg(feature = "host")]
-            BotCommand::New {
-                dir,
-                template,
-                yes,
-                git,
-                repo,
-            } => bot_new::run(bot_new::Options {
+            BotCommand::New { dir, tutorial, yes } => bot_new::run(bot_new::Options {
                 dir: dir.as_deref(),
-                template,
-                git,
-                repo: repo.as_deref(),
+                template: if tutorial {
+                    bot_new::Template::FirstStrategy
+                } else {
+                    bot_new::Template::Starter
+                },
                 yes,
             })?,
             #[cfg(feature = "host")]
@@ -2230,7 +2222,7 @@ async fn run() -> Result<()> {
                 scenarios,
             } => {
                 bot::practice(bot::Practice {
-                    dir: &bot,
+                    dir: &workspace::strategy_dir(&bot)?,
                     task: task.as_deref(),
                     scenarios: &scenarios,
                     build: !no_build,
@@ -2252,7 +2244,7 @@ async fn run() -> Result<()> {
                 repo,
             } => {
                 run::run(run::Run {
-                    dir: &bot,
+                    dir: &workspace::strategy_dir(&bot)?,
                     task: task.as_deref(),
                     scenario: scenario.as_deref(),
                     build: !no_build,
@@ -2264,6 +2256,7 @@ async fn run() -> Result<()> {
                 .await?
             }
             BotCommand::Check { dir } => {
+                let dir = workspace::strategy_dir(&dir)?;
                 let checked = bot_check::check(&dir);
                 let mut lines: Vec<String> = checked
                     .problems
@@ -2299,10 +2292,10 @@ async fn run() -> Result<()> {
                 if setup {
                     verify::setup()?
                 } else if init {
-                    verify::scaffold(&bot)?
+                    verify::scaffold(&workspace::strategy_dir(&bot)?)?
                 } else {
                     verify::run(&verify::Options {
-                        bot: &bot,
+                        bot: &workspace::strategy_dir(&bot)?,
                         harnesses: &harnesses,
                         timeout_min: timeout,
                         jobs,
@@ -2320,7 +2313,12 @@ async fn run() -> Result<()> {
                 task,
                 repo,
                 out,
-            } => bot::pack(&dir, task.as_deref(), repo.as_deref(), &out)?,
+            } => bot::pack(
+                &workspace::strategy_dir(&dir)?,
+                task.as_deref(),
+                repo.as_deref(),
+                &out,
+            )?,
         },
         #[cfg(feature = "host")]
         Command::Calibrate {

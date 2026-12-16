@@ -1,7 +1,7 @@
 # ADR 0010: Studio research loop
 
 Status: accepted · Living design
-Updated: 2026-12-09
+Updated: 2026-12-15
 
 ## Context
 
@@ -24,6 +24,9 @@ is not a Harbor sandbox. The UI and agent cannot grant live wallet authority.
 ## Workspace to result
 
 The workspace contains a bot crate, editable scenarios and prediction plans.
+Studio's workspace is the strategy's own directory: opened on the workspace
+`mtx bot new` makes, it resolves to the one strategy under `strategies/` and
+keeps scenarios, plans and runs there.
 The server validates paths and file versions, seeds examples, invokes builds or
 the configured agent and publishes session events. The browser presents editor
 state and measured market state. An agent's textual completion is not a session

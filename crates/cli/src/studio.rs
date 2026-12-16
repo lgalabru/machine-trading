@@ -124,13 +124,13 @@ pub async fn studio(options: StudioOptions<'_>) -> Result<()> {
     } else {
         given
     };
-    let dir = given
+    let dir = crate::workspace::strategy_dir(given)?
         .canonicalize()
         .with_context(|| format!("no bot at {}", options.dir.display()))?;
     if !dir.join("Cargo.toml").is_file() || !dir.join("src/lib.rs").is_file() {
         bail!(
             "{} isn't a strategy: mtx studio opens a crate with src/lib.rs, as `mtx bot new` makes. \
-             Run it from the bot's directory, or pass --bot-path",
+             Run it from the bot's workspace or directory, or pass --bot-path",
             dir.display()
         );
     }

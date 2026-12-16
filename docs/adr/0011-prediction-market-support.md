@@ -1,7 +1,7 @@
 # ADR 0011: Prediction market support
 
 Status: accepted · Living design
-Updated: 2026-12-09
+Updated: 2026-12-15
 
 ## Product and scope
 
@@ -108,7 +108,8 @@ Choose **Prediction markets**, open **Execution → Prediction**, preview
 `predictions/example.json`, then choose **Run scenario** or **Run prediction**.
 The sample buys $2 YES at 40%, then $1 NO after YES reaches 70%, and resolves NO.
 Inspect the measured holdings, redemption and mandate result. Confirm the result
-and frozen `.scenario.json` exist under `prediction-runs/`.
+and frozen `.scenario.json` exist under the strategy's `prediction-runs/`
+(`../prediction-study/strategies/starter/prediction-runs/`).
 
 Change the first `max_position` from 10 to 1 and rerun: the YES purchase must be
 refused before submission. Restore the cap and change `resolution` to `"yes"`:

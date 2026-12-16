@@ -67,7 +67,7 @@ tracing-subscriber.workspace = true
 # The host's commands only (`host`): the agent's `mtx` uses none of them
 # itself (the grader it runs has its own).
 axum = { workspace = true, optional = true }
-# `mtx bot new`'s prompts: an arrow-key menu and line editing on a terminal.
+# `mtx bot new`'s prompts: line editing and yes-or-no on a terminal.
 dialoguer = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 futures = { workspace = true, default-features = true, optional = true }

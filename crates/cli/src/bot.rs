@@ -21,7 +21,13 @@ use mtx_grader::{
 
 /// The checkout this `mtx` was built from (`just install mtx` builds in
 /// place): where the tasks' practice scenarios, the snapshots and the SDK are.
-pub(crate) const BUILT_FROM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+/// An installed `mtx` can outlive it.
+pub(crate) fn built_from() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("the cli crate is at crates/cli, two directories below the checkout's root")
+}
 pub(crate) const REPO_URL: &str = "https://github.com/lgalabru/machine-trading";
 /// The commit this `mtx` was built from, when it was built from a git
 /// checkout (see `build.rs`).
@@ -30,9 +36,6 @@ pub(crate) const STARTER_JUSTFILE: &str = include_str!("../../../bots/starter/Ju
 /// What a coding agent working on a bot is told on every turn (Claude Code
 /// and Codex both read `AGENTS.md`): every line documented, sizes from the cap.
 pub(crate) const STARTER_AGENTS: &str = include_str!("../../../bots/starter/AGENTS.md");
-/// The kit's features a strategy component builds with.
-pub(crate) const KIT_FEATURES: &str =
-    r#"default-features = false, features = ["component", "venue"]"#;
 /// The workspace's lockfile, so a new bot builds against the versions the
 /// SDK is tested with. Cargo drops the entries the bot doesn't use.
 pub(crate) const LOCKFILE: &str = include_str!("../../../Cargo.lock");
@@ -75,12 +78,19 @@ pub(crate) fn resolve_task(root: &Path, asked: Option<&str>) -> Result<String> {
 /// The checkout to read tasks and snapshots from: `--repo` or `MTX_REPO`,
 /// else the one this `mtx` was built from.
 pub(crate) fn repo(given: Option<&Path>) -> Result<PathBuf> {
-    let root = given
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from(BUILT_FROM));
-    let root = root
-        .canonicalize()
-        .with_context(|| format!("no machine-trading checkout at {}", root.display()))?;
+    let root = match given {
+        Some(given) => given
+            .canonicalize()
+            .with_context(|| format!("no machine-trading checkout at {}", given.display()))?,
+        // Nobody named this path, so say where it came from and what to do.
+        None => built_from().canonicalize().with_context(|| {
+            format!(
+                "the checkout this mtx was built from ({}) is gone, and it holds the tasks and snapshots: \
+                 pass --repo or set MTX_REPO to a machine-trading checkout, or reinstall mtx from one (`just install mtx`)",
+                built_from().display()
+            )
+        })?,
+    };
     if !root.join("bench/tasks").is_dir() {
         bail!(
             "{} is not a machine-trading checkout: pass --repo, or set MTX_REPO",
@@ -384,7 +394,7 @@ pub fn pack(
         .any(|line| line.trim_start().starts_with("mtx-kit") && line.contains("path ="))
     {
         report.push_str(
-            "\nnote: Cargo.toml depends on mtx-kit by a local path, so this archive builds only on this machine: depend on it by git (`mtx bot new --git` writes one) to build it elsewhere",
+            "\nnote: Cargo.toml depends on mtx-kit by a local path, so this archive builds only on this machine: depend on it by git, as `mtx bot new` writes, to build it elsewhere",
         );
     }
     Ok(report)
