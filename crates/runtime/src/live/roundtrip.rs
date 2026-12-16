@@ -107,6 +107,8 @@ pub struct Bundles {
     pub jito_authenticated: bool,
     /// Jito's landed tips now, for tips that aim from them.
     pub tip_floor: TipFloorSource,
+    /// The inclusion policy that plans each send ([`super::inclusion`]).
+    pub inclusion: super::inclusion::Chosen,
 }
 
 /// Jito's latest landed-tip distribution, read when a send is decided.
@@ -506,7 +508,7 @@ impl ExecutionGuard for Guard {
                 .pair
                 .exact_units_per_sol()
                 .unwrap_or(priority.config.native_price_settlement_units_max);
-            let decision = self.bundle_decision(bundles, surplus, units_per_sol)?;
+            let (decision, sent) = self.bundle_decision(bundles, surplus, units_per_sol)?;
             if decision.tip().is_some() {
                 // Before the threshold is raised: the swaps as decided.
                 admit_bundle(
@@ -527,6 +529,7 @@ impl ExecutionGuard for Guard {
                 .expect("validated roundtrip context");
             context.blockhash =
                 super::bundle::blockhash(&decision, &bundles.delivery, context.blockhash);
+            context.inclusion = Some(sent);
             // The raised minimum only tightens the route the policy admitted.
             policy.check(
                 Bounds {
@@ -580,52 +583,41 @@ pub(crate) fn leg_of(pool: &Pool, order: SwapOrder, quoted_atoms: u64) -> mtx_co
 }
 
 impl Guard {
-    /// How this candidate travels: decided on the leaders in reach now, and
+    /// How this candidate travels, as the strategy's inclusion policy
+    /// plans it on the leaders in reach now and its delivery admits it,
     /// logged so lost candidates can be counted by leader.
     fn bundle_decision(
         &self,
         bundles: &Bundles,
         surplus: Surplus,
         native_price_units_max: u64,
-    ) -> SeatResult<super::bundle::Decision> {
-        let context = (bundles.leaders)();
-        let slot = context.as_ref().map_or(0, |context| context.feed_slot);
-        let leaders = super::bundle::reachable(context.as_ref());
-        let decision = super::bundle::decide(
-            &bundles.delivery,
-            leaders,
-            slot,
-            bundles.jito_authenticated,
-            |auction| {
-                // A round trip has no rivals of its own pools on record:
-                // a rivals tip aims at its unseen share.
-                let market = mtx_core::tip::TipMarket {
-                    floor: (bundles.tip_floor)(),
-                    rival: None,
-                    compute_unit_limit: 0,
-                };
-                bundles.delivery.tip(
-                    auction,
-                    surplus.quoted_units,
-                    native_price_units_max,
-                    self.policy.profit_atoms_min,
-                    &market,
-                )
-            },
-        );
-        let tip_lamports = decision
+    ) -> SeatResult<(super::bundle::Decision, mtx_core::inclusion::Sent)> {
+        // A round trip has no rivals of its own pools on record, and its
+        // compute limit is set by simulation after: a rivals tip aims at
+        // its unseen share.
+        let market = super::bundle::market(bundles, mtx_core::tip::TipMarket::default());
+        let candidate = mtx_core::inclusion::Candidate {
+            origin: mtx_core::inclusion::Origin::RoundTrip,
+            surplus_units: surplus.quoted_units,
+            profit_units_min: self.policy.profit_atoms_min,
+            native_price_units_max,
+        };
+        let planned = super::bundle::plan(bundles, &candidate, &market);
+        let tip_lamports = planned
             .as_ref()
             .ok()
-            .and_then(super::bundle::Decision::tip)
+            .and_then(|(decision, _)| decision.tip())
             .map_or(0, |tip| tip.lamports);
-        let label = decision
-            .as_ref()
-            .map_or("refused_by_tip", |decision| decision.label());
-        tracing::info!(counter.mtx_bundle_decisions = 1_u64, decision = label,
-            feed_slot = slot, current_ingress = ?leaders[0], next_ingress = ?leaders[1],
+        let (label, refusal) = match &planned {
+            Ok((decision, _)) => (decision.label(), None),
+            Err(reason) => ("refused", Some(*reason)),
+        };
+        tracing::info!(counter.mtx_bundle_decisions = 1_u64, decision = label, refusal,
+            policy = bundles.inclusion.policy.label(), feed_slot = market.slot,
+            current_ingress = ?market.leaders[0], next_ingress = ?market.leaders[1],
             tip_lamports, quoted_surplus_units = surplus.quoted_units,
             guaranteed_surplus_units = surplus.guaranteed_units, "bundle delivery decision");
-        Ok(decision?)
+        Ok(planned?)
     }
 }
 
@@ -645,8 +637,8 @@ struct Exit {
     quoted_return_atoms: u64,
 }
 
-/// Tip `authorized` and pin it to the bundle route, leave it plain, or
-/// refuse it, as `decision` says. Returns the exit's minimum return after:
+/// Tip `authorized` and pin it to the bundle route, or leave it plain, as
+/// `decision` says. Returns the exit's minimum return after:
 /// raised by the tip's settlement cost when tipped, so the transaction (and
 /// its bundle) fails unless the trade clears its floor and the tip.
 fn apply_bundle(
@@ -658,7 +650,6 @@ fn apply_bundle(
     use super::bundle::Decision;
     assert_eq!(authorized.instructions.len(), 2, "the two swaps");
     match decision {
-        Decision::Skip => Err("no leader in reach takes bundles: not sent".into()),
         Decision::Plain => Ok(exit.return_atoms_min),
         Decision::HarmonicBundle { tip } | Decision::Priority { tip } => {
             let raised = raise_for_tip(authorized, exit, tip)?;
@@ -828,6 +819,7 @@ fn validate_plan(
     let mut authorized = plan.clone();
     let quote_started = first.started.min(second.started);
     authorized.submission_context = Some(mtx_kit::chain::tx::SubmissionContext {
+        inclusion: None,
         fee_lamports_max: None,
         priority_fee_lamports_max: None,
         quote_started,
@@ -1296,8 +1288,6 @@ mod tests {
             "no tip, no raise"
         );
         assert_eq!(plain.submission_context.unwrap().only_route, None);
-        let mut skipped = authorized.clone();
-        assert!(apply_bundle(&mut skipped, Decision::Skip, wallet, exit()).is_err());
     }
 
     fn exit() -> Exit {
@@ -1479,6 +1469,7 @@ mod tests {
             harmonic: None,
             otherwise: mtx_core::roundtrip::NonBundleLeader::Skip,
             blockhash: None,
+            inclusion: None,
         };
         use mtx_core::tip::{Auction, TipMarket};
         let price = 200_000_000;

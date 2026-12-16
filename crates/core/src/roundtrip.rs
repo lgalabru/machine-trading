@@ -82,7 +82,7 @@ const LAMPORTS_PER_SOL: u128 = 1_000_000_000;
 /// Harmonic leader, its priority fee), and what it does where no leader
 /// takes bundles. A bundle lands whole or not at all, so a race lost to
 /// another searcher costs nothing.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, try_from = "BundleDeliveryShapes")]
 pub struct BundleDelivery {
     /// Bundle for Jito leaders (and BAM ones, with a whitelisted block
@@ -106,6 +106,12 @@ pub struct BundleDelivery {
     /// nothing, so it can afford a longer life than a plain send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blockhash: Option<crate::blockhash::BlockhashLifetime>,
+    /// The inclusion policy that plans each send, by the label an operator
+    /// registered it under (`docs/rfd/0013-inclusion-policies.md`), held to
+    /// the bounds above. mtx's own ([`crate::inclusion::default_plan`])
+    /// when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inclusion: Option<String>,
 }
 
 /// The shapes a bundle delivery is read from: today's, or the single share
@@ -129,6 +135,8 @@ struct CurrentShape {
     otherwise: NonBundleLeader,
     #[serde(default)]
     blockhash: Option<crate::blockhash::BlockhashLifetime>,
+    #[serde(default)]
+    inclusion: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -164,6 +172,7 @@ impl TryFrom<BundleDeliveryShapes> for BundleDelivery {
                 harmonic: current.harmonic,
                 otherwise: current.otherwise,
                 blockhash: current.blockhash,
+                inclusion: current.inclusion,
             },
             // The same share in every auction it entered: Jito always,
             // Harmonic when asked, priority fee when asked.
@@ -182,6 +191,7 @@ impl TryFrom<BundleDeliveryShapes> for BundleDelivery {
                         SharedOtherwise::Priority => NonBundleLeader::Priority(policy),
                     },
                     blockhash: shared.blockhash,
+                    inclusion: None,
                 }
             }
         };
@@ -230,6 +240,11 @@ impl BundleDelivery {
         {
             return Err("bundle blockhash.expires_within must be 2 to 150 blocks");
         }
+        if let Some(label) = &self.inclusion
+            && (label.is_empty() || label.len() > crate::inclusion::LABEL_BYTES_MAX)
+        {
+            return Err("bundle inclusion must name a policy in 1 to 64 bytes");
+        }
         Ok(())
     }
 
@@ -273,32 +288,62 @@ impl BundleDelivery {
         if native_price_units_max == 0 {
             return Err("bundle tip requires a native price");
         }
-        let excess_units = surplus_units
-            .checked_sub(profit_units_min)
-            .ok_or("bundle tip leaves the round trip below its profit floor")?;
-        // Converting at the price ceiling buys the fewest lamports a unit can:
-        // the tip never exceeds its share at the true price.
-        let excess_lamports = u64::try_from(
-            u128::from(excess_units) * LAMPORTS_PER_SOL / u128::from(native_price_units_max),
-        )
-        .unwrap_or(u64::MAX);
+        let excess_lamports =
+            excess_lamports(surplus_units, profit_units_min, native_price_units_max)?;
         let lamports = policy.lamports(auction, excess_lamports, market)?;
-        let settlement_units = u64::try_from(
-            (u128::from(lamports) * u128::from(native_price_units_max)).div_ceil(LAMPORTS_PER_SOL),
-        )
-        .map_err(|_| "bundle tip cost overflow")?;
-        let kept = surplus_units
-            .checked_sub(settlement_units)
-            .ok_or("bundle tip exceeds the round trip's profit")?;
-        if kept < profit_units_min {
-            return Err("bundle tip leaves the round trip below its profit floor");
-        }
-        assert!(settlement_units + profit_units_min <= surplus_units);
-        Ok(Tip {
+        settle(
             lamports,
-            settlement_units,
-        })
+            surplus_units,
+            profit_units_min,
+            native_price_units_max,
+        )
     }
+}
+
+/// What a surplus of `surplus_units` holds above `profit_units_min`, in
+/// lamports at `native_price_units_max` units per SOL: converting at the
+/// price ceiling buys the fewest lamports a unit can, so a tip never
+/// exceeds its share at the true price.
+pub(crate) fn excess_lamports(
+    surplus_units: u64,
+    profit_units_min: u64,
+    native_price_units_max: u64,
+) -> Result<u64, &'static str> {
+    if native_price_units_max == 0 {
+        return Err("bundle tip requires a native price");
+    }
+    let excess_units = surplus_units
+        .checked_sub(profit_units_min)
+        .ok_or("bundle tip leaves the round trip below its profit floor")?;
+    Ok(u64::try_from(
+        u128::from(excess_units) * LAMPORTS_PER_SOL / u128::from(native_price_units_max),
+    )
+    .unwrap_or(u64::MAX))
+}
+
+/// A tip of `lamports` in settlement units at `native_price_units_max`,
+/// rounded up, refused unless the surplus keeps `profit_units_min` after.
+pub(crate) fn settle(
+    lamports: u64,
+    surplus_units: u64,
+    profit_units_min: u64,
+    native_price_units_max: u64,
+) -> Result<Tip, &'static str> {
+    let settlement_units = u64::try_from(
+        (u128::from(lamports) * u128::from(native_price_units_max)).div_ceil(LAMPORTS_PER_SOL),
+    )
+    .map_err(|_| "bundle tip cost overflow")?;
+    let kept = surplus_units
+        .checked_sub(settlement_units)
+        .ok_or("bundle tip exceeds the round trip's profit")?;
+    if kept < profit_units_min {
+        return Err("bundle tip leaves the round trip below its profit floor");
+    }
+    assert!(settlement_units + profit_units_min <= surplus_units);
+    Ok(Tip {
+        lamports,
+        settlement_units,
+    })
 }
 
 impl Policy {
@@ -590,6 +635,7 @@ mod tests {
             harmonic: None,
             otherwise: NonBundleLeader::Skip,
             blockhash: None,
+            inclusion: None,
         }
     }
 
@@ -683,7 +729,7 @@ mod tests {
         assert_eq!(shared.jito, Some(policy));
         assert_eq!(shared.harmonic, Some(policy));
         assert_eq!(shared.otherwise, NonBundleLeader::Priority(policy));
-        let round = serde_json::to_value(shared).unwrap();
+        let round = serde_json::to_value(&shared).unwrap();
         assert_eq!(
             serde_json::from_value::<BundleDelivery>(round).unwrap(),
             shared

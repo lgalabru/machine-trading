@@ -49,6 +49,7 @@ pub mod feed;
 pub mod fill;
 pub mod holding;
 pub mod inbox;
+pub mod inclusion;
 pub mod instrument;
 pub mod inventory_cycle;
 pub mod lifecycle;

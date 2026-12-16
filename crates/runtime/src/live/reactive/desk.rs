@@ -921,6 +921,8 @@ struct Decision {
     ahead_applied: u32,
     /// How it travels: plain, or a tipped bundle to the leader in reach.
     route: super::super::bundle::Decision,
+    /// The inclusion plan it was admitted on, when a policy planned it.
+    inclusion: Option<mtx_core::inclusion::Sent>,
 }
 
 impl Decision {
@@ -1417,7 +1419,7 @@ async fn decide(
         ));
     }
     let market = tip_market(config, &pools, &found, bank_slot);
-    let route = route(
+    let (route, inclusion) = route(
         config.bundles.as_ref(),
         config.policy.profit_atoms_min,
         gross,
@@ -1464,6 +1466,7 @@ async fn decide(
         applied,
         ahead_applied,
         route,
+        inclusion,
     })
 }
 
@@ -1472,55 +1475,43 @@ async fn decide(
 const LAMPORTS_PER_SOL: u64 = 1_000_000_000;
 
 /// How a cycle grossing `gross` at `cost` travels: plain without bundles,
-/// else a tipped bundle to the first leader in reach whose engine takes one,
-/// sized by the spec's share of what the cycle keeps above its floor.
+/// else as the strategy's inclusion policy plans it on what the cycle keeps
+/// above its floor, and its delivery admits.
 fn route(
     bundles: Option<&super::super::roundtrip::Bundles>,
     profit_atoms_min: u64,
     gross: u64,
     cost: u64,
     market: mtx_core::tip::TipMarket,
-) -> Result<super::super::bundle::Decision, String> {
+) -> Result<
+    (
+        super::super::bundle::Decision,
+        Option<mtx_core::inclusion::Sent>,
+    ),
+    String,
+> {
     use super::super::bundle::{self, Decision};
     let Some(bundles) = bundles else {
-        return Ok(Decision::Plain);
+        return Ok((Decision::Plain, None));
     };
-    let context = (bundles.leaders)();
-    let slot = context.as_ref().map_or(0, |context| context.feed_slot);
-    let leaders = bundle::reachable(context.as_ref());
     let surplus = gross
         .checked_sub(cost)
         .ok_or("the cycle doesn't cover its cost")?;
-    let decision = bundle::decide(
-        &bundles.delivery,
-        leaders,
-        slot,
-        bundles.jito_authenticated,
-        |auction| {
-            let market = mtx_core::tip::TipMarket {
-                floor: (bundles.tip_floor)(),
-                ..market
-            };
-            bundles.delivery.tip(
-                auction,
-                surplus,
-                LAMPORTS_PER_SOL,
-                profit_atoms_min,
-                &market,
-            )
-        },
-    )
-    .map_err(str::to_string)?;
-    if decision == Decision::Skip {
-        return Err("no leader in reach takes bundles".into());
-    }
+    let candidate = mtx_core::inclusion::Candidate {
+        origin: mtx_core::inclusion::Origin::Reactive,
+        surplus_units: surplus,
+        profit_units_min: profit_atoms_min,
+        native_price_units_max: LAMPORTS_PER_SOL,
+    };
+    let market = bundle::market(bundles, market);
+    let (decision, sent) = bundle::plan(bundles, &candidate, &market).map_err(str::to_string)?;
     if let Some(tip) = decision.tip() {
         assert!(
             tip.settlement_units + profit_atoms_min <= surplus,
             "a tip keeps the floor"
         );
     }
-    Ok(decision)
+    Ok((decision, Some(sent)))
 }
 
 /// How long a pool's rivals' bids are remembered for: about an hour of
@@ -2368,6 +2359,7 @@ fn transaction(
             simulation: Simulation::SkippedForPredictedState,
             blockhash,
             last_valid_block_height: None,
+            inclusion: decision.inclusion,
         }),
         instructions,
         compute_unit_limit,
@@ -3052,6 +3044,7 @@ mod tests {
             applied: false,
             ahead_applied: 0,
             route: crate::live::bundle::Decision::Plain,
+            inclusion: None,
         };
         let estimator = super::super::estimate::Estimator::new(url, None).expect("feature on");
         let keypair = Keypair::new();
@@ -3200,6 +3193,7 @@ mod tests {
             applied: false,
             ahead_applied: 0,
             route: crate::live::bundle::Decision::Plain,
+            inclusion: None,
         };
         let keypair = Keypair::new();
         let chain: Arc<dyn ChainClient> = Arc::new(mtx_kit::chain::mock::MockChainClient::new());
@@ -3293,11 +3287,29 @@ mod tests {
                 )),
                 otherwise,
                 blockhash: None,
+                inclusion: None,
             },
             leaders: Arc::new(move || Some(context.clone())),
             jito_authenticated: false,
             tip_floor: Arc::new(|| None),
+            inclusion: crate::live::inclusion::Policies::default()
+                .choose(None)
+                .expect("mtx's policy"),
         }
+    }
+
+    /// How a cycle travels, and that mtx's policy planned it when bundled.
+    fn decided(
+        bundles: Option<&crate::live::roundtrip::Bundles>,
+        profit_atoms_min: u64,
+        gross: u64,
+        cost: u64,
+        market: mtx_core::tip::TipMarket,
+    ) -> Result<crate::live::bundle::Decision, String> {
+        let (decision, sent) = route(bundles, profit_atoms_min, gross, cost, market)?;
+        assert_eq!(sent.is_some(), bundles.is_some());
+        assert!(sent.is_none_or(|sent| sent.policy == 0));
+        Ok(decision)
     }
 
     #[test]
@@ -3329,7 +3341,7 @@ mod tests {
             }),
             compute_unit_limit: 100_000,
         };
-        let Decision::Priority { tip } = route(Some(&native), floor, gross, cost, seen).unwrap()
+        let Decision::Priority { tip } = decided(Some(&native), floor, gross, cost, seen).unwrap()
         else {
             panic!("a priority tip")
         };
@@ -3345,7 +3357,7 @@ mod tests {
             ..seen
         };
         assert!(
-            route(Some(&native), floor, gross, cost, outbid).is_err(),
+            decided(Some(&native), floor, gross, cost, outbid).is_err(),
             "110,000 lamports to win is past 90% of the 85,000 above the floor: skipped"
         );
     }
@@ -3357,11 +3369,11 @@ mod tests {
         use crate::live::bundle::Decision;
         let (gross, cost, floor) = (1_000_000, 10_000, 50_000);
         assert_eq!(
-            route(None, floor, gross, cost, Default::default()).unwrap(),
+            decided(None, floor, gross, cost, Default::default()).unwrap(),
             Decision::Plain,
             "no bundles: plain"
         );
-        let jito = route(
+        let jito = decided(
             Some(&bundles(Client::JitoLabs, NonBundleLeader::Plain)),
             floor,
             gross,
@@ -3378,7 +3390,7 @@ mod tests {
             jito.only_route(),
             Some(mtx_core::delivery::Transport::JitoBundle)
         );
-        let harmonic = route(
+        let harmonic = decided(
             Some(&bundles(Client::HarmonicAgave, NonBundleLeader::Plain)),
             floor,
             gross,
@@ -3392,23 +3404,23 @@ mod tests {
         );
         let native = Some(&bundles(Client::Agave, NonBundleLeader::Plain));
         assert_eq!(
-            route(native, floor, gross, cost, Default::default()).unwrap(),
+            decided(native, floor, gross, cost, Default::default()).unwrap(),
             Decision::Plain,
             "otherwise plain"
         );
         let skip = Some(&bundles(Client::Agave, NonBundleLeader::Skip));
         assert!(
-            route(skip, floor, gross, cost, Default::default()).is_err(),
+            decided(skip, floor, gross, cost, Default::default()).is_err(),
             "otherwise skip: not sent"
         );
         let bam = Some(&bundles(Client::AgaveBam, NonBundleLeader::Plain));
         assert_eq!(
-            route(bam, floor, gross, cost, Default::default()).unwrap(),
+            decided(bam, floor, gross, cost, Default::default()).unwrap(),
             Decision::Plain,
             "BAM takes no bundle without a whitelisted key"
         );
         assert!(
-            route(
+            decided(
                 Some(&bundles(Client::JitoLabs, NonBundleLeader::Plain)),
                 floor,
                 cost + floor - 1,

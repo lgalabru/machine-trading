@@ -25,6 +25,7 @@ pub mod deshred;
 pub mod events;
 pub mod extensions;
 pub mod feed;
+pub mod inclusion;
 pub mod inventory_route;
 pub mod journal;
 pub mod leaders;
