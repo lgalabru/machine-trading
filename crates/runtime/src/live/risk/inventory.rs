@@ -710,6 +710,7 @@ mod cycle_tests {
             data: vec![1],
         };
         let plan = TransactionPlan {
+            inclusion: None,
             submission_context: None,
             labels: vec![],
             instructions: vec![instruction; 2],

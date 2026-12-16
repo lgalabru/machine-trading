@@ -115,11 +115,15 @@ impl Policies {
         })
     }
 
-    /// Hand `outcome` to the policy that planned its send.
+    /// Hand `outcome` to the policy that planned its send, if one did: a
+    /// strategy's own request learns from its sends' fates instead.
     pub fn observe(&self, outcome: &Outcome<'_>) {
+        let Some(index) = outcome.sent.policy else {
+            return;
+        };
         let policy = self
             .list
-            .get(usize::from(outcome.sent.policy))
+            .get(usize::from(index))
             .expect("a send names a policy of its runtime");
         policy.observe(outcome);
     }
@@ -212,7 +216,7 @@ mod tests {
         let outcome = |policy| Outcome {
             strategy: "s",
             sent: Sent {
-                policy,
+                policy: Some(policy),
                 origin: Origin::Reactive,
                 admitted: Admitted::Plain,
                 slot: 1,
@@ -225,6 +229,9 @@ mod tests {
         policies.observe(&outcome(2));
         policies.observe(&outcome(2));
         policies.observe(&outcome(0));
+        let mut requested = outcome(1);
+        requested.sent.policy = None;
+        policies.observe(&requested);
         assert_eq!(*first.landed.lock().expect("never poisoned"), 0);
         assert_eq!(*second.landed.lock().expect("never poisoned"), 2);
     }

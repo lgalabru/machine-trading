@@ -484,6 +484,41 @@ impl Tpu {
     }
 }
 
+/// The fee market a strategy that bids sees live: the priority fee the
+/// runtime samples, Jito's median landed tip, and the next leaders, as a
+/// transaction layer shows them in a graded session.
+impl crate::desk::FeeMarket for Tpu {
+    fn fee_view(&self) -> mtx_kit::FeeView {
+        let cu_prices = match &self.priority {
+            Some(prices) => prices
+                .bid()
+                .map(|price| vec![(prices.config.percentile, price)])
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let leaders = self
+            .leader_context()
+            .map(|context| {
+                context
+                    .leaders
+                    .iter()
+                    .filter(|window| window.last_slot >= context.feed_slot)
+                    .take(FEE_VIEW_LEADERS_MAX)
+                    .map(|window| window.identity.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        mtx_kit::FeeView {
+            cu_prices,
+            tip_floor: self.tip_floor().map(|floor| floor.p50),
+            leaders,
+        }
+    }
+}
+
+/// Leaders a fee view names at most: the kit's window holds four.
+const FEE_VIEW_LEADERS_MAX: usize = 4;
+
 /// What an operator brings to delivery (`docs/rfd/0006`).
 #[derive(Clone, Default)]
 pub struct DeliveryExtensions {

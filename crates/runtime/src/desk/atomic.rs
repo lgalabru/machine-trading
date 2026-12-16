@@ -203,8 +203,11 @@ fn join(
     }
     let labels: Vec<&str> = parts.iter().map(|b| b.label.as_str()).collect();
     let label = format!("atomic group {id}: {}", labels.join(" + "));
-    let plan = TransactionPlan::from_group(&InstructionGroup::new(label, instructions), limit)
+    let mut plan = TransactionPlan::from_group(&InstructionGroup::new(label, instructions), limit)
         .with_lookup_tables(&tables);
+    // What the strategy asked for, which a live host admits against its
+    // delivery; the transaction layer reads the options themselves.
+    plan.inclusion = options.and_then(|o| mtx_core::inclusion::requested(o.tip, o.cu_price, limit));
     match options.and_then(|o| o.cu_price) {
         Some(price) => plan.with_compute_unit_price(price),
         None => plan,
@@ -490,6 +493,13 @@ mod tests {
             .await
             .expect("the group builds");
         assert_eq!(seat.market(), "orca:amm:A", "the first line's seat sends");
+        // The priority fee it asked for, over the group's limit, for a live
+        // host to admit.
+        let limit = 200_000u32 + 200_000 + 150_000 + 120_000;
+        assert_eq!(
+            plan.inclusion,
+            mtx_core::inclusion::requested(None, Some(7), limit)
+        );
         assert!(seat.send_plan(&plan).await.sent);
 
         let ata = token::create_ata_idempotent_for(

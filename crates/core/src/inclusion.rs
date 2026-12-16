@@ -209,12 +209,42 @@ pub fn default_plan(delivery: &BundleDelivery, candidate: &Candidate, market: &M
     }
 }
 
+/// The plan a strategy's own transaction options ask for: a tip, which is
+/// a Jito bundle's (the only auction a strategy's route names), else a
+/// priority fee of `compute_unit_price` micro-lamports a unit over
+/// `compute_unit_limit` units, rounded up, else nothing to ask (`None`):
+/// the delivery's policy plans it.
+pub fn requested(
+    tip_lamports: Option<u64>,
+    compute_unit_price: Option<u64>,
+    compute_unit_limit: u32,
+) -> Option<Plan> {
+    if let Some(lamports) = tip_lamports {
+        return Some(Plan::Tip {
+            auction: Auction::Jito,
+            lamports,
+        });
+    }
+    let price = compute_unit_price.filter(|price| *price > 0)?;
+    let lamports =
+        (u128::from(price) * u128::from(compute_unit_limit)).div_ceil(MICRO_LAMPORTS_PER_LAMPORT);
+    Some(Plan::Tip {
+        auction: Auction::Priority,
+        lamports: u64::try_from(lamports).unwrap_or(u64::MAX),
+    })
+}
+
+/// Micro-lamports in a lamport, as a compute-unit price counts them.
+const MICRO_LAMPORTS_PER_LAMPORT: u128 = 1_000_000;
+
 /// What a send carries of the plan it was admitted on, so its outcome
 /// reaches the policy that planned it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sent {
-    /// The planning policy's place in the runtime's list.
-    pub policy: u8,
+    /// The planning policy's place in the runtime's list; `None` when the
+    /// strategy asked for the plan itself ([`requested`]), and learns from
+    /// its own sends' fates.
+    pub policy: Option<u8>,
     pub origin: Origin,
     pub admitted: Admitted,
     /// The newest slot the feed saw when it was planned.
@@ -425,6 +455,27 @@ mod tests {
             ),
             Err("not this one")
         );
+    }
+
+    #[test]
+    fn a_strategy_s_options_ask_for_a_tip_else_a_priority_fee() {
+        assert_eq!(
+            requested(Some(5_000), Some(1_000_000), 200_000),
+            Some(Plan::Tip {
+                auction: Auction::Jito,
+                lamports: 5_000
+            })
+        );
+        // 150,000 µlamports a unit over 100,001 units: 15,000.15, rounded up.
+        assert_eq!(
+            requested(None, Some(150_000), 100_001),
+            Some(Plan::Tip {
+                auction: Auction::Priority,
+                lamports: 15_001
+            })
+        );
+        assert_eq!(requested(None, Some(0), 100_000), None);
+        assert_eq!(requested(None, None, 100_000), None);
     }
 
     #[test]

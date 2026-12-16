@@ -439,6 +439,10 @@ impl ExecutionGuard for Guard {
         Ok(())
     }
 
+    fn admits_inclusion(&self) -> bool {
+        self.bundles.is_some()
+    }
+
     fn authorize(&self, plan: &TransactionPlan) -> SeatResult<TransactionPlan> {
         let inventory = self
             .risk
@@ -493,6 +497,12 @@ impl ExecutionGuard for Guard {
                 return Err("native quote exceeds fee conversion ceiling".into());
             }
         }
+        if plan.inclusion.is_some() && self.bundles.is_none() {
+            return Err(
+                "a strategy's tip or priority fee needs the pool's bundle delivery to admit it"
+                    .into(),
+            );
+        }
         if let (Some(bundles), Some(priority)) = (&self.bundles, &self.priority) {
             let surplus = |return_atoms: u64| {
                 return_atoms
@@ -508,7 +518,8 @@ impl ExecutionGuard for Guard {
                 .pair
                 .exact_units_per_sol()
                 .unwrap_or(priority.config.native_price_settlement_units_max);
-            let (decision, sent) = self.bundle_decision(bundles, surplus, units_per_sol)?;
+            let (decision, sent) =
+                self.bundle_decision(bundles, surplus, units_per_sol, plan.inclusion)?;
             if decision.tip().is_some() {
                 // Before the threshold is raised: the swaps as decided.
                 admit_bundle(
@@ -591,6 +602,7 @@ impl Guard {
         bundles: &Bundles,
         surplus: Surplus,
         native_price_units_max: u64,
+        requested: Option<mtx_core::inclusion::Plan>,
     ) -> SeatResult<(super::bundle::Decision, mtx_core::inclusion::Sent)> {
         // A round trip has no rivals of its own pools on record, and its
         // compute limit is set by simulation after: a rivals tip aims at
@@ -602,7 +614,7 @@ impl Guard {
             profit_units_min: self.policy.profit_atoms_min,
             native_price_units_max,
         };
-        let planned = super::bundle::plan(bundles, &candidate, &market);
+        let planned = super::bundle::plan(bundles, &candidate, &market, requested);
         let tip_lamports = planned
             .as_ref()
             .ok()
@@ -613,7 +625,8 @@ impl Guard {
             Err(reason) => ("refused", Some(*reason)),
         };
         tracing::info!(counter.mtx_bundle_decisions = 1_u64, decision = label, refusal,
-            policy = bundles.inclusion.policy.label(), feed_slot = market.slot,
+            policy = if requested.is_some() { "requested" } else { bundles.inclusion.policy.label() },
+            feed_slot = market.slot,
             current_ingress = ?market.leaders[0], next_ingress = ?market.leaders[1],
             tip_lamports, quoted_surplus_units = surplus.quoted_units,
             guaranteed_surplus_units = surplus.guaranteed_units, "bundle delivery decision");
@@ -957,6 +970,7 @@ mod evidence_only_tests {
     #[test]
     fn an_evidence_only_strategy_authorizes_no_order() {
         let plan = TransactionPlan {
+            inclusion: None,
             submission_context: None,
             labels: vec![],
             instructions: vec![],

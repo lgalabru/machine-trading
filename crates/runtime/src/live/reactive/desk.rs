@@ -1504,7 +1504,8 @@ fn route(
         native_price_units_max: LAMPORTS_PER_SOL,
     };
     let market = bundle::market(bundles, market);
-    let (decision, sent) = bundle::plan(bundles, &candidate, &market).map_err(str::to_string)?;
+    let (decision, sent) =
+        bundle::plan(bundles, &candidate, &market, None).map_err(str::to_string)?;
     if let Some(tip) = decision.tip() {
         assert!(
             tip.settlement_units + profit_atoms_min <= surplus,
@@ -2344,6 +2345,7 @@ fn transaction(
             .map_err(str::to_string)?;
     let now = Instant::now();
     let plan = TransactionPlan {
+        inclusion: None,
         labels: vec![format!("reactive cycle {}", route_label(decision))],
         submission_context: Some(SubmissionContext {
             fee_lamports_max: Some(
@@ -3308,7 +3310,7 @@ mod tests {
     ) -> Result<crate::live::bundle::Decision, String> {
         let (decision, sent) = route(bundles, profit_atoms_min, gross, cost, market)?;
         assert_eq!(sent.is_some(), bundles.is_some());
-        assert!(sent.is_none_or(|sent| sent.policy == 0));
+        assert!(sent.is_none_or(|sent| sent.policy == Some(0)));
         Ok(decision)
     }
 

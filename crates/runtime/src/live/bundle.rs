@@ -147,20 +147,25 @@ pub fn market(bundles: &super::roundtrip::Bundles, tip: TipMarket) -> Market {
     }
 }
 
-/// Plan `candidate`'s delivery with the strategy's inclusion policy, and
-/// admit the plan against its delivery: how it travels, and what its send
-/// carries so its fate reaches the policy. A Jito tip goes to the tip
-/// account the slot picks. Refused, with the reason, when the policy skips
-/// or the delivery refuses its plan.
+/// Plan `candidate`'s delivery, and admit the plan against its delivery:
+/// how it travels, and what its send carries so its fate reaches the
+/// policy. The plan is `requested`, the strategy's own when its sheet asked
+/// for one ([`mtx_core::inclusion::requested`]), else the delivery's
+/// inclusion policy's. A Jito tip goes to the tip account the slot picks.
+/// Refused, with the reason, when the plan skips or the delivery refuses it.
 pub fn plan(
     bundles: &super::roundtrip::Bundles,
     candidate: &Candidate,
     market: &Market,
+    requested: Option<mtx_core::inclusion::Plan>,
 ) -> Result<(Decision, Sent), &'static str> {
-    let proposed = bundles
-        .inclusion
-        .policy
-        .plan(&bundles.delivery, candidate, market);
+    let proposed = match requested {
+        Some(plan) => plan,
+        None => bundles
+            .inclusion
+            .policy
+            .plan(&bundles.delivery, candidate, market),
+    };
     let admitted = mtx_core::inclusion::admit(&bundles.delivery, candidate, market, proposed)?;
     let decision = match admitted {
         Admitted::Plain => Decision::Plain,
@@ -181,7 +186,7 @@ pub fn plan(
         } => Decision::Priority { tip },
     };
     let sent = Sent {
-        policy: bundles.inclusion.index,
+        policy: requested.is_none().then_some(bundles.inclusion.index),
         origin: candidate.origin,
         admitted,
         slot: market.slot,
@@ -350,8 +355,8 @@ mod tests {
     ) -> Result<Decision, &'static str> {
         let bundles = bundles(delivery, context, jito_authenticated);
         let market = market(&bundles, TipMarket::default());
-        let (decision, sent) = plan(&bundles, &candidate(surplus_units), &market)?;
-        assert_eq!(sent.policy, 0, "mtx's policy");
+        let (decision, sent) = plan(&bundles, &candidate(surplus_units), &market, None)?;
+        assert_eq!(sent.policy, Some(0), "mtx's policy");
         assert_eq!(
             sent.admitted.tip_lamports(),
             decision.tip().map_or(0, |tip| tip.lamports)
@@ -576,11 +581,11 @@ mod tests {
             let mut bundles = bundles(delivery, Some(jito.clone()), false);
             bundles.inclusion = policies.choose(Some("eager")).expect("registered");
             let market = market(&bundles, TipMarket::default());
-            plan(&bundles, &candidate(surplus_units), &market)
+            plan(&bundles, &candidate(surplus_units), &market, None)
         };
         let (decision, sent) = planned(bundle(NonBundleLeader::Skip), 110_000).expect("admitted");
         assert_eq!(decision.tip().map(|tip| tip.lamports), Some(80_000));
-        assert_eq!(sent.policy, 1);
+        assert_eq!(sent.policy, Some(1));
         // Past the policy's 100,000 lamports, or its share of the profit.
         let tight = BundleDelivery {
             jito: Some(mtx_core::tip::TipPolicy {
@@ -603,8 +608,38 @@ mod tests {
         bundles.inclusion = policies.choose(Some("eager")).expect("registered");
         let market = market(&bundles, TipMarket::default());
         assert_eq!(
-            plan(&bundles, &candidate(110_000), &market),
+            plan(&bundles, &candidate(110_000), &market, None),
             Err("no leader in reach runs this auction")
+        );
+    }
+
+    #[test]
+    fn a_strategy_s_own_request_replaces_the_policy_and_is_held_to_the_same_bounds() {
+        let jito = context(10, [(8, 11, Client::JitoLabs), (12, 15, Client::Agave)]);
+        let bundles = bundles(bundle(NonBundleLeader::Skip), Some(jito), false);
+        let market = market(&bundles, TipMarket::default());
+        let asked = |lamports| {
+            plan(
+                &bundles,
+                &candidate(110_000),
+                &market,
+                mtx_core::inclusion::requested(Some(lamports), None, 0),
+            )
+        };
+        let (decision, sent) = asked(70_000).expect("within bounds");
+        assert_eq!(decision.tip().map(|tip| tip.lamports), Some(70_000));
+        assert_eq!(sent.policy, None, "its own: no policy learns from it");
+        // The delivery's 100,000 lamports at most.
+        assert!(asked(100_001).is_err());
+        // A priority fee where the delivery sends nothing untipped but bundles.
+        assert_eq!(
+            plan(
+                &bundles,
+                &candidate(110_000),
+                &market,
+                mtx_core::inclusion::requested(None, Some(150_000), 100_000),
+            ),
+            Err("the delivery doesn't enter this auction")
         );
     }
 

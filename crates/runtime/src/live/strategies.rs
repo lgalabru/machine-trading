@@ -1249,8 +1249,29 @@ impl Ctx {
                 )?
                 .behind()?,
             )),
+            fee_market: self.fee_market(spec, pools_spec),
         })
         .await
+    }
+
+    /// Where a pool strategy's own tips and priority fees are admitted: its
+    /// round trips' bundle delivery, on a runtime with a TPU, unless it is
+    /// a shadow or only gathers evidence. Elsewhere its transaction options
+    /// stay unapplied, as before.
+    fn fee_market(
+        &self,
+        spec: &AddStrategy,
+        pools_spec: &mtx_core::control::PoolsSpec,
+    ) -> Option<Arc<dyn crate::desk::FeeMarket>> {
+        let evidence_only = pools_spec
+            .reactive
+            .as_ref()
+            .is_some_and(|reactive| reactive.evidence_only);
+        if spec.shadow || evidence_only || pools_spec.bundle.is_none() {
+            return None;
+        }
+        let tpu = self.tpu.clone()?;
+        Some(tpu as Arc<dyn crate::desk::FeeMarket>)
     }
 
     async fn start_bot(

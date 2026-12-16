@@ -503,6 +503,7 @@ mod tests {
             })
             .collect();
         let plan = TransactionPlan {
+            inclusion: None,
             submission_context: None,
             labels: vec![],
             instructions: quotes
