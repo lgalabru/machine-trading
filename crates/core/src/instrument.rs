@@ -270,9 +270,8 @@ fn whole(steps: Decimal, rounding: Rounding) -> Decimal {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
-
     use super::*;
+    use crate::dec;
 
     fn sol_perp() -> Instrument {
         Instrument::new(

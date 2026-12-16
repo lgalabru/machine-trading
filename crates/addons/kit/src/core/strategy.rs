@@ -367,10 +367,10 @@ pub fn net_shares(events: &[StrategyEvent]) -> Option<i128> {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
     use chrono::TimeZone;
 
     use super::*;
+    use crate::dec;
 
     fn sol() -> Asset {
         Asset::new("So11111111111111111111111111111111111111112", "SOL", 9).unwrap()

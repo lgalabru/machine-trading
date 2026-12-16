@@ -630,8 +630,10 @@ impl PhoenixTrader {
 
 #[cfg(test)]
 mod tests {
-    use mtx_addon_kit::core::{InstrumentId, VenueId};
-    use mtx_addon_kit::dec;
+    use mtx_addon_kit::{
+        core::{InstrumentId, VenueId},
+        dec,
+    };
 
     use super::*;
 

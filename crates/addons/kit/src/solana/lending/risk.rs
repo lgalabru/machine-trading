@@ -376,12 +376,11 @@ fn n(value: Decimal) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
-
     use super::{
         super::{RateCurvePoint, test_support::sol_reserve},
         *,
     };
+    use crate::dec;
 
     fn ctx(reserve: &ReserveSnapshot) -> DepositContext<'_> {
         DepositContext {

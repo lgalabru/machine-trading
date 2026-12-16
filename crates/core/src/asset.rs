@@ -138,9 +138,8 @@ impl From<&str> for AssetId {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
-
     use super::*;
+    use crate::dec;
 
     fn sol() -> Asset {
         Asset::new("So11111111111111111111111111111111111111112", "SOL", 9).unwrap()

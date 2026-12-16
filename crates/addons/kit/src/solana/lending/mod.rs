@@ -339,9 +339,8 @@ pub trait LendingProvider: Send + Sync {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use crate::dec;
-
     use super::*;
+    use crate::dec;
 
     /// A plausible SOL reserve for tests: 70% utilized, 2-point curve.
     pub fn sol_reserve() -> ReserveSnapshot {
@@ -386,9 +385,8 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
-
     use super::test_support::sol_reserve;
+    use crate::dec;
 
     #[test]
     fn borrow_curve_interpolates_and_clamps() {

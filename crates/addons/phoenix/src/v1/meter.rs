@@ -165,9 +165,9 @@ impl AccountMeter for PhoenixV1Meter {
 
 #[cfg(test)]
 mod tests {
-    use mtx_addon_kit::dec;
     use mtx_addon_kit::{
         core::{Holding, Side},
+        dec,
         solana::{
             USDC_MINT, WRAPPED_SOL_MINT,
             chain::{InnerInstruction, TransactionSummary, mock::MockChainClient},

@@ -210,16 +210,18 @@ impl ExecutionCommand for MeasuredSubmit {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
     use chrono::Utc;
     use rust_decimal::Decimal;
 
     use super::*;
-    use crate::core::{
-        instrument::InstrumentId,
-        order::{OrderId, OrderStatus, OrderType, Side, TimeInForce},
-        sim::{SimulatedExecution, SimulationConfig},
-        venue::VenueId,
+    use crate::{
+        core::{
+            instrument::InstrumentId,
+            order::{OrderId, OrderStatus, OrderType, Side, TimeInForce},
+            sim::{SimulatedExecution, SimulationConfig},
+            venue::VenueId,
+        },
+        dec,
     };
 
     fn test_order(side: Side, order_type: OrderType, price: Option<Decimal>) -> Order {

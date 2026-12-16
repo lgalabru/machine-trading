@@ -275,9 +275,8 @@ impl Order {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
-
     use super::*;
+    use crate::dec;
 
     #[test]
     fn constructors_set_type_and_time_in_force() {

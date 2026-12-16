@@ -518,9 +518,9 @@ fn read(error: impl std::fmt::Display) -> MeterError {
 
 #[cfg(test)]
 mod tests {
-    use mtx_addon_kit::dec;
     use mtx_addon_kit::{
         core::{Asset, FeeSchedule, Side},
+        dec,
         solana::chain::{InnerInstruction, TransactionSummary, mock::MockChainClient},
     };
     use phoenix_rise::{

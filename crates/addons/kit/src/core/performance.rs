@@ -182,10 +182,10 @@ pub fn compare(
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
     use chrono::TimeZone;
 
     use super::*;
+    use crate::dec;
 
     fn t0() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()

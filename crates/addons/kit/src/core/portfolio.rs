@@ -154,14 +154,16 @@ pub struct PortfolioSnapshot {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
     use chrono::Utc;
 
     use super::*;
-    use crate::core::{
-        fill::FillId,
-        order::{OrderId, Side},
-        venue::VenueId,
+    use crate::{
+        core::{
+            fill::FillId,
+            order::{OrderId, Side},
+            venue::VenueId,
+        },
+        dec,
     };
 
     fn fill(instrument: &str, side: Side, quantity: Decimal, price: Decimal) -> Fill {

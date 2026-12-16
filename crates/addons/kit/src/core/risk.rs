@@ -482,9 +482,8 @@ impl RiskLimits {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
-
     use super::*;
+    use crate::dec;
 
     fn limits() -> RiskLimits {
         RiskLimits {

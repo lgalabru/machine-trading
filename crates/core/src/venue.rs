@@ -85,9 +85,8 @@ pub struct VenueMetadata {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
-
     use super::*;
+    use crate::dec;
 
     #[test]
     fn fees_are_rates_on_notional() {

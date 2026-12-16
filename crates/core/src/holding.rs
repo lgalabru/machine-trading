@@ -117,10 +117,8 @@ impl LendingBalance {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
-
     use super::*;
-    use crate::{InstrumentId, VenueId};
+    use crate::{InstrumentId, VenueId, dec};
 
     fn usdc() -> Asset {
         Asset::new("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "USDC", 6).unwrap()

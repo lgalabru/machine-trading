@@ -216,9 +216,9 @@ impl AccountMeter for OpenBookV2Meter {
 
 #[cfg(test)]
 mod tests {
-    use mtx_addon_kit::dec;
     use mtx_addon_kit::{
         core::Side,
+        dec,
         solana::{
             USDC_MINT, WRAPPED_SOL_MINT,
             chain::{TransactionSummary, mock::MockChainClient},

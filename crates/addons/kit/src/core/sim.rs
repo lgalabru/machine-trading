@@ -320,10 +320,11 @@ impl ExecutionDriver for SimulatedExecution {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
-
     use super::*;
-    use crate::core::{order::TimeInForce, venue::VenueId};
+    use crate::{
+        core::{order::TimeInForce, venue::VenueId},
+        dec,
+    };
 
     /// Helper to build a test order with minimal boilerplate.
     fn test_order(side: Side, order_type: OrderType, price: Option<Decimal>) -> Order {

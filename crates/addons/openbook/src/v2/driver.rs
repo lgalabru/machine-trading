@@ -127,8 +127,10 @@ impl<S: TransactionSigner> ExecutionDriver for OpenBookV2Driver<S> {
 
 #[cfg(test)]
 mod tests {
-    use mtx_addon_kit::core::{Side, VenueId};
-    use mtx_addon_kit::dec;
+    use mtx_addon_kit::{
+        core::{Side, VenueId},
+        dec,
+    };
 
     use super::*;
 

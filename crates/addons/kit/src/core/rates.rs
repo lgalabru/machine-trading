@@ -92,9 +92,8 @@ pub fn format_pct(rate: Decimal, decimals: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
-
     use super::*;
+    use crate::dec;
 
     fn close(a: Decimal, b: Decimal, tol: Decimal) -> bool {
         (a - b).abs() <= tol

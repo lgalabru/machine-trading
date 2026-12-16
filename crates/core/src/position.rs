@@ -253,10 +253,8 @@ impl Position {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
-
     use super::*;
-    use crate::{fill::FillId, order::OrderId};
+    use crate::{dec, fill::FillId, order::OrderId};
 
     fn instrument() -> InstrumentId {
         InstrumentId::new("test:SOL-PERP")

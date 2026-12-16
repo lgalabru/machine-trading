@@ -176,9 +176,8 @@ fn stable_id(parts: &[&[u8]]) -> Uuid {
 
 #[cfg(test)]
 mod tests {
-    use crate::dec;
-
     use super::*;
+    use crate::dec;
 
     fn fill(instrument: &str, sequence: u128, taker: Pubkey, maker: Pubkey) -> MarketFill {
         MarketFill {

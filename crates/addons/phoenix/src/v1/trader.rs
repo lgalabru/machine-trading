@@ -317,8 +317,10 @@ impl PhoenixV1Trader {
 
 #[cfg(test)]
 mod tests {
-    use mtx_addon_kit::dec;
-    use mtx_addon_kit::solana::chain::{FireAndForgetOptions, mock::MockChainClient};
+    use mtx_addon_kit::{
+        dec,
+        solana::chain::{FireAndForgetOptions, mock::MockChainClient},
+    };
     use solana_account::Account;
     use solana_keypair::Keypair;
     use solana_signer::Signer;
