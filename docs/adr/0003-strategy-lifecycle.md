@@ -649,8 +649,30 @@ leader pair and `otherwise` rule). An operator registers up to seven more
 and a delivery names one in `inclusion`; an unknown label refuses the
 strategy at start.
 
+**A strategy's own submission.** The policy that matters most is the
+strategy's: the execution arena ranks seats that differ only in how they
+bid ([RFD 0012](../rfd/0012-execution-arena.md)), and a seat bids through
+its sheet's transaction options (a tip in a Jito bundle, a priority fee),
+which the grader's transaction layer orders by. The kit's `Submission`
+trait (`mtx_kit::submission`: `ShareOfEdge`, the default, and
+`OutbidFloor`) turns what a send stands to make into those options. Live,
+the same options are honoured for a pool strategy whose round trips have a
+bundle delivery: the desk's `FeeMarket` (the TPU's sampled priority fee,
+Jito's median landed tip and the next leaders) makes the session apply
+transaction options and shows the step the fee market; an atomic group
+carries what its options ask for in `TransactionPlan::inclusion`
+(`inclusion::requested`: a tip is a Jito bundle's, else the priority fee
+over the group's compute limit); the seat accepts a tip, a priority fee, a
+compute limit and a Jito route (`live_options`; bundle ids, retries and
+other routes are refused, not dropped); and the round-trip guard admits
+the request with `inclusion::admit` in place of the delivery's policy. A
+strategy therefore bids on mainnet as it was graded, inside the operator's
+bounds. Before 2026-12-16 a live round trip refused every option but the
+atomic id, so a seat's bidding was thrown away live.
+
 A send carries its admitted plan in `SubmissionContext::inclusion`
-(`inclusion::Sent`: the policy's index, the desk, the plan and the slot). When
+(`inclusion::Sent`: the policy's index, `None` for a strategy's own
+request, the desk, the plan and the slot). When
 the TPU's watch decides the send's fate, it hands the policy an `Outcome`:
 landed or failed and in which slot, or unknown; and, when the host reports
 executed transactions, the send's position in its block and the rivals that

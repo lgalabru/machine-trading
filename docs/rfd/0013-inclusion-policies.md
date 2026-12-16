@@ -1,6 +1,6 @@
 # RFD 0013: Inclusion policies, a pluggable step between a trade and its signature
 
-State: discussion (the trait, mtx's default and native operator policies adopted in [ADR 0003](../adr/0003-strategy-lifecycle.md#inclusion-policies))
+State: discussion (the trait, mtx's default, native operator policies and strategies' own submissions live adopted in [ADR 0003](../adr/0003-strategy-lifecycle.md#inclusion-policies))
 Authors: opus · Started: 2026-12-16
 
 ## Problem
@@ -70,16 +70,23 @@ the delivery enters, tipped as that auction's `TipPolicy` aims, else what
 
 ### Where a trader's policy lives
 
-1. **Native, in the operator's plugin build.** Registered like a route or a
+1. **In the strategy, through its sheet's transaction options.** This is
+   what lets arena seats compete on submission: each seat's component
+   already says, per send, its tip, priority fee and route, and the
+   grader's transaction layer orders by them. The kit's `Submission` trait
+   (`ShareOfEdge` by default, `OutbidFloor`) makes the approach a
+   swappable piece of a strategy. Live, a pool strategy with a bundle
+   delivery has the same options admitted against the operator's bounds
+   (`inclusion::requested`, `FeeMarket`), so a seat bids as it was graded.
+   Adopted for round trips.
+2. **Native, in the operator's plugin build.** Registered like a route or a
    sender (`Extensions::inclusion`) and chosen by label
-   (`pools.bundle.inclusion`). It runs in-process with no sandbox, so it can
-   be fast and keep its own state, and its code stays in the operator's
-   private repository. Adopted.
-2. **Wasm, as an optional export of a strategy component.** A
-   `mtx:inclusion` interface beside the decision world: sandboxed and
-   fuel-bounded, it travels with the strategy, can be held to Kani proofs
-   ("never tips more than the edge"), and runs unchanged in the benchmark and
-   the execution arena ([RFD 0012](0012-execution-arena.md)). Not built.
+   (`pools.bundle.inclusion`), for desks that aren't components (the
+   reactive desk) and for operators who need native speed or state shared
+   across strategies. Its code stays in the operator's private repository.
+   Adopted. It is per runtime, not per seat, so the arena can't rank it;
+   scaffolding one into every workspace was tried and dropped on
+   2026-12-16 for that reason.
 
 ### Phases
 
@@ -94,16 +101,18 @@ the delivery enters, tipped as that auction's `TipPolicy` aims, else what
    the candidate's pools, so a policy can learn per pool. Let a plan also set
    the compute limit, the priority fee of a plain send, and the blockhash
    lifetime, each admitted against a bound.
-3. **Portable policies.** The Wasm export, Kani rules for it, and arena
-   support: entrants that share decision logic and differ only in inclusion
-   policy, ranked against house adversaries.
+3. **Arena and proofs.** Entrants that share decision logic and differ only
+   in their `Submission`, ranked against house adversaries; Kani rules for a
+   submission ("never tips the whole edge"); live fates fed back to
+   `Submission::observe` (live sends stay `Submitted` in `now.sends` today);
+   Harmonic as a route a strategy can name.
 
 ## Open questions
 
-- **Every send, or only competitive ones?** Phase 1 plans only sends that
-  carry a bundle delivery (reactive cycles and bundled round trips), where
-  inclusion decides who wins. A component's plain intents still take
-  `tpu.priority`. Evidence: whether a strategy without a bundle delivery
+- **Every send, or only competitive ones?** Plans apply to sends that carry
+  a bundle delivery (reactive cycles and bundled round trips), where
+  inclusion decides who wins; a strategy without one still has its options
+  refused live. Evidence: whether a strategy without a bundle delivery
   loses races that a policy would have won, from its rivals trace.
 - **How should a native policy's latency be bounded?** `plan` is called on
   the desk's hot path and isn't interrupted: a slow policy delays its own
