@@ -1,10 +1,17 @@
-//! `mtx bot new`: make a bot from a template, check the toolchain it needs,
-//! and say what to do next.
+//! `mtx bot new`: make a workspace holding one strategy, check the toolchain
+//! it needs, and say what to do next.
 //!
-//! On a terminal it asks for what it wasn't given (a name, a template) and
-//! offers to fix what's missing (the `wasm32-wasip2` target). With `--yes`,
-//! or anywhere that isn't a terminal, it asks nothing: it takes the defaults,
-//! prints plain lines and says how to fix what's missing.
+//! ```text
+//! my-bot/
+//!   mtx.yaml              marks the workspace
+//!   strategies/
+//!     starter/            the strategy's crate
+//! ```
+//!
+//! On a terminal it asks for what it wasn't given (a name) and offers to fix
+//! what's missing (the `wasm32-wasip2` target). With `--yes`, or anywhere
+//! that isn't a terminal, it asks nothing: it takes the defaults, prints
+//! plain lines and says how to fix what's missing.
 
 use std::{
     path::{Path, PathBuf},
@@ -13,9 +20,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use dialoguer::{Confirm, Input, Select, console::Style, theme::ColorfulTheme};
+use dialoguer::{Confirm, Input, console::Style, theme::ColorfulTheme};
 
-use crate::{bot, ui};
+use crate::{bot, ui, workspace};
 
 /// The compilation target a bot builds for: a WebAssembly component.
 const WASM_TARGET: &str = "wasm32-wasip2";
@@ -28,22 +35,26 @@ const POLL: Duration = Duration::from_millis(100);
 const GUIDE_URL: &str =
     "https://lgalabru.github.io/machine-trading/guides/bots/first-strategy.html";
 
-/// What a new bot starts from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+/// What `mtx.yaml` holds for now: its presence is what marks the workspace,
+/// and the strategies are found on disk, so nothing here can drift from them.
+const WORKSPACE_MANIFEST: &str = "\
+# An mtx workspace. Its strategies are the crates under strategies/, one
+# directory each: `mtx bot` and `mtx studio`, run here, find them there.
+";
+
+/// What a new strategy starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Template {
-    /// Connects, watches the market and never trades (bots/starter).
+    /// Connects, watches the market and never trades (bots/starter): the
+    /// default, so the plumbing works and the strategy is the author's.
     Starter,
     /// The tutorial's strategy: buys a 1% dip, sells the recovery
-    /// (bots/first-strategy).
+    /// (bots/first-strategy). `--101` on the command line.
     FirstStrategy,
 }
 
 impl Template {
-    /// Every template, in declaration order (clap's `ValueEnum`).
-    fn all() -> &'static [Template] {
-        <Template as clap::ValueEnum>::value_variants()
-    }
-
+    /// The template's name, and its strategy's directory under `strategies/`.
     fn name(self) -> &'static str {
         match self {
             Template::Starter => "starter",
@@ -68,9 +79,11 @@ impl Template {
 
 pub struct Options<'a> {
     pub dir: Option<&'a Path>,
-    pub template: Option<Template>,
-    /// Depend on the kit by git at the commit this mtx was built from.
+    pub template: Template,
+    /// Depend on the kit by git at the commit this mtx was built from, even
+    /// when its checkout is at hand.
     pub git: bool,
+    /// The checkout to depend on the kit by path in, when one was named.
     pub repo: Option<&'a Path>,
     /// Take every default, ask nothing.
     pub yes: bool,
@@ -79,7 +92,6 @@ pub struct Options<'a> {
 /// What `new` asks the person at the terminal; tests answer for them.
 pub trait Prompts {
     fn name(&mut self) -> Result<String>;
-    fn template(&mut self) -> Result<Template>;
     fn install_target(&mut self) -> Result<bool>;
     fn git_init(&mut self) -> Result<bool>;
 }
@@ -102,15 +114,16 @@ pub fn run(options: Options<'_>) -> Result<String> {
         create(options, &mut NoPrompts, toolchain, false)?
     };
     if interactive {
-        fetch_in_background(&made.dir);
+        fetch_in_background(&made.strategy_dir);
     }
     Ok(made.next_steps)
 }
 
-/// A bot just made: where, and what to run next.
+/// A workspace just made: where, and what to run next.
 #[derive(Debug)]
 pub struct Made {
-    pub dir: PathBuf,
+    /// Its one strategy's crate, canonical, below the workspace's root.
+    pub strategy_dir: PathBuf,
     pub next_steps: String,
 }
 
@@ -127,22 +140,28 @@ pub fn create(
         None if interactive => PathBuf::from(validate_name(&prompts.name()?)?),
         None => bail!("name the bot's directory: mtx bot new <dir> (or run it in a terminal)"),
     };
-    let template = match options.template {
-        Some(template) => template,
-        None if interactive => prompts.template()?,
-        None => Template::Starter,
-    };
-    let kit = kit_dependency(options.git, options.repo)?;
+    let kit = kit_source(
+        options.git,
+        bot::repo(options.repo),
+        options.repo.is_some(),
+        bot::BUILT_COMMIT,
+    )?;
     refuse_unusable(&dir, options.repo)?;
-    let dir = write_files(&dir, template, &kit)?;
-    let shown = shown_path(&dir);
+    let dir = write_files(&dir, options.template, &kit)?;
+    let strategy_dir = dir
+        .join(workspace::STRATEGIES_DIR)
+        .join(options.template.name());
+    assert!(
+        workspace::strategy_dir(&dir).is_ok_and(|found| found == strategy_dir),
+        "a new workspace resolves to the strategy it was made with"
+    );
     check_toolchain(toolchain, prompts, interactive)?;
     if interactive && prompts.git_init()? {
         git_init(&dir);
     }
     Ok(Made {
-        next_steps: next_steps(&shown),
-        dir,
+        next_steps: next_steps(&shown_path(&dir), &shown_path(&strategy_dir)),
+        strategy_dir,
     })
 }
 
@@ -167,25 +186,65 @@ pub fn validate_name(name: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
-/// The `mtx-kit` dependency line: by git at this build's commit, or by path
-/// to the checkout.
-fn kit_dependency(git: bool, given_repo: Option<&Path>) -> Result<String> {
+/// Where a new strategy's `mtx-kit` comes from.
+#[derive(Debug, PartialEq, Eq)]
+enum KitSource {
+    /// By path, in this machine-trading checkout.
+    Checkout(PathBuf),
+    /// By git, at this commit of [`bot::REPO_URL`].
+    Commit(&'static str),
+}
+
+/// Decide where the kit comes from. `--git` pins the commit this mtx was
+/// built from. Otherwise it's the checkout: the one named (`--repo`,
+/// `MTX_REPO`), which must be there, or the one this mtx was built from,
+/// which need not be. An installed mtx outlives the directory it was built
+/// in, so without that checkout the kit is pinned by commit instead.
+fn kit_source(
+    git: bool,
+    checkout: Result<PathBuf>,
+    is_checkout_named: bool,
+    built_commit: Option<&'static str>,
+) -> Result<KitSource> {
     if git {
-        let rev = bot::BUILT_COMMIT.context(
+        return built_commit.map(KitSource::Commit).context(
             "this mtx wasn't built from a git checkout, so it can't pin the SDK by commit: leave out --git",
-        )?;
-        return Ok(format!(
-            r#"mtx-kit = {{ git = "{}", rev = "{rev}", {} }}"#,
+        );
+    }
+    let missing = match checkout {
+        Ok(root) => return Ok(KitSource::Checkout(root)),
+        Err(missing) => missing,
+    };
+    if is_checkout_named {
+        return Err(missing);
+    }
+    match built_commit {
+        Some(commit) => {
+            ui::note(format!(
+                "the checkout this mtx was built from is gone: depending on the SDK by git, at {commit}"
+            ));
+            Ok(KitSource::Commit(commit))
+        }
+        None => Err(missing.context(
+            "this mtx has no SDK to depend on: it wasn't built from a git checkout, and the directory it was built in is gone",
+        )),
+    }
+}
+
+/// The `mtx-kit` dependency line a strategy's Cargo.toml carries.
+fn kit_dependency(kit: &KitSource) -> String {
+    match kit {
+        KitSource::Checkout(root) => format!(
+            r#"mtx-kit = {{ path = "{}", {} }}"#,
+            root.join("crates/kit").display(),
+            bot::KIT_FEATURES
+        ),
+        KitSource::Commit(commit) => format!(
+            r#"mtx-kit = {{ git = "{}", rev = "{commit}", {} }}"#,
             bot::REPO_URL,
             bot::KIT_FEATURES
-        ));
+        ),
     }
-    let sdk = bot::repo(given_repo)?.join("crates/kit");
-    Ok(format!(
-        r#"mtx-kit = {{ path = "{}", {} }}"#,
-        sdk.display(),
-        bot::KIT_FEATURES
-    ))
 }
 
 /// Refuse before making anything: a directory with files in it, or one
@@ -195,8 +254,9 @@ fn refuse_unusable(dir: &Path, given_repo: Option<&Path>) -> Result<()> {
         bail!("{} exists and isn't empty", dir.display());
     }
     let absolute = std::path::absolute(dir)?;
+    // Without a checkout on this machine there's no workspace to be inside.
     if let Ok(root) = bot::repo(given_repo)
-        && (absolute.starts_with(&root) || absolute.starts_with(bot::BUILT_FROM))
+        && (absolute.starts_with(&root) || absolute.starts_with(bot::built_from()))
     {
         bail!(
             "{} is inside the machine-trading checkout, whose workspace would claim it: make the bot somewhere else",
@@ -206,22 +266,27 @@ fn refuse_unusable(dir: &Path, given_repo: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Write the bot, a line per file, and return its canonical directory.
-fn write_files(dir: &Path, template: Template, kit: &str) -> Result<PathBuf> {
-    std::fs::create_dir_all(dir.join("src")).with_context(|| dir.display().to_string())?;
+/// Write the workspace, a line per file, and return its canonical directory.
+fn write_files(dir: &Path, template: Template, kit: &KitSource) -> Result<PathBuf> {
+    let strategy = Path::new(workspace::STRATEGIES_DIR).join(template.name());
+    std::fs::create_dir_all(dir.join(&strategy).join("src"))
+        .with_context(|| dir.display().to_string())?;
     let dir = dir.canonicalize()?;
-    let cargo = cargo_toml(kit);
-    let files: [(&str, &str); 6] = [
-        ("Cargo.toml", &cargo),
-        ("Cargo.lock", bot::LOCKFILE),
-        ("src/lib.rs", template.lib()),
-        ("Justfile", bot::STARTER_JUSTFILE),
-        ("AGENTS.md", bot::STARTER_AGENTS),
-        (".gitignore", "/target\n/bot.wasm\n"),
+    let cargo = cargo_toml(&kit_dependency(kit));
+    let files: [(PathBuf, &str); 7] = [
+        (PathBuf::from(workspace::MANIFEST), WORKSPACE_MANIFEST),
+        (strategy.join("Cargo.toml"), &cargo),
+        (strategy.join("Cargo.lock"), bot::LOCKFILE),
+        (strategy.join("src/lib.rs"), template.lib()),
+        (strategy.join("Justfile"), bot::STARTER_JUSTFILE),
+        (strategy.join("AGENTS.md"), bot::STARTER_AGENTS),
+        (strategy.join(".gitignore"), "/target\n/bot.wasm\n"),
     ];
     let shown = shown_path(&dir);
     for (file, contents) in files {
-        std::fs::write(dir.join(file), contents).with_context(|| format!("{shown}/{file}"))?;
+        let path = dir.join(&file);
+        let file = file.display();
+        std::fs::write(&path, contents).with_context(|| format!("{shown}/{file}"))?;
         ui::done(format!("Created {}", ui::dim(format!("{shown}/{file}"))));
     }
     ui::note(format!(
@@ -410,8 +475,9 @@ fn fetch_in_background(dir: &Path) {
     }
 }
 
-/// What to run next, aligned, for stdout.
-pub fn next_steps(shown: &str) -> String {
+/// What to run next, aligned, for stdout: `shown` is the workspace, where
+/// the commands run, and `shown_strategy` its strategy's crate.
+pub fn next_steps(shown: &str, shown_strategy: &str) -> String {
     let rows = [
         (format!("cd {shown}"), ""),
         (
@@ -443,7 +509,7 @@ pub fn next_steps(shown: &str) -> String {
     }
     text.push_str(&format!(
         "\n  The strategy is in {}\n  First strategy, step by step: {}",
-        ui::bold(format!("{shown}/src/lib.rs")),
+        ui::bold(format!("{shown_strategy}/src/lib.rs")),
         ui::dim(GUIDE_URL)
     ));
     text
@@ -453,8 +519,8 @@ pub fn next_steps(shown: &str) -> String {
 /// `#AFFF5F`. dialoguer's `console` 0.15 has no true color.
 const ACCENT_256: u8 = 155;
 
-/// Asks at the terminal: an arrow-key menu for the template, line editing
-/// for the name, in the accent color.
+/// Asks at the terminal: line editing for the name, yes or no for the rest,
+/// in the accent color.
 struct Terminal {
     theme: ColorfulTheme,
 }
@@ -466,8 +532,6 @@ impl Terminal {
             theme: ColorfulTheme {
                 prompt_prefix: accent.apply_to("?".to_string()),
                 success_prefix: accent.apply_to("✓".to_string()),
-                active_item_prefix: accent.apply_to("›".to_string()),
-                active_item_style: accent.clone().bold(),
                 values_style: accent,
                 hint_style: Style::new().for_stderr().dim(),
                 ..ColorfulTheme::default()
@@ -486,24 +550,6 @@ impl Prompts for Terminal {
             })
             .interact_text()?;
         validate_name(&name)
-    }
-
-    fn template(&mut self) -> Result<Template> {
-        let width = Template::all()
-            .iter()
-            .map(|t| t.name().len())
-            .max()
-            .unwrap_or(0);
-        let items: Vec<String> = Template::all()
-            .iter()
-            .map(|t| format!("{:width$}  {}", t.name(), t.about()))
-            .collect();
-        let chosen = Select::with_theme(&self.theme)
-            .with_prompt("Start from")
-            .items(&items)
-            .default(0)
-            .interact()?;
-        Ok(Template::all()[chosen])
     }
 
     fn install_target(&mut self) -> Result<bool> {
@@ -531,9 +577,6 @@ impl Prompts for NoPrompts {
     fn name(&mut self) -> Result<String> {
         unreachable!("a non-interactive bot new never asks for a name")
     }
-    fn template(&mut self) -> Result<Template> {
-        unreachable!("a non-interactive bot new never asks for a template")
-    }
     fn install_target(&mut self) -> Result<bool> {
         unreachable!("a non-interactive bot new never offers an install")
     }
@@ -545,15 +588,6 @@ impl Prompts for NoPrompts {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn template_names_are_their_command_line_names() {
-        for template in Template::all() {
-            let value = clap::ValueEnum::to_possible_value(template).unwrap();
-            assert_eq!(value.get_name(), template.name());
-        }
-        assert_eq!(Template::all().len(), 2);
-    }
 
     fn scratch() -> PathBuf {
         std::env::temp_dir().join(format!("mtx-bot-new-{}", uuid::Uuid::new_v4()))
@@ -567,7 +601,7 @@ mod tests {
     fn options(dir: Option<&Path>, yes: bool) -> Options<'_> {
         Options {
             dir,
-            template: None,
+            template: Template::Starter,
             git: false,
             repo: None,
             yes,
@@ -575,11 +609,12 @@ mod tests {
     }
 
     #[test]
-    fn a_non_interactive_new_writes_every_file_and_the_next_steps() {
+    fn a_non_interactive_new_writes_a_workspace_and_the_next_steps() {
         let dir = scratch();
-        let next = create(options(Some(&dir), true), &mut NoPrompts, READY, false)
-            .unwrap()
-            .next_steps;
+        let made = create(options(Some(&dir), true), &mut NoPrompts, READY, false).unwrap();
+        assert!(dir.join("mtx.yaml").is_file(), "no mtx.yaml");
+        let strategy = dir.join("strategies/starter");
+        assert_eq!(made.strategy_dir, strategy.canonicalize().unwrap());
         for file in [
             "Cargo.toml",
             "Cargo.lock",
@@ -588,14 +623,20 @@ mod tests {
             "src/lib.rs",
             ".gitignore",
         ] {
-            assert!(dir.join(file).is_file(), "no {file}");
+            assert!(strategy.join(file).is_file(), "no {file}");
         }
-        let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+        let at_the_root: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(at_the_root.len(), 2, "{at_the_root:?}");
+        let lib = std::fs::read_to_string(strategy.join("src/lib.rs")).unwrap();
         assert_eq!(lib, Template::Starter.lib(), "the starter by default");
+        let next = made.next_steps;
         assert!(next.contains("mtx bot run --debug"), "{next}");
         assert!(next.contains("mtx bot practice"), "{next}");
         assert!(next.contains("mtx studio"), "{next}");
-        assert!(next.contains("/src/lib.rs"), "{next}");
+        assert!(next.contains("/strategies/starter/src/lib.rs"), "{next}");
         assert!(!next.contains('\x1b'), "no color off a terminal: {next:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -613,13 +654,15 @@ mod tests {
     }
 
     #[test]
-    fn a_template_is_written_as_asked() {
+    fn the_tutorial_template_is_written_under_its_own_name() {
         let dir = scratch();
         let mut asked = options(Some(&dir), true);
-        asked.template = Some(Template::FirstStrategy);
+        asked.template = Template::FirstStrategy;
         create(asked, &mut NoPrompts, READY, false).unwrap();
-        let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+        let lib =
+            std::fs::read_to_string(dir.join("strategies/first-strategy/src/lib.rs")).unwrap();
         assert_eq!(lib, Template::FirstStrategy.lib());
+        assert!(!dir.join("strategies/starter").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -647,6 +690,50 @@ mod tests {
         assert!(!inside.exists(), "refused, but made {}", inside.display());
     }
 
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn gone() -> Result<PathBuf> {
+        Err(anyhow::anyhow!("no machine-trading checkout"))
+    }
+
+    #[test]
+    fn the_kit_comes_from_the_checkout_when_there_is_one() {
+        let root = PathBuf::from("/checkout");
+        let kit = kit_source(false, Ok(root.clone()), false, Some(COMMIT)).unwrap();
+        assert_eq!(kit, KitSource::Checkout(root));
+        let line = kit_dependency(&kit);
+        assert!(line.contains(r#"path = "/checkout/crates/kit""#), "{line}");
+        assert!(!line.contains("git ="), "{line}");
+    }
+
+    /// An installed mtx whose build directory was deleted still makes a bot.
+    #[test]
+    fn the_kit_is_pinned_by_commit_when_the_build_checkout_is_gone() {
+        let kit = kit_source(false, gone(), false, Some(COMMIT)).unwrap();
+        assert_eq!(kit, KitSource::Commit(COMMIT));
+        let line = kit_dependency(&kit);
+        assert!(line.contains(&format!(r#"rev = "{COMMIT}""#)), "{line}");
+        assert!(!line.contains("path ="), "{line}");
+    }
+
+    #[test]
+    fn a_named_checkout_that_is_missing_is_an_error_not_a_fallback() {
+        assert!(kit_source(false, gone(), true, Some(COMMIT)).is_err());
+    }
+
+    #[test]
+    fn with_neither_a_checkout_nor_a_commit_there_is_no_kit() {
+        let error = kit_source(false, gone(), false, None).unwrap_err();
+        assert!(error.to_string().contains("no SDK"), "{error}");
+        assert!(kit_source(true, Ok(PathBuf::from("/checkout")), false, None).is_err());
+    }
+
+    #[test]
+    fn git_pins_the_commit_even_beside_a_checkout() {
+        let kit = kit_source(true, Ok(PathBuf::from("/checkout")), false, Some(COMMIT)).unwrap();
+        assert_eq!(kit, KitSource::Commit(COMMIT));
+    }
+
     #[test]
     fn a_name_is_lowercase_words_joined_by_hyphens() {
         assert_eq!(validate_name("neo").unwrap(), "neo");
@@ -672,7 +759,7 @@ mod tests {
         assert!(lists_target("  wasm32-wasip2  \r\n", WASM_TARGET));
     }
 
-    /// Answers like a person who takes every default but says yes to git.
+    /// Answers like a person who takes every default and declines the rest.
     struct Answers {
         asked: Vec<&'static str>,
     }
@@ -681,10 +768,6 @@ mod tests {
         fn name(&mut self) -> Result<String> {
             self.asked.push("name");
             Ok("neo".into())
-        }
-        fn template(&mut self) -> Result<Template> {
-            self.asked.push("template");
-            Ok(Template::Starter)
         }
         fn install_target(&mut self) -> Result<bool> {
             self.asked.push("install");
@@ -697,16 +780,14 @@ mod tests {
     }
 
     #[test]
-    fn interactively_it_asks_only_for_what_it_lacks() {
+    fn interactively_it_asks_only_for_what_it_lacks_and_never_for_a_template() {
         let dir = scratch();
         let mut answers = Answers { asked: vec![] };
-        let mut given = options(Some(&dir), false);
-        given.template = Some(Template::Starter);
         let missing = Toolchain {
             has_wasm_target: Some(false),
             has_just: true,
         };
-        create(given, &mut answers, missing, true).unwrap();
+        create(options(Some(&dir), false), &mut answers, missing, true).unwrap();
         assert_eq!(answers.asked, ["install", "git"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
