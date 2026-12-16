@@ -1,6 +1,6 @@
 # RFD 0012: An execution arena, where strategies trade against each other
 
-State: idea
+State: discussion · step 1 built (`mtx arena`)
 Authors: opus · Started: 2026-12-15
 
 ## Problem
@@ -209,3 +209,28 @@ thinks, so sealed simultaneous turns need no new clock. Wasm fuel is already
 metered per call (`host::FUEL_PER_CALL`), which makes deterministic arrival
 plausible. botshot's MTX notes list several seats in one world (its U10) as
 the change that would bring its multiplayer formats back onto MTX.
+
+2026-12-15: The sequencer already existed. The grader's transaction layer
+([`txlayer`](../../crates/grader/src/txlayer/mod.rs),
+[spec](../../specs/reference/tx-layer.md)) collects every send into a pool and
+a seeded builder decides each block: the leader of the slot, route latency
+and loss, blockhash expiry, a fee market calibrated on mainnet, priority per
+compute unit, and Jito bundles with their tips, ties broken by a seeded hash
+of the sender. The backrun tasks' scripted cycle and pool searchers already
+compete through it, which makes them the first house adversaries. What was
+single was the strategy: one wallet, one guard, one account, one report.
+
+Step 1 is built: [`entrants`](../../crates/grader/src/entrants.rs) and
+`mtx arena --snapshot <dir> --bots a,b,c <scenario>`. The code says
+*entrant*, since a seat already names a venue in a desk. Entrant 0 is the
+bot and keeps its `bot` sender name, so an ordinary session's report is
+unchanged; entrants 1 and on send as `bot/<n>` from wallets of their own.
+Turn order decides nothing: under the layer every send is pooled, so all
+entrants read the same chain. The same field on the same seed replays its
+report exactly (wall time aside). On the thin-pools practice scenario 1, a
+field of the reference, `min-tip` and `overbidder` check bots gave the
+overbidder every contest: it grossed about $64 and tipped 0.876 SOL
+(about $61), netting $3.20, while the other two landed nothing. Not yet:
+a scenario's `stop_out` (one entrant's close would end the session), kinds
+other than amm, process bots, ratings across matches, and house
+adversaries fitted to live rival evidence.
