@@ -104,7 +104,6 @@ mtx-addon-kit = { workspace = true, features = ["test-util"] }
 borsh.workspace = true
 # Reads the gzipped account fixtures (already in the tree, through the grader).
 flate2.workspace = true
-rust_decimal_macros.workspace = true
 solana-account.workspace = true
 solana-keypair.workspace = true
 solana-signer.workspace = true

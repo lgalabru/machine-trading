@@ -38,6 +38,7 @@
 pub mod asset;
 pub mod blockhash;
 pub mod control;
+pub mod decimal;
 pub mod delivery;
 mod error;
 pub mod events;

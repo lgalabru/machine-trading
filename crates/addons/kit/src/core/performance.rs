@@ -182,8 +182,8 @@ pub fn compare(
 
 #[cfg(test)]
 mod tests {
+    use crate::dec;
     use chrono::TimeZone;
-    use rust_decimal_macros::dec;
 
     use super::*;
 

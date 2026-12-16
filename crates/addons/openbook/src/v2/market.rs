@@ -258,7 +258,7 @@ impl OpenBookV2Market {
 
 #[cfg(test)]
 mod tests {
-    use rust_decimal_macros::dec;
+    use mtx_addon_kit::dec;
 
     use super::*;
     use crate::v2::state::testing::{book_side_bytes, market_bytes};

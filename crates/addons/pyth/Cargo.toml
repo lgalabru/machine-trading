@@ -29,7 +29,6 @@ spl-token-interface = { workspace = true, optional = true }
 
 [dev-dependencies]
 mtx-addon-kit = { workspace = true, features = ["test-util"] }
-rust_decimal_macros.workspace = true
 solana-account.workspace = true
 solana-program-pack.workspace = true
 spl-token-interface.workspace = true

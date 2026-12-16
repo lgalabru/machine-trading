@@ -66,7 +66,7 @@ pub use mtx_core::Turns;
 /// Human interaction types shared with operator sidecars.
 pub use mtx_core::inbox;
 pub use mtx_core::{
-    InstrumentKind, Mandate, Step, mandate, roundtrip,
+    InstrumentKind, Mandate, Step, dec, mandate, roundtrip,
     rust_decimal::{self, Decimal},
     turns,
 };

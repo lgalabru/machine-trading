@@ -518,6 +518,7 @@ fn read(error: impl std::fmt::Display) -> MeterError {
 
 #[cfg(test)]
 mod tests {
+    use mtx_addon_kit::dec;
     use mtx_addon_kit::{
         core::{Asset, FeeSchedule, Side},
         solana::chain::{InnerInstruction, TransactionSummary, mock::MockChainClient},
@@ -534,7 +535,6 @@ mod tests {
             SignedQuoteLots, SignedQuoteLotsPerBaseLot, Ticks,
         },
     };
-    use rust_decimal_macros::dec;
     use solana_account::Account as ChainAccount;
 
     use super::*;

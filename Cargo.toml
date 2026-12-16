@@ -99,7 +99,6 @@ reqwest = { version = "0.12", default-features = false }
 # arguments and results publish.
 rmcp = { version = "3.8", default-features = false, features = ["elicitation", "macros", "server", "transport-io"] }
 rust_decimal = { version = "1.39", features = ["maths", "serde-with-str"] }
-rust_decimal_macros = "1.39"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

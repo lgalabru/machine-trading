@@ -95,7 +95,6 @@ reqwest = { workspace = true, features = ["json", "rustls-tls"], optional = true
 [dev-dependencies]
 # Property tests for the making blocks (src/making.rs).
 proptest.workspace = true
-rust_decimal_macros.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 # Signature verification, for tests that check what was signed.
 solana-transaction = { workspace = true, features = ["verify"] }

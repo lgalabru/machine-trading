@@ -367,8 +367,8 @@ pub fn net_shares(events: &[StrategyEvent]) -> Option<i128> {
 
 #[cfg(test)]
 mod tests {
+    use crate::dec;
     use chrono::TimeZone;
-    use rust_decimal_macros::dec;
 
     use super::*;
 

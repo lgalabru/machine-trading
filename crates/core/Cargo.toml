@@ -18,4 +18,3 @@ thiserror.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
-rust_decimal_macros.workspace = true

@@ -176,7 +176,7 @@ fn stable_id(parts: &[&[u8]]) -> Uuid {
 
 #[cfg(test)]
 mod tests {
-    use rust_decimal_macros::dec;
+    use crate::dec;
 
     use super::*;
 

@@ -131,7 +131,7 @@ impl<S: TransactionSigner> ExecutionDriver for PhoenixV1Driver<S> {
 #[cfg(test)]
 mod tests {
     use mtx_addon_kit::core::{Side, VenueId};
-    use rust_decimal_macros::dec;
+    use mtx_addon_kit::dec;
 
     use super::*;
 

@@ -85,7 +85,7 @@ pub struct VenueMetadata {
 
 #[cfg(test)]
 mod tests {
-    use rust_decimal_macros::dec;
+    use crate::dec;
 
     use super::*;
 

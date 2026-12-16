@@ -154,8 +154,8 @@ pub struct PortfolioSnapshot {
 
 #[cfg(test)]
 mod tests {
+    use crate::dec;
     use chrono::Utc;
-    use rust_decimal_macros::dec;
 
     use super::*;
     use crate::core::{

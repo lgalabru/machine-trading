@@ -5361,7 +5361,6 @@ dependencies = [
  "proptest",
  "reqwest 0.12.28",
  "rust_decimal",
- "rust_decimal_macros",
  "serde",
  "serde_json",
  "solana-account 4.7.0",
@@ -5411,7 +5410,6 @@ dependencies = [
  "mtx-addon-kit",
  "mtx-addon-pyth",
  "rust_decimal",
- "rust_decimal_macros",
  "solana-account 4.7.0",
  "solana-instruction 3.5.1",
  "solana-keypair",
@@ -5451,7 +5449,6 @@ dependencies = [
  "mtx-core",
  "phoenix-rise",
  "rust_decimal",
- "rust_decimal_macros",
  "serde",
  "serde_json",
  "solana-account 4.7.0",
@@ -5518,7 +5515,6 @@ version = "0.1.0"
 dependencies = [
  "mtx-addon-kit",
  "rust_decimal",
- "rust_decimal_macros",
  "solana-account 4.7.0",
  "solana-program-pack 3.1.0",
  "solana-pubkey 4.3.0",
@@ -5931,7 +5927,6 @@ dependencies = [
  "async-trait",
  "chrono",
  "rust_decimal",
- "rust_decimal_macros",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -7801,16 +7796,6 @@ dependencies = [
  "serde",
  "serde_json",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "rust_decimal_macros"
-version = "1.40.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74a5a6f027e892c7a035c6fddb50435a1fbf5a734ffc0c2a9fed4d0221440519"
-dependencies = [
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
