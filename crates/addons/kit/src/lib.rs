@@ -29,6 +29,7 @@
 //! | `component` | [`component`] and [`export!`]: the WIT world `mtx:strategy`, for `wasm32-wasip2` |
 //! | `candle` | `candle`, `candle_nn` and `nn`: small neural networks from embedded weights, for `wasm32-wasip2` too |
 
+pub mod base58;
 pub mod core;
 pub mod decide;
 /// The strategy interface ([`decide::Strategy`]), and how the hosts drive

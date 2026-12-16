@@ -58,18 +58,13 @@ pub struct Address(pub [u8; 32]);
 impl Address {
     /// An address from its base58 text.
     pub fn from_base58(text: &str) -> Result<Address, FeedError> {
-        let mut bytes = [0u8; 32];
-        let length = bs58::decode(text)
-            .onto(&mut bytes)
-            .map_err(|_| FeedError::Undecodable)?;
-        if length != 32 {
-            return Err(FeedError::Undecodable);
-        }
-        Ok(Address(bytes))
+        crate::base58::decode_array(text)
+            .map(Address)
+            .map_err(|_| FeedError::Undecodable)
     }
 
     pub fn to_base58(&self) -> String {
-        bs58::encode(self.0).into_string()
+        crate::base58::encode(&self.0)
     }
 }
 

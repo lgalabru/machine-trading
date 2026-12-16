@@ -2602,7 +2602,7 @@ fn decode_instruction(ix: &serde_json::Value, keys: &[serde_json::Value]) -> IxR
     if program == klend::PROGRAM_ID.to_string() {
         let tag = ix["data"]
             .as_str()
-            .and_then(|d| bs58::decode(d).into_vec().ok())
+            .and_then(|d| mtx_kit::base58::decode(d).ok())
             .and_then(|d| d.get(..8).map(<[u8]>::to_vec));
         let name = NAMES
             .iter()
@@ -2907,7 +2907,7 @@ mod tests {
         let ix = klend::refresh_obligation(&Pubkey::new_unique(), &Pubkey::new_unique(), &[]);
         let json = serde_json::json!({
             "programIdIndex": 0,
-            "data": bs58::encode(&ix.data).into_string(),
+            "data": mtx_kit::base58::encode(&ix.data),
         });
         let record = decode_instruction(&json, &keys);
         assert_eq!(record.program, "kamino");

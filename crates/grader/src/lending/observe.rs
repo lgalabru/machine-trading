@@ -255,7 +255,7 @@ pub fn costs(transaction: &Value) -> Option<Costs> {
     let mut out = Costs::default();
     for ix in message["instructions"].as_array()? {
         let program = *keys.get(usize::try_from(ix["programIdIndex"].as_u64()?).ok()?)?;
-        let data = bs58::decode(ix["data"].as_str()?).into_vec().ok()?;
+        let data = mtx_kit::base58::decode(ix["data"].as_str()?).ok()?;
         let accounts: Vec<Pubkey> = ix["accounts"]
             .as_array()?
             .iter()
@@ -516,7 +516,7 @@ mod tests {
         borrow.extend(1_500_000u64.to_le_bytes());
         let mut tip = SYSTEM_TRANSFER.to_le_bytes().to_vec();
         tip.extend(10_000u64.to_le_bytes());
-        let b58 = |d: &[u8]| bs58::encode(d).into_string();
+        let b58 = |d: &[u8]| mtx_kit::base58::encode(d);
         let keys = [
             user,
             pool::COMPUTE_BUDGET,

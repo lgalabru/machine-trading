@@ -228,11 +228,7 @@ fn pending(p: wit::PendingIntent) -> Option<mtx_core::pending::Pending> {
     };
     Some(core::Pending {
         slot: p.slot,
-        signature: bs58::decode(&p.signature)
-            .into_vec()
-            .ok()?
-            .try_into()
-            .ok()?,
+        signature: crate::base58::decode_array(&p.signature).ok()?,
         instruction: p.instruction,
         intent,
     })
@@ -240,7 +236,7 @@ fn pending(p: wit::PendingIntent) -> Option<mtx_core::pending::Pending> {
 
 /// 32 bytes of base58.
 fn address(text: &str) -> Option<mtx_core::feed::Address> {
-    bs58::decode(text).into_vec().ok()?.try_into().ok()
+    crate::base58::decode_array(text).ok()
 }
 
 fn position(p: wit::Position) -> Position {
@@ -760,7 +756,7 @@ mod tests {
     use super::*;
 
     fn text(bytes: &[u8]) -> String {
-        bs58::encode(bytes).into_string()
+        crate::base58::encode(bytes)
     }
 
     fn transfer(mint: Option<String>) -> wit::PendingIntent {

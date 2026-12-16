@@ -2729,7 +2729,7 @@ fn decode_instruction(
         .to_string();
     let data = ix["data"]
         .as_str()
-        .and_then(|d| bs58::decode(d).into_vec().ok())
+        .and_then(|d| mtx_kit::base58::decode(d).ok())
         .unwrap_or_default();
     if program == COMPUTE_BUDGET {
         return IxRecord {

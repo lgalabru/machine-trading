@@ -619,7 +619,7 @@ impl WireTransaction {
             Some("base64") => base64::engine::general_purpose::STANDARD
                 .decode(wire)
                 .ok()?,
-            _ => bs58::decode(wire).into_vec().ok()?,
+            _ => mtx_kit::base58::decode(wire).ok()?,
         };
         let tx: VersionedTransaction = wincode::deserialize(&bytes).ok()?;
         let signature = tx.signatures.first()?.to_string();
@@ -695,7 +695,7 @@ pub(crate) mod tests {
     /// A legacy transaction: one signature, a compute-budget price
     /// instruction and a memo-like one.
     pub(crate) fn transaction(price: Option<u64>, seed: u8) -> Value {
-        let budget = bs58::decode(COMPUTE_BUDGET).into_vec().unwrap();
+        let budget = mtx_kit::base58::decode(COMPUTE_BUDGET).unwrap();
         let mut message = vec![1, 0, 1];
         message.push(3);
         message.extend([seed; 32]);
@@ -715,7 +715,7 @@ pub(crate) mod tests {
         wire.extend([seed.wrapping_add(100); 64]);
         wire.extend(message);
         json!({ "jsonrpc": "2.0", "id": seed, "method": "sendTransaction",
-                "params": [bs58::encode(wire).into_string()] })
+                "params": [mtx_kit::base58::encode(&wire)] })
     }
 
     #[test]
@@ -794,7 +794,7 @@ pub(crate) mod tests {
     fn a_wire_transaction_gives_its_signature_and_price() {
         let tx = WireTransaction::parse(&transaction(Some(12_345), 1)).unwrap();
         assert_eq!(tx.unit_price, 12_345);
-        assert_eq!(tx.signature, bs58::encode([101u8; 64]).into_string());
+        assert_eq!(tx.signature, mtx_kit::base58::encode(&[101u8; 64]));
         assert_eq!(
             WireTransaction::parse(&transaction(None, 2))
                 .unwrap()
@@ -845,7 +845,7 @@ pub(crate) mod tests {
         spec.latency = None;
         spec.congestion = None;
         let mut faults = state(&spec);
-        let sig = |seed: u8| bs58::encode([seed.wrapping_add(100); 64]).into_string();
+        let sig = |seed: u8| mtx_kit::base58::encode(&[seed.wrapping_add(100); 64]);
         assert_eq!(
             faults.on_send(&transaction(None, 1), 1),
             SendAction::Forward
