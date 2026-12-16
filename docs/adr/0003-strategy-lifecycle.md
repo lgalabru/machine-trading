@@ -16,7 +16,9 @@ An author creates a bot crate, implements the SDK strategy interface and builds
 its WebAssembly component. `mtx bot new` makes the crate inside a workspace:
 `mtx.yaml` at the root marks it, and each strategy is a crate under
 `strategies/`. The file carries no settings yet, so the strategies on disk are
-the only list of them. Commands that take a strategy's directory also take the
+the only list of them. Run inside a workspace (`mtx.yaml` in the current
+directory or an ancestor), `mtx bot new <name>` adds `strategies/<name>` beside
+the others instead of making a workspace. Commands that take a strategy's directory also take the
 workspace and use its one strategy; with several they refuse rather than guess
 (`crates/cli/src/workspace.rs`). Every file it writes is embedded in the
 binary: the workspace's own from `crates/cli/templates/workspace`, and the

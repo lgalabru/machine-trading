@@ -99,12 +99,16 @@ mtx bot practice --bot ~/my-bot            # just build, then mtx grade on the p
 mtx bot practice --task <name> --bot ~/my-bot   # another task in bench/tasks
 mtx bot check ~/my-bot                     # a bot.wasm that is a component, not stale
 mtx bot pack ~/my-bot -o my-bot.tar.gz     # the source and a manifest, no builds
+cd ~/my-bot && mtx bot new arb             # add strategies/arb; then name the strategy you mean
 ```
 
 - `new` makes a workspace: an `mtx.yaml` at its root, which marks it, and
   the strategy's crate in `strategies/starter`. The other `mtx bot` commands
   and `mtx studio` take either directory: given a workspace, they use the
   one strategy under `strategies/`, and refuse to guess between several.
+  Run inside a workspace (`mtx.yaml` in the current directory or above),
+  `new <name>` takes a strategy's name, not a path, and adds
+  `strategies/<name>` next to `mtx.yaml`.
   The strategy starts from `bots/starter`, a `Strategy` on `mtx-kit`'s run
   loop (`mtx_kit::run`): the same starter the task images hand to
   agents; `--101` starts from `bots/first-strategy`, the tutorial's. It
