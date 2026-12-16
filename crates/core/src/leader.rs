@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 /// Registry from Agave `version/src/client_ids.rs` at the revision below.
 /// Unknown and unreported identities never inherit another client's policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::EnumIter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Client {
     SolanaLabs,
@@ -22,6 +22,26 @@ pub enum Client {
     Raiku,
     Unknown,
 }
+
+crate::variants!(
+    Client::ALL = [
+        SolanaLabs,
+        JitoLabs,
+        Frankendancer,
+        Agave,
+        AgavePaladin,
+        Firedancer,
+        AgaveBam,
+        Sig,
+        Rakurai,
+        HarmonicFiredancer,
+        HarmonicAgave,
+        HarmonicFrankendancer,
+        FireBAM,
+        Raiku,
+        Unknown
+    ]
+);
 
 impl Client {
     /// The client's entry in Agave's registry: its id, and the name a node
@@ -55,8 +75,9 @@ impl Client {
     }
 
     fn find(matches: impl Fn((u16, &'static str)) -> bool) -> Self {
-        use strum::IntoEnumIterator;
-        Self::iter()
+        Self::ALL
+            .iter()
+            .copied()
             .find(|client| client.registry().is_some_and(&matches))
             .unwrap_or(Self::Unknown)
     }
@@ -618,10 +639,13 @@ mod tests {
         assert_eq!(Client::from_id(u16::MAX), Client::Unknown);
         assert_eq!(Client::from_reported("Unknown"), Client::Unknown);
         // Every client but Unknown has one distinct registry entry.
-        use strum::IntoEnumIterator;
-        let entries: Vec<_> = Client::iter().filter_map(Client::registry).collect();
+        let entries: Vec<_> = Client::ALL
+            .iter()
+            .copied()
+            .filter_map(Client::registry)
+            .collect();
         assert_eq!(entries.len(), names.len());
-        assert_eq!(Client::iter().count(), names.len() + 1);
+        assert_eq!(Client::ALL.len(), names.len() + 1);
         assert_eq!(Client::from_reported("Agave-next"), Client::Unknown);
         assert_eq!(Client::from_reported(""), Client::Unknown);
     }

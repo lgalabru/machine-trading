@@ -7,87 +7,82 @@ license.workspace = true
 publish = false
 
 [dependencies]
-base64 = { version = "0.22", optional = true }
+base64 = { workspace = true, optional = true }
 libc.workspace = true
-async-trait = "0.1"
-# Iterating a closed set (`EnumIter`) keeps lookups over it exhaustive.
-strum = { version = "0.28", features = ["derive"] }
+async-trait.workspace = true
 mtx-core.workspace = true
 # The kit's strategy types, which the host converts to and from the WIT
 # world's, and its venues, which the seats trade on.
-mtx-kit = { workspace = true, features = ["phoenix-v1", "openbook-v2", "orca-whirlpool", "raydium-clmm", "meteora-damm-v2", "meteora-dlmm", "pumpswap", "propamm-venue"] }
-phoenix-rise.workspace = true
+mtx-kit = { workspace = true, features = ["meteora-damm-v2", "meteora-dlmm", "openbook-v2", "orca-whirlpool", "phoenix-v1", "propamm-venue", "pumpswap", "raydium-clmm"] }
+phoenix-rise = { workspace = true, features = ["api", "sdk", "tx-builder"] }
 solana-keypair.workspace = true
 solana-pubkey = { workspace = true, features = ["curve25519"] }
 solana-rpc-client-api.workspace = true
 solana-signer.workspace = true
 solana-transaction = { workspace = true, features = ["verify"] }
 # v1 messages (SIMD-0385): their config holds the compute budget.
-solana-message = "4.6"
+solana-message.workspace = true
 # The live runtime's sends straight to the leaders' TPU, over QUIC
 # (docs/rfd/0004, step 5): Anza's client, already in the tree through
 # surfpool, with its cancellation token, slot stream and wire bytes.
-solana-tpu-client-next = { version = "=4.3.2", optional = true, features = ["agave-unstable-api", "tracing"] }
+solana-tpu-client-next = { workspace = true, optional = true }
 solana-rpc-client = { workspace = true, optional = true }
 # The reactive desk's compute estimator (live::reactive::estimate): a
 # surfnet's SVM in process, warmed from the node's RPC.
 surfpool-sdk = { workspace = true, optional = true }
-solana-account = { version = "4", optional = true }
-solana-commitment-config = { version = "3", optional = true }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"], optional = true }
-core_affinity = { version = "0.8", optional = true }
-tokio-util = { version = "0.7", optional = true }
-tokio-stream = { version = "0.1", optional = true }
-bytes = { version = "1", optional = true }
-wincode = { version = "0.6", optional = true }
+solana-account = { workspace = true, optional = true }
+solana-commitment-config = { workspace = true, optional = true }
+chrono = { workspace = true, features = ["clock", "std"], optional = true }
+tokio-util = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+wincode = { workspace = true, optional = true }
 # The live runtime's telemetry, as pay's services do it: tracing spans to
 # OTLP traces, `counter.`/`histogram.`/`gauge.` event fields to OTLP
 # metrics, JSON logs to a file (docs/rfd/0004, ops/grafana).
-tracing-subscriber = { workspace = true, optional = true, features = ["env-filter", "json"] }
-tracing-opentelemetry = { version = "0.33", optional = true }
-opentelemetry = { version = "0.32", optional = true }
-opentelemetry_sdk = { version = "0.32.1", optional = true, features = ["logs"] }
-opentelemetry-otlp = { version = "0.32", optional = true, default-features = false, features = ["http-proto", "logs", "metrics", "reqwest-blocking-client", "reqwest-rustls", "trace"] }
-opentelemetry-appender-tracing = { version = "0.32", optional = true }
-opentelemetry-semantic-conventions = { version = "0.32.1", optional = true }
+tracing-subscriber = { workspace = true, features = ["json"], optional = true }
+tracing-opentelemetry = { workspace = true, optional = true }
+opentelemetry = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, optional = true }
+opentelemetry-otlp = { workspace = true, optional = true }
+opentelemetry-appender-tracing = { workspace = true, optional = true }
 tracing.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 # Anchor's account and instruction discriminators (src/venue/kamino).
-sha2 = "0.10"
-serde_json.workspace = true
+sha2.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror.workspace = true
 # Strategies built as wasm components (docs/adr/0003-strategy-lifecycle.md).
-wasmtime = "50.0.1"
-wasmtime-wasi = "50.0.1"
+wasmtime.workspace = true
+wasmtime-wasi.workspace = true
 # Seeds the strategies' WASI randomness.
-rand = { version = "0.10.1", default-features = false, features = ["std_rng"] }
-tokio.workspace = true
+rand.workspace = true
+tokio = { workspace = true, features = ["full"] }
 
 # An exchange's public price stream (live::reference): already in the
 # tree through solana-pubsub-client, with the same TLS.
-tokio-tungstenite = { version = "0.28", optional = true, default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
-futures-util = { version = "0.3", optional = true, default-features = false, features = ["std"] }
+tokio-tungstenite = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
 # Its TLS with an explicit crypto provider: both ring and aws-lc are in the
 # tree, and rustls won't pick one for the process (nor should a plugin).
-rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = { version = "1", optional = true }
+rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Isolated files for context lifetime, size and symlink rejection tests.
-tempfile = "3"
+tempfile.workspace = true
 # Virtual time for deterministic transport timeout tests.
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["full", "test-util"] }
 # Property tests (the step's tape, live/journal.rs).
-proptest = "1"
+proptest.workspace = true
 # A chain held in memory, for the backfill's tests.
 mtx-kit = { workspace = true, features = ["test-util"] }
 # The kit's mainnet pool fixtures, gzipped base64 (src/venue/amm.rs).
-base64 = "0.22"
-flate2 = "1"
-solana-account = "4"
+base64.workspace = true
+flate2.workspace = true
+solana-account.workspace = true
 # A transfer, for the TPU's test against a validator (tests/tpu.rs).
-solana-system-interface = { version = "3", features = ["bincode"] }
+solana-system-interface = { workspace = true, features = ["bincode"] }
 
 [[test]]
 name = "tpu"
@@ -97,7 +92,7 @@ required-features = ["live"]
 # The runtime that runs strategies against a live chain
 # (docs/adr/0003-strategy-lifecycle.md): the feed, the account cache and
 # the readers over it. Off in the grader.
-live = ["dep:base64", "dep:tokio-tungstenite", "dep:futures-util", "dep:rustls", "dep:webpki-roots", "dep:chrono", "dep:core_affinity", "dep:solana-tpu-client-next", "dep:tokio-util", "dep:tokio-stream", "dep:bytes", "dep:wincode", "dep:solana-rpc-client", "dep:solana-account", "dep:solana-commitment-config", "dep:tracing-subscriber", "dep:tracing-opentelemetry", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-semantic-conventions", "dep:opentelemetry-appender-tracing"]
+live = ["dep:base64", "dep:tokio-tungstenite", "dep:futures-util", "dep:rustls", "dep:webpki-roots", "dep:chrono", "dep:solana-tpu-client-next", "dep:tokio-util", "dep:bytes", "dep:wincode", "dep:solana-rpc-client", "dep:solana-account", "dep:solana-commitment-config", "dep:tracing-subscriber", "dep:tracing-opentelemetry", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-appender-tracing"]
 # The reactive desk's compute estimator: each sent cycle simulated again in
 # a surfnet's SVM, in process (live::reactive::estimate).
 estimator = ["live", "dep:surfpool-sdk"]

@@ -1,12 +1,12 @@
-# No workspace inheritance: like mtx-kit, this crate ships inside the task
-# image at /opt/mtx/sdk, where bots build against it outside this workspace.
-# Versions match the workspace's [workspace.dependencies].
+# Ships inside the task image at /opt/mtx/sdk, where bots build against it
+# outside this repository. Its versions are the workspace's: the image's
+# workspace root carries the same [workspace.dependencies] (root Cargo.toml).
 [package]
 name = "mtx-addon-phoenix"
 description = "Phoenix for the mtx kit: a perp's units from the venue's metadata, Phoenix Eternal and v1 decoding, traders, drivers and meters, the Phoenix watches, and the process bot's plumbing (run, the trader, the environment)."
-edition = "2024"
-version = "0.1.0"
-license = "MIT"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
 
 [features]
 default = []
@@ -20,7 +20,7 @@ phoenix = [
     "phoenix-rise/events",
     "phoenix-rise/tx-builder",
     "dep:tracing-subscriber",
-    "dep:futures",
+    "dep:futures-util",
 ]
 # What a strategy reads of Phoenix without the chain: the market metadata a
 # session hands it, tick and lot conversions, account addresses, Phoenix's
@@ -61,53 +61,52 @@ chain = [
 ]
 
 [dependencies]
-mtx-addon-kit = { path = "../kit" }
-rust_decimal = { version = "1.39", features = ["serde-with-str", "maths"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-thiserror = "2"
+mtx-addon-kit.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono = { workspace = true, features = ["clock", "serde", "std"] }
+thiserror.workspace = true
 
-mtx-core = { path = "../../core", optional = true }
-mtx-addon-openbook = { path = "../openbook", optional = true }
-mtx-addon-pyth = { path = "../pyth", optional = true }
-async-trait = { version = "0.1", optional = true }
-base64 = { version = "0.22", optional = true }
-borsh = { version = "1.7", optional = true }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"], optional = true }
+mtx-core = { workspace = true, optional = true }
+mtx-addon-openbook = { workspace = true, optional = true }
+mtx-addon-pyth = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+borsh = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"], optional = true }
 # Joins the meter's Phoenix view reads (already in the workspace's lock).
-futures = { version = "0.3", default-features = false, features = ["std"], optional = true }
-tracing = { version = "0.1", optional = true }
-tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+futures-util = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
 
-solana-account = { version = "4", optional = true }
-solana-commitment-config = { version = "3", optional = true }
-solana-instruction = { version = "3.5", optional = true }
-solana-keypair = { version = "3", optional = true }
-solana-pubkey = { version = "4", features = ["curve25519"], optional = true }
-solana-rpc-client = { version = "4.3", optional = true }
-solana-rpc-client-api = { version = "4.3", optional = true }
-solana-signer = { version = "3", optional = true }
-solana-system-interface = { version = "3", features = ["wincode"], optional = true }
-solana-transaction = { version = "4.3", features = ["wincode"], optional = true }
-solana-transaction-status-client-types = { version = "4.3", optional = true }
+solana-account = { workspace = true, optional = true }
+solana-commitment-config = { workspace = true, optional = true }
+solana-instruction = { workspace = true, optional = true }
+solana-keypair = { workspace = true, optional = true }
+solana-pubkey = { workspace = true, features = ["curve25519"], optional = true }
+solana-rpc-client = { workspace = true, optional = true }
+solana-rpc-client-api = { workspace = true, optional = true }
+solana-signer = { workspace = true, optional = true }
+solana-system-interface = { workspace = true, features = ["wincode"], optional = true }
+solana-transaction = { workspace = true, optional = true }
+solana-transaction-status-client-types = { workspace = true, optional = true }
 
-phoenix-rise = { version = "=0.10.2", default-features = false, features = ["serde"], optional = true }
+phoenix-rise = { workspace = true, optional = true }
 # Already in the tree through phoenix-rise: aligns an account's bytes for its decoder.
-bytemuck = { version = "1", optional = true }
+bytemuck = { workspace = true, optional = true }
 
 [dev-dependencies]
-mtx-addon-openbook = { path = "../openbook", features = ["test-util"] }
-mtx-addon-pyth = { path = "../pyth", features = ["test-util"] }
-mtx-addon-kit = { path = "../kit", features = ["test-util"] }
+mtx-addon-openbook = { workspace = true, features = ["test-util"] }
+mtx-addon-pyth = { workspace = true, features = ["test-util"] }
+mtx-addon-kit = { workspace = true, features = ["test-util"] }
 # Encodes Phoenix's market events, for tests that decode them.
-borsh = "1.7"
+borsh.workspace = true
 # Reads the gzipped account fixtures (already in the tree, through the grader).
-flate2 = "1"
-rust_decimal_macros = "1.39"
-solana-account = "4"
-solana-keypair = "3"
-solana-signer = "3"
+flate2.workspace = true
+solana-account.workspace = true
+solana-keypair.workspace = true
+solana-signer.workspace = true
 # Signature verification, for tests that check what was signed.
-solana-transaction = { version = "4.3", features = ["wincode", "verify"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+solana-transaction = { workspace = true, features = ["verify"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

@@ -156,7 +156,7 @@ fn depth(levels: &[PriceLevel]) -> Option<Decimal> {
 
 #[cfg(test)]
 mod tests {
-    use rust_decimal_macros::dec;
+    use crate::dec;
 
     use super::*;
 

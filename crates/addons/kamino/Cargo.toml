@@ -1,12 +1,12 @@
-# No workspace inheritance: like mtx-kit, this crate ships inside the task
-# image at /opt/mtx/sdk, where bots build against it outside this workspace.
-# Versions match the workspace's [workspace.dependencies].
+# Ships inside the task image at /opt/mtx/sdk, where bots build against it
+# outside this repository. Its versions are the workspace's: the image's
+# workspace root carries the same [workspace.dependencies] (root Cargo.toml).
 [package]
 name = "mtx-addon-kamino"
 description = "Kamino Lend for the mtx kit: watches of a reserve, its lending market, the market's obligations and Scope's prices. Builds for wasm32-wasip2."
-edition = "2024"
-version = "0.1.0"
-license = "MIT"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
 
 [dependencies]
-mtx-addon-kit = { path = "../kit" }
+mtx-addon-kit.workspace = true

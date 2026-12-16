@@ -34,8 +34,8 @@ crate-type = ["cdylib"]
 required-features = ["operator-example"]
 
 [dependencies]
-agave-geyser-plugin-interface = { version = "=4.3.2", default-features = false, optional = true }
-agave-geyser-plugin-interface-5 = { package = "agave-geyser-plugin-interface", version = "=5.0.0", default-features = false, optional = true }
+agave-geyser-plugin-interface = { workspace = true, optional = true }
+agave-geyser-plugin-interface-5 = { workspace = true, optional = true }
 mtx-core.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 mtx-runtime = { workspace = true, features = ["live"] }

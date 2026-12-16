@@ -607,12 +607,10 @@ pub(crate) fn summarize(
                         what: "inner instruction",
                         detail: format!("program index {} out of range", ix.program_id_index),
                     })?;
-            let data = bs58::decode(&ix.data)
-                .into_vec()
-                .map_err(|e| ChainError::Decode {
-                    what: "inner instruction",
-                    detail: e.to_string(),
-                })?;
+            let data = crate::base58::decode(&ix.data).map_err(|e| ChainError::Decode {
+                what: "inner instruction",
+                detail: e.to_string(),
+            })?;
             inner_instructions.push(InnerInstruction {
                 outer: group.index,
                 program,

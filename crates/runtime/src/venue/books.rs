@@ -53,11 +53,13 @@ pub const VENUES: [&str; 2] = ["phoenix", "openbook"];
 
 /// The book venues a spot session can trade on. Every lookup iterates or
 /// matches all of them, so a new book can't be missed by one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Book {
     Phoenix,
     OpenBook,
 }
+
+mtx_core::variants!(Book::ALL = [Phoenix, OpenBook]);
 
 impl Book {
     /// The venue name profiles and market references use.
@@ -70,8 +72,9 @@ impl Book {
 
     /// The book `venue` names, or an error listing the books there are.
     pub fn parse(venue: &str) -> Result<Self> {
-        use strum::IntoEnumIterator;
-        Self::iter()
+        Self::ALL
+            .iter()
+            .copied()
             .find(|book| book.name() == venue)
             .ok_or_else(|| not_a_book(venue))
     }
@@ -816,11 +819,16 @@ fn not_a_book(venue: &str) -> Error {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn every_book_in_declaration_order() {
+        let every: Vec<super::Book> = super::Book::ALL.to_vec();
+        assert_eq!(every, [super::Book::Phoenix, super::Book::OpenBook]);
+    }
+
+    #[test]
     fn book_venues_are_the_books() {
-        use strum::IntoEnumIterator;
-        let names: Vec<_> = Book::iter().map(Book::name).collect();
+        let names: Vec<_> = Book::ALL.iter().copied().map(Book::name).collect();
         assert_eq!(names, VENUES);
-        for book in Book::iter() {
+        for book in Book::ALL.iter().copied() {
             assert_eq!(Book::parse(book.name()).unwrap(), book);
         }
         assert!(Book::parse("unknown").is_err());

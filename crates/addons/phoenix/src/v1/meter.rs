@@ -165,6 +165,7 @@ impl AccountMeter for PhoenixV1Meter {
 
 #[cfg(test)]
 mod tests {
+    use mtx_addon_kit::dec;
     use mtx_addon_kit::{
         core::{Holding, Side},
         solana::{
@@ -173,7 +174,6 @@ mod tests {
         },
     };
     use mtx_addon_pyth::spot::testing::{sol_usd, token_account};
-    use rust_decimal_macros::dec;
     use solana_account::Account;
 
     use super::*;

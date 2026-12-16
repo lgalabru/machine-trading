@@ -92,7 +92,7 @@ pub fn format_pct(rate: Decimal, decimals: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use rust_decimal_macros::dec;
+    use crate::dec;
 
     use super::*;
 

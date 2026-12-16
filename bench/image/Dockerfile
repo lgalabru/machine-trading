@@ -131,8 +131,16 @@ COPY bench/image/time-left /usr/local/bin/time-left
 COPY snapshots/ /opt/mtx/snapshots/
 
 # The SDK, with the repository's lockfile so bots build against the versions
-# the grader was tested with.
-COPY bench/image/sdk-workspace.toml /opt/mtx/sdk/Cargo.toml
+# the grader was tested with. Its workspace root is sdk-workspace.toml's
+# members and the repository's own [workspace.package] and
+# [workspace.dependencies], which the SDK's crates inherit from: the root
+# Cargo.toml keeps those two tables last, and the build stops if they moved.
+COPY bench/image/sdk-workspace.toml Cargo.toml /tmp/sdk-workspace/
+RUN mkdir -p /opt/mtx/sdk \
+    && grep -q '^\[workspace\.package\]$' /tmp/sdk-workspace/Cargo.toml \
+    && { cat /tmp/sdk-workspace/sdk-workspace.toml; \
+         sed -n '/^\[workspace\.package\]$/,$p' /tmp/sdk-workspace/Cargo.toml; } > /opt/mtx/sdk/Cargo.toml \
+    && rm -r /tmp/sdk-workspace
 COPY Cargo.lock /opt/mtx/sdk/Cargo.lock
 COPY crates/core /opt/mtx/sdk/crates/core
 COPY crates/kit /opt/mtx/sdk/crates/kit

@@ -26,6 +26,7 @@ use std::{
 
 use async_trait::async_trait;
 use base64::Engine;
+use futures_util::{Stream, StreamExt};
 use mtx_core::{
     delivery::{Trace, Transport},
     feed::SlotStatus,
@@ -44,7 +45,6 @@ use solana_tpu_client_next::{
 };
 use solana_transaction::{Hash, Signature, versioned::VersionedTransaction};
 use tokio::sync::mpsc;
-use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -222,6 +222,26 @@ pub fn slot_events() -> (SlotEvents, mpsc::Receiver<SlotEvent>) {
     (SlotEvents(sender), receiver)
 }
 
+/// The slot events as the stream the leader tracker reads, each one also
+/// raising `newest` to its slot: the newest slot a send is aimed after. The
+/// stream ends once every [`SlotEvents`] handle is dropped and the events
+/// already offered have been read.
+fn observed_slots(
+    slots: mpsc::Receiver<SlotEvent>,
+    newest: Arc<AtomicU64>,
+) -> impl Stream<Item = SlotEvent> + Send + Unpin + 'static {
+    let mut slots = slots;
+    // A receiver polled as a stream: `poll_recv` is ready with `None` once
+    // the channel is closed and empty, which is the stream's end.
+    futures_util::stream::poll_fn(move |context| slots.poll_recv(context)).map(move |event| {
+        let value = match event {
+            SlotEvent::Start(slot) | SlotEvent::End(slot) => slot,
+        };
+        newest.fetch_max(value, Ordering::Relaxed);
+        event
+    })
+}
+
 /// A running TPU client: what sends, and what keeps its connections.
 pub struct Tpu {
     slot: Arc<AtomicU64>,
@@ -319,13 +339,7 @@ impl Tpu {
         let observed_slot = slot.clone();
         let leaders = NodeAddressService::run(
             rpc,
-            tokio_stream::wrappers::ReceiverStream::new(slots).map(move |event| {
-                let value = match event {
-                    SlotEvent::Start(slot) | SlotEvent::End(slot) => slot,
-                };
-                observed_slot.fetch_max(value, Ordering::Relaxed);
-                event
-            }),
+            observed_slots(slots, observed_slot),
             LeaderTpuCacheServiceConfig {
                 // Enough to connect ahead to the leaders after the ones sent
                 // to.
@@ -1485,6 +1499,75 @@ mod tests {
         assert!(matches!(received.try_recv(), Ok(SlotEvent::Start(7))));
         assert!(matches!(received.try_recv(), Ok(SlotEvent::End(7))));
         assert!(received.try_recv().is_err());
+    }
+
+    /// The next event if one is ready, without waiting: `None` while the
+    /// stream is pending, `Some(None)` once it has ended.
+    fn ready(stream: &mut (impl Stream<Item = SlotEvent> + Unpin)) -> Option<Option<SlotEvent>> {
+        use futures_util::FutureExt;
+        stream.next().now_or_never()
+    }
+
+    #[test]
+    fn the_slot_stream_yields_events_in_order_and_ends_with_its_senders() {
+        let (events, received) = slot_events();
+        let newest = Arc::new(AtomicU64::new(0));
+        let mut stream = observed_slots(received, newest.clone());
+        // Nothing offered yet: pending, not ended.
+        assert!(ready(&mut stream).is_none());
+        events.offer(7, SlotStatus::FirstShredReceived);
+        events.offer(7, SlotStatus::Completed);
+        events.offer(8, SlotStatus::FirstShredReceived);
+        assert!(matches!(
+            ready(&mut stream),
+            Some(Some(SlotEvent::Start(7)))
+        ));
+        assert!(matches!(ready(&mut stream), Some(Some(SlotEvent::End(7)))));
+        assert!(matches!(
+            ready(&mut stream),
+            Some(Some(SlotEvent::Start(8)))
+        ));
+        assert!(ready(&mut stream).is_none());
+        // What was offered before the last sender went is still read.
+        events.offer(8, SlotStatus::Completed);
+        drop(events);
+        assert!(matches!(ready(&mut stream), Some(Some(SlotEvent::End(8)))));
+        assert!(matches!(ready(&mut stream), Some(None)));
+        assert_eq!(newest.load(Ordering::Relaxed), 8);
+    }
+
+    #[test]
+    fn the_newest_slot_never_moves_back_and_moves_only_when_an_event_is_read() {
+        let (events, received) = slot_events();
+        let newest = Arc::new(AtomicU64::new(5));
+        let mut stream = observed_slots(received, newest.clone());
+        events.offer(9, SlotStatus::FirstShredReceived);
+        // Offered, not read: the tracker has not seen the slot yet.
+        assert_eq!(newest.load(Ordering::Relaxed), 5);
+        assert!(matches!(
+            ready(&mut stream),
+            Some(Some(SlotEvent::Start(9)))
+        ));
+        assert_eq!(newest.load(Ordering::Relaxed), 9);
+        // A late event for an older slot is passed on and leaves the newest.
+        events.offer(3, SlotStatus::Completed);
+        assert!(matches!(ready(&mut stream), Some(Some(SlotEvent::End(3)))));
+        assert_eq!(newest.load(Ordering::Relaxed), 9);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_slot_stream_wakes_when_an_event_is_offered() {
+        let (events, received) = slot_events();
+        let mut stream = observed_slots(received, Arc::new(AtomicU64::new(0)));
+        let reader = tokio::spawn(async move { stream.next().await });
+        // Let the reader park on the empty channel before the offer.
+        tokio::task::yield_now().await;
+        events.offer(4, SlotStatus::FirstShredReceived);
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), reader)
+            .await
+            .expect("the reader wakes")
+            .expect("the reader does not panic");
+        assert!(matches!(event, Some(SlotEvent::Start(4))));
     }
 
     struct Operator;

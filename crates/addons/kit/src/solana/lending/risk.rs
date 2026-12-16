@@ -376,7 +376,7 @@ fn n(value: Decimal) -> String {
 
 #[cfg(test)]
 mod tests {
-    use rust_decimal_macros::dec;
+    use crate::dec;
 
     use super::{
         super::{RateCurvePoint, test_support::sol_reserve},

@@ -339,7 +339,7 @@ pub trait LendingProvider: Send + Sync {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use rust_decimal_macros::dec;
+    use crate::dec;
 
     use super::*;
 
@@ -386,7 +386,7 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use rust_decimal_macros::dec;
+    use crate::dec;
 
     use super::test_support::sol_reserve;
 

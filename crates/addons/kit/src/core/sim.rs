@@ -320,7 +320,7 @@ impl ExecutionDriver for SimulatedExecution {
 
 #[cfg(test)]
 mod tests {
-    use rust_decimal_macros::dec;
+    use crate::dec;
 
     use super::*;
     use crate::core::{order::TimeInForce, venue::VenueId};

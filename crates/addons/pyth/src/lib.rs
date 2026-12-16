@@ -217,7 +217,7 @@ impl PriceUpdate {
 
 #[cfg(test)]
 mod tests {
-    use rust_decimal_macros::dec;
+    use mtx_addon_kit::dec;
 
     use super::*;
 

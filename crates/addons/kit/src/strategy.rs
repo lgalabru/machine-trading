@@ -437,7 +437,7 @@ fn decode_account_snapshot(answer: &str, expected: usize) -> Result<RpcAccountSn
         .into_iter()
         .map(|read| match read {
             AccountRead::Changed { owner, data } => Some(RpcSnapshotAccount {
-                owner: bs58::encode(owner).into_string(),
+                owner: crate::base58::encode(&owner),
                 data,
             }),
             AccountRead::Absent => None,
@@ -488,14 +488,13 @@ pub fn account_reads_of(
         if data.len() > SNAPSHOT_ACCOUNT_BYTES_MAX {
             return Err("snapshot account exceeds 4 MiB".into());
         }
-        let mut owner = [0u8; 32];
-        let length = value["owner"]
+        let owner = value["owner"]
             .as_str()
-            .and_then(|text| bs58::decode(text).onto(&mut owner).ok())
+            .and_then(|text| crate::base58::decode(text).ok())
             .ok_or("snapshot account lacks owner")?;
-        if length != owner.len() {
-            return Err("snapshot account owner isn't 32 bytes".into());
-        }
+        let owner: [u8; 32] = owner
+            .try_into()
+            .map_err(|_| "snapshot account owner isn't 32 bytes")?;
         accounts.push(AccountRead::Changed { owner, data });
     }
     assert_eq!(accounts.len(), expected);
@@ -604,7 +603,7 @@ fn account_reads_backend(addresses: &[[u8; 32]], read_at: &[u64]) -> Result<Acco
 fn account_reads_backend(addresses: &[[u8; 32]], _read_at: &[u64]) -> Result<AccountReads, String> {
     let names: Vec<String> = addresses
         .iter()
-        .map(|address| bs58::encode(address).into_string())
+        .map(|address| crate::base58::encode(address))
         .collect();
     let answer = rpc(
         "getMultipleAccounts",

@@ -19,19 +19,7 @@ use serde::{Deserialize, Serialize};
 
 /// Who holds a strategy paused. In order of gravity: the gravest hold is
 /// the one a paused strategy's `why` tells.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    strum::EnumIter,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Hold {
     /// A `pause` command, or an add without `run`. Lifted by `resume`.
@@ -48,11 +36,13 @@ pub enum Hold {
     Mandate,
 }
 
+crate::variants!(Hold::ALL = [Operator, Setup, Kill, Feed, Mandate]);
+
 impl Hold {
     /// Every hold, least grave first: declaration order, which `Ord`
     /// ranks by gravity too.
     pub fn all() -> impl Iterator<Item = Hold> {
-        <Hold as strum::IntoEnumIterator>::iter()
+        Hold::ALL.iter().copied()
     }
 
     /// Whether a person's (or a sidecar's) will set it, rather than the
@@ -334,6 +324,20 @@ impl Lifecycle {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_hold_in_declaration_order() {
+        let every: Vec<Hold> = Hold::all().collect();
+        assert_eq!(
+            every,
+            [
+                Hold::Operator,
+                Hold::Setup,
+                Hold::Kill,
+                Hold::Feed,
+                Hold::Mandate
+            ]
+        );
+    }
     use super::*;
 
     const CURED: Cures = Cures {

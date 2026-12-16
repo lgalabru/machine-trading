@@ -23,7 +23,6 @@ use opentelemetry_sdk::{
     metrics::{MeterProviderBuilder, PeriodicReader, SdkMeterProvider},
     trace::{RandomIdGenerator, Sampler, SdkTracerProvider},
 };
-use opentelemetry_semantic_conventions::{SCHEMA_URL, attribute::SERVICE_VERSION};
 use serde::Deserialize;
 use tracing_opentelemetry::{MetricsLayer, OpenTelemetryLayer};
 use tracing_subscriber::{EnvFilter, Layer as _, layer::SubscriberExt, util::SubscriberInitExt};
@@ -189,6 +188,13 @@ pub fn init(config: &TelemetryConfig) -> Result<Telemetry, String> {
         logger: Some(logger),
     })
 }
+
+/// OpenTelemetry's semantic conventions, version 1.42.0: the schema the
+/// resource's attribute names below are read under. The two constants are
+/// all the runtime used of the opentelemetry-semantic-conventions crate.
+const SCHEMA_URL: &str = "https://opentelemetry.io/schemas/1.42.0";
+/// The semantic conventions' key for a service's version.
+const SERVICE_VERSION: &str = "service.version";
 
 fn resource(config: &TelemetryConfig) -> Resource {
     Resource::builder()
@@ -387,6 +393,36 @@ mod tests {
         assert_eq!(config.service, "mtx-runtime");
         assert_eq!(config.environment, "mainnet-beta");
         assert!(serde_json::from_str::<TelemetryConfig>(r#"{ "log": "x", "otlp": "y" }"#).is_err());
+    }
+
+    /// What a collector reads off every span, metric and log record: the
+    /// attribute keys and the schema they are named under are OpenTelemetry's
+    /// semantic conventions, written out here so a change to either shows.
+    #[test]
+    fn the_resource_names_the_service_under_the_semantic_conventions() {
+        let config: TelemetryConfig = serde_json::from_str(
+            r#"{ "log": "x", "service": "mtx-desk", "environment": "devnet" }"#,
+        )
+        .unwrap();
+        let resource = resource(&config);
+        let attribute = |key: &'static str| {
+            resource
+                .get(&opentelemetry::Key::from_static_str(key))
+                .map(|value| value.to_string())
+        };
+        assert_eq!(
+            resource.schema_url(),
+            Some("https://opentelemetry.io/schemas/1.42.0")
+        );
+        assert_eq!(attribute("service.name").as_deref(), Some("mtx-desk"));
+        assert_eq!(
+            attribute("service.version").as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            attribute("deployment.environment").as_deref(),
+            Some("devnet")
+        );
     }
 
     #[test]

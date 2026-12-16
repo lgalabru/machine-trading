@@ -59,7 +59,7 @@ impl Host for RpcHost {
             .map(|filter| match filter {
                 Filter::DataSize(size) => serde_json::json!({ "dataSize": size }),
                 Filter::Memcmp { offset, bytes } => serde_json::json!({
-                    "memcmp": { "offset": offset, "bytes": bs58::encode(bytes.as_slice()).into_string() }
+                    "memcmp": { "offset": offset, "bytes": crate::base58::encode(bytes.as_slice()) }
                 }),
             })
             .collect();
@@ -101,7 +101,7 @@ impl Host for RpcHost {
     }
 
     fn transaction(&mut self, signature: &Signature) -> Result<Option<TransactionInfo>, FeedError> {
-        let text = bs58::encode(signature.0).into_string();
+        let text = crate::base58::encode(&signature.0);
         let params = serde_json::json!([text, {
             "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 1
         }]);

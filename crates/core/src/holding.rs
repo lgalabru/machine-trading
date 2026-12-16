@@ -117,7 +117,7 @@ impl LendingBalance {
 
 #[cfg(test)]
 mod tests {
-    use rust_decimal_macros::dec;
+    use crate::dec;
 
     use super::*;
     use crate::{InstrumentId, VenueId};

@@ -789,7 +789,5 @@ fn role_of(role: mtx_core::turns::Role) -> Role {
 }
 
 pub(crate) fn signature_of(text: &str) -> Option<Signature> {
-    let mut bytes = [0u8; 64];
-    let length = bs58::decode(text).onto(&mut bytes).ok()?;
-    (length == 64).then_some(Signature(bytes))
+    crate::base58::decode_array(text).ok().map(Signature)
 }

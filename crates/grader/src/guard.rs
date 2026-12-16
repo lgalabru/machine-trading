@@ -800,9 +800,7 @@ fn wires_of(transactions: &Value, config: &Value) -> std::result::Result<Vec<Vec
                     .decode(t)
                     .map_err(|e| format!("base64: {e}"))
             } else {
-                bs58::decode(t)
-                    .into_vec()
-                    .map_err(|e| format!("base58: {e}"))
+                mtx_kit::base58::decode(t).map_err(|e| format!("base58: {e}"))
             }
         })
         .collect()

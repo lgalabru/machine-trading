@@ -318,16 +318,20 @@ fn default_tick_arrays() -> u32 {
 }
 
 /// The pool programs `clone-pool` knows, by the pool account's owner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolProgram {
     OrcaWhirlpool,
     RaydiumClmm,
 }
 
+mtx_core::variants!(PoolProgram::ALL = [OrcaWhirlpool, RaydiumClmm]);
+
 impl PoolProgram {
     pub fn of_owner(owner: &Pubkey) -> Option<Self> {
-        use strum::IntoEnumIterator;
-        Self::iter().find(|program| program.program_id() == *owner)
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|program| program.program_id() == *owner)
     }
 
     pub fn program_id(self) -> Pubkey {
@@ -625,6 +629,18 @@ fn invalid(name: &str, reason: String) -> Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_pool_program_in_declaration_order() {
+        let every: Vec<super::PoolProgram> = super::PoolProgram::ALL.to_vec();
+        assert_eq!(
+            every,
+            [
+                super::PoolProgram::OrcaWhirlpool,
+                super::PoolProgram::RaydiumClmm
+            ]
+        );
+    }
+
     use super::*;
 
     fn whirlpool(tick_current_index: i32, tick_spacing: u16) -> Whirlpool {

@@ -143,7 +143,7 @@ fn extend(pools: &[Pool], sol: &Pubkey, at: &Pubkey, path: &mut Vec<Leg>, out: &
         if path.iter().any(|leg| leg.pool == i) {
             continue;
         }
-        for direction in <Direction as strum::IntoEnumIterator>::iter() {
+        for direction in Direction::ALL.iter().copied() {
             let (pays, receives) = tokens(pool, direction);
             if pays != *at {
                 continue;
