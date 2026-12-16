@@ -1,5 +1,6 @@
-//! `mtx bot new`: make a workspace holding one strategy, check the toolchain
-//! it needs, and say what to do next.
+//! `mtx bot new`: make a workspace holding one strategy, or, run inside a
+//! workspace, add a strategy to it; check the toolchain it needs, and say
+//! what to do next.
 //!
 //! ```text
 //! my-bot/
@@ -7,6 +8,10 @@
 //!   strategies/
 //!     starter/            the strategy's crate
 //! ```
+//!
+//! Inside a workspace (`mtx.yaml` in the current directory or above it), the
+//! argument is the new strategy's name and its crate goes beside the others,
+//! in `strategies/<name>` next to `mtx.yaml`.
 //!
 //! On a terminal it asks for what it wasn't given (a name) and offers to fix
 //! what's missing (the `wasm32-wasip2` target). With `--yes`, or anywhere
@@ -111,10 +116,11 @@ pub struct Toolchain {
 pub fn run(options: Options<'_>) -> Result<String> {
     let interactive = !options.yes && ui::is_interactive();
     let toolchain = probe();
+    let here = std::env::current_dir().context("reading the current directory")?;
     let made = if interactive {
-        create(options, &mut Terminal::new(), toolchain, true)?
+        create(options, &here, &mut Terminal::new(), toolchain, true)?
     } else {
-        create(options, &mut NoPrompts, toolchain, false)?
+        create(options, &here, &mut NoPrompts, toolchain, false)?
     };
     if interactive {
         fetch_in_background(&made.strategy_dir);
@@ -122,47 +128,126 @@ pub fn run(options: Options<'_>) -> Result<String> {
     Ok(made.next_steps)
 }
 
-/// A workspace just made: where, and what to run next.
+/// A strategy just made: where, and what to run next.
 #[derive(Debug)]
 pub struct Made {
-    /// Its one strategy's crate, canonical, below the workspace's root.
+    /// The strategy's crate, canonical, below its workspace's root.
     pub strategy_dir: PathBuf,
     pub next_steps: String,
 }
 
-/// Make the bot and report on it. Asks `prompts` only when `interactive`.
+/// Make the strategy and report on it: in the workspace `here` is in, or
+/// else in a new workspace. Asks `prompts` only when `interactive`.
 pub fn create(
     options: Options<'_>,
+    here: &Path,
     prompts: &mut dyn Prompts,
     toolchain: Toolchain,
     interactive: bool,
 ) -> Result<Made> {
     ui::header("mtx bot new");
+    let kit_commit = KIT_COMMIT.context(
+        "this mtx wasn't built from a git checkout, so it has no SDK commit to pin a strategy to",
+    )?;
+    let workspace_root = workspace::root_of(here);
+    let is_new_workspace = workspace_root.is_none();
+    let (root, strategy_dir) = match workspace_root {
+        Some(root) => {
+            let root = root.canonicalize()?;
+            let strategy_dir = add_strategy(&root, &options, prompts, interactive, kit_commit)?;
+            (root, strategy_dir)
+        }
+        None => new_workspace(&options, prompts, interactive, kit_commit)?,
+    };
+    assert!(
+        strategy_dir.starts_with(root.join(workspace::STRATEGIES_DIR)),
+        "a strategy is made under its workspace's strategies/"
+    );
+    check_toolchain(toolchain, prompts, interactive)?;
+    // An existing workspace already is, or isn't, a repository: its owner's call.
+    if is_new_workspace && interactive && prompts.git_init()? {
+        git_init(&root);
+    }
+    let shown_strategy = shown_path(&strategy_dir);
+    // A workspace with several strategies makes the commands ask which one, so
+    // an added strategy is worked on from its own directory.
+    let start_in = if is_new_workspace {
+        shown_path(&root)
+    } else {
+        shown_strategy.clone()
+    };
+    Ok(Made {
+        next_steps: next_steps(&start_in, &shown_strategy),
+        strategy_dir,
+    })
+}
+
+/// Make a workspace with `mtx.yaml` and the template's strategy, and return
+/// its canonical root and the strategy's directory.
+fn new_workspace(
+    options: &Options<'_>,
+    prompts: &mut dyn Prompts,
+    interactive: bool,
+    kit_commit: &str,
+) -> Result<(PathBuf, PathBuf)> {
     let dir = match options.dir {
         Some(dir) => dir.to_path_buf(),
         None if interactive => PathBuf::from(validate_name(&prompts.name()?)?),
         None => bail!("name the bot's directory: mtx bot new <dir> (or run it in a terminal)"),
     };
-    let kit_commit = KIT_COMMIT.context(
-        "this mtx wasn't built from a git checkout, so it has no SDK commit to pin a strategy to",
-    )?;
     refuse_unusable(&dir)?;
-    let dir = write_files(&dir, options.template, kit_commit)?;
-    let strategy_dir = dir
-        .join(workspace::STRATEGIES_DIR)
-        .join(options.template.name());
+    std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
+    let root = dir.canonicalize()?;
+    write_file(&root, Path::new(workspace::MANIFEST), WORKSPACE_MANIFEST)?;
+    let name = options.template.name();
+    let strategy_dir = write_strategy(&root, name, options.template, kit_commit)?;
     assert!(
-        workspace::strategy_dir(&dir).is_ok_and(|found| found == strategy_dir),
+        workspace::strategy_dir(&root).is_ok_and(|found| found == strategy_dir),
         "a new workspace resolves to the strategy it was made with"
     );
-    check_toolchain(toolchain, prompts, interactive)?;
-    if interactive && prompts.git_init()? {
-        git_init(&dir);
+    Ok((root, strategy_dir))
+}
+
+/// Add the template's strategy to the workspace at `root`, under the name
+/// given, and return its directory.
+fn add_strategy(
+    root: &Path,
+    options: &Options<'_>,
+    prompts: &mut dyn Prompts,
+    interactive: bool,
+    kit_commit: &str,
+) -> Result<PathBuf> {
+    let shown_root = shown_path(root);
+    let name = match options.dir {
+        Some(given) => strategy_name(given, &shown_root)?,
+        None if interactive => validate_name(&prompts.name()?)?,
+        None => bail!(
+            "name the strategy to add to the workspace at {shown_root}: mtx bot new <name> (or run it in a terminal)"
+        ),
+    };
+    let strategy_dir = root.join(workspace::STRATEGIES_DIR).join(&name);
+    if strategy_dir.exists() {
+        bail!(
+            "the workspace at {shown_root} already has {}/{name}: pick another name",
+            workspace::STRATEGIES_DIR
+        );
     }
-    Ok(Made {
-        next_steps: next_steps(&shown_path(&dir), &shown_path(&strategy_dir)),
-        strategy_dir,
-    })
+    ui::note(format!(
+        "adding a strategy to the workspace at {shown_root}"
+    ));
+    write_strategy(root, &name, options.template, kit_commit)
+}
+
+/// The strategy name `given` stands for, inside a workspace: a name, not a
+/// path, since the strategy's place is the workspace's `strategies/`.
+fn strategy_name(given: &Path, shown_root: &str) -> Result<String> {
+    let is_one_component = given.components().count() == 1;
+    let name = given.to_str().filter(|_| is_one_component).with_context(|| {
+        format!(
+            "inside the workspace at {shown_root}, mtx bot new takes the new strategy's name, like my-arb, not a path; run it outside a workspace to make another"
+        )
+    })?;
+    validate_name(name)
 }
 
 /// A bot's name: lowercase words joined by hyphens, as cargo and a
@@ -195,28 +280,29 @@ fn refuse_unusable(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Write the workspace, a line per file, and return its canonical directory.
-fn write_files(dir: &Path, template: Template, kit_commit: &str) -> Result<PathBuf> {
-    let strategy = Path::new(workspace::STRATEGIES_DIR).join(template.name());
-    std::fs::create_dir_all(dir.join(&strategy).join("src"))
-        .with_context(|| dir.display().to_string())?;
-    let dir = dir.canonicalize()?;
+/// Write the template's strategy into `strategies/<name>` under `root`, a
+/// line per file, and return its directory.
+fn write_strategy(
+    root: &Path,
+    name: &str,
+    template: Template,
+    kit_commit: &str,
+) -> Result<PathBuf> {
+    let relative = Path::new(workspace::STRATEGIES_DIR).join(name);
+    let strategy_dir = root.join(&relative);
+    std::fs::create_dir_all(strategy_dir.join("src"))
+        .with_context(|| strategy_dir.display().to_string())?;
     let cargo = strategy_manifest(kit_commit);
-    let files: [(PathBuf, &str); 7] = [
-        (PathBuf::from(workspace::MANIFEST), WORKSPACE_MANIFEST),
-        (strategy.join("Cargo.toml"), &cargo),
-        (strategy.join("Cargo.lock"), bot::LOCKFILE),
-        (strategy.join("src/lib.rs"), template.lib()),
-        (strategy.join("Justfile"), bot::STARTER_JUSTFILE),
-        (strategy.join("AGENTS.md"), bot::STARTER_AGENTS),
-        (strategy.join(".gitignore"), STRATEGY_GITIGNORE),
+    let files: [(&str, &str); 6] = [
+        ("Cargo.toml", &cargo),
+        ("Cargo.lock", bot::LOCKFILE),
+        ("src/lib.rs", template.lib()),
+        ("Justfile", bot::STARTER_JUSTFILE),
+        ("AGENTS.md", bot::STARTER_AGENTS),
+        (".gitignore", STRATEGY_GITIGNORE),
     ];
-    let shown = shown_path(&dir);
     for (file, contents) in files {
-        let path = dir.join(&file);
-        let file = file.display();
-        std::fs::write(&path, contents).with_context(|| format!("{shown}/{file}"))?;
-        ui::done(format!("Created {}", ui::dim(format!("{shown}/{file}"))));
+        write_file(root, &relative.join(file), contents)?;
     }
     ui::note(format!(
         "from the {} template: {}",
@@ -224,7 +310,19 @@ fn write_files(dir: &Path, template: Template, kit_commit: &str) -> Result<PathB
         template.about()
     ));
     ui::note(format!("the SDK is mtx-kit at commit {kit_commit}"));
-    Ok(dir)
+    assert!(
+        strategy_dir.join("Cargo.toml").is_file(),
+        "a strategy just written is a crate"
+    );
+    Ok(strategy_dir)
+}
+
+/// Write one file below `root` and say so.
+fn write_file(root: &Path, relative: &Path, contents: &str) -> Result<()> {
+    let shown = format!("{}/{}", shown_path(root), relative.display());
+    std::fs::write(root.join(relative), contents).with_context(|| shown.clone())?;
+    ui::done(format!("Created {}", ui::dim(shown)));
+    Ok(())
 }
 
 /// The strategy's Cargo.toml: the template with the SDK's source filled in.
@@ -520,6 +618,18 @@ mod tests {
         has_just: true,
     };
 
+    /// Where a test runs `new` from when it makes a workspace: a directory
+    /// in no workspace.
+    fn outside() -> PathBuf {
+        let dir = std::env::temp_dir();
+        assert!(
+            workspace::root_of(&dir).is_none(),
+            "{} is in a workspace",
+            dir.display()
+        );
+        dir
+    }
+
     fn options(dir: Option<&Path>, yes: bool) -> Options<'_> {
         Options {
             dir,
@@ -531,7 +641,14 @@ mod tests {
     #[test]
     fn a_non_interactive_new_writes_a_workspace_and_the_next_steps() {
         let dir = scratch();
-        let made = create(options(Some(&dir), true), &mut NoPrompts, READY, false).unwrap();
+        let made = create(
+            options(Some(&dir), true),
+            &outside(),
+            &mut NoPrompts,
+            READY,
+            false,
+        )
+        .unwrap();
         assert!(dir.join("mtx.yaml").is_file(), "no mtx.yaml");
         let strategy = dir.join("strategies/starter");
         assert_eq!(made.strategy_dir, strategy.canonicalize().unwrap());
@@ -569,7 +686,14 @@ mod tests {
             has_just: false,
         };
         // NoPrompts panics on any question.
-        create(options(Some(&dir), true), &mut NoPrompts, bare, false).unwrap();
+        create(
+            options(Some(&dir), true),
+            &outside(),
+            &mut NoPrompts,
+            bare,
+            false,
+        )
+        .unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -578,7 +702,7 @@ mod tests {
         let dir = scratch();
         let mut asked = options(Some(&dir), true);
         asked.template = Template::FirstStrategy;
-        create(asked, &mut NoPrompts, READY, false).unwrap();
+        create(asked, &outside(), &mut NoPrompts, READY, false).unwrap();
         let lib =
             std::fs::read_to_string(dir.join("strategies/first-strategy/src/lib.rs")).unwrap();
         assert_eq!(lib, Template::FirstStrategy.lib());
@@ -588,7 +712,14 @@ mod tests {
 
     #[test]
     fn without_a_terminal_a_directory_is_required() {
-        let error = create(options(None, true), &mut NoPrompts, READY, false).unwrap_err();
+        let error = create(
+            options(None, true),
+            &outside(),
+            &mut NoPrompts,
+            READY,
+            false,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("mtx bot new <dir>"), "{error}");
     }
 
@@ -597,13 +728,124 @@ mod tests {
         let dir = scratch();
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("keep.txt"), "mine").unwrap();
-        assert!(create(options(Some(&dir), true), &mut NoPrompts, READY, false).is_err());
+        assert!(
+            create(
+                options(Some(&dir), true),
+                &outside(),
+                &mut NoPrompts,
+                READY,
+                false
+            )
+            .is_err()
+        );
         assert_eq!(
             std::fs::read_dir(&dir).unwrap().count(),
             1,
             "nothing written"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A workspace made by `new`, with its starter strategy.
+    fn made_workspace() -> PathBuf {
+        let root = scratch();
+        create(
+            options(Some(&root), true),
+            &outside(),
+            &mut NoPrompts,
+            READY,
+            false,
+        )
+        .unwrap();
+        root.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn inside_a_workspace_it_adds_a_strategy_beside_the_others() {
+        let root = made_workspace();
+        let manifest = std::fs::read_to_string(root.join("mtx.yaml")).unwrap();
+        // Run from deep inside the workspace, as from its root.
+        let here = root.join("strategies/starter/src");
+        let made = create(
+            options(Some(Path::new("test2")), true),
+            &here,
+            &mut NoPrompts,
+            READY,
+            false,
+        )
+        .unwrap();
+        let strategy = root.join("strategies/test2");
+        assert_eq!(made.strategy_dir, strategy);
+        let lib = std::fs::read_to_string(strategy.join("src/lib.rs")).unwrap();
+        assert_eq!(lib, Template::Starter.lib());
+        assert!(strategy.join("Cargo.toml").is_file());
+        assert!(
+            !here.join("test2").exists(),
+            "made where it ran, not in the workspace"
+        );
+        assert!(
+            !root.join("test2").exists(),
+            "made at the root, not in strategies/"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("mtx.yaml")).unwrap(),
+            manifest
+        );
+        assert!(
+            root.join("strategies/starter/Cargo.toml").is_file(),
+            "the first one kept"
+        );
+        assert!(
+            made.next_steps.contains("strategies/test2"),
+            "{}",
+            made.next_steps
+        );
+        // Two strategies now: the workspace no longer means one of them.
+        assert!(workspace::strategy_dir(&root).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_added_strategy_takes_the_tutorial_template_under_its_own_name() {
+        let root = made_workspace();
+        let mut asked = options(Some(Path::new("dip")), true);
+        asked.template = Template::FirstStrategy;
+        create(asked, &root, &mut NoPrompts, READY, false).unwrap();
+        let lib = std::fs::read_to_string(root.join("strategies/dip/src/lib.rs")).unwrap();
+        assert_eq!(lib, Template::FirstStrategy.lib());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn inside_a_workspace_a_taken_name_a_path_or_no_name_is_refused() {
+        let root = made_workspace();
+        let refused = |given: Option<&Path>| {
+            create(options(given, true), &root, &mut NoPrompts, READY, false)
+                .unwrap_err()
+                .to_string()
+        };
+        let taken = refused(Some(Path::new("starter")));
+        assert!(taken.contains("already has strategies/starter"), "{taken}");
+        let path = refused(Some(Path::new("elsewhere/test2")));
+        assert!(path.contains("not a path"), "{path}");
+        let bad = refused(Some(Path::new("Test2")));
+        assert!(bad.contains("lowercase"), "{bad}");
+        let none = refused(None);
+        assert!(none.contains("mtx bot new <name>"), "{none}");
+        assert!(!root.join("elsewhere").exists());
+        let strategies = std::fs::read_dir(root.join("strategies")).unwrap().count();
+        assert_eq!(strategies, 1, "nothing added");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn interactively_in_a_workspace_it_asks_a_name_and_never_to_make_a_repository() {
+        let root = made_workspace();
+        let mut answers = Answers { asked: vec![] };
+        create(options(None, false), &root, &mut answers, READY, true).unwrap();
+        assert_eq!(answers.asked, ["name"]);
+        assert!(root.join("strategies/neo/Cargo.toml").is_file());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -692,7 +934,14 @@ mod tests {
             has_wasm_target: Some(false),
             has_just: true,
         };
-        create(options(Some(&dir), false), &mut answers, missing, true).unwrap();
+        create(
+            options(Some(&dir), false),
+            &outside(),
+            &mut answers,
+            missing,
+            true,
+        )
+        .unwrap();
         assert_eq!(answers.asked, ["install", "git"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

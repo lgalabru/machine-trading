@@ -22,6 +22,19 @@ pub(crate) const STRATEGIES_DIR: &str = "strategies";
 /// The most entries read under `strategies/`: far above any workspace kept
 /// by hand, and low enough that a wrong directory is refused, not walked.
 const STRATEGY_ENTRIES_MAX: usize = 256;
+/// The most directories looked through, upward, for a workspace's root: far
+/// deeper than any project sits, and a bound on a walk up a strange mount.
+const ANCESTORS_MAX: usize = 64;
+
+/// The root of the workspace `start` is in: the nearest of `start` and its
+/// ancestors holding `mtx.yaml`, or `None` outside any workspace.
+pub(crate) fn root_of(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .take(ANCESTORS_MAX)
+        .find(|dir| dir.join(MANIFEST).is_file())
+        .map(Path::to_path_buf)
+}
 
 /// The strategy's crate that `given` means: `given` itself, unless it's a
 /// workspace, in which case the one strategy it holds. A workspace holding
@@ -135,6 +148,21 @@ mod tests {
             assert!(error.contains("has no strategy"), "{error}");
             std::fs::remove_dir_all(&root).unwrap();
         }
+    }
+
+    #[test]
+    fn the_root_is_the_nearest_directory_with_the_manifest() {
+        let root = workspace("root", &["starter"]);
+        let strategy = root.join("strategies/starter/src");
+        std::fs::create_dir_all(&strategy).unwrap();
+        assert_eq!(root_of(&root), Some(root.clone()));
+        assert_eq!(root_of(&strategy), Some(root.clone()));
+        // A workspace inside a workspace is its own.
+        let inner = root.join("strategies/starter");
+        std::fs::write(inner.join(MANIFEST), "").unwrap();
+        assert_eq!(root_of(&strategy), Some(inner));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(root_of(Path::new("/")), None);
     }
 
     #[test]
