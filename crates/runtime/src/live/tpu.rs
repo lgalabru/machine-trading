@@ -266,6 +266,9 @@ pub struct Tpu {
     /// Where each send's rivals are recorded ([`super::rivals`]), when the
     /// host reports executed transactions.
     rivals: Option<Arc<super::rivals::Rivals>>,
+    /// mtx's inclusion policy and the operator's: what a bundling desk's
+    /// sends are planned by, and whose outcomes they learn from.
+    inclusion: super::inclusion::Policies,
     /// Lookup tables already read, for a send's writable accounts: Zoom-like
     /// strategies reuse one or two.
     tables: std::sync::Mutex<std::collections::HashMap<Pubkey, Arc<Vec<Pubkey>>>>,
@@ -402,6 +405,7 @@ impl Tpu {
             extensions.routes,
         )?;
         let sender_policy = sender_policy(config, &routes, extensions.senders)?;
+        let inclusion = super::inclusion::Policies::new(extensions.inclusion)?;
         let tip_floors = config
             .jito_tip_floor_url
             .as_deref()
@@ -421,6 +425,7 @@ impl Tpu {
             delivery: config.delivery,
             confirms: Arc::new(tokio::sync::Semaphore::new(CONFIRMS_IN_FLIGHT_MAX)),
             rivals: None,
+            inclusion,
             tables: std::sync::Mutex::new(std::collections::HashMap::new()),
             _client: client,
             cancel,
@@ -460,6 +465,11 @@ impl Tpu {
         self.tip_floors.as_ref().and_then(|floors| floors.latest())
     }
 
+    /// The inclusion policies a strategy's bundle delivery chooses from.
+    pub fn inclusion(&self) -> &super::inclusion::Policies {
+        &self.inclusion
+    }
+
     /// Cached discovery evidence for policy adapters. No discovery RPC runs here.
     pub fn leader_context(&self) -> Option<mtx_core::leader::LeaderContext> {
         self.leaders
@@ -479,6 +489,7 @@ impl Tpu {
 pub struct DeliveryExtensions {
     pub routes: Vec<Arc<dyn TransactionRoute>>,
     pub senders: Vec<Arc<dyn sender::TransactionSender>>,
+    pub inclusion: Vec<Arc<dyn super::inclusion::InclusionPolicy>>,
 }
 
 /// The policy `config` chooses: an operator's sender by label, or mtx's own
@@ -837,8 +848,23 @@ impl ChainClient for TpuChainClient {
                 Fate::Unknown(error) => (false, None, Some(error)),
             };
             pending.log_lateness(decided_slot, slot, landed);
-            if watched_rivals {
-                pending.report_rivals();
+            let seen = if watched_rivals {
+                pending.report_rivals()
+            } else {
+                None
+            };
+            if let Some(sent) = pending.context.and_then(|context| context.inclusion) {
+                let landing = match (landed, slot) {
+                    (true, Some(slot)) => mtx_core::inclusion::Landing::Landed { slot },
+                    (false, Some(slot)) => mtx_core::inclusion::Landing::Failed { slot },
+                    (_, None) => mtx_core::inclusion::Landing::Unknown,
+                };
+                pending.tpu.inclusion.observe(&inclusion_outcome(
+                    &strategy,
+                    sent,
+                    landing,
+                    seen.as_ref(),
+                ));
             }
             events.emit(mtx_core::events::Event::Fate {
                 strategy,
@@ -865,6 +891,25 @@ impl ChainClient for TpuChainClient {
         after_slot: u64,
     ) -> Result<Vec<(Signature, u64)>, ChainError> {
         self.rpc.signatures_for_address(address, after_slot).await
+    }
+}
+
+/// What `strategy`'s send, planned as `sent`, came to, as its policy learns
+/// it: how it landed and, when rivals were watched, who wrote its accounts
+/// before it.
+fn inclusion_outcome<'a>(
+    strategy: &'a str,
+    sent: mtx_core::inclusion::Sent,
+    landing: mtx_core::inclusion::Landing,
+    seen: Option<&'a super::rivals::Seen>,
+) -> mtx_core::inclusion::Outcome<'a> {
+    mtx_core::inclusion::Outcome {
+        strategy,
+        sent,
+        landing,
+        position: seen.and_then(|seen| seen.ours),
+        rivals: seen.map_or(&[], |seen| seen.rivals.as_slice()),
+        rivals_more: seen.map_or(0, |seen| seen.more),
     }
 }
 
@@ -1079,13 +1124,10 @@ impl Pending {
 
     /// What wrote this send's accounts before it ran: logged, and kept in
     /// its delivery evidence.
-    fn report_rivals(&self) {
-        let Some(rivals) = &self.tpu.rivals else {
-            return;
-        };
-        let Some(seen) = rivals.take(&self.wire.signature().into()) else {
-            return;
-        };
+    /// Log who wrote this send's accounts before it, and return them.
+    fn report_rivals(&self) -> Option<super::rivals::Seen> {
+        let rivals = self.tpu.rivals.as_ref()?;
+        let seen = rivals.take(&self.wire.signature().into())?;
         let first = seen.rivals.first();
         tracing::info!(strategy = %self.strategy, signature = %self.wire.signature(),
             rivals = seen.rivals.len(), more = seen.more,
@@ -1097,9 +1139,10 @@ impl Pending {
             "who wrote a send's accounts before it");
         self.trace(Trace::Rivals {
             ours: seen.ours,
-            rivals: seen.rivals,
+            rivals: seen.rivals.clone(),
             more: seen.more,
         });
+        Some(seen)
     }
 
     /// The route every attempt of this send takes, when its context forces one.
@@ -1294,6 +1337,7 @@ mod tests {
         let blockhashes = super::super::blockhash::LatestBlockhash::default();
         let now = std::time::Instant::now();
         let context = |last_valid: Option<u64>| mtx_kit::chain::tx::SubmissionContext {
+            inclusion: None,
             fee_lamports_max: None,
             priority_fee_lamports_max: None,
             quote_started: now,

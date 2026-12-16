@@ -789,6 +789,7 @@ mod tests {
             harmonic: None,
             otherwise: mtx_core::roundtrip::NonBundleLeader::Skip,
             blockhash: None,
+            inclusion: None,
         };
         let without_roundtrip = PoolsSpec {
             bundle: Some(bundle),

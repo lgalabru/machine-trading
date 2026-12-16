@@ -881,8 +881,9 @@ impl Ctx {
     }
 
     /// What a desk that tips bundles needs from the runtime: its TPU's
-    /// leader tracker, a configured `jito_bundle` route to send on, and a
-    /// `harmonic_bundle` one too when it bundles for Harmonic leaders.
+    /// leader tracker, a configured `jito_bundle` route to send on, a
+    /// `harmonic_bundle` one too when it bundles for Harmonic leaders, and
+    /// the inclusion policy its delivery names.
     fn bundles(
         &self,
         delivery: mtx_core::roundtrip::BundleDelivery,
@@ -899,8 +900,10 @@ impl Ctx {
         {
             return Err("Harmonic bundle delivery needs `tpu.harmonic_bundle_url`".into());
         }
+        let inclusion = tpu.inclusion().choose(delivery.inclusion.as_deref())?;
         let floors = tpu.clone();
         Ok(super::roundtrip::Bundles {
+            inclusion,
             delivery,
             jito_authenticated: tpu.jito_bundle_authenticated(),
             leaders: Arc::new(move || tpu.leader_context()),
@@ -1077,7 +1080,7 @@ impl Ctx {
                 match (&pools_spec.roundtrip, &pools_spec.inventory) {
                     (Some(policy), None) => {
                         let priority = self.tpu.as_ref().and_then(|tpu| tpu.priority.clone());
-                        match pools_spec.bundle {
+                        match pools_spec.bundle.clone() {
                             None => super::roundtrip::Guard::with_priority(
                                 *policy.clone(),
                                 pools,
@@ -1132,6 +1135,7 @@ impl Ctx {
                 });
             let bundles = reactive
                 .bundle
+                .clone()
                 .map(|delivery| self.bundles(delivery))
                 .transpose()?;
             if bundles.is_some() && settlement.to_string() != mtx_core::results::WRAPPED_SOL {

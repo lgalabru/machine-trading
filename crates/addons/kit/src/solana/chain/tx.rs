@@ -138,6 +138,10 @@ pub struct SubmissionContext {
     /// its blockhash is chosen and the chooser knows it: senders stop
     /// retrying past it.
     pub last_valid_block_height: Option<u64>,
+    /// The inclusion plan it was admitted on (`mtx_core::inclusion`), so
+    /// its fate reaches the policy that planned it. `None`: no policy
+    /// planned it.
+    pub inclusion: Option<mtx_core::inclusion::Sent>,
 }
 
 /// Whether a send is simulated on the node's bank first.
