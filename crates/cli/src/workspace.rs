@@ -24,10 +24,13 @@ pub(crate) const STRATEGIES_DIR: &str = "strategies";
 const STRATEGY_ENTRIES_MAX: usize = 256;
 /// The most directories looked through, upward, for a workspace's root: far
 /// deeper than any project sits, and a bound on a walk up a strange mount.
+#[cfg(feature = "host")]
 const ANCESTORS_MAX: usize = 64;
 
 /// The root of the workspace `start` is in: the nearest of `start` and its
-/// ancestors holding `mtx.yaml`, or `None` outside any workspace.
+/// ancestors holding `mtx.yaml`, or `None` outside any workspace. Only
+/// `mtx bot new`, a host command, looks for one.
+#[cfg(feature = "host")]
 pub(crate) fn root_of(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
@@ -151,6 +154,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "host")]
     fn the_root_is_the_nearest_directory_with_the_manifest() {
         let root = workspace("root", &["starter"]);
         let strategy = root.join("strategies/starter/src");
