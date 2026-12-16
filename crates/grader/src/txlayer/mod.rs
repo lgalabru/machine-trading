@@ -190,15 +190,15 @@ impl Route {
 }
 
 /// Which route an entry took.
-#[derive(
-    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, strum::EnumIter,
-)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum RouteKind {
     Rpc,
     Staked,
     Jito,
 }
+
+mtx_core::variants!(RouteKind::ALL = [Rpc, Staked, Jito]);
 
 impl TxLayer {
     /// A layer must make sense for a session of `steps` steps.
@@ -327,8 +327,7 @@ pub fn hash(seed: u64, tag: &str, keys: &[u64], bytes: &[u8]) -> u64 {
 pub(crate) mod tests {
     #[test]
     fn every_route_kind_in_declaration_order() {
-        use strum::IntoEnumIterator;
-        let every: Vec<super::RouteKind> = super::RouteKind::iter().collect();
+        let every: Vec<super::RouteKind> = super::RouteKind::ALL.to_vec();
         assert_eq!(
             every,
             [

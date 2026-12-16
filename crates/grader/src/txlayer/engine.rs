@@ -1119,10 +1119,11 @@ impl State {
         let latest = self.latest;
         let block_util = self.ghost.block(slot).utilization;
         let mut charges = Vec::new();
-        let routes: BTreeMap<RouteKind, super::Route> =
-            <RouteKind as strum::IntoEnumIterator>::iter()
-                .map(|k| (k, self.route(k)))
-                .collect();
+        let routes: BTreeMap<RouteKind, super::Route> = RouteKind::ALL
+            .iter()
+            .copied()
+            .map(|k| (k, self.route(k)))
+            .collect();
         let valid_until = self
             .blockhashes
             .get(&latest)

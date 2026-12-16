@@ -173,16 +173,18 @@ pub struct MandateForm {
 rmcp::elicit_safe!(Basics, Skill, MandateForm);
 
 /// The interview's forms, in order (declaration order).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter, strum::EnumCount)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
     Basics,
     Skill,
     Mandate,
 }
 
+mtx_core::variants!(Form::ALL = [Basics, Skill, Mandate]);
+
 impl Form {
     fn all() -> impl Iterator<Item = Form> {
-        <Form as strum::IntoEnumIterator>::iter()
+        Form::ALL.iter().copied()
     }
 
     /// The specification fields the form fills: it is asked when any is empty.
@@ -209,7 +211,7 @@ impl Form {
             .position(|form| form == self)
             .expect("a form is in the interview")
             + 1;
-        let count = <Form as strum::EnumCount>::COUNT;
+        let count = Form::ALL.len();
         format!("New trading task ({place}/{count}): {question}")
     }
 }
@@ -519,8 +521,7 @@ fn checklist<S: Copy>(task: &str, steps: Vec<StepView<S>>) -> TaskStatus<S> {
 mod tests {
     #[test]
     fn every_form_in_declaration_order() {
-        use strum::IntoEnumIterator;
-        let every: Vec<super::Form> = super::Form::iter().collect();
+        let every: Vec<super::Form> = super::Form::ALL.to_vec();
         assert_eq!(
             every,
             [

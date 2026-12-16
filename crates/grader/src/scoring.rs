@@ -776,12 +776,14 @@ pub fn score(
 /// Whose drawdowns the near-breach charge holds the bot's to: the informed
 /// bot's when it is the ceiling and every session has its drawdown, else
 /// the reference's when every session has its, else none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RiskAnchor {
     Informed,
     Reference,
     None,
 }
+
+mtx_core::variants!(RiskAnchor::ALL = [Informed, Reference, None]);
 
 impl RiskAnchor {
     fn of_sessions(sessions: &[Session], ceiling: &str) -> Self {
@@ -812,8 +814,9 @@ impl RiskAnchor {
     /// Back from [`Self::name`], as a report gives it. A name no anchor
     /// has (a report from before anchors) holds the bot to none.
     fn named(name: &str) -> Self {
-        use strum::IntoEnumIterator;
-        Self::iter()
+        Self::ALL
+            .iter()
+            .copied()
             .find(|anchor| anchor.name() == name)
             .unwrap_or(Self::None)
     }
@@ -1550,8 +1553,7 @@ impl SplitMix64 {
 mod tests {
     #[test]
     fn every_risk_anchor_in_declaration_order() {
-        use strum::IntoEnumIterator;
-        let every: Vec<super::RiskAnchor> = super::RiskAnchor::iter().collect();
+        let every: Vec<super::RiskAnchor> = super::RiskAnchor::ALL.to_vec();
         assert_eq!(
             every,
             [
@@ -1564,10 +1566,13 @@ mod tests {
 
     #[test]
     fn risk_anchors_round_trip_their_names() {
-        use strum::IntoEnumIterator;
-        let names: Vec<_> = RiskAnchor::iter().map(RiskAnchor::name).collect();
+        let names: Vec<_> = RiskAnchor::ALL
+            .iter()
+            .copied()
+            .map(RiskAnchor::name)
+            .collect();
         assert_eq!(names, ["informed", "reference", "none"]);
-        for anchor in RiskAnchor::iter() {
+        for anchor in RiskAnchor::ALL.iter().copied() {
             assert_eq!(RiskAnchor::named(anchor.name()), anchor);
         }
         assert_eq!(RiskAnchor::named(""), RiskAnchor::None);

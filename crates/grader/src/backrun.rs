@@ -72,12 +72,14 @@ const ROUND_CHUNKS_SOL: [f64; 10] = [
 const PATH_POINTS_MAX: usize = 1_024;
 
 /// The pool an order works.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::EnumIter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OrderPool {
     Raydium,
     Whirlpool,
 }
+
+mtx_core::variants!(OrderPool::ALL = [Raydium, Whirlpool]);
 
 impl OrderPool {
     fn other(self) -> Self {
@@ -334,7 +336,7 @@ impl BackrunFamily {
         let mut orders: Vec<ParentOrder> = Vec::new();
         for order in &shape.orders {
             assert_eq!(order.chunks.len(), order.chunk_pools.len());
-            for pool in <OrderPool as strum::IntoEnumIterator>::iter() {
+            for pool in OrderPool::ALL.iter().copied() {
                 let chunks: Vec<Chunk> = order
                     .chunks
                     .iter()
@@ -717,8 +719,7 @@ fn mandate() -> Value {
 mod tests {
     #[test]
     fn every_order_pool_in_declaration_order() {
-        use strum::IntoEnumIterator;
-        let every: Vec<super::OrderPool> = super::OrderPool::iter().collect();
+        let every: Vec<super::OrderPool> = super::OrderPool::ALL.to_vec();
         assert_eq!(
             every,
             [super::OrderPool::Raydium, super::OrderPool::Whirlpool]

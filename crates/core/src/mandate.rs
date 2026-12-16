@@ -17,19 +17,7 @@ use crate::{Error, Holding, InstrumentId, Result, error::io_error, order::Side};
 /// reader refuses, a patch changes no member a reader checks. Written as
 /// its string (`"v0.1.0"`), and read from the spellings before semantic
 /// versioning too (`"v0"`, `"v0.1"`), so older documents still load.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    strum::EnumIter,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "&'static str")]
 pub enum Version {
     /// `"v0.1.0"` (was `"v0"`): perpetuals, spot and money markets, with
@@ -48,10 +36,12 @@ pub enum Version {
     V0_4_0,
 }
 
+crate::variants!(Version::ALL = [V0_1_0, V0_2_0, V0_3_0, V0_4_0]);
+
 impl Version {
     /// Every version this crate reads, oldest first (declaration order).
     pub fn supported() -> impl Iterator<Item = Version> {
-        <Version as strum::IntoEnumIterator>::iter()
+        Version::ALL.iter().copied()
     }
 
     /// The version's name in a document: `"v0.1.0"`.

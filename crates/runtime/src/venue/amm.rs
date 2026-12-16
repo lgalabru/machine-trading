@@ -102,7 +102,7 @@ const WRAPPED_SOL_MINT: Pubkey =
 /// The pool programs this module trades. Every lookup by id, venue or
 /// protocol iterates or matches all of them, so a new program can't be
 /// forgotten by one of them (`programs_are_exhaustive_and_distinct`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumIter, strum::EnumCount)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Program {
     MeteoraDammV2,
     Whirlpool,
@@ -111,11 +111,15 @@ pub enum Program {
     MeteoraDlmm,
 }
 
+mtx_core::variants!(Program::ALL = [MeteoraDammV2, Whirlpool, RaydiumClmm, PumpSwap, MeteoraDlmm]);
+
 impl Program {
     /// The program a venue's pools run on.
     pub fn of_venue(venue: &str) -> Option<Self> {
-        use strum::IntoEnumIterator;
-        Self::iter().find(|program| program.venue() == venue)
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|program| program.venue() == venue)
     }
 
     /// The venue name pools of this program are listed under.
@@ -131,8 +135,10 @@ impl Program {
 
     /// The program whose id is `id`, if this module trades it.
     pub fn of_id(id: &Pubkey) -> Option<Self> {
-        use strum::IntoEnumIterator;
-        Self::iter().find(|program| program.id() == *id)
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|program| program.id() == *id)
     }
 
     /// The program as execution records and failure catalogs name it.
@@ -393,13 +399,15 @@ impl Venue for Amm {
 }
 
 /// Which token a swap pays in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     /// Pays base, receives quote: a sell.
     BaseIn,
     /// Pays quote, receives base: a buy.
     QuoteIn,
 }
+
+mtx_core::variants!(Direction::ALL = [BaseIn, QuoteIn]);
 
 /// Which side of a swap its amount fixes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2454,15 +2462,13 @@ fn meteora_instruction(
 pub(crate) mod tests {
     #[test]
     fn every_direction_in_declaration_order() {
-        use strum::IntoEnumIterator;
-        let every: Vec<super::Direction> = super::Direction::iter().collect();
+        let every: Vec<super::Direction> = super::Direction::ALL.to_vec();
         assert_eq!(every, [super::Direction::BaseIn, super::Direction::QuoteIn]);
     }
 
     #[test]
     fn every_program_in_declaration_order() {
-        use strum::IntoEnumIterator;
-        let every: Vec<super::Program> = super::Program::iter().collect();
+        let every: Vec<super::Program> = super::Program::ALL.to_vec();
         assert_eq!(
             every,
             [
@@ -2477,11 +2483,10 @@ pub(crate) mod tests {
 
     #[test]
     fn programs_are_exhaustive_and_distinct() {
-        use strum::{EnumCount, IntoEnumIterator};
         let mut ids = std::collections::BTreeSet::new();
         let mut venues = std::collections::BTreeSet::new();
         let mut protocols = Vec::new();
-        for program in Program::iter() {
+        for program in Program::ALL.iter().copied() {
             assert_eq!(Program::of_id(&program.id()), Some(program));
             assert_eq!(Program::of_venue(program.venue()), Some(program));
             assert!(ids.insert(program.id()), "{program:?} shares its id");
@@ -2495,7 +2500,7 @@ pub(crate) mod tests {
             );
             protocols.push(program.protocol());
         }
-        assert_eq!(ids.len(), Program::COUNT);
+        assert_eq!(ids.len(), Program::ALL.len());
         let listed: std::collections::BTreeSet<_> = VENUES.into_iter().collect();
         assert_eq!(listed, venues, "VENUES names every program's venue once");
         assert_eq!(Program::of_id(&Pubkey::new_unique()), None);

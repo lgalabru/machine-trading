@@ -71,6 +71,7 @@ pub mod session;
 pub mod setup;
 pub mod tip;
 pub mod turns;
+mod variants;
 pub mod venue;
 
 pub use asset::{Asset, AssetError, AssetId};

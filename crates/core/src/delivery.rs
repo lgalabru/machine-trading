@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 pub const OPERATOR_ROUTES_MAX: usize = 8;
 
 /// The route a delivery attempt took.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, strum::EnumIter)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Transport {
     Tpu,
@@ -31,6 +31,8 @@ pub enum Transport {
     Operator(u8),
 }
 
+crate::variants!(Transport::BUILTIN = [Tpu, Rpc, IndependentRpc, Jito, HarmonicBundle, JitoBundle] except [Operator]);
+
 impl Transport {
     /// The name a configuration gives a built-in route, as serde writes
     /// it; `None` for an operator's route, which a configuration names by
@@ -49,8 +51,10 @@ impl Transport {
 
     /// The built-in route `name` names.
     pub fn builtin(name: &str) -> Option<Self> {
-        use strum::IntoEnumIterator;
-        Self::iter().find(|transport| transport.builtin_name() == Some(name))
+        Self::BUILTIN
+            .iter()
+            .copied()
+            .find(|transport| transport.builtin_name() == Some(name))
     }
 }
 
@@ -187,9 +191,8 @@ mod tests {
 
     #[test]
     fn builtin_route_names_are_their_serde_names() {
-        use strum::IntoEnumIterator;
         let mut named = 0;
-        for transport in Transport::iter() {
+        for transport in Transport::BUILTIN.iter().copied() {
             let Some(name) = transport.builtin_name() else {
                 continue;
             };

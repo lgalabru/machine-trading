@@ -6,8 +6,6 @@ license.workspace = true
 publish = false
 
 [dependencies]
-# Iterating a closed set (`EnumIter`) keeps lookups over it exhaustive.
-strum.workspace = true
 axum.workspace = true
 async-trait.workspace = true
 base64.workspace = true

@@ -12,8 +12,6 @@ description = "mtx's tools for coding agents, over the Model Context Protocol"
 author = []
 
 [dependencies]
-# Iterating a closed set (`EnumIter`) keeps lookups over it exhaustive.
-strum.workspace = true
 mtx-core.workspace = true
 mtx-grader.workspace = true
 rmcp.workspace = true

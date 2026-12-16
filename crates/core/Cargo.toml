@@ -9,8 +9,6 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
-# Iterating a closed set (`EnumIter`) keeps lookups over it exhaustive.
-strum.workspace = true
 async-trait.workspace = true
 chrono = { workspace = true, features = ["clock", "serde", "std"] }
 rust_decimal.workspace = true

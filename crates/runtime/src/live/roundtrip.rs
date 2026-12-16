@@ -999,12 +999,14 @@ mod tests {
 
     /// The fixture's two legs. Everything that differs between them is
     /// decided once, in [`Side::spec`]: a match the compiler holds
-    /// exhaustive, iterated in order by [`strum::IntoEnumIterator`].
-    #[derive(Debug, Clone, Copy, strum::EnumIter, strum::EnumCount)]
+    /// exhaustive, listed in order by `mtx_core::variants!`.
+    #[derive(Debug, Clone, Copy)]
     enum Side {
         Entry,
         Exit,
     }
+
+    mtx_core::variants!(Side::ALL = [Entry, Exit]);
 
     struct Spec {
         program: Program,
@@ -1081,9 +1083,8 @@ mod tests {
     }
 
     fn fixture() -> (TransactionPlan, VecDeque<Quote>, Policy) {
-        use strum::IntoEnumIterator;
-        let quotes: VecDeque<_> = Side::iter().map(Side::quote).collect();
-        assert_eq!(quotes.len(), <Side as strum::EnumCount>::COUNT);
+        let quotes: VecDeque<_> = Side::ALL.iter().copied().map(Side::quote).collect();
+        assert_eq!(quotes.len(), Side::ALL.len());
         let instructions = quotes
             .iter()
             .flat_map(|quote| quote.instructions.clone())
