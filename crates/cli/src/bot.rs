@@ -36,9 +36,6 @@ pub(crate) const STARTER_JUSTFILE: &str = include_str!("../../../bots/starter/Ju
 /// What a coding agent working on a bot is told on every turn (Claude Code
 /// and Codex both read `AGENTS.md`): every line documented, sizes from the cap.
 pub(crate) const STARTER_AGENTS: &str = include_str!("../../../bots/starter/AGENTS.md");
-/// The kit's features a strategy component builds with.
-pub(crate) const KIT_FEATURES: &str =
-    r#"default-features = false, features = ["component", "venue"]"#;
 /// The workspace's lockfile, so a new bot builds against the versions the
 /// SDK is tested with. Cargo drops the entries the bot doesn't use.
 pub(crate) const LOCKFILE: &str = include_str!("../../../Cargo.lock");
@@ -397,7 +394,7 @@ pub fn pack(
         .any(|line| line.trim_start().starts_with("mtx-kit") && line.contains("path ="))
     {
         report.push_str(
-            "\nnote: Cargo.toml depends on mtx-kit by a local path, so this archive builds only on this machine: depend on it by git (`mtx bot new --git` writes one) to build it elsewhere",
+            "\nnote: Cargo.toml depends on mtx-kit by a local path, so this archive builds only on this machine: depend on it by git, as `mtx bot new` writes, to build it elsewhere",
         );
     }
     Ok(report)

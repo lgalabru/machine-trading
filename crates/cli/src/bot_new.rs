@@ -12,6 +12,11 @@
 //! what's missing (the `wasm32-wasip2` target). With `--yes`, or anywhere
 //! that isn't a terminal, it asks nothing: it takes the defaults, prints
 //! plain lines and says how to fix what's missing.
+//!
+//! Everything it writes is embedded in the binary: the workspace's own files
+//! from `crates/cli/templates/workspace`, and each template's strategy, Justfile
+//! and AGENTS.md from `bots/`, where the task images take them too. It never
+//! reads a checkout, so an installed `mtx` works wherever it runs.
 
 use std::{
     path::{Path, PathBuf},
@@ -37,10 +42,13 @@ const GUIDE_URL: &str =
 
 /// What `mtx.yaml` holds for now: its presence is what marks the workspace,
 /// and the strategies are found on disk, so nothing here can drift from them.
-const WORKSPACE_MANIFEST: &str = "\
-# An mtx workspace. Its strategies are the crates under strategies/, one
-# directory each: `mtx bot` and `mtx studio`, run here, find them there.
-";
+const WORKSPACE_MANIFEST: &str = include_str!("../templates/workspace/mtx.yaml");
+/// A strategy's manifest, with `{{repo_url}}` and `{{kit_commit}}` to fill in.
+const STRATEGY_MANIFEST: &str = include_str!("../templates/workspace/strategy/Cargo.toml");
+const STRATEGY_GITIGNORE: &str = include_str!("../templates/workspace/strategy/gitignore");
+/// The commit a strategy's SDK is pinned to, when this mtx was built from a
+/// git checkout (see `build.rs`).
+const KIT_COMMIT: Option<&str> = option_env!("MTX_KIT_COMMIT");
 
 /// What a new strategy starts from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,11 +88,6 @@ impl Template {
 pub struct Options<'a> {
     pub dir: Option<&'a Path>,
     pub template: Template,
-    /// Depend on the kit by git at the commit this mtx was built from, even
-    /// when its checkout is at hand.
-    pub git: bool,
-    /// The checkout to depend on the kit by path in, when one was named.
-    pub repo: Option<&'a Path>,
     /// Take every default, ask nothing.
     pub yes: bool,
 }
@@ -140,14 +143,11 @@ pub fn create(
         None if interactive => PathBuf::from(validate_name(&prompts.name()?)?),
         None => bail!("name the bot's directory: mtx bot new <dir> (or run it in a terminal)"),
     };
-    let kit = kit_source(
-        options.git,
-        bot::repo(options.repo),
-        options.repo.is_some(),
-        bot::BUILT_COMMIT,
+    let kit_commit = KIT_COMMIT.context(
+        "this mtx wasn't built from a git checkout, so it has no SDK commit to pin a strategy to",
     )?;
-    refuse_unusable(&dir, options.repo)?;
-    let dir = write_files(&dir, options.template, &kit)?;
+    refuse_unusable(&dir)?;
+    let dir = write_files(&dir, options.template, kit_commit)?;
     let strategy_dir = dir
         .join(workspace::STRATEGIES_DIR)
         .join(options.template.name());
@@ -186,93 +186,22 @@ pub fn validate_name(name: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
-/// Where a new strategy's `mtx-kit` comes from.
-#[derive(Debug, PartialEq, Eq)]
-enum KitSource {
-    /// By path, in this machine-trading checkout.
-    Checkout(PathBuf),
-    /// By git, at this commit of [`bot::REPO_URL`].
-    Commit(&'static str),
-}
-
-/// Decide where the kit comes from. `--git` pins the commit this mtx was
-/// built from. Otherwise it's the checkout: the one named (`--repo`,
-/// `MTX_REPO`), which must be there, or the one this mtx was built from,
-/// which need not be. An installed mtx outlives the directory it was built
-/// in, so without that checkout the kit is pinned by commit instead.
-fn kit_source(
-    git: bool,
-    checkout: Result<PathBuf>,
-    is_checkout_named: bool,
-    built_commit: Option<&'static str>,
-) -> Result<KitSource> {
-    if git {
-        return built_commit.map(KitSource::Commit).context(
-            "this mtx wasn't built from a git checkout, so it can't pin the SDK by commit: leave out --git",
-        );
-    }
-    let missing = match checkout {
-        Ok(root) => return Ok(KitSource::Checkout(root)),
-        Err(missing) => missing,
-    };
-    if is_checkout_named {
-        return Err(missing);
-    }
-    match built_commit {
-        Some(commit) => {
-            ui::note(format!(
-                "the checkout this mtx was built from is gone: depending on the SDK by git, at {commit}"
-            ));
-            Ok(KitSource::Commit(commit))
-        }
-        None => Err(missing.context(
-            "this mtx has no SDK to depend on: it wasn't built from a git checkout, and the directory it was built in is gone",
-        )),
-    }
-}
-
-/// The `mtx-kit` dependency line a strategy's Cargo.toml carries.
-fn kit_dependency(kit: &KitSource) -> String {
-    match kit {
-        KitSource::Checkout(root) => format!(
-            r#"mtx-kit = {{ path = "{}", {} }}"#,
-            root.join("crates/kit").display(),
-            bot::KIT_FEATURES
-        ),
-        KitSource::Commit(commit) => format!(
-            r#"mtx-kit = {{ git = "{}", rev = "{commit}", {} }}"#,
-            bot::REPO_URL,
-            bot::KIT_FEATURES
-        ),
-    }
-}
-
-/// Refuse before making anything: a directory with files in it, or one
-/// inside the checkout, whose workspace would claim the bot.
-fn refuse_unusable(dir: &Path, given_repo: Option<&Path>) -> Result<()> {
+/// Refuse before making anything: a directory with files in it. A strategy
+/// is its own cargo workspace, so no enclosing one can claim it.
+fn refuse_unusable(dir: &Path) -> Result<()> {
     if dir.exists() && dir.read_dir()?.next().is_some() {
         bail!("{} exists and isn't empty", dir.display());
-    }
-    let absolute = std::path::absolute(dir)?;
-    // Without a checkout on this machine there's no workspace to be inside.
-    if let Ok(root) = bot::repo(given_repo)
-        && (absolute.starts_with(&root) || absolute.starts_with(bot::built_from()))
-    {
-        bail!(
-            "{} is inside the machine-trading checkout, whose workspace would claim it: make the bot somewhere else",
-            dir.display()
-        );
     }
     Ok(())
 }
 
 /// Write the workspace, a line per file, and return its canonical directory.
-fn write_files(dir: &Path, template: Template, kit: &KitSource) -> Result<PathBuf> {
+fn write_files(dir: &Path, template: Template, kit_commit: &str) -> Result<PathBuf> {
     let strategy = Path::new(workspace::STRATEGIES_DIR).join(template.name());
     std::fs::create_dir_all(dir.join(&strategy).join("src"))
         .with_context(|| dir.display().to_string())?;
     let dir = dir.canonicalize()?;
-    let cargo = cargo_toml(&kit_dependency(kit));
+    let cargo = strategy_manifest(kit_commit);
     let files: [(PathBuf, &str); 7] = [
         (PathBuf::from(workspace::MANIFEST), WORKSPACE_MANIFEST),
         (strategy.join("Cargo.toml"), &cargo),
@@ -280,7 +209,7 @@ fn write_files(dir: &Path, template: Template, kit: &KitSource) -> Result<PathBu
         (strategy.join("src/lib.rs"), template.lib()),
         (strategy.join("Justfile"), bot::STARTER_JUSTFILE),
         (strategy.join("AGENTS.md"), bot::STARTER_AGENTS),
-        (strategy.join(".gitignore"), "/target\n/bot.wasm\n"),
+        (strategy.join(".gitignore"), STRATEGY_GITIGNORE),
     ];
     let shown = shown_path(&dir);
     for (file, contents) in files {
@@ -294,31 +223,24 @@ fn write_files(dir: &Path, template: Template, kit: &KitSource) -> Result<PathBu
         template.name(),
         template.about()
     ));
+    ui::note(format!("the SDK is mtx-kit at commit {kit_commit}"));
     Ok(dir)
 }
 
-fn cargo_toml(kit: &str) -> String {
-    format!(
-        r#"# A bot for the machine-trading bench. What the grader runs and allows:
-# https://lgalabru.github.io/machine-trading/guides/bots/writing-a-bot.html
-[package]
-name = "bot"
-edition = "2024"
-version = "0.1.0"
-publish = false
-
-# A strategy component: `just build` builds it for wasm32-wasip2 into bot.wasm.
-[lib]
-crate-type = ["cdylib"]
-path = "src/lib.rs"
-
-[dependencies]
-{kit}
-
-# Its own workspace, wherever it's created.
-[workspace]
-"#
-    )
+/// The strategy's Cargo.toml: the template with the SDK's source filled in.
+fn strategy_manifest(kit_commit: &str) -> String {
+    assert!(
+        kit_commit.len() == 40 && kit_commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "build.rs records a full commit hash: {kit_commit:?}"
+    );
+    let manifest = STRATEGY_MANIFEST
+        .replace("{{repo_url}}", bot::REPO_URL)
+        .replace("{{kit_commit}}", kit_commit);
+    assert!(
+        !manifest.contains("{{"),
+        "every placeholder in the strategy template is filled"
+    );
+    manifest
 }
 
 /// How to show `dir`: relative to where the command ran, when it's below it.
@@ -602,8 +524,6 @@ mod tests {
         Options {
             dir,
             template: Template::Starter,
-            git: false,
-            repo: None,
             yes,
         }
     }
@@ -673,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn it_refuses_a_full_directory_and_the_checkout() {
+    fn it_refuses_a_full_directory() {
         let dir = scratch();
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("keep.txt"), "mine").unwrap();
@@ -684,54 +604,39 @@ mod tests {
             "nothing written"
         );
         std::fs::remove_dir_all(&dir).unwrap();
-
-        let inside = bot::repo(None).unwrap().join("bots/mtx-bot-new-test");
-        assert!(create(options(Some(&inside), true), &mut NoPrompts, READY, false).is_err());
-        assert!(!inside.exists(), "refused, but made {}", inside.display());
     }
 
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
-    fn gone() -> Result<PathBuf> {
-        Err(anyhow::anyhow!("no machine-trading checkout"))
+    /// The SDK comes by git at a pinned commit, never by a path on this
+    /// machine, so a strategy builds wherever it's copied.
+    #[test]
+    fn the_kit_is_pinned_by_git_commit_never_by_path() {
+        let manifest = strategy_manifest(COMMIT);
+        let kit = manifest
+            .lines()
+            .find(|line| line.starts_with("mtx-kit"))
+            .expect("a mtx-kit dependency");
+        assert!(
+            kit.contains(&format!(r#"git = "{}""#, bot::REPO_URL)),
+            "{kit}"
+        );
+        assert!(kit.contains(&format!(r#"rev = "{COMMIT}""#)), "{kit}");
+        assert!(
+            kit.contains(r#"features = ["component", "venue"]"#),
+            "{kit}"
+        );
+        assert!(!manifest.contains("path = \"/"), "{manifest}");
+        assert!(
+            manifest.contains("[workspace]"),
+            "its own workspace: {manifest}"
+        );
     }
 
     #[test]
-    fn the_kit_comes_from_the_checkout_when_there_is_one() {
-        let root = PathBuf::from("/checkout");
-        let kit = kit_source(false, Ok(root.clone()), false, Some(COMMIT)).unwrap();
-        assert_eq!(kit, KitSource::Checkout(root));
-        let line = kit_dependency(&kit);
-        assert!(line.contains(r#"path = "/checkout/crates/kit""#), "{line}");
-        assert!(!line.contains("git ="), "{line}");
-    }
-
-    /// An installed mtx whose build directory was deleted still makes a bot.
-    #[test]
-    fn the_kit_is_pinned_by_commit_when_the_build_checkout_is_gone() {
-        let kit = kit_source(false, gone(), false, Some(COMMIT)).unwrap();
-        assert_eq!(kit, KitSource::Commit(COMMIT));
-        let line = kit_dependency(&kit);
-        assert!(line.contains(&format!(r#"rev = "{COMMIT}""#)), "{line}");
-        assert!(!line.contains("path ="), "{line}");
-    }
-
-    #[test]
-    fn a_named_checkout_that_is_missing_is_an_error_not_a_fallback() {
-        assert!(kit_source(false, gone(), true, Some(COMMIT)).is_err());
-    }
-
-    #[test]
-    fn with_neither_a_checkout_nor_a_commit_there_is_no_kit() {
-        let error = kit_source(false, gone(), false, None).unwrap_err();
-        assert!(error.to_string().contains("no SDK"), "{error}");
-        assert!(kit_source(true, Ok(PathBuf::from("/checkout")), false, None).is_err());
-    }
-
-    #[test]
-    fn git_pins_the_commit_even_beside_a_checkout() {
-        let kit = kit_source(true, Ok(PathBuf::from("/checkout")), false, Some(COMMIT)).unwrap();
-        assert_eq!(kit, KitSource::Commit(COMMIT));
+    #[should_panic(expected = "full commit hash")]
+    fn a_short_commit_is_a_bug_in_the_build_script() {
+        strategy_manifest("0123abc");
     }
 
     #[test]

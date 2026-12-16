@@ -1,0 +1,2 @@
+# An mtx workspace. Its strategies are the crates under strategies/, one
+# directory each: `mtx bot` and `mtx studio`, run here, find them there.

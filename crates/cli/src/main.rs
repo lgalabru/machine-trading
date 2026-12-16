@@ -504,7 +504,7 @@ enum BotCommand {
     /// target if it's missing.
     #[cfg(feature = "host")]
     New {
-        /// Where to make it: an empty or new directory, outside this checkout.
+        /// Where to make it: an empty or new directory.
         /// Asked for on a terminal when left out.
         dir: Option<PathBuf>,
         /// Start from the tutorial's finished strategy, which buys a 1% dip
@@ -514,15 +514,6 @@ enum BotCommand {
         /// Take every default and ask nothing, as off a terminal.
         #[arg(long, short)]
         yes: bool,
-        /// Depend on the bot SDK by git, at the commit this mtx was built
-        /// from, even when its checkout is on this machine.
-        #[arg(long)]
-        git: bool,
-        /// The machine-trading checkout whose SDK the strategy depends on by
-        /// path (default: the one this mtx was built from; when that is
-        /// gone, the SDK by git at the commit it was built from).
-        #[arg(long, env = "MTX_REPO")]
-        repo: Option<PathBuf>,
     },
     /// Build a bot with `just build`, then grade it on a task's practice
     /// scenarios, exactly as the verifier grades the hidden ones.
@@ -2211,21 +2202,13 @@ async fn run() -> Result<()> {
         }
         Command::Bot(command) => match command {
             #[cfg(feature = "host")]
-            BotCommand::New {
-                dir,
-                tutorial,
-                yes,
-                git,
-                repo,
-            } => bot_new::run(bot_new::Options {
+            BotCommand::New { dir, tutorial, yes } => bot_new::run(bot_new::Options {
                 dir: dir.as_deref(),
                 template: if tutorial {
                     bot_new::Template::FirstStrategy
                 } else {
                     bot_new::Template::Starter
                 },
-                git,
-                repo: repo.as_deref(),
                 yes,
             })?,
             #[cfg(feature = "host")]
