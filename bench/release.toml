@@ -1,5 +1,5 @@
 # Product version and independently versioned build dependencies.
-version = "0.18.0"
+version = "0.18.1"
 rust = "1.97.1"
 harbor = "0.25.0"
 hermes = "v0.23.1"
