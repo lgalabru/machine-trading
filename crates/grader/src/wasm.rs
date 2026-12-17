@@ -107,6 +107,7 @@ pub async fn start(
         authority: desk.authority,
         reader: desk.reader,
         sends,
+        fee_market: None,
         rfqs: desk.rfqs.map(|board| Arc::new(board) as Arc<dyn Rfqs>),
         references: None,
     };

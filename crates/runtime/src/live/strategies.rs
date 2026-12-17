@@ -881,8 +881,9 @@ impl Ctx {
     }
 
     /// What a desk that tips bundles needs from the runtime: its TPU's
-    /// leader tracker, a configured `jito_bundle` route to send on, and a
-    /// `harmonic_bundle` one too when it bundles for Harmonic leaders.
+    /// leader tracker, a configured `jito_bundle` route to send on, a
+    /// `harmonic_bundle` one too when it bundles for Harmonic leaders, and
+    /// the inclusion policy its delivery names.
     fn bundles(
         &self,
         delivery: mtx_core::roundtrip::BundleDelivery,
@@ -899,8 +900,10 @@ impl Ctx {
         {
             return Err("Harmonic bundle delivery needs `tpu.harmonic_bundle_url`".into());
         }
+        let inclusion = tpu.inclusion().choose(delivery.inclusion.as_deref())?;
         let floors = tpu.clone();
         Ok(super::roundtrip::Bundles {
+            inclusion,
             delivery,
             jito_authenticated: tpu.jito_bundle_authenticated(),
             leaders: Arc::new(move || tpu.leader_context()),
@@ -1077,7 +1080,7 @@ impl Ctx {
                 match (&pools_spec.roundtrip, &pools_spec.inventory) {
                     (Some(policy), None) => {
                         let priority = self.tpu.as_ref().and_then(|tpu| tpu.priority.clone());
-                        match pools_spec.bundle {
+                        match pools_spec.bundle.clone() {
                             None => super::roundtrip::Guard::with_priority(
                                 *policy.clone(),
                                 pools,
@@ -1132,6 +1135,7 @@ impl Ctx {
                 });
             let bundles = reactive
                 .bundle
+                .clone()
                 .map(|delivery| self.bundles(delivery))
                 .transpose()?;
             if bundles.is_some() && settlement.to_string() != mtx_core::results::WRAPPED_SOL {
@@ -1245,8 +1249,29 @@ impl Ctx {
                 )?
                 .behind()?,
             )),
+            fee_market: self.fee_market(spec, pools_spec),
         })
         .await
+    }
+
+    /// Where a pool strategy's own tips and priority fees are admitted: its
+    /// round trips' bundle delivery, on a runtime with a TPU, unless it is
+    /// a shadow or only gathers evidence. Elsewhere its transaction options
+    /// stay unapplied, as before.
+    fn fee_market(
+        &self,
+        spec: &AddStrategy,
+        pools_spec: &mtx_core::control::PoolsSpec,
+    ) -> Option<Arc<dyn crate::desk::FeeMarket>> {
+        let evidence_only = pools_spec
+            .reactive
+            .as_ref()
+            .is_some_and(|reactive| reactive.evidence_only);
+        if spec.shadow || evidence_only || pools_spec.bundle.is_none() {
+            return None;
+        }
+        let tpu = self.tpu.clone()?;
+        Some(tpu as Arc<dyn crate::desk::FeeMarket>)
     }
 
     async fn start_bot(

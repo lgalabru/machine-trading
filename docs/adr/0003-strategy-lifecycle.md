@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-15
+Updated: 2026-12-16
 
 ## Scope and decision
 
@@ -526,9 +526,10 @@ A pool desk may instead send its round trips as tipped, revert-protected
 bundles (`pools.bundle`, `live::bundle`). The reason is revert protection: a
 round trip that loses the race to another searcher lands and fails for its fee
 over the TPU, while a one-transaction bundle lands whole or not at all. The
-guard decides each candidate before signing, from the leaders the tracker
-expects for the newest slot and then the next; the first one whose block engine
-takes a bundle decides it:
+strategy's inclusion policy plans each candidate before signing
+([Inclusion policies](#inclusion-policies)). mtx's own reads the leaders the
+tracker expects for the newest slot and then the next, and the first one whose
+block engine takes a bundle decides it:
 
 - A **Jito** leader (`Ingress::takes_jito_bundles`) gets a system transfer to a
   Jito tip account as the last instruction, so only a bundle whose swaps both
@@ -608,6 +609,79 @@ and inventory sends refuse tips: their receipt contracts allow the payer the
 network fee only. Each decision is logged with both leaders' ingress, and each
 landed send with its slots late and the landing leader's ingress, so
 candidates lost to leaders without bundles can be counted.
+
+### Inclusion policies
+
+Which auction a competitive send enters and what it offers there is the
+lever that decides contested opportunities, so it is a pluggable step
+(`live::inclusion`, `mtx_core::inclusion`, [RFD 0013](../rfd/0013-inclusion-policies.md)).
+Live sends in 2026-12 lost to rivals paying 70% to 90% of the edge and to
+backrunners several positions after the trigger; a configured tip policy
+can't express how a trader bids against a known rival, and a sender, which
+only sees signed bytes, comes too late to change it.
+
+Every send with a bundle delivery (a reactive cycle, a bundled round trip)
+is planned by an `InclusionPolicy` before it is signed. The policy reads a
+`Candidate` (the surplus above fees, the profit floor, the native price
+ceiling tips convert at, and which desk sent it) and a `Market` (the newest
+slot, the ingress of its leader and the next, whether our Jito bundles reach
+BAM, Jito's tip floor, the strongest recent rival bid on the send's pools and
+its compute limit), and returns a `Plan`: skip with a reason, plain, or a tip
+of some lamports in one auction. `bundle::plan` admits the plan against the
+delivery (`inclusion::admit`): the auction must be one the delivery enters
+and a leader in reach runs (a priority tip reaches any leader), the tip within
+that auction's `lamports_min..=lamports_max` and its `profit_bps_max` share,
+and its settlement cost must leave the profit floor; plain needs an
+`otherwise` other than `skip`. A refused plan skips the send and logs the
+reason (`bundle delivery decision`, `refusal`, `policy`). mtx picks the Jito
+tip account, raises the exit's minimum by the tip, and runs risk admission
+and signing as before, so a policy can lose races but can't spend past the
+delivery's bounds or the mandate.
+
+mtx's own policy (`DefaultPolicy`, `inclusion::default_plan`) is always
+registered first, under `default`, and is what a delivery without
+`inclusion` gets: the first leader in reach whose auction the delivery
+enters, tipped by that auction's `TipPolicy`, else `otherwise`. It is the
+decision `bundle::decide` made before 2026-12-16, rebuilt on the same
+primitives; its plans are always admitted (`mtx_core::inclusion` tests every
+leader pair and `otherwise` rule). An operator registers up to seven more
+(`Extensions::inclusion`, `POLICIES_MAX`, unique labels of 1 to 64 bytes),
+and a delivery names one in `inclusion`; an unknown label refuses the
+strategy at start.
+
+**A strategy's own submission.** The policy that matters most is the
+strategy's: the execution arena ranks seats that differ only in how they
+bid ([RFD 0012](../rfd/0012-execution-arena.md)), and a seat bids through
+its sheet's transaction options (a tip in a Jito bundle, a priority fee),
+which the grader's transaction layer orders by. The kit's `Submission`
+trait (`mtx_kit::submission`: `ShareOfEdge`, the default, and
+`OutbidFloor`) turns what a send stands to make into those options. Live,
+the same options are honoured for a pool strategy whose round trips have a
+bundle delivery: the desk's `FeeMarket` (the TPU's sampled priority fee,
+Jito's median landed tip and the next leaders) makes the session apply
+transaction options and shows the step the fee market; an atomic group
+carries what its options ask for in `TransactionPlan::inclusion`
+(`inclusion::requested`: a tip is a Jito bundle's, else the priority fee
+over the group's compute limit); the seat accepts a tip, a priority fee, a
+compute limit and a Jito route (`live_options`; bundle ids, retries and
+other routes are refused, not dropped); and the round-trip guard admits
+the request with `inclusion::admit` in place of the delivery's policy. A
+strategy therefore bids on mainnet as it was graded, inside the operator's
+bounds. Before 2026-12-16 a live round trip refused every option but the
+atomic id, so a seat's bidding was thrown away live.
+
+A send carries its admitted plan in `SubmissionContext::inclusion`
+(`inclusion::Sent`: the policy's index, `None` for a strategy's own
+request, the desk, the plan and the slot). When
+the TPU's watch decides the send's fate, it hands the policy an `Outcome`:
+landed or failed and in which slot, or unknown; and, when the host reports
+executed transactions, the send's position in its block and the rivals that
+wrote its accounts before it (`live::rivals`), with what they paid. `plan` is
+called on the desk's hot path and `observe` from the delivery task, so a
+policy that learns keeps its state behind a lock and never fetches in `plan`.
+`crates/geyser/examples/operator.rs` registers a synthetic one (`Leaning`)
+that scales mtx's tips up after losses to a seen rival and down after wins,
+within half to double.
 
 `delivery.broadcast_ms_max` bounds active retries independently of
 `delivery.deadline_ms`. A host quote deadline can shorten broadcasting further.
@@ -955,13 +1029,14 @@ wire form) and `cargo test -p mtx-runtime --features live --lib router`
 (quote checks, instruction allowlist and signer refusal, mint opt-ins that
 never excuse a behaviour that stops transfers).
 
-## Operator extensions: feed sources, routes and senders
+## Operator extensions: feed sources, routes, senders and inclusion policies
 
 How early chain data arrives and how signed transactions reach a leader decide
 whether a same-slot strategy is on time, and operators improve both with
-infrastructure they may not publish. The runtime therefore takes three kinds of
-extension, linked into an operator's own build of the plugin: mtx's behavior is
-the default of each, and an operator may add to it or replace it.
+infrastructure they may not publish, and win contests with bidding they may not
+publish either. The runtime therefore takes four kinds of extension, linked
+into an operator's own build of the plugin: mtx's behavior is the default of
+each, and an operator may add to it or replace it.
 
 - **`FeedSource`** (`live::sources`) hands chain events to the same bounded feed
   as the geyser callbacks, through a `SourceFeed` that sends as the source's
@@ -990,6 +1065,11 @@ the default of each, and an operator may add to it or replace it.
   blocks, so the `harmonic_bundle` route (`tpu.harmonic_bundle_url`) reaches it
   where a plain TPU packet only lands in a fallback block. `control.tpu.sender`
   replaces the policy with an operator's.
+- **`InclusionPolicy`** (`live::inclusion`) plans how each competitive send
+  tries to land, before it is signed: skip, plain, or a tip in one auction,
+  admitted against the strategy's bundle delivery, and told each send's
+  outcome ([Inclusion policies](#inclusion-policies)). A strategy chooses one
+  by label in `pools.bundle.inclusion` or `reactive.bundle.inclusion`.
 
 **Deshred feed.** With `deshred` configured, the plugin asks the validator
 (Agave 4.1 and later) for each transaction as it is rebuilt from shreds,
@@ -1022,7 +1102,7 @@ repository. The plugin file's top-level `extensions` object is handed to the
 factory unread; secrets belong in files or the environment it names. mtx's own
 build exports the same macro with an empty factory, so nothing changes for a
 plain deployment. `crates/geyser/examples/operator.rs` is a synthetic operator
-build with a route, a sender and a source.
+build with a route, a sender, a source and an inclusion policy.
 
 ## Pool reads: one bank per step
 
@@ -1195,6 +1275,7 @@ Independent ledger files do not coordinate a shared payer across machines.
 | Pool reads on one bank | [`FreshReads`](../../crates/addons/kit/src/solana/chain/client.rs), [`pooldesk`](../../crates/runtime/src/live/pooldesk.rs) (`FreshComponentReads`), [`chain_reads`](../../crates/runtime/src/live/chain_reads.rs), [`cached_reads`](../../crates/runtime/src/live/cached_reads.rs), [`PoolSeat::reading`](../../crates/runtime/src/venue/amm.rs) |
 | Same-slot reactive round trips | [`reactive`](../../crates/core/src/reactive.rs) (spec), [`live::reactive`](../../crates/runtime/src/live/reactive/mod.rs) (`sightings`, `discovery`, `cycle`, `desk`, `outcomes`, `reliability`) |
 | Pending intents | [`pending`](../../crates/core/src/pending.rs) (types), [`live::pending`](../../crates/runtime/src/live/pending/mod.rs), [`amm`](../../crates/runtime/src/live/pending/amm.rs), [`deshred`](../../crates/runtime/src/live/deshred.rs), [guide](../../specs/reference/pending-intents.md) |
+| Inclusion policies | [`inclusion`](../../crates/core/src/inclusion.rs) (candidate, market, plan, admission, default), [`live::inclusion`](../../crates/runtime/src/live/inclusion.rs) (trait, registry), [`bundle::plan`](../../crates/runtime/src/live/bundle.rs), outcomes in [`tpu`](../../crates/runtime/src/live/tpu.rs) |
 | Operator extensions | [`extensions`](../../crates/runtime/src/live/extensions.rs), [`sources`](../../crates/runtime/src/live/sources.rs), [`routes`](../../crates/runtime/src/live/routes.rs), [`sender`](../../crates/runtime/src/live/sender.rs), [`export_plugin!`](../../crates/geyser/src/lib.rs), [example](../../crates/geyser/examples/operator.rs) |
 | Durable risk and receipt storage | [`risk`](../../crates/runtime/src/live/risk/mod.rs), [`store`](../../crates/runtime/src/live/risk/store.rs) |
 | Inventory transitions | [`inventory_cycle`](../../crates/core/src/inventory_cycle/mod.rs) |

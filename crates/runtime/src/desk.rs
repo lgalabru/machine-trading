@@ -44,6 +44,16 @@ pub trait Sends: Send + Sync {
     fn fee_view(&self) -> mtx_kit::FeeView;
 }
 
+/// A live host that honours a strategy's transaction options: it admits
+/// their tip or priority fee against the strategy's delivery
+/// (`mtx_core::inclusion::requested`), and shows the strategy the fee
+/// market it bids in, as a transaction layer does in a graded session.
+pub trait FeeMarket: Send + Sync {
+    /// Recent fees, the tip floor and the next leaders, as a strategy's
+    /// step shows them.
+    fn fee_view(&self) -> mtx_kit::FeeView;
+}
+
 /// The requests for quotes open to a strategy, and its fills on them.
 pub trait Rfqs: Send + Sync {
     /// The requests open now, as the strategy sees them.
@@ -176,12 +186,32 @@ pub struct Desk {
     /// real chain): what takes each line's transaction options, and says
     /// what became of each send.
     pub sends: Option<std::sync::Arc<dyn Sends>>,
+    /// Where a live host honours the strategy's tips and priority fees
+    /// instead ([`FeeMarket`]).
+    pub fee_market: Option<std::sync::Arc<dyn FeeMarket>>,
     /// The requests for quotes open to the strategy, where clients send
     /// any.
     pub rfqs: Option<std::sync::Arc<dyn Rfqs>>,
     /// Prices from elsewhere (an exchange's book) the strategy reads as
     /// venues of their own, read-only: the live runtime's references.
     pub references: Option<std::sync::Arc<dyn References>>,
+}
+
+impl Desk {
+    /// Whether the strategy's transaction options are applied: by a
+    /// transaction layer, or by a live host that admits them.
+    pub fn applies_tx_options(&self) -> bool {
+        self.sends.is_some() || self.fee_market.is_some()
+    }
+
+    /// The fee market the strategy's step shows, where one is modelled.
+    fn fee_view(&self) -> Option<mtx_kit::FeeView> {
+        match (&self.sends, &self.fee_market) {
+            (Some(sends), _) => Some(sends.fee_view()),
+            (None, Some(market)) => Some(market.fee_view()),
+            (None, None) => None,
+        }
+    }
 }
 
 /// Prices from elsewhere, as read-only venues in `market.venues`: none
@@ -375,10 +405,10 @@ impl<R: RawDesk> WasmBot<R> {
             venues: desk.markets.clone(),
             venue: desk.venue.clone(),
             reports: mtx_kit::Reports {
-                fees: reports.fees || desk.sends.is_some(),
+                fees: reports.fees || desk.applies_tx_options(),
                 ..reports
             },
-            applies_tx_options: desk.sends.is_some(),
+            applies_tx_options: desk.applies_tx_options(),
         };
         if let (Some(strategy), Some(raw)) = (strategy.as_mut(), raw) {
             strategy.enable_raw_sends(raw);
@@ -651,7 +681,7 @@ impl<R: RawDesk> WasmBot<R> {
                 .map(|board| board.open())
                 .unwrap_or_default(),
             notes: std::mem::take(&mut self.notes),
-            fees: self.desk.sends.as_ref().map(|sends| sends.fee_view()),
+            fees: self.desk.fee_view(),
             trigger: step.trigger.clone(),
             pending: step.pending.clone(),
         })
@@ -970,7 +1000,7 @@ impl<R: RawDesk> WasmBot<R> {
                 );
             }
         }
-        let applies = self.desk.sends.is_some();
+        let applies = self.desk.applies_tx_options();
         let options = group[0].tx.filter(|_| applies);
         let seats = &self.desk.seats;
         let built = atomic::build(group, |venue| seat_in(seats, venue), options).await;

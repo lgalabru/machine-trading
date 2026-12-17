@@ -61,29 +61,6 @@ pub fn recorded_fingerprint(given: Option<String>, file: &Path) -> Option<String
 }
 
 #[cfg(feature = "generate")]
-/// The seed and size of the scenario draw whose bytes stand for the task's
-/// scenario family and its parameters. Public, never a hidden set's.
-const FAMILY_SEED: u64 = 0x7461_736b_6670;
-#[cfg(feature = "generate")]
-/// The size of the draw when a verifier names none: the hidden sets' own.
-const FAMILY_COUNT: usize = 72;
-
-#[cfg(feature = "generate")]
-/// The hidden draw's size, from the verifier's `--count`.
-fn draw_count(script: &str) -> usize {
-    let mut words = script.split_whitespace();
-    while let Some(word) = words.next() {
-        if word == "--count"
-            && let Some(n) = words.next().and_then(|n| n.parse().ok())
-            && n > 0
-        {
-            return n;
-        }
-    }
-    FAMILY_COUNT
-}
-
-#[cfg(feature = "generate")]
 /// Keys of `task.toml` that only describe the task (or point at a build of
 /// it): they don't change what it measures.
 const COSMETIC_KEYS: &[&str] = &[
@@ -110,9 +87,8 @@ const COSMETIC_KEYS: &[&str] = &[
 /// mandate and the scoring rules); `tests/test.sh` (the grader's flags);
 /// `environment/Dockerfile` without digests; `environment/practice/`; the
 /// anchors, `reference/` and `checks/bots/informed/` (sources, not build
-/// output); the scenario family and its parameters, as the bytes of a fixed
-/// public draw of its generator, as large as the verifier's, and the
-/// generator's parameters; every file of the snapshot; the grader's version
+/// output); the scenario family's name and its generator's parameters;
+/// every file of the snapshot; the grader's version
 /// and `tests/anchor.digest` (its fields, not its comments), which says what the engine does to the
 /// anchors (see [`crate::anchors`]); and what the image gives every task's
 /// model: the starter it begins from, its notes included ([`STARTER_DIR`]),
@@ -121,6 +97,13 @@ const COSMETIC_KEYS: &[&str] = &[
 /// DESIGN.md, the checks' ladder and other bots, the verifier's Dockerfile,
 /// and the engine's and the SDK's source: an edit to it moves a fingerprint
 /// only if it changes how the anchors play.
+///
+/// No scenario draw's bytes: a draw uses the platform's floating-point
+/// math, so hashing one made a fingerprint Linux-only, and every edit to an
+/// input above failed CI until someone re-synced on Linux. The generator's
+/// code is the engine's, covered like the rest of it by the anchor digest,
+/// which plays the anchors on a draw of the same family; a fingerprint is
+/// now a hash of tracked files, the same on any machine.
 pub fn fingerprint(
     root: &Path,
     task: &str,
@@ -195,13 +178,7 @@ pub fn fingerprint(
     parts.push((crate::anchors::DIGEST_FILE.into(), digest_part));
     let family = mtx_grader::generators::generator(&generator)
         .with_context(|| format!("{task}: no generator {generator}"))?;
-    let script = String::from_utf8_lossy(&get("tests/test.sh").unwrap_or_default()).to_string();
-    let drawn = (family.hidden)(draw_count(&script), FAMILY_SEED, false)
-        .with_context(|| format!("{task}: drawing {generator}"))?;
-    parts.push((
-        format!("family {generator}"),
-        serde_json::to_vec(&json!([drawn.scenarios, drawn.annotations]))?,
-    ));
+    parts.push(("family".into(), generator.clone().into_bytes()));
     parts.push((
         format!("family {generator} parameters"),
         (family.params)().into_bytes(),
@@ -823,10 +800,7 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn the_draw_is_as_large_as_the_verifiers_and_its_size_is_in_the_fingerprint() {
-            assert_eq!(draw_count("grader \\\n  --count 72 \\\n  --x"), 72);
-            assert_eq!(draw_count("--count 9"), 9);
-            assert_eq!(draw_count("no count here"), FAMILY_COUNT);
+        fn the_verifier_s_draw_size_is_in_the_fingerprint_through_its_script() {
             let task = "flash-crash-nvda";
             let root = scratch(task);
             let a = fingerprint(&root, task, &disk(&root)).unwrap();

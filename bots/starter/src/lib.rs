@@ -12,13 +12,20 @@
 //! logged. What a market offers depends on its kind: on a perp,
 //! `intents.on(perp).target(position)` to be long or short and
 //! `intents.on(perp).quote(bid, ask, size)` to make a market; on a pool,
-//! `intents.on(pool).swap(..)`. `just build` builds it into `bot.wasm`.
+//! `intents.on(pool).swap(..)`. How it bids to land a trade others race
+//! for is its submission, in `submission.rs`. `just build` builds it into
+//! `bot.wasm`.
+
+mod submission;
 
 use mtx_kit::prelude::*;
 
-/// The strategy: it remembers nothing yet.
+/// The strategy: it remembers nothing yet but how it bids.
 #[derive(Clone, Copy, Default)]
-struct Watcher;
+struct Watcher {
+    /// How it bids to land a contested trade (`submission.rs`).
+    submission: submission::Bidding,
+}
 
 impl Strategy for Watcher {
     /// It watches one market, of any kind.
@@ -41,6 +48,8 @@ impl Strategy for Watcher {
 
     /// Every step: log the market, and send nothing.
     fn step(&mut self, now: &Now, venue: &Venue, _intents: &mut Intents) {
+        // Its submission learns from what became of its sends first.
+        self.submission.observe(now);
         // What the market reads this step: its best prices each way, `None`
         // for a side it has none on.
         let Venue(market) = venue;

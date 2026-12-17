@@ -40,6 +40,13 @@ pub const OUTBID_BPS_MAX: u16 = 10_000;
 /// Micro-lamports in a lamport, as a compute-unit price counts them.
 const MICRO_LAMPORTS_PER_LAMPORT: u128 = 1_000_000;
 
+/// `bps` of `amount`, rounded down.
+pub fn share(amount: u64, bps: u16) -> u64 {
+    assert!(u64::from(bps) <= BPS, "a share is at most the whole");
+    u64::try_from(u128::from(amount) * u128::from(bps) / u128::from(BPS))
+        .expect("a share of a u64 fits a u64")
+}
+
 /// The auction a tip is offered in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -231,10 +238,7 @@ impl TipPolicy {
         market: &TipMarket,
     ) -> Result<u64, &'static str> {
         self.validate(auction)?;
-        let share = |bps: u16| {
-            u64::try_from(u128::from(excess_lamports) * u128::from(bps) / u128::from(BPS))
-                .expect("a share of a u64 fits a u64")
-        };
+        let share = |bps: u16| share(excess_lamports, bps);
         let outbid = |amount: u64, bps: u16| {
             u64::try_from(
                 u128::from(amount) * (u128::from(BPS) + u128::from(bps)) / u128::from(BPS),

@@ -16,7 +16,8 @@ rules introduced by this page.
 
 ## Start from the right execution model
 
-Run authoring on Linux: canonical scenario fingerprints are Linux-only.
+Authoring runs on any platform; playing the anchor digests
+(`mtx task sync --anchors`) needs Linux.
 Use `mtx task new --help` from a development build with the `generate` feature
 (the default). `mtx mcp` offers the same interview through `create_task`.
 

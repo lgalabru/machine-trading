@@ -84,6 +84,7 @@ pub async fn swap(
         );
     }
     let plan = TransactionPlan {
+        inclusion: None,
         labels: vec![format!(
             "router {} -> {}",
             short(&swap.input_mint),

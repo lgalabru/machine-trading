@@ -525,9 +525,17 @@ the code, a person reads the error. A code a newer runtime adds reads as
   `"skip"` (the default). `lamports_min` is at least 1,000 for Jito;
   `outbid_bps` at most 10,000. Needs `tpu.jito_bundle_url` and
   `tpu.priority`, and `tpu.harmonic_bundle_url` with a `harmonic` policy;
-  the strategy is refused without them. Before signing, the host reads the
-  leaders the tracker expects for the newest slot and then the next; the
-  first whose engine takes a bundle decides it:
+  the strategy is refused without them. `inclusion` (none: mtx's own,
+  `default`) names the inclusion policy that plans each send, by the label
+  an operator's plugin registered it under
+  ([ADR 0003](../../docs/adr/0003-strategy-lifecycle.md#inclusion-policies));
+  an unknown label refuses the strategy. Whatever it plans is held to this
+  delivery: only auctions with a policy here (and `otherwise` for plain and
+  priority sends), only a tip within that policy's `lamports_min`,
+  `lamports_max` and `profit_bps_max`, and never one that breaks the profit
+  floor; a plan outside them skips the send. mtx's own policy reads the
+  leaders the tracker expects for the newest slot and then the next, before
+  signing; the first whose engine takes a bundle decides it:
   - a `jito` leader: a system transfer to one of Jito's eight tip accounts
     is the transaction's last instruction, and it goes over `jito_bundle`
     alone;
@@ -566,9 +574,10 @@ the code, a person reads the error. A code a newer runtime adds reads as
   same budgets and `transaction_fee_lamports_max`, and settlement consumes
   it only when the transaction succeeded; a Harmonic tip is part of the
   fee, reserved and settled as one. Each decision is logged (`bundle
-  delivery decision`: `bundle`, `harmonic_bundle`, `plain`,
-  `skipped_for_leader` or `refused_by_tip`, with both leaders' ingress, the
-  tip, and the `quoted_surplus_units` and `guaranteed_surplus_units`), each
+  delivery decision`: `bundle`, `harmonic_bundle`, `plain`, `priority` or
+  `refused` with its `refusal`, the planning `policy`, both leaders'
+  ingress, the tip, and the `quoted_surplus_units` and
+  `guaranteed_surplus_units`), each
   tipped send's tip over its simulated compute limit (`bundle tip per
   compute unit`: `tip_lamports`, `compute_unit_limit`,
   `tip_lamports_per_cu`), and

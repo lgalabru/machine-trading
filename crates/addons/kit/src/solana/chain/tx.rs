@@ -138,6 +138,10 @@ pub struct SubmissionContext {
     /// its blockhash is chosen and the chooser knows it: senders stop
     /// retrying past it.
     pub last_valid_block_height: Option<u64>,
+    /// The inclusion plan it was admitted on (`mtx_core::inclusion`), so
+    /// its fate reaches the policy that planned it. `None`: no policy
+    /// planned it.
+    pub inclusion: Option<mtx_core::inclusion::Sent>,
 }
 
 /// Whether a send is simulated on the node's bank first.
@@ -225,12 +229,18 @@ pub struct TransactionPlan {
     /// Address lookup tables its accounts may come from: with any, it is a
     /// v0 transaction.
     pub lookup_tables: Vec<AddressLookupTableAccount>,
+    /// How the strategy asked it to land, from its sheet's options
+    /// (`mtx_core::inclusion::requested`): a live host admits it against the
+    /// strategy's delivery in place of the delivery's policy. `None`: the
+    /// strategy didn't ask.
+    pub inclusion: Option<mtx_core::inclusion::Plan>,
 }
 
 impl TransactionPlan {
     /// A transaction holding one group.
     pub fn from_group(group: &InstructionGroup, compute_unit_limit: u32) -> Self {
         Self {
+            inclusion: None,
             labels: vec![group.label.clone()],
             submission_context: None,
             instructions: group.instructions.clone(),

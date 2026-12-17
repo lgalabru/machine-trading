@@ -181,6 +181,9 @@ pub struct PoolBotSpec<'a> {
     /// What answers its own reads of the node: [`LiveReads`] on a chain
     /// that doesn't wait for it, the node itself in a session.
     pub reads: Box<dyn crate::host::Reads>,
+    /// Where its tips and priority fees are admitted, when its round trips
+    /// bundle ([`crate::desk::FeeMarket`]).
+    pub fee_market: Option<Arc<dyn crate::desk::FeeMarket>>,
 }
 
 /// Load a pool strategy's component and call its `start`: the desk a
@@ -253,6 +256,7 @@ pub async fn start_pools(spec: PoolBotSpec<'_>) -> Result<WasmBot, String> {
                 Reader::Lending { start: spec.wallet }
             },
             sends: None,
+            fee_market: spec.fee_market,
             rfqs: None,
             references: spec.references.map(|latest| {
                 Arc::new(super::reference::References(latest)) as Arc<dyn crate::desk::References>
@@ -357,6 +361,7 @@ pub async fn start(spec: BotSpec<'_>) -> Result<WasmBot, String> {
             authority: authority.to_string(),
             reader: Reader::Live(reads),
             sends: None,
+            fee_market: None,
             rfqs: None,
             references: spec.references.map(|latest| {
                 Arc::new(super::reference::References(latest)) as Arc<dyn crate::desk::References>

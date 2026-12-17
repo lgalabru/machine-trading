@@ -688,6 +688,7 @@ mod tests {
             .with_compute_unit_price(100_000);
             let now = std::time::Instant::now();
             plan.submission_context = Some(SubmissionContext {
+                inclusion: None,
                 fee_lamports_max: Some(5_000 + cap),
                 priority_fee_lamports_max: Some(cap),
                 quote_started: now,
@@ -758,6 +759,7 @@ mod tests {
         .with_compute_unit_price(100_000);
         let now = std::time::Instant::now();
         plan.submission_context = Some(SubmissionContext {
+            inclusion: None,
             fee_lamports_max: Some(5_000 + cap + tip),
             priority_fee_lamports_max: Some(cap + tip),
             quote_started: now,
@@ -812,6 +814,7 @@ mod tests {
         .with_compute_unit_price(50);
         let now = std::time::Instant::now();
         plan.submission_context = Some(SubmissionContext {
+            inclusion: None,
             fee_lamports_max: Some(5_000 + 10),
             priority_fee_lamports_max: Some(10),
             quote_started: now,

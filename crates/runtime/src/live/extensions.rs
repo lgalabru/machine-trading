@@ -1,12 +1,14 @@
 //! What an operator brings to a runtime (`docs/rfd/0006`, `docs/rfd/0007`):
-//! feed sources, transaction routes and delivery policies, and decoders,
+//! feed sources, transaction routes and delivery policies, inclusion
+//! policies ([`super::inclusion`]), and decoders,
 //! predictors and wake filters of pending intents ([`super::pending`]),
 //! linked into their own build (see `mtx-geyser`'s `export_plugin!`) and
 //! handed to [`super::Runtime::start_with`].
 //!
 //! Registering is unchecked; the runtime enforces each bound when it starts
 //! ([`super::sources::OPERATOR_SOURCES_MAX`], [`super::routes::OPERATOR_ROUTES_MAX`],
-//! [`super::sender::SENDERS_MAX`], [`super::pending::OPERATOR_DECODERS_MAX`],
+//! [`super::sender::SENDERS_MAX`], [`mtx_core::inclusion::POLICIES_MAX`],
+//! [`super::pending::OPERATOR_DECODERS_MAX`],
 //! [`super::pending::OPERATOR_PREDICTORS_MAX`],
 //! [`super::pending::OPERATOR_WAKE_FILTERS_MAX`]) and refuses to start past
 //! one.
@@ -18,6 +20,7 @@ pub use async_trait::async_trait;
 pub use tokio_util::sync::CancellationToken;
 
 use super::{
+    inclusion::InclusionPolicy,
     pending::{PendingDecoder, PendingExtensions, Predictor, WakeFilter},
     routes::TransactionRoute,
     sender::TransactionSender,
@@ -48,6 +51,13 @@ impl Extensions {
     /// Add a delivery policy, chosen by `control.tpu.sender`.
     pub fn sender(&mut self, sender: impl TransactionSender) -> &mut Self {
         self.delivery.senders.push(Arc::new(sender));
+        self
+    }
+
+    /// Add an inclusion policy, chosen by its label in a strategy's
+    /// `bundle.inclusion` (`docs/rfd/0013-inclusion-policies.md`).
+    pub fn inclusion(&mut self, policy: impl InclusionPolicy) -> &mut Self {
+        self.delivery.inclusion.push(Arc::new(policy));
         self
     }
 

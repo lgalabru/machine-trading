@@ -69,6 +69,7 @@ mod raw;
 mod rpc;
 pub mod rules;
 mod sheet;
+pub mod submission;
 pub mod units;
 pub mod watch;
 mod window;
@@ -101,6 +102,7 @@ pub use sheet::{
     LiquidityShape, OnBook, OnPool, OnReserve, OnRfq, Pace, Place, Placed, Refusal, SwapAmount,
     TimeInForce, Watched,
 };
+pub use submission::{OutbidFloor, ShareOfEdge, Submission};
 pub use units::{
     Bps, FinePrice, Fraction, Money, OutOfRange, Pnl, Position, Price, Size, TokenAmount, bps, pct,
 };

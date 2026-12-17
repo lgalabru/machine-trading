@@ -111,7 +111,9 @@ cd ~/my-bot && mtx bot new arb             # add strategies/arb; then name the s
   `strategies/<name>` next to `mtx.yaml`.
   The strategy starts from `bots/starter`, a `Strategy` on `mtx-kit`'s run
   loop (`mtx_kit::run`): the same starter the task images hand to
-  agents; `--101` starts from `bots/first-strategy`, the tutorial's. It
+  agents, with its submission in `src/submission.rs` (how it bids to land
+  a contested trade: a `mtx_kit::Submission` starting as mtx's default
+  share of the edge); `--101` starts from `bots/first-strategy`, the tutorial's. It
   depends on `mtx-kit` by git, at the newest commit of the build's history
   on `origin/main`, and copies the repository's `Cargo.lock`. Every file is
   embedded in the binary (`crates/cli/templates/workspace` and `bots/`), so
@@ -288,9 +290,13 @@ time. Record the change in [the changelog](../../bench/tasks/CHANGELOG.md).
 (`mtx task fingerprint <task>`), a hash of the scoring spec and its settings. The fingerprint hashes what changes what a task
 measures: `task.toml` without its cosmetic keys, `instruction.md`,
 `tests/test.sh`, the practice scenarios, the anchors' sources, the
-generator's parameters and a draw as large as the verifier's, every file of
-the snapshot (the files git lists, added or not: a gitignored `surfnet.json`
-never counts), `GRADER_VERSION` and `tests/anchor.digest`.
+generator's name and parameters, every file of the snapshot (the files git
+lists, added or not: a gitignored `surfnet.json` never counts), the starter
+and the image's definition, `GRADER_VERSION` and `tests/anchor.digest`. It
+hashes files only, so `mtx task sync` writes the same fingerprint on any
+machine. No scenario draw is in it: a draw uses the platform's
+floating-point math, which once made fingerprints Linux-only; the
+generator's behaviour reaches the fingerprint through the anchor digest.
 
 It hashes the engine's behaviour, not its source. Most engine PRs (a new
 venue, a test, a comment, a refactor) leave every task as it was, and a
@@ -324,8 +330,8 @@ change that alters what the anchors do moves it, and so the fingerprint.
 - `mtx task sync` also writes the fingerprint to `tests/task.fingerprint` (the
   verifier reads it from `/tests`); `mtx task check` fails when either file is
   stale or a digest is `pending`, and the "lists are current" test does too.
-  After editing anything above, run `mtx task sync` (`--anchors` on Linux) and
-  commit both files. The family parameters and `GRADER_VERSION` come from the
+  After editing anything above, run `mtx task sync` (anywhere; `--anchors` on
+  Linux) and commit both files. The family parameters and `GRADER_VERSION` come from the
   running `mtx`, so use one built from the checkout.
 
 When a scoring constant changes, bump `CODE_VERSION`

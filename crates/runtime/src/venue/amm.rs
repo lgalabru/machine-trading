@@ -1988,6 +1988,35 @@ pub trait ExecutionGuard: Send + Sync {
         started: std::time::Instant,
     ) -> SeatResult;
     fn authorize(&self, plan: &TransactionPlan) -> SeatResult<TransactionPlan>;
+
+    /// Whether it admits a strategy's own tip or priority fee
+    /// (`TransactionPlan::inclusion`) against a bundle delivery.
+    fn admits_inclusion(&self) -> bool {
+        false
+    }
+}
+
+/// What a live round trip takes of a line's options: its atomic group,
+/// always; a tip, a priority fee, a compute limit and a Jito route when its
+/// guard admits them against a bundle delivery (`admits`). Bundle ids,
+/// retries and other routes aren't honoured live, so they are refused
+/// rather than dropped.
+fn live_options(options: mtx_kit::TxOptions, admits: bool) -> SeatResult {
+    if options.atomic.is_none() {
+        return Err("live round trip requires atomic options".into());
+    }
+    let asks = options.tip.is_some() || options.cu_price.is_some() || options.cu_limit.is_some();
+    let route_ok = matches!(options.route, None | Some(mtx_kit::Route::Jito { .. }));
+    if options.bundle.is_some() || options.retry_until_slot.is_some() || !route_ok {
+        return Err("live round trip takes no bundle id, retries or route but Jito's".into());
+    }
+    if (asks || options.route.is_some()) && !admits {
+        return Err(
+            "live round trip accepts atomic grouping only: a tip or priority fee needs the pool's bundle delivery"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 pub struct PoolSeat {
@@ -2336,19 +2365,11 @@ impl Seat for PoolSeat {
         else {
             return Err("a pool executes swaps only".into());
         };
-        if self.guard.is_some() {
+        if let Some(guard) = &self.guard {
             let options = planned
                 .tx
                 .ok_or("live round trip requires atomic options")?;
-            if options.atomic.is_none()
-                || options
-                    != (mtx_kit::TxOptions {
-                        atomic: options.atomic,
-                        ..Default::default()
-                    })
-            {
-                return Err("live round trip accepts atomic grouping only".into());
-            }
+            live_options(options, guard.admits_inclusion())?;
         }
         let started = std::time::Instant::now();
         let order = SwapOrder::from_swap(&self.pool, side, amount, unit, limit)?;
@@ -2460,6 +2481,66 @@ fn meteora_instruction(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn a_live_round_trip_takes_a_strategy_s_fees_only_where_its_guard_admits_them() {
+        use mtx_kit::{Route, TxOptions};
+        let atomic = TxOptions {
+            atomic: Some(1),
+            ..TxOptions::default()
+        };
+        let tipped = TxOptions {
+            tip: Some(50_000),
+            route: Some(Route::Jito {
+                bundle_only: true,
+                dont_front: false,
+            }),
+            ..atomic
+        };
+        let priced = TxOptions {
+            cu_price: Some(150_000),
+            cu_limit: Some(300_000),
+            ..atomic
+        };
+        for admits in [false, true] {
+            assert!(super::live_options(atomic, admits).is_ok());
+            assert!(super::live_options(TxOptions::default(), admits).is_err());
+            assert!(
+                super::live_options(
+                    TxOptions {
+                        bundle: Some(2),
+                        ..tipped
+                    },
+                    admits
+                )
+                .is_err()
+            );
+            assert!(
+                super::live_options(
+                    TxOptions {
+                        retry_until_slot: Some(9),
+                        ..atomic
+                    },
+                    admits
+                )
+                .is_err()
+            );
+            assert!(
+                super::live_options(
+                    TxOptions {
+                        route: Some(Route::Staked),
+                        ..atomic
+                    },
+                    admits
+                )
+                .is_err()
+            );
+        }
+        assert!(super::live_options(tipped, false).is_err());
+        assert!(super::live_options(priced, false).is_err());
+        assert!(super::live_options(tipped, true).is_ok());
+        assert!(super::live_options(priced, true).is_ok());
+    }
+
     #[test]
     fn every_direction_in_declaration_order() {
         let every: Vec<super::Direction> = super::Direction::ALL.to_vec();

@@ -7,6 +7,8 @@
 //!   mtx.yaml              marks the workspace
 //!   strategies/
 //!     starter/            the strategy's crate
+//!       src/lib.rs        the strategy
+//!       src/submission.rs how it bids to land a contested trade
 //! ```
 //!
 //! Inside a workspace (`mtx.yaml` in the current directory or above it), the
@@ -86,6 +88,15 @@ impl Template {
         match self {
             Template::Starter => include_str!("../../../bots/starter/src/lib.rs"),
             Template::FirstStrategy => include_str!("../../../bots/first-strategy/src/lib.rs"),
+        }
+    }
+
+    /// Its submission, how it bids to land a contested trade, when its
+    /// `lib.rs` declares one (`mod submission;`).
+    fn submission(self) -> Option<&'static str> {
+        match self {
+            Template::Starter => Some(include_str!("../../../bots/starter/src/submission.rs")),
+            Template::FirstStrategy => None,
         }
     }
 
@@ -327,6 +338,14 @@ fn write_strategy(
     if let Some(proofs) = template.proofs() {
         write_file(root, &relative.join("src/proofs.rs"), proofs)?;
     }
+    if let Some(submission) = template.submission() {
+        write_file(root, &relative.join("src/submission.rs"), submission)?;
+    }
+    assert_eq!(
+        template.lib().contains("mod submission;"),
+        template.submission().is_some(),
+        "a template's lib.rs declares its submission exactly when it has one"
+    );
     assert_eq!(
         template.lib().contains("mod proofs;"),
         template.proofs().is_some(),
@@ -689,6 +708,7 @@ mod tests {
             "Justfile",
             "AGENTS.md",
             "src/lib.rs",
+            "src/submission.rs",
             ".gitignore",
         ] {
             assert!(strategy.join(file).is_file(), "no {file}");
