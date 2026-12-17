@@ -21,6 +21,7 @@ class WorkerEnvironment(DockerEnvironment):
         self._grading_permit = None
         self._worker_profile = None
         self._private_root = None
+        self._checkpoint = None
         profile = Profile(workers, memory_mb, grading_slots, agent_memory_mb)
         if not 6144 <= agent_memory_mb <= 65536:
             raise ValueError('agent memory must be between 6 and 64 GiB')
@@ -59,6 +60,7 @@ class WorkerEnvironment(DockerEnvironment):
             persistent['MTX_SESSION_CHECKPOINT_DIR'] = CHECKPOINT_TARGET
             kwargs['persistent_env'] = persistent
             self._worker_profile, self._private_root = (profile, slots), root
+            self._checkpoint = checkpoint
         else:
             kwargs['override_memory_mb'] = agent_memory_mb
         super().__init__(session_id=session_id, trial_paths=trial_paths, **kwargs)
@@ -71,10 +73,27 @@ class WorkerEnvironment(DockerEnvironment):
             await held.__aenter__()
             self._grading_permit = held
         try:
-            return await super().start(force_build=force_build)
+            started = await super().start(force_build=force_build)
+            if self._checkpoint is not None:
+                await self.make_checkpoint_private()
+            return started
         except BaseException:
             await self.release_permit()
             raise
+
+    async def make_checkpoint_private(self):
+        """Close the checkpoint again after Harbor's start opened it.
+
+        Harbor's start runs `chmod 777` on every writable mount (its
+        ensure_dirs), and the grader refuses a checkpoint any other user
+        can read. The bind mount is the host directory itself, so the
+        host's mode says whether the grader will see 0700.
+        """
+        result = await self.exec(f'chmod 700 {CHECKPOINT_TARGET}', user='root')
+        if result.return_code != 0:
+            raise ValueError('could not make the checkpoint mount private')
+        if self._checkpoint.stat().st_mode & 0o077:
+            raise ValueError('checkpoint mount is still readable by other users')
 
     async def release_permit(self):
         held, self._grading_permit = self._grading_permit, None

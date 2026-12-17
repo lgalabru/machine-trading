@@ -1,5 +1,6 @@
 """Reject oversubscription before any Docker container or paid call starts."""
 import sys
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -66,6 +67,28 @@ class EnvironmentTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(agent._worker_profile)
             with patch.object(DockerEnvironment, 'start', AsyncMock(side_effect=OSError('synthetic startup failure'))):
                 with self.assertRaises(OSError):
+                    await verifier.start()
+            self.assertIsNone(verifier._grading_permit)
+
+    async def test_checkpoint_closed_again_after_harbor_opens_it(self):
+        # Harbor's start runs `chmod 777` on every writable mount.
+        with tempfile.TemporaryDirectory() as temporary:
+            verifier, config = self.environment(Path(temporary) / 'private')
+            checkpoint = Path(config['mounts'][0]['source'])
+            opened = AsyncMock(side_effect=lambda **_: checkpoint.chmod(0o777))
+            def chmod_inside(command, user=None):
+                self.assertEqual((command, user), (f'chmod 700 {CHECKPOINT_TARGET}', 'root'))
+                checkpoint.chmod(0o700)
+                return SimpleNamespace(return_code=0)
+            with patch.object(DockerEnvironment, 'start', opened), \
+                 patch.object(WorkerEnvironment, 'exec', AsyncMock(side_effect=chmod_inside)):
+                await verifier.start()
+            self.assertEqual(checkpoint.stat().st_mode & 0o777, 0o700)
+            await verifier.release_permit()
+            # A chmod that leaves it open refuses the grade and frees the slot.
+            with patch.object(DockerEnvironment, 'start', opened), \
+                 patch.object(WorkerEnvironment, 'exec', AsyncMock(return_value=SimpleNamespace(return_code=0))):
+                with self.assertRaisesRegex(ValueError, 'still readable'):
                     await verifier.start()
             self.assertIsNone(verifier._grading_permit)
 
