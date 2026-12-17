@@ -2344,7 +2344,6 @@ async fn run() -> Result<()> {
             )?,
         },
         #[cfg(feature = "host")]
-        #[cfg(feature = "host")]
         Command::Arena {
             snapshot,
             bots,
@@ -2369,6 +2368,7 @@ async fn run() -> Result<()> {
             }
             serde_json::to_string_pretty(&fields)?
         }
+        #[cfg(feature = "host")]
         Command::Calibrate {
             sessions,
             informed,
