@@ -255,7 +255,7 @@ mod tests {
         let outcome = |landing, rivals| Outcome {
             strategy: "synthetic",
             sent: Sent {
-                policy: 1,
+                policy: Some(1),
                 origin: Origin::Reactive,
                 admitted: Admitted::Plain,
                 slot: 1,
