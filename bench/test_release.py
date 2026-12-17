@@ -46,6 +46,7 @@ class ReleaseTests(unittest.TestCase):
         paths = ["bench/release.toml", "crates/cli/Cargo.toml", "Justfile", "rust-toolchain",
                  "bench/ci/Dockerfile", "bench/image/Dockerfile", ".github/workflows/ci.yml",
                  ".github/workflows/release.yml", "bench/tasks/dataset.toml",
+                 "bench/harness/models.toml",
                  "bench/harbor/leaderboard-0.18.json"]
         for pattern in ["*/task.toml", "*/environment/Dockerfile", "*/tests/Dockerfile"]:
             paths.extend(str(path.relative_to(ROOT)) for path in (ROOT / "bench/tasks").glob(pattern))
@@ -71,6 +72,9 @@ class ReleaseTests(unittest.TestCase):
                 ("bench/image/Dockerfile", "rust:1.97.1", "rust:1.96.0"),
                 (".github/workflows/ci.yml", "harbor==0.25.0", "harbor==0.24.0"),
                 ("bench/harbor/leaderboard-0.18.json", "0.18.0", "0.15.0"),
+                # A lineup model that isn't registered, and one listed twice.
+                ("bench/release.toml", '"mistral-large-4",', '"mistral-large-9",'),
+                ("bench/release.toml", '"mistral-large-4",', '"gpt-6-astra",'),
             ]
             for name, before, after in mismatches:
                 with self.subTest(name=name):

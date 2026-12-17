@@ -9,6 +9,9 @@ import tomllib
 # Release metadata files are small; refuse accidental build artifacts as input.
 FILE_BYTES_MAX = 1024 * 1024
 TASKS_MAX = 128
+# One batch runs the whole lineup but the guinea pig at once; the bench
+# machine's dispatcher (ops/bench/bench-dispatch) starts 16 models at most.
+LINEUP_MODELS_MAX = 16
 
 
 def read(root, name):
@@ -41,6 +44,7 @@ def check(root):
         pins = re.findall(r"harbor==([0-9.]+)", read(root, path))
         require(pins and set(pins) == {release["harbor"]}, f"{path}: Harbor pin mismatch")
     check_tasks(root, version)
+    check_lineup(root, release["models"])
     board_path = release["leaderboard_file"]
     require(re.fullmatch(r"bench/harbor/[a-z0-9.-]+\.json", board_path), "invalid leaderboard file")
     board = json.loads(read(root, board_path))
@@ -74,6 +78,15 @@ def check_tasks(root, version):
             require(bases[0].split("@", 1)[0] in [prefix, prefix + "-agent", prefix + "-runtime"],
                     f"{folder}/{part}: base image version mismatch")
     require(names == {task["name"] for task in dataset["tasks"]}, "dataset task list differs")
+
+
+def check_lineup(root, lineup):
+    require(isinstance(lineup, list), "release models must be a list")
+    require(1 <= len(lineup) <= LINEUP_MODELS_MAX, "release model count outside bounds")
+    require(len(set(lineup)) == len(lineup), "release lists a model twice")
+    registered = tomllib.loads(read(root, "bench/harness/models.toml"))
+    for name in lineup:
+        require(name in registered, f"release model {name} isn't in bench/harness/models.toml")
 
 
 def published(root, version):

@@ -133,6 +133,14 @@ model = "moonshotai/kimi-k3"
 key = "OPENROUTER_API_KEY"
 
 
+[inkling]
+api = "chat"
+upstream = "https://openrouter.ai/api/v1"
+reasoning = "openrouter"
+model = "thinkingmachines/inkling"
+key = "OPENROUTER_API_KEY"
+
+
 # Moved from OpenRouter to Nous for 0.18.0, so every model of the release
 # reaches its provider the same way, through one key.
 
@@ -141,13 +149,6 @@ api = "chat"
 upstream = "https://inference-api.nousresearch.com/v1"
 reasoning = "openrouter"
 model = "nvidia/nemotron-3-ultra-550b-a55b"
-key = "HERMES_API_KEY"
-
-[inkling]
-api = "chat"
-upstream = "https://inference-api.nousresearch.com/v1"
-reasoning = "openrouter"
-model = "thinkingmachines/inkling"
 key = "HERMES_API_KEY"
 
 [amazon-ergo]
@@ -165,9 +166,11 @@ model = "google/gemini-4-neon"
 key = "HERMES_API_KEY"
 
 # Added for 0.18.0, on the same route and key: GPT-6.3 Astra (OpenAI,
-# 2026-12-11) and Mistral Large 4 (Mistral, 2026-10-06), both listed by
-# Nous's /v1/models on 2026-12-13. Nous's organization policy must allow
-# each before it runs: `just preflight` says.
+# 2026-12-11), Mistral Large 4 (Mistral, 2026-10-06), both listed by
+# Nous's /v1/models on 2026-12-13, and Inkling 2 Mini (Thinking Machines,
+# 2026-11-17, 26B open weights), listed there on 2026-12-17. Nous's
+# organization policy must allow each before it runs: `just preflight`
+# says.
 
 [gpt-6-3-astra]
 api = "chat"
@@ -181,4 +184,11 @@ api = "chat"
 upstream = "https://inference-api.nousresearch.com/v1"
 reasoning = "openrouter"
 model = "mistralai/mistral-large-4-0"
+key = "HERMES_API_KEY"
+
+[inkling-2-mini]
+api = "chat"
+upstream = "https://inference-api.nousresearch.com/v1"
+reasoning = "openrouter"
+model = "thinkingmachines/inkling-2-mini"
 key = "HERMES_API_KEY"

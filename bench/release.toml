@@ -5,3 +5,24 @@ harbor = "0.25.0"
 hermes = "v0.23.1"
 leaderboard = "machine-trading-0.18"
 leaderboard_file = "bench/harbor/leaderboard-0.18.json"
+
+# The models this release benchmarks, by their names in
+# bench/harness/models.toml. The release workflow (bench.yml, action
+# `release`) runs one of them first as a guinea pig, then the rest.
+models = [
+  "claude-opus-5-5",
+  "claude-fable-5-2",
+  "gpt-6-1-sol",
+  "gpt-6-astra",
+  "gpt-6-3-astra",
+  "gemini-neon",
+  "muse-wonder",
+  "grok-4-7",
+  "glm-5-3",
+  "kimi-k3-1-pro",
+  "inkling-2-small",
+  "inkling-2-mini",
+  "amazon-ergo",
+  "nemotron-3-ultra",
+  "mistral-large-4",
+]
