@@ -214,7 +214,9 @@ jobs:
       - name: mtx-kit and its crates, every feature
         # The workspace builds mtx-kit and its crates (crates/addons) with
         # the features their users ask for; the rest (adapters no bot uses
-        # yet, test-util) only build here.
+        # yet, test-util) only build here. Bash: the job's container runs
+        # `sh` by default, which has no arrays.
+        shell: bash
         run: |
           read -r -a packages <<< "$(just --evaluate kit_packages)"
           cargo clippy "${packages[@]}" --all-features --all-targets -- -D warnings
