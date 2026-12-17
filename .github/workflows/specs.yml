@@ -28,8 +28,8 @@ jobs:
   site:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -39,11 +39,12 @@ jobs:
         run: |
           # The book of guides is dated by the commit, so an unchanged book
           # builds to the same bytes.
-          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
           npm ci
           npm run build
           node ../../bench/test_review.mjs
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 21
@@ -60,7 +61,7 @@ jobs:
           java -jar "$RUNNER_TEMP/epubcheck-$EPUBCHECK/epubcheck.jar" --failonwarnings specs/site/_site/guides/machine-trading-guides.epub
       - name: Restore immutable benchmark data
         id: benchmark-cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: specs/site/_site/bench
           # HTML and dataset-card text do not change exported API data.
@@ -72,7 +73,7 @@ jobs:
         if: steps.benchmark-cache.outputs.cache-hit != 'true'
         # rust-toolchain pins it.
         run: rustup show active-toolchain
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.benchmark-cache.outputs.cache-hit != 'true'
       - name: Export the benchmark
         if: steps.benchmark-cache.outputs.cache-hit != 'true'
@@ -84,7 +85,7 @@ jobs:
           python3 bench/refresh_viewer.py specs/site/_site/bench
           python3 bench/check_export.py specs/site/_site/bench
           python3 specs/site/social_preview.py specs/site/_site
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           path: specs/site/_site
@@ -101,4 +102,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

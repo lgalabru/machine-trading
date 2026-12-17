@@ -24,8 +24,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Read the one Surfpool revision used by MTX
         id: pin
         run: |
@@ -37,14 +37,14 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('revision=' + pinned_revision(Path('Cargo.toml')) + '\n')
           PY
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solana-foundation/surfpool
           ref: ${{ steps.pin.outputs.revision }}
           path: .forecast-surfpool
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y libudev-dev clang libclang-dev
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: forecast-authoring-no-debug-v1
       - name: Test probe boundaries and revision guards
@@ -71,7 +71,7 @@ jobs:
           done
       - name: Verify authored scenarios and refusal paths on the in-process fixture
         run: cargo test --locked -p mtx-grader --test forecast --target-dir target
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: forecast-results
           path: |

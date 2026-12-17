@@ -29,7 +29,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -62,11 +62,11 @@ jobs:
   tasks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install Harbor
         run: uv tool install harbor==0.25.0
-      - uses: extractions/setup-just@v2
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
       - name: Release versions and tool pins agree
         run: |
           just check-release
@@ -170,11 +170,11 @@ jobs:
           cd /host
           rm -rf usr/share/dotnet usr/local/lib/android opt/ghc opt/hostedtoolcache/CodeQL usr/local/.ghcup usr/share/swift
           df -h /host
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain and libraries
         if: needs.ci-image.outputs.prebuilt != 'true'
         run: bash bench/ci/setup.sh
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Do not restore the previous symbol-heavy cache onto the runner.
           key: rust-no-debug-v1
@@ -216,8 +216,9 @@ jobs:
         # the features their users ask for; the rest (adapters no bot uses
         # yet, test-util) only build here.
         run: |
-          cargo clippy $(just --evaluate kit_packages) --all-features --all-targets -- -D warnings
-          cargo test $(just --evaluate kit_packages) --all-features
+          read -r -a packages <<< "$(just --evaluate kit_packages)"
+          cargo clippy "${packages[@]}" --all-features --all-targets -- -D warnings
+          cargo test "${packages[@]}" --all-features
       - name: mtx-kit's documentation
         # A strategy's author, and an agent in the task image, reads the
         # kit's docs: a link to an item renamed or removed fails here.
@@ -289,7 +290,7 @@ jobs:
     outputs:
       tasks: ${{ steps.tasks.outputs.tasks }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Which tasks
@@ -342,11 +343,11 @@ jobs:
       # Bots run as their own users; the grader needs to switch to them.
       options: --user root
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain and libraries
         if: needs.ci-image.outputs.prebuilt != 'true'
         run: bash bench/ci/setup.sh
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # One cache for the matrix: every job builds the same mtx.
           shared-key: gates
@@ -360,7 +361,7 @@ jobs:
           target/release/mtx gates "$TASK" --fast > /dev/null || status=1
           cat "target/gates/$TASK/gates.md" >> "$GITHUB_STEP_SUMMARY"
           exit $status
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && github.event_name == 'workflow_dispatch'
         with:
           name: gates-${{ matrix.task }}
@@ -380,7 +381,7 @@ jobs:
       tasks: ${{ steps.engine.outputs.tasks }}
       any: ${{ steps.engine.outputs.any }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Which tasks need their digest checked
@@ -439,11 +440,11 @@ jobs:
       # Process anchors run as their own users; the grader switches to them.
       options: --user root
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain and libraries
         if: needs.ci-image.outputs.prebuilt != 'true'
         run: bash bench/ci/setup.sh
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: gates
       - name: Build mtx
@@ -460,10 +461,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - uses: extractions/setup-just@v2
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # Task images consume the base images loaded into this Docker daemon.
           driver: docker
@@ -490,6 +491,6 @@ jobs:
   prime-publication:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --python 3.13 --with prime==0.30.0 python -m unittest discover -s ops/prime/tests

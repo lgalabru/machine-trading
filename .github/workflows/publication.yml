@@ -39,10 +39,10 @@ jobs:
     timeout-minutes: 90
     environment: bench
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install pinned publication tools
         run: |
           uv tool install --python 3.13 prime==0.30.0
@@ -54,7 +54,7 @@ jobs:
           "$(uv tool dir)/prime/bin/python" -m unittest discover -s ops/prime/tests
       - name: Install build libraries
         run: sudo apt-get update && sudo apt-get install -y libudev-dev clang libclang-dev
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build card renderer
         run: cargo build --release --locked -p mtx-cli
       - name: Reconcile and verify every destination
@@ -90,7 +90,7 @@ jobs:
                   for name, stage in data['stages'].items():
                       output.write(f"- {name}: {stage['state']}\n")
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: publication-receipts
