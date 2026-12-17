@@ -46,6 +46,9 @@ class SplitTests(unittest.TestCase):
         shares = shards.split(LINEUP, "m3", 3)
         self.assertEqual(sorted(sum(shares, [])), sorted(set(LINEUP) - {"m3"}))
         self.assertEqual([len(share) for share in shares], [4, 5, 5])
+        # In lineup order: the lineup's end is the last machine's share.
+        self.assertEqual(shares[2], LINEUP[-5:])
+        self.assertEqual(shares[0], ["m0", "m1", "m2", "m4"])
 
     def test_refuses_an_unknown_guinea_pig_and_too_many_machines(self):
         with self.assertRaisesRegex(ValueError, "lineup"):

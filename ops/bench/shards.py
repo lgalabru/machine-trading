@@ -57,10 +57,13 @@ def main(argv):
 
 
 def split(lineup, guinea_pig, machines):
-    """The lineup but the guinea pig, dealt across the machines in turn.
+    """The lineup but the guinea pig, in consecutive runs, one a machine.
 
-    The first machine ran the guinea pig, so it is dealt to last: with
-    fourteen models on three machines, it gets four and the others five.
+    The first machine ran the guinea pig, so the remainder goes to the
+    last ones: fourteen models on three machines are 4, 5 and 5. The end
+    of the lineup lands together on the last machine, so models that may
+    not run yet (a provider's access pending) go last: if that machine
+    refuses, the others still run.
     """
     if not 1 <= machines <= MACHINES_MAX:
         raise ValueError(f"machines: 1 to {MACHINES_MAX}")
@@ -69,10 +72,14 @@ def split(lineup, guinea_pig, machines):
     rest = [model for model in lineup if model != guinea_pig]
     if len(rest) < machines:
         raise ValueError("fewer models than machines: run on fewer machines")
-    shares = [[] for _ in range(machines)]
-    for index, model in enumerate(rest):
-        shares[(index + 1) % machines].append(model)
-    assert sorted(sum(shares, [])) == sorted(rest)
+    base, extra = divmod(len(rest), machines)
+    shares = []
+    start = 0
+    for machine in range(machines):
+        size = base + (1 if machine >= machines - extra else 0)
+        shares.append(rest[start:start + size])
+        start += size
+    assert sum(shares, []) == rest
     assert all(shares)
     return shares
 

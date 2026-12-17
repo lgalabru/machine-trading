@@ -17,7 +17,8 @@
 #   publish <batch> <version> [force]
 #
 # `start` runs a batch with a fresh secret. `shard` runs a share of a
-# release split across machines on the secret of <batch>, the guinea pig's:
+# release split across machines on the secret of <batch>, the guinea pig's
+# (or names the share this machine already has for it):
 # read here if <batch> is on this machine, else from standard input, which
 # the workflow pipes from `seed` on the machine that has it. `export` writes
 # a finished share as a tar on standard output, without its secret;
@@ -104,6 +105,17 @@ parse_run() {
 launch() {
   running && fail "a bench is running already"
   checkout "$commit"
+  # Every model answers a 1-token request now, not after the canary hours
+  # later: a model its provider refuses (access not granted) refuses here.
+  local hermes=()
+  for model in "${models[@]}"; do
+    case "$model" in native:*) ;; *) hermes+=("${model#hermes:}") ;; esac
+  done
+  if [ "${#hermes[@]}" -gt 0 ]; then
+    ( set -a; . "$HOME/.machine-trading.env"; set +a
+      python3 -I bench/harness/models.py preflight "${hermes[@]}" ) >&2 \
+      || fail "a model's provider refused it; nothing started"
+  fi
   mkdir -p "$logs" "$canaries" jobs/bench
   local batch
   batch="$(date -u +%Y%m%d-%H%M%S)-x$limit"
@@ -133,6 +145,7 @@ launch() {
   ' launch "$commit" "$version" "$receipt" "$logs/$batch.exit" \
     "${models[*]}" "$k" "$n" "$version" "$limit" 1 > "$log" 2>&1 < /dev/null &
   echo "$!" > "$logs/$batch.pid"
+  if [ -n "${origin:-}" ]; then echo "$origin" > "$logs/$batch.origin"; fi
   echo "batch=$batch"
   echo "commit=$commit"
 }
@@ -187,6 +200,19 @@ case "$verb" in
     origin="${args[0]}"
     parse_run "${args[@]:1}"
     origin_dir="$(batch_dir "$origin")"
+    # A share of this release already here, started or done: say which, so
+    # the workflow can be re-run to start only the machines that refused.
+    for record in "$logs"/*.origin; do
+      [ -f "$record" ] && [ "$(cat "$record")" = "$origin" ] || continue
+      earlier="$(basename "$record" .origin)"
+      case "$(state_of "$earlier")" in
+        canary|running|done)
+          echo "batch=$earlier"
+          echo "origin=$origin"
+          exit 0
+          ;;
+      esac
+    done
     if [ -d "$origin_dir" ]; then
       MTX_EVAL_SEED="$(seed_of "$origin")"
       planned="$(python3 -I -c 'import json,sys; b=json.load(open(sys.argv[1])); print(b["commit"], b["version"], int(b["attempts"]), int(b["timeout_multiplier"]))' "$origin_dir/batch.json")"

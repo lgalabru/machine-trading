@@ -248,22 +248,35 @@ jobs:
           read -r -a hosts <<< "${BENCH_HOSTS:-$BENCH_HOST}"
           mapfile -t shares < <(python3 -I ops/bench/shards.py split "${#hosts[@]}" "$GUINEA_PIG")
           [ "${#shares[@]}" = "${#hosts[@]}" ] || { echo "::error::no share for every machine"; exit 1; }
+          # A machine that refuses (a model its preflight can't reach, say)
+          # doesn't stop the others. Re-running this job starts only the
+          # machines without a share: the others name the one they have.
           pairs=()
+          refused=()
           for machine in "${!shares[@]}"; do
             read -r -a models <<< "${shares[$machine]}"
+            code=0
             if [ "$machine" = 0 ]; then
-              out="$(BENCH_MACHINE=0 bash ops/bench/ssh.sh shard "$ORIGIN" "$GITHUB_SHA" "$VERSION" "$K" "$N" "$LIMIT" "${models[@]}" < /dev/null)"
+              out="$(BENCH_MACHINE=0 bash ops/bench/ssh.sh shard "$ORIGIN" "$GITHUB_SHA" "$VERSION" "$K" "$N" "$LIMIT" "${models[@]}" < /dev/null)" || code=$?
             else
               # The secret goes from one machine to the other through this
               # pipe only: never a file, a log or an output.
               out="$(BENCH_MACHINE=0 bash ops/bench/ssh.sh seed "$ORIGIN" \
-                | BENCH_MACHINE="$machine" bash ops/bench/ssh.sh shard "$ORIGIN" "$GITHUB_SHA" "$VERSION" "$K" "$N" "$LIMIT" "${models[@]}")"
+                | BENCH_MACHINE="$machine" bash ops/bench/ssh.sh shard "$ORIGIN" "$GITHUB_SHA" "$VERSION" "$K" "$N" "$LIMIT" "${models[@]}")" || code=$?
             fi
             batch="$(sed -n 's/^batch=//p' <<< "$out")"
-            [[ "$batch" =~ ^[0-9]{8}-[0-9]{6}-x[0-9]+$ ]] || { echo "::error::machine $machine didn't start"; exit 1; }
+            if [ "$code" != 0 ] || [[ ! "$batch" =~ ^[0-9]{8}-[0-9]{6}-x[0-9]+$ ]]; then
+              refused+=("$machine")
+              echo "- machine $machine: **refused** (${models[*]})" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             pairs+=("$machine=$batch")
             echo "- machine $machine: \`$batch\`: ${models[*]}" >> "$GITHUB_STEP_SUMMARY"
           done
+          if [ "${#refused[@]}" -gt 0 ]; then
+            echo "::error::machine ${refused[*]} refused its share; the others run. Re-run this job once it can start."
+            exit 1
+          fi
           echo "shards=${pairs[*]}" >> "$GITHUB_OUTPUT"
 
   release-full-wait:

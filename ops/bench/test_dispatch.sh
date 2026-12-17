@@ -92,6 +92,12 @@ dispatch one status "$release" | grep -x 'state=done' > /dev/null
 # The guinea pig's batch is untouched by the gathering.
 [ -f "$work/one/repo/jobs/bench/20261217-100000-x1/model-guinea/task__1/result.json" ]
 
+# A machine that already has a share of this release names it rather
+# than starting another, so the full step can be re-run.
+echo 20261217-100000-x1 > "$work/one/logs/20261217-110000-x1.origin"
+[ "$(dispatch one shard 20261217-100000-x1 "$(printf 'c%.0s' {1..40})" 0.18.0 1 4 1 alpha beta \
+  | sed -n 's/^batch=//p')" = 20261217-110000-x1 ]
+
 # What a read-only key and bad arguments get.
 expect_fail env HOME="$work/one" SSH_ORIGINAL_COMMAND="seed 20261217-100000-x1" \
   bash "$here/bench-dispatch" --read-only

@@ -21,8 +21,10 @@ models = [
   "glm-5-3",
   "kimi-k3-1-pro",
   "inkling-2-small",
-  "inkling-2-mini",
   "amazon-ergo",
+  # Blocked by Nous's organization policy on 2026-12-17, access requested:
+  # last, so they share the last machine and the rest can run without them.
   "nemotron-3-ultra",
   "mistral-large-4",
+  "inkling-2-mini",
 ]
