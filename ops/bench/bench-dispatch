@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The only command GitHub's bench workflows can run on the bench machine.
+# The only command GitHub's bench workflows can run on a bench machine.
 #
 # Each workflow's SSH key is pinned to this script in ~/.ssh/authorized_keys
 # (`restrict,command="…/bench-dispatch"`), so whatever a workflow asks for
@@ -7,17 +7,34 @@
 # A key installed with `--read-only` may only ask for `status`.
 #
 #   start <commit> <version> <attempts> <concurrent> <limit> <model>...
+#   shard <batch> <commit> <version> <attempts> <concurrent> <limit> <model>...
 #   status [<batch>]
+#   seed <batch>
+#   export <batch>
+#   gather <batch> <shard>
+#   import <release-batch> <part>
+#   merge <release-batch>
 #   publish <batch> <version> [force]
+#
+# `start` runs a batch with a fresh secret. `shard` runs a share of a
+# release split across machines on the secret of <batch>, the guinea pig's:
+# read here if <batch> is on this machine, else from standard input, which
+# the workflow pipes from `seed` on the machine that has it. `export` writes
+# a finished share as a tar on standard output, without its secret;
+# `gather`, `import` and `merge` assemble the guinea pig and every share
+# into one batch on the first machine (ops/bench/shards.py), which
+# `publish` publishes.
 #
 # Everything it runs is `main`'s code: <commit> must be on origin/main. The
 # API keys stay on this machine, in the env file `just bench` reads; nothing
-# here prints them.
+# here prints them. Before a 0.18.0-or-newer batch, it runs the worker
+# canary for the commit unless this machine has a receipt for it.
 set -euo pipefail
 umask 077
 
 repo="${MTX_BENCH_REPO:-$HOME/machine-trading}"
 logs="$HOME/logs"
+canaries="$HOME/canary"
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 
 fail() { echo "bench-dispatch: $*" >&2; exit 2; }
@@ -25,10 +42,11 @@ fail() { echo "bench-dispatch: $*" >&2; exit 2; }
 read_only=false
 [ "${1:-}" = --read-only ] && read_only=true
 
-# Split on spaces only; no quoting, globbing or expansion.
+# Split on spaces only; no quoting, globbing or expansion. A release's
+# share is 16 models at most (bench/check_release.py) after 7 arguments.
 IFS=' ' read -r -a argv <<< "${SSH_ORIGINAL_COMMAND:-}"
 [ "${#argv[@]}" -ge 1 ] || fail "no command"
-[ "${#argv[@]}" -le 20 ] || fail "too many arguments"
+[ "${#argv[@]}" -le 24 ] || fail "too many arguments"
 verb="${argv[0]}"
 args=("${argv[@]:1}")
 if $read_only && [ "$verb" != status ]; then
@@ -39,10 +57,15 @@ is() { [[ "$2" =~ $1 ]]; }
 commit_re='^[0-9a-f]{40}$'
 version_re='^[0-9]+\.[0-9]+\.[0-9]+$'
 batch_re='^[0-9]{8}-[0-9]{6}-x[0-9]+$'
+seed_re='^[0-9a-f]{64}$'
 model_re='^((hermes|native):)?((openai|anthropic)/)?[a-z0-9][a-z0-9.-]{0,63}$'
 int_in() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
+# One machine holds 16 models at once: a release's share at most.
+MODELS_MAX=16
+# A secret is 64 hex digits and a newline: read no more from a pipe.
+SEED_BYTES_MAX=65
 
-running() { pgrep -u "$(id -u)" -f 'harbor run' > /dev/null; }
+running() { pgrep -u "$(id -u)" -f '(harbor run|managed_job.py run|canary.py)' > /dev/null; }
 
 # Check out <commit>, which must be on origin/main, in a clean tree.
 checkout() {
@@ -54,37 +77,124 @@ checkout() {
   git -c advice.detachedHead=false checkout -q --detach "$commit"
 }
 
+batch_dir() {
+  is "$batch_re" "$1" || fail "bad batch"
+  echo "$repo/jobs/bench/$1"
+}
+
+# Check a start's arguments; sets commit, version, k, n, limit and models.
+parse_run() {
+  [ "$#" -ge 6 ] || fail "<commit> <version> <attempts> <concurrent> <limit> <model>..."
+  commit="$1" version="$2" k="$3" n="$4" limit="$5"
+  shift 5
+  models=("$@")
+  is "$commit_re" "$commit" || fail "bad commit"
+  is "$version_re" "$version" || fail "bad version"
+  int_in "$k" 1 20 || fail "attempts: 1 to 20"
+  int_in "$n" 1 32 || fail "concurrent: 1 to 32"
+  int_in "$limit" 1 4 || fail "limit: 1 to 4"
+  [ "${#models[@]}" -le "$MODELS_MAX" ] || fail "$MODELS_MAX models at most"
+  for model in "${models[@]}"; do is "$model_re" "$model" || fail "bad model: $model"; done
+}
+
+# Start `just bench` detached from this SSH session (the run takes hours),
+# under a batch name chosen here, so `status` can follow it from the first
+# second. Its exit status lands in <batch>.exit; MTX_EVAL_SEED, when set,
+# is the secret it grades on.
+launch() {
+  running && fail "a bench is running already"
+  checkout "$commit"
+  mkdir -p "$logs" "$canaries" jobs/bench
+  local batch
+  batch="$(date -u +%Y%m%d-%H%M%S)-x$limit"
+  [ ! -e "jobs/bench/$batch" ] || fail "jobs/bench/$batch exists"
+  local log="$logs/$batch.log"
+  local receipt="$canaries/$commit/canary.json"
+  # The models at once (together=1): grades don't depend on load.
+  MTX_BATCH_NAME="$batch" setsid nohup bash -c '
+    set -uo pipefail
+    commit="$1" version="$2" receipt="$3" exit_file="$4"
+    shift 4
+    status=0
+    # The preflight refuses a receipt older than 7 days; renew it at 6.
+    if [ "$(python3 -I bench/harness/release_version.py "$version")" = 1 ] \
+       && [ -z "$(find "$receipt" -mtime -6 2> /dev/null)" ]; then
+      echo "== worker canary for $commit"
+      rm -rf "$(dirname "$receipt")"
+      just bench-canary "$(dirname "$receipt")" || status=$?
+    fi
+    if [ "$status" = 0 ]; then
+      MTX_BENCH_CANARY_RECEIPT="$receipt" just bench "$@" || status=$?
+    fi
+    echo "$status" > "$exit_file"
+  ' launch "$commit" "$version" "$receipt" "$logs/$batch.exit" \
+    "${models[*]}" "$k" "$n" "$version" "$limit" 1 > "$log" 2>&1 < /dev/null &
+  echo "$!" > "$logs/$batch.pid"
+  echo "batch=$batch"
+  echo "commit=$commit"
+}
+
+# One word for where a batch is: canary, running, done, failed, stopped
+# (a provider refused for quota) or quarantined (a key in its files).
+state_of() {
+  local batch="$1" dir="$repo/jobs/bench/$1"
+  if [ -e "$dir/.quarantined" ]; then echo quarantined; return; fi
+  if [ -e "$dir/.stopped" ]; then echo stopped; return; fi
+  if [ -s "$logs/$batch.exit" ]; then
+    if [ "$(cat "$logs/$batch.exit")" = 0 ] && [ -e "$dir/.scan-passed" ]; then
+      echo "done"
+    else
+      echo failed
+    fi
+    return
+  fi
+  local pid=""
+  [ -s "$logs/$batch.pid" ] && pid="$(cat "$logs/$batch.pid")"
+  if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
+    if [ -d "$dir" ]; then echo running; else echo canary; fi
+    return
+  fi
+  # A batch started before the dispatcher kept exit files.
+  if [ -d "$dir" ] && ! running; then
+    if [ -e "$dir/.scan-passed" ]; then echo "done"; else echo failed; fi
+    return
+  fi
+  echo failed
+}
+
+# The secret a batch on this machine was graded on.
+seed_of() {
+  local dir
+  dir="$(batch_dir "$1")"
+  [ -s "$dir/.seed" ] || fail "no secret for $1 on this machine"
+  local seed
+  seed="$(cat "$dir/.seed")"
+  is "$seed_re" "$seed" || fail "$1's secret isn't 64 hex digits"
+  echo "$seed"
+}
+
 case "$verb" in
   start)
-    [ "${#args[@]}" -ge 6 ] || fail "start <commit> <version> <attempts> <concurrent> <limit> <model>..."
-    commit="${args[0]}" version="${args[1]}" k="${args[2]}" n="${args[3]}" limit="${args[4]}"
-    models=("${args[@]:5}")
-    is "$commit_re" "$commit" || fail "bad commit"
-    is "$version_re" "$version" || fail "bad version"
-    int_in "$k" 1 20 || fail "attempts: 1 to 20"
-    int_in "$n" 1 32 || fail "concurrent: 1 to 32"
-    int_in "$limit" 1 4 || fail "limit: 1 to 4"
-    [ "${#models[@]}" -le 12 ] || fail "12 models at most"
-    for model in "${models[@]}"; do is "$model_re" "$model" || fail "bad model: $model"; done
-    running && fail "a bench is running already"
-    checkout "$commit"
-    mkdir -p "$logs" jobs/bench
-    marker="$(mktemp)"
-    log="$logs/bench-$(date -u +%Y%m%d-%H%M%S).log"
-    # Detached from this SSH session: the run takes hours.
-    # The models at once (together=1): grades don't depend on load.
-    setsid nohup just bench "${models[*]}" "$k" "$n" "$version" "$limit" 1 > "$log" 2>&1 < /dev/null &
-    # `just bench` names the batch; wait for it to appear.
-    for _ in $(seq 60); do
-      batch="$(find jobs/bench -mindepth 1 -maxdepth 1 -type d -newer "$marker" -printf '%f\n' | sort | tail -1)"
-      [ -n "$batch" ] && break
-      sleep 1
-    done
-    rm -f "$marker"
-    [ -n "${batch:-}" ] || { tail -20 "$log" >&2; fail "the bench didn't start"; }
-    echo "batch=$batch"
-    echo "commit=$commit"
-    echo "log=$log"
+    parse_run "${args[@]}"
+    unset MTX_EVAL_SEED
+    launch
+    ;;
+  shard)
+    [ "${#args[@]}" -ge 7 ] || fail "shard <batch> <commit> <version> <attempts> <concurrent> <limit> <model>..."
+    origin="${args[0]}"
+    parse_run "${args[@]:1}"
+    origin_dir="$(batch_dir "$origin")"
+    if [ -d "$origin_dir" ]; then
+      MTX_EVAL_SEED="$(seed_of "$origin")"
+      planned="$(python3 -I -c 'import json,sys; b=json.load(open(sys.argv[1])); print(b["commit"], b["version"], int(b["attempts"]), int(b["timeout_multiplier"]))' "$origin_dir/batch.json")"
+      [ "$planned" = "$commit $version $k $limit" ] || fail "$origin ran $planned; a share runs the same"
+    else
+      MTX_EVAL_SEED="$(head -c "$SEED_BYTES_MAX" | tr -d '\n')"
+    fi
+    is "$seed_re" "$MTX_EVAL_SEED" || fail "no secret for $origin: pipe it from \`seed $origin\`"
+    export MTX_EVAL_SEED
+    launch
+    echo "origin=$origin"
     ;;
   status)
     cd "$repo"
@@ -97,18 +207,103 @@ case "$verb" in
       [ -n "$batch" ] || fail "no batch yet"
     fi
     dir="jobs/bench/$batch"
-    [ -d "$dir" ] || fail "no batch $batch"
+    state="$(state_of "$batch")"
+    echo "batch=$batch"
+    echo "state=$state"
+    [ -d "$dir" ] || { [ -s "$logs/$batch.log" ] && tail -5 "$logs/$batch.log"; exit 0; }
     planned="$(python3 -I -c 'import json,sys; b=json.load(open(sys.argv[1])); print(len(b["models"])*b["attempts"])' "$dir/batch.json" 2>/dev/null || echo "?")"
     finished="$(find "$dir" -mindepth 3 -maxdepth 3 -name result.json | wc -l)"
-    echo "batch=$batch"
-    echo "running=$(running && echo true || echo false)"
     echo "trials_finished=$finished"
     echo "trials_per_task=$planned"
     echo "commit=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("commit",""))' "$dir/batch.json" 2>/dev/null || true)"
-    if ! running && [ "$finished" -gt 0 ]; then
+    if [ "$state" != running ] && [ "$finished" -gt 0 ]; then
       # The report bench/report.py prints: skill by model and task.
-      python3 -I bench/report.py "$dir" 2>&1 | tail -40 || true
+      python3 -I bench/report.py "$dir" 2>&1 | tail -60 || true
     fi
+    if [ "$state" = failed ] && [ -s "$logs/$batch.log" ]; then tail -20 "$logs/$batch.log"; fi
+    ;;
+  seed)
+    [ "${#args[@]}" -eq 1 ] || fail "seed <batch>"
+    # To standard output, which the workflow pipes into `shard` on another
+    # machine and never prints.
+    seed_of "${args[0]}"
+    ;;
+  export)
+    [ "${#args[@]}" -eq 1 ] || fail "export <batch>"
+    batch="${args[0]}"
+    dir="$(batch_dir "$batch")"
+    [ "$(state_of "$batch")" = "done" ] || fail "$batch isn't done"
+    seed_of "$batch" | tr -d '\n' | sha256sum | cut -d' ' -f1 > "$dir/seed.sha256"
+    cd "$dir"
+    files=(batch.json seed.sha256)
+    for name in preflight.json usage.jsonl; do [ -f "$name" ] && files+=("$name"); done
+    jobs=()
+    for job in model-*/; do [ -d "$job" ] && jobs+=("${job%/}"); done
+    [ "${#jobs[@]}" -ge 1 ] || fail "$batch has no jobs"
+    # Its secret stays here: only the files ops/bench/shards.py accepts.
+    tar -czf - --no-recursion "." --recursion "${files[@]}" "${jobs[@]}"
+    ;;
+  gather)
+    [ "${#args[@]}" -eq 2 ] || fail "gather <batch> <shard>"
+    origin_dir="$(batch_dir "${args[0]}")" shard_dir="$(batch_dir "${args[1]}")"
+    for batch in "${args[@]}"; do
+      [ "$(state_of "$batch")" = "done" ] || fail "$batch isn't done"
+    done
+    running && fail "a bench is running; gather when it's done"
+    seed="$(seed_of "${args[0]}")"
+    [ "$(seed_of "${args[1]}")" = "$seed" ] || fail "${args[1]} wasn't graded on ${args[0]}'s secret"
+    limit="${args[0]##*-x}"
+    release="$(date -u +%Y%m%d-%H%M%S)-x$limit"
+    release_dir="$repo/jobs/bench/$release"
+    mkdir -p "$release_dir/.parts"
+    printf '%s' "$seed" > "$release_dir/.seed"
+    digest="$(printf '%s' "$seed" | sha256sum | cut -d' ' -f1)"
+    # Hard links: the guinea pig's and the share's batches stay as they ran.
+    index=0
+    for source in "$origin_dir" "$shard_dir"; do
+      part="$release_dir/.parts/$index"
+      mkdir "$part"
+      for name in batch.json preflight.json usage.jsonl; do
+        [ -f "$source/$name" ] && cp "$source/$name" "$part/"
+      done
+      echo "$digest" > "$part/seed.sha256"
+      for job in "$source"/model-*/; do cp -al "${job%/}" "$part/"; done
+      index=$((index + 1))
+    done
+    echo "release=$release"
+    ;;
+  import)
+    [ "${#args[@]}" -eq 2 ] || fail "import <release-batch> <part>"
+    release_dir="$(batch_dir "${args[0]}")"
+    int_in "${args[1]}" 2 9 || fail "part: 2 to 9"
+    [ -d "$release_dir/.parts" ] || fail "${args[0]} isn't being gathered"
+    digest="$(tr -d '\n' < "$release_dir/.seed" | sha256sum | cut -d' ' -f1)"
+    python3 -I "$repo/ops/bench/shards.py" receive "$release_dir/.parts/${args[1]}" "$digest"
+    echo "imported=${args[1]}"
+    ;;
+  merge)
+    [ "${#args[@]}" -eq 1 ] || fail "merge <release-batch>"
+    release_dir="$(batch_dir "${args[0]}")"
+    [ -d "$release_dir/.parts" ] || fail "${args[0]} isn't being gathered"
+    cd "$repo"
+    mapfile -t parts < <(find "$release_dir/.parts" -mindepth 1 -maxdepth 1 -type d | sort -V)
+    python3 -I ops/bench/shards.py merge "$release_dir" "${parts[@]}"
+    rm -rf "$release_dir/.parts"
+    # The same key scan `just bench` ends with, over the gathered batch;
+    # `publish` requires it. It looks for the keys this machine holds.
+    set -a
+    # shellcheck source=/dev/null
+    . "$HOME/.machine-trading.env"
+    set +a
+    if python3 -I bench/harness/models.py scan "$release_dir" > "$release_dir/.scan" 2>&1; then
+      mv "$release_dir/.scan" "$release_dir/.scan-passed"
+    else
+      mv "$release_dir/.scan" "$release_dir/.quarantined"
+      fail "a key is in the gathered batch's files ($release_dir/.quarantined)"
+    fi
+    echo "0" > "$logs/${args[0]}.exit"
+    python3 -I bench/report.py "$release_dir" 2>&1 | tail -60 || true
+    echo "merged=${args[0]}"
     ;;
   publish)
     [ "${#args[@]}" -ge 2 ] || fail "publish <batch> <version> [force]"
