@@ -59,7 +59,7 @@ user = "agent"
 [verifier.environment]
 # The verifier's image, built by `just image` from tests/: the runtime
 # image with this task's tests in it. The rest as [environment].
-docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.1-weekend-gap-spcx-verifier"
+docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.1-weekend-gap-spcx-verifier@sha256:05835e5c5ac0a4ba8ed2642137e381c1291e6badfcaa47b40f5fa5f0be1ba8dd"
 network_mode = "public"
 build_timeout_sec = 1800.0
 cpus = 4
@@ -70,7 +70,7 @@ os = "linux"
 # Built by `just image` from environment/ (pinned by `just release`):
 # Harbor builds nothing when a trial starts. Building the tasks' images
 # there, at once, has put one task's files into another's image.
-docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.1-weekend-gap-spcx"
+docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.1-weekend-gap-spcx@sha256:50a8e14de41cded070190d7a430e0ba10d372589c0ebab9df63401d66b5e0258"
 # Agents need package registries and their model API. The chain they trade
 # on is a local, offline sandbox either way.
 network_mode = "public"
