@@ -14,7 +14,8 @@ name: Bench
 # - start: `just bench` on main's commit, against the dataset version given
 #   (released already, see release.yml), on the first machine. Prints the
 #   batch's name.
-# - status: how far a batch is, and its report once it's done.
+# - status: how far a batch is on each machine, and its report once it's
+#   done.
 # - publish: `mtx bench publish` on the first machine (it uploads the
 #   release to the results dataset), then its release.json pushed to a
 #   branch `results/<version>` to merge.
@@ -94,8 +95,19 @@ jobs:
           if [ -n "$BATCH" ]; then
             [[ "$BATCH" =~ ^[0-9]{8}-[0-9]{6}-x[0-9]+$ ]] || { echo "::error::bad batch"; exit 1; }
           fi
-          bash ops/bench/ssh.sh status ${BATCH:+"$BATCH"} | tee "$RUNNER_TEMP/status.txt"
-          { echo '```'; cat "$RUNNER_TEMP/status.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # Every machine: a release's shares run on all of them. A machine
+          # without that batch (or any yet) says so; one that can't be
+          # reached fails the job.
+          read -r -a hosts <<< "${BENCH_HOSTS:-$BENCH_HOST}"
+          unreachable=0
+          for machine in "${!hosts[@]}"; do
+            code=0
+            BENCH_MACHINE="$machine" bash ops/bench/ssh.sh status ${BATCH:+"$BATCH"} > "$RUNNER_TEMP/status.txt" 2>&1 || code=$?
+            # 2 is the dispatcher's refusal (no such batch); 255 is ssh's own failure.
+            [ "$code" = 255 ] && unreachable=1
+            { echo "### Machine $machine"; echo '```'; cat "$RUNNER_TEMP/status.txt"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          [ "$unreachable" = 0 ] || { echo "::error::a machine couldn't be reached"; exit 1; }
 
   start:
     if: inputs.action == 'start' && github.ref == 'refs/heads/main'
