@@ -45,11 +45,16 @@ class WorkerEnvironment(DockerEnvironment):
             checkpoint.mkdir(parents=True, exist_ok=True, mode=0o700)
             if checkpoint.stat().st_mode & 0o077:
                 raise ValueError('attempt checkpoint directory must be private')
-            mounts = list(kwargs.pop('auto_mounts', []) or [])
-            if any(mount['target'] == CHECKPOINT_TARGET for mount in mounts):
+            # An explicit mount: Harbor binds `auto_mounts` to the host only
+            # with auto_mounting=True (off by default), so a checkpoint there
+            # never reached the grader, which then refused the unmounted,
+            # world-readable directory it found instead.
+            mounts = list(kwargs.pop('mounts', []) or [])
+            taken = mounts + list(kwargs.get('auto_mounts') or [])
+            if any(mount['target'] == CHECKPOINT_TARGET for mount in taken):
                 raise ValueError('checkpoint mount conflicts with caller mounts')
             mounts.append({'type': 'bind', 'source': str(checkpoint), 'target': CHECKPOINT_TARGET})
-            kwargs.update(auto_mounts=mounts, override_cpus=workers, override_memory_mb=memory_mb)
+            kwargs.update(mounts=mounts, override_cpus=workers, override_memory_mb=memory_mb)
             persistent = dict(kwargs.pop('persistent_env', {}) or {})
             persistent['MTX_SESSION_CHECKPOINT_DIR'] = CHECKPOINT_TARGET
             kwargs['persistent_env'] = persistent
