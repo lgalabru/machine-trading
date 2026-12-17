@@ -26,7 +26,7 @@ REPO=https://github.com/lgalabru/machine-trading.git
 DAEMON_JSON='{"default-address-pools":[{"base":"10.200.0.0/14","size":24}]}'
 KEYS=(ANTHROPIC_API_KEY HF_TOKEN OPENAI_API_KEY HERMES_API_KEY)
 
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
 check() {
   local ok=0
@@ -38,6 +38,7 @@ check() {
   have test "$(ip -4 -o addr show docker0 | awk '{print $4}' | cut -d/ -f1)" = 10.200.0.1
   have test "$(uv --version | awk '{print $2}')" = "$UV_VERSION"
   have test "$(just --version | awk '{print $2}')" = "$JUST_VERSION"
+  have test "$(cd "$HOME/machine-trading" && rustc --version | awk '{print $2}')" = "$(rust_version)"
   have test "$(harbor --version)" = "$HARBOR_VERSION"
   have hf version
   have test -d "$HOME/machine-trading/.git"
@@ -48,6 +49,10 @@ check() {
   done
   return "$ok"
 }
+
+# The release's Rust (rust-toolchain): the preflight checks `rustc`, and
+# publishing builds mtx on the machine.
+rust_version() { sed -n 's/^channel = "\(.*\)"$/\1/p' "$HOME/machine-trading/rust-toolchain"; }
 
 if [ "${1:-}" = --check ]; then
   check
@@ -75,6 +80,12 @@ uv tool install --quiet "harbor==$HARBOR_VERSION"
 uv tool install --quiet "huggingface-hub==$HF_VERSION"
 
 [ -d "$HOME/machine-trading/.git" ] || git clone -q "$REPO" "$HOME/machine-trading"
+if ! command -v rustup > /dev/null; then
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y -q --profile minimal --default-toolchain none --no-modify-path
+fi
+"$HOME/.cargo/bin/rustup" toolchain install -q --profile minimal "$(rust_version)"
+"$HOME/.cargo/bin/rustup" default "$(rust_version)"
 mkdir -p "$HOME/bin" "$HOME/logs" "$HOME/discarded"
 # A copy, not the checkout's file: a commit on main can't widen what a
 # GitHub key may run (specs/reference/development.md).
