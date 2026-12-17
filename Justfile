@@ -972,6 +972,24 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
 
 # Stop admission; active trials finish through grading and artifact collection.
 # Complete a real no-inference acceptance run before admitting a 0.18.0-or-newer batch.
+# Pull every task's images, pinned by digest, which the preflight requires
+# on the machine before a 0.18.0-or-newer batch. A tag alone could move.
+bench-pull:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mapfile -t images < <(python3 -I -c 'import sys, tomllib
+    from pathlib import Path
+    for path in sorted(Path("bench/tasks").glob("*/task.toml")):
+        task = tomllib.loads(path.read_text())
+        print(task["environment"]["docker_image"])
+        print(task["verifier"]["environment"]["docker_image"])' | sort -u)
+    [ "${#images[@]}" -ge 1 ] || { echo "no task images" >&2; exit 1; }
+    for image in "${images[@]}"; do
+      [[ "$image" == *@sha256:* ]] || { echo "$image isn't pinned by digest: release first" >&2; exit 1; }
+      docker image inspect "$image" > /dev/null 2>&1 || docker pull -q "$image"
+    done
+    echo "${#images[@]} task images on this machine"
+
 bench-canary output:
     #!/usr/bin/env bash
     set -euo pipefail

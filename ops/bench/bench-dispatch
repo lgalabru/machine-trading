@@ -116,12 +116,15 @@ launch() {
     commit="$1" version="$2" receipt="$3" exit_file="$4"
     shift 4
     status=0
-    # The preflight refuses a receipt older than 7 days; renew it at 6.
-    if [ "$(python3 -I bench/harness/release_version.py "$version")" = 1 ] \
-       && [ -z "$(find "$receipt" -mtime -6 2> /dev/null)" ]; then
-      echo "== worker canary for $commit"
-      rm -rf "$(dirname "$receipt")"
-      just bench-canary "$(dirname "$receipt")" || status=$?
+    if [ "$(python3 -I bench/harness/release_version.py "$version")" = 1 ]; then
+      # The preflight wants the pinned images here, and a receipt no older
+      # than 7 days for this commit; renew it at 6.
+      just bench-pull || status=$?
+      if [ "$status" = 0 ] && [ -z "$(find "$receipt" -mtime -6 2> /dev/null)" ]; then
+        echo "== worker canary for $commit"
+        rm -rf "$(dirname "$receipt")"
+        just bench-canary "$(dirname "$receipt")" || status=$?
+      fi
     fi
     if [ "$status" = 0 ]; then
       MTX_BENCH_CANARY_RECEIPT="$receipt" just bench "$@" || status=$?
