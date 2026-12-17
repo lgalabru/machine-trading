@@ -172,6 +172,7 @@ jobs:
           BENCH_USER: ${{ secrets.BENCH_USER }}
           VERSION: ${{ inputs.version }}
           GUINEA_PIG: ${{ inputs.guinea_pig }}
+          GUINEA_PIG_AGENTS: "8"
           K: ${{ inputs.attempts }}
           N: ${{ inputs.concurrent }}
           LIMIT: ${{ inputs.limit }}
@@ -184,7 +185,12 @@ jobs:
           # The guinea pig must be in the lineup, which must split across the machines.
           read -r -a hosts <<< "${BENCH_HOSTS:-$BENCH_HOST}"
           python3 -I ops/bench/shards.py split "${#hosts[@]}" "$GUINEA_PIG" > /dev/null
-          BENCH_MACHINE=0 bash ops/bench/ssh.sh start "$GITHUB_SHA" "$VERSION" "$K" "$N" "$LIMIT" "$GUINEA_PIG" < /dev/null | tee "$RUNNER_TEMP/start.txt"
+          # The guinea pig runs alone, so it may take the machine's whole
+          # agent headroom: the preflight allows a quarter of the cores, at
+          # 4 a task (bench/tasks/*/task.toml), so 8 on 128 cores. One
+          # agent at a time would take a day for 35 trials.
+          agents=$(( N < GUINEA_PIG_AGENTS ? N : GUINEA_PIG_AGENTS ))
+          BENCH_MACHINE=0 bash ops/bench/ssh.sh start "$GITHUB_SHA" "$VERSION" "$K" "$N" "$LIMIT" "agents=$agents" "$GUINEA_PIG" < /dev/null | tee "$RUNNER_TEMP/start.txt"
           batch="$(sed -n 's/^batch=//p' "$RUNNER_TEMP/start.txt")"
           [[ "$batch" =~ ^[0-9]{8}-[0-9]{6}-x[0-9]+$ ]] || { echo "::error::no batch"; exit 1; }
           echo "batch=$batch" >> "$GITHUB_OUTPUT"

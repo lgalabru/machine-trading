@@ -98,6 +98,12 @@ echo 20261217-100000-x1 > "$work/one/logs/20261217-110000-x1.origin"
 [ "$(dispatch one shard 20261217-100000-x1 "$(printf 'c%.0s' {1..40})" 0.18.0 1 4 1 alpha beta \
   | sed -n 's/^batch=//p')" = 20261217-110000-x1 ]
 
+# `agents=N` before the models is accepted up to the trials at a time.
+[ "$(dispatch one shard 20261217-100000-x1 "$(printf 'c%.0s' {1..40})" 0.18.0 1 4 1 agents=4 alpha beta \
+  | sed -n 's/^batch=//p')" = 20261217-110000-x1 ]
+expect_fail dispatch one shard 20261217-100000-x1 "$(printf 'c%.0s' {1..40})" 0.18.0 1 4 1 agents=5 alpha
+expect_fail dispatch one shard 20261217-100000-x1 "$(printf 'c%.0s' {1..40})" 0.18.0 1 4 1 agents=2
+
 # What a read-only key and bad arguments get.
 expect_fail env HOME="$work/one" SSH_ORIGINAL_COMMAND="seed 20261217-100000-x1" \
   bash "$here/bench-dispatch" --read-only

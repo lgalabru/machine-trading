@@ -6,8 +6,8 @@
 # arrives as SSH_ORIGINAL_COMMAND and is parsed here, never run by a shell.
 # A key installed with `--read-only` may only ask for `status`.
 #
-#   start <commit> <version> <attempts> <concurrent> <limit> <model>...
-#   shard <batch> <commit> <version> <attempts> <concurrent> <limit> <model>...
+#   start <commit> <version> <attempts> <concurrent> <limit> [agents=N] <model>...
+#   shard <batch> <commit> <version> <attempts> <concurrent> <limit> [agents=N] <model>...
 #   status [<batch>]
 #   seed <batch>
 #   export <batch>
@@ -83,11 +83,22 @@ batch_dir() {
   echo "$repo/jobs/bench/$1"
 }
 
-# Check a start's arguments; sets commit, version, k, n, limit and models.
+# Check a start's arguments; sets commit, version, k, n, limit, agents
+# and models. `agents=N` before the models: each model's agents at once
+# (`just bench`'s `agents`); empty, a 0.18.0-or-newer batch runs one.
 parse_run() {
-  [ "$#" -ge 6 ] || fail "<commit> <version> <attempts> <concurrent> <limit> <model>..."
+  [ "$#" -ge 6 ] || fail "<commit> <version> <attempts> <concurrent> <limit> [agents=N] <model>..."
   commit="$1" version="$2" k="$3" n="$4" limit="$5"
   shift 5
+  agents=""
+  if [[ "$1" =~ ^agents=([0-9]+)$ ]]; then
+    agents="${BASH_REMATCH[1]}"
+    shift
+    # `just bench` requires 1 <= agents <= concurrent; the preflight then
+    # refuses more agents than the machine's headroom.
+    int_in "$agents" 1 "$n" || fail "agents: 1 to concurrent ($n)"
+  fi
+  [ "$#" -ge 1 ] || fail "no model"
   models=("$@")
   is "$commit_re" "$commit" || fail "bad commit"
   is "$version_re" "$version" || fail "bad version"
@@ -143,7 +154,7 @@ launch() {
     fi
     echo "$status" > "$exit_file"
   ' launch "$commit" "$version" "$receipt" "$logs/$batch.exit" \
-    "${models[*]}" "$k" "$n" "$version" "$limit" 1 > "$log" 2>&1 < /dev/null &
+    "${models[*]}" "$k" "$n" "$version" "$limit" 1 "" "$agents" > "$log" 2>&1 < /dev/null &
   echo "$!" > "$logs/$batch.pid"
   if [ -n "${origin:-}" ]; then echo "$origin" > "$logs/$batch.origin"; fi
   echo "batch=$batch"
