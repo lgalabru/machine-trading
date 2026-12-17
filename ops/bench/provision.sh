@@ -61,7 +61,8 @@ fi
 
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-  docker.io docker-compose-v2 docker-buildx git jq curl rsync python3 ca-certificates
+  docker.io docker-compose-v2 docker-buildx git jq curl rsync python3 ca-certificates \
+  build-essential pkg-config libssl-dev cmake
 if [ "$(cat /etc/docker/daemon.json 2>/dev/null)" != "$DAEMON_JSON" ]; then
   echo "$DAEMON_JSON" | sudo tee /etc/docker/daemon.json > /dev/null
   sudo systemctl restart docker
@@ -84,7 +85,7 @@ if ! command -v rustup > /dev/null; then
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y -q --profile minimal --default-toolchain none --no-modify-path
 fi
-"$HOME/.cargo/bin/rustup" toolchain install -q --profile minimal "$(rust_version)"
+"$HOME/.cargo/bin/rustup" toolchain install --profile minimal "$(rust_version)"
 "$HOME/.cargo/bin/rustup" default "$(rust_version)"
 mkdir -p "$HOME/bin" "$HOME/logs" "$HOME/discarded"
 # A copy, not the checkout's file: a commit on main can't widen what a
