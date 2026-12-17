@@ -1,7 +1,7 @@
 # ADR 0008: Benchmark automation
 
 Status: accepted · Living design
-Updated: 2026-12-11
+Updated: 2026-12-17
 
 ## Scope and decision
 
@@ -50,6 +50,41 @@ require explicit recovery before a generic resume can discard or overwrite them.
 A source change does not retrofit a running process. A forced kill is not a
 transparent pause, and drain can take as long as the slowest admitted trial.
 
+## Run a release: guinea pig, then the lineup across machines
+
+A release benches the lineup in `bench/release.toml` (`models`), so who runs
+is reviewed with the release rather than typed into a dispatch. One model,
+the guinea pig, runs first and alone, so a broken task, grader or harness
+costs one model's run instead of the whole lineup's. The rest runs only
+after its report has been read and the next deployment approved. Its trials
+join the release instead of being thrown away, which is only valid if every
+trial grades on one hidden set: each share runs on the guinea pig's secret,
+commit, dataset version, attempts and time, and the merge refuses parts that
+disagree.
+
+The lineup is split across several machines because one machine's agent and
+grading headroom can't hold it (the preflight refuses agents beyond a
+quarter of the host's cores and memory). Each machine trusts only GitHub's
+dispatcher keys; no machine holds a key to another. The secret therefore
+crosses machines through a pipe on the GitHub runner, and the shares' jobs
+come back the same way, as a tar the receiver checks member by member. The
+secret is never written on the runner, and a share's archive doesn't
+contain it, only its SHA-256. The cost is that a GitHub-hosted runner sees
+the secret in memory, and the gathered jobs move through the runner's
+bandwidth. Direct machine-to-machine keys would avoid both, but every
+machine would then trust every other one.
+
+Jobs are named after their model (`model-<name>`) rather than their place
+in the list, so shares from different machines can't collide when gathered.
+The merged `batch.json` lists every model, and each part's own plan and
+scheduling are kept under `parts`. GitHub's six-hour job limit applies to
+the wait between steps: a timed-out wait is re-run, and the batches keep
+running. The flow and its secrets are documented in the
+[runbook](../../specs/reference/development.md#automation), the split and
+merge in [`shards.py`](../../ops/bench/shards.py), and the release path is
+tested on fake batches in
+[`test_dispatch.sh`](../../ops/bench/test_dispatch.sh).
+
 ## Preserve trajectories and costs
 
 Collect model output, tool trajectories, submitted artifacts, usage and verifier
@@ -95,6 +130,7 @@ only a package upload or the GitHub workflow finished.
 
 Cold canaries cost time; public readback can block acceptance after uploads have
 succeeded. Those costs prevent late discovery of lost paid work or stale results.
-Automatic distribution across arbitrary workers and transparent model-call
+A release splits its lineup across a fixed list of machines, by model, not
+by load; scheduling across arbitrary workers and transparent model-call
 checkpointing are not implied by this lifecycle. Add supported orchestration
 changes here, with their restart semantics and acceptance evidence.

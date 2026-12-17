@@ -515,6 +515,7 @@ that spends money or publishes waits for a reviewer. The [design overview](../..
 | What | How | Asks a reviewer |
 | --- | --- | --- |
 | Release X.Y.Z | Align the release metadata with `bench/release.toml`, run `just check-release`, merge, then `git tag vX.Y.Z origin/main && git push origin vX.Y.Z` | Before publishing (`release`) |
+| Bench a release's lineup | `gh workflow run bench.yml -f action=release -f version=X.Y.Z [-f guinea_pig=…]` | At each of its three steps (`bench`) |
 | Start a bench | `gh workflow run bench.yml -f action=start -f version=X.Y.Z -f models="…"` | Yes (`bench`) |
 | Follow it | `gh workflow run bench.yml -f action=status [-f batch=…]` | No (`bench-status`) |
 | Publish it | `gh workflow run bench.yml -f action=publish -f batch=… -f version=X.Y.Z` | Yes (`bench`) |
@@ -549,15 +550,43 @@ dispatcher. It leaves the API keys to fill in `~/.machine-trading.env`;
 scp ops/bench/provision.sh <machine>: && ssh <machine> bash provision.sh
 ```
 
-A batch on several machines: each machine runs `just bench` on the same
-commit and dataset version, with the same secret (`MTX_EVAL_SEED`, the first
-machine's `<batch>/.seed`, copied with `umask 077`) and its own share of the
-models, so every trial is graded on the same hidden set. Size each share by
-the machine's cores: a trial wants about 2-3 of them (mtx-bench-1 holds 39
-trials at a load of ~80 on 128). Before publishing, copy the other
-machines' job folders into the first machine's batch
-(`rsync -a <machine>:machine-trading/jobs/bench/<batch>/20*/ jobs/bench/<batch>/`),
-list every model in its `batch.json`, and publish that batch once.
+A release's lineup is `models` in `bench/release.toml`, checked by
+`just check-release`. `action=release` benches it on every machine in the
+`BENCH_HOSTS` secret, in three steps. Each step waits for the `bench`
+reviewer:
+
+1. **Guinea pig.** One model of the lineup (`guinea_pig`, `gemini-neon` by
+   default) runs alone on the first machine, after the worker canary
+   for the commit if that machine has no receipt for it. A job follows
+   it and writes its report to the run's summary.
+2. **The rest.** Approving the `release-full` deployment deals the rest of
+   the lineup across the machines (`ops/bench/shards.py split`; the first
+   machine gets the fewest). Each runs its share with the guinea pig's
+   secret, so every trial is graded on the same hidden set. The first
+   machine reads the secret from the guinea pig's batch. The others get it
+   through a pipe on the runner, from the first machine's `seed` into their
+   `shard`, and it never reaches a file, a log or an output. Rejecting the
+   deployment stops the release after the guinea pig.
+3. **Publish.** Approving `publish` gathers the guinea pig's batch and every
+   share into a new batch on the first machine, then publishes it as
+   `version`. Each other machine's share comes over as a tar (`export`
+   into `import`), without its secret, and is refused unless it holds only
+   jobs and plan files and was graded on the guinea pig's secret. `merge`
+   refuses shares that disagree on commit, version, attempts or time, writes
+   one `batch.json` listing every model, and scans the batch for keys.
+
+Size each share by the machine's cores: a trial wants about 2-3 of them
+(mtx-bench-1 holds 39 trials at a load of ~80 on 128). A wait that
+outlasts GitHub's six-hour job limit fails; re-run that job and it picks
+up where the batches are. If a machine fails to start its share, ask each
+machine for `status` before re-running: the dispatcher refuses to start
+on a machine that is busy.
+
+`BENCH_HOSTS` lists the machines' addresses, the first machine first,
+separated by spaces. `BENCH_KNOWN_HOSTS` holds a host key line for each.
+Both go in `bench` and `bench-status`. Every machine needs the dispatcher
+and both environments' keys (below). Without `BENCH_HOSTS`, the
+workflows use `BENCH_HOST`, a single machine.
 
 To let GitHub's bench workflow reach a machine:
 
