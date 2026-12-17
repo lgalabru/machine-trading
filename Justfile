@@ -720,7 +720,12 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     [ -z "{{effort}}" ] || effort=(--effort "{{effort}}")
     version="{{version}}"
     dataset="solana-foundation/machine-trading${version:+@$version}"
-    batch="jobs/bench/$(date +%Y%m%d-%H%M%S)-x{{limit}}"
+    # The dispatcher (ops/bench/bench-dispatch) names a batch before it
+    # starts, so GitHub can follow it through the worker canary.
+    batch_name="${MTX_BATCH_NAME:-$(date +%Y%m%d-%H%M%S)-x{{limit}}}"
+    [[ "$batch_name" =~ ^[0-9]{8}-[0-9]{6}-x{{limit}}$ ]] || { echo "bad batch name: $batch_name" >&2; exit 1; }
+    batch="jobs/bench/$batch_name"
+    [ ! -e "$batch" ] || { echo "$batch exists already" >&2; exit 1; }
     mkdir -p "$batch"
     if [ -n "$preflight_receipt" ]; then mv "$preflight_receipt" "$batch/preflight.json"; fi
     # One secret per batch: every trial is graded on the same hidden set,
@@ -787,6 +792,10 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
     # the key proxy's address to it (native harnesses don't run guarded tasks:
     # see native-guard above). A task on the public network ignores the flag.
     proxy_host() { local h="${proxy_url#*://}"; echo "${h%%:*}"; }
+    # A job is named after its model, not its place in the list: a batch
+    # split across machines (ops/bench/shards.py) gathers every machine's
+    # jobs into one folder, where `model-1` would be on each.
+    job_slug() { local slug="${1//[:\/]/-}"; echo "model-$slug"; }
     run_model() {
       local model="$1"
       echo "== $model on $dataset: {{k}} trials, {{n}} at a time, {{limit}}x the agent's time"
@@ -795,14 +804,14 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
       case "$model" in
         native:openai/*)
           model="${model#native:}"
-          "${runner[@]}" -y -d "$dataset" -a codex -m "$model" -k {{k}} -n {{n}} -o "$batch" --job-name "model-$2" \
+          "${runner[@]}" -y -d "$dataset" -a codex -m "$model" -k {{k}} -n {{n}} -o "$batch" --job-name "$2" \
             --agent-timeout-multiplier {{limit}} "${effort[@]}" "${scheduling[@]}" \
             --allow-agent-host api.openai.com --allow-agent-host chatgpt.com \
             --ak version={{codex}} --ak web_search=disabled --ak disable_web_search=true
           ;;
         native:*)
           model="${model#native:}"
-          "${runner[@]}" -y -d "$dataset" -a claude-code -m "anthropic/${model#anthropic/}" -k {{k}} -n {{n}} -o "$batch" --job-name "model-$2" \
+          "${runner[@]}" -y -d "$dataset" -a claude-code -m "anthropic/${model#anthropic/}" -k {{k}} -n {{n}} -o "$batch" --job-name "$2" \
             --agent-timeout-multiplier {{limit}} "${effort[@]}" "${scheduling[@]}" \
             --allow-agent-host api.anthropic.com \
             --ak version={{claude_code}} \
@@ -818,7 +827,7 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
           mapfile -t route < <(python3 -I bench/harness/models.py args "${model#hermes:}" "$proxy_url")
           MTX_PROXY_TOKEN="$(python3 -I bench/harness/models.py token "${model#hermes:}")" \
           env "${unset_keys[@]}" PYTHONPATH="$PWD/bench/harness${PYTHONPATH:+:$PYTHONPATH}" \
-          "${runner[@]}" -y -d "$dataset" -a mtx_hermes:Hermes "${route[@]}" -k {{k}} -n {{n}} -o "$batch" --job-name "model-$2" \
+          "${runner[@]}" -y -d "$dataset" -a mtx_hermes:Hermes "${route[@]}" -k {{k}} -n {{n}} -o "$batch" --job-name "$2" \
             --agent-timeout-multiplier {{limit}} "${effort[@]}" "${scheduling[@]}" \
             --allow-agent-host "$(proxy_host)" \
             --ak version={{hermes}}
@@ -915,7 +924,7 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
           wait_model "${pids[$((model_number - 1))]}" || status=1
         fi
         model_number=$((model_number + 1))
-        run_model "$model" "$model_number" & pids+=("$!")
+        run_model "$model" "$(job_slug "$model")" & pids+=("$!")
         # Two runs starting at once can race on Harbor's task cache.
         if [ ! -e "$batch/.mtx-drain" ]; then sleep 60 & wait "$!" || true; fi
       done
@@ -924,7 +933,7 @@ bench models="claude-sonnet-5-5 claude-opus-5-5 claude-fable-5-1 claude-fable-5-
       for model in {{models}}; do
         [ -e "$batch/.stopped" ] && break
         model_number=$((model_number + 1))
-        run_model "$model" "$model_number" &
+        run_model "$model" "$(job_slug "$model")" &
         wait_model "$!" || status=1
       done
     fi
