@@ -1828,13 +1828,8 @@ mod tests {
         let mut spec = spec();
         spec.name = "propamm-arbitrage-sol-usdc".into();
         spec.base = Some(base);
-        let result = scaffold(&root, &spec);
-        if cfg!(target_os = "linux") {
-            result.unwrap();
-        } else {
-            // Canonical fingerprints are Linux-only; the scaffold files precede sync.
-            assert!(result.unwrap_err().to_string().contains("on Linux"));
-        }
+        // Fingerprints are file hashes: a scaffold syncs on any platform.
+        scaffold(&root, &spec).unwrap();
         let task = root.join("bench/tasks").join(&spec.name);
         let metadata = read(&task.join("task.toml"));
         assert!(metadata.contains("component_anchors = true"));
