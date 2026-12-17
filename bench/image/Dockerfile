@@ -57,6 +57,9 @@ COPY bench/cards bench/cards
 # and `component` for a task whose anchors run as strategy components (the
 # grader loads an anchor's bot.wasm over its bin/bot).
 COPY bench/tasks bench/tasks
+# The keeper check's bot, a workspace member: Cargo reads every member's
+# manifest. Only the build stage holds it.
+COPY bench/checks/keeper/dip-buyer bench/checks/keeper/dip-buyer
 COPY bench/image/anchors.txt anchors.txt
 # One target cache per platform: a multi-platform build runs both at once.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \

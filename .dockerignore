@@ -14,6 +14,11 @@ bench/tasks/*
 bench/tasks/*/checks/*
 !bench/tasks/*/checks/bots
 bench/checks
+# But for the one check crate that is a workspace member (Cargo.toml): the
+# workspace doesn't load without it. It stays in the build stage.
+!bench/checks/keeper
+bench/checks/keeper/*
+!bench/checks/keeper/dip-buyer
 skills
 docs
 # Images carry the gzipped snapshot; mtx decompresses it on first use.
