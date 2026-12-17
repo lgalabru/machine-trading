@@ -290,9 +290,13 @@ time. Record the change in [the changelog](../../bench/tasks/CHANGELOG.md).
 (`mtx task fingerprint <task>`), a hash of the scoring spec and its settings. The fingerprint hashes what changes what a task
 measures: `task.toml` without its cosmetic keys, `instruction.md`,
 `tests/test.sh`, the practice scenarios, the anchors' sources, the
-generator's parameters and a draw as large as the verifier's, every file of
-the snapshot (the files git lists, added or not: a gitignored `surfnet.json`
-never counts), `GRADER_VERSION` and `tests/anchor.digest`.
+generator's name and parameters, every file of the snapshot (the files git
+lists, added or not: a gitignored `surfnet.json` never counts), the starter
+and the image's definition, `GRADER_VERSION` and `tests/anchor.digest`. It
+hashes files only, so `mtx task sync` writes the same fingerprint on any
+machine. No scenario draw is in it: a draw uses the platform's
+floating-point math, which once made fingerprints Linux-only; the
+generator's behaviour reaches the fingerprint through the anchor digest.
 
 It hashes the engine's behaviour, not its source. Most engine PRs (a new
 venue, a test, a comment, a refactor) leave every task as it was, and a
@@ -326,8 +330,8 @@ change that alters what the anchors do moves it, and so the fingerprint.
 - `mtx task sync` also writes the fingerprint to `tests/task.fingerprint` (the
   verifier reads it from `/tests`); `mtx task check` fails when either file is
   stale or a digest is `pending`, and the "lists are current" test does too.
-  After editing anything above, run `mtx task sync` (`--anchors` on Linux) and
-  commit both files. The family parameters and `GRADER_VERSION` come from the
+  After editing anything above, run `mtx task sync` (anywhere; `--anchors` on
+  Linux) and commit both files. The family parameters and `GRADER_VERSION` come from the
   running `mtx`, so use one built from the checkout.
 
 When a scoring constant changes, bump `CODE_VERSION`

@@ -84,8 +84,9 @@ Test cold versus warm caches, identity changes, missing trajectory files,
 interrupted checkpoint writes, cancellation, deterministic reports under
 parallel completion, and recovery from a saved artifact. Compare scores and full
 session evidence before/after optimizations, excluding only elapsed-time fields.
-Run the task's anchors and probes as well as grader unit tests. Canonical task
-fingerprints must be regenerated on Linux. A local unit suite does not establish
+Run the task's anchors and probes as well as grader unit tests. Anchor digests
+are played on Linux (`mtx task sync --anchors`); fingerprints are file hashes
+and sync anywhere. A local unit suite does not establish
 worker resource readiness; that belongs to the automation canary.
 
 ## Trade-offs and evolution

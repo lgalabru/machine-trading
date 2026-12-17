@@ -111,9 +111,9 @@ check while editing, then the required CI checks for the changed boundary.
 | Perpetuals | [Phoenix program checks and Studio walkthrough](adr/0012-perpetual-support.md#implementation-and-automated-verification) |
 | Forecast | [Protocol checks](../ops/research/jupiter-forecast/README.md) plus [Studio walkthrough](../specs/venues/jupiter-forecast.md#test-the-studio-flow) |
 
-Canonical scenario fingerprint generation requires Linux. A macOS scaffold
-failure at that guard is not evidence of a successful canonical regeneration.
-Full tests may require snapshots, toolchains or local validators; report what
+Task fingerprints hash files only, so `mtx task sync` writes them on any
+platform; only `mtx task sync --anchors` (playing the anchor digests) needs
+Linux. Full tests may require snapshots, toolchains or local validators; report what
 actually ran and what remains unverified.
 
 Before a review, check: did this change a public shape, policy, evidence identity,
