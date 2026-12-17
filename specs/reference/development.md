@@ -89,6 +89,21 @@ exact floating-point values so an unchanged rescore can reproduce them.
 Legacy reports use unsupported scoring contracts and must be rerun; see
 [the migration guide](scoring-migration.md).
 
+Several strategies can trade one session against each other: `mtx arena`
+runs an amm scenario with a transaction layer hosting each component in
+`--bots`, the first as the session's bot, each with its own wallet, and
+prints every entrant's PnL, sends and fees and their ranking against the
+field's median (see [the transaction layer](tx-layer.md#entrants)). Every key
+the session draws comes from `--seed`, so the same field on the same seed
+plays the same session.
+
+```sh
+T=bench/tasks/backrun-thin-pools
+mtx arena --snapshot snapshots/thin-pools-2026-11-21 \
+  --bots $T/reference,$T/checks/bots/min-tip,$T/checks/bots/overbidder \
+  $T/environment/practice/practice-1.json
+```
+
 ## Write a bot
 
 `mtx bot` is the developer's side of grading, without Harbor or Docker:

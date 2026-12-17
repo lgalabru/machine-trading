@@ -6,6 +6,7 @@ pub mod backrun;
 pub mod carry;
 pub mod chain;
 pub mod crank;
+pub mod entrants;
 mod error;
 pub mod faults;
 pub mod forecast;

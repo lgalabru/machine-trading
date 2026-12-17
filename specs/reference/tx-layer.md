@@ -313,6 +313,34 @@ the layer's seed, keyed by its name, and its own `max_pending`.
   the slot it landed in, its drawn latency, its bid and whether it pushed
   Scope (`lending.actions`).
 
+## Entrants
+
+A session can host other strategies beside the bot, entrants 1 and on
+(`mtx arena`, `crate::entrants`, [RFD 0012](../../docs/rfd/0012-execution-arena.md)).
+Each is a strategy component with its own wallet (`keys.keypair("bot", n)`),
+funded and granted `native_sol` as the bot is, its own guarded endpoint, its
+own desk and its own account. Its sends go into the same pool under its own
+sender name, `bot/<n>`; the bot's stay `bot`. The builder ranks entrants'
+entries by the same rules as everyone's ([Ranking](#ranking)), so one entrant
+outbids another only by what it pays and by the seeded tie-break.
+
+- **Turns.** Each step the bot takes its turn, then entrants 1, 2 and on.
+  The order decides nothing: every send is pooled, none runs during the
+  turns, so all read the same chain and their sends of one step arrive
+  together.
+- **Ledgers.** Each entrant has its own fee ledger, checked against its own
+  wallet, and the layer signs again an entry with its own entrant's key.
+- **The risk desk** retires one entrant at a time: its pooled sends fail and
+  it sends nothing more, while the others go on. A scenario's `stop_out` is
+  refused with entrants until a close can run for one entrant without
+  ending the session.
+- **The report** lists each entrant in `entrants` (its wallet, PnL, turns,
+  sends and fees), the bot first, and ranks them in `field`: PnL, rank, and
+  PnL less the field's median. Reference and no-trade sessions ran in
+  worlds without the other entrants, so the field is the yardstick.
+- **Scope.** amm scenarios with a transaction layer, strategy components
+  only, at most 20 strategies (`ENTRANTS_MAX`).
+
 ## Trigger steps
 
 A scenario with triggers (an amm session's whale chunks,

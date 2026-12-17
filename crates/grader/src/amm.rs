@@ -299,6 +299,25 @@ pub(crate) async fn prepare(opts: &SessionOptions<'_>) -> Result<Prepared> {
     if let Some(layer) = &scenario.tx_layer {
         crate::txlayer::setup(&surfnet, layer, &bot.pubkey())?;
     }
+    // A session's other entrants (`crate::entrants`): funded as the bot is,
+    // before the cheatcodes lock.
+    let entrant_keys: Vec<Keypair> = (1..=opts.entrants.len())
+        .map(|i| {
+            opts.keys
+                .keypair("bot", u32::try_from(i).expect("bounded entrants"))
+        })
+        .collect();
+    for key in &entrant_keys {
+        fund(
+            &key.pubkey(),
+            venue.wallet.get("SOL").copied().unwrap_or_default(),
+            venue.wallet.get("USDC").copied().unwrap_or_default(),
+            0.0,
+        )?;
+        if let Some(layer) = &scenario.tx_layer {
+            crate::txlayer::setup(&surfnet, layer, &key.pubkey())?;
+        }
+    }
     let keys = ActorKeys::fund(opts, venue, &|owner: &Pubkey| {
         fund(owner, ACTOR_SOL, ACTOR_USDC, ACTOR_SOL)?;
         cheats.fund_sol(owner, (ACTOR_NATIVE_SOL * 1e9) as u64)?;
@@ -360,11 +379,20 @@ pub(crate) async fn prepare(opts: &SessionOptions<'_>) -> Result<Prepared> {
         triggers: triggers.clone(),
         attempts: attempts.clone(),
     };
-    let start = account.read(0).await?;
-    account.start_value_usd = start.value_usd;
-    account.peak_value_usd = start.value_usd;
-    account.start = Some(start);
-    account.wallet_start = account.wallet_now().await?;
+    account.open().await?;
+    let mut entrants = Vec::with_capacity(entrant_keys.len());
+    for key in entrant_keys {
+        let mut entrant = account.sibling(
+            crate::lending::connect_pools(scenario, &chain).await?,
+            key.pubkey(),
+        );
+        entrant.open().await?;
+        entrants.push(crate::entrants::EntrantSetup {
+            key,
+            guard: Guard::start(surfnet.rpc_url()).await?,
+            account: Box::new(entrant),
+        });
+    }
     let env = BotEnv {
         rpc_url: guard.url().to_string(),
         keypair_path: workdir.keypair_path(),
@@ -417,6 +445,7 @@ pub(crate) async fn prepare(opts: &SessionOptions<'_>) -> Result<Prepared> {
         cranks: Vec::new(),
         account: Box::new(account),
         triggers,
+        entrants,
     })
 }
 
@@ -622,6 +651,43 @@ struct AmmAccount {
 }
 
 impl AmmAccount {
+    /// Read the account's start: its value, and its wallet's trail.
+    async fn open(&mut self) -> Result<()> {
+        let start = self.read(0).await?;
+        self.start_value_usd = start.value_usd;
+        self.peak_value_usd = start.value_usd;
+        self.start = Some(start);
+        self.wallet_start = self.wallet_now().await?;
+        assert!(self.start.is_some(), "an opened account has its start");
+        Ok(())
+    }
+
+    /// An account on the same pools for another wallet, `bot`, reading the
+    /// pools through `amm`: an entrant's (see [`crate::entrants`]). Not yet
+    /// opened.
+    fn sibling(&self, amm: Vec<Amm>, bot: Pubkey) -> AmmAccount {
+        assert_ne!(bot, self.bot, "a sibling holds another wallet");
+        AmmAccount {
+            scenario: self.scenario.clone(),
+            chain: self.chain.clone(),
+            internal_url: self.internal_url.clone(),
+            amm,
+            pools: self.pools.clone(),
+            tables: self.tables.clone(),
+            bot,
+            prices: self.prices.clone(),
+            reference_start_usd: self.reference_start_usd,
+            start: None,
+            wallet_start: observe::WalletTrail::default(),
+            last: None,
+            start_value_usd: 0.0,
+            peak_value_usd: 0.0,
+            max_drawdown_usd: 0.0,
+            triggers: self.triggers.clone(),
+            attempts: self.attempts.clone(),
+        }
+    }
+
     /// The wallet now, as rule 11's trail reads it: the bot's token
     /// accounts of every token the pools trade, and its lamports.
     async fn wallet_now(&self) -> Result<observe::WalletTrail> {
@@ -1144,6 +1210,8 @@ impl Account for AmmAccount {
                 attempts,
             }),
             tx_layer: None,
+            entrants: Vec::new(),
+            field: None,
             crank_refusals: done.crank_refusals,
             markets: Vec::new(),
             turns: done.turns,
@@ -1198,8 +1266,11 @@ impl AmmReport {
                 .to_string(),
             );
         }
-        let racing =
-            |sender: &str| sender == crate::txlayer::engine::BOT || sender.contains("searcher/");
+        // Every entrant races, as the searchers do: in a session with
+        // several, a trigger's winner may be any of them (`bot/2`).
+        let racing = |sender: &str| {
+            crate::txlayer::engine::is_entrant(sender) || sender.contains("searcher/")
+        };
         for trigger in &mut self.triggers {
             // The block the session commits right after the trigger's step
             // closes the trigger's slot: the layer counts it one slot on.

@@ -421,6 +421,29 @@ enum Command {
         #[command(flatten)]
         scoring: scoring_args::ScoringArgs,
     },
+    /// Run several strategy components in one session against each other,
+    /// each with its own wallet, and rank them by PnL (RFD 0012, an amm
+    /// scenario with a transaction layer).
+    #[cfg(feature = "host")]
+    Arena {
+        /// Snapshot directory the sessions start from.
+        #[arg(long)]
+        snapshot: PathBuf,
+        /// The strategies' directories, comma separated, each with its
+        /// `bot.wasm`: the first plays the session's bot. 2 to 20.
+        #[arg(long, value_delimiter = ',', required = true)]
+        bots: Vec<PathBuf>,
+        /// Where the strategies' logs go.
+        #[arg(long, default_value = "logs")]
+        logs: PathBuf,
+        /// What every key and seed the session draws comes from: the same
+        /// field on the same seed plays the same session.
+        #[arg(long, default_value = "mtx-arena")]
+        seed: String,
+        /// Scenario files, one session each.
+        #[arg(required = true)]
+        scenarios: Vec<PathBuf>,
+    },
     /// Run the reference bot through scenarios and save its PnL in each file.
     #[cfg(feature = "host")]
     Calibrate {
@@ -2321,6 +2344,31 @@ async fn run() -> Result<()> {
             )?,
         },
         #[cfg(feature = "host")]
+        Command::Arena {
+            snapshot,
+            bots,
+            logs,
+            seed,
+            scenarios,
+        } => {
+            if bots.len() < 2 {
+                anyhow::bail!("an arena takes at least two strategies; `mtx grade` runs one");
+            }
+            let mut fields = Vec::with_capacity(scenarios.len());
+            for path in &scenarios {
+                let scenario = mtx_grader::scenario::Scenario::load(path)?;
+                let report =
+                    mtx_grader::entrants::run_field(&snapshot, &scenario, &bots, &logs, &seed)
+                        .await?;
+                fields.push(serde_json::json!({
+                    "scenario": report.scenario,
+                    "field": report.field,
+                    "entrants": report.entrants,
+                }));
+            }
+            serde_json::to_string_pretty(&fields)?
+        }
+        #[cfg(feature = "host")]
         Command::Calibrate {
             sessions,
             informed,
@@ -2815,6 +2863,7 @@ mod tests {
         assert_eq!(
             offered(&[]),
             [
+                "arena",
                 "bench",
                 "bot",
                 "calibrate",
