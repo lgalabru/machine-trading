@@ -17,7 +17,7 @@ os.environ['HARBOR_TELEMETRY'] = '0'
 from managed_job import ManagedJob, Drained, State, acquire, read_json, request
 from harbor.models.job.config import JobConfig
 from harbor.models.task.id import LocalTaskId
-from harbor.models.trial.config import AgentConfig, TaskConfig
+from harbor.models.trial.config import AgentConfig, EnvironmentConfig, TaskConfig
 from harbor.models.trial.result import AgentInfo, TrialResult
 from harbor.models.verifier.result import VerifierResult
 
@@ -54,6 +54,24 @@ class DrainTests(unittest.IsolatedAsyncioTestCase):
             await job._on_trial_completed(SimpleNamespace(result=result, timestamp=datetime.now(timezone.utc)))
             return result
         return execute
+
+    def test_each_replay_gets_its_own_source_checkpoint_identity(self):
+        # A job's trials share one environment config: an identity written
+        # into it would give every replay the last source's checkpoints.
+        shared = EnvironmentConfig(import_path='worker_environment:WorkerEnvironment', kwargs={'workers': 8})
+        sources = ['backrun-sol-usdc__aaaaaaa', 'weekend-gap-spcx__bbbbbbb']
+        configs = [SimpleNamespace(environment=shared, is_regrade=True, trial_name=f'replay-{index}',
+                                   source_trial=SimpleNamespace(path=Path('/jobs/reference') / name),
+                                   verifier=SimpleNamespace(import_path=None),
+                                   model_dump=lambda mode=None: {})
+                   for index, name in enumerate(sources)]
+        with tempfile.TemporaryDirectory() as folder:
+            job = SimpleNamespace(_trial_configs=configs, job_dir=Path(folder))
+            with patch('managed_job.write_json'):
+                ManagedJob._restore_plan(job)
+        self.assertEqual([c.environment.kwargs['checkpoint_identity'] for c in configs], sources)
+        self.assertEqual([c.environment.kwargs['workers'] for c in configs], [8, 8])
+        self.assertNotIn('checkpoint_identity', shared.kwargs)
 
     async def test_drain_finishes_active_and_resume_runs_only_original_pending_names(self):
         with tempfile.TemporaryDirectory() as temporary:

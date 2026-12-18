@@ -134,7 +134,11 @@ class ManagedJob(Job):
                 source = config.source_trial.path
                 if source is None:
                     raise ValueError('checkpoint replay requires a validated local source artifact')
-                config.environment.kwargs['checkpoint_identity'] = source.name
+                # A copy per trial: the job's trials share one environment
+                # config, and writing into its kwargs gave every replay the
+                # last source's checkpoints (canary, 2026-12-17).
+                config.environment = config.environment.model_copy(update={
+                    'kwargs': {**config.environment.kwargs, 'checkpoint_identity': source.name}})
             if config.verifier.import_path in ('mtx_verifier:CachedVerifier',
                     'pinned_grader_verifier:PinnedGraderVerifier', 'recovery_verifier:RecoveryVerifier'):
                 if config.task.path is None:
@@ -142,6 +146,9 @@ class ManagedJob(Job):
                 validate_budget(config, Task(config.task.path).config.verifier.timeout_sec)
         if not 1 <= len(self._trial_configs) <= TRIALS_MAX:
             raise ValueError('trial plan exceeds supported bounds')
+        replays = [config.environment.kwargs.get('checkpoint_identity')
+                   for config in self._trial_configs if config.is_regrade]
+        assert len(set(replays)) == len(replays), 'two replays share one checkpoint identity'
         if path.exists():
             saved = read_json(path)
             if saved['format'] != 1 or not 1 <= len(saved['trials']) <= TRIALS_MAX:
