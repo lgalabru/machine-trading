@@ -60,7 +60,7 @@ user = "agent"
 # The verifier's image, built by `just image` from tests/ and pinned by
 # `just release`: the runtime image with this task's tests in it. The rest
 # as [environment].
-docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.2-funding-carry-sol-verifier"
+docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.2-funding-carry-sol-verifier@sha256:05aa5aa8c06c2758da3ecffd3bbef676ac2e7bafcfd5b86e133867d7975c9fdf"
 network_mode = "public"
 build_timeout_sec = 1800.0
 cpus = 4
@@ -71,7 +71,7 @@ os = "linux"
 # Built by `just image` from environment/ (pinned by `just release`):
 # Harbor builds nothing when a trial starts. Building the tasks' images
 # there, at once, has put one task's files into another's image.
-docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.2-funding-carry-sol"
+docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.2-funding-carry-sol@sha256:cc022aee112e8f0d6d63a1a5bf1bd9347bb189119d2c4df46bf8c22f1bb9af0c"
 # Agents need package registries and their model API. The chain they trade
 # on is a local, offline sandbox either way.
 network_mode = "public"

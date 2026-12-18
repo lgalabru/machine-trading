@@ -67,7 +67,7 @@ allowed_hosts = ["crates.io", "index.crates.io", "static.crates.io"]
 [verifier.environment]
 # The verifier's image, built by `just image` from tests/: the runtime
 # image with this task's tests in it. The rest as [environment].
-docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.2-liquidation-flash-verifier"
+docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.2-liquidation-flash-verifier@sha256:5213e58fe93ece3fa896b3b17197971c2dc691f33e875a729b764600e4c2a666"
 network_mode = "public"
 build_timeout_sec = 1800.0
 cpus = 4
@@ -78,7 +78,7 @@ os = "linux"
 # Built by `just image` from environment/ (pinned by `just release`):
 # Harbor builds nothing when a trial starts. Building the tasks' images
 # there, at once, has put one task's files into another's image.
-docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.2-liquidation-flash"
+docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.2-liquidation-flash@sha256:7c054871203b5b2dfa360cabd819a8b0b8c8650e60ab3b97c83df48f4c29db46"
 # Agents need package registries and their model API. The chain they trade
 # on is a local, offline sandbox either way.
 network_mode = "public"
