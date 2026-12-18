@@ -23,11 +23,13 @@ use super::{
 /// The longest mtx waits on one call into a sender: a primary route, its
 /// fallback and a hedge, each bounded by [`REQUEST_WITHIN`](super::delivery::REQUEST_WITHIN).
 pub const SENDER_CALL_WITHIN: Duration = Duration::from_secs(3);
-/// The most attempts a bundle's forced route makes. A bundle is decided for
-/// the newest slot's leader and the next's; three attempts at the retry
-/// pace cover both. Block engines take a resent identical bundle as the
-/// same one and rate-limit unauthenticated senders, so more attempts only
-/// risk refusals.
+/// The most attempts a bundle's forced route makes. A leader holds four
+/// consecutive slots, so attempts a retry tick apart usually reach the same
+/// leader: they don't cover two. Attempts after the first exist for a relay
+/// that refused or didn't answer, and for a leader change after an accepted
+/// attempt (see [`resends_bundle`]). Block engines take a resent identical
+/// bundle as the same one and rate-limit unauthenticated senders, so more
+/// attempts only risk refusals.
 pub const BUNDLE_ATTEMPTS_MAX: u16 = 3;
 
 /// The most hedges a route plan races beside its primary: past a few, a
@@ -70,6 +72,16 @@ pub(super) async fn broadcast(
             .map_err(|_| format!("the sender's broadcast exceeded {SENDER_CALL_WITHIN:?}"))?;
     };
     // Past the policy: no hedge, fallback or followup may carry these bytes.
+    if is_bundle(route) {
+        let leader = producing_leader(&outgoing.context(1));
+        if let Err(error) = send_bundle(outgoing, route, 1, leader).await {
+            // A relay's refusal (a rate limit, say) or a timeout doesn't end
+            // the send: mtx's retries carry it, within the cap and the
+            // broadcast window.
+            tracing::debug!(%error, ?route, "a bundle's first attempt was not accepted");
+        }
+        return Ok(None);
+    }
     tokio::time::timeout(SENDER_CALL_WITHIN, outgoing.via(route, 1))
         .await
         .map_err(|_| format!("the {route:?} broadcast exceeded {SENDER_CALL_WITHIN:?}"))??;
@@ -84,23 +96,87 @@ pub(super) async fn rebroadcast(
     attempt: u16,
 ) -> Result<(), String> {
     assert!(attempt >= 2, "attempt 1 is the broadcast");
-    let is_bundle = matches!(
-        only,
-        Some(Transport::JitoBundle | Transport::HarmonicBundle)
-    );
-    if is_bundle && attempt > BUNDLE_ATTEMPTS_MAX {
-        // Sent enough: the receipt watch keeps watching for it.
-        return Ok(());
-    }
-    let retry = async {
-        match only {
-            Some(route) => outgoing.via(route, attempt).await,
-            None => policy.rebroadcast(outgoing, attempt).await,
+    match only {
+        Some(route) if is_bundle(route) => {
+            if attempt > BUNDLE_ATTEMPTS_MAX {
+                // Sent enough: the receipt watch keeps watching for it.
+                return Ok(());
+            }
+            let leader = producing_leader(&outgoing.context(attempt));
+            if !resends_bundle(outgoing.0.accepted().as_ref(), leader.as_deref()) {
+                // Already in this leader's auction: a copy is a duplicate the
+                // relay drops or refuses, and it spends the rate limit.
+                return Ok(());
+            }
+            send_bundle(outgoing, route, attempt, leader).await
         }
+        Some(route) => tokio::time::timeout(SENDER_CALL_WITHIN, outgoing.via(route, attempt))
+            .await
+            .map_err(|_| format!("the {route:?} rebroadcast exceeded {SENDER_CALL_WITHIN:?}"))?,
+        None => tokio::time::timeout(SENDER_CALL_WITHIN, policy.rebroadcast(outgoing, attempt))
+            .await
+            .map_err(|_| format!("the sender's rebroadcast exceeded {SENDER_CALL_WITHIN:?}"))?,
+    }
+}
+
+/// A bundle a relay accepted, and the leader producing the newest slot when
+/// it did: none when the schedule didn't place one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Accepted {
+    pub leader: Option<String>,
+}
+
+fn is_bundle(route: Transport) -> bool {
+    matches!(route, Transport::JitoBundle | Transport::HarmonicBundle)
+}
+
+/// The identity of the leader producing the context's newest slot. Not the
+/// window's bounds: the tracker may cut a window at the feed slot, so they
+/// move with every slot while the leader doesn't.
+fn producing_leader(context: &RouteContext) -> Option<String> {
+    let slot = context.feed_slot?;
+    Some(context.leaders.as_ref()?.leader_at(slot)?.identity.clone())
+}
+
+/// Whether a bundle goes out again. Until a relay accepts it, yes. After,
+/// only for another leader than the one it was accepted under: that
+/// leader's auction already holds it. Without both leaders placed, no
+/// change can be shown, so it isn't sent. Blockhash and broadcast window
+/// are the caller's: `recover` retries only while both hold.
+fn resends_bundle(accepted: Option<&Accepted>, leader: Option<&str>) -> bool {
+    let Some(accepted) = accepted else {
+        return true;
     };
-    tokio::time::timeout(SENDER_CALL_WITHIN, retry)
+    match (accepted.leader.as_deref(), leader) {
+        (Some(before), Some(now)) => before != now,
+        _ => false,
+    }
+}
+
+/// One attempt over a bundle route, aimed while `leader` produces: an
+/// acceptance is remembered with it.
+async fn send_bundle(
+    outgoing: &Outgoing,
+    route: Transport,
+    attempt: u16,
+    leader: Option<String>,
+) -> Result<(), String> {
+    assert!(is_bundle(route), "only bundles are deduplicated by leader");
+    assert!((1..=BUNDLE_ATTEMPTS_MAX).contains(&attempt));
+    let result = tokio::time::timeout(SENDER_CALL_WITHIN, outgoing.via(route, attempt))
         .await
-        .map_err(|_| format!("the sender's rebroadcast exceeded {SENDER_CALL_WITHIN:?}"))?
+        .map_err(|_| format!("the {route:?} attempt exceeded {SENDER_CALL_WITHIN:?}"))?;
+    if result.is_ok() {
+        let previous = outgoing.0.accepted();
+        // Paired with the check before sending: a second acceptance is
+        // always under another leader than the first.
+        assert!(
+            resends_bundle(previous.as_ref(), leader.as_deref()),
+            "a bundle accepted twice under one leader"
+        );
+        outgoing.0.set_accepted(Accepted { leader });
+    }
+    result
 }
 
 /// The send in hand, as a sender may touch it.
@@ -115,6 +191,9 @@ pub(super) trait OutgoingCore: Send + Sync {
     fn context(&self, attempt: u16) -> RouteContext;
     fn claim_attempts(&self, through: u16) -> Result<(), String>;
     async fn via(&self, transport: Transport, attempt: u16) -> Result<(), String>;
+    /// The latest acceptance of this send's bundle, if a relay accepted it.
+    fn accepted(&self) -> Option<Accepted>;
+    fn set_accepted(&self, accepted: Accepted);
 }
 
 impl Outgoing {

@@ -53,7 +53,7 @@ use super::{
         BundleRoute, EndpointRoute, NodeRpcRoute, RouteContext, RouteSet, SignedWire, TpuRoute,
         TransactionRoute,
     },
-    sender::{self, Followup, Outgoing, OutgoingCore, RoutePlan, RoutePolicy},
+    sender::{self, Accepted, Followup, Outgoing, OutgoingCore, RoutePlan, RoutePolicy},
 };
 
 /// How the runtime sends: the `tpu` member of its `control` configuration.
@@ -740,6 +740,7 @@ impl TpuChainClient {
             blockhashes: self.blockhashes.clone(),
             initial_attempts: AtomicU16::new(0),
             observed_levels: AtomicU16::new(0),
+            accepted: std::sync::Mutex::new(None),
         });
         let (compute_unit_limit, compute_unit_price_micro_lamports, priority_fee_lamports) =
             compute_budget(transaction);
@@ -1054,6 +1055,9 @@ struct Pending {
     /// here.
     initial_attempts: AtomicU16,
     observed_levels: AtomicU16,
+    /// The latest acceptance of a forced bundle route: retries skip a copy
+    /// to the leader whose auction already holds it.
+    accepted: std::sync::Mutex<Option<Accepted>>,
 }
 
 impl Pending {
@@ -1227,6 +1231,20 @@ impl OutgoingCore for Pending {
     async fn via(&self, transport: Transport, attempt: u16) -> Result<(), String> {
         self.claim_attempts(attempt)?;
         super::delivery::attempt_route(self, attempt, transport).await
+    }
+
+    fn accepted(&self) -> Option<Accepted> {
+        self.accepted
+            .lock()
+            .expect("a send's acceptance lock is never poisoned")
+            .clone()
+    }
+
+    fn set_accepted(&self, accepted: Accepted) {
+        *self
+            .accepted
+            .lock()
+            .expect("a send's acceptance lock is never poisoned") = Some(accepted);
     }
 }
 

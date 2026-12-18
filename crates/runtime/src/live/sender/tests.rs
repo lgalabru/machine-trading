@@ -26,6 +26,29 @@ impl TransactionRoute for Answer {
     }
 }
 
+/// A relay that answers from a script, one answer per call, and refuses
+/// once the script runs out: a rate limit that doesn't lift.
+struct Script(&'static str, Mutex<std::collections::VecDeque<bool>>);
+
+impl Script {
+    fn new(label: &'static str, answers: &[bool]) -> Arc<Self> {
+        Arc::new(Self(label, Mutex::new(answers.iter().copied().collect())))
+    }
+}
+
+#[async_trait]
+impl TransactionRoute for Script {
+    fn label(&self) -> &str {
+        self.0
+    }
+    async fn submit(&self, _: &SignedWire, _: &RouteContext) -> Result<(), String> {
+        match self.1.lock().unwrap().pop_front() {
+            Some(true) => Ok(()),
+            Some(false) | None => Err("submission HTTP status 429: rate limited".into()),
+        }
+    }
+}
+
 /// A pending send with the given routes: records each `via` and claim.
 struct Core {
     wire: SignedWire,
@@ -33,7 +56,10 @@ struct Core {
     /// The client of the leader producing the newest slot, if the schedule
     /// places one: changeable between attempts, as the cluster moves on.
     leader: Mutex<Option<mtx_core::leader::Client>>,
+    /// That leader's identity.
+    identity: Mutex<&'static str>,
     attempts_max: u16,
+    accepted: Mutex<Option<Accepted>>,
     claimed: AtomicU16,
     sent: Mutex<Vec<(Transport, u16)>>,
 }
@@ -50,7 +76,9 @@ impl Core {
             wire: SignedWire::new(transaction, bytes::Bytes::from_static(&[1, 2, 3])).unwrap(),
             routes,
             leader: Mutex::new(None),
+            identity: Mutex::new("leader-a"),
             attempts_max,
+            accepted: Mutex::new(None),
             claimed: AtomicU16::new(0),
             sent: Mutex::new(Vec::new()),
         })
@@ -73,7 +101,7 @@ impl OutgoingCore for Core {
             leaders: vec![LeaderWindow {
                 first_slot: 100,
                 last_slot: 103,
-                identity: "leader".into(),
+                identity: (*self.identity.lock().unwrap()).into(),
                 client: Some(ClientObservation {
                     client,
                     reported_client: None,
@@ -102,6 +130,12 @@ impl OutgoingCore for Core {
         self.sent.lock().unwrap().push((transport, attempt));
         let route = self.routes.get(transport).ok_or("route not configured")?;
         route.submit(&self.wire, &self.context(attempt)).await
+    }
+    fn accepted(&self) -> Option<Accepted> {
+        self.accepted.lock().unwrap().clone()
+    }
+    fn set_accepted(&self, accepted: Accepted) {
+        *self.accepted.lock().unwrap() = Some(accepted);
     }
 }
 
@@ -340,8 +374,11 @@ fn by_ingress_roles_name_known_kinds_and_configured_routes() {
 
 #[tokio::test]
 async fn a_forced_route_carries_every_attempt_and_no_hedge() {
-    let with_bundle =
-        routes(true).with_builtin(Transport::JitoBundle, Arc::new(Answer("jito_bundle", true)));
+    // The relay refuses, so the retry goes out, and only over the bundle route.
+    let with_bundle = routes(true).with_builtin(
+        Transport::JitoBundle,
+        Arc::new(Answer("jito_bundle", false)),
+    );
     let core = Core::new(with_bundle, 4);
     // A plan that would race two hedges beside the TPU.
     let config: RoutePlanConfig =
@@ -355,9 +392,8 @@ async fn a_forced_route_carries_every_attempt_and_no_hedge() {
         .await
         .unwrap();
     assert!(followup.is_none(), "nothing races beside it");
-    rebroadcast(&policy, &outgoing, Some(Transport::JitoBundle), 2)
-        .await
-        .unwrap();
+    let refused = rebroadcast(&policy, &outgoing, Some(Transport::JitoBundle), 2).await;
+    assert!(refused.is_err(), "the refusal reaches the retry loop's log");
     assert_eq!(
         *core.sent.lock().unwrap(),
         vec![(Transport::JitoBundle, 1), (Transport::JitoBundle, 2)]
@@ -371,27 +407,48 @@ async fn a_forced_route_carries_every_attempt_and_no_hedge() {
     assert!(sent.contains(&(Transport::Rpc, 2)) && sent.contains(&(Transport::Jito, 3)));
 }
 
+/// A send forced over `route`, with a relay answering from `answers` and,
+/// when `client` is some, a leader of that client producing the newest slot.
+fn bundle_send(
+    route: Transport,
+    answers: &[bool],
+    client: Option<mtx_core::leader::Client>,
+) -> (Arc<Core>, RoutePolicy) {
+    // Only the TPU beside the bundle route: the plan needs a primary.
+    let routes = RouteSet::default()
+        .with_builtin(Transport::Tpu, Arc::new(Answer("tpu", true)))
+        .with_builtin(route, Script::new("bundle", answers));
+    let core = Core::new(routes, 8);
+    *core.leader.lock().unwrap() = client;
+    let config: RoutePlanConfig = serde_json::from_str(r#"{"primary":"tpu"}"#).unwrap();
+    let policy = RoutePolicy::new(
+        RoutePlan::resolve(&config, &delivery(false, true), &core.routes).unwrap(),
+    );
+    (core, policy)
+}
+
+fn attempts_sent(core: &Core) -> Vec<u16> {
+    core.sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, attempt)| *attempt)
+        .collect()
+}
+
 #[tokio::test]
-async fn a_bundle_s_forced_route_stops_resending_after_its_attempt_cap() {
+async fn a_refused_bundle_is_retried_up_to_its_attempt_cap() {
+    use mtx_core::leader::Client;
     for route in [Transport::JitoBundle, Transport::HarmonicBundle] {
-        // The test routes already carry Harmonic's engine.
-        let with_bundle = match route {
-            Transport::JitoBundle => {
-                routes(true).with_builtin(route, Arc::new(Answer("jito_bundle", true)))
-            }
-            _ => routes(true),
-        };
-        let core = Core::new(with_bundle, 8);
-        let config: RoutePlanConfig = serde_json::from_str(r#"{"primary":"tpu"}"#).unwrap();
-        let policy = RoutePolicy::new(
-            RoutePlan::resolve(&config, &delivery(false, true), &core.routes).unwrap(),
-        );
+        let (core, policy) = bundle_send(route, &[], Some(Client::JitoLabs));
         let outgoing = Outgoing(core.clone());
-        broadcast(&policy, &outgoing, Some(route)).await.unwrap();
+        let followup = broadcast(&policy, &outgoing, Some(route)).await;
+        assert!(
+            matches!(followup, Ok(None)),
+            "{route:?}: a refused first attempt doesn't end the send"
+        );
         for attempt in 2..=8 {
-            rebroadcast(&policy, &outgoing, Some(route), attempt)
-                .await
-                .unwrap();
+            let _refused = rebroadcast(&policy, &outgoing, Some(route), attempt).await;
         }
         let sent = core.sent.lock().unwrap().clone();
         assert_eq!(
@@ -401,7 +458,87 @@ async fn a_bundle_s_forced_route_stops_resending_after_its_attempt_cap() {
                 .collect::<Vec<_>>(),
             "{route:?}: only its own route, and no more than the cap"
         );
+        assert_eq!(core.accepted(), None);
     }
+}
+
+#[tokio::test]
+async fn an_accepted_bundle_is_not_resent_to_the_same_leader() {
+    use mtx_core::leader::Client;
+    // Accepted at once, or after a refusal: either way nothing follows.
+    for (answers, sent) in [(&[true][..], vec![1]), (&[false, true][..], vec![1, 2])] {
+        let (core, policy) = bundle_send(Transport::JitoBundle, answers, Some(Client::JitoLabs));
+        let outgoing = Outgoing(core.clone());
+        broadcast(&policy, &outgoing, Some(Transport::JitoBundle))
+            .await
+            .unwrap();
+        for attempt in 2..=BUNDLE_ATTEMPTS_MAX {
+            let _ = rebroadcast(&policy, &outgoing, Some(Transport::JitoBundle), attempt).await;
+        }
+        assert_eq!(attempts_sent(&core), sent, "answers {answers:?}");
+        assert_eq!(
+            core.accepted(),
+            Some(Accepted {
+                leader: Some("leader-a".into())
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_leader_change_after_acceptance_resends_once() {
+    use mtx_core::leader::Client;
+    let (core, policy) = bundle_send(Transport::JitoBundle, &[true, true], Some(Client::JitoLabs));
+    let outgoing = Outgoing(core.clone());
+    broadcast(&policy, &outgoing, Some(Transport::JitoBundle))
+        .await
+        .unwrap();
+    *core.identity.lock().unwrap() = "leader-b";
+    rebroadcast(&policy, &outgoing, Some(Transport::JitoBundle), 2)
+        .await
+        .unwrap();
+    rebroadcast(&policy, &outgoing, Some(Transport::JitoBundle), 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        attempts_sent(&core),
+        vec![1, 2],
+        "one copy for the new leader"
+    );
+    assert_eq!(
+        core.accepted(),
+        Some(Accepted {
+            leader: Some("leader-b".into())
+        })
+    );
+}
+
+#[test]
+fn a_bundle_goes_out_again_only_before_acceptance_or_for_a_new_leader() {
+    let under = |leader: Option<&str>| Accepted {
+        leader: leader.map(str::to_string),
+    };
+    assert!(
+        resends_bundle(None, None),
+        "never accepted, schedule unknown"
+    );
+    assert!(resends_bundle(None, Some("a")), "never accepted");
+    assert!(
+        !resends_bundle(Some(&under(Some("a"))), Some("a")),
+        "same leader"
+    );
+    assert!(
+        resends_bundle(Some(&under(Some("a"))), Some("b")),
+        "new leader"
+    );
+    assert!(
+        !resends_bundle(Some(&under(None)), Some("b")),
+        "no leader then"
+    );
+    assert!(
+        !resends_bundle(Some(&under(Some("a"))), None),
+        "no leader now"
+    );
 }
 
 #[test]
