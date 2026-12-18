@@ -141,6 +141,7 @@ resolve its questions.
 | [0011: Pure strategy components](rfd/0011-pure-strategy-components.md) | Can the strategy world drop `rpc`, with the host reading the declared watches? |
 | [0012: Execution arena](rfd/0012-execution-arena.md) | Step 1 built (`mtx arena`: up to 20 strategies in one amm session); open: does the arena rank them as mainnet would? |
 | [0013: Inclusion policies](rfd/0013-inclusion-policies.md) | Strategies' own submissions honoured live, default and native policies adopted in ADR 0003; open: richer context, live fates for learning, ranking submissions in the arena |
+| [0014: world.xyz prediction markets](rfd/0014-world-prediction-markets.md) | How should mtx replay, benchmark and trade world.xyz's 15-minute markets on the generic prediction path? |
 
 ## Maintain themes, not a stream of mini-ADRs
 
