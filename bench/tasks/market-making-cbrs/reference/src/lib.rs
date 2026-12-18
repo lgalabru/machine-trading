@@ -404,8 +404,12 @@ impl Maker {
                 Side::Bid => price.floor(),
                 Side::Ask => price.ceil(),
             };
-            // A refusal (no room under the cap) is a quote it doesn't show.
-            let _ = intents.on(perp).rest(side, price, size);
+            // Post-only: a plain limit takes whatever it crosses, and a quote
+            // the competitor moved through between turns would buy or sell
+            // as a taker, which the mandate allows only to reduce. A
+            // refusal (no room under the cap, or a cross) is a quote it
+            // doesn't show.
+            let _ = intents.on(perp).post_only().rest(side, price, size);
         }
     }
 }
