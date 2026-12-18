@@ -10,7 +10,7 @@ spot_snapshot := "sol-usdc-spot-2026-11-11"
 registry := "ghcr.io/solana-foundation"
 image := "machine-trading"
 # Bump on every image change that tasks should pick up.
-tag := "0.18.1"
+tag := "0.18.2"
 tasks := "bench/tasks"
 # The SDK's crates: the mtx-kit facade and its crates in crates/addons,
 # each checked with every feature (the workspace builds them with the

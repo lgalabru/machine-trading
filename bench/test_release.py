@@ -31,9 +31,9 @@ class ReleaseTests(unittest.TestCase):
             remote["version"] = "16.0.0"
             run.return_value = SimpleNamespace(stdout=json.dumps(remote))
             self.assertEqual(release.published(ROOT, "0.17.0"), remote)
-            remote["tags"] = ["0.18.1"]
+            remote["tags"] = ["0.18.2"]
             run.return_value = SimpleNamespace(stdout=json.dumps(remote))
-            self.assertEqual(release.published(ROOT, "0.18.1"), remote)
+            self.assertEqual(release.published(ROOT, "0.18.2"), remote)
             with self.assertRaisesRegex(ValueError, "tag missing"):
                 release.published(ROOT, "0.17.0")
             remote["tags"] = ["0.17.0"]
@@ -56,22 +56,22 @@ class ReleaseTests(unittest.TestCase):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / path, target)
-            self.assertEqual(release.check(root), "0.18.1")
+            self.assertEqual(release.check(root), "0.18.2")
             # A semantic minor release must not select leaderboard-0.json.
             for name in paths:
                 path = root / name
-                path.write_text(path.read_text().replace('0.18.1', '0.19.0'))
+                path.write_text(path.read_text().replace('0.18.2', '0.19.0'))
             self.assertEqual(release.check(root), '0.19.0')
             for name in paths:
                 shutil.copyfile(ROOT / name, root / name)
             mismatches = [
                 ("bench/release.toml", "bench/harbor/leaderboard-0.18.json", "../outside.json"),
-                ("crates/cli/Cargo.toml", "0.18.1", "0.1.0"),
-                ("bench/tasks/dataset.toml", "0.18.1", "0.14.0"),
-                ("bench/tasks/backrun-sol-usdc/task.toml", ":0.18.1-", ":0.14.0-"),
+                ("crates/cli/Cargo.toml", "0.18.2", "0.1.0"),
+                ("bench/tasks/dataset.toml", "0.18.2", "0.14.0"),
+                ("bench/tasks/backrun-sol-usdc/task.toml", ":0.18.2-", ":0.14.0-"),
                 ("bench/image/Dockerfile", "rust:1.97.1", "rust:1.96.0"),
                 (".github/workflows/ci.yml", "harbor==0.25.0", "harbor==0.24.0"),
-                ("bench/harbor/leaderboard-0.18.json", "0.18.1", "0.15.0"),
+                ("bench/harbor/leaderboard-0.18.json", "0.18.2", "0.15.0"),
                 # A lineup model that isn't registered, and one listed twice.
                 ("bench/release.toml", '"mistral-large-4",', '"mistral-large-9",'),
                 ("bench/release.toml", '"mistral-large-4",', '"gpt-6-astra",'),

@@ -4,7 +4,7 @@ artifacts = [{ source = "/app/bot", exclude = ["target"] }]
 
 [task]
 name = "solana-foundation/funding-carry-sol"
-version = "0.18.1"
+version = "0.18.2"
 description = "Write a bot that trades Phoenix's SOL perp for the funding its premium pays, a small, slow basis measured on mainnet, against the fees, the index's moves, an arbitrageur that keeps the book on the index and its own price impact, on an offline copy of Solana mainnet."
 keywords = ["solana", "trading", "phoenix", "perpetuals", "funding", "basis", "carry", "surfpool", "rust"]
 
@@ -60,7 +60,7 @@ user = "agent"
 # The verifier's image, built by `just image` from tests/ and pinned by
 # `just release`: the runtime image with this task's tests in it. The rest
 # as [environment].
-docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.1-funding-carry-sol-verifier@sha256:0fe703f872960207481a734126f92b7614d98dbe313a805e383a9adfd60bec04"
+docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.2-funding-carry-sol-verifier"
 network_mode = "public"
 build_timeout_sec = 1800.0
 cpus = 4
@@ -71,7 +71,7 @@ os = "linux"
 # Built by `just image` from environment/ (pinned by `just release`):
 # Harbor builds nothing when a trial starts. Building the tasks' images
 # there, at once, has put one task's files into another's image.
-docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.1-funding-carry-sol@sha256:5f1b76cc16eaf553e9300ca52cceb3027f076e2930171d6c503f7586fcea7474"
+docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.2-funding-carry-sol"
 # Agents need package registries and their model API. The chain they trade
 # on is a local, offline sandbox either way.
 network_mode = "public"

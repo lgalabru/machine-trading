@@ -4,7 +4,7 @@ artifacts = [{ source = "/app/bot", exclude = ["target"] }]
 
 [task]
 name = "solana-foundation/flash-crash-nvda"
-version = "0.18.1"
+version = "0.18.2"
 description = "Write a bot that trades Phoenix NVDA (NVIDIA) perps through crashes and squeezes whose odds come from mainnet's tape, against informed takers and its own price impact, on an offline copy of Solana mainnet."
 keywords = ["solana", "trading", "phoenix", "perpetuals", "surfpool", "rust"]
 
@@ -56,7 +56,7 @@ user = "agent"
 [verifier.environment]
 # The verifier's image, built by `just image` from tests/: the runtime
 # image with this task's tests in it. The rest as [environment].
-docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.1-flash-crash-nvda-verifier@sha256:e097e69b225d35bba5e4d87235f29187d629e3a899204966fc9661417eb7c86b"
+docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.2-flash-crash-nvda-verifier"
 network_mode = "public"
 build_timeout_sec = 1800.0
 cpus = 4
@@ -67,7 +67,7 @@ os = "linux"
 # Built by `just image` from environment/ (pinned by `just release`):
 # Harbor builds nothing when a trial starts. Building the tasks' images
 # there, at once, has put one task's files into another's image.
-docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.1-flash-crash-nvda@sha256:21c5c9e72727598103fc1d2660b2c525ff16e2684f4fab43f35875c8db0f997a"
+docker_image = "ghcr.io/solana-foundation/machine-trading:0.18.2-flash-crash-nvda"
 # Agents need package registries and their model API. The chain they trade
 # on is a local, offline sandbox either way.
 network_mode = "public"
