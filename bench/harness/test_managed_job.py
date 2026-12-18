@@ -55,6 +55,17 @@ class DrainTests(unittest.IsolatedAsyncioTestCase):
             return result
         return execute
 
+    def test_a_registry_task_is_graded_from_its_downloaded_copy(self):
+        # A dataset's task has a name, no path: Harbor downloads it before
+        # the job is built, and the managed plan reads its budget there.
+        task = TaskConfig(name='solana-foundation/backrun-sol-usdc', ref='0.18.2')
+        local = TaskConfig(path=Path('/tasks/backrun-sol-usdc'))
+        download = SimpleNamespace(path=Path('/cache/backrun-sol-usdc'))
+        job = SimpleNamespace(_task_download_results={task.get_task_id(): download})
+        self.assertEqual(ManagedJob._local_task_dir(job, task), download.path)
+        self.assertEqual(ManagedJob._local_task_dir(job, local), local.path)
+        self.assertIsNone(ManagedJob._local_task_dir(SimpleNamespace(), task))
+
     def test_each_replay_gets_its_own_source_checkpoint_identity(self):
         # A job's trials share one environment config: an identity written
         # into it would give every replay the last source's checkpoints.

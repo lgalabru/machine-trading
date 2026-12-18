@@ -127,6 +127,16 @@ class ManagedJob(Job):
             self._control_lock.close()
             raise
 
+    def _local_task_dir(self, task):
+        """The task's directory on this machine: its own path, or the copy
+        Harbor downloaded before the job was built (a dataset's or the
+        registry's task has no path of its own)."""
+        if task.path is not None:
+            return task.path
+        downloads = getattr(self, '_task_download_results', None) or {}
+        download = downloads.get(task.get_task_id())
+        return download.path if download is not None else None
+
     def _restore_plan(self):
         path = self.job_dir / '.mtx-plan.json'
         for config in self._trial_configs:
@@ -141,9 +151,10 @@ class ManagedJob(Job):
                     'kwargs': {**config.environment.kwargs, 'checkpoint_identity': source.name}})
             if config.verifier.import_path in ('mtx_verifier:CachedVerifier',
                     'pinned_grader_verifier:PinnedGraderVerifier', 'recovery_verifier:RecoveryVerifier'):
-                if config.task.path is None:
+                task_dir = self._local_task_dir(config.task)
+                if task_dir is None:
                     raise ValueError('managed custom verifiers require a resolved local task')
-                validate_budget(config, Task(config.task.path).config.verifier.timeout_sec)
+                validate_budget(config, Task(task_dir).config.verifier.timeout_sec)
         if not 1 <= len(self._trial_configs) <= TRIALS_MAX:
             raise ValueError('trial plan exceeds supported bounds')
         replays = [config.environment.kwargs.get('checkpoint_identity')
