@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-16
+Updated: 2026-12-17
 
 ## Scope and decision
 
@@ -552,8 +552,20 @@ block engine takes a bundle decides it:
 
 Every attempt of a tipped send takes its engine's route alone, past the
 delivery policy, and at most `sender::BUNDLE_ATTEMPTS_MAX` (3) times: a plain
-copy would land and fail, or pay the tip outside an auction, and an engine
-takes a resent bundle as the same one. A desk sends one bundle per
+copy would land and fail, or pay the tip outside an auction. Once an engine
+accepts the bundle, the retries send no copy to the same leader: the engine
+takes a resent bundle as the same one, and an unauthenticated copy only
+spends its rate limit and comes back refused (HTTP 429). A leader holds four
+consecutive slots, so retries a tick apart usually reach the leader that
+already has it. A retry goes out after an acceptance only when the leader
+producing the newest slot has changed, by identity, while the blockhash and
+the broadcast window still hold (`sender::resends_bundle`). With no leader
+placed by the schedule, no change can be shown and nothing more is sent. A
+refused or unanswered first attempt doesn't end the send either: the
+retries carry it, within the same cap and window, where it used to fail at
+once. The send still counts once against a round trip run's
+`submissions_max`: risk admits and records it before any route answers,
+and a refused first attempt can still be accepted by a retry. A desk sends one bundle per
 opportunity: the same swaps within `BUNDLE_REPEAT_WITHIN` (2 s) are refused,
 as is a seventh bundle within a minute (`BUNDLES_PER_MINUTE_MAX`), before risk
 admission, so a refusal reserves nothing. Engines police revert rates and
