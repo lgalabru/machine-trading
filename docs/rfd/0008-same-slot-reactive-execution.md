@@ -436,3 +436,42 @@ Two evidence tools went live (mtx `67a28817`, `823595dd`, `2beea060`,
   one HumidiFi cycle at −102 bp. Prop AMMs had no direct route to the
   memecoins the desk watched. Tokenized equities trade against USDC there,
   so a SOL-settled probe can't reach them directly.
+
+### 2026-12-19: the shred reader's lookup tables, and where reaction time goes
+
+The shred reader discarded a v0 transaction's address table lookups and
+sent its static keys only. The runtime refused every such datagram ("an
+index past the keys", about 40 a second on a mainnet node), so a trigger
+that loaded its pool from a table reached the desk only through the
+validator's notification, once its whole data set had arrived. The tap now
+resolves lookups from a cached copy of each table (mtx `723469b4`): 1 to 2
+µs a transaction (p50 and p90), about 150 tables held, and no refusals
+since.
+
+Measured on the node, 1,199 decisions before and the first after:
+
+| From the trigger slot's first shred | Before (p50 / p90) | After (p50 / p90) |
+| --- | --- | --- |
+| Trigger in the desk's ring | 150 / 252 ms | 103 / 349 ms (5, all `shred_reader`) |
+| Decision built | 152 / 254 ms | 106 / 350 ms |
+
+The desk's own hops are short: ring to wake 10 µs p50 (31 p90), reading
+pool states 403 µs (957), the search 16 µs (1.4 ms), building 217 µs
+(252), signing and sending 236 µs (274). The tap's arrival-to-sent work
+is 89 µs p50 and 708 µs p90. A Unix datagram between two threads on the
+node, paced like the feed, takes 5.7 µs p50, 9.0 µs p90 and 17 µs p99.
+
+What we learned:
+
+- **`received_us` isn't the feed's delay.** It counts from the slot's first
+  shred, and a trigger is produced partway through its leader's slot. The
+  slot's first watched deshred (`first_deshred_us`, 34 ms p50) is any
+  watched transaction's, not the trigger's. The delay that matters runs
+  from the trigger's own shreds to the send: about 1 to 2 ms, most of it
+  the tap's search, the pool reads and signing.
+- **The socket isn't worth replacing yet.** A shared-memory ring would save
+  at most about 5 to 15 µs of that. Reading pool states (0.4 to 1 ms) and
+  the tap's search at p90 (0.7 ms) are larger.
+- **Still open:** stamping each trigger with its shreds' arrival time in
+  the tap, so the timeline measures shreds to send directly; and comparing
+  the predicted pool state with the replayed one for each decision.

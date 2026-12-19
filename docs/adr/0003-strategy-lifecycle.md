@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-17
+Updated: 2026-12-19
 
 ## Scope and decision
 
@@ -807,7 +807,8 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    price and the clock. A guard can make its transaction revert, which the
    kind's landing rate below prices. A leg naming a state account together
    with that pool's program, or indexing keys the host didn't resolve (an
-   address lookup table with `deshred.lookup_tables` off), refuses the
+   address lookup table with `deshred.lookup_tables` off, on the
+   validator's path; the shred reader resolves its own), refuses the
    trigger.
    `refuse` refuses every unmodelled leg; `ignore_all`, for experiments,
    ignores them all.
@@ -1092,6 +1093,31 @@ keep reading banked accounts and real quotes. The slot clock records the
 first one per slot, and each step's `SlotArrival.deshred_us` says how much
 sooner than the bank it came. The host only creates this notifier at its
 start, so enabling it needs a validator restart.
+
+The validator rebuilds a transaction only once its whole data set has
+arrived. **`mtx-shredtap`** (`crates/shredtap`), a process beside it with
+`CAP_NET_RAW`, reads data shreds off the TVU port and finds each
+transaction calling a configured program as soon as the shreds holding it
+are in, often from a single shred, signature checked. It sends each one to
+the runtime's Unix socket (`shredtap.socket`, `live::shredtap`) as one
+`mtx_core::feed::datagram`. The ring keeps the first copy of a signature,
+so whichever reader is first wins and the validator's later copy is
+dropped. A v0 transaction's address table lookups are resolved before it
+is sent, so pools reached through a table are matched and every
+instruction index is in range. The tap keeps a bounded cache of table
+contents (`lookup::TABLES_MAX`), filled by a fetcher thread from the node
+at `--rpc` (default: the local validator). A table it doesn't hold yet
+holds that one transaction back, counted, and the capture loop never waits
+on the network. `--rpc none` sends no lookup transactions. The runtime
+counts what it takes and refuses by reason, and logs one line a minute.
+`deshred.lookup_tables` asks the validator to resolve tables on its own
+notifications; it doesn't affect the shred reader.
+
+Each `reactive timeline` names its trigger's `source`: `shred_reader`,
+`validator`, or `replay` for the scan's pool writes. Its `received_us`
+counts from the slot's first shred. A trigger is produced partway through
+its leader's slot, so that figure includes where the trigger sits in the
+block, not only the feed's delay.
 
 Strategies use the feed through pending intents (below).
 
