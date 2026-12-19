@@ -29,6 +29,11 @@ use super::feed::FeedSender;
 /// How long a receive waits before the thread checks whether to stop: a
 /// plugin reload waits for it at most this long.
 const RECEIVE_WAIT: Duration = Duration::from_millis(100);
+/// How often what the listener took and refused is logged: once a minute,
+/// not once a datagram (a mismatched reader once wrote 40 a second).
+const SUMMARY_EVERY: Duration = Duration::from_secs(60);
+/// Distinct refusal reasons a summary counts: the decoder has fewer.
+const REASONS_MAX: usize = 16;
 
 /// The listener's settings, from the runtime's configuration.
 #[derive(Debug, Clone, serde::Deserialize, PartialEq, Eq)]
@@ -99,7 +104,9 @@ fn receive(
     counts: &(AtomicU64, AtomicU64),
 ) {
     let mut buffer = vec![0u8; mtx_core::feed::datagram::DESHRED_DATAGRAM_BYTES_MAX + 1];
+    let mut window = Window::default();
     while !stop.load(Ordering::Acquire) {
+        window.report_if_due();
         let received = match socket.recv(&mut buffer) {
             Ok(received) => received,
             Err(e)
@@ -120,13 +127,64 @@ fn receive(
         match mtx_core::feed::datagram::decode(&buffer[..received]) {
             Ok(transaction) => {
                 counts.0.fetch_add(1, Ordering::Relaxed);
+                window.taken += 1;
                 feed.deshredded(transaction);
             }
             Err(reason) => {
                 counts.1.fetch_add(1, Ordering::Relaxed);
-                tracing::warn!(reason, "a datagram from the shred reader was refused");
+                window.refused(reason);
             }
         }
+    }
+}
+
+/// What the listener took and refused since its last summary.
+#[derive(Debug)]
+struct Window {
+    started: std::time::Instant,
+    taken: u64,
+    /// Refusals by the decoder's reason, at most [`REASONS_MAX`] of them.
+    refusals: Vec<(&'static str, u64)>,
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            taken: 0,
+            refusals: Vec::new(),
+        }
+    }
+}
+
+impl Window {
+    fn refused(&mut self, reason: &'static str) {
+        if let Some((_, count)) = self.refusals.iter_mut().find(|(r, _)| *r == reason) {
+            *count += 1;
+        } else if self.refusals.len() < REASONS_MAX {
+            self.refusals.push((reason, 1));
+        }
+        assert!(self.refusals.len() <= REASONS_MAX);
+    }
+
+    /// Logs the window once it is [`SUMMARY_EVERY`] old, and starts anew;
+    /// says nothing for a quiet one.
+    fn report_if_due(&mut self) {
+        if self.started.elapsed() < SUMMARY_EVERY {
+            return;
+        }
+        let refused: u64 = self.refusals.iter().map(|(_, count)| count).sum();
+        if refused > 0 {
+            tracing::warn!(
+                taken = self.taken,
+                refused,
+                reasons = ?self.refusals,
+                "the shred reader's datagrams, some refused"
+            );
+        } else if self.taken > 0 {
+            tracing::info!(taken = self.taken, "the shred reader's datagrams");
+        }
+        *self = Self::default();
     }
 }
 
@@ -180,5 +238,32 @@ mod tests {
         assert_eq!(read.transactions, vec![transaction]);
         drop(listener);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refusals_are_counted_by_reason_within_a_bound() {
+        let mut window = Window::default();
+        for _ in 0..3 {
+            window.refused("an index past the keys");
+        }
+        window.refused("truncated");
+        assert_eq!(
+            window.refusals,
+            vec![("an index past the keys", 3), ("truncated", 1)]
+        );
+        const OTHERS: [&str; REASONS_MAX] = [
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13",
+            "r14", "r15",
+        ];
+        for reason in OTHERS {
+            window.refused(reason);
+        }
+        assert_eq!(window.refusals.len(), REASONS_MAX, "bounded");
+        window.started -= SUMMARY_EVERY;
+        window.report_if_due();
+        assert!(
+            window.refusals.is_empty() && window.taken == 0,
+            "a new window"
+        );
     }
 }
