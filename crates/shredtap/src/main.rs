@@ -5,12 +5,15 @@
 //! mtx-shredtap measure --interface I --port P --seconds S --program B58... --out OUT.tsv
 //! mtx-shredtap dump    --interface I --port P --seconds S --out SHREDS.bin
 //! mtx-shredtap replay  --input SHREDS.bin --program B58... --out OUT.tsv
-//! mtx-shredtap serve   --interface I --port P --program B58... --socket PATH
+//! mtx-shredtap serve   --interface I --port P --program B58... --socket PATH [--rpc URL]
 //! ```
 //!
 //! `serve` runs until stopped: every transaction calling a given program,
 //! signature checked, goes once to the runtime's socket
-//! (`mtx_runtime::live::shredtap`), as early as its shreds allow.
+//! (`mtx_runtime::live::shredtap`), as early as its shreds allow. A v0
+//! transaction's lookup tables are resolved first ([`mtx_shredtap::lookup`]),
+//! from the node at `--rpc` (default: the validator's own, at
+//! [`DEFAULT_RPC`]); `--rpc none` sends none of them.
 //!
 //! `measure` analyses live; `dump` saves raw datagrams with their kernel
 //! arrival times so `replay` can analyse them again, anywhere, without
@@ -42,6 +45,8 @@ const PROGRAMS_MAX: usize = 16;
 const WINDOW_SHREDS: u32 = 4;
 /// A dump record's header: arrival nanoseconds (8) and payload length (2).
 const RECORD_HEADER_BYTES: usize = 10;
+/// The node `serve` reads lookup tables from: the validator it runs beside.
+const DEFAULT_RPC: &str = "http://127.0.0.1:8899";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -63,6 +68,8 @@ struct Args {
     early: String,
     /// The runtime's socket, for `serve`.
     socket: String,
+    /// The node lookup tables are read from, for `serve`; empty: none.
+    rpc: String,
 }
 
 const USAGE: &str = "usage: mtx-shredtap measure|dump|replay (see the source's header)";
@@ -86,6 +93,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         out: String::new(),
         early: String::new(),
         socket: String::new(),
+        rpc: DEFAULT_RPC.into(),
     };
     while let Some(flag) = it.next() {
         let value = it.next().ok_or(format!("{flag} needs a value"))?;
@@ -98,6 +106,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--out" => parsed.out = value.clone(),
             "--early" => parsed.early = value.clone(),
             "--socket" => parsed.socket = value.clone(),
+            "--rpc" if value == "none" => parsed.rpc.clear(),
+            "--rpc" => parsed.rpc = value.clone(),
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -241,7 +251,7 @@ impl<W: Write> Analysis<W> {
                     decoded.readable_ns,
                     decoded.set_complete_ns,
                     decoded.slot_first_ns,
-                    decoded.transaction.uses_lookup_tables
+                    decoded.transaction.uses_lookup_tables()
                 )
                 .map_err(|e| e.to_string())?;
             }
@@ -655,7 +665,11 @@ struct Tap {
     seen: std::collections::HashSet<[u8; 64]>,
     socket: std::os::unix::net::UnixDatagram,
     path: String,
+    /// Lookup tables, when a node to read them from was given.
+    tables: Option<mtx_shredtap::lookup::Tables>,
     counts: TapCounts,
+    /// Nanoseconds each resolution of a transaction's lookups took.
+    resolving: Latency,
 }
 
 #[derive(Debug, Default)]
@@ -665,6 +679,13 @@ struct TapCounts {
     batch: u64,
     unverified: u64,
     send_failed: u64,
+    /// v0 transactions whose lookup tables were resolved, and sent.
+    lookups_resolved: u64,
+    /// v0 transactions held back: a table not read yet. The next one
+    /// through the same table, or the batch path's copy, finds it.
+    lookups_unresolved: u64,
+    /// v0 transactions not sent: no node to read tables from.
+    lookups_skipped: u64,
 }
 
 impl Tap {
@@ -695,8 +716,9 @@ impl Tap {
                             continue;
                         }
                         if scan::verified(&window, &transaction) {
-                            self.counts.early += 1;
-                            self.send(parsed.slot, &transaction);
+                            if self.send(parsed.slot, &transaction) {
+                                self.counts.early += 1;
+                            }
                         } else {
                             self.counts.unverified += 1;
                         }
@@ -713,8 +735,9 @@ impl Tap {
                     continue;
                 }
                 if scan::verified_at(&found.raw, found.transaction.start, &found.transaction) {
-                    self.counts.batch += 1;
-                    self.send(found.slot, &found.transaction);
+                    if self.send(found.slot, &found.transaction) {
+                        self.counts.batch += 1;
+                    }
                 } else {
                     self.counts.unverified += 1;
                 }
@@ -723,7 +746,13 @@ impl Tap {
         self.counts.early + self.counts.batch - sent_before
     }
 
-    fn send(&mut self, slot: u64, transaction: &mtx_shredtap::wire::Transaction) {
+    /// Sends `transaction` to the runtime, its lookup tables resolved;
+    /// whether it went. One held back isn't marked seen, so a later copy of
+    /// it (the batch path's) can still go once its tables are read.
+    fn send(&mut self, slot: u64, transaction: &mtx_shredtap::wire::Transaction) -> bool {
+        let Some(account_keys) = self.keys_of(transaction) else {
+            return false;
+        };
         if self.seen.len() == Self::SEEN_MAX {
             self.seen.clear();
         }
@@ -731,7 +760,7 @@ impl Tap {
         let message = mtx_core::feed::DeshredTransaction {
             slot,
             signature: transaction.signature,
-            account_keys: transaction.keys.clone(),
+            account_keys,
             instructions: transaction
                 .instructions
                 .iter()
@@ -745,12 +774,40 @@ impl Tap {
         };
         let Some(bytes) = mtx_core::feed::datagram::encode(&message) else {
             self.counts.send_failed += 1;
-            return;
+            return false;
         };
         // The runtime may be reloading: a datagram it misses costs an early
         // signal, and the validator's own copy still comes.
         if self.socket.send_to(&bytes, &self.path).is_err() {
             self.counts.send_failed += 1;
+            return false;
+        }
+        true
+    }
+
+    /// Every key `transaction` uses, static then loaded; `None` when its
+    /// tables can't be read now (counted).
+    fn keys_of(&mut self, transaction: &mtx_shredtap::wire::Transaction) -> Option<Vec<[u8; 32]>> {
+        if !transaction.uses_lookup_tables() {
+            return Some(transaction.keys.clone());
+        }
+        let Some(tables) = self.tables.as_mut() else {
+            self.counts.lookups_skipped += 1;
+            return None;
+        };
+        let started = std::time::Instant::now();
+        let resolved = tables.resolve(transaction);
+        self.resolving
+            .record(u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX));
+        match resolved {
+            Some(keys) => {
+                self.counts.lookups_resolved += 1;
+                Some(keys)
+            }
+            None => {
+                self.counts.lookups_unresolved += 1;
+                None
+            }
         }
     }
 }
@@ -772,7 +829,13 @@ impl Tap {
                 socket
             },
             path: args.socket.clone(),
+            tables: if args.rpc.is_empty() {
+                None
+            } else {
+                Some(mtx_shredtap::lookup::Tables::start(&args.rpc)?)
+            },
             counts: TapCounts::default(),
+            resolving: Latency::default(),
         })
     }
 }
@@ -842,6 +905,13 @@ fn serve(args: &Args) -> Result<(), String> {
             reported = std::time::Instant::now();
             eprintln!("mtx-shredtap: {:?}", tap.counts);
             eprintln!(
+                "mtx-shredtap lookups: {} tables held, resolving p50/p90/max {}",
+                tap.tables
+                    .as_ref()
+                    .map_or(0, mtx_shredtap::lookup::Tables::len),
+                tap.resolving.take()
+            );
+            eprintln!(
                 "mtx-shredtap latency p50/p90/max: recvmsg queue {} | sending packets: queue {}, work {}, total {}",
                 queue_all.take(),
                 queue.take(),
@@ -905,6 +975,27 @@ mod tests {
         assert!(
             parse_args(&strings(&["replay", "--program", program, "--out", "x"])).is_err(),
             "no input"
+        );
+        let serve = |extra: &[&str]| {
+            let mut args = strings(&[
+                "serve",
+                "--interface",
+                "bond0",
+                "--port",
+                "8001",
+                "--socket",
+                "/tmp/s",
+                "--program",
+                program,
+            ]);
+            args.extend(strings(extra));
+            parse_args(&args).unwrap()
+        };
+        assert_eq!(serve(&[]).rpc, DEFAULT_RPC, "the validator's own node");
+        assert_eq!(serve(&["--rpc", "none"]).rpc, "", "no lookup tables read");
+        assert_eq!(
+            serve(&["--rpc", "http://10.0.0.1:8899"]).rpc,
+            "http://10.0.0.1:8899"
         );
     }
 }

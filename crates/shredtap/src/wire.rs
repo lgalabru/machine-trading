@@ -21,6 +21,11 @@ pub const ENTRIES_MAX: u64 = 1 << 16;
 pub const TRANSACTIONS_PER_ENTRY_MAX: u64 = 1 << 16;
 /// Instructions preallocated for at most: a packet holds fewer.
 const INSTRUCTIONS_MAX: usize = 256;
+/// Address table lookups one v0 message may carry: a 1,232-byte message
+/// holds far fewer (each costs at least 35 bytes).
+pub const LOOKUPS_MAX: usize = 32;
+/// Keys one transaction may load from its tables: Solana's account limit.
+pub const LOADED_KEYS_MAX: usize = 256;
 
 /// One transaction of a data set: its first signature, its static account
 /// keys, and where its bytes end in the data set.
@@ -30,8 +35,8 @@ pub struct Transaction {
     /// The keys written in the message; keys loaded from lookup tables
     /// aren't here.
     pub keys: Vec<[u8; 32]>,
-    /// Whether it loads keys from address lookup tables.
-    pub uses_lookup_tables: bool,
+    /// The address tables it loads keys from (v0 only), in message order.
+    pub lookups: Vec<Lookup>,
     /// Its instructions, by index into its keys (loaded keys after the
     /// written ones).
     pub instructions: Vec<Instruction>,
@@ -41,6 +46,22 @@ pub struct Transaction {
     pub start: usize,
     /// The byte after its last, in the data set's bytes.
     pub end: usize,
+}
+
+/// One address table lookup of a v0 message: the table, and the indexes of
+/// the keys it loads as writable and as read-only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lookup {
+    pub table: [u8; 32],
+    pub writable: Vec<u8>,
+    pub readonly: Vec<u8>,
+}
+
+impl Transaction {
+    /// Whether it loads keys from address lookup tables.
+    pub fn uses_lookup_tables(&self) -> bool {
+        !self.lookups.is_empty()
+    }
 }
 
 /// One instruction: its program and accounts by key index, and its data.
@@ -98,13 +119,6 @@ impl<'a> Reader<'a> {
             }
         }
         Err(Malformed::Count)
-    }
-
-    /// Skip a short-vec of `width`-byte items.
-    fn skip_short_vec(&mut self, width: usize) -> Result<(), Malformed> {
-        let n = self.short_vec_len()?;
-        self.take(n.checked_mul(width).ok_or(Malformed::Count)?)?;
-        Ok(())
     }
 }
 
@@ -193,20 +207,34 @@ fn transaction_from(reader: &mut Reader<'_>) -> Result<Transaction, Malformed> {
             data,
         });
     }
-    let mut uses_lookup_tables = false;
+    let mut lookups = Vec::new();
     if versioned {
-        let lookups = reader.short_vec_len()?;
-        uses_lookup_tables = lookups > 0;
-        for _ in 0..lookups {
-            reader.take(32)?;
-            reader.skip_short_vec(1)?;
-            reader.skip_short_vec(1)?;
+        let count = reader.short_vec_len()?;
+        if count > LOOKUPS_MAX {
+            return Err(Malformed::Count);
+        }
+        let mut loaded = 0usize;
+        for _ in 0..count {
+            let table: [u8; 32] = reader.take(32)?.try_into().expect("32 bytes");
+            let writable = reader.short_vec_len()?;
+            let writable = reader.take(writable)?.to_vec();
+            let readonly = reader.short_vec_len()?;
+            let readonly = reader.take(readonly)?.to_vec();
+            loaded += writable.len() + readonly.len();
+            if loaded > LOADED_KEYS_MAX {
+                return Err(Malformed::Count);
+            }
+            lookups.push(Lookup {
+                table,
+                writable,
+                readonly,
+            });
         }
     }
     Ok(Transaction {
         signature,
         keys,
-        uses_lookup_tables,
+        lookups,
         instructions,
         message: message_start..reader.at,
         start: 0,
@@ -254,7 +282,7 @@ fn transaction_v1(reader: &mut Reader<'_>) -> Result<Transaction, Malformed> {
     Ok(Transaction {
         signature,
         keys,
-        uses_lookup_tables: false,
+        lookups: Vec::new(),
         instructions: parsed,
         message,
         start: 0,
@@ -326,7 +354,16 @@ pub(crate) mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].signature, [1; 64]);
         assert_eq!(found[0].keys, vec![[4; 32], [5; 32]]);
-        assert!(!found[0].uses_lookup_tables && found[1].uses_lookup_tables);
+        assert!(!found[0].uses_lookup_tables() && found[1].uses_lookup_tables());
+        assert_eq!(
+            found[1].lookups,
+            vec![Lookup {
+                table: [3; 32],
+                writable: vec![0],
+                readonly: vec![],
+            }],
+            "the lookup's table and indexes are kept, not skipped"
+        );
         assert_eq!(found[1].end, bytes.len(), "the last ends with the set");
         assert_eq!(found[0].end + second.len(), found[1].end);
     }
@@ -364,7 +401,7 @@ pub(crate) mod tests {
             "a v1 signature comes after its message"
         );
         assert_eq!(found[1].keys, vec![[8; 32], [9; 32]]);
-        assert!(!found[1].uses_lookup_tables);
+        assert!(!found[1].uses_lookup_tables());
         assert_eq!(found[2].signature, [2; 64]);
         let mut unknown = v1.clone();
         unknown[4] = 0b10_0000;

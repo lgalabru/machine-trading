@@ -10,11 +10,15 @@ publish = false
 # Proves a transaction found inside shreds real before anything acts on it.
 ed25519-dalek.workspace = true
 libc.workspace = true
+# A lookup table account's data, as the node's RPC answers it.
+base64.workspace = true
 # The datagram the runtime reads (`mtx_core::feed::datagram`).
 mtx-core.workspace = true
 # The Reed-Solomon codec Agave's ledger rebuilds shreds with, its SIMD
 # Galois-field arithmetic included; MIT, as mtx.
 reed-solomon-erasure.workspace = true
+# The node's JSON-RPC answers, for the lookup tables a transaction uses.
+serde_json.workspace = true
 
 [[bin]]
 name = "mtx-shredtap"

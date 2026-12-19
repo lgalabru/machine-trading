@@ -11,6 +11,7 @@
 //! source whose output the runtime treats as a prediction, never as state.
 
 pub mod assemble;
+pub mod lookup;
 pub mod recover;
 pub mod scan;
 pub mod shred;
