@@ -757,6 +757,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             }
             let mut timeline = Timeline {
                 received: read.received[at],
+                source: Source::of(transaction),
                 woke: seen_at,
                 read: None,
                 searched: None,
@@ -839,6 +840,37 @@ struct Pendings<'a> {
     scanning: bool,
 }
 
+/// Who read a trigger from shreds first: the ring keeps the first copy of a
+/// signature, and the timeline says whose it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// The validator's deshred notification: only once the trigger's whole
+    /// data set arrived. It names the data set's shreds.
+    Validator,
+    /// A shred reader beside it (`mtx-shredtap`), as early as the shreds
+    /// holding the transaction allow. It names none.
+    ShredReader,
+    /// No transaction: a pool the replayed bank wrote, found by the scan.
+    Replay,
+}
+
+impl Source {
+    fn of(transaction: &DeshredTransaction) -> Self {
+        match transaction.shreds {
+            Some(_) => Self::Validator,
+            None => Self::ShredReader,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Validator => "validator",
+            Self::ShredReader => "shred_reader",
+            Self::Replay => "replay",
+        }
+    }
+}
+
 /// A slot's length on mainnet: what a leader's window lasts when the slot's
 /// last shred hasn't arrived yet.
 pub const SLOT: Duration = Duration::from_millis(400);
@@ -848,6 +880,8 @@ pub const SLOT: Duration = Duration::from_millis(400);
 struct Timeline {
     /// The trigger reached the deshred ring.
     received: Instant,
+    /// Which reader put it there first.
+    source: Source,
     /// The desk read it.
     woke: Instant,
     /// The pools' states and the wallet were read.
@@ -1200,6 +1234,7 @@ async fn scan(
             let now = Instant::now();
             let mut timeline = Timeline {
                 received: now,
+                source: Source::Replay,
                 woke: now,
                 read: None,
                 searched: None,
@@ -1928,6 +1963,7 @@ async fn act(
     let tip_slot = clocks.tip().map(|tip| tip.slot);
     tracing::info!(strategy = %config.name, trigger_slot = pending.slot,
         has_first_shred = clock.and_then(|c| c.first_shred).is_some(),
+        source = timeline.source.as_str(),
         first_deshred_us = after(clock.and_then(|c| c.first_deshred)),
         received_us = after(Some(timeline.received)), woke_us = after(Some(timeline.woke)),
         read_us = after(timeline.read), searched_us = after(timeline.searched),
