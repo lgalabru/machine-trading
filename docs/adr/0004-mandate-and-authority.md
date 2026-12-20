@@ -1,7 +1,7 @@
 # ADR 0004: Mandate and execution authority
 
 Status: accepted · Living design
-Updated: 2026-12-11
+Updated: 2026-12-20
 
 ## Context
 
@@ -34,6 +34,34 @@ refuses live startup/admission. A finalized failed transaction still consumes
 fees. Receipt uncertainty retains the reservation. The
 [strategy lifecycle](0003-strategy-lifecycle.md) owns operational recovery and
 explains why a restart cannot replenish budgets.
+
+### The journal and the send
+
+A reservation is applied and synced to the risk event log before its
+transaction goes to any transport. The log (`risk/wal.rs`) is written in
+place into zeros already synced to disk, through one handle the store keeps
+open, so an append syncs only its data, not the file's size or extents: on
+a validator's disk a growing append took 45 µs at the median and 711 at p99,
+in place 21 and 85 (2026-12-20). Zeros after the last event end the log;
+anything else that isn't a whole event still refuses recovery, and an
+append refuses a log removed or replaced at its path. A clean stop cuts the
+zeros off, so a runtime from before reads the log.
+
+A send may ask to return once admitted and handed over
+(`SubmissionContext::returns_at_dispatch`; the reactive desk does): the
+transport then runs on the runtime that made the risk transport, at most 16
+such at once, and its answers are recorded in the risk book from there, as
+they would be inline. A delivery observation only moves an execution's phase
+and never a reservation's resolution, which only a receipt or an expiry
+proof settles; a settled or expired record ignores it. Exits always wait.
+
+A pool of fee reservations taken ahead of sends, drawn without a journal
+write on the send path, was approved and not built: once the append was in
+place, a live admission spent about 250 µs, of which the journal write is
+about 20 and the reservation's own checks and apply the rest, and a drawn
+reservation's binding to its signature would still need journaling for
+exact recovery, or else a crash would have to charge unbound reservations
+in full. RFD 0008 records the numbers.
 
 Raising `transaction_fee_lamports_max` (for example so a large opportunity
 can bid in proportion) also needs `exit_reserve.fee_lamports` to cover the

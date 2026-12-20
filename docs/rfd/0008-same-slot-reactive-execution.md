@@ -618,3 +618,27 @@ shred reader. 2,055 were from the slot just before in the same leader's
 window; 900 of those were decided to measure them, and none had a cycle
 that paid. They stay turned away.
 
+### 2026-12-20: admission, dispatch and the desk's wakes
+
+Admission's parts on a mainnet node (µs, p50 / p90, cumulative): validation
+(which checks the transaction's signature) 61 / 66, the cached evidence and
+the authority lock 62 / 67, the fee 64 / 69, the reservation done 519 / 668
+before the in-place log (6 sends), 263 / 297 after (38 sends). Of a
+reservation's ~200 µs, its checks (the wallet's lease, pending and budget
+checks) take about 70 to 90 and its journal event, written and applied,
+about 115; the synced write itself about 20.
+
+Returning a send at dispatch freed the desk: from the decision to the
+send's return, 906 / 21,549 µs (4 sends) became 464 / 506 (23 sends); the
+send stage 13,751 / 24,116 (9) became 323 / 356 (26), and from the kernel's
+arrival of the trigger's shred to the send's dispatch 14,414 / 27,035 (9)
+became 851 / 1,724 (26). No dispatched send failed or waited inline, and the
+risk book held no unresolved reservation afterwards.
+
+The wake stage's p90 (34 to 46 µs, from 13 just after pinning) is time in
+the ring behind the desk's own work on triggers before it: over six minutes,
+a trigger finding the desk parked waited 8 to 9 µs at the median and 13 to 15
+at p90, one finding it awake 2 to 3 and 8 to 18, the desk's bookkeeping
+between waking and reading the ring 1 / 3 µs. Two thousand watched swaps a
+minute, each decided in about 0.1 to 0.3 ms, queue behind one another.
+
