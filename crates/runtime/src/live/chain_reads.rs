@@ -256,7 +256,9 @@ mod tests {
 
     /// A watched account the feed wrote at `slot`: `lamports` 0 is closed.
     fn written(f: &Fixture, key: Pubkey, slot: u64, lamports: u64, byte: u8) {
-        f.watch.add(key.to_bytes()).unwrap();
+        f.watch
+            .add(key.to_bytes(), crate::live::feed::Holder::Strategy)
+            .unwrap();
         f.cache.lock().unwrap().apply(mtx_core::feed::AccountWrite {
             slot,
             address: key.to_bytes(),

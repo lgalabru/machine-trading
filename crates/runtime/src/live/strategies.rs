@@ -836,7 +836,7 @@ impl Ctx {
         for account in &wake_spec.accounts {
             self.shared
                 .watch
-                .add(*account)
+                .add(*account, super::feed::Holder::Strategy)
                 .map_err(|e| ControlError::new(ErrorCode::StartFailed, e))?;
         }
         Ok(Some(Wake {
@@ -993,7 +993,7 @@ impl Ctx {
             for pool in pools.iter() {
                 self.shared
                     .watch
-                    .add(pool.address.to_bytes())
+                    .add(pool.address.to_bytes(), super::feed::Holder::Strategy)
                     .map_err(|e| ControlError::new(ErrorCode::StartFailed, e))?;
             }
             reads = reads.predicting(self.shared.watch.clone(), self.shared.pending.clone());
@@ -1609,7 +1609,9 @@ impl Ctx {
     /// Watch `addresses`, and read them once from the node.
     async fn backfill_addresses(&self, addresses: &[Address]) -> Result<(), String> {
         for address in addresses {
-            self.shared.watch.add(*address)?;
+            self.shared
+                .watch
+                .add(*address, super::feed::Holder::Strategy)?;
         }
         let chain = RpcChainClient::with_timeout(&self.config.rpc_url, BACKFILL_TIMEOUT);
         let mut found = AccountCache::default();

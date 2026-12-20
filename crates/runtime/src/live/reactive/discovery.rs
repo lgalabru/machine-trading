@@ -322,11 +322,19 @@ pub trait Watching: Send + Sync {
 
 impl Watching for super::super::feed::Watch {
     fn add(&self, address: Pubkey) -> Result<(), String> {
-        super::super::feed::Watch::add(self, address.to_bytes())
+        super::super::feed::Watch::add(
+            self,
+            address.to_bytes(),
+            super::super::feed::Holder::Discovery,
+        )
     }
 
     fn remove(&self, address: &Pubkey) {
-        super::super::feed::Watch::remove(self, &address.to_bytes());
+        super::super::feed::Watch::remove(
+            self,
+            &address.to_bytes(),
+            super::super::feed::Holder::Discovery,
+        );
     }
 }
 

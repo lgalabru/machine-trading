@@ -33,7 +33,7 @@ use solana_transaction::{Hash, Signature, versioned::VersionedTransaction};
 
 use mtx_core::control::{AccountRole, ReadMiss};
 
-use super::feed::{AccountCache, CachedAccount, FeedProgress, Watch};
+use super::feed::{AccountCache, CachedAccount, FeedProgress, Holder, Watch};
 
 /// The clock sysvar: an adaptive-fee pool's fee and a pool's open time read
 /// its timestamp.
@@ -332,13 +332,13 @@ impl CachedReads {
         };
         for (key, account) in keys.iter().zip(&snapshot.accounts) {
             let address = key.to_bytes();
-            if self.watch.add(address).is_err() {
+            if self.watch.add(address, Holder::Adopted).is_err() {
                 continue;
             }
             if !adopted.contains(&address) {
                 if adopted.len() == ADOPTED_MAX {
                     let oldest = adopted.pop_front().expect("a full queue has an oldest");
-                    self.watch.remove(&oldest);
+                    self.watch.remove(&oldest, Holder::Adopted);
                 }
                 adopted.push_back(address);
             }
@@ -654,14 +654,14 @@ mod tests {
     async fn an_account_no_longer_watched_is_read_through_not_served_frozen() {
         let f = fixture();
         let key = Pubkey::new_unique();
-        f.watch.add(key.to_bytes()).unwrap();
+        f.watch.add(key.to_bytes(), Holder::Strategy).unwrap();
         f.receiver.slot_processed(100);
         write(&f.cache, key, 100, 5, 1);
         f.node.set_account(key, account(9, 9)).set_slot(100);
         assert_eq!(f.reads.get_account(&key).await.unwrap().unwrap().data[0], 1);
         // Unwatched, the feed stops telling of its writes: the cache's copy
         // is the last it saw, however old.
-        f.watch.remove(&key.to_bytes());
+        f.watch.remove(&key.to_bytes(), Holder::Strategy);
         let got = f.reads.get_account(&key).await.unwrap().unwrap();
         assert_eq!(got.data[0], 9, "read through to the node");
         assert!(f.watch.has(&key.to_bytes()), "and watched again");
@@ -675,7 +675,7 @@ mod tests {
         f.receiver.slot_processed(100);
         let keys: Vec<Pubkey> = (0..28).map(|_| Pubkey::new_unique()).collect();
         for (i, key) in keys.iter().enumerate() {
-            f.watch.add(key.to_bytes()).unwrap();
+            f.watch.add(key.to_bytes(), Holder::Strategy).unwrap();
             let bytes = if i % 7 == 0 { 1_544 } else { 10_136 };
             f.cache.lock().unwrap().apply(mtx_core::feed::AccountWrite {
                 // Written before the bank the next step read at: unchanged then.
@@ -770,7 +770,7 @@ mod tests {
     async fn a_snapshot_is_one_bank_from_the_cache_or_from_the_node_never_mixed() {
         let f = fixture();
         let (held, other) = (Pubkey::new_unique(), Pubkey::new_unique());
-        f.watch.add(held.to_bytes()).unwrap();
+        f.watch.add(held.to_bytes(), Holder::Strategy).unwrap();
         f.receiver.slot_processed(100);
         write(&f.cache, held, 100, 5, 1);
         f.node
@@ -824,7 +824,7 @@ mod tests {
     async fn a_cached_account_is_served_without_the_node_and_raises_the_floor() {
         let f = fixture();
         let key = Pubkey::new_unique();
-        f.watch.add(key.to_bytes()).unwrap();
+        f.watch.add(key.to_bytes(), Holder::Strategy).unwrap();
         f.receiver.slot_processed(100);
         write(&f.cache, key, 100, 5, 1);
         // The node holds something else: a cached read never asks it.
@@ -947,7 +947,7 @@ mod tests {
             if skip == Some(at) {
                 continue;
             }
-            f.watch.add(key.to_bytes()).unwrap();
+            f.watch.add(key.to_bytes(), Holder::Strategy).unwrap();
             cache.apply(mtx_core::feed::AccountWrite {
                 slot: 10,
                 address: key.to_bytes(),
@@ -962,7 +962,7 @@ mod tests {
         let clock = solana_pubkey::pubkey!("SysvarC1ock11111111111111111111111111111111");
         let mut clock_data = vec![0; 40];
         clock_data[32..40].copy_from_slice(&1_795_000_000_i64.to_le_bytes());
-        f.watch.add(clock.to_bytes()).unwrap();
+        f.watch.add(clock.to_bytes(), Holder::Strategy).unwrap();
         cache.apply(mtx_core::feed::AccountWrite {
             slot: 10,
             address: clock.to_bytes(),

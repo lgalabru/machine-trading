@@ -8,7 +8,7 @@
 //! from it can't be traded on.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{
         Arc, RwLock,
         atomic::{AtomicU64, Ordering},
@@ -36,7 +36,9 @@ pub const WATCHED_ADDRESSES_MAX: usize = 16_384;
 /// before copying it.
 #[derive(Debug, Default)]
 pub struct Watch {
-    addresses: RwLock<HashSet<Address>>,
+    /// Each watched account, with who holds it watched (a [`Holder`] bit
+    /// each): it stays watched while anyone does.
+    addresses: RwLock<HashMap<Address, u8>>,
     /// The transactions of the program the tape keeps ([`super::tape`]).
     pub tape: super::tape::Tape,
     /// Watched transactions as rebuilt from shreds ([`super::deshred`]).
@@ -53,9 +55,38 @@ pub struct Watch {
     pub rivals: Arc<super::rivals::Rivals>,
 }
 
+/// Who holds an account watched. Each holds and lets go of its own: a pool
+/// discovery evicts stays watched while the cache keeps it for a read, and
+/// the reverse, where one shared set let either unwatch the other's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder {
+    /// The runtime's configured markets, for good.
+    Configured,
+    /// A strategy's own accounts, added while the runtime runs.
+    Strategy,
+    /// A reactive desk's discovered pools and bridges.
+    Discovery,
+    /// Accounts the cached reads kept after reading them through.
+    Adopted,
+}
+
+impl Holder {
+    fn bit(self) -> u8 {
+        match self {
+            Holder::Configured => 1,
+            Holder::Strategy => 2,
+            Holder::Discovery => 4,
+            Holder::Adopted => 8,
+        }
+    }
+}
+
 impl Watch {
     pub fn new(addresses: impl IntoIterator<Item = Address>) -> Self {
-        let addresses: HashSet<Address> = addresses.into_iter().collect();
+        let addresses: HashMap<Address, u8> = addresses
+            .into_iter()
+            .map(|address| (address, Holder::Configured.bit()))
+            .collect();
         assert!(
             addresses.len() <= WATCHED_ADDRESSES_MAX,
             "the configured markets are bounded well under the watch's bound"
@@ -71,28 +102,34 @@ impl Watch {
         }
     }
 
-    /// Watch one more account: a strategy added while the runtime runs.
-    /// Refused past [`WATCHED_ADDRESSES_MAX`].
-    pub fn add(&self, address: Address) -> Result<(), String> {
+    /// Watch one more account for `holder`. Refused past
+    /// [`WATCHED_ADDRESSES_MAX`] accounts.
+    pub fn add(&self, address: Address, holder: Holder) -> Result<(), String> {
         let mut addresses = self
             .addresses
             .write()
             .expect("the watch lock is never held across a panic");
-        if addresses.len() >= WATCHED_ADDRESSES_MAX && !addresses.contains(&address) {
+        if addresses.len() >= WATCHED_ADDRESSES_MAX && !addresses.contains_key(&address) {
             return Err(format!(
                 "the runtime watches {WATCHED_ADDRESSES_MAX} accounts already"
             ));
         }
-        addresses.insert(address);
+        *addresses.entry(address).or_default() |= holder.bit();
         Ok(())
     }
 
-    /// Stop watching one account: a discovered pool evicted.
-    pub fn remove(&self, address: &Address) {
-        self.addresses
+    /// `holder` lets go of one account: unwatched once nobody holds it.
+    pub fn remove(&self, address: &Address, holder: Holder) {
+        let mut addresses = self
+            .addresses
             .write()
-            .expect("the watch lock is never held across a panic")
-            .remove(address);
+            .expect("the watch lock is never held across a panic");
+        if let Some(holders) = addresses.get_mut(address) {
+            *holders &= !holder.bit();
+            if *holders == 0 {
+                addresses.remove(address);
+            }
+        }
     }
 
     /// Whether `address` is watched. Anything that isn't 32 bytes isn't.
@@ -103,7 +140,7 @@ impl Watch {
         self.addresses
             .read()
             .expect("the watch lock is never held across a panic")
-            .contains(&address)
+            .contains_key(&address)
     }
 }
 
@@ -918,6 +955,24 @@ mod tests {
     }
 
     #[test]
+    fn an_account_stays_watched_while_anyone_holds_it() {
+        let watch = Watch::new([[1; 32]]);
+        watch.add([2; 32], Holder::Discovery).unwrap();
+        watch.add([2; 32], Holder::Adopted).unwrap();
+        watch.add([2; 32], Holder::Adopted).unwrap();
+        // The cache letting go of a pool discovery still watches.
+        watch.remove(&[2; 32], Holder::Adopted);
+        assert!(watch.has(&[2; 32]), "discovery still holds it");
+        watch.remove(&[2; 32], Holder::Discovery);
+        assert!(!watch.has(&[2; 32]), "nobody holds it");
+        // Nobody else's letting go unwatches a configured market.
+        watch.remove(&[1; 32], Holder::Discovery);
+        assert!(watch.has(&[1; 32]));
+        watch.remove(&[3; 32], Holder::Adopted);
+        assert!(!watch.has(&[3; 32]), "never watched");
+    }
+
+    #[test]
     fn an_account_is_read_as_it_stood_at_a_slot_before_its_latest_write() {
         let mut cache = AccountCache::default();
         let data = |cache: &AccountCache, slot| cache.account_at(&[1; 32], slot).map(|a| a.data[0]);
@@ -970,7 +1025,7 @@ mod tests {
         assert!(watch.has(&[1; 32]));
         assert!(!watch.has(&[2; 32]));
         assert!(!watch.has(&[1; 31]), "not an address");
-        watch.add([2; 32]).unwrap();
+        watch.add([2; 32], Holder::Strategy).unwrap();
         assert!(watch.has(&[2; 32]));
     }
 
@@ -981,8 +1036,11 @@ mod tests {
             address[..4].copy_from_slice(&n.to_le_bytes());
             address
         }));
-        assert!(watch.add([0xff; 32]).is_err());
-        assert!(watch.add([0; 32]).is_ok(), "already watched");
+        assert!(watch.add([0xff; 32], Holder::Strategy).is_err());
+        assert!(
+            watch.add([0; 32], Holder::Strategy).is_ok(),
+            "already watched"
+        );
         assert!(!watch.has(&[0xff; 32]));
     }
 

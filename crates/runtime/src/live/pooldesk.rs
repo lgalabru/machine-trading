@@ -903,7 +903,9 @@ mod tests {
         let (chain, instrument) = chain_of(ORCA.0, ORCA.1);
         let pool = amm::Pool::read(&*chain, &instrument).await.expect("pool");
         let state = amm::State::read(&*chain, &pool).await.expect("state");
-        watch.add(pool.address.to_bytes()).expect("watched");
+        watch
+            .add(pool.address.to_bytes(), crate::live::feed::Holder::Strategy)
+            .expect("watched");
         let spec = PoolsSpec {
             venues: vec![instrument],
             trigger_bps: 1.0,
