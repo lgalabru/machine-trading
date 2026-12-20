@@ -1109,11 +1109,12 @@ fn repeated_checkpoints_keep_log_bounded_without_resetting_hold() {
         for _ in 0..3_100 {
             ledger.hold(true).unwrap();
         }
+        // Its events and the zeros written ahead of them, never more.
         assert!(
             std::fs::metadata(config.state.with_extension("wal"))
                 .unwrap()
                 .len()
-                < 100_000
+                <= wal::PREALLOCATE_BYTES
         );
         assert_eq!(ledger.state.sequence, 3_100);
     }

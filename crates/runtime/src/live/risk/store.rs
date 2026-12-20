@@ -22,6 +22,9 @@ pub(super) struct Store {
     sequence: u64,
     events_since_checkpoint: u32,
     bytes_since_checkpoint: u64,
+    /// The log open for appends, from the first append after it was read
+    /// or replaced.
+    log: Option<super::wal::Log>,
 }
 
 impl Store {
@@ -55,6 +58,7 @@ impl Store {
             sequence: 0,
             events_since_checkpoint: 0,
             bytes_since_checkpoint: 0,
+            log: None,
         })
     }
 
@@ -146,6 +150,8 @@ impl Store {
         // The snapshot is durable before removing its WAL prefix. On a crash,
         // either old or empty WAL is valid against the published sequence.
         let temporary = self.path.with_extension("wal.pending");
+        // The replaced log's handle goes: the next append opens the new one.
+        self.log = None;
         let result = (|| -> std::io::Result<()> {
             let file = OpenOptions::new()
                 .write(true)
@@ -153,7 +159,7 @@ impl Store {
                 .truncate(true)
                 .mode(0o600)
                 .open(&temporary)?;
-            file.sync_all()?;
+            super::wal::preallocate(&file, 0, super::wal::PREALLOCATE_BYTES)?;
             std::fs::rename(&temporary, self.path.with_extension("wal"))?;
             File::open(self.path.parent().unwrap_or(Path::new(".")))?.sync_all()
         })();
@@ -173,9 +179,12 @@ impl Store {
         if self.failed {
             return Err("risk storage fault requires restart".into());
         }
-        if let Err(error) =
-            super::wal::append(&self.path.with_extension("wal"), self.sequence, event)
-        {
+        let appended = match self.log.as_mut() {
+            Some(log) => log.append(self.sequence, event),
+            None => super::wal::Log::open(&self.path.with_extension("wal"))
+                .and_then(|log| self.log.insert(log).append(self.sequence, event)),
+        };
+        if let Err(error) = appended {
             self.failed = true;
             return Err(error);
         }
@@ -208,5 +217,26 @@ impl Store {
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         File::open(parent)?.sync_all()
+    }
+}
+
+impl Drop for Store {
+    /// A clean stop cuts the log's preallocated zeros, so a runtime from
+    /// before preallocation can read it. A failed store is left as it is.
+    fn drop(&mut self) {
+        if self.failed {
+            return;
+        }
+        let log = match self.log.as_mut() {
+            Some(log) => Ok(log),
+            None => super::wal::Log::open(&self.path.with_extension("wal"))
+                .map(|log| self.log.insert(log)),
+        };
+        let trimmed = log.and_then(|log| log.trim().map_err(|error| error.to_string()));
+        if let Err(error) = trimmed {
+            // The log stays valid with its zeros; only an older runtime
+            // would refuse it.
+            tracing::warn!(%error, "the risk event log's preallocation wasn't cut");
+        }
     }
 }
