@@ -83,6 +83,11 @@ Beside them, what the runtime's speed depends on:
 - `workers` (4): the threads strategies step on, at once across
   strategies; `cores` (none): cores to pin them to, away from the
   validator's busiest.
+- `desk_cores` (none): cores to run reactive desks on, each desk's
+  trigger loop on a thread of its own pinned to one, round the list by
+  strategy name; without it a desk runs on the strategies' threads. A
+  strategy's status then reports its triggers' `trigger_timing`, each
+  stage's p50/p90/p99 by source.
 - `references` (none): exchanges' public prices, each shown to every
   strategy as a read-only venue in `market.venues` (`live::reference`):
   `[{"source": "coinbase", "pair": "SOL-USD"}]`. Sources: `coinbase`

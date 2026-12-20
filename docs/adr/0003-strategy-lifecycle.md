@@ -1,7 +1,7 @@
 # ADR 0003: Strategy lifecycle
 
 Status: accepted · Living design
-Updated: 2026-12-19
+Updated: 2026-12-20
 
 ## Scope and decision
 
@@ -1118,6 +1118,49 @@ Each `reactive timeline` names its trigger's `source`: `shred_reader`,
 counts from the slot's first shred. A trigger is produced partway through
 its leader's slot, so that figure includes where the trigger sits in the
 block, not only the feed's delay.
+
+**Each trigger is timed stage by stage.** The tap stamps every transaction
+it sends with three points on the wall clock the kernel and the runtime
+share (`mtx_core::feed::ShredStamps`): the kernel's arrival of the shred
+that made it readable, the tap's receipt of that shred, and its send. The
+datagram carries them (version 2; another version is refused whole and
+counted by reason, so a tap and a runtime built apart never misread each
+other). The runtime's listener adds its receipt and decode, and the desk
+its own points: in the ring, woken, pools read, searched, built, signed
+(`venue::send_plan_stamped`) and handed to its transport. The desk converts
+the stamps to its monotonic clock with one paired sample of both clocks.
+Each decided trigger's stages go into bounded reservoirs
+(`reactive::timing`, the latest `SAMPLES_MAX` per stage and source), and a
+strategy's status reports their p50, p90 and p99 as `trigger_timing`
+(`mtx_core::control::{TriggerSource, TriggerStage, StageTiming}`); the
+table is logged once a minute while triggers come. A trigger the validator
+or the replay scan delivered has no tap stamps: its stages start at the
+ring.
+
+**A trigger's pools are assembled from the cache, at once.** Reading pools
+through `CachedReads` meant rounds of async reads per pool (the pool, then
+its tick arrays or bins, oracle and clock), joined, each locking the cache.
+`CachedReads::assemble_now` assembles every pool of the decision in one
+pass at one processed slot, under the same rules as a cached read (the feed
+caught up, watched accounts only, nothing written past the processed slot),
+and raises the freshness floor as a read does. What the cache can't answer
+(an account nobody read yet, a feed behind, the processed slot moving
+between rounds, a Meteora DAMM v2 pool, which assembles only from an
+owner-validated snapshot) falls back to the usual reads, and the timeline
+says which served the trigger (`hot_read`). The feed cache keeps a closed
+account, or one the node answered absent, as a write with no lamports;
+every reader reports such an entry as absent, as the node does
+(`feed::AccountCache::data`, `Snapshot::account`).
+
+**A desk can have a core of its own.** With `control.desk_cores`, each
+desk's trigger loop runs on a thread pinned to one of them (round the list
+by strategy name), on a runtime of its own, so a trigger never waits behind
+the strategies' tasks; discovery and probing stay on the strategies'
+runtime. Between triggers it spins up to `SPIN` (100 µs) before parking, so
+a burst's next trigger is taken at once and an idle desk costs a core
+little. Its thread stops when the task that started it ends, so a desk
+started again never runs twice. Pick cores the validator's busiest threads
+don't use; without the setting a desk runs on the strategies' runtime.
 
 Strategies use the feed through pending intents (below).
 
