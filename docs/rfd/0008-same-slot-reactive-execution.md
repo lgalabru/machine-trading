@@ -475,3 +475,49 @@ What we learned:
 - **Still open:** stamping each trigger with its shreds' arrival time in
   the tap, so the timeline measures shreds to send directly; and comparing
   the predicted pool state with the replayed one for each decision.
+
+### 2026-12-20: the reader's and the search's stages
+
+With every trigger timed stage by stage (ADR 0003), the two slowest stages
+of a shred-reader trigger before reaching the desk's sign were the tap's own
+work and the route search. Measured on the node, 2026-12-20, refused
+triggers timed too since 04:11 UTC:
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Tap, per packet that sent (p50 / p90 µs) | 73.5 / 650 (28 one-minute windows, 209,629 packets) | 35 / 315 (4 windows, 23,863 packets) |
+| Tap, trigger's receipt to send at the desk (p50 / p90 / p99 µs) | 167 / 277 / 277 (5 decided triggers) | 152 / 222 / 297 (4,096 triggers) |
+| Search (p50 / p90 / p99 µs) | 136 / 143 / 145 (decided triggers only) | 6 / 11 / 20 (4,096 triggers, refused included) |
+| Quotes per search (p50 / p90 / p99) | 164 / 244 / 244 (12 decided triggers) | 2 / 2 / 6 (every trigger); 87 (3 decided triggers) |
+
+The before and after search figures cover different triggers: before, only
+decided ones were timed; now most triggers are refused after a two-quote
+edge probe. The decided sample since is too small to compare. A fixture
+benchmark (`cycle::tests::sizing_cost`, PumpSwap) isolates the change: a
+route sized to the atom takes 5.3 µs and 82 quotes, to 0.1 bp 3.8 µs and
+54; a route without edge, 5.5 µs sized and 0.1 µs probed.
+
+What we learned:
+
+- **The signature check doesn't need to precede the send.** Sent as a
+  candidate, the check (34 µs p50, 37 p90 on its own thread) runs while the
+  desk reads and searches; the desk's verdict stage is 1 µs. About 0.8% of
+  candidates are forged (misread bytes), all refused before signing.
+- **Rebuilt shreds dominate the tap.** 77% of sends are found in shreds
+  rebuilt from parity: 177 µs p50 from receipt live, against 23 µs for a
+  shred as it came. Searching a rebuilt batch once and decoding afterwards
+  cut it offline (a 306,449-packet replay: 120 to 101 µs p50, 184 to 126
+  p90) and the replay's whole time from 1.61 to 0.95 s. Live gains are
+  smaller (p90 266 to 241 µs) and noisy across minutes.
+- **Gating Reed-Solomon recovery would lose most sends**, for the same
+  reason: it can't be skipped for batches without a watched key without
+  rebuilding them first.
+- **AVX2 signature checks were already on.** curve25519-dalek 4 picks its
+  AVX2 backend at run time on stable; nothing to change.
+- **Still open:** pinning the tap's capture and checks to cores of their
+  own (`serve --core`, `--verify-core`) needs the service's arguments
+  changed by the host's operator; the process can't be re-pinned from
+  outside. The desk's read stage (38 µs p50 but 404 p90) is a fallback
+  from the hot assembly in about half the decisions (35 / 53 µs hot,
+  355 / 616 fallback, 53 decisions).
+

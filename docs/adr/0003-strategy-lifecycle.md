@@ -825,11 +825,19 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    Refused triggers, and those of kinds under the threshold, aren't
    remembered as having moved their pools for later triggers. It then sizes every ordered
    pool pair with `live::reactive::cycle` (exact quotes, golden-section
-   sizing under the policy's input ceiling and the wallet's WSOL). The entry
+   sizing under the policy's input ceiling and the wallet's WSOL). A route
+   is first quoted once at a probe, 1/1024 of its budget
+   (`EDGE_PROBE_SHIFT`, at least `EDGE_PROBE_ATOMS_MIN`): a round trip's
+   cost is convex in its size, so one that returns no more than it paid at
+   the probe loses at every larger size and isn't sized. Sizing stops once
+   its range is within 1/100,000 of the budget (`SIZING_RESOLUTION`, 0.1 bp),
+   not at the atom; the chosen size is quoted exactly again, and its
+   minimum-out comes from that quote. The entry
    buys either an exact amount, or with an exact WSOL input where its venue
    quotes no exact output (DLMM) or refuses one (DAMM v2 on a transfer-fee
-   mint); both sizings run where both quote and the better wins, the exact
-   output on a tie. An exact-input entry's quote is what arrives, net of
+   mint). The exact-input sizing runs only where the exact output can't
+   stand alone: none quoted, a DLMM entry, or a Token-2022 mint on either
+   pool; where both run, the better wins, the exact output on a tie. An exact-input entry's quote is what arrives, net of
    the mint's transfer fee. The exit sells exactly what the entry bought
    (so Orca never exits). Only pairs through the trigger's pool are sized:
    the others were judged when their own pools last moved.
@@ -1098,11 +1106,51 @@ The validator rebuilds a transaction only once its whole data set has
 arrived. **`mtx-shredtap`** (`crates/shredtap`), a process beside it with
 `CAP_NET_RAW`, reads data shreds off the TVU port and finds each
 transaction calling a configured program as soon as the shreds holding it
-are in, often from a single shred, signature checked. It sends each one to
+are in, often from a single shred. It sends each one to
 the runtime's Unix socket (`shredtap.socket`, `live::shredtap`) as one
 `mtx_core::feed::datagram`. The ring keeps the first copy of a signature,
 so whichever reader is first wins and the validator's later copy is
-dropped. A v0 transaction's address table lookups are resolved before it
+dropped.
+
+**The tap sends before it checks a signature, and nothing is signed until
+the check passes.** Checking the fee payer's signature was the largest part
+of the tap's work for a found transaction (42 µs at the median, about
+300 µs at p90 on a mainnet node, 2026-12-20). The tap now sends each
+transaction at once as a candidate (`datagram::Kind::Candidate`) and hands
+the check to a thread of its own (`mtx_shredtap::verify`); the verdict
+follows as the candidate's own bytes with the kind rewritten
+(`datagram::set_kind`), verified or forged. A full check queue
+(`verify::QUEUE_MAX`) checks inline, counted. The ring keeps each recent
+signature's `deshred::Verdict`: a candidate is `Pending`, the validator's
+copies are verified, and a verdict never changes once given. A verified
+copy following a candidate is kept again as a transaction of its own, so
+the readers that act only on verified transactions (pool desks'
+predictions, pending-intent wakes, which filter on `is_verified`) see it;
+a forged verdict only marks the signature and wakes every reader. The
+reactive desk decides on the candidate at once, skips its verified copy
+(a bounded set of handled signatures), and before it signs waits for the
+verdict, at most `VERDICT_WAIT` (3 ms): a forged, late or forgotten one
+drops the decision, counted (`mtx_reactive_verdicts_forged`,
+`mtx_reactive_verdicts_late`). The signature of a forged candidate goes
+back to the tap's capture loop, so a genuine later copy can still be sent.
+
+Three in four transactions the tap sends on a mainnet node are found in
+shreds rebuilt from their batch's parity. The tap keeps a rebuilt batch's
+shreds first (`Assembler::insert`), searches them in one window over each
+run they make (`Assembler::span_into`), sends what it finds, and only then
+decodes the data sets they completed (`Assembler::completed`); an arrival
+checks only the sets it can complete, the one holding it and the next when
+it ends a set, not the slot's. Rebuilding stays on every batch: it is where
+most sends come from, so it can't be skipped for batches without a watched
+key, which only the rebuilt bytes would show. The tap logs each sent
+transaction's receipt-to-send time by how it was found, live and in
+`replay`.
+
+The tap's capture loop reuses one window buffer and doesn't copy packets.
+`serve --core N` pins it to a core, where it spins up to 50 µs for the next
+packet before it blocks; `--verify-core M` pins the checks. A process with
+`CAP_NET_RAW` can't be re-pinned from outside by its own user, so the
+cores are the service's arguments. A v0 transaction's address table lookups are resolved before it
 is sent, so pools reached through a table are matched and every
 instruction index is in range. The tap keeps a bounded cache of table
 contents (`lookup::TABLES_MAX`), filled by a fetcher thread from the node
@@ -1123,17 +1171,19 @@ block, not only the feed's delay.
 it sends with three points on the wall clock the kernel and the runtime
 share (`mtx_core::feed::ShredStamps`): the kernel's arrival of the shred
 that made it readable, the tap's receipt of that shred, and its send. The
-datagram carries them (version 2; another version is refused whole and
-counted by reason, so a tap and a runtime built apart never misread each
-other). The runtime's listener adds its receipt and decode, and the desk
-its own points: in the ring, woken, pools read, searched, built, signed
-(`venue::send_plan_stamped`) and handed to its transport. The desk converts
+datagram carries them (version 3, with the kind; another version is
+refused whole and counted by reason, so a tap and a runtime built apart
+never misread each other). The runtime's listener adds its receipt and
+decode, and the desk its own points: in the ring, woken, pools read,
+searched, built, the trigger's verdict known (at once unless a candidate's
+was out), signed (`venue::send_plan_stamped`) and handed to its transport. The desk converts
 the stamps to its monotonic clock with one paired sample of both clocks.
-Each decided trigger's stages go into bounded reservoirs
+Every trigger the desk decides on, sent or refused, puts its stages into bounded reservoirs
 (`reactive::timing`, the latest `SAMPLES_MAX` per stage and source), and a
 strategy's status reports their p50, p90 and p99 as `trigger_timing`
 (`mtx_core::control::{TriggerSource, TriggerStage, StageTiming}`); the
-table is logged once a minute while triggers come. A trigger the validator
+table, with the quotes each route search took (p50, p90, p99), is logged
+once a minute while triggers come. A trigger the validator
 or the replay scan delivered has no tap stamps: its stages start at the
 ring.
 
