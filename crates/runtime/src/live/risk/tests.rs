@@ -2759,3 +2759,40 @@ async fn a_send_returns_at_dispatch_and_its_answer_reaches_the_book_after() {
     let pending = reopened.lock().unwrap().pending();
     assert_eq!(pending, [first.signatures[0]]);
 }
+
+#[test]
+fn a_wallets_unresolved_sends_are_counted_from_its_ledger_across_restarts() {
+    let mut config = config();
+    config.pending_max = 8;
+    let wallet = Pubkey::default().to_string();
+    let authority = Authority::open(config.clone()).unwrap();
+    let signatures: Vec<Signature> = (0..3).map(|_| signature()).collect();
+    {
+        let mut ledger = authority.lock().unwrap();
+        assert_eq!(ledger.unresolved_count(&wallet), 0);
+        for signature in &signatures {
+            ledger
+                .reserve("first", &Pubkey::default(), *signature, [0; 32], 1, 100)
+                .unwrap();
+        }
+        assert_eq!(ledger.unresolved_count(&wallet), 3);
+        ledger.reconcile(signatures[1], 1).unwrap();
+        assert_eq!(
+            ledger.unresolved_count(&wallet),
+            2,
+            "a receipt resolves one"
+        );
+        // Another wallet's count is its own.
+        assert_eq!(
+            ledger.unresolved_count(&Pubkey::new_unique().to_string()),
+            0
+        );
+    }
+    drop(authority);
+    let reopened = Authority::open(config).unwrap();
+    assert_eq!(
+        reopened.lock().unwrap().unresolved_count(&wallet),
+        2,
+        "rebuilt from the journal, as the records say"
+    );
+}

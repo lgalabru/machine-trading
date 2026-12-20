@@ -209,12 +209,26 @@ impl Authority {
         bound as usize
     }
 
-    fn unresolved_count(&self, wallet: &str) -> usize {
-        self.state
-            .records
-            .values()
-            .filter(|record| record.wallet == wallet && record.fee_paid_lamports.is_none())
-            .count()
+    /// The wallet's unresolved sends: its ledger's pending reservations,
+    /// one per unresolved record of it (`State::validate_records` proves
+    /// the two agree on every open and checkpoint), so admission needn't
+    /// scan every record.
+    pub(super) fn unresolved_count(&self, wallet: &str) -> usize {
+        let pending = self
+            .state
+            .wallets
+            .get(wallet)
+            .map_or(0, mtx_core::risk::RiskEnforcer::pending_count);
+        debug_assert_eq!(
+            pending,
+            self.state
+                .records
+                .values()
+                .filter(|record| record.wallet == wallet && record.fee_paid_lamports.is_none())
+                .count(),
+            "a wallet's pending reservations are its unresolved records"
+        );
+        pending
     }
 
     /// Trading sends may overlap up to the wallet's pending bound: the count

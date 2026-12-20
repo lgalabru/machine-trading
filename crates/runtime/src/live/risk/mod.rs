@@ -270,6 +270,9 @@ pub struct Authority {
     /// The last reservation's microseconds, cumulative: its checks, its
     /// round-trip run, its journal write and apply. Logged with admission's.
     pub(super) reserve_us: [u32; 3],
+    /// The last durable event's microseconds, cumulative: encoded, synced
+    /// to the log, applied.
+    pub(super) persist_us: [u32; 3],
 }
 
 impl Authority {
@@ -313,6 +316,7 @@ impl Authority {
             receipt_cursor: 0,
             retirement_cursor: 0,
             reserve_us: [0; 3],
+            persist_us: [0; 3],
             monitoring: mtx_core::risk::FeeRiskMonitoring {
                 started_ms: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -560,6 +564,12 @@ impl Authority {
             .expect("validated durable event must apply");
         self.state.sequence = self.store.sequence();
         let us = |at: std::time::Duration| u64::try_from(at.as_micros()).unwrap_or(u64::MAX);
+        let micros = |at| u32::try_from(us(at)).unwrap_or(u32::MAX);
+        self.persist_us = [
+            micros(encoded.saturating_sub(checkpointed)),
+            micros(appended.saturating_sub(checkpointed)),
+            micros(started.elapsed().saturating_sub(checkpointed)),
+        ];
         // Only a slow one: most events persist in tens of microseconds.
         if started.elapsed() >= std::time::Duration::from_micros(PERSIST_SLOW_US) {
             tracing::info!(
