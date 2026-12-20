@@ -1390,6 +1390,7 @@ mod tests {
         let blockhashes = super::super::blockhash::LatestBlockhash::default();
         let now = std::time::Instant::now();
         let context = |last_valid: Option<u64>| mtx_kit::chain::tx::SubmissionContext {
+            returns_at_dispatch: false,
             inclusion: None,
             fee_lamports_max: None,
             priority_fee_lamports_max: None,

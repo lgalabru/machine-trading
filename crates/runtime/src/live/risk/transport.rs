@@ -49,6 +49,20 @@ pub struct GuardedChain {
     /// lifetime other than the newest is signed on, and how its expiry is
     /// known (`mtx_core::blockhash`).
     blockhashes: Option<Arc<super::super::blockhash::LatestBlockhash>>,
+    /// Where a send that returns at dispatch runs on: the runtime that made
+    /// this transport, on threads other than the caller's, and how many may
+    /// be in flight at once (`DISPATCHES_MAX`).
+    dispatch: Option<Dispatch>,
+}
+
+/// Sends dispatched and not yet answered at most: a wallet's pending bound
+/// holds far fewer, and past it a send waits for its answer inline.
+const DISPATCHES_MAX: usize = 16;
+
+#[derive(Clone)]
+struct Dispatch {
+    runtime: tokio::runtime::Handle,
+    slots: Arc<tokio::sync::Semaphore>,
 }
 
 /// A history reader and the watch it serves ([`super::expiry_watch`]).
@@ -81,6 +95,13 @@ impl GuardedChain {
             evidence: None,
             expiry: None,
             blockhashes: None,
+            // Outside a runtime (tests that build it bare) every send waits.
+            dispatch: tokio::runtime::Handle::try_current()
+                .ok()
+                .map(|runtime| Dispatch {
+                    runtime,
+                    slots: Arc::new(tokio::sync::Semaphore::new(DISPATCHES_MAX)),
+                }),
         }
     }
 
@@ -138,6 +159,8 @@ impl GuardedChain {
             blockhashes: self.blockhashes.clone(),
             purpose: super::exits::Purpose::HostExit,
             role: mtx_core::execution::Role::Trade,
+            // An exit waits for its answer: the control path reports it.
+            dispatch: None,
         })
     }
 
@@ -548,6 +571,37 @@ fn validate_transaction(
     Ok((signature, Sha256::digest(&bytes).into()))
 }
 
+/// Hand an admitted `transaction` to `transport` and record what it
+/// answered in the risk book: accepted only with the signature admitted.
+/// A delivery observation never moves a reservation's resolution: a
+/// settled or expired one ignores it.
+async fn deliver(
+    transport: Arc<dyn ChainClient>,
+    authority: Arc<Mutex<Authority>>,
+    transaction: &VersionedTransaction,
+    context: Option<mtx_kit::chain::tx::SubmissionContext>,
+    expected: Signature,
+) -> Result<Signature, ChainError> {
+    let result = bounded(transport.send_with_context(transaction, context)).await;
+    let is_accepted = matches!(&result, Ok(signature) if *signature == expected);
+    let mut authority = authority.lock().expect("risk authority poisoned");
+    if !is_accepted {
+        authority.monitoring.transport_errors =
+            authority.monitoring.transport_errors.saturating_add(1);
+    }
+    authority
+        .delivery_observed(expected.to_string(), is_accepted)
+        .map_err(refused)?;
+    drop(authority);
+    let signature = result?;
+    if signature != expected {
+        return Err(refused(
+            "transport signature mismatch; reservation retained",
+        ));
+    }
+    Ok(signature)
+}
+
 pub(super) fn refused(reason: impl std::fmt::Display) -> ChainError {
     ChainError::Rpc(format!("risk admission: {reason}"))
 }
@@ -599,23 +653,46 @@ impl ChainClient for GuardedChain {
                 Some(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
             context
         });
-        let result = bounded(self.transport.send_with_context(transaction, context)).await;
-        self.observe_transport(&result, expected);
-        self.authority
-            .lock()
-            .expect("risk authority poisoned")
-            .delivery_observed(
-                expected.to_string(),
-                matches!(&result, Ok(s) if *s == expected),
+        let wants_dispatch = context.is_some_and(|context| context.returns_at_dispatch);
+        let slot = self
+            .dispatch
+            .as_ref()
+            .filter(|_| wants_dispatch)
+            .and_then(|dispatch| {
+                Some((
+                    dispatch.runtime.clone(),
+                    dispatch.slots.clone().try_acquire_owned().ok()?,
+                ))
+            });
+        let Some((runtime, slot)) = slot else {
+            if wants_dispatch {
+                tracing::info!(counter.mtx_risk_dispatch_inline = 1_u64, signature = %expected,
+                    "a send waits for its transport's answer: no dispatch slot");
+            }
+            return deliver(
+                self.transport.clone(),
+                self.authority.clone(),
+                transaction,
+                context,
+                expected,
             )
-            .map_err(refused)?;
-        let signature = result?;
-        if signature != expected {
-            return Err(refused(
-                "transport signature mismatch; reservation retained",
-            ));
-        }
-        Ok(signature)
+            .await;
+        };
+        // Admitted, its fee reserved and journaled: the transport takes it
+        // on another thread, and its answers reach the risk book from
+        // there, as they would here. The caller is free at once.
+        let (transport, authority, transaction) = (
+            self.transport.clone(),
+            self.authority.clone(),
+            transaction.clone(),
+        );
+        runtime.spawn(async move {
+            let _slot = slot;
+            if let Err(error) = deliver(transport, authority, &transaction, context, expected).await {
+                tracing::info!(signature = %expected, %error, "a dispatched send's delivery failed");
+            }
+        });
+        Ok(expected)
     }
     async fn send_and_confirm(
         &self,

@@ -832,6 +832,7 @@ fn validate_plan(
     let mut authorized = plan.clone();
     let quote_started = first.started.min(second.started);
     authorized.submission_context = Some(mtx_kit::chain::tx::SubmissionContext {
+        returns_at_dispatch: false,
         inclusion: None,
         fee_lamports_max: None,
         priority_fee_lamports_max: None,

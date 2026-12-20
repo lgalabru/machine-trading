@@ -2612,3 +2612,150 @@ mod overlapping_sends {
         validate_config(&config).unwrap();
     }
 }
+
+/// A transport that holds each send until it is let go, then answers as
+/// `inner` does: a slow first answer.
+struct Gated {
+    inner: Arc<Wire>,
+    gate: tokio::sync::Semaphore,
+}
+
+#[async_trait]
+impl ChainClient for Gated {
+    async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
+        // Closed only when the test ends: a closed gate fails the send.
+        let _let_go = self
+            .gate
+            .acquire()
+            .await
+            .map_err(|_| ChainError::Rpc("gate closed".into()))?;
+        self.inner.send(transaction).await
+    }
+    async fn send_with_context(
+        &self,
+        transaction: &VersionedTransaction,
+        _: Option<mtx_kit::chain::tx::SubmissionContext>,
+    ) -> Result<Signature, ChainError> {
+        self.send(transaction).await
+    }
+    async fn send_and_confirm(
+        &self,
+        transaction: &VersionedTransaction,
+    ) -> Result<Signature, ChainError> {
+        self.send(transaction).await
+    }
+    async fn get_account(&self, key: &Pubkey) -> Result<Option<Account>, ChainError> {
+        self.inner.get_account(key).await
+    }
+    async fn get_multiple_accounts(
+        &self,
+        keys: &[Pubkey],
+    ) -> Result<Vec<Option<Account>>, ChainError> {
+        self.inner.get_multiple_accounts(keys).await
+    }
+    async fn get_program_accounts(
+        &self,
+        program: &Pubkey,
+        filters: Vec<solana_rpc_client_api::filter::RpcFilterType>,
+    ) -> Result<Vec<(Pubkey, Account)>, ChainError> {
+        self.inner.get_program_accounts(program, filters).await
+    }
+    async fn get_token_accounts_by_owner(
+        &self,
+        owner: &Pubkey,
+        mint: &Pubkey,
+    ) -> Result<Vec<(Pubkey, Account)>, ChainError> {
+        self.inner.get_token_accounts_by_owner(owner, mint).await
+    }
+    async fn get_balance(&self, key: &Pubkey) -> Result<u64, ChainError> {
+        self.inner.get_balance(key).await
+    }
+    async fn get_slot(&self) -> Result<u64, ChainError> {
+        self.inner.get_slot().await
+    }
+    async fn get_latest_blockhash(&self) -> Result<Hash, ChainError> {
+        self.inner.get_latest_blockhash().await
+    }
+    async fn simulate(
+        &self,
+        transaction: &VersionedTransaction,
+        watch: &[Pubkey],
+    ) -> Result<SimulationOutcome, ChainError> {
+        self.inner.simulate(transaction, watch).await
+    }
+    async fn get_transaction(
+        &self,
+        signature: &Signature,
+    ) -> Result<Option<TransactionSummary>, ChainError> {
+        self.inner.get_transaction(signature).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_returns_at_dispatch_and_its_answer_reaches_the_book_after() {
+    let (wire, setup, key, config) = setup_wire(false);
+    // One authority at a time over a ledger: the setup's lets go first.
+    drop(setup);
+    let authority = Authority::open(config.clone()).unwrap();
+    let gated = Arc::new(Gated {
+        inner: wire.clone(),
+        gate: tokio::sync::Semaphore::new(0),
+    });
+    let guard = GuardedChain::new(
+        wire.clone(),
+        gated.clone(),
+        authority,
+        "first".into(),
+        key.pubkey(),
+    );
+    let phase = |signature: Signature| {
+        let page = guard.authority.lock().unwrap().executions(0, 64).unwrap();
+        page.records
+            .iter()
+            .find(|record| record.signature == signature.to_string())
+            .map(|record| record.phase)
+    };
+    let context = |returns_at_dispatch| mtx_kit::chain::tx::SubmissionContext {
+        returns_at_dispatch,
+        fee_lamports_max: None,
+        priority_fee_lamports_max: None,
+        quote_started: std::time::Instant::now(),
+        timing: Default::default(),
+        broadcast_until: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        only_route: None,
+        priority_tip_lamports: None,
+        bundle_tip_lamports: None,
+        simulation: mtx_kit::chain::tx::Simulation::SkippedForPredictedState,
+        blockhash: Default::default(),
+        last_valid_block_height: None,
+        inclusion: None,
+    };
+    // Returned before the transport answered: admitted, not yet submitted.
+    let first = transaction(&key);
+    let signature = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        guard.send_with_context(&first, Some(context(true))),
+    )
+    .await
+    .expect("returns without the transport's answer")
+    .unwrap();
+    assert_eq!(signature, first.signatures[0]);
+    assert_eq!(phase(signature), Some(mtx_core::execution::Phase::Admitted));
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 0, "still at the gate");
+    // Let go: the answer is recorded in the book, once.
+    gated.gate.add_permits(1);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while phase(signature) != Some(mtx_core::execution::Phase::Submitted) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the answer reached the book"
+        );
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    // Its reservation survives a restart: still pending, never lost.
+    drop(guard);
+    let reopened = Authority::open(config).unwrap();
+    let pending = reopened.lock().unwrap().pending();
+    assert_eq!(pending, [first.signatures[0]]);
+}

@@ -142,6 +142,11 @@ pub struct SubmissionContext {
     /// its fate reaches the policy that planned it. `None`: no policy
     /// planned it.
     pub inclusion: Option<mtx_core::inclusion::Sent>,
+    /// Whether the send may return once the transaction is dispatched,
+    /// before its transport's first answer: the host records that answer,
+    /// and every later one, on its own. `false`: the send returns with the
+    /// first answer.
+    pub returns_at_dispatch: bool,
 }
 
 /// Whether a send is simulated on the node's bank first.

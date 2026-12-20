@@ -2898,6 +2898,9 @@ fn transaction(
             blockhash,
             last_valid_block_height: None,
             inclusion: decision.inclusion,
+            // The desk takes its next trigger at once: the transport's
+            // answers reach the risk book without it.
+            returns_at_dispatch: true,
         }),
         instructions,
         compute_unit_limit,
