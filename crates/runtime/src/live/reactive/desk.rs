@@ -155,8 +155,14 @@ enum Unmodelled {
     /// only one that can change it).
     Disjoint(Vec<Pubkey>),
     /// A leg of `program` names a watched pool's state account together
-    /// with the program that owns that pool, so it may change it.
-    Names { program: Pubkey, account: Pubkey },
+    /// with the program that owns that pool, so it may change it. Its
+    /// data's first eight bytes (an Anchor program's discriminator) say
+    /// which instruction it is, for the desk's counts.
+    Names {
+        program: Pubkey,
+        account: Pubkey,
+        discriminator: [u8; 8],
+    },
     /// A leg indexes keys the transaction doesn't carry (an address lookup
     /// table the host didn't resolve): it could name anything.
     Unresolved,
@@ -215,9 +221,13 @@ fn unmodelled_legs(
                 continue;
             };
             if program == writer || named.contains(&writer) {
+                let mut discriminator = [0u8; 8];
+                let head = instruction.data.len().min(8);
+                discriminator[..head].copy_from_slice(&instruction.data[..head]);
                 return Unmodelled::Names {
                     program,
                     account: *account,
+                    discriminator,
                 };
             }
         }
@@ -244,9 +254,14 @@ fn refusal_for(policy: UnmodelledTriggers, legs: &Unmodelled) -> Option<String> 
             Some("the trigger calls a program no decoder models".to_string())
         }
         (UnmodelledTriggers::IgnoreDisjoint, Unmodelled::Disjoint(_)) => None,
-        (UnmodelledTriggers::IgnoreDisjoint, Unmodelled::Names { program, account }) => Some(
-            format!("an unmodelled instruction of {program} names a watched pool's {account}"),
-        ),
+        (
+            UnmodelledTriggers::IgnoreDisjoint,
+            Unmodelled::Names {
+                program, account, ..
+            },
+        ) => Some(format!(
+            "an unmodelled instruction of {program} names a watched pool's {account}"
+        )),
         (UnmodelledTriggers::IgnoreDisjoint, Unmodelled::Unresolved) => {
             Some("an unmodelled instruction's accounts aren't resolved".to_string())
         }
@@ -576,7 +591,14 @@ struct Tally {
     reverted: u64,
     /// The other refusals by the start of their reason, digits dropped.
     reasons: std::collections::BTreeMap<String, u64>,
+    /// Unmodelled instructions naming a watched pool, by program and
+    /// discriminator, at most [`UNMODELLED_KINDS_MAX`].
+    unmodelled: std::collections::BTreeMap<String, u64>,
 }
+
+/// Distinct unmodelled instructions a minute's tally counts: a venue has a
+/// few dozen instructions, and the busiest are what matter.
+const UNMODELLED_KINDS_MAX: usize = 16;
 
 /// Distinct other-refusal reasons a minute's tally keeps: the rest count
 /// in `refused` alone.
@@ -585,6 +607,16 @@ const REASONS_MAX: usize = 8;
 const REASON_CHARS_MAX: usize = 48;
 
 impl Tally {
+    /// Count an unmodelled instruction of `program` by its discriminator.
+    fn unmodelled(&mut self, program: &Pubkey, discriminator: &[u8; 8]) {
+        let hex: String = discriminator.iter().map(|b| format!("{b:02x}")).collect();
+        let key = format!("{}:{hex}", &program.to_string()[..8]);
+        if self.unmodelled.len() < UNMODELLED_KINDS_MAX || self.unmodelled.contains_key(&key) {
+            *self.unmodelled.entry(key).or_default() += 1;
+        }
+        assert!(self.unmodelled.len() <= UNMODELLED_KINDS_MAX);
+    }
+
     fn refusal(&mut self, reason: &str) {
         if reason.starts_with("no cycle") {
             self.no_cycle += 1;
@@ -798,6 +830,7 @@ async fn react(
                 kinds, awaited, outcomes_landed = tally.landed, outcomes_reverted = tally.reverted,
                 no_cycle = tally.no_cycle, under_floor = tally.under_floor, refused = tally.refused,
                 sent = tally.sent, not_sent = tally.not_sent, reasons = ?tally.reasons,
+                unmodelled = ?tally.unmodelled,
                 compute_venues = config.compute.sizes().0, compute_awaited = config.compute.sizes().1,
                 "reactive desk minute");
             tally = Tally::default();
@@ -907,6 +940,14 @@ async fn react(
                 config.watch.outcomes.forget(&transaction.signature);
             }
             if let Some(reason) = refusal {
+                if let Unmodelled::Names {
+                    program,
+                    discriminator,
+                    ..
+                } = &legs
+                {
+                    tally.unmodelled(program, discriminator);
+                }
                 tally.refusal(&reason);
                 continue;
             }
@@ -3209,7 +3250,8 @@ mod tests {
             legs,
             Unmodelled::Names {
                 program: t.keys[usize::from(PROP_AMM)],
-                account: t.keys[usize::from(WATCHED_VAULT)]
+                account: t.keys[usize::from(WATCHED_VAULT)],
+                discriminator: [0; 8],
             }
         );
         let reason = refusal_for(UnmodelledTriggers::IgnoreDisjoint, &legs).expect("refused");
