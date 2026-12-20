@@ -63,12 +63,16 @@ fn clock_timestamp_s(clock: Option<&Lookup>) -> Option<u64> {
     u64::try_from(i64::from_le_bytes(bytes)).ok()
 }
 
-/// Accounts this client added to the watch set at most: a desk's watched
-/// tokens (256 of up to 6 pools) each need a few more accounts than their
-/// pools (vaults, arrays, configs), so 4,096 covers them with room. Past
-/// it, the oldest added is unwatched first; it is read through again if
-/// asked.
-pub const ADOPTED_MAX: usize = 4_096;
+/// Accounts this client added to the watch set at most. A desk's watched
+/// pools each need about a dozen more accounts than themselves (vaults,
+/// arrays, configs, mints, an oracle or extension, and the arrays read
+/// ahead): 433 pools on a mainnet node on 2026-12-20 needed more than the
+/// 4,096 this was, and evicting the oldest sent a trigger's reads to the
+/// node for accounts it had read minutes before. Three quarters of the
+/// watch set's 16,384 leaves the rest to the configured markets and the
+/// discovered pools. Past it, the oldest added is unwatched first; it is
+/// read through again if asked.
+pub const ADOPTED_MAX: usize = 3 * super::feed::WATCHED_ADDRESSES_MAX / 4;
 /// Accounts one warm-up reads through at most: one batched node read, a
 /// few per watched pool.
 pub const WARM_KEYS_MAX: usize = 64;
