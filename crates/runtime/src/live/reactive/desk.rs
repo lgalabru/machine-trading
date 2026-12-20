@@ -459,9 +459,9 @@ pub async fn run(config: Config) {
 /// their prices left their ranges (`amm::prefetch_keys`), so a trigger
 /// finds them in the cache rather than reading through: at most
 /// `cached_reads::WARM_KEYS_MAX` a pass, the rest on later passes.
-async fn warm_arrays(config: &Config, discovery: &Discovery) {
+async fn warm_arrays(config: &Config, discovery: &Discovery) -> usize {
     let Some(cache) = config.hot.as_ref() else {
-        return;
+        return 0;
     };
     let pools: Vec<Pool> = {
         let list = discovery.list();
@@ -470,11 +470,11 @@ async fn warm_arrays(config: &Config, discovery: &Discovery) {
     };
     let keys = cache.prefetch_keys(&pools);
     match cache.warm(&keys).await {
-        Ok(0) => {}
-        Ok(read) => tracing::debug!(strategy = %config.name, read, "reactive arrays read ahead"),
+        Ok(read) => read,
         // The arrays are read through when a trigger needs them, as before.
         Err(error) => {
-            tracing::debug!(strategy = %config.name, %error, "reactive arrays not read ahead")
+            tracing::debug!(strategy = %config.name, %error, "reactive arrays not read ahead");
+            0
         }
     }
 }
@@ -482,6 +482,7 @@ async fn warm_arrays(config: &Config, discovery: &Discovery) {
 async fn discover(config: Arc<Config>, mut discovery: Discovery) {
     let mut cursor = None;
     let mut evicted_at = Instant::now();
+    let mut read_ahead = 0_usize;
     loop {
         tokio::time::sleep(DISCOVERY_PASS).await;
         if (config.running)().is_none() {
@@ -494,7 +495,7 @@ async fn discover(config: Arc<Config>, mut discovery: Discovery) {
             tracing::warn!(strategy = %config.name, missed = read.missed, "reactive discovery fell behind its sightings");
         }
         discovery.absorb(&read.sightings, now);
-        warm_arrays(&config, &discovery).await;
+        read_ahead += warm_arrays(&config, &discovery).await;
         for token in discovery.due(now) {
             match discovery.judge(config.reads.as_ref(), token, now).await {
                 Ok(()) => tracing::info!(strategy = %config.name, %token,
@@ -509,7 +510,10 @@ async fn discover(config: Arc<Config>, mut discovery: Discovery) {
             let list = discovery.list();
             let list = list.read().expect("watch list never poisoned");
             tracing::info!(strategy = %config.name, evicted, tokens = list.len(), pools = list.pools(),
-                sightings_dropped = config.watch.sightings.dropped(), "reactive watch list");
+                sightings_dropped = config.watch.sightings.dropped(), read_ahead,
+                adopted = config.hot.as_ref().map(|cache| cache.adopted()),
+                "reactive watch list");
+            read_ahead = 0;
             // An empty list is a desk just started: keep the file it may
             // still restore from.
             if let Some(path) = &config.watchlist

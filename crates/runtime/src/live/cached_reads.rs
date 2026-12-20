@@ -352,6 +352,12 @@ impl CachedReads {
         Ok(missing.len())
     }
 
+    /// How many accounts this client keeps watched after reading them
+    /// through, of [`ADOPTED_MAX`].
+    pub fn adopted(&self) -> usize {
+        self.adopted.lock().map_or(0, |adopted| adopted.len())
+    }
+
     /// The pool accounts' prefetch keys ([`crate::venue::amm::prefetch_keys`])
     /// from what the cache holds now.
     pub fn prefetch_keys(&self, pools: &[crate::venue::amm::Pool]) -> Vec<Pubkey> {
