@@ -1,5 +1,5 @@
 //! Retire replay evidence only after final settlement and finalized-bank expiry.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 use solana_transaction::{Hash, Signature};
@@ -41,7 +41,50 @@ impl Archived {
     }
 }
 
+/// What a checkpoint off the send path writes: the state as of `sequence`,
+/// and where its snapshot goes.
+pub(super) struct Pending {
+    state: super::State,
+    sequence: u64,
+    path: std::path::PathBuf,
+}
+
 impl Authority {
+    /// Start a checkpoint off the send path when one is due: the state,
+    /// cloned under the lock (milliseconds, where serializing and syncing
+    /// it took tens), for [`Pending::write`] outside it. `None` when none
+    /// is due, one is under way, or the store failed.
+    pub(super) fn checkpoint_begin(&mut self) -> Option<Pending> {
+        let is_due = self.store.checkpoint_due() && self.store.is_writable();
+        if !is_due || self.checkpointing {
+            return None;
+        }
+        assert_eq!(self.state.sequence, self.store.sequence());
+        self.checkpointing = true;
+        Some(Pending {
+            state: self.state.clone(),
+            sequence: self.state.sequence,
+            path: self.store.snapshot_path().to_path_buf(),
+        })
+    }
+
+    /// Finish a checkpoint whose snapshot `written` says how its write
+    /// went: on success the log keeps only the events since its sequence;
+    /// a failed write fails the store closed, as an inline one does.
+    pub(super) fn checkpoint_finish(
+        &mut self,
+        sequence: u64,
+        written: Result<(), String>,
+    ) -> Result<(), String> {
+        assert!(self.checkpointing, "a checkpoint was begun");
+        self.checkpointing = false;
+        if let Err(error) = written {
+            self.store.fail();
+            return Err(error);
+        }
+        self.store.rotate(sequence)
+    }
+
     pub(super) fn checkpoint(&mut self) -> Result<(), String> {
         assert_eq!(self.state.sequence, self.store.sequence());
         self.state.validate(&self.state.config)?;
@@ -120,6 +163,44 @@ impl State {
             .expect("retirement record exists");
         Ok(())
     }
+}
+
+impl Pending {
+    /// Validate and write the snapshot, off the authority's lock.
+    pub(super) fn write(&self) -> Result<(), String> {
+        self.state.validate(&self.state.config)?;
+        let bytes = serde_json::to_vec(&self.state).map_err(|error| error.to_string())?;
+        super::store::write_snapshot(&self.path, &bytes)
+    }
+
+    pub(super) fn sequence(&self) -> u64 {
+        self.sequence
+    }
+}
+
+/// Checkpoint `authority` if one is due, the snapshot written off its lock:
+/// a reservation waits only for the state's clone, never its write.
+/// Whether one ran.
+pub(super) fn checkpoint_off_lock(authority: &Mutex<Authority>) -> Result<bool, String> {
+    let pending = authority
+        .lock()
+        .expect("risk authority poisoned")
+        .checkpoint_begin();
+    let Some(pending) = pending else {
+        return Ok(false);
+    };
+    let started = std::time::Instant::now();
+    let written = pending.write();
+    let written_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let mut authority = authority.lock().expect("risk authority poisoned");
+    let finished = authority.checkpoint_finish(pending.sequence(), written);
+    tracing::info!(
+        sequence = pending.sequence(),
+        written_us,
+        ok = finished.is_ok(),
+        "risk checkpoint off the send path"
+    );
+    finished.map(|()| true)
 }
 
 impl GuardedChain {

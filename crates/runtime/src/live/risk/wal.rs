@@ -78,6 +78,16 @@ fn read_bounded(file: &File) -> Result<Vec<u8>, String> {
 /// The events of `bytes` from `checkpoint` on, and the offset its last one
 /// ends at: where zeros, or the file, begin.
 fn scan(bytes: &[u8], checkpoint: u64) -> Result<(Vec<Vec<u8>>, usize), String> {
+    scan_frames(bytes, checkpoint).map(|(records, end, _)| (records, end))
+}
+
+/// A log's events from a checkpoint on, where its last ends, and each
+/// event's sequence with the offset its frame starts at.
+type Scanned = (Vec<Vec<u8>>, usize, Vec<(u64, u64)>);
+
+/// [`scan`], with each event's sequence and the offset its frame starts at.
+fn scan_frames(bytes: &[u8], checkpoint: u64) -> Result<Scanned, String> {
+    let mut starts = Vec::new();
     let mut records = Vec::new();
     let mut offset = 0_usize;
     let mut expected = None;
@@ -89,7 +99,7 @@ fn scan(bytes: &[u8], checkpoint: u64) -> Result<(Vec<Vec<u8>>, usize), String> 
             if expected.is_some_and(|next| next < checkpoint) {
                 return Err("risk event log ends before checkpoint".into());
             }
-            return Ok((records, offset));
+            return Ok((records, offset, starts));
         }
         let header = bytes
             .get(offset..offset + HEADER_BYTES)
@@ -106,6 +116,7 @@ fn scan(bytes: &[u8], checkpoint: u64) -> Result<(Vec<Vec<u8>>, usize), String> 
         if recorded != sequence {
             return Err("risk event sequence mismatch".into());
         }
+        starts.push((sequence, offset as u64));
         offset += HEADER_BYTES;
         let payload = bytes
             .get(offset..offset + size)
@@ -120,7 +131,7 @@ fn scan(bytes: &[u8], checkpoint: u64) -> Result<(Vec<Vec<u8>>, usize), String> 
         offset += size;
     }
     if is_end(offset) {
-        return Ok((records, offset));
+        return Ok((records, offset, starts));
     }
     Err("risk event count exceeded".into())
 }
@@ -132,24 +143,33 @@ pub(super) struct Log {
     path: std::path::PathBuf,
     end: u64,
     capacity: u64,
+    /// Each event's sequence and where its frame starts, oldest first: at
+    /// most `EVENTS_MAX`, as the log holds.
+    starts: Vec<(u64, u64)>,
 }
 
 impl Log {
-    /// Open the log at `path` for appends after its last event. Never
-    /// creates one: a lost log refuses.
-    pub(super) fn open(path: &Path) -> Result<Self, String> {
+    /// Open the log at `path` for appends after its last event, which must
+    /// be the one before `sequence` (the store's next): a log that starts
+    /// past it, or ends before it, refuses. Never creates one: a lost log
+    /// refuses.
+    pub(super) fn open(path: &Path, sequence: u64) -> Result<Self, String> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .open(path)
             .map_err(|error| format!("risk event log: {error}"))?;
         let bytes = read_bounded(&file)?;
-        let (_, end) = scan(&bytes, 0)?;
+        let (_, end, starts) = scan_frames(&bytes, sequence)?;
+        if starts.last().is_some_and(|(last, _)| last + 1 != sequence) {
+            return Err("risk event log disagrees with its sequence".into());
+        }
         Ok(Self {
             file,
             path: path.to_path_buf(),
             end: end as u64,
             capacity: bytes.len() as u64,
+            starts,
         })
     }
 
@@ -182,12 +202,35 @@ impl Log {
             self.capacity = capacity;
         }
         assert!(end <= self.capacity, "an append lands in zeros on disk");
+        if self.starts.len() as u64 >= EVENTS_MAX {
+            return Err("risk event count exceeded".into());
+        }
         self.file
             .write_all_at(&frame, self.end)
             .and_then(|()| self.file.sync_data())
             .map_err(|error| error.to_string())?;
+        self.starts.push((sequence, self.end));
         self.end = end;
         Ok(())
+    }
+
+    /// The frames of every event from `sequence` on, as they are on disk:
+    /// what a log replacing this one after a checkpoint at `sequence`
+    /// keeps. Empty when no event reached it yet.
+    pub(super) fn tail_from(&self, sequence: u64) -> Result<Vec<u8>, String> {
+        let at = self
+            .starts
+            .partition_point(|(recorded, _)| *recorded < sequence);
+        let Some(&(first, offset)) = self.starts.get(at) else {
+            return Ok(Vec::new());
+        };
+        assert_eq!(first, sequence, "events are numbered without gaps");
+        let len = usize::try_from(self.end - offset).map_err(|_| "a bounded tail")?;
+        let mut tail = vec![0_u8; len];
+        self.file
+            .read_exact_at(&mut tail, offset)
+            .map_err(|error| error.to_string())?;
+        Ok(tail)
     }
 
     /// Cut the zeros off after the last event, synced: a runtime before
@@ -229,7 +272,7 @@ mod preallocation_tests {
         let path = log_path("in-place");
         initialize(&path).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().len(), PREALLOCATE_BYTES);
-        let mut log = Log::open(&path).unwrap();
+        let mut log = Log::open(&path, 0).unwrap();
         for sequence in 0..3 {
             log.append(sequence, format!("event {sequence}").as_bytes())
                 .unwrap();
@@ -243,7 +286,8 @@ mod preallocation_tests {
             ]
         );
         // Reopened, the next append goes after the last event.
-        let mut log = Log::open(&path).unwrap();
+        let mut log = Log::open(&path, 3).unwrap();
+        assert!(Log::open(&path, 4).is_err(), "a log short of its sequence");
         log.append(3, b"event 3").unwrap();
         assert_eq!(read(&path, 2).unwrap().len(), 2, "from the checkpoint on");
         // A clean stop cuts the zeros: the log is exactly its events, as a
@@ -258,7 +302,7 @@ mod preallocation_tests {
     fn a_torn_event_amid_the_zeros_still_refuses_recovery() {
         let path = log_path("torn");
         initialize(&path).unwrap();
-        let mut log = Log::open(&path).unwrap();
+        let mut log = Log::open(&path, 0).unwrap();
         log.append(0, b"whole").unwrap();
         // A header written without its payload: the payload reads as zeros.
         let file = OpenOptions::new().write(true).open(&path).unwrap();
@@ -281,7 +325,7 @@ mod preallocation_tests {
     fn an_append_extends_the_zeros_and_refuses_a_replaced_log() {
         let path = log_path("extends");
         initialize(&path).unwrap();
-        let mut log = Log::open(&path).unwrap();
+        let mut log = Log::open(&path, 0).unwrap();
         let payload = vec![1_u8; 100 * 1024];
         for sequence in 0..12 {
             log.append(sequence, &payload).unwrap();

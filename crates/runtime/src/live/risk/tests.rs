@@ -2796,3 +2796,166 @@ fn a_wallets_unresolved_sends_are_counted_from_its_ledger_across_restarts() {
         "rebuilt from the journal, as the records say"
     );
 }
+
+/// Holds until a checkpoint is due: 1,024 events.
+fn due_ledger() -> (Config, Arc<Mutex<Authority>>) {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    {
+        let mut ledger = authority.lock().unwrap();
+        for _ in 0..1_100 {
+            ledger.hold(true).unwrap();
+        }
+        assert!(ledger.store.checkpoint_due() && !ledger.store.checkpoint_overdue());
+    }
+    (config, authority)
+}
+
+#[test]
+fn a_checkpoint_off_the_lock_keeps_the_events_appended_while_it_wrote() {
+    let (config, authority) = due_ledger();
+    let pending = authority.lock().unwrap().checkpoint_begin().expect("due");
+    assert!(
+        authority.lock().unwrap().checkpoint_begin().is_none(),
+        "one at a time"
+    );
+    // Events land while the snapshot is written off the lock.
+    for _ in 0..5 {
+        authority.lock().unwrap().hold(false).unwrap();
+    }
+    pending.write().unwrap();
+    authority
+        .lock()
+        .unwrap()
+        .checkpoint_finish(pending.sequence(), Ok(()))
+        .unwrap();
+    assert_eq!(
+        wal::read(&config.state.with_extension("wal"), pending.sequence())
+            .unwrap()
+            .len(),
+        5,
+        "the new log holds only what the snapshot lacks"
+    );
+    let sequence = authority.lock().unwrap().state.sequence;
+    assert_eq!(sequence, pending.sequence() + 5);
+    drop(authority);
+    let reopened = Authority::open(config).unwrap();
+    let ledger = reopened.lock().unwrap();
+    assert_eq!(ledger.state.sequence, sequence);
+    assert!(
+        !ledger.status().unwrap().portfolio.held,
+        "the last event applied"
+    );
+}
+
+#[test]
+fn a_crash_between_the_snapshot_and_the_new_log_recovers_from_the_old() {
+    let (config, authority) = due_ledger();
+    let pending = authority.lock().unwrap().checkpoint_begin().expect("due");
+    authority.lock().unwrap().hold(false).unwrap();
+    pending.write().unwrap();
+    // The process dies before the log is replaced: the old log still
+    // holds every event, the snapshot those before its sequence.
+    let sequence = authority.lock().unwrap().state.sequence;
+    drop(authority);
+    let reopened = Authority::open(config).unwrap();
+    let ledger = reopened.lock().unwrap();
+    assert_eq!(ledger.state.sequence, sequence);
+    assert!(!ledger.status().unwrap().portfolio.held);
+}
+
+#[test]
+fn a_failed_snapshot_write_fails_the_store_closed() {
+    let (_, authority) = due_ledger();
+    let pending = authority.lock().unwrap().checkpoint_begin().expect("due");
+    let mut ledger = authority.lock().unwrap();
+    assert!(
+        ledger
+            .checkpoint_finish(pending.sequence(), Err("disk full".into()))
+            .is_err()
+    );
+    assert!(
+        ledger.hold(false).is_err(),
+        "no event after a lost snapshot"
+    );
+}
+
+#[test]
+fn an_overdue_log_is_checkpointed_on_the_send_path_unless_one_is_writing() {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let mut ledger = authority.lock().unwrap();
+    for _ in 0..4_200 {
+        ledger.hold(true).unwrap();
+    }
+    assert!(!ledger.store.checkpoint_overdue(), "checkpointed inline");
+    // While a snapshot is being written off the lock, none starts inline.
+    for _ in 0..1_100 {
+        ledger.hold(true).unwrap();
+    }
+    let pending = ledger.checkpoint_begin().expect("due");
+    for _ in 0..4_200 {
+        ledger.hold(true).unwrap();
+    }
+    assert!(
+        ledger.store.checkpoint_overdue(),
+        "left to the one under way"
+    );
+    pending.write().unwrap();
+    ledger
+        .checkpoint_finish(pending.sequence(), Ok(()))
+        .unwrap();
+    // Its new log keeps the 4,200 events it lacks: still overdue, so the
+    // next event checkpoints inline.
+    assert!(ledger.store.checkpoint_overdue());
+    ledger.hold(false).unwrap();
+    assert!(!ledger.store.checkpoint_overdue());
+    let sequence = ledger.state.sequence;
+    drop(ledger);
+    drop(authority);
+    assert_eq!(
+        Authority::open(config)
+            .unwrap()
+            .lock()
+            .unwrap()
+            .state
+            .sequence,
+        sequence
+    );
+}
+
+#[test]
+fn checkpoints_off_the_lock_race_appends_and_recovery_still_agrees() {
+    let config = config();
+    let authority = Authority::open(config.clone()).unwrap();
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let (authority, done) = (authority.clone(), done.clone());
+        std::thread::spawn(move || {
+            for n in 0..6_000_u32 {
+                authority.lock().unwrap().hold(n % 2 == 0).unwrap();
+            }
+            done.store(true, Ordering::Release);
+        })
+    };
+    let mut checkpoints = 0;
+    while !done.load(Ordering::Acquire) {
+        checkpoints += u32::from(super::maintenance::checkpoint_off_lock(&authority).unwrap());
+        std::thread::yield_now();
+    }
+    writer.join().unwrap();
+    assert!(checkpoints > 0, "some ran while events were appended");
+    let (sequence, held) = {
+        let ledger = authority.lock().unwrap();
+        (
+            ledger.state.sequence,
+            ledger.status().unwrap().portfolio.held,
+        )
+    };
+    assert_eq!(sequence, 6_000);
+    drop(authority);
+    let reopened = Authority::open(config).unwrap();
+    let ledger = reopened.lock().unwrap();
+    assert_eq!(ledger.state.sequence, sequence);
+    assert_eq!(ledger.status().unwrap().portfolio.held, held);
+}

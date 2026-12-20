@@ -209,6 +209,18 @@ impl GuardedChain {
                         .pass(&chain.authority, chain.reader.as_ref(), &expiry.reader)
                         .await;
                 }
+                // The snapshot is written on a blocking thread, off the
+                // authority's lock: a send waits only for the state's clone.
+                let authority = chain.authority.clone();
+                let checkpointed = tokio::task::spawn_blocking(move || {
+                    super::maintenance::checkpoint_off_lock(&authority)
+                })
+                .await;
+                if !matches!(checkpointed, Ok(Ok(_))) {
+                    let mut authority = chain.authority.lock().expect("risk authority poisoned");
+                    authority.monitoring.evidence_errors =
+                        authority.monitoring.evidence_errors.saturating_add(1);
+                }
                 let maintenance = chain.retire_settled().await;
                 if maintenance.is_err() {
                     let mut authority = chain.authority.lock().expect("risk authority poisoned");

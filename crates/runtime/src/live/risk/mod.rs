@@ -273,6 +273,9 @@ pub struct Authority {
     /// The last durable event's microseconds, cumulative: encoded, synced
     /// to the log, applied.
     pub(super) persist_us: [u32; 3],
+    /// A checkpoint off the send path is under way (`maintenance.rs`): its
+    /// snapshot is being written outside the lock.
+    pub(super) checkpointing: bool,
 }
 
 impl Authority {
@@ -317,6 +320,7 @@ impl Authority {
             retirement_cursor: 0,
             reserve_us: [0; 3],
             persist_us: [0; 3],
+            checkpointing: false,
             monitoring: mtx_core::risk::FeeRiskMonitoring {
                 started_ms: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -549,7 +553,11 @@ impl Authority {
             return Err("execution revision exhausted".into());
         }
         let started = std::time::Instant::now();
-        let is_checkpoint = self.store.checkpoint_due();
+        // A background task checkpoints off the send path
+        // (`Authority::checkpoint_begin`); only a log it let grow past the
+        // overdue bound is checkpointed here, and never while its snapshot is
+        // being written, which a newer one here would race.
+        let is_checkpoint = self.store.checkpoint_overdue() && !self.checkpointing;
         if is_checkpoint {
             self.checkpoint()?;
         }
