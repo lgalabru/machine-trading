@@ -267,6 +267,9 @@ pub struct Authority {
     receipt_cursor: usize,
     retirement_cursor: usize,
     monitoring: mtx_core::risk::FeeRiskMonitoring,
+    /// The last reservation's microseconds, cumulative: its checks, its
+    /// round-trip run, its journal write and apply. Logged with admission's.
+    pub(super) reserve_us: [u32; 3],
 }
 
 impl Authority {
@@ -309,6 +312,7 @@ impl Authority {
             ended_wallets: Default::default(),
             receipt_cursor: 0,
             retirement_cursor: 0,
+            reserve_us: [0; 3],
             monitoring: mtx_core::risk::FeeRiskMonitoring {
                 started_ms: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -354,6 +358,7 @@ impl Authority {
         tip: u64,
         balance_lamports: u64,
     ) -> Result<(), String> {
+        let started = std::time::Instant::now();
         let fee = fee.checked_add(tip).ok_or("fee and tip overflow")?;
         if self.state.cycles.contains_key(&wallet.to_string()) {
             return Err("inventory wallet requires inventory admission".into());
@@ -385,8 +390,11 @@ impl Authority {
             balance_lamports,
             identity.purpose,
         )?;
+        let checked = started.elapsed();
         let roundtrip = self.next_roundtrip(wallet, super::roundtrip::now_ms()?)?;
-        self.persist(Event::Reserve {
+        let micros = |at: std::time::Duration| u32::try_from(at.as_micros()).unwrap_or(u32::MAX);
+        self.reserve_us = [micros(checked), micros(started.elapsed()), 0];
+        let persisted = self.persist(Event::Reserve {
             atomic: None,
             at_ms: super::roundtrip::now_ms()?,
             inventory: None,
@@ -403,7 +411,9 @@ impl Authority {
             balance_lamports,
             tip_lamports: tip,
             legs: identity.legs,
-        })
+        });
+        self.reserve_us[2] = micros(started.elapsed());
+        persisted
     }
 
     #[cfg(test)]

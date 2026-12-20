@@ -337,8 +337,11 @@ impl GuardedChain {
                 balance,
             )?;
             let us = |at: std::time::Duration| u64::try_from(at.as_micros()).unwrap_or(u64::MAX);
-            // Where an admission's time goes, cumulative from its start.
-            tracing::info!(signature = %signature, validated_us = us(validated),
+            let [checked_us, run_us, persisted_us] = authority.reserve_us;
+            // Where an admission's time goes, cumulative from its start; the
+            // reservation's own parts from its start.
+            tracing::info!(signature = %signature, checked_us, run_us, persisted_us,
+                validated_us = us(validated),
                 snapshotted_us = us(snapshotted), locked_us = us(locked), priced_us = us(priced),
                 reserved_us = us(started.elapsed()), "risk admission parts");
             return Ok(signature);

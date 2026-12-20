@@ -630,6 +630,66 @@ struct Tally {
     passed: [u64; 3],
     /// Of those, from the slot just before in the same leader's window.
     passed_previous: u64,
+    /// How long triggers waited in the ring, by whether the desk was parked.
+    wakes: Wakes,
+}
+
+/// A minute of the desk's wakes: each trigger's time in the ring, apart for
+/// the desk parked (waiting on a wake) or not (spinning, or busy with the
+/// triggers before), and the desk's own work between waking and reading the
+/// ring. At most [`WAKES_MAX`] samples each.
+#[derive(Debug, Default)]
+struct Wakes {
+    parked: Vec<u32>,
+    awake: Vec<u32>,
+    bookkeeping: Vec<u32>,
+}
+
+/// Samples a minute keeps of each: thousands of triggers a minute at the
+/// busiest.
+const WAKES_MAX: usize = 8_192;
+
+impl Wakes {
+    fn record(
+        &mut self,
+        is_parked: bool,
+        bookkeeping: Duration,
+        in_ring: impl Iterator<Item = Duration>,
+    ) {
+        let micros = |at: Duration| u32::try_from(at.as_micros()).unwrap_or(u32::MAX);
+        if self.bookkeeping.len() < WAKES_MAX {
+            self.bookkeeping.push(micros(bookkeeping));
+        }
+        let samples = if is_parked {
+            &mut self.parked
+        } else {
+            &mut self.awake
+        };
+        for wait in in_ring {
+            if samples.len() == WAKES_MAX {
+                break;
+            }
+            samples.push(micros(wait));
+        }
+    }
+
+    /// `n p50/p90/p99` of each, for the minute's line.
+    fn summary(&mut self) -> String {
+        let of = |samples: &mut Vec<u32>| {
+            if samples.is_empty() {
+                return "none".to_string();
+            }
+            samples.sort_unstable();
+            let at = |q: usize| samples[(samples.len() - 1) * q / 100];
+            format!("{} {}/{}/{}", samples.len(), at(50), at(90), at(99))
+        };
+        format!(
+            "parked {} | awake {} | bookkeeping {}",
+            of(&mut self.parked),
+            of(&mut self.awake),
+            of(&mut self.bookkeeping)
+        )
+    }
 }
 
 /// Distinct unmodelled instructions a minute's tally counts: a venue has a
@@ -838,6 +898,9 @@ async fn react(
     let mut pushed = config.watch.deshreds.subscribe();
     let mut handled = Handled::default();
     loop {
+        // Whether the next trigger found the desk parked rather than
+        // spinning or busy: its wake is counted apart.
+        let mut is_parked = false;
         if let Some(stop) = &stop {
             if stop.load(std::sync::atomic::Ordering::Acquire) {
                 return;
@@ -848,8 +911,10 @@ async fn react(
             while !pushed.has_changed().unwrap_or(true) && spun.elapsed() < SPIN {
                 std::hint::spin_loop();
             }
+            is_parked = !pushed.has_changed().unwrap_or(true);
         }
         let arrived = tokio::time::timeout(ARRIVAL_WAIT, pushed.changed()).await;
+        let woke_at = Instant::now();
         if matches!(arrived, Ok(Err(_))) {
             return;
         }
@@ -871,6 +936,7 @@ async fn react(
                 passed_validator = tally.passed[Source::Validator as usize],
                 passed_replay = tally.passed[Source::Replay as usize],
                 passed_previous = tally.passed_previous,
+                wakes_us_n_p50_p90_p99 = %tally.wakes.summary(),
                 compute_venues = config.compute.sizes().0, compute_awaited = config.compute.sizes().1,
                 "reactive desk minute");
             super::timing::of(&config.name).candidates(mtx_core::control::CandidateCounts {
@@ -910,6 +976,13 @@ async fn react(
         let (read, next) = config.watch.deshreds.since(cursor);
         cursor = Some(next);
         let seen_at = Instant::now();
+        tally.wakes.record(
+            is_parked,
+            seen_at.saturating_duration_since(woke_at),
+            read.received
+                .iter()
+                .map(|received| seen_at.saturating_duration_since(*received)),
+        );
         assert_eq!(
             read.received.len(),
             read.transactions.len(),
