@@ -809,7 +809,15 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    with that pool's program, or indexing keys the host didn't resolve (an
    address lookup table with `deshred.lookup_tables` off, on the
    validator's path; the shred reader resolves its own), refuses the
-   trigger.
+   trigger, and the desk's minute line counts it by program and
+   instruction discriminator. An instruction known not to move what a quote
+   reads is ignored like a harmless program
+   (`pending::amm::is_price_neutral`): a Whirlpool's fee and reward
+   collections, their growth's settlement, and resetting an empty
+   position's range. Repositioning a position's liquidity
+   (`reposition_liquidity_v2`), whose new liquidity depends on the
+   position's own account, and PumpSwap's `sweep_creator_fee`, which moves
+   the quote vault its curve reads, stay refused.
    `refuse` refuses every unmodelled leg; `ignore_all`, for experiments,
    ignores them all.
 
@@ -944,7 +952,15 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    its fee as for any round trip, and the leader-aware sender takes it to
    the leaders now producing. Bounds: `candidates_per_slot_max`,
    `sends_per_minute_max`, and the wallet lease, one unresolved transaction
-   at a time.
+   at a time. A trigger from a slot before the newest the desk took one
+   from is turned away apart from the cap (`Candidacy::Passed`, counted by
+   source in the minute line and the status's `candidates`). That includes
+   one from the slot just before in the same leader's window, whose pools
+   might still be as it left them: measured on a mainnet node on
+   2026-12-20, none of 900 such triggers decided (of 2,055 in 15 minutes,
+   87% of all passed triggers from the shred reader) had a cycle that paid,
+   so the desk keeps turning them away, deciding up to 60 a minute only to
+   keep measuring.
 4. **Evidence.** Each cycle sent or refused by the bounds logs a
    `reactive cycle` event: trigger signature and slot, token, both pools,
    amounts, bid, how it was delivered (`delivery`: bundle, Harmonic bundle,
@@ -1196,9 +1212,11 @@ caught up, watched accounts only, nothing written past the processed slot),
 and raises the freshness floor as a read does. The wallet's settlement
 and token accounts come from the cache at once too
 (`CachedReads::account_now`). What the cache can't answer (an account
-nobody read yet, a feed behind, the processed slot moving between rounds,
-a Meteora DAMM v2 pool, which assembles only from an owner-validated
-snapshot) falls back to the usual reads. The assembly says why
+nobody read yet, a feed behind, the processed slot moving between rounds)
+falls back to the usual reads. A Meteora DAMM v2 pool, which assembles
+only from an owner-validated snapshot, assembles from the cache as the
+pool desk's does (`amm::assemble_meteora`): its accounts' owners checked
+and none written past the clock's slot. The assembly says why
 (`cached_reads::Miss`: a `ReadMiss` reason and the `AccountRole` of the
 account that missed, each venue's needed accounts tagged with theirs,
 `amm::Needed`); the timeline says which served the trigger (`hot_read`,

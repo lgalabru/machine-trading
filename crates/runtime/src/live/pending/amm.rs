@@ -50,15 +50,19 @@ const DECREASE_LIQUIDITY_V2: [u8; 8] = [0x3a, 0x7f, 0xbc, 0x3e, 0x4f, 0x52, 0xc4
 /// Whirlpool instructions that name a pool but can't move what a quote
 /// reads (its price, liquidity and tick arrays): collecting a position's
 /// fees or rewards, and settling their growth, which only moves tokens out
-/// of the vaults and updates the position's and ticks' fee accounting.
+/// of the vaults and updates the position's and ticks' fee accounting; and
+/// resetting an empty position's range, which takes the pool read-only and
+/// refuses a position holding liquidity (`ClosePositionNotEmpty`).
 /// `sha256("global:<name>")[..8]` of `collect_fees`, `collect_fees_v2`,
-/// `collect_reward`, `collect_reward_v2` and `update_fees_and_rewards`.
-const WHIRLPOOL_PRICE_NEUTRAL: [[u8; 8]; 5] = [
+/// `collect_reward`, `collect_reward_v2`, `update_fees_and_rewards` and
+/// `reset_position_range`.
+const WHIRLPOOL_PRICE_NEUTRAL: [[u8; 8]; 6] = [
     [0xa4, 0x98, 0xcf, 0x63, 0x1e, 0xba, 0x13, 0xb6],
     [0xcf, 0x75, 0x5f, 0xbf, 0xe5, 0xb4, 0xe2, 0x0f],
     [0x46, 0x05, 0x84, 0x57, 0x56, 0xeb, 0xb1, 0x22],
     [0xb1, 0x6b, 0x25, 0xb4, 0xa0, 0x13, 0x31, 0xd1],
     [0x9a, 0xe6, 0xfa, 0x0d, 0xec, 0xd1, 0x4b, 0xdf],
+    [0xa4, 0x7b, 0xb4, 0x8d, 0xc2, 0x64, 0xa0, 0xaf],
 ];
 
 /// Whether an instruction of `program` with `data` can't move what a
