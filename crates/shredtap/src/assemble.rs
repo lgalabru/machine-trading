@@ -72,12 +72,16 @@ impl Assembler {
         assert!(self.slots.len() <= SLOTS_MAX, "slots are bounded");
         let slot = self.slots.get_mut(&shred.slot).expect("inserted above");
         slot.first_ns = slot.first_ns.min(arrived_ns);
-        // A duplicate keeps its first arrival.
-        slot.shreds
-            .entry(shred.index)
-            .or_insert_with(|| (arrived_ns, data.to_vec(), shred.completes_set));
+        // A duplicate keeps its first arrival, and completes nothing.
+        if slot.shreds.contains_key(&shred.index) {
+            return Vec::new();
+        }
+        slot.shreds.insert(
+            shred.index,
+            (arrived_ns, data.to_vec(), shred.completes_set),
+        );
         let mut decoded = Vec::new();
-        for (start, end) in complete_sets(slot) {
+        for (start, end) in completed_by(slot, shred.index) {
             slot.emitted.insert(end);
             self.sets_complete += 1;
             match read_set(shred.slot, slot, start, end) {
@@ -93,55 +97,93 @@ impl Assembler {
 }
 
 impl Assembler {
-    /// The data of `index` and its neighbours that have arrived, joined
-    /// into `out` (cleared first, its allocation reused): up to `around`
-    /// shreds each side, stopping at the first gap. A transaction crossing
-    /// a shred boundary is readable from it as soon as the shreds it spans
-    /// are in, before its batch completes. `false`, `out` empty, when
-    /// `index` itself isn't in.
-    pub fn window_into(&self, slot: u64, index: u32, around: u32, out: &mut Vec<u8>) -> bool {
+    /// The data of the shreds from `first` through `last` and up to
+    /// `around` more each side, as far as they have arrived without a gap,
+    /// joined into `out` (cleared first, its allocation reused). A
+    /// transaction crossing a shred boundary is readable from it as soon as
+    /// the shreds it spans are in, before its batch completes. Returns the
+    /// last index joined, short of `last` at a gap; `None`, `out` empty,
+    /// when `first` itself isn't in.
+    pub fn span_into(
+        &self,
+        slot: u64,
+        first: u32,
+        last: u32,
+        around: u32,
+        out: &mut Vec<u8>,
+    ) -> Option<u32> {
+        assert!(first <= last, "a span runs forward");
         out.clear();
-        let Some(slot) = self.slots.get(&slot) else {
-            return false;
-        };
-        if !slot.shreds.contains_key(&index) {
-            return false;
+        let slot = self.slots.get(&slot)?;
+        slot.shreds.get(&first)?;
+        let mut from = first;
+        while from > first.saturating_sub(around) && slot.shreds.contains_key(&(from - 1)) {
+            from -= 1;
         }
-        let mut first = index;
-        while first > index.saturating_sub(around) && slot.shreds.contains_key(&(first - 1)) {
-            first -= 1;
+        let mut through = first;
+        while through < last.saturating_add(around) && slot.shreds.contains_key(&(through + 1)) {
+            through += 1;
         }
-        let mut last = index;
-        while last < index.saturating_add(around) && slot.shreds.contains_key(&(last + 1)) {
-            last += 1;
-        }
-        assert!(last - first <= 2 * around, "a window is bounded");
-        for i in first..=last {
+        assert!(
+            through - from <= last - first + 2 * around,
+            "a span is bounded"
+        );
+        for i in from..=through {
             out.extend_from_slice(&slot.shreds[&i].1);
         }
-        true
+        Some(through)
     }
 }
 
-/// The sets of `slot` whose shreds have all arrived and weren't handed out.
-fn complete_sets(slot: &Slot) -> Vec<(u32, u32)> {
-    let mut sets = Vec::new();
-    let mut start = Some(0u32);
-    let mut expected = 0u32;
-    for (&index, &(_, _, completes)) in &slot.shreds {
-        if index != expected {
-            // A gap: the next set starts after a later complete shred.
-            start = None;
-        }
-        expected = index + 1;
-        if completes {
-            if let Some(start) = start.filter(|_| !slot.emitted.contains(&index)) {
-                sets.push((start, index));
-            }
-            start = Some(index + 1);
+/// The sets of `slot` the arrival of `index` completed, not handed out
+/// yet: the one holding it, and the one after it when it ends a set (that
+/// set's start was unknown until it came). Only those can change, so this
+/// reads the shreds of two sets, not the slot's.
+fn completed_by(slot: &Slot, index: u32) -> Vec<(u32, u32)> {
+    let ends_set = slot
+        .shreds
+        .get(&index)
+        .is_some_and(|(_, _, completes)| *completes);
+    let mut sets = Vec::with_capacity(2);
+    for member in [
+        Some(index),
+        ends_set.then(|| index.checked_add(1)).flatten(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some((start, end)) = set_holding(slot, member)
+            && !slot.emitted.contains(&end)
+        {
+            sets.push((start, end));
         }
     }
     sets
+}
+
+/// The whole set holding `index`, if all its shreds have arrived: from
+/// after the previous set's end (or the slot's first shred) to the next
+/// shred that ends a set. Each step reads an arrived shred, so it takes at
+/// most the slot's shreds.
+fn set_holding(slot: &Slot, index: u32) -> Option<(u32, u32)> {
+    let mut start = index;
+    while start > 0 {
+        let (_, _, ends_previous) = slot.shreds.get(&(start - 1))?;
+        if *ends_previous {
+            break;
+        }
+        start -= 1;
+    }
+    let mut end = index;
+    loop {
+        let (_, _, completes) = slot.shreds.get(&end)?;
+        if *completes {
+            break;
+        }
+        end = end.checked_add(1)?;
+    }
+    assert!(start <= index && index <= end, "the set holds its member");
+    Some((start, end))
 }
 
 fn read_set(slot_number: u64, slot: &Slot, start: u32, end: u32) -> Option<Vec<Decoded>> {
@@ -219,6 +261,81 @@ mod tests {
         );
         // A duplicate completes nothing again.
         assert!(push(&mut assembler, &synthetic(9, 0, false, a), 400).is_empty());
+    }
+
+    /// Every complete set not handed out, reading the whole slot: what the
+    /// assembler did before it read only the sets an arrival can change.
+    fn complete_sets(slot: &Slot) -> Vec<(u32, u32)> {
+        let mut sets = Vec::new();
+        let mut start = Some(0u32);
+        let mut expected = 0u32;
+        for (&index, &(_, _, completes)) in &slot.shreds {
+            if index != expected {
+                start = None;
+            }
+            expected = index + 1;
+            if completes {
+                if let Some(start) = start.filter(|_| !slot.emitted.contains(&index)) {
+                    sets.push((start, index));
+                }
+                start = Some(index + 1);
+            }
+        }
+        sets
+    }
+
+    #[test]
+    fn an_arrival_completes_what_reading_the_whole_slot_would() {
+        // A fixed-seed generator: shuffled arrivals over random set ends.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..200 {
+            let count = 1 + (next() % 64) as u32;
+            let ends: Vec<bool> = (0..count)
+                .map(|i| i + 1 == count || next() % 5 == 0)
+                .collect();
+            let mut order: Vec<u32> = (0..count).collect();
+            for i in (1..order.len()).rev() {
+                order.swap(i, (next() % (i as u64 + 1)) as usize);
+            }
+            // Some shreds never come.
+            order.retain(|_| next() % 10 != 0);
+            let mut slot = Slot::default();
+            for index in order {
+                slot.shreds
+                    .insert(index, (0, Vec::new(), ends[index as usize]));
+                let mut expected = complete_sets(&slot);
+                let mut got = completed_by(&slot, index);
+                expected.sort_unstable();
+                got.sort_unstable();
+                assert_eq!(got, expected, "after {index} of {count}");
+                slot.emitted.extend(got.iter().map(|(_, end)| *end));
+            }
+        }
+    }
+
+    #[test]
+    fn a_span_joins_its_run_and_its_neighbours_up_to_a_gap() {
+        let mut assembler = Assembler::default();
+        for index in (0..10u32).filter(|index| *index != 6) {
+            push(&mut assembler, &synthetic(9, index, false, &[index as u8; 3]), 1);
+        }
+        let mut out = vec![0xEE; 7];
+        // 2 through 4, one more each side: 1 through 5.
+        assert_eq!(assembler.span_into(9, 2, 4, 1, &mut out), Some(5));
+        assert_eq!(out, [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5]);
+        // The gap at 6 ends a span short of its last, and starts none.
+        assert_eq!(assembler.span_into(9, 5, 9, 4, &mut out), Some(5));
+        assert_eq!(assembler.span_into(9, 7, 9, 1, &mut out), Some(9));
+        assert_eq!(out.first(), Some(&7), "nothing before the gap");
+        assert_eq!(assembler.span_into(9, 6, 9, 1, &mut out), None);
+        assert!(out.is_empty());
+        assert_eq!(assembler.span_into(8, 0, 0, 1, &mut out), None, "no such slot");
     }
 
     #[test]

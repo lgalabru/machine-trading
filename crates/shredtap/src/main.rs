@@ -257,10 +257,14 @@ impl<W: Write> Analysis<W> {
             self.data_shreds += 1;
             let data = &packet[parsed.data_start..parsed.data_end];
             let decoded_now = self.assembler.push(parsed, data, arrived_ns);
-            if self
-                .assembler
-                .window_into(parsed.slot, parsed.index, WINDOW_SHREDS, &mut window)
-            {
+            let span = self.assembler.span_into(
+                parsed.slot,
+                parsed.index,
+                parsed.index,
+                WINDOW_SHREDS,
+                &mut window,
+            );
+            if span.is_some() {
                 self.find_early(&window, parsed.slot, arrived_ns)?;
             }
             for decoded in decoded_now {
@@ -858,81 +862,40 @@ impl Tap {
         let sent_before = self.counts.early + self.counts.batch;
         self.counts.packets += 1;
         let mut clock = PartClock::default();
+        let stamps = (arrived_ns, taken_ns);
         let rebuilt = clock.time(Part::Recovery, || self.recovery.push(payload));
-        let as_came = shred::parse(payload).is_ok().then_some(payload);
-        let packets = as_came
-            .into_iter()
-            .map(|packet| (packet, false))
-            .chain(rebuilt.iter().map(|packet| (packet.as_slice(), true)));
-        for (packet, is_rebuilt) in packets {
+        if let Ok(parsed) = shred::parse(payload) {
+            let decoded = clock.time(Part::Assemble, || {
+                let data = &payload[parsed.data_start..parsed.data_end];
+                self.assembler.push(parsed, data, arrived_ns)
+            });
+            self.send_early(parsed.slot, &[parsed.index], false, stamps, &mut clock);
+            self.send_decoded(decoded, false, stamps, &mut clock);
+        }
+        // Rebuilt shreds are one batch's: all assembled first, then searched
+        // in one window over each run they make, not one window each.
+        let mut indexes = Vec::with_capacity(rebuilt.len());
+        let mut decoded = Vec::new();
+        let mut slot = None;
+        for packet in &rebuilt {
             let Ok(parsed) = shred::parse(packet) else {
                 continue;
             };
-            let data = &packet[parsed.data_start..parsed.data_end];
-            let decoded = clock.time(Part::Assemble, || {
+            assert!(
+                slot.is_none_or(|slot| slot == parsed.slot),
+                "a batch is one slot's"
+            );
+            slot = Some(parsed.slot);
+            indexes.push(parsed.index);
+            decoded.extend(clock.time(Part::Assemble, || {
+                let data = &packet[parsed.data_start..parsed.data_end];
                 self.assembler.push(parsed, data, arrived_ns)
-            });
-            // Taken while the window is read, so `send` can borrow the tap.
-            let mut window = std::mem::take(&mut self.window);
-            let located = clock.time(Part::Scan, || {
-                let joined = self.assembler.window_into(
-                    parsed.slot,
-                    parsed.index,
-                    WINDOW_SHREDS,
-                    &mut window,
-                );
-                if !joined {
-                    return Vec::new();
-                }
-                self.keys
-                    .hits(&window)
-                    .into_iter()
-                    .flat_map(|hit| scan::locate(&window, hit))
-                    .filter(|transaction| !self.seen.contains(&transaction.signature))
-                    .collect()
-            });
-            for transaction in located {
-                // A copy found twice in one window goes once.
-                if self.seen.contains(&transaction.signature) {
-                    continue;
-                }
-                let signed = scan::message_at(&window, 0, &transaction);
-                let sent = clock.time(Part::Send, || {
-                    self.send(parsed.slot, &transaction, signed, (arrived_ns, taken_ns))
-                });
-                if sent {
-                    self.counts.early += 1;
-                    self.reader[Found::of(is_rebuilt, true) as usize]
-                        .record(now_ns().saturating_sub(taken_ns));
-                }
-            }
-            self.window = window;
-            for found in decoded {
-                let watched = found
-                    .transaction
-                    .keys
-                    .iter()
-                    .any(|k| self.programs.contains(k));
-                if !watched || self.seen.contains(&found.transaction.signature) {
-                    continue;
-                }
-                // Readable once the last of its shreds arrived.
-                let arrived = if found.readable_ns > 0 {
-                    found.readable_ns
-                } else {
-                    arrived_ns
-                };
-                let signed =
-                    scan::message_at(&found.raw, found.transaction.start, &found.transaction);
-                let sent = clock.time(Part::Send, || {
-                    self.send(found.slot, &found.transaction, signed, (arrived, taken_ns))
-                });
-                if sent {
-                    self.counts.batch += 1;
-                    self.reader[Found::of(is_rebuilt, false) as usize]
-                        .record(now_ns().saturating_sub(taken_ns));
-                }
-            }
+            }));
+        }
+        if let Some(slot) = slot {
+            indexes.sort_unstable();
+            self.send_early(slot, &indexes, true, stamps, &mut clock);
+            self.send_decoded(decoded, true, stamps, &mut clock);
         }
         let sent = self.counts.early + self.counts.batch - sent_before;
         if sent > 0 {
@@ -941,6 +904,96 @@ impl Tap {
             }
         }
         sent
+    }
+
+    /// Search the shreds around `indexes` (ascending, one slot's) for
+    /// watched transactions and send each new one: one window over each run
+    /// of shreds they make.
+    fn send_early(
+        &mut self,
+        slot: u64,
+        indexes: &[u32],
+        is_rebuilt: bool,
+        (arrived_ns, taken_ns): (u64, u64),
+        clock: &mut PartClock,
+    ) {
+        assert!(indexes.is_sorted(), "runs are found in order");
+        let Some(&last) = indexes.last() else {
+            return;
+        };
+        // Taken while the window is read, so `send` can borrow the tap.
+        let mut window = std::mem::take(&mut self.window);
+        let mut joined_through = None;
+        for &index in indexes {
+            if joined_through.is_some_and(|through| index <= through) {
+                continue;
+            }
+            let located = clock.time(Part::Scan, || {
+                let span =
+                    self.assembler
+                        .span_into(slot, index, last, WINDOW_SHREDS, &mut window)?;
+                joined_through = Some(span);
+                let located: Vec<_> = self
+                    .keys
+                    .hits(&window)
+                    .into_iter()
+                    .flat_map(|hit| scan::locate(&window, hit))
+                    .filter(|transaction| !self.seen.contains(&transaction.signature))
+                    .collect();
+                Some(located)
+            });
+            for transaction in located.into_iter().flatten() {
+                // A copy found twice in one window goes once.
+                if self.seen.contains(&transaction.signature) {
+                    continue;
+                }
+                let signed = scan::message_at(&window, 0, &transaction);
+                let sent = clock.time(Part::Send, || {
+                    self.send(slot, &transaction, signed, (arrived_ns, taken_ns))
+                });
+                if sent {
+                    self.counts.early += 1;
+                    self.reader[Found::of(is_rebuilt, true) as usize]
+                        .record(now_ns().saturating_sub(taken_ns));
+                }
+            }
+        }
+        self.window = window;
+    }
+
+    /// Send each new watched transaction of the data sets just completed.
+    fn send_decoded(
+        &mut self,
+        decoded: Vec<mtx_shredtap::assemble::Decoded>,
+        is_rebuilt: bool,
+        (arrived_ns, taken_ns): (u64, u64),
+        clock: &mut PartClock,
+    ) {
+        for found in decoded {
+            let watched = found
+                .transaction
+                .keys
+                .iter()
+                .any(|k| self.programs.contains(k));
+            if !watched || self.seen.contains(&found.transaction.signature) {
+                continue;
+            }
+            // Readable once the last of its shreds arrived.
+            let arrived = if found.readable_ns > 0 {
+                found.readable_ns
+            } else {
+                arrived_ns
+            };
+            let signed = scan::message_at(&found.raw, found.transaction.start, &found.transaction);
+            let sent = clock.time(Part::Send, || {
+                self.send(found.slot, &found.transaction, signed, (arrived, taken_ns))
+            });
+            if sent {
+                self.counts.batch += 1;
+                self.reader[Found::of(is_rebuilt, false) as usize]
+                    .record(now_ns().saturating_sub(taken_ns));
+            }
+        }
     }
 
     /// Sends `transaction` to the runtime as a candidate, its lookup tables
