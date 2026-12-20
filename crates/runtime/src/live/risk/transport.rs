@@ -568,13 +568,19 @@ impl ChainClient for GuardedChain {
             ));
         }
         let started = std::time::Instant::now();
-        let expected = self
+        let admitted = self
             .admit(
                 transaction,
                 context.and_then(|value| value.fee_lamports_max),
             )
-            .await
-            .map_err(|error| ChainError::NotSubmitted(error.to_string()))?;
+            .await;
+        // Timed refused too: a send the budget refuses spends this much of
+        // the hot path before it learns so.
+        let admission_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let expected = admitted.map_err(|error| {
+            tracing::info!(admission_us, "risk admission refusal timing");
+            ChainError::NotSubmitted(error.to_string())
+        })?;
         tracing::info!(signature = %expected,
             admission_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
             "risk admission timing");

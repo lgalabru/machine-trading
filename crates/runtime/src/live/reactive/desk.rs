@@ -946,6 +946,8 @@ async fn react(
                 hot: None,
                 miss: None,
                 quotes: None,
+                spans: [0; Span::COUNT],
+                span_from: None,
                 sent: None,
             };
             let decision = decide(
@@ -1064,7 +1066,69 @@ impl Source {
     }
 }
 
+/// The parts of a decision past its search, timed one after the other:
+/// each ends where the next begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Span {
+    /// The floor and the bid, from the search's end.
+    Floor,
+    /// The tip market: rival bids and the compute limit.
+    TipMarket,
+    /// The delivery route and its tip.
+    Route,
+    /// The exact plan of the chosen size.
+    Plan,
+    /// The policy's bounds.
+    Check,
+    /// Admission's per-minute bound and the send's start.
+    Act,
+    /// The instructions and the plan, its size checked.
+    Transaction,
+    /// The risk book's legs, after the verdict.
+    Legs,
+}
+
+impl Span {
+    const COUNT: usize = 8;
+    const ALL: [Span; Span::COUNT] = [
+        Span::Floor,
+        Span::TipMarket,
+        Span::Route,
+        Span::Plan,
+        Span::Check,
+        Span::Act,
+        Span::Transaction,
+        Span::Legs,
+    ];
+}
+
 impl Timeline {
+    /// End `span` now: it began where the last ended, or at the search's
+    /// end, or after the verdict for the legs.
+    fn span(&mut self, span: Span) {
+        let now = Instant::now();
+        let from = match span {
+            Span::Floor => self.searched,
+            Span::Legs => self.verdict,
+            _ => self.span_from,
+        };
+        if let Some(from) = from {
+            let micros = now.saturating_duration_since(from).as_micros();
+            self.spans[span as usize] = u32::try_from(micros).unwrap_or(u32::MAX);
+        }
+        self.span_from = Some(now);
+    }
+
+    /// The spans reached, by name, for the timeline's log.
+    fn spans_us(&self) -> String {
+        Span::ALL
+            .iter()
+            .filter(|span| self.spans[**span as usize] > 0)
+            .map(|span| format!("{span:?} {}", self.spans[*span as usize]))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// Its points for [`super::timing`]: the stamps from before the ring on
     /// the runtime's clock, then the desk's own.
     fn points(&self) -> super::timing::Points {
@@ -1120,6 +1184,10 @@ struct Timeline {
     )>,
     /// Quotes its route search took (`None` before the search).
     quotes: Option<u64>,
+    /// Microseconds each [`Span`] of the build took, and when the last
+    /// one ended.
+    spans: [u32; Span::COUNT],
+    span_from: Option<Instant>,
     /// The send returned.
     sent: Option<Instant>,
 }
@@ -1475,6 +1543,8 @@ async fn scan(
                 hot: None,
                 miss: None,
                 quotes: None,
+                spans: [0; Span::COUNT],
+                span_from: None,
                 sent: None,
             };
             let decision = decide(
@@ -1751,7 +1821,9 @@ async fn decide(
             config.policy.cost_atoms_max
         ));
     }
+    timeline.span(Span::Floor);
     let market = tip_market(config, &pools, &found, bank_slot);
+    timeline.span(Span::TipMarket);
     let (route, inclusion) = route(
         config.bundles.as_ref(),
         config.policy.profit_atoms_min,
@@ -1763,7 +1835,9 @@ async fn decide(
     // so a cycle that can't pay it reverts, and a bundle reverting pays nothing.
     let tip_units = route.tip().map_or(0, |tip| tip.settlement_units);
     let kept = cost + config.policy.profit_atoms_min + tip_units;
+    timeline.span(Span::Route);
     let planned = plan(config.settlement, &pools, &states, found, kept, budget);
+    timeline.span(Span::Plan);
     assert!(
         planned.input_max + kept <= planned.return_min,
         "the floor is kept above the most paid"
@@ -1782,6 +1856,7 @@ async fn decide(
         quoted_ms,
         super::super::roundtrip::now_ms()?,
     )?;
+    timeline.span(Span::Check);
     Ok(Decision {
         swaps: planned.swaps,
         shape: planned.shape,
@@ -2274,7 +2349,7 @@ async fn act(
         received_us = after(Some(timeline.received)), woke_us = after(Some(timeline.woke)),
         read_us = after(timeline.read), searched_us = after(timeline.searched),
         built_us = after(timeline.built), verdict_us = after(timeline.verdict), sent_us = after(timeline.sent),
-        hot_read = timeline.hot, read_miss = ?timeline.miss, search_quotes = timeline.quotes,
+        hot_read = timeline.hot, read_miss = ?timeline.miss, spans_us = %timeline.spans_us(), search_quotes = timeline.quotes,
         window_end_us = after(Some(window_end)), slot_completed = clock.and_then(|c| c.completed).is_some(),
         tip_slot, outcome = %if matches!(acted, Acted::Sent) { "sent" } else { "not sent" },
         "reactive timeline");
@@ -2331,6 +2406,7 @@ async fn send(
     decision: &Decision,
     timeline: &mut Timeline,
 ) -> Result<String, String> {
+    timeline.span(Span::Act);
     let blockhash = config
         .bundles
         .as_ref()
@@ -2356,12 +2432,14 @@ async fn send(
             config.compute.as_ref(),
         ),
     )?;
+    timeline.span(Span::Transaction);
     timeline.built = Some(Instant::now());
     if let Some(trigger) = awaiting {
         verdict(&config.watch.deshreds, trigger, config.core.is_some()).await?;
     }
     timeline.verdict = Some(Instant::now());
     stage_legs(config, decision, &plan)?;
+    timeline.span(Span::Legs);
     let signature = crate::venue::send_plan_stamped(
         config.sends.as_ref(),
         &config.keypair,
@@ -3779,6 +3857,104 @@ mod tests {
             samples.push(started.elapsed());
         }
         report("associated token address", samples);
+    }
+
+    /// What building, signing and handing over a decided cycle costs, the
+    /// way the live desk does it: a lookup table of 256 addresses holding
+    /// the route's, the plan's simulation skipped, a priority bid capped.
+    #[tokio::test]
+    #[ignore = "a benchmark: run it in release"]
+    async fn send_path_costs() {
+        const RUNS: usize = 2_000;
+        fn report(label: &str, mut samples: Vec<Duration>) {
+            samples.sort_unstable();
+            let at = |q: usize| samples[(samples.len() - 1) * q / 100].as_nanos();
+            eprintln!(
+                "SENDPATH {label:<24} p50 {:>8} ns  p90 {:>8} ns",
+                at(50),
+                at(90)
+            );
+        }
+        let (pools, states, wsol, token) = triangle().await;
+        let budget = 100_000_000;
+        let found = search_routes(wsol, &token, &pools, &states, 1, 1, 1, budget).expect("a cycle");
+        let planned = plan(wsol, &pools, &states, found, 10_000, budget);
+        let decision = Decision {
+            swaps: planned.swaps,
+            shape: planned.shape,
+            input_atoms: planned.input_atoms,
+            intermediate_atoms: planned.intermediate_atoms,
+            return_atoms: planned.return_atoms,
+            bid_lamports: 1_000,
+            input_max: planned.input_max,
+            return_min: planned.return_min,
+            available: 1_000_000_000,
+            token_account_exists: true,
+            transfer_fee: false,
+            token: pools[0].base.clone(),
+            bank_slot: 0,
+            applied: false,
+            ahead_applied: 0,
+            route: crate::live::bundle::Decision::Plain,
+            inclusion: None,
+        };
+        let keypair = Keypair::new();
+        let mock = Arc::new(mtx_kit::chain::mock::MockChainClient::new());
+        let chain: Arc<dyn ChainClient> = mock.clone();
+        let compute = super::super::compute::CycleCompute::new(0);
+        let mut addresses: Vec<Pubkey> = (0..240).map(|_| Pubkey::new_unique()).collect();
+        let route = transaction(
+            &decision,
+            &keypair,
+            chain.clone(),
+            Default::default(),
+            Vec::new(),
+            Duration::from_secs(1),
+            (mtx_core::reactive::BPS, &compute),
+        )
+        .expect("a transaction");
+        for instruction in &route.instructions {
+            addresses.extend(instruction.accounts.iter().map(|meta| meta.pubkey));
+        }
+        addresses.sort_unstable();
+        addresses.dedup();
+        addresses.truncate(256);
+        let tables = vec![mtx_kit::chain::AddressLookupTableAccount {
+            key: Pubkey::new_unique(),
+            addresses,
+        }];
+        let build = || {
+            transaction(
+                &decision,
+                &keypair,
+                chain.clone(),
+                Default::default(),
+                tables.clone(),
+                Duration::from_secs(1),
+                (mtx_core::reactive::BPS, &compute),
+            )
+            .expect("a transaction")
+        };
+        let mut samples = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let started = Instant::now();
+            std::hint::black_box(build());
+            samples.push(started.elapsed());
+        }
+        report("build", samples);
+        let built = build();
+        let mut signing = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let started = Instant::now();
+            let mut signed = None;
+            // The mock refuses a send with a quote's expiry: signed before.
+            let refused =
+                crate::venue::send_plan_stamped(&*chain, &keypair, &built, &mut signed).await;
+            assert!(refused.is_err(), "the mock transport refuses it");
+            signing.push(signed.expect("signed") - started);
+        }
+        report("blockhash to signed", signing);
+        assert!(mock.sent().is_empty());
     }
 
     #[tokio::test]
