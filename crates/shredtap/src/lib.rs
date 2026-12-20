@@ -7,12 +7,15 @@
 //! reassembles data sets, and tells, for each transaction, when the shreds
 //! holding it had all arrived: the earliest a reader could decode it.
 //!
-//! Shreds are parsed, not verified: a capture for measurement, or a trigger
+//! Shreds are parsed, not verified (a transaction's own signature is,
+//! [`verify`]): a capture for measurement, or a trigger
 //! source whose output the runtime treats as a prediction, never as state.
 
 pub mod assemble;
 pub mod lookup;
+pub mod pin;
 pub mod recover;
 pub mod scan;
 pub mod shred;
+pub mod verify;
 pub mod wire;

@@ -357,6 +357,9 @@ impl PoolReads {
             .transactions
             .into_iter()
             .filter(|transaction| transaction.slot >= slot)
+            // A candidate is acted on once its verified copy follows
+            // (`live::deshred`); a forged one never is.
+            .filter(|transaction| transaction.is_verified())
             .collect();
         if ahead.is_empty() {
             return None;

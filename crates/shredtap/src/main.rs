@@ -6,11 +6,15 @@
 //! mtx-shredtap dump    --interface I --port P --seconds S --out SHREDS.bin
 //! mtx-shredtap replay  --input SHREDS.bin --program B58... --out OUT.tsv
 //! mtx-shredtap serve   --interface I --port P --program B58... --socket PATH [--rpc URL]
+//!                      [--core N] [--verify-core M]
 //! ```
 //!
-//! `serve` runs until stopped: every transaction calling a given program,
-//! signature checked, goes once to the runtime's socket
-//! (`mtx_runtime::live::shredtap`), as early as its shreds allow. A v0
+//! `serve` runs until stopped: every transaction calling a given program
+//! goes once to the runtime's socket (`mtx_runtime::live::shredtap`), as
+//! early as its shreds allow, as a candidate whose signature's verdict
+//! follows ([`mtx_shredtap::verify`]). `--core` pins the capture to a core
+//! of its own, where it spins briefly for the next packet before it
+//! parks; `--verify-core` pins the signature checks. A v0
 //! transaction's lookup tables are resolved first ([`mtx_shredtap::lookup`]),
 //! from the node at `--rpc` (default: the validator's own, at
 //! [`DEFAULT_RPC`]); `--rpc none` sends none of them.
@@ -45,6 +49,12 @@ const PROGRAMS_MAX: usize = 16;
 const WINDOW_SHREDS: u32 = 4;
 /// A dump record's header: arrival nanoseconds (8) and payload length (2).
 const RECORD_HEADER_BYTES: usize = 10;
+/// How long a capture on a core of its own spins for the next packet before
+/// it parks: shreds come in bursts of a few within tens of microseconds,
+/// and at about 4,400 packets a second this spins a fifth of the core at
+/// most.
+#[cfg(target_os = "linux")]
+const SPIN: std::time::Duration = std::time::Duration::from_micros(50);
 /// The node `serve` reads lookup tables from: the validator it runs beside.
 const DEFAULT_RPC: &str = "http://127.0.0.1:8899";
 
@@ -70,6 +80,10 @@ struct Args {
     socket: String,
     /// The node lookup tables are read from, for `serve`; empty: none.
     rpc: String,
+    /// The core the capture runs on, alone, for `serve`.
+    core: Option<usize>,
+    /// The core the signature checks run on, for `serve`.
+    verify_core: Option<usize>,
 }
 
 const USAGE: &str = "usage: mtx-shredtap measure|dump|replay (see the source's header)";
@@ -94,6 +108,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         early: String::new(),
         socket: String::new(),
         rpc: DEFAULT_RPC.into(),
+        core: None,
+        verify_core: None,
     };
     while let Some(flag) = it.next() {
         let value = it.next().ok_or(format!("{flag} needs a value"))?;
@@ -108,6 +124,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--socket" => parsed.socket = value.clone(),
             "--rpc" if value == "none" => parsed.rpc.clear(),
             "--rpc" => parsed.rpc = value.clone(),
+            "--core" => parsed.core = Some(value.parse::<usize>().map_err(|e| e.to_string())?),
+            "--verify-core" => {
+                parsed.verify_core = Some(value.parse::<usize>().map_err(|e| e.to_string())?)
+            }
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -117,6 +137,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         }
         if parsed.programs.is_empty() || parsed.programs.len() > PROGRAMS_MAX {
             return Err(format!("--program: 1 to {PROGRAMS_MAX}"));
+        }
+        if parsed.core.is_some() && parsed.core == parsed.verify_core {
+            return Err("--core and --verify-core: two cores, or the capture waits on the checks".into());
         }
         return Ok(parsed);
     }
@@ -223,17 +246,18 @@ impl<W: Write> Analysis<W> {
         self.packets += 1;
         // A data shred as it came, then any its batch's parity let us rebuild.
         let rebuilt = self.recovery.push(payload);
-        let as_came = shred::parse(payload).is_ok().then(|| payload.to_vec());
-        for packet in as_came.into_iter().chain(rebuilt) {
-            let Ok(parsed) = shred::parse(&packet) else {
+        let as_came = shred::parse(payload).is_ok().then_some(payload);
+        let mut window = Vec::new();
+        for packet in as_came.into_iter().chain(rebuilt.iter().map(Vec::as_slice)) {
+            let Ok(parsed) = shred::parse(packet) else {
                 continue;
             };
             self.data_shreds += 1;
             let data = &packet[parsed.data_start..parsed.data_end];
             let decoded_now = self.assembler.push(parsed, data, arrived_ns);
-            if let Some(window) = self
+            if self
                 .assembler
-                .window(parsed.slot, parsed.index, WINDOW_SHREDS)
+                .window_into(parsed.slot, parsed.index, WINDOW_SHREDS, &mut window)
             {
                 self.find_early(&window, parsed.slot, arrived_ns)?;
             }
@@ -431,9 +455,23 @@ fn capture_for(
     let deadline = (args.seconds > 0)
         .then(|| std::time::Instant::now() + std::time::Duration::from_secs(args.seconds));
     let mut buffer = [0u8; 2048];
+    // On a core of its own the capture spins a moment for the next packet
+    // before it parks: a burst's next shred is taken without a wake.
+    let spins = args.core.is_some();
+    let mut idle_since = std::time::Instant::now();
     while deadline.is_none_or(|deadline| std::time::Instant::now() < deadline) {
-        if let Some((payload, arrived_ns)) = socket.receive(&mut buffer)? {
-            each(payload, arrived_ns)?;
+        let wait = if spins && idle_since.elapsed() < SPIN {
+            capture::Wait::No
+        } else {
+            capture::Wait::Yes
+        };
+        match socket.receive(&mut buffer, wait)? {
+            Some((payload, arrived_ns)) => {
+                each(payload, arrived_ns)?;
+                idle_since = std::time::Instant::now();
+            }
+            None if wait == capture::Wait::No => std::hint::spin_loop(),
+            None => idle_since = std::time::Instant::now(),
         }
     }
     let (seen, dropped) = socket.statistics()?;
@@ -453,6 +491,13 @@ mod capture {
     const RECEIVE_BUFFER_BYTES: libc::c_int = 64 << 20;
     /// How long a receive waits before the caller checks its deadline.
     const RECEIVE_WAIT_MS: libc::suseconds_t = 100;
+
+    /// Whether a receive waits for a packet, or returns at once without one.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Wait {
+        Yes,
+        No,
+    }
 
     pub struct Socket {
         fd: libc::c_int,
@@ -563,9 +608,17 @@ mod capture {
         }
 
         /// The next incoming datagram's UDP payload and its arrival time in
-        /// nanoseconds since the epoch; `None` after a wait with none, or for
-        /// a packet this host sent.
-        pub fn receive<'b>(&self, buffer: &'b mut [u8]) -> Result<Option<(&'b [u8], u64)>, String> {
+        /// nanoseconds since the epoch; `None` after a wait with none (at
+        /// once without [`Wait::Yes`]), or for a packet this host sent.
+        pub fn receive<'b>(
+            &self,
+            buffer: &'b mut [u8],
+            wait: Wait,
+        ) -> Result<Option<(&'b [u8], u64)>, String> {
+            let flags = match wait {
+                Wait::Yes => 0,
+                Wait::No => libc::MSG_DONTWAIT,
+            };
             // SAFETY: the message header points at buffers alive for the
             // call; the control messages are read within `control`'s length.
             unsafe {
@@ -582,7 +635,7 @@ mod capture {
                 message.msg_iovlen = 1;
                 message.msg_control = control.as_mut_ptr().cast();
                 message.msg_controllen = control.len() as _;
-                let received = libc::recvmsg(self.fd, &mut message, 0);
+                let received = libc::recvmsg(self.fd, &mut message, flags);
                 if received < 0 {
                     let error = std::io::Error::last_os_error();
                     return match error.raw_os_error() {
@@ -657,7 +710,8 @@ mod capture {
 }
 
 /// The live tap: shreds in, each transaction calling a watched program out
-/// to the runtime once, signature checked, by whichever path reads it first.
+/// to the runtime once, by whichever path reads it first: sent as a
+/// candidate at once, its signature's verdict following from the checker.
 struct Tap {
     recovery: Recovery,
     assembler: Assembler,
@@ -671,6 +725,56 @@ struct Tap {
     counts: TapCounts,
     /// Nanoseconds each resolution of a transaction's lookups took.
     resolving: Latency,
+    /// Each part of a packet's work that sent a transaction, by [`Part`].
+    parts: [Latency; Part::COUNT],
+    /// Checks each sent candidate's signature off this thread.
+    verifier: mtx_shredtap::verify::Verifier,
+    /// The window an early search joins, kept to reuse its allocation.
+    window: Vec<u8>,
+}
+
+/// The parts of a packet's work, timed when it sent a transaction.
+#[derive(Debug, Clone, Copy)]
+enum Part {
+    /// Reed-Solomon recovery of missing data shreds.
+    Recovery,
+    /// Parsing the shred and storing it in its slot.
+    Assemble,
+    /// Joining the window around it and finding watched transactions.
+    Scan,
+    /// Resolving lookups, encoding and sending to the runtime, and handing
+    /// the signature to the checker ([`mtx_shredtap::verify`]).
+    Send,
+}
+
+impl Part {
+    const COUNT: usize = 4;
+    const ALL: [Part; Part::COUNT] = [Part::Recovery, Part::Assemble, Part::Scan, Part::Send];
+
+    fn name(self) -> &'static str {
+        match self {
+            Part::Recovery => "recovery",
+            Part::Assemble => "assemble",
+            Part::Scan => "scan",
+            Part::Send => "send",
+        }
+    }
+}
+
+/// Nanoseconds spent in each [`Part`] of one packet.
+#[derive(Default)]
+struct PartClock {
+    spent: [u64; Part::COUNT],
+}
+
+impl PartClock {
+    fn time<T>(&mut self, part: Part, work: impl FnOnce() -> T) -> T {
+        let started = std::time::Instant::now();
+        let out = work();
+        let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.spent[part as usize] = self.spent[part as usize].saturating_add(nanos);
+        out
+    }
 }
 
 #[derive(Debug, Default)]
@@ -678,7 +782,8 @@ struct TapCounts {
     packets: u64,
     early: u64,
     batch: u64,
-    unverified: u64,
+    /// Found, but without the bytes or the key its signature check needs.
+    uncheckable: u64,
     send_failed: u64,
     /// v0 transactions whose lookup tables were resolved, and sent.
     lookups_resolved: u64,
@@ -699,35 +804,53 @@ impl Tap {
     /// ([`mtx_core::feed::ShredStamps`]). Returns how many transactions it
     /// sent.
     fn datagram(&mut self, payload: &[u8], arrived_ns: u64, taken_ns: u64) -> u64 {
+        // A forged candidate's signature may yet come in a genuine copy.
+        for signature in self.verifier.forged() {
+            self.seen.remove(&signature);
+        }
         let sent_before = self.counts.early + self.counts.batch;
         self.counts.packets += 1;
-        let rebuilt = self.recovery.push(payload);
-        let as_came = shred::parse(payload).is_ok().then(|| payload.to_vec());
-        for packet in as_came.into_iter().chain(rebuilt) {
-            let Ok(parsed) = shred::parse(&packet) else {
+        let mut clock = PartClock::default();
+        let rebuilt = clock.time(Part::Recovery, || self.recovery.push(payload));
+        let as_came = shred::parse(payload).is_ok().then_some(payload);
+        for packet in as_came.into_iter().chain(rebuilt.iter().map(Vec::as_slice)) {
+            let Ok(parsed) = shred::parse(packet) else {
                 continue;
             };
             let data = &packet[parsed.data_start..parsed.data_end];
-            let decoded = self.assembler.push(parsed, data, arrived_ns);
-            if let Some(window) = self
-                .assembler
-                .window(parsed.slot, parsed.index, WINDOW_SHREDS)
-            {
-                for hit in self.keys.hits(&window) {
-                    for transaction in scan::locate(&window, hit) {
-                        if self.seen.contains(&transaction.signature) {
-                            continue;
-                        }
-                        if scan::verified(&window, &transaction) {
-                            if self.send(parsed.slot, &transaction, (arrived_ns, taken_ns)) {
-                                self.counts.early += 1;
-                            }
-                        } else {
-                            self.counts.unverified += 1;
-                        }
-                    }
+            let decoded = clock.time(Part::Assemble, || {
+                self.assembler.push(parsed, data, arrived_ns)
+            });
+            // Taken while the window is read, so `send` can borrow the tap.
+            let mut window = std::mem::take(&mut self.window);
+            let located = clock.time(Part::Scan, || {
+                let joined = self
+                    .assembler
+                    .window_into(parsed.slot, parsed.index, WINDOW_SHREDS, &mut window);
+                if !joined {
+                    return Vec::new();
+                }
+                self.keys
+                    .hits(&window)
+                    .into_iter()
+                    .flat_map(|hit| scan::locate(&window, hit))
+                    .filter(|transaction| !self.seen.contains(&transaction.signature))
+                    .collect()
+            });
+            for transaction in located {
+                // A copy found twice in one window goes once.
+                if self.seen.contains(&transaction.signature) {
+                    continue;
+                }
+                let signed = scan::message_at(&window, 0, &transaction);
+                let sent = clock.time(Part::Send, || {
+                    self.send(parsed.slot, &transaction, signed, (arrived_ns, taken_ns))
+                });
+                if sent {
+                    self.counts.early += 1;
                 }
             }
+            self.window = window;
             for found in decoded {
                 let watched = found
                     .transaction
@@ -737,33 +860,46 @@ impl Tap {
                 if !watched || self.seen.contains(&found.transaction.signature) {
                     continue;
                 }
-                if scan::verified_at(&found.raw, found.transaction.start, &found.transaction) {
-                    // Readable once the last of its shreds arrived.
-                    let arrived = if found.readable_ns > 0 {
-                        found.readable_ns
-                    } else {
-                        arrived_ns
-                    };
-                    if self.send(found.slot, &found.transaction, (arrived, taken_ns)) {
-                        self.counts.batch += 1;
-                    }
+                // Readable once the last of its shreds arrived.
+                let arrived = if found.readable_ns > 0 {
+                    found.readable_ns
                 } else {
-                    self.counts.unverified += 1;
+                    arrived_ns
+                };
+                let signed = scan::message_at(&found.raw, found.transaction.start, &found.transaction);
+                let sent = clock.time(Part::Send, || {
+                    self.send(found.slot, &found.transaction, signed, (arrived, taken_ns))
+                });
+                if sent {
+                    self.counts.batch += 1;
                 }
             }
         }
-        self.counts.early + self.counts.batch - sent_before
+        let sent = self.counts.early + self.counts.batch - sent_before;
+        if sent > 0 {
+            for part in Part::ALL {
+                self.parts[part as usize].record(clock.spent[part as usize]);
+            }
+        }
+        sent
     }
 
-    /// Sends `transaction` to the runtime, its lookup tables resolved;
-    /// whether it went. One held back isn't marked seen, so a later copy of
-    /// it (the batch path's) can still go once its tables are read.
+    /// Sends `transaction` to the runtime as a candidate, its lookup tables
+    /// resolved, and hands its signature over `signed` to the checker, whose
+    /// verdict follows; whether the candidate went. One held back isn't
+    /// marked seen, so a later copy of it (the batch path's) can still go
+    /// once its tables are read; nor, once its verdict comes, is a forged one.
     fn send(
         &mut self,
         slot: u64,
         transaction: &mtx_shredtap::wire::Transaction,
+        signed: Option<&[u8]>,
         (arrived_ns, taken_ns): (u64, u64),
     ) -> bool {
+        let (Some(signed), Some(payer)) = (signed, transaction.keys.first()) else {
+            self.counts.uncheckable += 1;
+            return false;
+        };
         let Some(account_keys) = self.keys_of(transaction) else {
             return false;
         };
@@ -792,19 +928,30 @@ impl Tap {
                 sent_ns: mtx_core::feed::ShredStamps::now_ns(),
                 received_ns: 0,
                 decoded_ns: 0,
+                verified_ns: 0,
             }),
         };
-        let Some(bytes) = mtx_core::feed::datagram::encode(&message) else {
+        let Some(bytes) =
+            mtx_core::feed::datagram::encode(&message, mtx_core::feed::datagram::Kind::Candidate)
+        else {
             self.counts.send_failed += 1;
             return false;
         };
         // The runtime may be reloading: a datagram it misses costs an early
         // signal, and the validator's own copy still comes.
-        if self.socket.send_to(&bytes, &self.path).is_err() {
+        let is_sent = self.socket.send_to(&bytes, &self.path).is_ok();
+        if !is_sent {
             self.counts.send_failed += 1;
-            return false;
         }
-        true
+        // Checked even when the candidate didn't go: a verified copy alone
+        // is a transaction the runtime can act on.
+        self.verifier.check(mtx_shredtap::verify::Check {
+            payer: *payer,
+            signature: transaction.signature,
+            message: signed.to_vec(),
+            datagram: bytes,
+        });
+        is_sent
     }
 
     /// Every key `transaction` uses, static then loaded; `None` when its
@@ -858,6 +1005,9 @@ impl Tap {
             },
             counts: TapCounts::default(),
             resolving: Latency::default(),
+            parts: Default::default(),
+            verifier: mtx_shredtap::verify::Verifier::start(&args.socket, args.verify_core)?,
+            window: Vec::new(),
         })
     }
 }
@@ -901,6 +1051,10 @@ fn now_ns() -> u64 {
 }
 
 fn serve(args: &Args) -> Result<(), String> {
+    if let Some(core) = args.core {
+        let is_pinned = mtx_shredtap::pin::current_thread(core);
+        eprintln!("mtx-shredtap: capture on core {core}: pinned {is_pinned}");
+    }
     let mut tap = Tap::new(args)?;
     let mut reported = std::time::Instant::now();
     // Kernel arrival to our receive, for every packet and for the packets
@@ -932,6 +1086,27 @@ fn serve(args: &Args) -> Result<(), String> {
                     .as_ref()
                     .map_or(0, mtx_shredtap::lookup::Tables::len),
                 tap.resolving.take()
+            );
+            let parts: Vec<String> = Part::ALL
+                .iter()
+                .map(|part| format!("{} {}", part.name(), tap.parts[*part as usize].take()))
+                .collect();
+            eprintln!(
+                "mtx-shredtap work by part p50/p90/max: {}",
+                parts.join(" | ")
+            );
+            let checks = tap.verifier.counts();
+            let mut took = Latency::default();
+            for micros in tap.verifier.took_us() {
+                took.record(u64::from(micros) * 1_000);
+            }
+            eprintln!(
+                "mtx-shredtap checks: verified {}, forged {}, inline {}, verdicts not taken {}, check p50/p90/max {}",
+                checks.verified.load(std::sync::atomic::Ordering::Relaxed),
+                checks.forged.load(std::sync::atomic::Ordering::Relaxed),
+                checks.inline.load(std::sync::atomic::Ordering::Relaxed),
+                checks.send_failed.load(std::sync::atomic::Ordering::Relaxed),
+                took.take()
             );
             eprintln!(
                 "mtx-shredtap latency p50/p90/max: recvmsg queue {} | sending packets: queue {}, work {}, total {}",

@@ -2689,6 +2689,9 @@ impl Manager {
             .transactions
             .into_iter()
             .filter(|transaction| transaction.slot >= self.slot)
+            // A candidate is acted on once its verified copy follows
+            // (`live::deshred`); a forged one never is.
+            .filter(|transaction| transaction.is_verified())
             .collect();
         let pending = self.shared.pending.decode(&ahead);
         if pending.is_empty() {

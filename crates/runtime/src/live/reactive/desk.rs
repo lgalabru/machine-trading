@@ -610,6 +610,96 @@ impl Tally {
 /// spins this long a wake, a few times a second at most.
 const SPIN: Duration = Duration::from_micros(100);
 
+/// Signatures the desk took lately: a shred reader's candidate comes back
+/// as its verified copy (`live::deshred`), and is decided on once. As many
+/// as the ring remembers to drop its own repeats.
+const HANDLED_MAX: usize = 2 * super::super::deshred::DESHRED_TRANSACTIONS_MAX;
+
+/// How long a decision on a shred reader's candidate waits for its verdict
+/// before it is dropped: the reader's signature check took 42 µs at the
+/// median and about 300 µs at the 90th percentile on a mainnet node
+/// (2026-12-20), so this is ten times that, and a trigger later than that
+/// has mostly been taken.
+const VERDICT_WAIT: Duration = Duration::from_millis(3);
+
+/// The signatures the desk took, the oldest dropped past [`HANDLED_MAX`].
+#[derive(Debug, Default)]
+struct Handled {
+    order: VecDeque<[u8; 64]>,
+    set: std::collections::HashSet<[u8; 64]>,
+}
+
+impl Handled {
+    /// Whether `signature` is new to the desk; remembers it.
+    fn first(&mut self, signature: [u8; 64]) -> bool {
+        if !self.set.insert(signature) {
+            return false;
+        }
+        self.order.push_back(signature);
+        if self.order.len() > HANDLED_MAX {
+            let oldest = self.order.pop_front().expect("a non-empty queue");
+            self.set.remove(&oldest);
+        }
+        assert!(
+            self.order.len() <= HANDLED_MAX && self.set.len() == self.order.len(),
+            "the handled signatures are bounded"
+        );
+        true
+    }
+}
+
+/// Until the signature check of the trigger `signature` is known, at most
+/// [`VERDICT_WAIT`]: `Ok` once verified, `Err` if forged, late or
+/// forgotten. Nothing is ever signed on an unverified trigger. `spin` on a
+/// desk's own core: the verdict usually lands within [`SPIN`].
+async fn verdict(
+    deshreds: &super::super::deshred::Deshreds,
+    signature: &[u8; 64],
+    spin: bool,
+) -> Result<(), String> {
+    use super::super::deshred::Verdict;
+    let deadline = tokio::time::Instant::now() + VERDICT_WAIT;
+    // Subscribed before the first look: a verdict between the look and the
+    // wait still wakes it.
+    let mut pushed = deshreds.subscribe();
+    loop {
+        match deshreds.verdict(signature) {
+            Some(Verdict::Verified) => return Ok(()),
+            Some(Verdict::Pending) => {}
+            Some(Verdict::Forged) => {
+                tracing::warn!(
+                    counter.mtx_reactive_verdicts_forged = 1_u64,
+                    "a reactive decision dropped: its trigger's signature was forged"
+                );
+                return Err("its trigger's signature was forged".to_string());
+            }
+            None => return Err("its trigger's verdict was forgotten".to_string()),
+        }
+        if spin {
+            let spun = Instant::now();
+            while !pushed.has_changed().unwrap_or(true) && spun.elapsed() < SPIN {
+                std::hint::spin_loop();
+            }
+        }
+        // Every push wakes it, so this ends by the deadline however busy
+        // the ring is.
+        match tokio::time::timeout_at(deadline, pushed.changed()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return Err("the deshred ring closed".to_string()),
+            Err(_) => {
+                tracing::info!(
+                    counter.mtx_reactive_verdicts_late = 1_u64,
+                    "a reactive decision dropped: its trigger's verdict came late"
+                );
+                return Err(format!(
+                    "its trigger's verdict didn't come within {} ms",
+                    VERDICT_WAIT.as_millis()
+                ));
+            }
+        }
+    }
+}
+
 /// Set when the task that started a pinned desk ends (aborted when its
 /// strategy is started again or gone): the desk's thread then returns.
 struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
@@ -678,6 +768,7 @@ async fn react(
     let mut reliability = super::reliability::Reliability::new(reliability_spec.prior_success_bps);
     // Its own receiver: the pending-intent waker takes `arrival`'s permits.
     let mut pushed = config.watch.deshreds.subscribe();
+    let mut handled = Handled::default();
     loop {
         if let Some(stop) = &stop {
             if stop.load(std::sync::atomic::Ordering::Acquire) {
@@ -749,6 +840,18 @@ async fn react(
         for (at, transaction) in read.transactions.iter().enumerate() {
             // Our own transactions come back through the feed too.
             if transaction.account_keys.first() == Some(&signer.to_bytes()) {
+                continue;
+            }
+            // A candidate's verified copy follows it into the ring: the
+            // desk decided on the candidate already.
+            if !handled.first(transaction.signature) {
+                continue;
+            }
+            let is_forged = !transaction.is_verified()
+                && config.watch.deshreds.verdict(&transaction.signature)
+                    == Some(super::super::deshred::Verdict::Forged);
+            if is_forged {
+                tally.refusal("its trigger's signature was forged");
                 continue;
             }
             let intents: Vec<&Pending> = pending
@@ -838,8 +941,10 @@ async fn react(
                 read: None,
                 searched: None,
                 built: None,
+                verdict: None,
                 signed: None,
                 hot: None,
+                quotes: None,
                 sent: None,
             };
             let decision = decide(
@@ -968,8 +1073,10 @@ impl Timeline {
             read: self.read,
             searched: self.searched,
             built: self.built,
+            verdict: self.verdict,
             signed: self.signed,
             sent: self.sent,
+            quotes: self.quotes,
             ..super::timing::Points::default()
         }
         .with_stamps(self.stamps.as_ref())
@@ -997,11 +1104,16 @@ struct Timeline {
     searched: Option<Instant>,
     /// The transaction was built, before it was signed and sent.
     built: Option<Instant>,
+    /// The trigger's signature check was known, after the build: at once
+    /// unless it was a shred reader's candidate whose verdict was out.
+    verdict: Option<Instant>,
     /// The transaction was signed.
     signed: Option<Instant>,
     /// Whether its pools came from the cache without an await (`None`
     /// before the read).
     hot: Option<bool>,
+    /// Quotes its route search took (`None` before the search).
+    quotes: Option<u64>,
     /// The send returned.
     sent: Option<Instant>,
 }
@@ -1352,8 +1464,10 @@ async fn scan(
                 read: None,
                 searched: None,
                 built: None,
+                verdict: None,
                 signed: None,
                 hot: None,
+                quotes: None,
                 sent: None,
             };
             let decision = decide(
@@ -1402,7 +1516,8 @@ async fn scan(
                     spec.send_after_slots
                 )
             } else if budget.send(Instant::now(), &config.spec) {
-                match send(&config, &decision, &mut timeline).await {
+                // A scan has no trigger whose verdict could be out.
+                match send(&config, None, &decision, &mut timeline).await {
                     Ok(signature) => {
                         tally.sent += 1;
                         format!("sent {signature}")
@@ -1557,6 +1672,8 @@ async fn decide(
         }
     }
     let budget = config.policy.input_atoms_max.min(available);
+    // Only this search's quotes: the thread's count is read around it.
+    super::cycle::quotes_taken();
     let found = search_routes(
         config.settlement,
         &watched.mint,
@@ -1568,6 +1685,7 @@ async fn decide(
         budget,
     );
     timeline.searched = Some(Instant::now());
+    timeline.quotes = Some(super::cycle::quotes_taken());
     let found = found.ok_or("no cycle makes money before fees")?;
     let gross = found.gross();
     let floor = BASE_FEE_LAMPORTS
@@ -2050,6 +2168,9 @@ async fn act(
     let decision = match decision {
         Ok(decision) => decision,
         Err(reason) => {
+            // Timed too: most triggers end here, and their read and search
+            // are the desk's work as much as a sent one's.
+            super::timing::of(&config.name).record(timeline.source.timing(), &timeline.points());
             tracing::debug!(strategy = %config.name, trigger, trigger_slot = pending.slot,
                 %token, %reason, "reactive candidate refused");
             return Acted::Refused;
@@ -2060,7 +2181,11 @@ async fn act(
     let (acted, outcome) = if config.spec.evidence_only {
         (Acted::NotSent, "not sent: evidence only".to_string())
     } else if sendable {
-        let sent = send(config, &decision, &mut timeline).await;
+        // A shred reader's candidate was decided on while the reader checked
+        // its signature: the send waits for the verdict.
+        let is_verified = timeline.stamps.is_none_or(|stamps| stamps.verified_ns > 0);
+        let awaiting = (!is_verified).then_some(&pending.signature);
+        let sent = send(config, awaiting, &decision, &mut timeline).await;
         timeline.sent = Some(Instant::now());
         match sent {
             Ok(signature) => (Acted::Sent, format!("sent {signature}")),
@@ -2100,8 +2225,8 @@ async fn act(
         first_deshred_us = after(clock.and_then(|c| c.first_deshred)),
         received_us = after(Some(timeline.received)), woke_us = after(Some(timeline.woke)),
         read_us = after(timeline.read), searched_us = after(timeline.searched),
-        built_us = after(timeline.built), sent_us = after(timeline.sent),
-        hot_read = timeline.hot,
+        built_us = after(timeline.built), verdict_us = after(timeline.verdict), sent_us = after(timeline.sent),
+        hot_read = timeline.hot, search_quotes = timeline.quotes,
         window_end_us = after(Some(window_end)), slot_completed = clock.and_then(|c| c.completed).is_some(),
         tip_slot, outcome = %if matches!(acted, Acted::Sent) { "sent" } else { "not sent" },
         "reactive timeline");
@@ -2150,9 +2275,11 @@ fn route_label(decision: &Decision) -> String {
 }
 
 /// Build, sign and send `decision`'s transaction through the strategy's
-/// chain. Returns its signature.
+/// chain, once the trigger `awaiting`'s signature checks, if its verdict
+/// is out. Returns its signature.
 async fn send(
     config: &Config,
+    awaiting: Option<&[u8; 64]>,
     decision: &Decision,
     timeline: &mut Timeline,
 ) -> Result<String, String> {
@@ -2182,6 +2309,10 @@ async fn send(
         ),
     )?;
     timeline.built = Some(Instant::now());
+    if let Some(trigger) = awaiting {
+        verdict(&config.watch.deshreds, trigger, config.core.is_some()).await?;
+    }
+    timeline.verdict = Some(Instant::now());
     stage_legs(config, decision, &plan)?;
     let signature = crate::venue::send_plan_stamped(
         config.sends.as_ref(),
@@ -2697,6 +2828,68 @@ mod tests {
             "a bridged pool's swap is a leg the decision applies"
         );
         assert!(!on_token(&token, &swap_on(Pubkey::new_unique())));
+    }
+
+    #[test]
+    fn a_signature_is_handled_once_within_a_bound() {
+        let mut handled = Handled::default();
+        assert!(handled.first([1; 64]));
+        assert!(!handled.first([1; 64]), "the verified copy of a candidate");
+        for n in 0..HANDLED_MAX as u64 {
+            let mut signature = [0u8; 64];
+            signature[..8].copy_from_slice(&n.to_le_bytes());
+            signature[63] = 2;
+            handled.first(signature);
+        }
+        assert_eq!(handled.order.len(), HANDLED_MAX);
+        assert!(handled.first([1; 64]), "forgotten past the bound");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_signed_on_a_candidate_until_it_is_verified() {
+        use crate::live::deshred::Deshreds;
+        let candidate = |byte: u8| mtx_core::feed::DeshredTransaction {
+            slot: 1,
+            signature: [byte; 64],
+            account_keys: vec![[9; 32]],
+            instructions: Vec::new(),
+            shreds: None,
+            stamps: Some(mtx_core::feed::ShredStamps::default()),
+        };
+        let deshreds = Arc::new(Deshreds::default());
+        // Verified while it waits.
+        deshreds.push(candidate(1));
+        let verifier = {
+            let deshreds = deshreds.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_micros(500)).await;
+                let mut verified = candidate(1);
+                verified.stamps.as_mut().unwrap().verified_ns = 1;
+                deshreds.push(verified);
+            })
+        };
+        assert_eq!(verdict(&deshreds, &[1; 64], false).await, Ok(()));
+        verifier.await.unwrap();
+        // Forged: refused at once.
+        deshreds.push(candidate(2));
+        deshreds.forged(&[2; 64]);
+        assert!(
+            verdict(&deshreds, &[2; 64], true)
+                .await
+                .unwrap_err()
+                .contains("forged")
+        );
+        // No verdict: refused at the bound, not before.
+        deshreds.push(candidate(3));
+        let started = Instant::now();
+        let late = verdict(&deshreds, &[3; 64], false).await.unwrap_err();
+        assert!(late.contains("didn't come") && started.elapsed() >= VERDICT_WAIT);
+        assert!(
+            verdict(&deshreds, &[4; 64], false)
+                .await
+                .unwrap_err()
+                .contains("forgotten")
+        );
     }
 
     #[test]

@@ -62,6 +62,19 @@ pub struct ShredStamps {
     pub received_ns: u64,
     /// The runtime decoded it.
     pub decoded_ns: u64,
+    /// The runtime learned its signature checks: 0 while it doesn't know, a
+    /// reader having sent it before checking ([`datagram::Kind::Candidate`]).
+    pub verified_ns: u64,
+}
+
+impl DeshredTransaction {
+    /// Whether its signature is known to check: the validator's copies
+    /// always are; a reader's candidate isn't until its verdict comes. Only
+    /// a verified transaction may be acted on past deciding: nothing is
+    /// signed on an unverified one.
+    pub fn is_verified(&self) -> bool {
+        self.stamps.is_none_or(|stamps| stamps.verified_ns > 0)
+    }
 }
 
 impl ShredStamps {
@@ -131,19 +144,55 @@ impl SlotStatus {
 
 /// A [`DeshredTransaction`] as one datagram, for a process outside the
 /// validator that reads shreds itself (`mtx-shredtap`) to hand the runtime:
-/// a 4-byte tag and a version, the slot and signature, the reader's three
-/// [`super::ShredStamps`] (arrived, taken, sent), the keys, then the
-/// instructions, every length little-endian. Bounded so one datagram is at
+/// a 4-byte tag, a version and a [`datagram::Kind`], the slot and
+/// signature, the reader's three [`super::ShredStamps`] (arrived, taken,
+/// sent), the keys, then the instructions, every length little-endian. Bounded so one datagram is at
 /// most [`DESHRED_DATAGRAM_BYTES_MAX`].
 pub mod datagram {
     use super::{Address, CompiledInstruction, DeshredTransaction, ShredStamps};
 
+    /// What a datagram says of its transaction's signature.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Kind {
+        /// Checked by the reader before it was sent.
+        Verified,
+        /// Sent before its signature was checked, so a reader can start on
+        /// it: its verdict follows as another datagram of the same
+        /// transaction, [`Kind::Verified`] or [`Kind::Forged`].
+        Candidate,
+        /// The candidate of this signature failed its check.
+        Forged,
+    }
+
+    impl Kind {
+        fn byte(self) -> u8 {
+            match self {
+                Kind::Verified => 0,
+                Kind::Candidate => 1,
+                Kind::Forged => 2,
+            }
+        }
+
+        fn of(byte: u8) -> Option<Self> {
+            match byte {
+                0 => Some(Kind::Verified),
+                1 => Some(Kind::Candidate),
+                2 => Some(Kind::Forged),
+                _ => None,
+            }
+        }
+    }
+
+    /// Where the kind byte sits: after the tag and the version. A reader
+    /// that checked a candidate rewrites it in place to send the verdict.
+    pub const KIND_AT: usize = 5;
+
     /// The first bytes of every datagram: "MTXD".
     pub const TAG: [u8; 4] = *b"MTXD";
-    /// The encoding's version: 2 carries the reader's stamps. A datagram of
-    /// another version is refused whole, so a reader and a runtime built
-    /// apart never misread each other.
-    pub const VERSION: u8 = 2;
+    /// The encoding's version: 2 carried the reader's stamps, 3 adds the
+    /// [`Kind`]. A datagram of another version is refused whole, so a reader
+    /// and a runtime built apart never misread each other.
+    pub const VERSION: u8 = 3;
     /// Keys one transaction may carry: Solana's 128 locks plus 256 loaded.
     pub const KEYS_MAX: usize = 384;
     /// Instructions one transaction may carry: a 4 KB transaction holds
@@ -153,8 +202,23 @@ pub mod datagram {
     /// transaction, with room.
     pub const DESHRED_DATAGRAM_BYTES_MAX: usize = 32 * 1024;
 
-    /// The datagram for `transaction`, or `None` past the bounds.
-    pub fn encode(transaction: &DeshredTransaction) -> Option<Vec<u8>> {
+    /// Rewrite an encoded datagram's kind in place: a reader that sent a
+    /// candidate sends its verdict as the same bytes. `false`, untouched,
+    /// for bytes that aren't a datagram of this version.
+    pub fn set_kind(bytes: &mut [u8], kind: Kind) -> bool {
+        let is_ours = bytes.len() > KIND_AT
+            && bytes[..TAG.len()] == TAG
+            && bytes[TAG.len()] == VERSION
+            && Kind::of(bytes[KIND_AT]).is_some();
+        if !is_ours {
+            return false;
+        }
+        bytes[KIND_AT] = kind.byte();
+        true
+    }
+
+    /// The datagram for `transaction` of `kind`, or `None` past the bounds.
+    pub fn encode(transaction: &DeshredTransaction, kind: Kind) -> Option<Vec<u8>> {
         if transaction.account_keys.len() > KEYS_MAX
             || transaction.instructions.len() > INSTRUCTIONS_MAX
         {
@@ -163,6 +227,8 @@ pub mod datagram {
         let mut out = Vec::with_capacity(512);
         out.extend_from_slice(&TAG);
         out.push(VERSION);
+        out.push(kind.byte());
+        assert_eq!(out.len(), KIND_AT + 1, "the kind where it is rewritten");
         out.extend_from_slice(&transaction.slot.to_le_bytes());
         out.extend_from_slice(&transaction.signature);
         let stamps = transaction.stamps.unwrap_or_default();
@@ -188,7 +254,7 @@ pub mod datagram {
 
     /// The transaction in `bytes`, or why not. Every index is checked against
     /// the keys, so a reader never indexes past them.
-    pub fn decode(bytes: &[u8]) -> Result<DeshredTransaction, &'static str> {
+    pub fn decode(bytes: &[u8]) -> Result<(DeshredTransaction, Kind), &'static str> {
         let mut at = 0usize;
         let mut take = |n: usize| -> Result<&[u8], &'static str> {
             let end = at.checked_add(n).ok_or("a length overflows")?;
@@ -199,6 +265,7 @@ pub mod datagram {
         if bytes.len() > DESHRED_DATAGRAM_BYTES_MAX || take(4)? != TAG || take(1)?[0] != VERSION {
             return Err("not a deshred datagram of this version");
         }
+        let kind = Kind::of(take(1)?[0]).ok_or("an unknown kind")?;
         let slot = u64::from_le_bytes(take(8)?.try_into().expect("8 bytes"));
         let signature: [u8; 64] = take(64)?.try_into().expect("64 bytes");
         let mut stamp = || -> Result<u64, &'static str> {
@@ -236,7 +303,7 @@ pub mod datagram {
         if at != bytes.len() {
             return Err("bytes after the transaction");
         }
-        Ok(DeshredTransaction {
+        let transaction = DeshredTransaction {
             slot,
             signature,
             account_keys,
@@ -249,8 +316,10 @@ pub mod datagram {
                 sent_ns,
                 received_ns: 0,
                 decoded_ns: 0,
+                verified_ns: 0,
             }),
-        })
+        };
+        Ok((transaction, kind))
     }
 
     #[cfg(test)]
@@ -275,10 +344,28 @@ pub mod datagram {
                     sent_ns: 3_000,
                     received_ns: 0,
                     decoded_ns: 0,
+                    verified_ns: 0,
                 }),
             };
-            let bytes = encode(&transaction).unwrap();
-            assert_eq!(decode(&bytes).unwrap(), transaction);
+            let bytes = encode(&transaction, Kind::Candidate).unwrap();
+            assert_eq!(
+                decode(&bytes).unwrap(),
+                (transaction.clone(), Kind::Candidate)
+            );
+            // A verdict is the candidate's bytes with its kind rewritten.
+            for verdict in [Kind::Verified, Kind::Forged] {
+                let mut rewritten = bytes.clone();
+                assert!(set_kind(&mut rewritten, verdict));
+                assert_eq!(decode(&rewritten).unwrap(), (transaction.clone(), verdict));
+            }
+            let mut unknown = bytes.clone();
+            unknown[KIND_AT] = 9;
+            assert_eq!(decode(&unknown), Err("an unknown kind"));
+            assert!(
+                !set_kind(&mut unknown, Kind::Verified),
+                "not ours: untouched"
+            );
+            assert!(!set_kind(&mut [0u8; 3], Kind::Verified));
             // Another version is refused whole: a reader and a runtime
             // built apart never misread each other.
             let mut older = bytes.clone();
@@ -293,7 +380,7 @@ pub mod datagram {
             let mut past = transaction.clone();
             past.instructions[0].accounts = vec![3];
             assert_eq!(
-                decode(&encode(&past).unwrap()),
+                decode(&encode(&past, Kind::Verified).unwrap()),
                 Err("an index past the keys")
             );
             let mut trailing = bytes.clone();

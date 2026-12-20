@@ -330,6 +330,12 @@ impl FeedSender {
         self.watch.deshreds.push(transaction);
     }
 
+    /// A shred reader's candidate of `signature` failed its signature
+    /// check: nothing may act on it.
+    pub fn forged(&self, signature: &[u8; 64]) {
+        self.watch.deshreds.forged(signature);
+    }
+
     /// The ring of watched deshredded transactions, for a reader.
     pub fn deshreds(&self) -> &super::deshred::Deshreds {
         &self.watch.deshreds

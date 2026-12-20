@@ -435,6 +435,10 @@ pub enum TriggerStage {
     Search,
     /// The transaction built.
     Build,
+    /// Built to the trigger's signature check known: nothing for a trigger
+    /// checked before it reached the ring, the wait for its verdict for a
+    /// shred reader's candidate.
+    Verdict,
     /// The transaction signed.
     Sign,
     /// Signed to handed to its transport: admission and the first attempt.

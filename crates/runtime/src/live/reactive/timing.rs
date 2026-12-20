@@ -43,8 +43,12 @@ pub struct Points {
     pub read: Option<Instant>,
     pub searched: Option<Instant>,
     pub built: Option<Instant>,
+    /// The trigger's signature check was known, after the build.
+    pub verdict: Option<Instant>,
     pub signed: Option<Instant>,
     pub sent: Option<Instant>,
+    /// Quotes the route search took: logged beside the stages.
+    pub quotes: Option<u64>,
 }
 
 impl Points {
@@ -91,7 +95,8 @@ impl Points {
                 TriggerStage::Read => span(self.woke, self.read),
                 TriggerStage::Search => span(self.read, self.searched),
                 TriggerStage::Build => span(self.searched, self.built),
-                TriggerStage::Sign => span(self.built, self.signed),
+                TriggerStage::Verdict => span(self.built, self.verdict),
+                TriggerStage::Sign => span(self.verdict.or(self.built), self.signed),
                 TriggerStage::Send => span(self.signed, self.sent),
                 TriggerStage::Total => span(start, self.sent),
             };
@@ -143,6 +148,8 @@ struct Inner {
     /// `TriggerSource::COUNT * TriggerStage::COUNT` reservoirs, by
     /// [`slot`].
     table: Vec<Reservoir>,
+    /// Quotes a trigger's search took, by source.
+    quotes: Vec<Reservoir>,
     logged: Instant,
 }
 
@@ -160,6 +167,9 @@ impl StageTimings {
                 table: (0..TriggerSource::COUNT * TriggerStage::COUNT)
                     .map(|_| Reservoir::default())
                     .collect(),
+                quotes: (0..TriggerSource::COUNT)
+                    .map(|_| Reservoir::default())
+                    .collect(),
                 logged: Instant::now(),
             }),
         }
@@ -172,9 +182,12 @@ impl StageTimings {
         for (stage, micros) in stages {
             inner.table[slot(source, stage)].record(micros);
         }
+        if let Some(quotes) = points.quotes {
+            inner.quotes[source as usize].record(quotes);
+        }
         if inner.logged.elapsed() >= LOG_EVERY {
             inner.logged = Instant::now();
-            log(&self.name, &table_of(&inner));
+            log(&self.name, &table_of(&inner), &inner.quotes);
         }
     }
 
@@ -201,7 +214,7 @@ fn table_of(inner: &Inner) -> Vec<StageTiming> {
         .collect()
 }
 
-fn log(name: &str, table: &[StageTiming]) {
+fn log(name: &str, table: &[StageTiming], quotes: &[Reservoir]) {
     for source in TriggerSource::iter() {
         let line: Vec<String> = table
             .iter()
@@ -220,8 +233,13 @@ fn log(name: &str, table: &[StageTiming]) {
             .iter()
             .find(|row| row.source == source && row.stage == TriggerStage::Total)
             .map_or(0, |row| row.count);
+        let quotes = quotes[source as usize]
+            .percentiles()
+            .map(|(_, p50, p90, p99)| format!("{p50}/{p90}/{p99}"));
         tracing::info!(strategy = name, source = ?source, triggers = count,
-            stages_us_p50_p90_p99 = %line.join(", "), "reactive stage timings");
+            stages_us_p50_p90_p99 = %line.join(", "),
+            search_quotes_p50_p90_p99 = quotes.as_deref().unwrap_or("-"),
+            "reactive stage timings");
     }
 }
 
@@ -275,8 +293,10 @@ mod tests {
             read: at(origin, 525),
             searched: at(origin, 545),
             built: at(origin, 600),
+            verdict: at(origin, 605),
             signed: at(origin, 615),
             sent: at(origin, 900),
+            quotes: Some(84),
         };
         let stages = points.stages(TriggerSource::ShredReader);
         let of = |stage| stages.iter().find(|(s, _)| *s == stage).map(|(_, us)| *us);
@@ -284,6 +304,8 @@ mod tests {
         assert_eq!(of(TriggerStage::KernelToReader), Some(10));
         assert_eq!(of(TriggerStage::Socket), Some(6));
         assert_eq!(of(TriggerStage::Read), Some(400));
+        assert_eq!(of(TriggerStage::Verdict), Some(5));
+        assert_eq!(of(TriggerStage::Sign), Some(10), "after the verdict");
         assert_eq!(of(TriggerStage::Send), Some(285));
         assert_eq!(of(TriggerStage::Total), Some(900));
         let sum: u64 = stages
@@ -320,6 +342,7 @@ mod tests {
             sent_ns: 0,
             received_ns: now_ns,
             decoded_ns: now_ns,
+            verified_ns: now_ns,
         };
         let points = Points::default().with_stamps(Some(&stamps));
         let (arrived, taken) = (points.arrived.unwrap(), points.taken.unwrap());

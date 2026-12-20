@@ -163,19 +163,27 @@ pub fn verified_at(bytes: &[u8], offset: usize, transaction: &Transaction) -> bo
     let Some(payer) = transaction.keys.first() else {
         return false;
     };
-    let (Some(start), Some(end)) = (
-        transaction.message.start.checked_sub(offset),
-        transaction.message.end.checked_sub(offset),
-    ) else {
+    let Some(message) = message_at(bytes, offset, transaction) else {
         return false;
     };
-    let Some(message) = bytes.get(start..end) else {
-        return false;
-    };
+    signed(payer, &transaction.signature, message)
+}
+
+/// The bytes `transaction`'s signature covers, read from `bytes` that start
+/// at `offset` of what it was read from; `None` if they aren't all there.
+pub fn message_at<'b>(bytes: &'b [u8], offset: usize, transaction: &Transaction) -> Option<&'b [u8]> {
+    let start = transaction.message.start.checked_sub(offset)?;
+    let end = transaction.message.end.checked_sub(offset)?;
+    bytes.get(start..end)
+}
+
+/// Whether `signature` is `payer`'s over `message`, by the strict rules
+/// the runtime's own signature checks use.
+pub fn signed(payer: &[u8; 32], signature: &[u8; 64], message: &[u8]) -> bool {
     let Ok(key) = ed25519_dalek::VerifyingKey::from_bytes(payer) else {
         return false;
     };
-    let signature = ed25519_dalek::Signature::from_bytes(&transaction.signature);
+    let signature = ed25519_dalek::Signature::from_bytes(signature);
     key.verify_strict(message, &signature).is_ok()
 }
 
