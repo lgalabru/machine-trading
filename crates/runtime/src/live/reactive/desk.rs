@@ -2322,7 +2322,9 @@ fn transaction(
         PoolSeat::new(
             pool.clone(),
             sends.clone(),
-            Keypair::try_from(keypair.to_bytes().as_slice()).expect("a keypair's own bytes"),
+            // A copy of the key as it is: rebuilding it from its bytes derives
+            // its public half again, a curve multiplication per swap.
+            keypair.insecure_clone(),
         )
     };
     // Each swap builds its token accounts idempotently, then the swap:
@@ -3206,6 +3208,195 @@ mod tests {
         );
         eprintln!("bounded search over 6+6 pools: {:?}", started.elapsed());
         assert!(found.is_some());
+    }
+
+    /// What each step of a trigger's decision costs on this machine, on the
+    /// fixtures: decoding a pool's state, searching the cycle, planning it,
+    /// building and compiling its transaction, and signing it. Ignored: a
+    /// measurement, run on the host that trades (`cargo test --release --
+    /// --ignored hot_path_costs --nocapture`) to compare builds.
+    #[tokio::test]
+    #[ignore]
+    async fn hot_path_costs() {
+        /// Runs per step: enough for a stable p50 and p90 in seconds.
+        const RUNS: usize = 2_000;
+        fn report(label: &str, mut samples: Vec<Duration>) {
+            samples.sort_unstable();
+            let at = |q: usize| samples[(samples.len() - 1) * q / 100].as_nanos();
+            eprintln!(
+                "HOTPATH {label:<28} p50 {:>8} ns  p90 {:>8} ns  p99 {:>8} ns",
+                at(50),
+                at(90),
+                at(99)
+            );
+        }
+        async fn time_reads(
+            label: &str,
+            chain: Arc<mtx_kit::chain::mock::MockChainClient>,
+            instrument: mtx_core::mandate::MarketRef,
+        ) {
+            let pool = Pool::read(&*chain, &instrument).await.expect("pool");
+            let mut samples = Vec::with_capacity(RUNS);
+            for _ in 0..RUNS {
+                let started = Instant::now();
+                let state = State::read(&*chain, &pool).await.expect("state");
+                samples.push(started.elapsed());
+                std::hint::black_box(state);
+            }
+            report(label, samples);
+            if let Ok(dir) = std::env::var("MTX_BENCH_PROFILE_DIR") {
+                let mut profiler = crate::live::profile::Profiler::new(
+                    std::path::PathBuf::from(dir).join(label.replace(' ', "-")),
+                );
+                profiler.start(4_999, 60).expect("profiling feature on");
+                for _ in 0..5_000 {
+                    std::hint::black_box(State::read(&*chain, &pool).await.expect("state"));
+                }
+                eprintln!(
+                    "PROFILE {label} {:?}",
+                    profiler.stop().expect("written").written
+                );
+            }
+        }
+        let (chain, instrument) = crate::venue::amm::tests::pumpswap_chain();
+        time_reads("read pumpswap", chain, instrument).await;
+        let (chain, instrument) = crate::venue::amm::tests::dlmm_chain();
+        time_reads("read meteora dlmm", chain, instrument).await;
+        for (fixture, program) in [
+            crate::venue::amm::tests::ORCA,
+            crate::venue::amm::tests::RAYDIUM,
+        ] {
+            let (chain, instrument) = crate::venue::amm::tests::chain_of(fixture, program);
+            time_reads(&format!("read {fixture}"), chain, instrument).await;
+        }
+
+        let (pools, states, wsol, token) = triangle().await;
+        let budget = 100_000_000;
+        let mut samples = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let started = Instant::now();
+            let found = search_routes(wsol, &token, &pools, &states, 1, 1, 1, budget);
+            samples.push(started.elapsed());
+            std::hint::black_box(found);
+        }
+        report("search 3-pool cycle", samples);
+
+        let mut samples = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let found =
+                search_routes(wsol, &token, &pools, &states, 1, 1, 1, budget).expect("a cycle");
+            let started = Instant::now();
+            let planned = plan(wsol, &pools, &states, found, 10_000, budget);
+            samples.push(started.elapsed());
+            std::hint::black_box(planned);
+        }
+        report("plan", samples);
+        let found = search_routes(wsol, &token, &pools, &states, 1, 1, 1, budget).expect("a cycle");
+
+        let planned = plan(wsol, &pools, &states, found, 10_000, budget);
+        let decision = Decision {
+            swaps: planned.swaps,
+            shape: planned.shape,
+            input_atoms: planned.input_atoms,
+            intermediate_atoms: planned.intermediate_atoms,
+            return_atoms: planned.return_atoms,
+            bid_lamports: 1_000,
+            input_max: planned.input_max,
+            return_min: planned.return_min,
+            available: 1_000_000_000,
+            token_account_exists: true,
+            transfer_fee: false,
+            token: pools[0].base.clone(),
+            bank_slot: 0,
+            applied: false,
+            ahead_applied: 0,
+            route: crate::live::bundle::Decision::Plain,
+            inclusion: None,
+        };
+        let keypair = Keypair::new();
+        let chain: Arc<dyn ChainClient> = Arc::new(mtx_kit::chain::mock::MockChainClient::new());
+        let compute = super::super::compute::CycleCompute::new(0);
+        let build = || {
+            transaction(
+                &decision,
+                &keypair,
+                chain.clone(),
+                Default::default(),
+                Vec::new(),
+                Duration::from_secs(1),
+                (mtx_core::reactive::BPS, &compute),
+            )
+            .expect("a transaction")
+        };
+        let mut samples = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let started = Instant::now();
+            std::hint::black_box(build());
+            samples.push(started.elapsed());
+        }
+        report("build transaction plan", samples);
+        if let Ok(dir) = std::env::var("MTX_BENCH_PROFILE_DIR") {
+            let mut profiler = crate::live::profile::Profiler::new(dir.into());
+            profiler.start(4_999, 60).expect("profiling feature on");
+            for _ in 0..20_000 {
+                std::hint::black_box(build());
+            }
+            eprintln!("PROFILE {:?}", profiler.stop().expect("written").written);
+        }
+
+        let built = build();
+        let payer = keypair.pubkey();
+        let mut samples = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let started = Instant::now();
+            std::hint::black_box(
+                built
+                    .versioned(&payer, Default::default())
+                    .expect("compiles"),
+            );
+            samples.push(started.elapsed());
+        }
+        report("compile message", samples);
+
+        let unsigned = built
+            .versioned(&payer, Default::default())
+            .expect("compiles");
+        let message = unsigned.message.serialize();
+        let mut samples = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let started = Instant::now();
+            std::hint::black_box(keypair.sign_message(&message));
+            samples.push(started.elapsed());
+        }
+        report("sign", samples);
+
+        let mut samples = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let started = Instant::now();
+            std::hint::black_box(built.clone());
+            samples.push(started.elapsed());
+        }
+        report("clone plan", samples);
+
+        let mut samples = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let started = Instant::now();
+            std::hint::black_box(Keypair::try_from(keypair.to_bytes().as_slice()).expect("bytes"));
+            samples.push(started.elapsed());
+        }
+        report("keypair from bytes", samples);
+
+        let mut samples = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let started = Instant::now();
+            std::hint::black_box(mtx_kit::token::associated_token_address(
+                &payer,
+                &token,
+                &pools[0].base.token_program,
+            ));
+            samples.push(started.elapsed());
+        }
+        report("associated token address", samples);
     }
 
     #[tokio::test]
