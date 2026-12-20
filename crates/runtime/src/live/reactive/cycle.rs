@@ -30,6 +30,42 @@ pub const INTERMEDIATE_ATOMS_MIN: u64 = 16;
 /// The search starts this many times below the largest affordable amount:
 /// past 2^20 down, a cycle's profit is dust at any price.
 const RANGE_SPAN_LOG2: u32 = 20;
+/// Sizing stops once the range is within this share of its upper end: one
+/// part in 100,000 (0.1 bp of the input), where a further step changes the
+/// profit by less than the price moves between two quotes. Golden-section
+/// steps to it are about 24, against 40 to resolve the whole range.
+const SIZING_RESOLUTION: u64 = 100_000;
+/// The probe a route's edge is judged at before it is sized: this many
+/// times below the budget. A round trip's cost is convex in its size, so its
+/// profit is concave from 0: if it loses at the probe it loses at every
+/// larger size, and smaller ones are dust.
+const EDGE_PROBE_SHIFT: u32 = 10;
+/// The probe's floor in settlement atoms, so rounding (an atom of the
+/// intermediate token) doesn't decide it.
+const EDGE_PROBE_ATOMS_MIN: u64 = 10_000;
+
+thread_local! {
+    /// Quotes taken on this thread, for a trigger's count ([`quotes_taken`]).
+    static QUOTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Quotes this thread's sizing has taken since the last call: a trigger's
+/// search runs on one thread, so the desk reads it around the search.
+pub fn quotes_taken() -> u64 {
+    QUOTES.with(|quotes| quotes.replace(0))
+}
+
+/// `state`'s quote, counted.
+fn quote(
+    state: &State,
+    address: &solana_pubkey::Pubkey,
+    direction: Direction,
+    mode: Mode,
+    amount: u64,
+) -> crate::venue::SeatResult<Quoted> {
+    QUOTES.with(|quotes| quotes.set(quotes.get().saturating_add(1)));
+    state.quote(address, direction, mode, amount)
+}
 
 /// One pool of a cycle, on the state it is quoted at.
 #[derive(Clone, Copy)]
@@ -155,10 +191,14 @@ fn evaluate_chain(hops: &[Hop<'_>], input: u64) -> Option<Chain> {
     amounts.push(input);
     for hop in hops {
         let paid = *amounts.last().expect("pushed above");
-        let quoted = hop
-            .state
-            .quote(&hop.pool.address, hop.direction, Mode::ExactIn, paid)
-            .ok()?;
+        let quoted = quote(
+            hop.state,
+            &hop.pool.address,
+            hop.direction,
+            Mode::ExactIn,
+            paid,
+        )
+        .ok()?;
         assert_eq!(quoted.amount_in, paid, "an exact input fills exactly");
         if quoted.amount_out < INTERMEDIATE_ATOMS_MIN {
             return None;
@@ -181,6 +221,11 @@ pub fn best_chain(hops: &[Hop<'_>], input_atoms_max: u64) -> Option<Chain> {
         .iter()
         .all(|hop| fills_exact_in(hop.pool.program, hop.direction == Direction::BaseIn));
     if !fills {
+        return None;
+    }
+    if !has_edge(input_atoms_max, |probe| {
+        evaluate_chain(hops, probe).map(|chain| (chain.input_atoms(), chain.return_atoms()))
+    }) {
         return None;
     }
     let low = (input_atoms_max >> RANGE_SPAN_LOG2).max(1);
@@ -232,10 +277,14 @@ fn with_tolerance(hops: &[Hop<'_>], input: u64, tolerance_ppm: u64) -> Option<To
     sells.push(input);
     for (at, hop) in hops.iter().enumerate() {
         let paid = sells[at];
-        let quoted = hop
-            .state
-            .quote(&hop.pool.address, hop.direction, Mode::ExactIn, paid)
-            .ok()?;
+        let quoted = quote(
+            hop.state,
+            &hop.pool.address,
+            hop.direction,
+            Mode::ExactIn,
+            paid,
+        )
+        .ok()?;
         assert_eq!(quoted.amount_in, paid, "an exact input fills exactly");
         let delivered = quoted.amount_out;
         quotes.push(quoted);
@@ -301,24 +350,22 @@ pub fn tolerant(hops: &[Hop<'_>], input: u64, return_target: u64) -> Option<Tole
 
 /// `amount` intermediate atoms bought on `entry` and sold on `exit`.
 fn evaluate(entry: Leg<'_>, exit: Leg<'_>, amount: u64) -> Option<Cycle> {
-    let bought = entry
-        .state
-        .quote(
-            &entry.pool.address,
-            entry_direction(entry),
-            Mode::ExactOut,
-            amount,
-        )
-        .ok()?;
-    let sold = exit
-        .state
-        .quote(
-            &exit.pool.address,
-            exit_direction(exit),
-            Mode::ExactIn,
-            amount,
-        )
-        .ok()?;
+    let bought = quote(
+        entry.state,
+        &entry.pool.address,
+        entry_direction(entry),
+        Mode::ExactOut,
+        amount,
+    )
+    .ok()?;
+    let sold = quote(
+        exit.state,
+        &exit.pool.address,
+        exit_direction(exit),
+        Mode::ExactIn,
+        amount,
+    )
+    .ok()?;
     assert_eq!(bought.amount_out, amount, "an exact output fills exactly");
     assert_eq!(sold.amount_in, amount, "an exact input fills exactly");
     Some(Cycle {
@@ -334,27 +381,25 @@ fn evaluate(entry: Leg<'_>, exit: Leg<'_>, amount: u64) -> Option<Cycle> {
 /// `input` settlement atoms paid on `entry` for the intermediate token,
 /// and all that arrives sold on `exit`.
 fn evaluate_in(entry: Leg<'_>, exit: Leg<'_>, input: u64) -> Option<Cycle> {
-    let bought = entry
-        .state
-        .quote(
-            &entry.pool.address,
-            entry_direction(entry),
-            Mode::ExactIn,
-            input,
-        )
-        .ok()?;
+    let bought = quote(
+        entry.state,
+        &entry.pool.address,
+        entry_direction(entry),
+        Mode::ExactIn,
+        input,
+    )
+    .ok()?;
     if bought.amount_out < INTERMEDIATE_ATOMS_MIN {
         return None;
     }
-    let sold = exit
-        .state
-        .quote(
-            &exit.pool.address,
-            exit_direction(exit),
-            Mode::ExactIn,
-            bought.amount_out,
-        )
-        .ok()?;
+    let sold = quote(
+        exit.state,
+        &exit.pool.address,
+        exit_direction(exit),
+        Mode::ExactIn,
+        bought.amount_out,
+    )
+    .ok()?;
     assert_eq!(bought.amount_in, input, "an exact input fills exactly");
     assert_eq!(
         sold.amount_in, bought.amount_out,
@@ -407,11 +452,46 @@ pub fn best(entry: Leg<'_>, exit: Leg<'_>, input_atoms_max: u64) -> Option<Cycle
     if !closes(exit.pool.program, exit.settlement_is_base) || input_atoms_max == 0 {
         return None;
     }
+    if !has_edge(input_atoms_max, |probe| {
+        evaluate_in(entry, exit, probe).map(|cycle| (cycle.input_atoms, cycle.return_atoms))
+    }) {
+        return None;
+    }
     let exact_out = best_exact_out(entry, exit, input_atoms_max);
-    let exact_in = best_exact_in(entry, exit, input_atoms_max);
+    // The exact-input entry only where the exact output can't stand alone:
+    // a venue that doesn't quote it, a DLMM pair, or a Token-2022 mint whose
+    // transfer fee an exact output prices differently.
+    let needs_exact_in = exact_out.is_none()
+        || entry.pool.program == Program::MeteoraDlmm
+        || [entry.pool, exit.pool].iter().any(|pool| {
+            [&pool.base, &pool.quote]
+                .iter()
+                .any(|token| token.token_program == mtx_kit::token::TOKEN_2022_PROGRAM_ID)
+        });
+    let exact_in = if needs_exact_in {
+        best_exact_in(entry, exit, input_atoms_max)
+    } else {
+        None
+    };
     match (exact_out, exact_in) {
         (Some(out), Some(inp)) => Some(if inp.gross() > out.gross() { inp } else { out }),
         (out, inp) => out.or(inp),
+    }
+}
+
+/// Whether a route can gain at all: a round trip of a small probe
+/// ([`EDGE_PROBE_SHIFT`], [`EDGE_PROBE_ATOMS_MIN`]) returns more than it
+/// paid. `round_trip` pays `probe` and gives what it paid and what came
+/// back, `None` when it can't be quoted, which keeps the route: only a
+/// quoted loss prunes it.
+fn has_edge(input_atoms_max: u64, round_trip: impl Fn(u64) -> Option<(u64, u64)>) -> bool {
+    let probe = (input_atoms_max >> EDGE_PROBE_SHIFT)
+        .max(EDGE_PROBE_ATOMS_MIN)
+        .min(input_atoms_max);
+    assert!(probe > 0, "a probe pays something");
+    match round_trip(probe) {
+        Some((paid, returned)) => returned > paid,
+        None => true,
     }
 }
 
@@ -425,7 +505,21 @@ fn search<T>(
     evaluate: impl Fn(u64) -> Option<T>,
     profit: impl Fn(&T) -> i128,
 ) -> Option<T> {
+    search_to(low, high, SIZING_RESOLUTION, evaluate, profit)
+}
+
+/// [`search`], stopping once the range is within `1 / resolution` of its
+/// upper end (and at 2 atoms, and at [`SIZING_STEPS_MAX`] at most).
+fn search_to<T>(
+    low: u64,
+    high: u64,
+    resolution: u64,
+    evaluate: impl Fn(u64) -> Option<T>,
+    profit: impl Fn(&T) -> i128,
+) -> Option<T> {
     assert!(low <= high, "a search range");
+    assert!(resolution > 0, "a resolution");
+    let close_enough = (high / resolution).max(2);
     let score = |found: &Option<T>| found.as_ref().map_or(i128::MIN, &profit);
     let (mut low, mut high) = (low, high);
     const INVERSE_PHI: f64 = 0.618_033_988_749_894_9;
@@ -438,7 +532,7 @@ fn search<T>(
     let mut at_a = evaluate(a);
     let mut at_b = evaluate(b);
     let mut steps = 2u32;
-    while high - low > 2 && steps < SIZING_STEPS_MAX {
+    while high - low > close_enough && steps < SIZING_STEPS_MAX {
         if score(&at_a) >= score(&at_b) {
             high = b;
             b = a;
@@ -466,30 +560,28 @@ fn search<T>(
 /// entry's venue quotes exact outputs.
 fn best_exact_out(entry: Leg<'_>, exit: Leg<'_>, input_atoms_max: u64) -> Option<Cycle> {
     // The largest affordable amount: what the whole budget buys.
-    let affordable = entry
-        .state
-        .quote(
-            &entry.pool.address,
-            entry_direction(entry),
-            Mode::ExactIn,
-            input_atoms_max,
-        )
-        .ok()?
-        .amount_out;
+    let affordable = quote(
+        entry.state,
+        &entry.pool.address,
+        entry_direction(entry),
+        Mode::ExactIn,
+        input_atoms_max,
+    )
+    .ok()?
+    .amount_out;
     if affordable < INTERMEDIATE_ATOMS_MIN {
         return None;
     }
     // A venue that can't buy an exact output (or not of this mint) refuses
     // its quote: no exact-output cycle there.
-    entry
-        .state
-        .quote(
-            &entry.pool.address,
-            entry_direction(entry),
-            Mode::ExactOut,
-            INTERMEDIATE_ATOMS_MIN,
-        )
-        .ok()?;
+    quote(
+        entry.state,
+        &entry.pool.address,
+        entry_direction(entry),
+        Mode::ExactOut,
+        INTERMEDIATE_ATOMS_MIN,
+    )
+    .ok()?;
     let low = (affordable >> RANGE_SPAN_LOG2).max(INTERMEDIATE_ATOMS_MIN);
     search(
         low,
@@ -582,6 +674,72 @@ mod tests {
         let gain = margin_bps(entry, exit, 10_000_000).expect("quotes");
         let loss = margin_bps(exit, entry, 10_000_000).expect("quotes");
         assert!(gain > 0 && loss < 0, "gain {gain} bps, loss {loss} bps");
+    }
+
+    /// The coarser sizing stops early and stays within its resolution of a
+    /// search run to the atom, with fewer quotes; a route with no edge is
+    /// pruned before any sizing, and one with an edge never is.
+    #[tokio::test]
+    async fn sizing_stops_at_its_resolution_and_a_route_without_edge_is_pruned() {
+        let (chain, instrument) = pumpswap_chain();
+        let (pool, state) = read(&*chain, &instrument).await;
+        let settlement_is_base = false;
+        let base_atoms = 10u64.pow(u32::from(pool.base.asset.decimals)) * 1_000_000;
+        let (cheap_pool, cheap) = moved(&pool, &state, Direction::BaseIn, base_atoms);
+        let entry = Leg {
+            pool: &cheap_pool,
+            state: &cheap,
+            settlement_is_base,
+        };
+        let exit = Leg {
+            pool: &pool,
+            state: &state,
+            settlement_is_base,
+        };
+        let budget = 100_000_000_000;
+        let low = (budget >> RANGE_SPAN_LOG2).max(1);
+        let run = |resolution: u64| {
+            quotes_taken();
+            let found = search_to(
+                low,
+                budget,
+                resolution,
+                |input| evaluate_in(entry, exit, input),
+                |cycle| profit(cycle, budget),
+            )
+            .expect("a profitable cycle");
+            (found.gross(), quotes_taken())
+        };
+        let (coarse, coarse_quotes) = run(SIZING_RESOLUTION);
+        let (fine, fine_quotes) = run(u64::MAX);
+        assert!(
+            coarse_quotes < fine_quotes,
+            "{coarse_quotes} vs {fine_quotes} quotes"
+        );
+        let allowed = budget / SIZING_RESOLUTION;
+        assert!(
+            fine.saturating_sub(coarse) <= allowed,
+            "coarse {coarse} within {allowed} of the atom's {fine}"
+        );
+        // An edge: kept and sized. The other way round: pruned, and indeed
+        // nothing pays there at any size.
+        assert!(has_edge(budget, |probe| evaluate_in(entry, exit, probe)
+            .map(|c| (c.input_atoms, c.return_atoms))));
+        assert!(!has_edge(budget, |probe| evaluate_in(exit, entry, probe)
+            .map(|c| (c.input_atoms, c.return_atoms))));
+        let unpruned = search_to(
+            low,
+            budget,
+            u64::MAX,
+            |input| evaluate_in(exit, entry, input),
+            |cycle| profit(cycle, budget),
+        );
+        assert!(
+            unpruned.is_none(),
+            "the pruned route had no profitable size"
+        );
+        // A route that can't be quoted isn't pruned: only a quoted loss is.
+        assert!(has_edge(budget, |_| None));
     }
 
     #[tokio::test]
