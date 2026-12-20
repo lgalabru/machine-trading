@@ -630,6 +630,8 @@ struct Tally {
     passed: [u64; 3],
     /// Of those, from the slot just before in the same leader's window.
     passed_previous: u64,
+    /// Triggers a later one in the same read on the same token superseded.
+    superseded: u64,
     /// How long triggers waited in the ring, by whether the desk was parked.
     wakes: Wakes,
 }
@@ -935,7 +937,7 @@ async fn react(
                 passed_shred_reader = tally.passed[Source::ShredReader as usize],
                 passed_validator = tally.passed[Source::Validator as usize],
                 passed_replay = tally.passed[Source::Replay as usize],
-                passed_previous = tally.passed_previous,
+                passed_previous = tally.passed_previous, superseded = tally.superseded,
                 wakes_us_n_p50_p90_p99 = %tally.wakes.summary(),
                 compute_venues = config.compute.sizes().0, compute_awaited = config.compute.sizes().1,
                 "reactive desk minute");
@@ -990,6 +992,7 @@ async fn react(
         );
         let pending = config.registry.decode(&read.transactions);
         let mut acted_on = 0usize;
+        let mut gathered: Newest<Gathered> = Newest::default();
         for (at, transaction) in read.transactions.iter().enumerate() {
             // Our own transactions come back through the feed too.
             if transaction.account_keys.first() == Some(&signer.to_bytes()) {
@@ -1077,6 +1080,44 @@ async fn react(
                 ));
                 continue;
             }
+            // Decided after the batch is gathered, only if no later trigger
+            // in it moves the same token: that one's pools already include
+            // this one's swaps (`ahead`), and its state is the one a send
+            // would meet.
+            let mint = token.mint;
+            let superseded = gathered.push(
+                mint,
+                Gathered {
+                    at,
+                    pending,
+                    pool,
+                    token,
+                    bridges,
+                    slot,
+                    ahead,
+                    own: swaps.iter().map(|(_, s)| *s).collect(),
+                    legs,
+                    landing_bps,
+                },
+            );
+            tally.superseded += u64::from(superseded);
+        }
+        // Newest first: the latest trigger is the likeliest to still pay,
+        // and one from a slot the desk has passed is turned away.
+        for Gathered {
+            at,
+            pending,
+            pool,
+            token,
+            bridges,
+            slot,
+            ahead,
+            own,
+            legs,
+            landing_bps,
+        } in gathered.newest_first()
+        {
+            let transaction = &read.transactions[at];
             match budget.candidate(slot, &config.spec) {
                 Candidacy::Taken => {}
                 Candidacy::OverCap => {
@@ -1095,11 +1136,7 @@ async fn react(
                 }
             }
             let ahead: Vec<Swap> = ahead.into_iter().filter(|s| on_token(&token, s)).collect();
-            let own: Vec<Swap> = swaps
-                .iter()
-                .map(|(_, s)| *s)
-                .filter(|s| on_token(&token, s))
-                .collect();
+            let own: Vec<Swap> = own.into_iter().filter(|s| on_token(&token, s)).collect();
             // The watch list maps a token's bridged pools to it too, so a
             // trigger found through one always keeps a leg; refuse rather
             // than decide on nothing if that ever stops holding.
@@ -1176,6 +1213,63 @@ async fn react(
             }
         }
     }
+}
+
+/// One read's items by key, in arrival order, each superseded by a later
+/// one of its key: what's left, newest first, is the newest of each key.
+struct Newest<T> {
+    items: Vec<Option<T>>,
+    at: std::collections::HashMap<Pubkey, usize>,
+}
+
+impl<T> Default for Newest<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            at: std::collections::HashMap::new(),
+        }
+    }
+}
+
+impl<T> Newest<T> {
+    /// Keep `item` of `key`; whether it superseded an earlier one.
+    fn push(&mut self, key: Pubkey, item: T) -> bool {
+        assert!(
+            self.items.len() < PENDING_PER_READ_MAX,
+            "bounded by a read's triggers"
+        );
+        let superseded = self.at.insert(key, self.items.len());
+        if let Some(older) = superseded {
+            assert!(
+                self.items[older].take().is_some(),
+                "an item superseded once"
+            );
+        }
+        self.items.push(Some(item));
+        superseded.is_some()
+    }
+
+    /// The newest of each key, newest first.
+    fn newest_first(self) -> impl Iterator<Item = T> {
+        self.items.into_iter().rev().flatten()
+    }
+}
+
+/// A trigger of one read that passed its own checks, waiting for the read's
+/// later triggers to say whether it is still the newest on its token.
+struct Gathered<'a> {
+    /// Its place in the read.
+    at: usize,
+    pending: &'a Pending,
+    pool: Pubkey,
+    token: super::discovery::WatchedToken,
+    bridges: Vec<Pool>,
+    slot: u64,
+    /// What ran ahead of it in its slot, and its own swaps.
+    ahead: Vec<Swap>,
+    own: Vec<Swap>,
+    legs: Unmodelled,
+    landing_bps: u32,
 }
 
 /// Whether `swap` moves one of `token`'s pools: a settlement pool or a
@@ -3131,6 +3225,32 @@ mod tests {
             "a bridged pool's swap is a leg the decision applies"
         );
         assert!(!on_token(&token, &swap_on(Pubkey::new_unique())));
+    }
+
+    #[test]
+    fn a_reads_newest_trigger_of_each_token_is_decided_first() {
+        let (a, b, c) = (
+            Pubkey::new_unique(),
+            Pubkey::new_unique(),
+            Pubkey::new_unique(),
+        );
+        let mut read = Newest::default();
+        assert!(!read.push(a, "a1"));
+        assert!(!read.push(b, "b1"));
+        assert!(read.push(a, "a2"), "a later trigger on the same token");
+        assert!(!read.push(c, "c1"));
+        assert!(read.push(a, "a3"));
+        assert_eq!(read.newest_first().collect::<Vec<_>>(), ["a3", "c1", "b1"]);
+        assert_eq!(Newest::<u8>::default().newest_first().count(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "bounded by a read's triggers")]
+    fn a_read_holds_no_more_triggers_than_it_takes() {
+        let mut read = Newest::default();
+        for n in 0..=PENDING_PER_READ_MAX {
+            read.push(Pubkey::new_unique(), n);
+        }
     }
 
     #[test]
