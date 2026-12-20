@@ -1475,7 +1475,9 @@ fn micros_after(origin: Instant, at: Option<Instant>) -> Option<i64> {
 #[derive(Debug, Clone)]
 struct PlannedSwap {
     pool: Pool,
-    state: State,
+    /// Shared with the decision's other reads: a state holds its tick or
+    /// bin arrays, kilobytes a copy would cost.
+    state: Arc<State>,
     order: SwapOrder,
     quoted: Quoted,
 }
@@ -2104,6 +2106,9 @@ async fn decide(
     let tip_units = route.tip().map_or(0, |tip| tip.settlement_units);
     let kept = cost + config.policy.profit_atoms_min + tip_units;
     timeline.span(Span::Route);
+    // Shared from here: the plan keeps each swap's state, and a copy of a
+    // concentrated pool's arrays would cost tens of microseconds.
+    let states: Vec<Arc<State>> = states.into_iter().map(Arc::new).collect();
     let planned = plan(config.settlement, &pools, &states, found, kept, budget);
     timeline.span(Span::Plan);
     assert!(
@@ -2352,7 +2357,7 @@ struct Planned {
 fn plan(
     settlement: Pubkey,
     pools: &[Pool],
-    states: &[State],
+    states: &[Arc<State>],
     found: Found,
     kept: u64,
     budget: u64,
@@ -2467,7 +2472,7 @@ fn selling(pool: &Pool, settlement: &Pubkey) -> Direction {
 /// cycle land, and the last hop's minimum keeps the floor.
 fn exact_in_orders(
     pools: &[Pool],
-    states: &[State],
+    states: &[Arc<State>],
     hops: &[(usize, Direction)],
     input: u64,
     quoted_return: u64,
@@ -2685,7 +2690,7 @@ async fn send(
                 config.spec.blockhash,
             )
         });
-    let plan = transaction(
+    let (plan, compiled) = transaction(
         decision,
         &config.keypair,
         config.sends.clone(),
@@ -2708,10 +2713,11 @@ async fn send(
     timeline.verdict = Some(Instant::now());
     stage_legs(config, decision, &plan)?;
     timeline.span(Span::Legs);
-    let signature = crate::venue::send_plan_stamped(
+    let signature = crate::venue::send_plan_compiled(
         config.sends.as_ref(),
         &config.keypair,
         &plan,
+        Some(compiled),
         &mut timeline.signed,
     )
     .await?;
@@ -2803,7 +2809,7 @@ async fn estimate(
         return Ok(None);
     }
     let wallet = keypair.pubkey();
-    let mut plan = transaction(
+    let (mut plan, _) = transaction(
         probe,
         keypair,
         sends,
@@ -2981,7 +2987,7 @@ fn transaction(
     lookup_tables: Vec<mtx_kit::chain::AddressLookupTableAccount>,
     quote_age: Duration,
     (compute_budget_bps, compute): (u32, &super::compute::CycleCompute),
-) -> Result<TransactionPlan, String> {
+) -> Result<(TransactionPlan, solana_transaction::VersionedMessage), String> {
     let wallet = keypair.pubkey();
     let seat = |pool: &Pool| {
         PoolSeat::new(
@@ -3074,13 +3080,17 @@ fn transaction(
         compute_unit_price: (price > 0).then_some(price),
         lookup_tables,
     };
-    if !plan.fits(&wallet) {
-        return Err(format!(
-            "the transaction is {} bytes or past 64 accounts, more than v1 holds: the route needs an address lookup table",
-            plan.serialized_size(&wallet)
-        ));
-    }
-    Ok(plan)
+    // Compiled once: its size checked here, and signed at its blockhash.
+    let compiled = plan
+        .compiled(&wallet)
+        .filter(|compiled| compiled.fits())
+        .ok_or_else(|| {
+            format!(
+                "the transaction is {} bytes or past 64 accounts, more than v1 holds: the route needs an address lookup table",
+                plan.serialized_size(&wallet)
+            )
+        })?;
+    Ok((plan, compiled.message))
 }
 
 /// Whether the cycle closes the intermediate token account it opened: only
@@ -3121,6 +3131,11 @@ fn close_account(program: Pubkey, account: Pubkey, owner: Pubkey) -> Instruction
 
 #[cfg(test)]
 mod tests {
+    /// `states` as a decision shares them with its plan.
+    fn shared(states: &[State]) -> Vec<Arc<State>> {
+        states.iter().cloned().map(Arc::new).collect()
+    }
+
     use super::*;
 
     #[test]
@@ -3732,7 +3747,14 @@ mod tests {
         // least, a share of the margin under its quote; the last keeps the
         // floor above the input.
         let kept = 10_000;
-        let planned = plan(wsol, &pools, &states, found.clone_found(), kept, budget);
+        let planned = plan(
+            wsol,
+            &pools,
+            &shared(&states),
+            found.clone_found(),
+            kept,
+            budget,
+        );
         assert_eq!(planned.shape, Shape::Chain);
         assert_eq!(planned.swaps.len(), 3);
         assert_eq!(planned.swaps[0].order.amount, chain.input_atoms());
@@ -3775,7 +3797,7 @@ mod tests {
         let mut ran = planned
             .swaps
             .iter()
-            .map(|swap| swap.state.clone())
+            .map(|swap| State::clone(&swap.state))
             .collect::<Vec<_>>();
         for (at, swap) in planned.swaps.iter().enumerate() {
             let Ok(quoted) = ran[at].quote(
@@ -3804,7 +3826,14 @@ mod tests {
             panic!("a chain")
         };
         let (entry, direction) = hops[0];
-        let planned = plan(wsol, &pools, &states, found.clone_found(), 10_000, budget);
+        let planned = plan(
+            wsol,
+            &pools,
+            &shared(&states),
+            found.clone_found(),
+            10_000,
+            budget,
+        );
         let tolerated = chain.amounts[1] - planned.swaps[0].order.other_amount_threshold;
         assert!(tolerated > 0, "the margin leaves the entry some room");
         // A buy ahead of ours on the entry pool, the smallest that costs our
@@ -3830,8 +3859,8 @@ mod tests {
                 (ours.amount_out < chain.amounts[1]).then_some(state)
             })
             .expect("a trade that moves the entry");
-        let mut moved_plan = plan(wsol, &pools, &states, found, 10_000, budget);
-        moved_plan.swaps[0].state = moved;
+        let mut moved_plan = plan(wsol, &pools, &shared(&states), found, 10_000, budget);
+        moved_plan.swaps[0].state = Arc::new(moved);
         assert!(
             executes(&moved_plan),
             "a move within the entry's room still lands"
@@ -4099,14 +4128,14 @@ mod tests {
             let found =
                 search_routes(wsol, &token, &pools, &states, 1, 1, 1, budget).expect("a cycle");
             let started = Instant::now();
-            let planned = plan(wsol, &pools, &states, found, 10_000, budget);
+            let planned = plan(wsol, &pools, &shared(&states), found, 10_000, budget);
             samples.push(started.elapsed());
             std::hint::black_box(planned);
         }
         report("plan", samples);
         let found = search_routes(wsol, &token, &pools, &states, 1, 1, 1, budget).expect("a cycle");
 
-        let planned = plan(wsol, &pools, &states, found, 10_000, budget);
+        let planned = plan(wsol, &pools, &shared(&states), found, 10_000, budget);
         let decision = Decision {
             swaps: planned.swaps,
             shape: planned.shape,
@@ -4157,7 +4186,7 @@ mod tests {
             eprintln!("PROFILE {:?}", profiler.stop().expect("written").written);
         }
 
-        let built = build();
+        let (built, _) = build();
         let payer = keypair.pubkey();
         let mut samples = Vec::with_capacity(RUNS);
         for _ in 0..RUNS {
@@ -4231,7 +4260,7 @@ mod tests {
         let (pools, states, wsol, token) = triangle().await;
         let budget = 100_000_000;
         let found = search_routes(wsol, &token, &pools, &states, 1, 1, 1, budget).expect("a cycle");
-        let planned = plan(wsol, &pools, &states, found, 10_000, budget);
+        let planned = plan(wsol, &pools, &shared(&states), found, 10_000, budget);
         let decision = Decision {
             swaps: planned.swaps,
             shape: planned.shape,
@@ -4256,7 +4285,7 @@ mod tests {
         let chain: Arc<dyn ChainClient> = mock.clone();
         let compute = super::super::compute::CycleCompute::new(0);
         let mut addresses: Vec<Pubkey> = (0..240).map(|_| Pubkey::new_unique()).collect();
-        let route = transaction(
+        let (route, _) = transaction(
             &decision,
             &keypair,
             chain.clone(),
@@ -4295,14 +4324,20 @@ mod tests {
             samples.push(started.elapsed());
         }
         report("build", samples);
-        let built = build();
+        let (built, compiled) = build();
         let mut signing = Vec::with_capacity(RUNS);
         for _ in 0..RUNS {
             let started = Instant::now();
             let mut signed = None;
             // The mock refuses a send with a quote's expiry: signed before.
-            let refused =
-                crate::venue::send_plan_stamped(&*chain, &keypair, &built, &mut signed).await;
+            let refused = crate::venue::send_plan_compiled(
+                &*chain,
+                &keypair,
+                &built,
+                Some(compiled.clone()),
+                &mut signed,
+            )
+            .await;
             assert!(refused.is_err(), "the mock transport refuses it");
             signing.push(signed.expect("signed") - started);
         }
@@ -4315,7 +4350,7 @@ mod tests {
         let (pools, states, wsol, token) = triangle().await;
         let found = search_routes(wsol, &token, &pools, &states, 1, 1, 1, 100_000_000)
             .expect("a three-pool cycle");
-        let planned = plan(wsol, &pools, &states, found, 10_000, 100_000_000);
+        let planned = plan(wsol, &pools, &shared(&states), found, 10_000, 100_000_000);
         let decision = Decision {
             swaps: planned.swaps,
             shape: planned.shape,
@@ -4349,8 +4384,14 @@ mod tests {
                 &super::super::compute::CycleCompute::new(0),
             ),
         ) {
-            Ok(plan) => {
+            Ok((plan, compiled)) => {
                 let size = plan.serialized_size(&keypair.pubkey());
+                assert_eq!(
+                    compiled,
+                    plan.versioned_message(&keypair.pubkey(), Default::default())
+                        .unwrap(),
+                    "the build's message is the plan's"
+                );
                 eprintln!("three-pool transaction without a lookup table: {size} bytes");
                 assert!(size <= mtx_kit::chain::tx::MAX_TRANSACTION_SIZE);
                 let (swaps, legs) = legs_of(&decision, &plan).unwrap();

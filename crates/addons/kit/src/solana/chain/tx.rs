@@ -443,14 +443,17 @@ impl TransactionPlan {
     /// Whether it fits its format's wire limit: one compile, its format the
     /// message's own.
     pub fn fits(&self, payer: &Pubkey) -> bool {
-        let Ok(message) = self.versioned_message(payer, Hash::default()) else {
-            return false;
-        };
-        let format = match message {
-            VersionedMessage::V1(_) => TransactionFormat::V1,
-            _ => TransactionFormat::V0,
-        };
-        wire_size(&message) <= format.size_max()
+        self.compiled(payer).is_some_and(|compiled| compiled.fits())
+    }
+
+    /// Its message for `payer`, compiled once at the default blockhash: a
+    /// host checks its size and signs it at the blockhash it chooses
+    /// (`VersionedMessage::set_recent_blockhash`). `None` when it doesn't
+    /// compile.
+    pub fn compiled(&self, payer: &Pubkey) -> Option<CompiledPlan> {
+        self.versioned_message(payer, Hash::default())
+            .ok()
+            .map(|message| CompiledPlan { message })
     }
 }
 
@@ -560,6 +563,32 @@ pub fn compile_message(
         _ => v0::Message::try_compile(payer, instructions, tables, blockhash)
             .map(VersionedMessage::V0)
             .map_err(|e| compile_error(e.to_string())),
+    }
+}
+
+/// A plan's message, compiled ([`TransactionPlan::compiled`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledPlan {
+    pub message: VersionedMessage,
+}
+
+impl CompiledPlan {
+    /// Its format: v1, or v0 with lookup tables.
+    pub fn format(&self) -> TransactionFormat {
+        match self.message {
+            VersionedMessage::V1(_) => TransactionFormat::V1,
+            _ => TransactionFormat::V0,
+        }
+    }
+
+    /// Its size on the wire once signed.
+    pub fn wire_size(&self) -> usize {
+        wire_size(&self.message)
+    }
+
+    /// Whether it fits its format's wire limit.
+    pub fn fits(&self) -> bool {
+        self.wire_size() <= self.format().size_max()
     }
 }
 

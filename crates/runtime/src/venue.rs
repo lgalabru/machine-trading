@@ -284,6 +284,20 @@ pub async fn send_plan_stamped(
     plan: &TransactionPlan,
     signed: &mut Option<std::time::Instant>,
 ) -> SeatResult<Signature> {
+    send_plan_compiled(chain, signer, plan, None, signed).await
+}
+
+/// [`send_plan_stamped`] with `plan`'s message already compiled for
+/// `signer` (at any blockhash, as `TransactionPlan::versioned_message`
+/// compiles it): a send whose compute budget the caps leave as planned
+/// signs it at its blockhash without compiling it again.
+pub async fn send_plan_compiled(
+    chain: &dyn ChainClient,
+    signer: &Keypair,
+    plan: &TransactionPlan,
+    compiled: Option<solana_transaction::VersionedMessage>,
+    signed: &mut Option<std::time::Instant>,
+) -> SeatResult<Signature> {
     assert!(
         !plan.instructions.is_empty(),
         "{}: a transaction with nothing to send",
@@ -294,10 +308,12 @@ pub async fn send_plan_stamped(
         .map_or(mtx_core::blockhash::BlockhashLifetime::Latest, |context| {
             context.blockhash
         });
+    let blockhash_started = std::time::Instant::now();
     let chosen = chain
         .blockhash_for(lifetime)
         .await
         .map_err(|e| e.to_string())?;
+    let blockhash_us = u64::try_from(blockhash_started.elapsed().as_micros()).unwrap_or(u64::MAX);
     let simulation_started = std::time::Instant::now();
     let simulates = plan
         .submission_context
@@ -369,9 +385,27 @@ pub async fn send_plan_stamped(
     let final_transaction = match simulated {
         // Simulated as it is: that exact message is signed.
         Some(unsigned) if !is_changed => unsigned,
-        _ if !is_changed => plan
-            .versioned(&signer.pubkey(), chosen.hash)
-            .map_err(|e| e.to_string())?,
+        _ if !is_changed => match compiled {
+            Some(mut message) => {
+                message.set_recent_blockhash(chosen.hash);
+                debug_assert_eq!(
+                    Ok(&message),
+                    plan.versioned_message(&signer.pubkey(), chosen.hash)
+                        .as_ref(),
+                    "the precompiled message is the plan's"
+                );
+                VersionedTransaction {
+                    signatures: vec![
+                        Signature::default();
+                        usize::from(message.header().num_required_signatures)
+                    ],
+                    message,
+                }
+            }
+            None => plan
+                .versioned(&signer.pubkey(), chosen.hash)
+                .map_err(|e| e.to_string())?,
+        },
         _ => {
             let mut adjusted = plan.clone();
             adjusted.compute_unit_limit = compute_unit_limit;
@@ -405,7 +439,7 @@ pub async fn send_plan_stamped(
     });
     tracing::info!(signature = %tx.signatures[0],
         signing_us = u64::try_from(signing_started.elapsed().as_micros()).unwrap_or(u64::MAX),
-        simulation_us,
+        simulation_us, blockhash_us,
         compute_units = compute_unit_limit, "transaction signing timing");
     assert_eq!(tx.signatures.len(), 1, "{}: one signer", plan.label());
     chain
