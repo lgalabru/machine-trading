@@ -445,6 +445,7 @@ mod tests {
     fn status_carrying_results_reads_back_through_its_flattened_state() {
         let status = crate::control::StrategyStatus {
             trigger_timing: Vec::new(),
+            hot_reads: None,
             setup: None,
             name: "s".into(),
             state: crate::control::StrategyState::Running,

@@ -31,7 +31,37 @@ use solana_pubkey::Pubkey;
 use solana_rpc_client_api::filter::RpcFilterType;
 use solana_transaction::{Hash, Signature, versioned::VersionedTransaction};
 
+use mtx_core::control::{AccountRole, ReadMiss};
+
 use super::feed::{AccountCache, CachedAccount, FeedProgress, Watch};
+
+/// The clock sysvar: an adaptive-fee pool's fee and a pool's open time read
+/// its timestamp.
+const CLOCK: Pubkey = solana_pubkey::pubkey!("SysvarC1ock11111111111111111111111111111111");
+
+/// Why a hot assembly read through, and the kind of account that made it
+/// when one did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Miss {
+    pub reason: ReadMiss,
+    pub role: Option<AccountRole>,
+}
+
+impl Miss {
+    fn of(reason: ReadMiss) -> Self {
+        Self { reason, role: None }
+    }
+}
+
+/// The bank's clock timestamp when the cache holds it: `None` sends the
+/// caller to the wall clock.
+fn clock_timestamp_s(clock: Option<&Lookup>) -> Option<u64> {
+    let Some(Lookup::Held(held)) = clock else {
+        return None;
+    };
+    let bytes = held.data.get(32..40)?.try_into().ok()?;
+    u64::try_from(i64::from_le_bytes(bytes)).ok()
+}
 
 /// Accounts this client added to the watch set at most: a desk's watched
 /// tokens (256 of up to 6 pools) each need a few more accounts than their
@@ -48,13 +78,14 @@ enum Lookup {
     Held(CachedAccount),
     /// Known not to exist: closed, or answered absent and watched since.
     Absent,
-    /// Not held, not watched, or written past the processed slot.
-    Unknown,
+    /// Not held, not watched, or written past the processed slot: which,
+    /// for the desk's counters.
+    Unknown(ReadMiss),
 }
 
 impl Lookup {
     fn is_known(&self) -> bool {
-        !matches!(self, Lookup::Unknown)
+        !matches!(self, Lookup::Unknown(_))
     }
 
     /// The account as a read answers it, its bytes copied. Only for a known
@@ -69,7 +100,9 @@ impl Lookup {
                 rent_epoch: u64::MAX,
             }),
             Lookup::Absent => None,
-            Lookup::Unknown => unreachable!("an unknown account is read through, not answered"),
+            Lookup::Unknown(_) => {
+                unreachable!("an unknown account is read through, not answered")
+            }
         }
     }
 }
@@ -132,25 +165,26 @@ impl CachedReads {
     fn cached(&self, keys: &[Pubkey]) -> (Vec<Lookup>, u64) {
         let caught_up = self.progress.dropped() == 0 && self.progress.slots_behind() == 0;
         let processed = self.progress.newest_processed_slot();
+        let behind = Lookup::Unknown(ReadMiss::FeedBehind);
         if !caught_up || processed == 0 || processed < self.fresh.floor() {
-            return (vec![Lookup::Unknown; keys.len()], 0);
+            return (vec![behind; keys.len()], 0);
         }
         // Poisoned: the feed's thread panicked holding it; read through.
         let Ok(cache) = self.cache.lock() else {
-            return (vec![Lookup::Unknown; keys.len()], 0);
+            return (vec![behind; keys.len()], 0);
         };
         // Only a watched account is kept current: one no longer watched (a
         // discovered pool evicted, an adoption past the bound) keeps its last
         // write in the cache, frozen, and serving it would price a live pool
         // at a stale state for as long as the runtime runs. Read it through.
-        let held: Vec<_> = keys
+        let held: Vec<Result<CachedAccount, ReadMiss>> = keys
             .iter()
             .map(|key| {
                 let address = key.to_bytes();
-                self.watch
-                    .has(&address)
-                    .then(|| cache.account(&address))
-                    .flatten()
+                if !self.watch.has(&address) {
+                    return Err(ReadMiss::Unwatched);
+                }
+                cache.account(&address).ok_or(ReadMiss::NotHeld)
             })
             .collect();
         drop(cache);
@@ -159,12 +193,14 @@ impl CachedReads {
             .map(|held| match held {
                 // One written in a slot still replaying is past the
                 // processed state: read through.
-                Some(held) if held.slot > processed => Lookup::Unknown,
+                Ok(held) if held.slot > processed => {
+                    Lookup::Unknown(ReadMiss::WrittenPastProcessed)
+                }
                 // No lamports: closed, or adopted as absent. The account is
                 // watched, so its creation would have been written since.
-                Some(held) if held.lamports == 0 => Lookup::Absent,
-                Some(held) => Lookup::Held(held),
-                None => Lookup::Unknown,
+                Ok(held) if held.lamports == 0 => Lookup::Absent,
+                Ok(held) => Lookup::Held(held),
+                Err(miss) => Lookup::Unknown(miss),
             })
             .collect();
         (accounts, processed)
@@ -176,14 +212,14 @@ impl CachedReads {
     /// reads, under the same rules as a cached read (the feed caught up,
     /// watched accounts only, none written past the processed slot, no
     /// lamports as absent), and the floor raised to the slot as one is.
-    /// `None` when any account the cache can't answer, the processed slot
-    /// moved between rounds, or a pool assembles only from the node
-    /// (Meteora DAMM v2): the caller reads the usual way.
+    /// The first [`Miss`] when an account the cache can't answer, the
+    /// processed slot moved between rounds, or a pool assembles only from
+    /// the node (Meteora DAMM v2): the caller reads the usual way.
     pub fn assemble_now(
         &self,
         pools: &[crate::venue::amm::Pool],
         wall_s: u64,
-    ) -> Option<(Vec<crate::venue::amm::State>, u64)> {
+    ) -> Result<(Vec<crate::venue::amm::State>, u64), Miss> {
         use std::collections::HashMap;
 
         use crate::venue::amm::{ASSEMBLY_ROUNDS_MAX, Assembly, Lookup as Assembled, State};
@@ -191,21 +227,26 @@ impl CachedReads {
         /// cycle's pools, each a pool, its tick arrays or bins, oracle and
         /// clock.
         const KEYS_MAX: usize = 1_024;
-        const CLOCK: Pubkey = solana_pubkey::pubkey!("SysvarC1ock11111111111111111111111111111111");
 
         let mut known: HashMap<Pubkey, Lookup> = HashMap::new();
+        let mut roles: HashMap<Pubkey, AccountRole> = HashMap::new();
         let mut ask: Vec<Pubkey> = pools.iter().map(|pool| pool.address).collect();
+        roles.extend(ask.iter().map(|key| (*key, AccountRole::Pool)));
         ask.push(CLOCK);
+        roles.insert(CLOCK, AccountRole::Clock);
         let mut slot = None;
         for _ in 0..=ASSEMBLY_ROUNDS_MAX + 1 {
             ask.retain(|key| !known.contains_key(key));
             if !ask.is_empty() {
                 if known.len() + ask.len() > KEYS_MAX {
-                    return None;
+                    return Err(Miss::of(ReadMiss::KeysOverLimit));
                 }
                 let (lookups, processed) = self.cached(&ask);
-                if processed == 0 || slot.is_some_and(|slot| slot != processed) {
-                    return None;
+                if processed == 0 {
+                    return Err(Miss::of(ReadMiss::FeedBehind));
+                }
+                if slot.is_some_and(|slot| slot != processed) {
+                    return Err(Miss::of(ReadMiss::SlotMoved));
                 }
                 slot = Some(processed);
                 known.extend(ask.drain(..).zip(lookups));
@@ -215,30 +256,34 @@ impl CachedReads {
                 Some(Lookup::Held(held)) => Assembled::Data(held.data.as_slice()),
                 Some(Lookup::Absent) => Assembled::Absent,
                 // The cache can't answer it: the node must.
-                Some(Lookup::Unknown) => Assembled::Unread,
+                Some(Lookup::Unknown(_)) => Assembled::Unread,
             };
-            // The bank's clock when the cache holds it, else the wall's:
-            // only an adaptive-fee pool's fee and a pool's open time read it.
-            let timestamp_s = match known.get(&CLOCK) {
-                Some(Lookup::Held(held)) => held
-                    .data
-                    .get(32..40)
-                    .and_then(|bytes| bytes.try_into().ok())
-                    .map(i64::from_le_bytes)
-                    .and_then(|timestamp| u64::try_from(timestamp).ok())
-                    .unwrap_or(wall_s),
-                _ => wall_s,
-            };
+            let timestamp_s = clock_timestamp_s(known.get(&CLOCK)).unwrap_or(wall_s);
             let mut states = Vec::with_capacity(pools.len());
             for pool in pools {
-                match State::assemble(pool, timestamp_s, &lookup).ok()? {
+                let assembled = State::assemble(pool, timestamp_s, &lookup).map_err(|_| Miss {
+                    reason: ReadMiss::Unassemblable,
+                    role: Some(AccountRole::Pool),
+                })?;
+                match assembled {
                     Assembly::Ready(state) => states.push(*state),
-                    Assembly::Needs(keys) => {
+                    Assembly::Needs(needed) => {
                         // Asked once and still unanswered: the cache can't.
-                        if keys.iter().any(|key| known.contains_key(key)) {
-                            return None;
+                        if let Some(asked) = needed.iter().find(|n| known.contains_key(&n.key)) {
+                            let reason = match known.get(&asked.key) {
+                                Some(Lookup::Unknown(reason)) => *reason,
+                                _ => unreachable!("only an unknown account is needed again"),
+                            };
+                            let role = roles.get(&asked.key).copied().unwrap_or(asked.role);
+                            return Err(Miss {
+                                reason,
+                                role: Some(role),
+                            });
                         }
-                        ask.extend(keys);
+                        for needed in needed {
+                            roles.entry(needed.key).or_insert(needed.role);
+                            ask.push(needed.key);
+                        }
                     }
                 }
             }
@@ -246,12 +291,27 @@ impl CachedReads {
                 assert_eq!(states.len(), pools.len(), "a state a pool");
                 let slot = slot.expect("a round read the cache");
                 self.fresh.observed(slot);
-                return Some((states, slot));
+                return Ok((states, slot));
             }
             ask.sort_unstable();
             ask.dedup();
         }
-        None
+        Err(Miss::of(ReadMiss::KeysOverLimit))
+    }
+
+    /// One account from the cache alone, now: `Some` of it, or `None`
+    /// known absent, at the processed slot; the [`ReadMiss`] when the cache
+    /// can't answer it. Raises the floor to the slot, as a cached read does.
+    pub fn account_now(&self, key: &Pubkey) -> Result<Option<Account>, ReadMiss> {
+        let (mut lookups, processed) = self.cached(std::slice::from_ref(key));
+        let lookup = lookups.pop().expect("one lookup a key");
+        match lookup {
+            Lookup::Unknown(miss) => Err(miss),
+            known => {
+                self.fresh.observed(processed);
+                Ok(known.known())
+            }
+        }
     }
 
     /// Keep what the node answered for `keys` at `slot`, and watch them so
@@ -303,7 +363,7 @@ impl CachedReads {
         let mut accounts: Vec<Option<Account>> = lookups
             .into_iter()
             .map(|lookup| match lookup {
-                Lookup::Unknown => None,
+                Lookup::Unknown(_) => None,
                 known => known.known(),
             })
             .collect();
@@ -348,7 +408,7 @@ impl CachedReads {
                         )
                     }
                     Lookup::Absent => (None, 0),
-                    Lookup::Unknown => unreachable!("a cached snapshot knows every account"),
+                    Lookup::Unknown(_) => unreachable!("a cached snapshot knows every account"),
                 };
                 accounts.push(account);
                 written_slots.push(written_slot);
@@ -932,10 +992,17 @@ mod tests {
         f.receiver.slot_processed(10);
         // Not yet: the static pool's oracle and its uninitialized arrays
         // exist nowhere, and nobody asked the node, so the cache can't say.
+        let miss = f
+            .reads
+            .assemble_now(std::slice::from_ref(&pool), 0)
+            .unwrap_err();
+        assert_eq!(miss.reason, ReadMiss::Unwatched, "{miss:?}");
         assert!(
-            f.reads
-                .assemble_now(std::slice::from_ref(&pool), 0)
-                .is_none()
+            matches!(
+                miss.role,
+                Some(AccountRole::TickArray | AccountRole::Oracle)
+            ),
+            "{miss:?}"
         );
         // The usual read asks the node once, and the cache keeps its
         // answers, absent ones included, watched.
@@ -964,17 +1031,19 @@ mod tests {
     fn a_pool_the_cache_cant_answer_isnt_assembled_now() {
         let f = fixture();
         let pool = whirlpool_fixture(&f, None);
-        assert!(
+        assert_eq!(
             f.reads
                 .assemble_now(std::slice::from_ref(&pool), 0)
-                .is_none(),
+                .unwrap_err(),
+            Miss::of(ReadMiss::FeedBehind),
             "nothing processed"
         );
         let g = fixture();
         // The fixture's accounts are its pool and arrays: drop one array.
         let missing = whirlpool_fixture(&g, Some(1));
         g.receiver.slot_processed(10);
-        assert!(g.reads.assemble_now(&[missing], 0).is_none());
+        let miss = g.reads.assemble_now(&[missing], 0).unwrap_err();
+        assert_eq!(miss.role, Some(AccountRole::TickArray), "{miss:?}");
         assert_eq!(g.fresh.floor(), 0, "a refused assembly raises no floor");
     }
 }

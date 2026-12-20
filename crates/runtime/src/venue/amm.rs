@@ -38,6 +38,7 @@ use std::{str::FromStr as _, sync::Arc};
 use async_trait::async_trait;
 use mtx_core::{
     Asset, Decimal, Holding, Holdings, InstrumentId, Side as CoreSide, VenueId,
+    control::AccountRole,
     mandate::{MarketKind, MarketRef},
 };
 use mtx_kit::{
@@ -569,7 +570,10 @@ impl State {
                 };
                 match assemble_pumpswap(&label, pool, decoded, &lookup)? {
                     Assembly::Ready(state) => Ok(*state),
-                    Assembly::Needs(keys) => Err(venue_error(&label, format!("unread {keys:?}"))),
+                    Assembly::Needs(needed) => Err(venue_error(
+                        &label,
+                        format!("unread {:?}", Needed::keys(&needed)),
+                    )),
                 }
             }
             Program::MeteoraDlmm => {
@@ -589,7 +593,10 @@ impl State {
                 };
                 match assemble_dlmm(&label, pool, decoded, &lookup)? {
                     Assembly::Ready(state) => Ok(*state),
-                    Assembly::Needs(keys) => Err(venue_error(&label, format!("unread {keys:?}"))),
+                    Assembly::Needs(needed) => Err(venue_error(
+                        &label,
+                        format!("unread {:?}", Needed::keys(&needed)),
+                    )),
                 }
             }
         }
@@ -615,7 +622,12 @@ impl State {
         let data = match account(&pool.address) {
             Lookup::Data(data) => data,
             Lookup::Absent => return Err(venue_error(&label, "the pool is gone")),
-            Lookup::Unread => return Ok(Assembly::Needs(vec![pool.address])),
+            Lookup::Unread => {
+                return Ok(Assembly::Needs(vec![Needed {
+                    key: pool.address,
+                    role: AccountRole::Pool,
+                }]));
+            }
         };
         match pool.program {
             Program::MeteoraDammV2 => Err(venue_error(
@@ -1128,6 +1140,16 @@ fn pump_direction(direction: Direction) -> pump::Direction {
 /// [`pump_state_keys`]'s order.
 const PUMP_STATE_KEYS: usize = 6;
 
+/// What each of [`pump_state_keys`] is.
+const PUMP_STATE_ROLES: [AccountRole; PUMP_STATE_KEYS] = [
+    AccountRole::Config,
+    AccountRole::Config,
+    AccountRole::Mint,
+    AccountRole::Vault,
+    AccountRole::Vault,
+    AccountRole::Mint,
+];
+
 /// What a PumpSwap quote reads besides the pool: the global config, the
 /// fee schedule, the base mint (its supply sizes the market cap a fee tier
 /// keys on), both vaults and the quote mint (a Token-2022 transfer fee or
@@ -1166,7 +1188,7 @@ fn assemble_pumpswap<'a>(
     account: &dyn Fn(&Pubkey) -> Lookup<'a>,
 ) -> Result<Assembly> {
     let keys = pump_state_keys(&pool);
-    let needs = unread(&keys, account);
+    let needs = unread(keys.into_iter().zip(PUMP_STATE_ROLES), account);
     if !needs.is_empty() {
         return Ok(Assembly::Needs(needs));
     }
@@ -1236,6 +1258,16 @@ fn dlmm_state_keys(address: &Pubkey, pair: &dlmm::LbPair) -> Vec<Pubkey> {
     keys
 }
 
+/// What the key at `at` of [`dlmm_state_keys`] is.
+fn dlmm_state_role(at: usize) -> AccountRole {
+    match at.checked_sub(dlmm::SWAP_BIN_ARRAYS_MAX) {
+        None => AccountRole::BinArray,
+        Some(0) => AccountRole::Extension,
+        Some(1) => AccountRole::Clock,
+        Some(_) => AccountRole::Mint,
+    }
+}
+
 /// A DLMM pair's state from its bin arrays, extension and the clock.
 fn assemble_dlmm<'a>(
     label: &str,
@@ -1245,7 +1277,12 @@ fn assemble_dlmm<'a>(
 ) -> Result<Assembly> {
     let address = &pool.address;
     let keys = dlmm_state_keys(address, &pair);
-    let needs = unread(&keys, account);
+    let needs = unread(
+        keys.iter()
+            .enumerate()
+            .map(|(at, key)| (*key, dlmm_state_role(at))),
+        account,
+    );
     if !needs.is_empty() {
         return Ok(Assembly::Needs(needs));
     }
@@ -1481,7 +1518,22 @@ pub enum Lookup<'a> {
 pub enum Assembly {
     /// Boxed: a state is kilobytes, a list of keys isn't.
     Ready(Box<State>),
-    Needs(Vec<Pubkey>),
+    Needs(Vec<Needed>),
+}
+
+/// An account a state still needs, and what it is to the pool: a host
+/// that keeps accounts itself says which kinds it lacked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Needed {
+    pub key: Pubkey,
+    pub role: AccountRole,
+}
+
+impl Needed {
+    /// The keys of `needed`, in order.
+    pub fn keys(needed: &[Needed]) -> Vec<Pubkey> {
+        needed.iter().map(|needed| needed.key).collect()
+    }
 }
 
 /// Rounds of reads a state takes at most after its pool's account: a
@@ -1489,11 +1541,14 @@ pub enum Assembly {
 /// extension, then its tick arrays (two).
 pub const ASSEMBLY_ROUNDS_MAX: usize = 2;
 
-/// The keys among `keys` nobody read yet.
-fn unread<'a>(keys: &[Pubkey], account: &dyn Fn(&Pubkey) -> Lookup<'a>) -> Vec<Pubkey> {
-    keys.iter()
-        .filter(|key| account(key) == Lookup::Unread)
-        .copied()
+/// The keys among `keys`, each with its role, nobody read yet.
+fn unread<'a>(
+    keys: impl IntoIterator<Item = (Pubkey, AccountRole)>,
+    account: &dyn Fn(&Pubkey) -> Lookup<'a>,
+) -> Vec<Needed> {
+    keys.into_iter()
+        .filter(|(key, _)| account(key) == Lookup::Unread)
+        .map(|(key, role)| Needed { key, role })
         .collect()
 }
 
@@ -1518,9 +1573,11 @@ fn assemble_whirlpool<'a>(
         }
     }
     let oracle_key = whirlpool::ix::oracle_address(address);
-    let mut keys: Vec<Pubkey> = arrays.iter().map(|&(_, key)| key).collect();
-    keys.push(oracle_key);
-    let needs = unread(&keys, account);
+    let keys = arrays
+        .iter()
+        .map(|&(_, key)| (key, AccountRole::TickArray))
+        .chain([(oracle_key, AccountRole::Oracle)]);
+    let needs = unread(keys, account);
     if !needs.is_empty() {
         return Ok(Assembly::Needs(needs));
     }
@@ -1559,7 +1616,13 @@ fn assemble_clmm<'a>(
     account: &dyn Fn(&Pubkey) -> Lookup<'a>,
 ) -> Result<Assembly> {
     let extension_key = clmm::ix::bitmap_extension_address(address);
-    let needs = unread(&[pool.amm_config, extension_key], account);
+    let needs = unread(
+        [
+            (pool.amm_config, AccountRole::Config),
+            (extension_key, AccountRole::Extension),
+        ],
+        account,
+    );
     if !needs.is_empty() {
         return Ok(Assembly::Needs(needs));
     }
@@ -1594,7 +1657,10 @@ fn assemble_clmm<'a>(
         .iter()
         .map(|&start| clmm::ix::tick_array_address(address, start))
         .collect();
-    let needs = unread(&array_keys, account);
+    let needs = unread(
+        array_keys.iter().map(|key| (*key, AccountRole::TickArray)),
+        account,
+    );
     if !needs.is_empty() {
         return Ok(Assembly::Needs(needs));
     }

@@ -944,6 +944,7 @@ async fn react(
                 verdict: None,
                 signed: None,
                 hot: None,
+                miss: None,
                 quotes: None,
                 sent: None,
             };
@@ -1112,6 +1113,11 @@ struct Timeline {
     /// Whether its pools came from the cache without an await (`None`
     /// before the read).
     hot: Option<bool>,
+    /// Why they didn't, and the kind of account that made them read through.
+    miss: Option<(
+        mtx_core::control::ReadMiss,
+        Option<mtx_core::control::AccountRole>,
+    )>,
     /// Quotes its route search took (`None` before the search).
     quotes: Option<u64>,
     /// The send returned.
@@ -1467,6 +1473,7 @@ async fn scan(
                 verdict: None,
                 signed: None,
                 hot: None,
+                miss: None,
                 quotes: None,
                 sent: None,
             };
@@ -1538,6 +1545,30 @@ async fn scan(
                 input_max = decision.input_max, return_min = decision.return_min,
                 available = decision.available, age_slots, decided_us, outcome,
                 mids = %leg_mids(&decision), "scan opportunity");
+        }
+    }
+}
+
+/// One of the wallet's accounts: from the cache at once when it can answer,
+/// else read through. Each read is counted, by how it was answered.
+async fn wallet_account(
+    config: &Config,
+    timings: &super::timing::StageTimings,
+    key: &Pubkey,
+    role: mtx_core::control::AccountRole,
+) -> Result<Option<solana_account::Account>, mtx_kit::chain::ChainError> {
+    let now = match config.hot.as_ref() {
+        Some(cache) => cache.account_now(key),
+        None => Err(mtx_core::control::ReadMiss::FeedBehind),
+    };
+    match now {
+        Ok(account) => {
+            timings.wallet_read(role, None);
+            Ok(account)
+        }
+        Err(miss) => {
+            timings.wallet_read(role, Some(miss));
+            config.reads.get_account(key).await
         }
     }
 }
@@ -1614,26 +1645,43 @@ async fn decide(
         .map_or(0, |since| since.as_secs());
     // The cache first: every pool at once, no await. What it can't answer
     // the usual reads do, which read through to the node.
+    let timings = super::timing::of(&config.name);
     let hot = config
         .hot
         .as_ref()
-        .and_then(|cache| cache.assemble_now(&pools, now_s));
-    timeline.hot = Some(hot.is_some());
+        .map(|cache| cache.assemble_now(&pools, now_s));
+    let miss = match &hot {
+        Some(Ok(_)) => None,
+        Some(Err(miss)) => Some((miss.reason, miss.role)),
+        // No cache to answer: every read goes to the node.
+        None => Some((mtx_core::control::ReadMiss::FeedBehind, None)),
+    };
+    timings.read(miss);
+    timeline.hot = Some(miss.is_none());
+    timeline.miss = miss;
     let states = async {
         match hot {
-            Some((states, _)) => Ok(states),
-            None => {
-                futures_util::future::join_all(pools.iter().map(|pool| State::read(reads, pool)))
-                    .await
-                    .into_iter()
-                    .collect::<Result<Vec<State>, _>>()
-            }
+            Some(Ok((states, _))) => Ok(states),
+            _ => futures_util::future::join_all(pools.iter().map(|pool| State::read(reads, pool)))
+                .await
+                .into_iter()
+                .collect::<Result<Vec<State>, _>>(),
         }
     };
     let (states, settlement, token_account) = tokio::join!(
         states,
-        reads.get_account(&settlement_account),
-        reads.get_account(&token_account),
+        wallet_account(
+            config,
+            &timings,
+            &settlement_account,
+            mtx_core::control::AccountRole::SettlementBalance
+        ),
+        wallet_account(
+            config,
+            &timings,
+            &token_account,
+            mtx_core::control::AccountRole::TokenAccount
+        ),
     );
     timeline.read = Some(Instant::now());
     let available = match settlement.map_err(|e| e.to_string())? {
@@ -2226,7 +2274,7 @@ async fn act(
         received_us = after(Some(timeline.received)), woke_us = after(Some(timeline.woke)),
         read_us = after(timeline.read), searched_us = after(timeline.searched),
         built_us = after(timeline.built), verdict_us = after(timeline.verdict), sent_us = after(timeline.sent),
-        hot_read = timeline.hot, search_quotes = timeline.quotes,
+        hot_read = timeline.hot, read_miss = ?timeline.miss, search_quotes = timeline.quotes,
         window_end_us = after(Some(window_end)), slot_completed = clock.and_then(|c| c.completed).is_some(),
         tip_slot, outcome = %if matches!(acted, Acted::Sent) { "sent" } else { "not sent" },
         "reactive timeline");

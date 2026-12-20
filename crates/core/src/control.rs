@@ -459,6 +459,98 @@ pub struct StageTiming {
     pub p99_us: u64,
 }
 
+/// One account a reactive desk's read of a trigger needed, by what it is
+/// to the decision.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    strum::EnumIter,
+    strum::EnumCount,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountRole {
+    Pool,
+    /// A pool's program or fee configuration.
+    Config,
+    /// A concentrated pool's tick or bin bitmap extension.
+    Extension,
+    Mint,
+    Vault,
+    Oracle,
+    TickArray,
+    BinArray,
+    Clock,
+    /// The wallet's settlement-token account: what a cycle may spend.
+    SettlementBalance,
+    /// The wallet's account for the traded token.
+    TokenAccount,
+}
+
+/// Why a reactive desk's read of a trigger couldn't be answered from the
+/// cache at once, and read through to the node instead.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    strum::EnumIter,
+    strum::EnumCount,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadMiss {
+    /// The feed dropped an event or fell behind, so the cache isn't served.
+    FeedBehind,
+    /// The processed slot moved between two rounds of one assembly.
+    SlotMoved,
+    /// The decision's accounts are more than one assembly looks up.
+    KeysOverLimit,
+    /// A pool assembles only from the node (Meteora DAMM v2), or its
+    /// accounts didn't decode.
+    Unassemblable,
+    /// The account isn't watched: the cache doesn't keep it current.
+    Unwatched,
+    /// Watched, but nothing was written or read of it yet: a pool or an
+    /// account it needs that isn't warm.
+    NotHeld,
+    /// Its latest write is in a slot still replaying, past the processed
+    /// state the cache serves.
+    WrittenPastProcessed,
+}
+
+/// How often one reason, for one kind of account where it names one, sent
+/// a desk's read to the node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadFallback {
+    pub reason: ReadMiss,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<AccountRole>,
+    pub count: u64,
+}
+
+/// A reactive desk's reads since it started: those the cache answered at
+/// once, and why the others weren't, the pools' and the wallet's apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotReads {
+    /// Decisions whose pools all came from the cache.
+    pub hot: u64,
+    /// Decisions whose pools were read through, by the first miss found.
+    pub fallbacks: Vec<ReadFallback>,
+    /// Decisions whose wallet accounts came from the cache.
+    pub wallet_hot: u64,
+    /// Wallet accounts read through, by reason and account.
+    pub wallet_fallbacks: Vec<ReadFallback>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StrategyStatus {
     /// Installation readiness inside the deployed lifecycle.
@@ -468,6 +560,10 @@ pub struct StrategyStatus {
     /// empty for a strategy with no reactive desk, or none yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trigger_timing: Vec<StageTiming>,
+    /// How its reactive desk's reads were answered: `None` for a strategy
+    /// with no reactive desk, or none yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hot_reads: Option<HotReads>,
     pub name: String,
     #[serde(flatten)]
     pub state: StrategyState,

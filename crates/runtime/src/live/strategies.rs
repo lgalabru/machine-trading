@@ -2126,7 +2126,7 @@ impl Manager {
         &self,
         pool: &mut super::pools::Watched,
     ) -> Result<Option<crate::venue::amm::State>, String> {
-        use crate::venue::amm::Assembly;
+        use crate::venue::amm::{self, Assembly};
         if !pool.fetched()? {
             return Ok(None);
         }
@@ -2136,7 +2136,8 @@ impl Manager {
         let snapshot = lock(&self.shared.cache).snapshot(&pool.addresses());
         match pool.assemble(&snapshot, timestamp_s)? {
             Assembly::Ready(state) => Ok(Some(*state)),
-            Assembly::Needs(keys) => {
+            Assembly::Needs(needed) => {
+                let keys = amm::Needed::keys(&needed);
                 let ctx = self.ctx();
                 let addresses: Vec<Address> = keys.iter().map(Pubkey::to_bytes).collect();
                 let outcome = pool.fetch(keys)?;
@@ -3728,6 +3729,7 @@ impl Manager {
                 let stats = lock(&strategy.stats).clone();
                 StrategyStatus {
                     trigger_timing: super::reactive::timing::table(name),
+                    hot_reads: super::reactive::timing::hot_reads(name),
                     setup: self.setup_status(strategy),
                     name: name.clone(),
                     state: stats.life.state(),
@@ -4273,6 +4275,7 @@ fn held_status(stored: &Stored, why: &Option<String>) -> StrategyStatus {
     let (cap, max_drawdown) = spec_limits(spec).unwrap_or((0.0, 0.0));
     StrategyStatus {
         trigger_timing: Vec::new(),
+        hot_reads: None,
         setup: spec
             .mandate
             .setup

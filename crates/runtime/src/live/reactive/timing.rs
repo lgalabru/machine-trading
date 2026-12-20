@@ -16,7 +16,9 @@ use std::{
 };
 
 use mtx_core::{
-    control::{StageTiming, TriggerSource, TriggerStage},
+    control::{
+        AccountRole, HotReads, ReadFallback, ReadMiss, StageTiming, TriggerSource, TriggerStage,
+    },
     feed::ShredStamps,
 };
 use strum::{EnumCount, IntoEnumIterator};
@@ -150,7 +152,44 @@ struct Inner {
     table: Vec<Reservoir>,
     /// Quotes a trigger's search took, by source.
     quotes: Vec<Reservoir>,
+    /// How the desk's reads were answered, since it started.
+    reads: ReadCounts,
     logged: Instant,
+}
+
+/// The desk's reads by how they were answered. The keys are of closed sets,
+/// so each map holds at most `ReadMiss::COUNT * (AccountRole::COUNT + 1)`.
+#[derive(Debug, Default)]
+struct ReadCounts {
+    hot: u64,
+    fallbacks: HashMap<(ReadMiss, Option<AccountRole>), u64>,
+    wallet_hot: u64,
+    wallet_fallbacks: HashMap<(ReadMiss, Option<AccountRole>), u64>,
+}
+
+const READ_KEYS_MAX: usize = ReadMiss::COUNT * (AccountRole::COUNT + 1);
+
+impl ReadCounts {
+    fn snapshot(&self) -> HotReads {
+        let rows = |map: &HashMap<(ReadMiss, Option<AccountRole>), u64>| {
+            let mut rows: Vec<ReadFallback> = map
+                .iter()
+                .map(|(&(reason, role), &count)| ReadFallback {
+                    reason,
+                    role,
+                    count,
+                })
+                .collect();
+            rows.sort_by_key(|row| std::cmp::Reverse(row.count));
+            rows
+        };
+        HotReads {
+            hot: self.hot,
+            fallbacks: rows(&self.fallbacks),
+            wallet_hot: self.wallet_hot,
+            wallet_fallbacks: rows(&self.wallet_fallbacks),
+        }
+    }
 }
 
 fn slot(source: TriggerSource, stage: TriggerStage) -> usize {
@@ -170,6 +209,7 @@ impl StageTimings {
                 quotes: (0..TriggerSource::COUNT)
                     .map(|_| Reservoir::default())
                     .collect(),
+                reads: ReadCounts::default(),
                 logged: Instant::now(),
             }),
         }
@@ -188,7 +228,41 @@ impl StageTimings {
         if inner.logged.elapsed() >= LOG_EVERY {
             inner.logged = Instant::now();
             log(&self.name, &table_of(&inner), &inner.quotes);
+            let reads = inner.reads.snapshot();
+            tracing::info!(strategy = %self.name, hot = reads.hot,
+                fallbacks = ?reads.fallbacks.iter().map(|f| (f.reason, f.role, f.count)).collect::<Vec<_>>(),
+                wallet_hot = reads.wallet_hot,
+                wallet_fallbacks = ?reads.wallet_fallbacks.iter().map(|f| (f.reason, f.role, f.count)).collect::<Vec<_>>(),
+                "reactive reads");
         }
+    }
+
+    /// Count one decision's pool read: from the cache at once, or read
+    /// through for `miss`'s reason and kind of account.
+    pub fn read(&self, miss: Option<(ReadMiss, Option<AccountRole>)>) {
+        let mut inner = self.inner.lock().expect("timings never poisoned");
+        let reads = &mut inner.reads;
+        match miss {
+            None => reads.hot += 1,
+            Some(key) => *reads.fallbacks.entry(key).or_default() += 1,
+        }
+        assert!(reads.fallbacks.len() <= READ_KEYS_MAX, "closed sets");
+    }
+
+    /// Count one wallet account's read, as [`StageTimings::read`].
+    pub fn wallet_read(&self, role: AccountRole, miss: Option<ReadMiss>) {
+        let mut inner = self.inner.lock().expect("timings never poisoned");
+        let reads = &mut inner.reads;
+        match miss {
+            None => reads.wallet_hot += 1,
+            Some(reason) => {
+                *reads
+                    .wallet_fallbacks
+                    .entry((reason, Some(role)))
+                    .or_default() += 1
+            }
+        }
+        assert!(reads.wallet_fallbacks.len() <= READ_KEYS_MAX, "closed sets");
     }
 
     /// Every stage with a sample, by source then stage.
@@ -263,6 +337,20 @@ pub fn of(name: &str) -> Arc<StageTimings> {
         .clone()
 }
 
+/// `name`'s desk reads, `None` for a strategy with no desk or none yet.
+pub fn hot_reads(name: &str) -> Option<HotReads> {
+    let timings = TIMINGS.lock().expect("timings never poisoned");
+    let reads = timings
+        .get(name)?
+        .inner
+        .lock()
+        .expect("timings never poisoned")
+        .reads
+        .snapshot();
+    let is_empty = reads.hot == 0 && reads.fallbacks.is_empty() && reads.wallet_hot == 0;
+    (!is_empty || !reads.wallet_fallbacks.is_empty()).then_some(reads)
+}
+
 /// `name`'s stage timings, empty for a strategy with no desk.
 pub fn table(name: &str) -> Vec<StageTiming> {
     let timings = TIMINGS.lock().expect("timings never poisoned");
@@ -314,6 +402,36 @@ mod tests {
             .map(|(_, us)| us)
             .sum();
         assert_eq!(sum, 900, "the stages add up to the whole path");
+    }
+
+    #[test]
+    fn reads_are_counted_by_reason_and_kind() {
+        let name = "reads-are-counted";
+        assert_eq!(hot_reads(name), None, "no desk yet");
+        let timings = of(name);
+        timings.read(None);
+        let miss = (ReadMiss::NotHeld, Some(AccountRole::TickArray));
+        timings.read(Some(miss));
+        timings.read(Some(miss));
+        timings.read(Some((ReadMiss::FeedBehind, None)));
+        timings.wallet_read(AccountRole::SettlementBalance, None);
+        timings.wallet_read(AccountRole::TokenAccount, Some(ReadMiss::Unwatched));
+        let reads = hot_reads(name).expect("counted");
+        assert_eq!((reads.hot, reads.wallet_hot), (1, 1));
+        assert_eq!(
+            reads.fallbacks[0],
+            ReadFallback {
+                reason: ReadMiss::NotHeld,
+                role: Some(AccountRole::TickArray),
+                count: 2
+            },
+            "the most frequent first"
+        );
+        assert_eq!(reads.fallbacks.len(), 2);
+        assert_eq!(
+            reads.wallet_fallbacks[0].role,
+            Some(AccountRole::TokenAccount)
+        );
     }
 
     #[test]

@@ -783,6 +783,7 @@ mod tests {
     fn a_table_says_why_a_strategy_isnt_running() {
         let status = StrategyStatus {
             trigger_timing: Vec::new(),
+            hot_reads: None,
             setup: None,
             name: "carry".into(),
             state: StrategyState::Paused {

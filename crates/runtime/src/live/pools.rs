@@ -297,19 +297,20 @@ impl Watched {
     }
 
     fn assemble_meteora(&self, snapshot: &Snapshot) -> Result<Assembly, String> {
+        use mtx_core::control::AccountRole;
         use mtx_kit::protocols::meteora::damm_v2::{self as damm, AccountView};
         let keys = [
-            self.pool.address,
-            self.pool.base.mint,
-            self.pool.quote.mint,
-            self.pool.base.vault,
-            self.pool.quote.vault,
-            damm::read::CLOCK,
+            (self.pool.address, AccountRole::Pool),
+            (self.pool.base.mint, AccountRole::Mint),
+            (self.pool.quote.mint, AccountRole::Mint),
+            (self.pool.base.vault, AccountRole::Vault),
+            (self.pool.quote.vault, AccountRole::Vault),
+            (damm::read::CLOCK, AccountRole::Clock),
         ];
         let missing: Vec<_> = keys
             .iter()
-            .filter(|key| !self.accounts.contains(key))
-            .copied()
+            .filter(|(key, _)| !self.accounts.contains(key))
+            .map(|&(key, role)| amm::Needed { key, role })
             .collect();
         if !missing.is_empty() {
             return Ok(Assembly::Needs(missing));
@@ -324,7 +325,7 @@ impl Watched {
         }
         let observed = damm::read::clock(clock_data).map_err(|e| e.to_string())?;
         let view = |index: usize| -> Result<AccountView<'_>, String> {
-            let key = keys[index];
+            let key = keys[index].0;
             let (owner, written_slot, data) = snapshot
                 .account(&key.to_bytes())
                 .ok_or("missing Meteora account")?;
@@ -497,7 +498,9 @@ mod tests {
             let snapshot = cache.snapshot(&watched.addresses());
             match watched.assemble(&snapshot, TIMESTAMP_S).expect("assembles") {
                 Assembly::Ready(state) => return (*state, round),
-                Assembly::Needs(keys) => watched.reads(&keys).expect("within the bound"),
+                Assembly::Needs(needed) => watched
+                    .reads(&amm::Needed::keys(&needed))
+                    .expect("within the bound"),
             }
         }
         panic!("a pool assembles in {} rounds", amm::ASSEMBLY_ROUNDS_MAX);
@@ -639,9 +642,10 @@ mod tests {
         let (mut watched, cache) = fixture("orca-whirlpool-sol-usdc", amm::Program::Whirlpool);
         assert_eq!(watched.fetched(), Ok(true), "nothing is being read");
         let snapshot = cache.snapshot(&watched.addresses());
-        let Assembly::Needs(keys) = watched.assemble(&snapshot, TIMESTAMP_S).unwrap() else {
+        let Assembly::Needs(needed) = watched.assemble(&snapshot, TIMESTAMP_S).unwrap() else {
             panic!("a pool just watched needs its tick arrays");
         };
+        let keys = amm::Needed::keys(&needed);
         // A read that fails: the pool waits, then says why, and asks again.
         let outcome = watched.fetch(keys.clone()).unwrap();
         assert_eq!(watched.fetched(), Ok(false));
@@ -656,7 +660,7 @@ mod tests {
         let snapshot = cache.snapshot(&watched.addresses());
         assert!(matches!(
             watched.assemble(&snapshot, TIMESTAMP_S).unwrap(),
-            Assembly::Needs(again) if again == keys
+            Assembly::Needs(again) if amm::Needed::keys(&again) == keys
         ));
         // A read that lands: its accounts join, and the pool assembles.
         let outcome = watched.fetch(keys).unwrap();
