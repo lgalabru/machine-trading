@@ -3155,7 +3155,7 @@ fn close_account(program: Pubkey, account: Pubkey, owner: Pubkey) -> Instruction
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     /// `states` as a decision shares them with its plan.
     fn shared(states: &[State]) -> Vec<Arc<State>> {
         states.iter().cloned().map(Arc::new).collect()
@@ -3185,6 +3185,11 @@ mod tests {
         std::fs::write(&path, vec![b' '; WATCHLIST_BYTES_MAX as usize + 1]).unwrap();
         assert!(load_watchlist(&path).unwrap_err().contains("past"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// [`spec`], for the end-to-end test.
+    pub(super) fn spec_for_tests() -> ReactiveSpec {
+        spec()
     }
 
     fn spec() -> ReactiveSpec {
@@ -4636,5 +4641,286 @@ mod tests {
             .is_err(),
             "under the floor: refused"
         );
+    }
+}
+
+/// A deshredded trigger driven through a running desk to a dispatched,
+/// risk-admitted send, on fixture pools.
+#[cfg(test)]
+mod end_to_end {
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use mtx_kit::chain::{
+        ChainError, SimulationOutcome, TransactionSummary, mock::MockChainClient,
+    };
+    use solana_account::Account;
+    use solana_transaction::{Hash, Signature, versioned::VersionedTransaction};
+
+    use super::*;
+
+    /// The node: `inner`'s accounts, a fixed fee, and every send recorded.
+    struct Node {
+        inner: Arc<MockChainClient>,
+        sent: Mutex<Vec<VersionedTransaction>>,
+    }
+
+    #[async_trait]
+    impl ChainClient for Node {
+        async fn get_account(&self, key: &Pubkey) -> Result<Option<Account>, ChainError> {
+            self.inner.get_account(key).await
+        }
+        async fn get_multiple_accounts(
+            &self,
+            keys: &[Pubkey],
+        ) -> Result<Vec<Option<Account>>, ChainError> {
+            self.inner.get_multiple_accounts(keys).await
+        }
+        async fn account_snapshot(
+            &self,
+            keys: &[Pubkey],
+        ) -> Result<mtx_kit::chain::client::AccountSnapshot, ChainError> {
+            self.inner.account_snapshot(keys).await
+        }
+        async fn get_program_accounts(
+            &self,
+            program: &Pubkey,
+            filters: Vec<solana_rpc_client_api::filter::RpcFilterType>,
+        ) -> Result<Vec<(Pubkey, Account)>, ChainError> {
+            self.inner.get_program_accounts(program, filters).await
+        }
+        async fn get_token_accounts_by_owner(
+            &self,
+            owner: &Pubkey,
+            mint: &Pubkey,
+        ) -> Result<Vec<(Pubkey, Account)>, ChainError> {
+            self.inner.get_token_accounts_by_owner(owner, mint).await
+        }
+        async fn get_balance(&self, _: &Pubkey) -> Result<u64, ChainError> {
+            Ok(10_000_000_000)
+        }
+        async fn get_slot(&self) -> Result<u64, ChainError> {
+            self.inner.get_slot().await
+        }
+        async fn get_latest_blockhash(&self) -> Result<Hash, ChainError> {
+            self.inner.get_latest_blockhash().await
+        }
+        async fn simulate(
+            &self,
+            transaction: &VersionedTransaction,
+            watch: &[Pubkey],
+        ) -> Result<SimulationOutcome, ChainError> {
+            self.inner.simulate(transaction, watch).await
+        }
+        async fn send_and_confirm(
+            &self,
+            transaction: &VersionedTransaction,
+        ) -> Result<Signature, ChainError> {
+            self.send(transaction).await
+        }
+        async fn send(&self, transaction: &VersionedTransaction) -> Result<Signature, ChainError> {
+            self.sent.lock().unwrap().push(transaction.clone());
+            Ok(transaction.signatures[0])
+        }
+        async fn send_with_context(
+            &self,
+            transaction: &VersionedTransaction,
+            _: Option<mtx_kit::chain::tx::SubmissionContext>,
+        ) -> Result<Signature, ChainError> {
+            self.send(transaction).await
+        }
+        async fn get_transaction(
+            &self,
+            signature: &Signature,
+        ) -> Result<Option<TransactionSummary>, ChainError> {
+            self.inner.get_transaction(signature).await
+        }
+        async fn transaction_fee(&self, _: &VersionedTransaction) -> Result<u64, ChainError> {
+            Ok(BASE_FEE_LAMPORTS)
+        }
+        async fn finalized_transaction(
+            &self,
+            _: &Signature,
+        ) -> Result<Option<TransactionSummary>, ChainError> {
+            Ok(None)
+        }
+        async fn finalized_blockhash_valid(&self, _: &Hash) -> Result<bool, ChainError> {
+            Ok(true)
+        }
+    }
+
+    /// A token account of `mint` owned by `owner` holding `amount`.
+    fn token_account(mint: &Pubkey, owner: &Pubkey, amount: u64, program: &Pubkey) -> Account {
+        let mut data = vec![0_u8; 165];
+        data[..32].copy_from_slice(mint.as_ref());
+        data[32..64].copy_from_slice(owner.as_ref());
+        data[64..72].copy_from_slice(&amount.to_le_bytes());
+        // Initialized.
+        data[108] = 1;
+        Account {
+            lamports: 2_039_280,
+            data,
+            owner: *program,
+            executable: false,
+            rent_epoch: 0,
+        }
+    }
+
+    /// A PumpSwap sell of `amount` base atoms on `pool`, as the shred reader
+    /// would hand it over.
+    fn sell(pool: &Pubkey, amount: u64, slot: u64) -> DeshredTransaction {
+        let mut data = mtx_kit::protocols::pumpswap::ix::SELL_DISCRIMINATOR.to_vec();
+        data.extend_from_slice(&amount.to_le_bytes());
+        data.extend_from_slice(&0_u64.to_le_bytes());
+        DeshredTransaction {
+            slot,
+            signature: [7; 64],
+            account_keys: vec![
+                Pubkey::new_unique().to_bytes(),
+                pool.to_bytes(),
+                mtx_kit::protocols::pumpswap::PROGRAM_ID.to_bytes(),
+            ],
+            instructions: vec![mtx_core::feed::CompiledInstruction {
+                program: 2,
+                accounts: vec![1],
+                data,
+            }],
+            shreds: None,
+            stamps: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_deshredded_trigger_becomes_a_dispatched_admitted_send() {
+        let (chain, instrument) = crate::venue::amm::tests::pumpswap_chain();
+        let pool = Pool::read(&*chain, &instrument).await.expect("pool");
+        // A second pool on the same pair: the same accounts at another
+        // address, so the trigger's sell opens a gap between the two.
+        let other = Pubkey::new_unique();
+        let account = chain.get_account(&pool.address).await.unwrap().unwrap();
+        chain.set_account(other, account);
+        let other_instrument = mtx_core::mandate::MarketRef {
+            symbol: other.to_string(),
+            ..instrument.clone()
+        };
+        let other_pool = Pool::read(&*chain, &other_instrument).await.expect("pool");
+        let keypair = Arc::new(Keypair::new());
+        let wallet = keypair.pubkey();
+        let settlement = pool.quote.mint;
+        let settlement_account = mtx_kit::token::associated_token_address(
+            &wallet,
+            &settlement,
+            &pool.quote.token_program,
+        );
+        chain.set_account(
+            settlement_account,
+            token_account(
+                &settlement,
+                &wallet,
+                10_000_000_000,
+                &pool.quote.token_program,
+            ),
+        );
+        let node = Arc::new(Node {
+            inner: chain.clone(),
+            sent: Mutex::new(Vec::new()),
+        });
+        let name = "e2e";
+        let mut risk_config = crate::live::risk::tests_config();
+        risk_config.wallets = [(wallet.to_string(), 1_000_000_000)].into();
+        risk_config.strategies = [(name.to_string(), 1_000_000_000)].into();
+        risk_config.portfolio_fee_lamports = 1_000_000_000;
+        risk_config.transaction_fee_lamports_max = 1_000_000;
+        let authority = crate::live::risk::Authority::open(risk_config).unwrap();
+        let sends: Arc<dyn ChainClient> = Arc::new(crate::live::risk::GuardedChain::new(
+            node.clone(),
+            node.clone(),
+            authority.clone(),
+            name.to_string(),
+            wallet,
+        ));
+        let watch = Arc::new(crate::live::feed::Watch::new([]));
+        let (_sender, receiver) = crate::live::feed::channel(watch.clone());
+        let token = super::super::discovery::WatchedToken {
+            mint: pool.base.mint,
+            pools: vec![pool.clone(), other_pool.clone()],
+            last_seen: Instant::now(),
+            since: Instant::now(),
+            sightings: 1,
+            transfer_fee: false,
+            bridged: Vec::new(),
+        };
+        let mut list = super::super::discovery::Watchlist::default();
+        list.watch_for_tests(token);
+        let mut spec = super::tests::spec_for_tests();
+        spec.bid_lamports_max = 10_000;
+        let config = Arc::new(Config {
+            name: name.into(),
+            spec,
+            policy: mtx_core::roundtrip::Policy {
+                lookup_tables: Vec::new(),
+                submissions_max: 100,
+                duration_ms_max: None,
+                input_atoms_max: 1_000_000_000,
+                cost_atoms_max: 10_000_000,
+                profit_atoms_min: 1,
+                quote_age_ms_max: 1_000,
+                settlement_mint: Some(settlement.to_string()),
+                intermediate_mint: Some(pool.base.mint.to_string()),
+                blockhash: Default::default(),
+            },
+            settlement,
+            sends,
+            reads: node.clone(),
+            hot: None,
+            core: None,
+            fresh: mtx_kit::chain::FreshReads::new(),
+            keypair: keypair.clone(),
+            watch: watch.clone(),
+            registry: Arc::new(super::super::super::pending::Registry::default()),
+            leaders: None,
+            progress: receiver.progress(),
+            running: Arc::new(|| Some(true)),
+            lookup_tables: Vec::new(),
+            bundles: None,
+            watchlist: None,
+            risk: authority.clone(),
+            compute: cycle_compute(),
+            estimator: None,
+        });
+        let desk = tokio::spawn(react(config.clone(), Arc::new(RwLock::new(list)), None));
+        // A large sell on the first pool: its price falls under the second's.
+        let trigger = sell(
+            &pool.address,
+            10_u64.pow(u32::from(pool.base.asset.decimals)) * 5_000_000,
+            100,
+        );
+        // The desk's first wait times out and puts its cursor at the ring's
+        // end: only then is the trigger pushed, as a new one.
+        tokio::time::sleep(ARRIVAL_WAIT * 2).await;
+        watch.deshreds.push(trigger);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while node.sent.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "the trigger was sent");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        desk.abort();
+        let sent = node.sent.lock().unwrap()[0].clone();
+        // Signed by the wallet, admitted before it left: its fee reserved.
+        assert_eq!(sent.message.static_account_keys()[0], wallet);
+        sent.verify_and_hash_message().expect("a valid signature");
+        let pending = authority.lock().unwrap().pending();
+        assert_eq!(pending, [sent.signatures[0]], "reserved, unresolved");
+        // The desk's tally saw one decided send; its stages were timed.
+        assert!(
+            super::super::timing::table(name)
+                .iter()
+                .any(|row| row.stage == mtx_core::control::TriggerStage::Send)
+        );
+        // It trades both pools, through the PumpSwap program.
+        let keys = sent.message.static_account_keys();
+        for address in [pool.address, other_pool.address] {
+            assert!(keys.contains(&address), "{address} is traded");
+        }
     }
 }

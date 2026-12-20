@@ -192,6 +192,17 @@ pub struct Watchlist {
 
 impl Watchlist {
     /// The bridge pools three-pool cycles close or open through.
+    /// Watch `token` as discovery would once it qualified: for tests that
+    /// drive a desk without judging its pools against a node.
+    #[cfg(test)]
+    pub(super) fn watch_for_tests(&mut self, token: WatchedToken) {
+        for pool in token.pools.iter().chain(&token.bridged) {
+            self.pools.insert(pool.address, token.mint);
+            self.insert_states(pool);
+        }
+        self.tokens.insert(token.mint, token);
+    }
+
     /// Every pool a decision may touch: each token's settlement and
     /// bridged pools, then the bridges.
     pub fn all_pools(&self) -> impl Iterator<Item = &Pool> {

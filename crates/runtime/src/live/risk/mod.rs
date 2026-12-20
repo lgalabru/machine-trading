@@ -23,6 +23,11 @@ pub use atomic::AtomicPlan;
 pub use staged::InventoryPlan;
 #[cfg(test)]
 mod tests;
+/// A risk configuration in a fresh directory, for other modules' tests.
+#[cfg(test)]
+pub(crate) fn tests_config() -> Config {
+    tests::config()
+}
 mod transport;
 mod wal;
 
@@ -533,7 +538,7 @@ impl Authority {
         Some(signature)
     }
 
-    fn pending(&self) -> Vec<Signature> {
+    pub(crate) fn pending(&self) -> Vec<Signature> {
         assert!(self.state.records.len() <= RECORDS_MAX);
         self.state
             .records
