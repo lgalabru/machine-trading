@@ -318,7 +318,12 @@ impl TransactionPlan {
     /// compute-budget prefix (the limit, then the price if there is one)
     /// comes first; v1 carries the budget in its config instead.
     pub fn all_instructions(&self, payer: &Pubkey) -> Vec<Instruction> {
-        let budget = self.budget_len(payer);
+        self.instructions_with_budget(self.budget_len(payer))
+    }
+
+    /// The instructions behind a compute-budget prefix of `budget` of them:
+    /// none for v1, the limit then the price for v0.
+    fn instructions_with_budget(&self, budget: usize) -> Vec<Instruction> {
         let mut all = Vec::with_capacity(self.instructions.len() + budget);
         if budget > 0 {
             all.push(ComputeBudgetInstruction::set_compute_unit_limit(
@@ -359,26 +364,36 @@ impl TransactionPlan {
         Ok(message)
     }
 
-    /// The message for `payer` at `blockhash`, in [`TransactionPlan::format`].
+    /// The message for `payer` at `blockhash`, in [`TransactionPlan::format`]:
+    /// compiled once as v1, and once more as v0 only when it has tables and
+    /// v1 can't hold it. A host's send path compiles here, so it compiles
+    /// no message twice to learn its format.
     pub fn versioned_message(
         &self,
         payer: &Pubkey,
         blockhash: Hash,
     ) -> Result<VersionedMessage, PlanError> {
-        match self.format(payer) {
-            TransactionFormat::V1 => self.v1_message(payer, blockhash).map(VersionedMessage::V1),
-            TransactionFormat::V0 => v0::Message::try_compile(
-                payer,
-                &self.all_instructions(payer),
-                &self.lookup_tables,
-                blockhash,
-            )
-            .map(VersionedMessage::V0)
-            .map_err(|e| PlanError::Compile {
-                label: self.label(),
-                detail: e.to_string(),
-            }),
+        let v1 = self.v1_message(payer, blockhash);
+        if self.lookup_tables.is_empty() {
+            return v1.map(VersionedMessage::V1);
         }
+        if let Ok(message) = v1
+            && v1_wire_size(&message) <= MAX_TRANSACTION_SIZE
+        {
+            return Ok(VersionedMessage::V1(message));
+        }
+        let budget = 1 + usize::from(self.compute_unit_price.is_some());
+        v0::Message::try_compile(
+            payer,
+            &self.instructions_with_budget(budget),
+            &self.lookup_tables,
+            blockhash,
+        )
+        .map(VersionedMessage::V0)
+        .map_err(|e| PlanError::Compile {
+            label: self.label(),
+            detail: e.to_string(),
+        })
     }
 
     /// An unsigned transaction for `payer` at `blockhash`, as
@@ -416,22 +431,21 @@ impl TransactionPlan {
     /// Serialized size in bytes once signed, independent of the blockhash.
     /// A transaction whose accounts don't compile counts as too large.
     pub fn serialized_size(&self, payer: &Pubkey) -> usize {
-        let Ok(message) = self.versioned_message(payer, Hash::default()) else {
-            return usize::MAX;
-        };
-        match message {
-            VersionedMessage::V1(message) => v1_wire_size(&message),
-            other => {
-                let signatures = usize::from(other.header().num_required_signatures);
-                // compact-u16 signature count (1 byte below 128) + 64 bytes each.
-                1 + 64 * signatures + other.serialize().len()
-            }
-        }
+        self.versioned_message(payer, Hash::default())
+            .map_or(usize::MAX, |message| wire_size(&message))
     }
 
-    /// Whether it fits its format's wire limit.
+    /// Whether it fits its format's wire limit: one compile, its format the
+    /// message's own.
     pub fn fits(&self, payer: &Pubkey) -> bool {
-        self.serialized_size(payer) <= self.format(payer).size_max()
+        let Ok(message) = self.versioned_message(payer, Hash::default()) else {
+            return false;
+        };
+        let format = match message {
+            VersionedMessage::V1(_) => TransactionFormat::V1,
+            _ => TransactionFormat::V0,
+        };
+        wire_size(&message) <= format.size_max()
     }
 }
 
@@ -541,6 +555,18 @@ pub fn compile_message(
         _ => v0::Message::try_compile(payer, instructions, tables, blockhash)
             .map(VersionedMessage::V0)
             .map_err(|e| compile_error(e.to_string())),
+    }
+}
+
+/// A message's transaction's size on the wire once signed.
+fn wire_size(message: &VersionedMessage) -> usize {
+    match message {
+        VersionedMessage::V1(message) => v1_wire_size(message),
+        other => {
+            let signatures = usize::from(other.header().num_required_signatures);
+            // compact-u16 signature count (1 byte below 128) + 64 bytes each.
+            1 + 64 * signatures + other.serialize().len()
+        }
     }
 }
 

@@ -298,20 +298,24 @@ pub async fn send_plan_stamped(
         .blockhash_for(lifetime)
         .await
         .map_err(|e| e.to_string())?;
-    let unsigned = plan
-        .versioned(&signer.pubkey(), chosen.hash)
-        .map_err(|e| e.to_string())?;
     let simulation_started = std::time::Instant::now();
-    let mut plan = plan.clone();
-    if let Some(context) = plan.submission_context.as_mut() {
-        context.last_valid_block_height = chosen.last_valid_block_height;
-    }
-    let plan = &plan;
     let simulates = plan
         .submission_context
         .is_none_or(|context| context.simulation == mtx_kit::chain::tx::Simulation::Required);
-    let mut adjusted = plan.clone();
+    // Only what a send changes is copied: the compute budget, set by the
+    // simulation and the caps, and the blockhash's lifetime. The plan's
+    // message is compiled once more only when they changed it.
+    let mut compute_unit_limit = plan.compute_unit_limit;
+    let mut compute_unit_price = plan.compute_unit_price;
+    let context = plan.submission_context.map(|mut context| {
+        context.last_valid_block_height = chosen.last_valid_block_height;
+        context
+    });
+    let mut simulated = None;
     if simulates {
+        let unsigned = plan
+            .versioned(&signer.pubkey(), chosen.hash)
+            .map_err(|e| e.to_string())?;
         let simulation = chain
             .simulate(&unsigned, &[])
             .await
@@ -319,63 +323,65 @@ pub async fn send_plan_stamped(
         if let Some(error) = simulation.error {
             return Err(format!("{error}: {}", tail(&simulation.logs)));
         }
-        if plan.submission_context.is_some() {
+        if context.is_some() {
             let used = simulation
                 .units_consumed
                 .ok_or("simulation omitted compute consumption")?;
-            adjusted.compute_unit_limit =
+            compute_unit_limit =
                 mtx_kit::chain::tx::bounded_compute_limit(used, plan.compute_unit_limit)
                     .map_err(str::to_string)?;
         }
+        simulated = Some(unsigned);
     } else {
         // Built on a predicted state the bank doesn't hold: its final
         // minimum return is what refuses it, on chain.
         assert!(
-            plan.submission_context.is_some(),
+            context.is_some(),
             "only a host-bounded send skips simulation"
         );
     }
     if let (Some(price), Some(cap)) = (
-        adjusted.compute_unit_price,
-        plan.submission_context
-            .and_then(|context| context.priority_fee_lamports_max),
+        compute_unit_price,
+        context.and_then(|context| context.priority_fee_lamports_max),
     ) {
         // A tip paid as priority fee raises the bid to cover it over the
         // limit simulation set; the cap already includes the tip.
-        let price = match plan
-            .submission_context
-            .and_then(|context| context.priority_tip_lamports)
-        {
-            Some(tip) => {
-                mtx_kit::chain::tx::price_for_priority_fee(price, adjusted.compute_unit_limit, tip)
-                    .map_err(str::to_string)?
-            }
+        let price = match context.and_then(|context| context.priority_tip_lamports) {
+            Some(tip) => mtx_kit::chain::tx::price_for_priority_fee(price, compute_unit_limit, tip)
+                .map_err(str::to_string)?,
             None => price,
         };
-        adjusted.compute_unit_price = Some(
-            mtx_kit::chain::tx::cap_compute_unit_price(price, adjusted.compute_unit_limit, cap)
+        compute_unit_price = Some(
+            mtx_kit::chain::tx::cap_compute_unit_price(price, compute_unit_limit, cap)
                 .map_err(str::to_string)?,
         );
     }
-    if let Some(tip) = plan
-        .submission_context
-        .and_then(|context| context.bundle_tip_lamports)
-    {
+    if let Some(tip) = context.and_then(|context| context.bundle_tip_lamports) {
         // Engines rank by reward per compute unit: the tip over the limit
         // the signed transaction carries.
-        let limit = adjusted.compute_unit_limit;
-        tracing::info!(tip_lamports = tip, compute_unit_limit = limit,
-            tip_lamports_per_cu = tip as f64 / f64::from(limit.max(1)),
-            route = ?plan.submission_context.and_then(|context| context.only_route),
+        tracing::info!(tip_lamports = tip, compute_unit_limit,
+            tip_lamports_per_cu = tip as f64 / f64::from(compute_unit_limit.max(1)),
+            route = ?context.and_then(|context| context.only_route),
             "bundle tip per compute unit");
     }
-    let final_transaction = adjusted
-        .versioned(&signer.pubkey(), chosen.hash)
-        .map_err(|e| e.to_string())?;
-    if simulates
-        && (adjusted.compute_unit_limit != plan.compute_unit_limit
-            || adjusted.compute_unit_price != plan.compute_unit_price)
-    {
+    let is_changed = compute_unit_limit != plan.compute_unit_limit
+        || compute_unit_price != plan.compute_unit_price;
+    let final_transaction = match simulated {
+        // Simulated as it is: that exact message is signed.
+        Some(unsigned) if !is_changed => unsigned,
+        _ if !is_changed => plan
+            .versioned(&signer.pubkey(), chosen.hash)
+            .map_err(|e| e.to_string())?,
+        _ => {
+            let mut adjusted = plan.clone();
+            adjusted.compute_unit_limit = compute_unit_limit;
+            adjusted.compute_unit_price = compute_unit_price;
+            adjusted
+                .versioned(&signer.pubkey(), chosen.hash)
+                .map_err(|e| e.to_string())?
+        }
+    };
+    if simulates && is_changed {
         // The exact message that will be signed must pass too. A changed compute
         // budget is observable to programs and must not inherit a different simulation.
         let checked = chain
@@ -392,7 +398,7 @@ pub async fn send_plan_stamped(
     let tx = VersionedTransaction::try_new(final_message, &[signer]).map_err(|e| e.to_string())?;
     *signed = Some(std::time::Instant::now());
     let signing_us = u64::try_from(signing_started.elapsed().as_micros()).unwrap_or(u64::MAX);
-    let context = plan.submission_context.map(|mut context| {
+    let context = context.map(|mut context| {
         context.timing.simulation_us = Some(simulation_us);
         context.timing.signing_us = Some(signing_us);
         context
@@ -400,7 +406,7 @@ pub async fn send_plan_stamped(
     tracing::info!(signature = %tx.signatures[0],
         signing_us = u64::try_from(signing_started.elapsed().as_micros()).unwrap_or(u64::MAX),
         simulation_us,
-        compute_units = adjusted.compute_unit_limit, "transaction signing timing");
+        compute_units = compute_unit_limit, "transaction signing timing");
     assert_eq!(tx.signatures.len(), 1, "{}: one signer", plan.label());
     chain
         .send_with_context(&tx, context)
