@@ -1536,6 +1536,84 @@ impl Needed {
     }
 }
 
+/// Accounts `pool`'s state may need next, beyond those it reads now: the
+/// tick or bin arrays one past each edge of the ones assembled, which a
+/// price moving out of its range would ask for. A host reads them ahead
+/// (`CachedReads::warm`), so a trigger never waits on the node for one.
+/// Nothing for a pool whose state has no arrays, or whose account isn't
+/// known yet.
+pub fn prefetch_keys<'a>(pool: &Pool, account: &dyn Fn(&Pubkey) -> Lookup<'a>) -> Vec<Pubkey> {
+    let Lookup::Data(data) = account(&pool.address) else {
+        return Vec::new();
+    };
+    match pool.program {
+        Program::Whirlpool => {
+            let Ok(decoded) = whirlpool::Whirlpool::decode(data) else {
+                return Vec::new();
+            };
+            let span = decoded.ticks_in_array();
+            let mut keys = Vec::with_capacity(2);
+            for (direction, step) in [
+                (whirlpool::SwapDirection::AToB, -span),
+                (whirlpool::SwapDirection::BToA, span),
+            ] {
+                let starts = whirlpool::tick_array_addresses(&pool.address, &decoded, direction);
+                // One past the price's range is an account that never
+                // exists: read once, it is kept as absent, as an
+                // uninitialized array is.
+                if let Some(&(last, _)) = starts.last() {
+                    keys.push(whirlpool::ix::tick_array_address(
+                        &pool.address,
+                        last + step,
+                    ));
+                }
+            }
+            keys
+        }
+        Program::RaydiumClmm => {
+            let Ok(decoded) = clmm::Pool::decode(data) else {
+                return Vec::new();
+            };
+            let extension_key = clmm::ix::bitmap_extension_address(&pool.address);
+            let extension = match account(&extension_key) {
+                Lookup::Data(data) => clmm::BitmapExtension::decode(data).ok(),
+                _ => None,
+            };
+            let mut keys = Vec::new();
+            for direction in [Direction::BaseIn, Direction::QuoteIn] {
+                let Ok(starts) = clmm::tick_arrays_in_direction(
+                    &decoded,
+                    extension.as_ref(),
+                    clmm_direction(direction),
+                    CLMM_TICK_ARRAYS_READ_MAX + 1,
+                ) else {
+                    continue;
+                };
+                keys.extend(
+                    starts
+                        .iter()
+                        .skip(CLMM_TICK_ARRAYS_READ_MAX)
+                        .map(|&start| clmm::ix::tick_array_address(&pool.address, start)),
+                );
+            }
+            keys
+        }
+        Program::MeteoraDlmm => {
+            let Ok(decoded) = dlmm::LbPair::decode(data) else {
+                return Vec::new();
+            };
+            let around = dlmm::bin_arrays_around(&decoded, DLMM_BIN_ARRAYS_EACH_SIDE + 1);
+            let (first, last) = (around[0], around[around.len() - 1]);
+            [first, last]
+                .into_iter()
+                .map(|index| dlmm::ix::bin_array_address(&pool.address, index))
+                .collect()
+        }
+        // Their states read no arrays.
+        Program::PumpSwap | Program::MeteoraDammV2 => Vec::new(),
+    }
+}
+
 /// What is known of an account a Meteora DAMM v2 state is assembled from:
 /// besides its data, its owner and the slot of its write, which the
 /// snapshot validates (`damm::Snapshot::validate`).
@@ -3925,5 +4003,99 @@ pub(crate) mod tests {
         );
         assert_eq!(fills[0].0.instrument.0, pool.instrument.to_string());
         assert!(market.fills(10, &owner).await.unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod prefetch_tests {
+    use super::{tests::*, *};
+
+    /// The keys `pool`'s state reads now, from `chain`.
+    async fn assembled_keys(
+        chain: &mtx_kit::chain::mock::MockChainClient,
+        pool: &Pool,
+    ) -> Vec<Pubkey> {
+        let mut known: std::collections::HashMap<Pubkey, Option<Vec<u8>>> = Default::default();
+        let mut keys = Vec::new();
+        for _ in 0..=ASSEMBLY_ROUNDS_MAX + 1 {
+            let lookup = |key: &Pubkey| match known.get(key) {
+                None => Lookup::Unread,
+                Some(None) => Lookup::Absent,
+                Some(Some(data)) => Lookup::Data(data.as_slice()),
+            };
+            match State::assemble(pool, 1_795_000_000, &lookup).expect("assembles") {
+                Assembly::Ready(_) => return keys,
+                Assembly::Needs(needed) => {
+                    for key in Needed::keys(&needed) {
+                        let data = chain.get_account(&key).await.unwrap().map(|a| a.data);
+                        known.insert(key, data);
+                        keys.push(key);
+                    }
+                }
+            }
+        }
+        panic!("assembled within its rounds");
+    }
+
+    #[tokio::test]
+    async fn each_venue_prefetches_the_arrays_past_its_range_and_nothing_it_reads() {
+        let cases = [
+            (chain_of(ORCA.0, ORCA.1), 2),
+            (dlmm_chain(), 2),
+            (pumpswap_chain(), 0),
+        ];
+        for ((chain, instrument), expected) in cases {
+            let pool = Pool::read(&*chain, &instrument).await.expect("pool");
+            let data = chain
+                .get_account(&pool.address)
+                .await
+                .unwrap()
+                .unwrap()
+                .data;
+            let account = |key: &Pubkey| {
+                if *key == pool.address {
+                    Lookup::Data(data.as_slice())
+                } else {
+                    Lookup::Unread
+                }
+            };
+            let prefetch = prefetch_keys(&pool, &account);
+            assert_eq!(prefetch.len(), expected, "{instrument}");
+            let reads = assembled_keys(&chain, &pool).await;
+            assert!(
+                prefetch
+                    .iter()
+                    .all(|key| !reads.contains(key) && *key != pool.address),
+                "{instrument}: only what it doesn't read now"
+            );
+        }
+        // A Whirlpool's are the arrays one span past each end of its range.
+        let (chain, instrument) = chain_of(ORCA.0, ORCA.1);
+        let pool = Pool::read(&*chain, &instrument).await.unwrap();
+        let data = chain
+            .get_account(&pool.address)
+            .await
+            .unwrap()
+            .unwrap()
+            .data;
+        let decoded = whirlpool::Whirlpool::decode(&data).unwrap();
+        let span = decoded.ticks_in_array();
+        let down = whirlpool::tick_array_addresses(
+            &pool.address,
+            &decoded,
+            whirlpool::SwapDirection::AToB,
+        );
+        let expected_down =
+            whirlpool::ix::tick_array_address(&pool.address, down.last().unwrap().0 - span);
+        let account = |key: &Pubkey| {
+            if *key == pool.address {
+                Lookup::Data(data.as_slice())
+            } else {
+                Lookup::Unread
+            }
+        };
+        assert!(prefetch_keys(&pool, &account).contains(&expected_down));
+        // An unknown pool account prefetches nothing.
+        assert!(prefetch_keys(&pool, &|_| Lookup::Unread).is_empty());
     }
 }

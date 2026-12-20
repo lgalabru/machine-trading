@@ -69,6 +69,9 @@ fn clock_timestamp_s(clock: Option<&Lookup>) -> Option<u64> {
 /// it, the oldest added is unwatched first; it is read through again if
 /// asked.
 pub const ADOPTED_MAX: usize = 4_096;
+/// Accounts one warm-up reads through at most: one batched node read, a
+/// few per watched pool.
+pub const WARM_KEYS_MAX: usize = 64;
 
 /// What the cache says of one account at the processed slot.
 #[derive(Debug, Clone)]
@@ -322,6 +325,68 @@ impl CachedReads {
             ask.dedup();
         }
         Err(Miss::of(ReadMiss::KeysOverLimit))
+    }
+
+    /// Read `keys` through to the node where the cache doesn't hold them,
+    /// at most [`WARM_KEYS_MAX`]: they are kept and watched from then on, so
+    /// a later assembly finds them (an absent one as absent). How many were
+    /// read; the rest the cache already knew.
+    pub async fn warm(&self, keys: &[Pubkey]) -> Result<usize, ChainError> {
+        let keys = &keys[..keys.len().min(WARM_KEYS_MAX)];
+        let (lookups, _) = self.cached(keys);
+        let missing: Vec<Pubkey> = keys
+            .iter()
+            .zip(&lookups)
+            .filter(|(_, lookup)| {
+                matches!(
+                    lookup,
+                    Lookup::Unknown(ReadMiss::Unwatched | ReadMiss::NotHeld)
+                )
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        if missing.is_empty() {
+            return Ok(0);
+        }
+        self.read(&missing).await?;
+        Ok(missing.len())
+    }
+
+    /// The pool accounts' prefetch keys ([`crate::venue::amm::prefetch_keys`])
+    /// from what the cache holds now.
+    pub fn prefetch_keys(&self, pools: &[crate::venue::amm::Pool]) -> Vec<Pubkey> {
+        use crate::venue::amm::Lookup as Assembled;
+        let keys: Vec<Pubkey> = pools.iter().map(|pool| pool.address).collect();
+        let (lookups, _) = self.cached(&keys);
+        let mut prefetch = Vec::new();
+        for (pool, lookup) in pools.iter().zip(&lookups) {
+            let Lookup::Held(held) = lookup else {
+                continue;
+            };
+            // A Raydium pool's extension, read as the cache holds it.
+            let extension = (pool.program == crate::venue::amm::Program::RaydiumClmm).then(|| {
+                mtx_kit::protocols::raydium::clmm::ix::bitmap_extension_address(&pool.address)
+            });
+            let extension_held = extension.and_then(|key| match self.cached(&[key]).0.pop() {
+                Some(Lookup::Held(held)) => Some((key, held)),
+                _ => None,
+            });
+            let account = |key: &Pubkey| {
+                if *key == pool.address {
+                    return Assembled::Data(held.data.as_slice());
+                }
+                match &extension_held {
+                    Some((extension, held)) if extension == key => {
+                        Assembled::Data(held.data.as_slice())
+                    }
+                    _ => Assembled::Unread,
+                }
+            };
+            prefetch.extend(crate::venue::amm::prefetch_keys(pool, &account));
+        }
+        prefetch.sort_unstable();
+        prefetch.dedup();
+        prefetch
     }
 
     /// One account from the cache alone, now: `Some` of it, or `None`
@@ -1123,6 +1188,50 @@ mod tests {
                 .unwrap_err();
             assert_eq!(miss.reason, ReadMiss::Unassemblable, "{instrument}");
         }
+    }
+
+    /// A warm-up reads through only what the cache doesn't hold, keeps it
+    /// watched (an absent account as absent), and stays within its bound.
+    #[tokio::test]
+    async fn arrays_read_ahead_are_answered_from_the_cache_after() {
+        let f = fixture();
+        f.receiver.slot_processed(100);
+        f.node.set_slot(100);
+        let (held, absent) = (Pubkey::new_unique(), Pubkey::new_unique());
+        f.node.set_account(held, account(5, 3));
+        let known = Pubkey::new_unique();
+        f.watch.add(known.to_bytes(), Holder::Strategy).unwrap();
+        write(&f.cache, known, 100, 5, 1);
+        assert_eq!(f.reads.warm(&[held, absent, known]).await.unwrap(), 2);
+        assert!(f.watch.has(&held.to_bytes()) && f.watch.has(&absent.to_bytes()));
+        assert_eq!(
+            f.reads.warm(&[held, absent, known]).await.unwrap(),
+            0,
+            "known now"
+        );
+        assert_eq!(f.reads.account_now(&held).unwrap().unwrap().data[0], 3);
+        assert_eq!(
+            f.reads.account_now(&absent).unwrap(),
+            None,
+            "kept as absent"
+        );
+        // Past the bound, the rest wait for a later pass.
+        let many: Vec<Pubkey> = (0..WARM_KEYS_MAX + 10)
+            .map(|_| Pubkey::new_unique())
+            .collect();
+        assert_eq!(f.reads.warm(&many).await.unwrap(), WARM_KEYS_MAX);
+        assert_eq!(f.reads.warm(&many[WARM_KEYS_MAX..]).await.unwrap(), 10);
+    }
+
+    /// A Whirlpool's next arrays, from the cache's copy of its pool.
+    #[test]
+    fn a_cached_pool_names_its_next_arrays() {
+        let f = fixture();
+        let pool = whirlpool_fixture(&f, None);
+        f.receiver.slot_processed(10);
+        let keys = f.reads.prefetch_keys(std::slice::from_ref(&pool));
+        assert_eq!(keys.len(), 2);
+        assert!(f.reads.prefetch_keys(&[]).is_empty());
     }
 
     /// Anything the cache can't answer leaves the read to the usual path:

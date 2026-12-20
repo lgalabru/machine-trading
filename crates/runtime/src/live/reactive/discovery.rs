@@ -192,6 +192,15 @@ pub struct Watchlist {
 
 impl Watchlist {
     /// The bridge pools three-pool cycles close or open through.
+    /// Every pool a decision may touch: each token's settlement and
+    /// bridged pools, then the bridges.
+    pub fn all_pools(&self) -> impl Iterator<Item = &Pool> {
+        self.tokens
+            .values()
+            .flat_map(|token| token.pools.iter().chain(&token.bridged))
+            .chain(&self.bridges)
+    }
+
     pub fn bridges(&self) -> &[Pool] {
         &self.bridges
     }

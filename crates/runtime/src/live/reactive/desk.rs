@@ -455,6 +455,30 @@ pub async fn run(config: Config) {
     }
 }
 
+/// Read ahead the tick and bin arrays the watched pools would need if
+/// their prices left their ranges (`amm::prefetch_keys`), so a trigger
+/// finds them in the cache rather than reading through: at most
+/// `cached_reads::WARM_KEYS_MAX` a pass, the rest on later passes.
+async fn warm_arrays(config: &Config, discovery: &Discovery) {
+    let Some(cache) = config.hot.as_ref() else {
+        return;
+    };
+    let pools: Vec<Pool> = {
+        let list = discovery.list();
+        let list = list.read().expect("watch list never poisoned");
+        list.all_pools().cloned().collect()
+    };
+    let keys = cache.prefetch_keys(&pools);
+    match cache.warm(&keys).await {
+        Ok(0) => {}
+        Ok(read) => tracing::debug!(strategy = %config.name, read, "reactive arrays read ahead"),
+        // The arrays are read through when a trigger needs them, as before.
+        Err(error) => {
+            tracing::debug!(strategy = %config.name, %error, "reactive arrays not read ahead")
+        }
+    }
+}
+
 async fn discover(config: Arc<Config>, mut discovery: Discovery) {
     let mut cursor = None;
     let mut evicted_at = Instant::now();
@@ -470,6 +494,7 @@ async fn discover(config: Arc<Config>, mut discovery: Discovery) {
             tracing::warn!(strategy = %config.name, missed = read.missed, "reactive discovery fell behind its sightings");
         }
         discovery.absorb(&read.sightings, now);
+        warm_arrays(&config, &discovery).await;
         for token in discovery.due(now) {
             match discovery.judge(config.reads.as_ref(), token, now).await {
                 Ok(()) => tracing::info!(strategy = %config.name, %token,
