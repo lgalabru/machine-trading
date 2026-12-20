@@ -1683,6 +1683,8 @@ struct Manager {
     retrying: Retrying,
     /// Strategies being added, off the loop: their names are taken.
     adding: std::collections::BTreeSet<String>,
+    /// CPU profiles on demand (`profile_start`, `profile_stop`).
+    profiler: super::profile::Profiler,
     /// Where an `add`'s task hands back the strategy it prepared.
     prepared: (mpsc::Sender<Prepared>, Option<mpsc::Receiver<Prepared>>),
     /// Set when a step changed a strategy's holds (the enforcer, a trap):
@@ -1715,6 +1717,14 @@ impl Manager {
                 }
                 Ok(authority)
             });
+        // Beside the control socket: the operator's directory.
+        let profiler = super::profile::Profiler::new(
+            config
+                .socket
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join("profiles"),
+        );
         Self {
             risk,
             config,
@@ -1729,6 +1739,7 @@ impl Manager {
             pools: None,
             lending: None,
             adding: std::collections::BTreeSet::new(),
+            profiler,
             prepared: {
                 let (sender, receiver) = mpsc::channel(STRATEGIES_MAX);
                 (sender, Some(receiver))
@@ -2293,6 +2304,7 @@ impl Manager {
                     }
                     let slot = *slots.borrow_and_update();
                     self.slot = self.slot.max(slot);
+                    self.profiler.expire();
                     if self.held.iter().any(|(_, why)| why.is_none())
                         && slot.is_multiple_of(HEALTH_EVERY_SLOTS)
                         && self.node_is_healthy().await
@@ -2722,6 +2734,7 @@ impl Manager {
             | Reply::Markets { .. }
             | Reply::Spec { .. }
             | Reply::Risk { .. }
+            | Reply::Profile { .. }
             | Reply::Executions { .. } => None,
         };
         match &error {
@@ -2781,6 +2794,28 @@ impl Manager {
                 },
             };
         }
+        match command {
+            Command::ProfileStart {
+                frequency_hz,
+                seconds_max,
+            } => {
+                return match self.profiler.start(frequency_hz, seconds_max) {
+                    Ok(profile) => Reply::Profile { profile },
+                    Err(error) => Reply::Error {
+                        error: invalid(error),
+                    },
+                };
+            }
+            Command::ProfileStop => {
+                return match self.profiler.stop() {
+                    Ok(profile) => Reply::Profile { profile },
+                    Err(error) => Reply::Error {
+                        error: invalid(error),
+                    },
+                };
+            }
+            _ => {}
+        }
         if matches!(command, Command::RiskStatus) {
             let status = self
                 .risk
@@ -2823,6 +2858,8 @@ impl Manager {
         );
         let done = match command {
             Command::Executions { .. }
+            | Command::ProfileStart { .. }
+            | Command::ProfileStop
             | Command::Status
             | Command::Markets
             | Command::Spec { .. }

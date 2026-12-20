@@ -35,6 +35,7 @@ pub mod pending;
 pub mod perp;
 pub mod pooldesk;
 pub mod pools;
+pub mod profile;
 pub mod reactive;
 pub mod reference;
 pub mod retry;

@@ -29,6 +29,7 @@ version = "0.1.0"
 license = "MIT"
 
 [workspace.dependencies]
+pprof = { version = "0.15", default-features = false, features = ["flamegraph", "prost-codec"] }
 # Every dependency of the crates under crates/ is named here, once: a crate
 # inherits it (`name.workspace = true`) and adds only the features that are
 # its own. An entry holds the version and the features all its users share;

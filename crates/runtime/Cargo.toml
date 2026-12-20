@@ -10,6 +10,9 @@ publish = false
 base64 = { workspace = true, optional = true }
 libc.workspace = true
 async-trait.workspace = true
+# In-process sampling profiler behind the opt-in `profiling` feature: a
+# hardened host forbids perf, and a profile must be taken under live load.
+pprof = { workspace = true, optional = true }
 mtx-core.workspace = true
 # The kit's strategy types, which the host converts to and from the WIT
 # world's, and its venues, which the seats trade on.
@@ -96,3 +99,7 @@ live = ["dep:base64", "dep:tokio-tungstenite", "dep:futures-util", "dep:rustls",
 # The reactive desk's compute estimator: each sent cycle simulated again in
 # a surfnet's SVM, in process (live::reactive::estimate).
 estimator = ["live", "dep:surfpool-sdk"]
+# CPU profiles of the live runtime on demand, through the control socket
+# (live::profile): off by default, on in a node's build to find where a
+# trigger's time goes without perf or root.
+profiling = ["live", "dep:pprof"]

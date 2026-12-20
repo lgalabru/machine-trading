@@ -21,6 +21,17 @@ pub enum LiveCommand {
         #[arg(long, default_value_t = 64)]
         limit: u32,
     },
+    /// Start a CPU profile of the runtime (built with `profiling`): a flame
+    /// graph and a pprof file are written beside the control socket when it
+    /// stops, by `profile-stop` or after `--seconds-max`.
+    ProfileStart {
+        #[arg(long, default_value_t = 999)]
+        frequency_hz: u32,
+        #[arg(long, default_value_t = 120)]
+        seconds_max: u32,
+    },
+    /// Stop the running CPU profile and write it.
+    ProfileStop,
     /// Inspect shared fee budgets and unresolved reservations.
     RiskStatus,
     /// Migrate fee budgets while held, retaining costs. Update launch configuration before restart.
@@ -220,6 +231,10 @@ pub fn run(socket: &Path, command: LiveCommand, json: bool) -> Result<()> {
         }
         Reply::Risk { risk } => {
             println!("{}", serde_json::to_string_pretty(&risk)?);
+            Ok(())
+        }
+        Reply::Profile { profile } => {
+            println!("{}", serde_json::to_string_pretty(&profile)?);
             Ok(())
         }
         Reply::RouterSent { sent } => {
@@ -646,6 +661,14 @@ fn to_request(command: LiveCommand) -> Result<Command> {
             after_revision,
             limit,
         },
+        LiveCommand::ProfileStart {
+            frequency_hz,
+            seconds_max,
+        } => Command::ProfileStart {
+            frequency_hz,
+            seconds_max,
+        },
+        LiveCommand::ProfileStop => Command::ProfileStop,
         LiveCommand::RiskStatus => Command::RiskStatus,
         LiveCommand::RiskConfigure {
             config,

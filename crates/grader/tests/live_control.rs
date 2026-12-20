@@ -53,6 +53,7 @@ fn ask(socket: &Path, command: Command) -> Vec<StrategyStatus> {
         | Reply::Spec { .. }
         | Reply::Risk { .. }
         | Reply::Executions { .. }
+        | Reply::Profile { .. }
         | Reply::RouterSent { .. } => {
             panic!("{command:?} answered with markets")
         }

@@ -151,6 +151,12 @@ fn default_trigger_bps() -> f64 {
 pub enum Command {
     /// Durable execution evidence, paginated independently of transient events.
     Executions { after_revision: u64, limit: u32 },
+    /// Start sampling the runtime's CPU at `frequency_hz` for at most
+    /// `seconds_max`: a flame graph and a pprof profile are written when it
+    /// stops. Refused by a runtime built without profiling, or while one runs.
+    ProfileStart { frequency_hz: u32, seconds_max: u32 },
+    /// Stop the running profile and write it.
+    ProfileStop,
     /// Prove nonlanding through bounded finalized ancestry before releasing a fee reservation.
     RiskReconcileExpired {
         signature: String,
@@ -228,6 +234,8 @@ pub enum Command {
 #[serde(rename_all = "snake_case")]
 pub enum CommandKind {
     Executions,
+    ProfileStart,
+    ProfileStop,
     RiskReconcileExpired,
     Setup,
     RiskHold,
@@ -253,6 +261,8 @@ impl Command {
         match self {
             Command::RiskReconcileExpired { .. } => CommandKind::RiskReconcileExpired,
             Command::Executions { .. } => CommandKind::Executions,
+            Command::ProfileStart { .. } => CommandKind::ProfileStart,
+            Command::ProfileStop => CommandKind::ProfileStop,
             Command::Setup { .. } => CommandKind::Setup,
             Command::RiskStatus => CommandKind::RiskStatus,
             Command::RiskConfigure { .. } => CommandKind::RiskConfigure,
@@ -279,6 +289,8 @@ impl CommandKind {
         match self {
             CommandKind::RiskReconcileExpired => "risk_reconcile_expired",
             CommandKind::Executions => "executions",
+            CommandKind::ProfileStart => "profile_start",
+            CommandKind::ProfileStop => "profile_stop",
             CommandKind::Setup => "setup",
             CommandKind::Status => "status",
             CommandKind::Markets => "markets",
@@ -308,6 +320,8 @@ impl CommandKind {
                 | CommandKind::Spec
                 | CommandKind::RiskStatus
                 | CommandKind::Executions
+                | CommandKind::ProfileStart
+                | CommandKind::ProfileStop
         )
     }
 }
@@ -449,12 +463,29 @@ pub struct FeedStatus {
     pub dropped: u64,
 }
 
+/// The CPU profiler's state ([`Command::ProfileStart`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProfileStatus {
+    /// Whether a profile is being sampled.
+    pub running: bool,
+    /// Its sampling rate, while one runs.
+    pub frequency_hz: Option<u32>,
+    /// When it stops by itself, in Unix milliseconds, while one runs.
+    pub ends_ms: Option<u64>,
+    /// The files the last stop wrote: a flame graph and a pprof profile.
+    pub written: Vec<String>,
+}
+
 /// What the runtime answers.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
     Executions {
         page: crate::execution::Page,
+    },
+    /// The CPU profiler's state, and the files a stop wrote.
+    Profile {
+        profile: ProfileStatus,
     },
     Risk {
         risk: crate::risk::FeeRiskStatus,

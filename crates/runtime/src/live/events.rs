@@ -190,6 +190,7 @@ fn serve(
             | Reply::Spec { .. }
             | Reply::Risk { .. }
             | Reply::Executions { .. }
+            | Reply::Profile { .. }
             | Reply::RouterSent { .. },
         ) => {
             unreachable!("status is answered with the strategies")
