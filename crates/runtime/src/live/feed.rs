@@ -614,17 +614,28 @@ pub struct Snapshot {
 
 impl Accounts for Snapshot {
     fn data(&self, address: &Address) -> Option<&[u8]> {
-        self.accounts.get(address).map(|held| held.data.as_slice())
+        existing(self.accounts.get(address)).map(|held| held.data.as_slice())
     }
 }
 
 impl Snapshot {
-    /// Account ownership and write provenance retained with the immutable bytes.
+    /// Account ownership and write provenance retained with the immutable
+    /// bytes. `None` for an account that doesn't exist, as [`Accounts::data`].
     pub fn account(&self, address: &Address) -> Option<(Address, u64, &[u8])> {
-        self.accounts
-            .get(address)
+        existing(self.accounts.get(address))
             .map(|held| (held.owner, held.slot, held.data.as_slice()))
     }
+}
+
+/// `held`, unless it stands for an account that doesn't exist. The cache
+/// keeps a closed account, or one the node answered absent, as a write
+/// with no lamports (so a later write of it is still ordered against it);
+/// no live account has none, and a reader must see it as absent, as the
+/// node and [`super::cached_reads::CachedReads`] do. Handing out its empty
+/// bytes made every static Whirlpool's never-created oracle decode as an
+/// oracle and fail.
+fn existing(held: Option<&Held>) -> Option<&Held> {
+    held.filter(|held| held.lamports > 0)
 }
 
 impl AccountCache {
@@ -660,9 +671,10 @@ impl AccountCache {
         is_latest
     }
 
-    /// The account's data, if a write of it was seen.
+    /// The account's data, if a write of it was seen and the account
+    /// exists (see [`existing`]).
     pub fn data(&self, address: &Address) -> Option<&[u8]> {
-        self.accounts.get(address).map(|held| held.data.as_slice())
+        existing(self.accounts.get(address)).map(|held| held.data.as_slice())
     }
 
     /// `addresses` as they stand, to read without the cache's lock: a

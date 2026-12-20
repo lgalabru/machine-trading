@@ -549,6 +549,37 @@ mod tests {
         check_ladder(&read.buys, read.mid, read.fee_bps, false);
     }
 
+    /// The node answers absent for a static Whirlpool's oracle, which was
+    /// never created, and the backfill keeps that as a write with no
+    /// lamports and no bytes. The pool must still assemble, without an
+    /// oracle: every read of four watched pools failed decoding those empty
+    /// bytes as an oracle.
+    #[test]
+    fn a_static_whirlpool_assembles_when_its_oracle_was_answered_absent() {
+        let (mut watched, mut cache) = fixture("orca-whirlpool-sol-usdc", amm::Program::Whirlpool);
+        let address = watched.pool.address;
+        let oracle = whirlpool::ix::oracle_address(&address);
+        cache.apply(AccountWrite {
+            slot: 10,
+            address: oracle.to_bytes(),
+            owner: [0; 32],
+            lamports: 0,
+            data: Vec::new(),
+            write_version: 0,
+        });
+        let (state, _) = assembled(&mut watched, &cache);
+        let amm::State::Whirlpool { pool, oracle, .. } = &state else {
+            panic!("a Whirlpool state");
+        };
+        assert!(!pool.is_adaptive_fee_tier(), "the fixture's pool is static");
+        assert!(oracle.is_none(), "an absent oracle is no oracle");
+        let read = reading(&watched.pool, &state, &default_rungs_bps());
+        assert!(
+            (read.fee_bps - 4.0).abs() < 1e-9,
+            "quoted at its static fee"
+        );
+    }
+
     #[test]
     fn a_raydium_pool_takes_two_rounds_and_ladders_the_same() {
         let (mut watched, cache) = fixture("raydium-clmm-sol-usdc", amm::Program::RaydiumClmm);
