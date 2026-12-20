@@ -782,6 +782,7 @@ mod tests {
     #[test]
     fn a_table_says_why_a_strategy_isnt_running() {
         let status = StrategyStatus {
+            trigger_timing: Vec::new(),
             setup: None,
             name: "carry".into(),
             state: StrategyState::Paused {

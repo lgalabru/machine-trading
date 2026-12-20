@@ -348,7 +348,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 .get_mut(..len)
                 .ok_or("a record longer than a packet")?;
             reader.read_exact(payload).map_err(|e| e.to_string())?;
-            tap.datagram(payload);
+            let arrived_ns = u64::from_le_bytes(header[..8].try_into().expect("8 bytes"));
+            tap.datagram(payload, arrived_ns, now_ns());
         }
         eprintln!("mtx-shredtap: {:?}", tap.counts);
         return Ok(());
@@ -692,10 +693,12 @@ impl Tap {
     /// Signatures remembered to send each once: minutes of DEX transactions.
     const SEEN_MAX: usize = 1 << 20;
 
-    /// One captured datagram. The runtime times what it receives itself, so
-    /// the kernel's arrival time isn't passed on.
-    /// Returns how many transactions it sent.
-    fn datagram(&mut self, payload: &[u8]) -> u64 {
+    /// One captured datagram: `arrived_ns` the kernel's arrival of it and
+    /// `taken_ns` this process receiving it, both wall-clock nanoseconds,
+    /// passed on with each transaction it makes readable
+    /// ([`mtx_core::feed::ShredStamps`]). Returns how many transactions it
+    /// sent.
+    fn datagram(&mut self, payload: &[u8], arrived_ns: u64, taken_ns: u64) -> u64 {
         let sent_before = self.counts.early + self.counts.batch;
         self.counts.packets += 1;
         let rebuilt = self.recovery.push(payload);
@@ -705,7 +708,7 @@ impl Tap {
                 continue;
             };
             let data = &packet[parsed.data_start..parsed.data_end];
-            let decoded = self.assembler.push(parsed, data, 0);
+            let decoded = self.assembler.push(parsed, data, arrived_ns);
             if let Some(window) = self
                 .assembler
                 .window(parsed.slot, parsed.index, WINDOW_SHREDS)
@@ -716,7 +719,7 @@ impl Tap {
                             continue;
                         }
                         if scan::verified(&window, &transaction) {
-                            if self.send(parsed.slot, &transaction) {
+                            if self.send(parsed.slot, &transaction, (arrived_ns, taken_ns)) {
                                 self.counts.early += 1;
                             }
                         } else {
@@ -735,7 +738,13 @@ impl Tap {
                     continue;
                 }
                 if scan::verified_at(&found.raw, found.transaction.start, &found.transaction) {
-                    if self.send(found.slot, &found.transaction) {
+                    // Readable once the last of its shreds arrived.
+                    let arrived = if found.readable_ns > 0 {
+                        found.readable_ns
+                    } else {
+                        arrived_ns
+                    };
+                    if self.send(found.slot, &found.transaction, (arrived, taken_ns)) {
                         self.counts.batch += 1;
                     }
                 } else {
@@ -749,7 +758,12 @@ impl Tap {
     /// Sends `transaction` to the runtime, its lookup tables resolved;
     /// whether it went. One held back isn't marked seen, so a later copy of
     /// it (the batch path's) can still go once its tables are read.
-    fn send(&mut self, slot: u64, transaction: &mtx_shredtap::wire::Transaction) -> bool {
+    fn send(
+        &mut self,
+        slot: u64,
+        transaction: &mtx_shredtap::wire::Transaction,
+        (arrived_ns, taken_ns): (u64, u64),
+    ) -> bool {
         let Some(account_keys) = self.keys_of(transaction) else {
             return false;
         };
@@ -771,6 +785,14 @@ impl Tap {
                 })
                 .collect(),
             shreds: None,
+            stamps: Some(mtx_core::feed::ShredStamps {
+                arrived_ns,
+                taken_ns,
+                // Encoding and the send follow at once: microseconds.
+                sent_ns: mtx_core::feed::ShredStamps::now_ns(),
+                received_ns: 0,
+                decoded_ns: 0,
+            }),
         };
         let Some(bytes) = mtx_core::feed::datagram::encode(&message) else {
             self.counts.send_failed += 1;
@@ -892,7 +914,7 @@ fn serve(args: &Args) -> Result<(), String> {
     capture_for(args, |payload, arrived_ns| {
         let received_ns = now_ns();
         let started = std::time::Instant::now();
-        let sent = tap.datagram(payload);
+        let sent = tap.datagram(payload, arrived_ns, received_ns);
         let queued = received_ns.saturating_sub(arrived_ns);
         queue_all.record(queued);
         if sent > 0 {

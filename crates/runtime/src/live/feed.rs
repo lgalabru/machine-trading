@@ -743,6 +743,7 @@ mod tests {
             account_keys: keys,
             instructions: Vec::new(),
             shreds: Some((0, 32)),
+            stamps: None,
         }
     }
 

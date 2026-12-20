@@ -394,11 +394,76 @@ impl From<String> for ControlError {
 }
 
 /// One strategy, as `mtx live status` shows it.
+/// Which reader handed a reactive trigger to the desk, for its timings.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::EnumIter, strum::EnumCount,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerSource {
+    /// A shred reader beside the validator (`mtx-shredtap`): every stage
+    /// from the kernel's arrival of the shred that made it readable.
+    ShredReader,
+    /// The validator's deshred notification: stages from the desk's ring.
+    Validator,
+    /// A pool the replayed bank wrote, found by the scan: stages from the
+    /// desk's ring.
+    Replay,
+}
+
+/// One stage of a reactive trigger's path to its send, in the order it
+/// runs; [`TriggerStage::Total`] is the whole path a source times.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::EnumIter, strum::EnumCount,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerStage {
+    /// The kernel took in the shred to the reader receiving it.
+    KernelToReader,
+    /// The reader found, checked and resolved the transaction, and sent it.
+    Reader,
+    /// The reader's send to the runtime receiving it.
+    Socket,
+    /// The runtime decoding it.
+    Decode,
+    /// Decoded to in the desk's ring.
+    ToRing,
+    /// In the ring to the desk taking it.
+    Wake,
+    /// The pools' states and the wallet read.
+    Read,
+    /// The prediction and the route search.
+    Search,
+    /// The transaction built.
+    Build,
+    /// The transaction signed.
+    Sign,
+    /// Signed to handed to its transport: admission and the first attempt.
+    Send,
+    /// The first stamp the source has to the send.
+    Total,
+}
+
+/// One stage's timing for one source, over the desk's recent triggers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageTiming {
+    pub source: TriggerSource,
+    pub stage: TriggerStage,
+    /// The triggers it is taken over: the most recent, at most a bound.
+    pub count: u64,
+    pub p50_us: u64,
+    pub p90_us: u64,
+    pub p99_us: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StrategyStatus {
     /// Installation readiness inside the deployed lifecycle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<crate::setup::Status>,
+    /// Each stage of its reactive triggers' path to a send, by source:
+    /// empty for a strategy with no reactive desk, or none yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trigger_timing: Vec<StageTiming>,
     pub name: String,
     #[serde(flatten)]
     pub state: StrategyState,

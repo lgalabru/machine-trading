@@ -90,6 +90,7 @@ pub(crate) fn compiled(instructions: &[Instruction], slot: u64, mark: u8) -> Des
         account_keys: keys,
         instructions,
         shreds: None,
+        stamps: None,
     }
 }
 

@@ -758,10 +758,12 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
             let mut timeline = Timeline {
                 received: read.received[at],
                 source: Source::of(transaction),
+                stamps: transaction.stamps,
                 woke: seen_at,
                 read: None,
                 searched: None,
                 built: None,
+                signed: None,
                 sent: None,
             };
             let decision = decide(
@@ -869,6 +871,33 @@ impl Source {
             Self::Replay => "replay",
         }
     }
+
+    fn timing(self) -> mtx_core::control::TriggerSource {
+        use mtx_core::control::TriggerSource;
+        match self {
+            Self::Validator => TriggerSource::Validator,
+            Self::ShredReader => TriggerSource::ShredReader,
+            Self::Replay => TriggerSource::Replay,
+        }
+    }
+}
+
+impl Timeline {
+    /// Its points for [`super::timing`]: the stamps from before the ring on
+    /// the runtime's clock, then the desk's own.
+    fn points(&self) -> super::timing::Points {
+        super::timing::Points {
+            ring: Some(self.received),
+            woke: Some(self.woke),
+            read: self.read,
+            searched: self.searched,
+            built: self.built,
+            signed: self.signed,
+            sent: self.sent,
+            ..super::timing::Points::default()
+        }
+        .with_stamps(self.stamps.as_ref())
+    }
 }
 
 /// A slot's length on mainnet: what a leader's window lasts when the slot's
@@ -882,6 +911,8 @@ struct Timeline {
     received: Instant,
     /// Which reader put it there first.
     source: Source,
+    /// A shred reader's stamps, and the runtime's, from before the ring.
+    stamps: Option<mtx_core::feed::ShredStamps>,
     /// The desk read it.
     woke: Instant,
     /// The pools' states and the wallet were read.
@@ -890,6 +921,8 @@ struct Timeline {
     searched: Option<Instant>,
     /// The transaction was built, before it was signed and sent.
     built: Option<Instant>,
+    /// The transaction was signed.
+    signed: Option<Instant>,
     /// The send returned.
     sent: Option<Instant>,
 }
@@ -1235,10 +1268,12 @@ async fn scan(
             let mut timeline = Timeline {
                 received: now,
                 source: Source::Replay,
+                stamps: None,
                 woke: now,
                 read: None,
                 searched: None,
                 built: None,
+                signed: None,
                 sent: None,
             };
             let decision = decide(
@@ -1961,6 +1996,7 @@ async fn act(
     let window_end = clock.and_then(|c| c.completed).unwrap_or(origin + SLOT);
     let after = |at: Option<Instant>| micros_after(origin, at);
     let tip_slot = clocks.tip().map(|tip| tip.slot);
+    super::timing::of(&config.name).record(timeline.source.timing(), &timeline.points());
     tracing::info!(strategy = %config.name, trigger_slot = pending.slot,
         has_first_shred = clock.and_then(|c| c.first_shred).is_some(),
         source = timeline.source.as_str(),
@@ -2049,7 +2085,13 @@ async fn send(
     )?;
     timeline.built = Some(Instant::now());
     stage_legs(config, decision, &plan)?;
-    let signature = crate::venue::send_plan(config.sends.as_ref(), &config.keypair, &plan).await?;
+    let signature = crate::venue::send_plan_stamped(
+        config.sends.as_ref(),
+        &config.keypair,
+        &plan,
+        &mut timeline.signed,
+    )
+    .await?;
     learn_from(config, *signature.as_array());
     estimate_later(config, decision);
     Ok(signature.to_string())
@@ -2694,6 +2736,7 @@ mod tests {
                 account_keys: self.keys.iter().map(Pubkey::to_bytes).collect(),
                 instructions,
                 shreds: None,
+                stamps: None,
             }
         }
 

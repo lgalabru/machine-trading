@@ -124,8 +124,13 @@ fn receive(
                 return;
             }
         };
+        let received_ns = mtx_core::feed::ShredStamps::now_ns();
         match mtx_core::feed::datagram::decode(&buffer[..received]) {
-            Ok(transaction) => {
+            Ok(mut transaction) => {
+                if let Some(stamps) = transaction.stamps.as_mut() {
+                    stamps.received_ns = received_ns;
+                    stamps.decoded_ns = mtx_core::feed::ShredStamps::now_ns();
+                }
                 counts.0.fetch_add(1, Ordering::Relaxed);
                 window.taken += 1;
                 feed.deshredded(transaction);
@@ -218,6 +223,7 @@ mod tests {
                 data: vec![2],
             }],
             shreds: None,
+            stamps: None,
         };
         let client = UnixDatagram::unbound().unwrap();
         client
@@ -235,7 +241,18 @@ mod tests {
         assert_eq!(listener.counts.0.load(Ordering::Relaxed), 1);
         assert_eq!(listener.counts.1.load(Ordering::Relaxed), 1);
         let (read, _) = watch.deshreds.since(Some(0));
-        assert_eq!(read.transactions, vec![transaction]);
+        let [got] = read.transactions.as_slice() else {
+            panic!("one transaction in the ring");
+        };
+        // The listener stamps when it received and decoded it, in order;
+        // the rest is the transaction as sent.
+        let stamps = got.stamps.expect("a reader's datagram carries stamps");
+        assert!(stamps.received_ns > 0 && stamps.received_ns <= stamps.decoded_ns);
+        let unstamped = mtx_core::feed::DeshredTransaction {
+            stamps: None,
+            ..got.clone()
+        };
+        assert_eq!(unstamped, transaction);
         drop(listener);
         std::fs::remove_dir_all(dir).unwrap();
     }

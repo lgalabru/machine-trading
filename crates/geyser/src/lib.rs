@@ -491,6 +491,7 @@ fn deshred_record(
         account_keys,
         instructions,
         shreds,
+        stamps: None,
     })
 }
 

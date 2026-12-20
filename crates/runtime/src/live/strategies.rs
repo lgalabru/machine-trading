@@ -3704,6 +3704,7 @@ impl Manager {
             .map(|(name, strategy)| {
                 let stats = lock(&strategy.stats).clone();
                 StrategyStatus {
+                    trigger_timing: super::reactive::timing::table(name),
                     setup: self.setup_status(strategy),
                     name: name.clone(),
                     state: stats.life.state(),
@@ -4248,6 +4249,7 @@ fn held_status(stored: &Stored, why: &Option<String>) -> StrategyStatus {
     // and it is held all the same, never run.
     let (cap, max_drawdown) = spec_limits(spec).unwrap_or((0.0, 0.0));
     StrategyStatus {
+        trigger_timing: Vec::new(),
         setup: spec
             .mandate
             .setup
@@ -5312,6 +5314,7 @@ mod tests {
                 data,
             }],
             shreds: None,
+            stamps: None,
         }
     }
 

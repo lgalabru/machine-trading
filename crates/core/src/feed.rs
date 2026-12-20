@@ -40,6 +40,39 @@ pub struct DeshredTransaction {
     /// The completed data set that carried it: `[first, end)` shred
     /// indexes, when the host reports them.
     pub shreds: Option<(u32, u32)>,
+    /// When a shred reader outside the validator saw it at each point, if
+    /// one found it ([`ShredStamps`]).
+    pub stamps: Option<ShredStamps>,
+}
+
+/// When a transaction a shred reader found reached each point on its way
+/// to a runtime on the same host, in nanoseconds of the wall clock
+/// (`CLOCK_REALTIME`): the kernel stamps a packet's arrival with it, and two
+/// processes share it. A reader converts them to its monotonic clock once,
+/// with one paired sample of both. 0 is a point not reached.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShredStamps {
+    /// The kernel took in the shred that made it readable whole.
+    pub arrived_ns: u64,
+    /// The reader received that shred from the kernel.
+    pub taken_ns: u64,
+    /// The reader sent it.
+    pub sent_ns: u64,
+    /// The runtime received it.
+    pub received_ns: u64,
+    /// The runtime decoded it.
+    pub decoded_ns: u64,
+}
+
+impl ShredStamps {
+    /// Now, on the clock the stamps use.
+    pub fn now_ns() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
+            })
+    }
 }
 
 /// One instruction of a transaction, by index into its account keys.
@@ -98,16 +131,19 @@ impl SlotStatus {
 
 /// A [`DeshredTransaction`] as one datagram, for a process outside the
 /// validator that reads shreds itself (`mtx-shredtap`) to hand the runtime:
-/// a 4-byte tag and a version, the slot and signature, the keys, then the
+/// a 4-byte tag and a version, the slot and signature, the reader's three
+/// [`super::ShredStamps`] (arrived, taken, sent), the keys, then the
 /// instructions, every length little-endian. Bounded so one datagram is at
 /// most [`DESHRED_DATAGRAM_BYTES_MAX`].
 pub mod datagram {
-    use super::{Address, CompiledInstruction, DeshredTransaction};
+    use super::{Address, CompiledInstruction, DeshredTransaction, ShredStamps};
 
     /// The first bytes of every datagram: "MTXD".
     pub const TAG: [u8; 4] = *b"MTXD";
-    /// The encoding's version.
-    pub const VERSION: u8 = 1;
+    /// The encoding's version: 2 carries the reader's stamps. A datagram of
+    /// another version is refused whole, so a reader and a runtime built
+    /// apart never misread each other.
+    pub const VERSION: u8 = 2;
     /// Keys one transaction may carry: Solana's 128 locks plus 256 loaded.
     pub const KEYS_MAX: usize = 384;
     /// Instructions one transaction may carry: a 4 KB transaction holds
@@ -129,6 +165,10 @@ pub mod datagram {
         out.push(VERSION);
         out.extend_from_slice(&transaction.slot.to_le_bytes());
         out.extend_from_slice(&transaction.signature);
+        let stamps = transaction.stamps.unwrap_or_default();
+        for stamp in [stamps.arrived_ns, stamps.taken_ns, stamps.sent_ns] {
+            out.extend_from_slice(&stamp.to_le_bytes());
+        }
         out.extend_from_slice(&(transaction.account_keys.len() as u16).to_le_bytes());
         for key in &transaction.account_keys {
             out.extend_from_slice(key);
@@ -161,6 +201,10 @@ pub mod datagram {
         }
         let slot = u64::from_le_bytes(take(8)?.try_into().expect("8 bytes"));
         let signature: [u8; 64] = take(64)?.try_into().expect("64 bytes");
+        let mut stamp = || -> Result<u64, &'static str> {
+            Ok(u64::from_le_bytes(take(8)?.try_into().expect("8 bytes")))
+        };
+        let (arrived_ns, taken_ns, sent_ns) = (stamp()?, stamp()?, stamp()?);
         let keys = usize::from(u16::from_le_bytes(take(2)?.try_into().expect("2 bytes")));
         if keys == 0 || keys > KEYS_MAX {
             return Err("key count out of bounds");
@@ -198,6 +242,14 @@ pub mod datagram {
             account_keys,
             instructions,
             shreds: None,
+            // The receiving side stamps its own points.
+            stamps: Some(ShredStamps {
+                arrived_ns,
+                taken_ns,
+                sent_ns,
+                received_ns: 0,
+                decoded_ns: 0,
+            }),
         })
     }
 
@@ -217,9 +269,24 @@ pub mod datagram {
                     data: vec![9; 300],
                 }],
                 shreds: None,
+                stamps: Some(ShredStamps {
+                    arrived_ns: 1_000,
+                    taken_ns: 2_000,
+                    sent_ns: 3_000,
+                    received_ns: 0,
+                    decoded_ns: 0,
+                }),
             };
             let bytes = encode(&transaction).unwrap();
             assert_eq!(decode(&bytes).unwrap(), transaction);
+            // Another version is refused whole: a reader and a runtime
+            // built apart never misread each other.
+            let mut older = bytes.clone();
+            older[4] = VERSION - 1;
+            assert_eq!(
+                decode(&older),
+                Err("not a deshred datagram of this version")
+            );
             for cut in 0..bytes.len() {
                 assert!(decode(&bytes[..cut]).is_err(), "cut at {cut}");
             }

@@ -96,6 +96,7 @@ fn transaction(slot: u64, mark: u8, programs: &[Address], market: Address) -> De
             .collect(),
         account_keys: keys,
         shreds: None,
+        stamps: None,
     }
 }
 

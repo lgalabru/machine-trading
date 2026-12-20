@@ -27,4 +27,5 @@ pub mod outcomes;
 pub mod propprobe;
 pub mod reliability;
 pub mod sightings;
+pub mod timing;
 pub mod touches;

@@ -10,6 +10,9 @@ publish = false
 base64 = { workspace = true, optional = true }
 libc.workspace = true
 async-trait.workspace = true
+# Iterates the trigger stages and sources a desk times, so none is left out
+# of its table.
+strum.workspace = true
 # In-process sampling profiler behind the opt-in `profiling` feature: a
 # hardened host forbids perf, and a profile must be taken under live load.
 pprof = { workspace = true, optional = true }

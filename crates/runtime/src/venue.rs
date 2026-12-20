@@ -273,6 +273,17 @@ pub async fn send_plan(
     signer: &Keypair,
     plan: &TransactionPlan,
 ) -> SeatResult<Signature> {
+    send_plan_stamped(chain, signer, plan, &mut None).await
+}
+
+/// [`send_plan`], telling `signed` when the transaction was signed: a
+/// caller timing its path splits signing from the send that follows.
+pub async fn send_plan_stamped(
+    chain: &dyn ChainClient,
+    signer: &Keypair,
+    plan: &TransactionPlan,
+    signed: &mut Option<std::time::Instant>,
+) -> SeatResult<Signature> {
     assert!(
         !plan.instructions.is_empty(),
         "{}: a transaction with nothing to send",
@@ -379,6 +390,7 @@ pub async fn send_plan(
     let simulation_us = u64::try_from(simulation_started.elapsed().as_micros()).unwrap_or(u64::MAX);
     let signing_started = std::time::Instant::now();
     let tx = VersionedTransaction::try_new(final_message, &[signer]).map_err(|e| e.to_string())?;
+    *signed = Some(std::time::Instant::now());
     let signing_us = u64::try_from(signing_started.elapsed().as_micros()).unwrap_or(u64::MAX);
     let context = plan.submission_context.map(|mut context| {
         context.timing.simulation_us = Some(simulation_us);

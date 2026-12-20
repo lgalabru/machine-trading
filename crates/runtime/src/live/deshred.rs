@@ -178,6 +178,7 @@ mod tests {
             account_keys: vec![[1; 32]],
             instructions: Vec::new(),
             shreds: None,
+            stamps: None,
         }
     }
 
