@@ -177,6 +177,11 @@ impl CachedReads {
         // discovered pool evicted, an adoption past the bound) keeps its last
         // write in the cache, frozen, and serving it would price a live pool
         // at a stale state for as long as the runtime runs. Read it through.
+        // An account written in the slot replaying now is served as it was
+        // before that slot, its write of an earlier slot: what the node's
+        // processed bank answers too, so serving it is exactly the read
+        // through it saves, never staler. Only when no write at or before
+        // the processed slot is kept is it read through.
         let held: Vec<Result<CachedAccount, ReadMiss>> = keys
             .iter()
             .map(|key| {
@@ -184,18 +189,18 @@ impl CachedReads {
                 if !self.watch.has(&address) {
                     return Err(ReadMiss::Unwatched);
                 }
-                cache.account(&address).ok_or(ReadMiss::NotHeld)
+                if cache.slot(&address).is_none() {
+                    return Err(ReadMiss::NotHeld);
+                }
+                cache
+                    .account_at(&address, processed)
+                    .ok_or(ReadMiss::WrittenPastProcessed)
             })
             .collect();
         drop(cache);
         let accounts = held
             .into_iter()
             .map(|held| match held {
-                // One written in a slot still replaying is past the
-                // processed state: read through.
-                Ok(held) if held.slot > processed => {
-                    Lookup::Unknown(ReadMiss::WrittenPastProcessed)
-                }
                 // No lamports: closed, or adopted as absent. The account is
                 // watched, so its creation would have been written since.
                 Ok(held) if held.lamports == 0 => Lookup::Absent,
@@ -831,9 +836,17 @@ mod tests {
             100,
             "a cached read stands at the processed slot"
         );
-        // A write of a slot still replaying is past the processed state: read
-        // through, and the floor never passes what the node answered.
+        // A write of a slot still replaying is past the processed state:
+        // the account is served as it was before that slot, as the node's
+        // processed bank would answer.
         write(&f.cache, key, 101, 5, 2);
+        let got = f.reads.get_account(&key).await.unwrap().unwrap();
+        assert_eq!(got.data[0], 1, "its processed state, from the cache");
+        assert_eq!(f.fresh.floor(), 100);
+        // Written in two slots past the processed one: nothing kept stands
+        // at it, so the read goes through, and the floor never passes what
+        // the node answered.
+        write(&f.cache, key, 102, 5, 3);
         let got = f.reads.get_account(&key).await.unwrap().unwrap();
         assert_eq!(got.data[0], 9, "read through");
         assert_eq!(f.fresh.floor(), 101);

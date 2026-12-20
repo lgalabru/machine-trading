@@ -578,6 +578,12 @@ pub fn channel(watch: Arc<Watch>) -> (FeedSender, FeedReceiver) {
 #[derive(Debug, Default)]
 pub struct AccountCache {
     accounts: HashMap<Address, Held>,
+    /// Each account's latest write from a slot before its latest's: what
+    /// it was as the slot replaying now began. The processed state a
+    /// cached read serves is usually this one for an account written in
+    /// every slot (a busy pool, the clock), whose latest write is past it.
+    /// Its keys are among `accounts`'.
+    earlier: HashMap<Address, Held>,
 }
 
 #[derive(Debug, Clone)]
@@ -668,13 +674,53 @@ impl AccountCache {
             self.accounts.len() <= WATCHED_ADDRESSES_MAX,
             "the cache holds watched accounts only"
         );
-        let is_latest = self.accounts.get(&address).is_none_or(|held| {
+        let latest = self.accounts.get(&address);
+        let is_latest = latest.is_none_or(|held| {
             (write.slot, write.write_version) >= (held.slot, held.write_version)
         });
         if is_latest {
-            self.accounts.insert(address, write);
+            if let Some(replaced) = self.accounts.insert(address, write.clone())
+                && replaced.slot < write.slot
+            {
+                // A new slot's first write: the last of an earlier slot.
+                self.earlier.insert(address, replaced);
+            }
+        } else {
+            // A write of an earlier slot told late (another fork's bank, or
+            // a backfill), when it is the latest before the latest's slot.
+            let latest_slot = latest.expect("not the latest of none").slot;
+            let is_earlier = write.slot < latest_slot
+                && self.earlier.get(&address).is_none_or(|held| {
+                    (write.slot, write.write_version) >= (held.slot, held.write_version)
+                });
+            if is_earlier {
+                self.earlier.insert(address, write);
+            }
         }
+        debug_assert!(
+            self.earlier.len() <= self.accounts.len(),
+            "an earlier write is an account's"
+        );
         is_latest
+    }
+
+    /// The account's latest write at or before `slot`: its latest, or the
+    /// last of an earlier slot when the latest is past `slot`. `None` when
+    /// neither is: nothing known of it then.
+    pub fn account_at(&self, address: &Address, slot: u64) -> Option<CachedAccount> {
+        let latest = self.accounts.get(address)?;
+        let held = if latest.slot <= slot {
+            latest
+        } else {
+            self.earlier.get(address).filter(|held| held.slot <= slot)?
+        };
+        assert!(held.slot <= slot, "a write at or before the slot");
+        Some(CachedAccount {
+            owner: held.owner,
+            lamports: held.lamports,
+            slot: held.slot,
+            data: held.data.clone(),
+        })
     }
 
     /// The account's data, if a write of it was seen and the account
@@ -869,6 +915,35 @@ mod tests {
             data: vec![byte],
             write_version,
         }
+    }
+
+    #[test]
+    fn an_account_is_read_as_it_stood_at_a_slot_before_its_latest_write() {
+        let mut cache = AccountCache::default();
+        let data = |cache: &AccountCache, slot| cache.account_at(&[1; 32], slot).map(|a| a.data[0]);
+        assert!(cache.apply(write(1, 10, 1, 0xA)));
+        assert!(
+            cache.apply(write(1, 10, 2, 0xB)),
+            "a later write of its slot"
+        );
+        assert_eq!(data(&cache, 9), None, "nothing at or before 9");
+        assert_eq!(data(&cache, 10), Some(0xB));
+        assert!(cache.apply(write(1, 12, 1, 0xC)));
+        assert_eq!(data(&cache, 11), Some(0xB), "slot 10's last write");
+        assert_eq!(data(&cache, 12), Some(0xC));
+        // A slot between, told late: not the latest, but the earlier write.
+        assert!(!cache.apply(write(1, 11, 1, 0xD)));
+        assert_eq!(data(&cache, 11), Some(0xD));
+        assert_eq!(data(&cache, 10), None, "only one earlier write is kept");
+        // Two slots past: the earlier write is the first's.
+        assert!(cache.apply(write(1, 13, 1, 0xE)));
+        assert_eq!(data(&cache, 12), Some(0xC));
+        assert_eq!(data(&cache, 11), None);
+        assert_eq!(
+            cache.data(&[1; 32]),
+            Some(&[0xE][..]),
+            "reads see the latest"
+        );
     }
 
     #[test]
