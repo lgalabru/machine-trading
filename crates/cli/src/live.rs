@@ -784,6 +784,7 @@ mod tests {
         let status = StrategyStatus {
             trigger_timing: Vec::new(),
             hot_reads: None,
+            candidates: None,
             setup: None,
             name: "carry".into(),
             state: StrategyState::Paused {

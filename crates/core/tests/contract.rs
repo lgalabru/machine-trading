@@ -19,6 +19,7 @@ fn status() -> StrategyStatus {
     StrategyStatus {
         trigger_timing: Vec::new(),
         hot_reads: None,
+        candidates: None,
         setup: None,
         name: "mm-sol".into(),
         state: StrategyState::Paused {
@@ -358,6 +359,7 @@ fn a_status_tells_its_family_and_component_only_when_it_has_them() {
     let named = StrategyStatus {
         trigger_timing: Vec::new(),
         hot_reads: None,
+        candidates: None,
         family: Some("book-maker".into()),
         component: Some("ab12".into()),
         ..status()

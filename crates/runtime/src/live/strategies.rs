@@ -3732,6 +3732,7 @@ impl Manager {
                 StrategyStatus {
                     trigger_timing: super::reactive::timing::table(name),
                     hot_reads: super::reactive::timing::hot_reads(name),
+                    candidates: super::reactive::timing::candidates(name),
                     setup: self.setup_status(strategy),
                     name: name.clone(),
                     state: stats.life.state(),
@@ -4278,6 +4279,7 @@ fn held_status(stored: &Stored, why: &Option<String>) -> StrategyStatus {
     StrategyStatus {
         trigger_timing: Vec::new(),
         hot_reads: None,
+        candidates: None,
         setup: spec
             .mandate
             .setup

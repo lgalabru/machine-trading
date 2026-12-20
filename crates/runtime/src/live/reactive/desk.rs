@@ -209,6 +209,11 @@ fn unmodelled_legs(
         if HARMLESS_PROGRAMS.contains(&program) {
             continue;
         }
+        // Known to leave a pool's quote as it was (a fee collection):
+        // ignored, as a harmless program is.
+        if super::super::pending::amm::is_price_neutral(&program.to_bytes(), &instruction.data) {
+            continue;
+        }
         let mut named = Vec::with_capacity(instruction.accounts.len());
         for index in &instruction.accounts {
             let Some(account) = key(*index) else {
@@ -537,18 +542,45 @@ struct Budget {
     sent: VecDeque<Instant>,
 }
 
+/// What the per-slot bound says of one more candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Candidacy {
+    Taken,
+    /// Its slot's candidates are at the spec's bound.
+    OverCap,
+    /// From a slot before the newest the desk took one from: a late copy
+    /// (the validator's, or the replay's) after the shred reader moved on.
+    Passed {
+        /// Whether it is the slot just before, in the same leader's window
+        /// of [`LEADER_WINDOW_SLOTS`]: its pools may still be as it left
+        /// them.
+        is_previous_in_window: bool,
+    },
+}
+
+/// Consecutive slots one leader produces (Agave's
+/// `NUM_CONSECUTIVE_LEADER_SLOTS`), each window starting at a multiple.
+const LEADER_WINDOW_SLOTS: u64 = 4;
+
 impl Budget {
     /// Whether one more candidate of `slot` fits the spec's per-slot bound.
-    fn candidate(&mut self, slot: u64, spec: &ReactiveSpec) -> bool {
+    fn candidate(&mut self, slot: u64, spec: &ReactiveSpec) -> Candidacy {
         if slot > self.slot {
             self.slot = slot;
             self.candidates = 0;
         }
-        if slot < self.slot || self.candidates >= spec.candidates_per_slot_max {
-            return false;
+        if slot < self.slot {
+            let is_previous_in_window = slot + 1 == self.slot
+                && slot / LEADER_WINDOW_SLOTS == self.slot / LEADER_WINDOW_SLOTS;
+            return Candidacy::Passed {
+                is_previous_in_window,
+            };
+        }
+        if self.candidates >= spec.candidates_per_slot_max {
+            return Candidacy::OverCap;
         }
         self.candidates += 1;
-        true
+        Candidacy::Taken
     }
 
     /// Whether one more send fits the spec's per-minute bound, counted if so.
@@ -594,7 +626,18 @@ struct Tally {
     /// Unmodelled instructions naming a watched pool, by program and
     /// discriminator, at most [`UNMODELLED_KINDS_MAX`].
     unmodelled: std::collections::BTreeMap<String, u64>,
+    /// Triggers from a slot already passed, by [`Source`].
+    passed: [u64; 3],
+    /// Of those, from the slot just before in the same leader's window;
+    /// how many of them were decided to measure, and had a cycle that paid.
+    passed_previous: u64,
+    previous_probed: u64,
+    previous_with_edge: u64,
 }
+
+/// Previous-slot triggers decided a minute to measure their edge: one a
+/// second, so the desk's live triggers keep its core.
+const PREVIOUS_PROBES_MAX: u64 = 60;
 
 /// Distinct unmodelled instructions a minute's tally counts: a venue has a
 /// few dozen instructions, and the busiest are what matter.
@@ -831,8 +874,22 @@ async fn react(
                 no_cycle = tally.no_cycle, under_floor = tally.under_floor, refused = tally.refused,
                 sent = tally.sent, not_sent = tally.not_sent, reasons = ?tally.reasons,
                 unmodelled = ?tally.unmodelled,
+                passed_shred_reader = tally.passed[Source::ShredReader as usize],
+                passed_validator = tally.passed[Source::Validator as usize],
+                passed_replay = tally.passed[Source::Replay as usize],
+                passed_previous = tally.passed_previous, previous_probed = tally.previous_probed,
+                previous_with_edge = tally.previous_with_edge,
                 compute_venues = config.compute.sizes().0, compute_awaited = config.compute.sizes().1,
                 "reactive desk minute");
+            super::timing::of(&config.name).candidates(mtx_core::control::CandidateCounts {
+                over_budget: tally.over_budget,
+                passed_shred_reader: tally.passed[Source::ShredReader as usize],
+                passed_validator: tally.passed[Source::Validator as usize],
+                passed_replay: tally.passed[Source::Replay as usize],
+                passed_previous: tally.passed_previous,
+                previous_probed: tally.previous_probed,
+                previous_with_edge: tally.previous_with_edge,
+            });
             tally = Tally::default();
             tallied_at = Instant::now();
         }
@@ -957,9 +1014,31 @@ async fn react(
                 ));
                 continue;
             }
-            if !budget.candidate(slot, &config.spec) {
-                tally.over_budget += 1;
-                continue;
+            // A trigger of the slot just before, in the same leader's
+            // window, is decided to measure whether it would have paid, but
+            // never acted on: whether to judge such triggers is decided on
+            // that evidence, at most `PREVIOUS_PROBES_MAX` a minute.
+            let mut is_probe = false;
+            match budget.candidate(slot, &config.spec) {
+                Candidacy::Taken => {}
+                Candidacy::OverCap => {
+                    tally.over_budget += 1;
+                    continue;
+                }
+                Candidacy::Passed {
+                    is_previous_in_window,
+                } => {
+                    tally.passed[Source::of(transaction) as usize] += 1;
+                    if !is_previous_in_window {
+                        continue;
+                    }
+                    tally.passed_previous += 1;
+                    if tally.previous_probed == PREVIOUS_PROBES_MAX {
+                        continue;
+                    }
+                    tally.previous_probed += 1;
+                    is_probe = true;
+                }
             }
             let ahead: Vec<Swap> = ahead.into_iter().filter(|s| on_token(&token, s)).collect();
             let own: Vec<Swap> = swaps
@@ -1015,6 +1094,10 @@ async fn react(
                     ))
                 }
             });
+            if is_probe {
+                tally.previous_with_edge += u64::from(decision.is_ok());
+                continue;
+            }
             if let Err(reason) = &decision {
                 tally.refusal(reason);
             }
@@ -3067,10 +3150,39 @@ mod tests {
             candidates: 0,
             sent: VecDeque::new(),
         };
-        assert!((0..3).all(|_| budget.candidate(10, &spec)));
-        assert!(!budget.candidate(10, &spec), "three a slot");
-        assert!(!budget.candidate(9, &spec), "an older slot is stale");
-        assert!(budget.candidate(11, &spec), "a new slot resets");
+        assert!((0..3).all(|_| budget.candidate(10, &spec) == Candidacy::Taken));
+        assert_eq!(
+            budget.candidate(10, &spec),
+            Candidacy::OverCap,
+            "three a slot"
+        );
+        // 9 and 10 are both in the window of 8 through 11; 8 isn't the one before.
+        assert_eq!(
+            budget.candidate(9, &spec),
+            Candidacy::Passed {
+                is_previous_in_window: true
+            },
+            "an older slot is passed, not over the cap"
+        );
+        assert_eq!(
+            budget.candidate(8, &spec),
+            Candidacy::Passed {
+                is_previous_in_window: false
+            }
+        );
+        assert_eq!(
+            budget.candidate(11, &spec),
+            Candidacy::Taken,
+            "a new slot resets"
+        );
+        assert_eq!(budget.candidate(12, &spec), Candidacy::Taken);
+        assert_eq!(
+            budget.candidate(11, &spec),
+            Candidacy::Passed {
+                is_previous_in_window: false
+            },
+            "the slot before, but the last of another leader's window"
+        );
         let now = Instant::now();
         assert!(budget.send(now, &spec) && budget.send(now, &spec));
         assert!(!budget.send(now, &spec), "two a minute");
@@ -3267,6 +3379,32 @@ mod tests {
         assert!(matches!(
             unmodelled_legs(&undecoded, &[], t.writer_of()),
             Unmodelled::Names { .. }
+        ));
+    }
+
+    #[test]
+    fn a_fee_collection_on_a_watched_pool_is_ignored_not_refused() {
+        let mut t = Trigger::new();
+        // The pool's program is Orca's own: what the discriminators are of.
+        t.keys[usize::from(ORCA)] = mtx_kit::protocols::orca::whirlpool::PROGRAM_ID;
+        let collect_fees_v2 = [0xcf, 0x75, 0x5f, 0xbf, 0xe5, 0xb4, 0xe2, 0x0f];
+        let mut collect = Trigger::ix(ORCA, &[WATCHED_POOL, USER]);
+        collect.data = collect_fees_v2.to_vec();
+        let transaction = t.transaction(vec![Trigger::ix(ORCA, &[WATCHED_POOL, USER]), collect]);
+        assert_eq!(
+            unmodelled_legs(&transaction, &[0], t.writer_of()),
+            Unmodelled::None,
+            "it can't move the pool's quote"
+        );
+        // Another instruction of the pool's program on it still is refused,
+        // counted by its discriminator.
+        let reposition = [0xbf, 0xa9, 0xe0, 0x0b, 0x83, 0x13, 0x9e, 0xfd];
+        let mut other = Trigger::ix(ORCA, &[WATCHED_POOL, USER]);
+        other.data = reposition.to_vec();
+        let transaction = t.transaction(vec![Trigger::ix(ORCA, &[WATCHED_POOL, USER]), other]);
+        assert!(matches!(
+            unmodelled_legs(&transaction, &[0], t.writer_of()),
+            Unmodelled::Names { discriminator, .. } if discriminator == reposition
         ));
     }
 

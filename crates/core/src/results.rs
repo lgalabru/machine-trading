@@ -446,6 +446,7 @@ mod tests {
         let status = crate::control::StrategyStatus {
             trigger_timing: Vec::new(),
             hot_reads: None,
+            candidates: None,
             setup: None,
             name: "s".into(),
             state: crate::control::StrategyState::Running,

@@ -537,6 +537,23 @@ pub struct ReadFallback {
     pub count: u64,
 }
 
+/// A reactive desk's last minute of triggers the per-slot bound turned
+/// away: over its cap, or from a slot it had already passed, by source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CandidateCounts {
+    pub over_budget: u64,
+    pub passed_shred_reader: u64,
+    pub passed_validator: u64,
+    pub passed_replay: u64,
+    /// Passed, from the slot just before the newest in the same leader's
+    /// window.
+    pub passed_previous: u64,
+    /// Of those, decided to measure them, never acted on; and of those,
+    /// how many had a cycle that paid.
+    pub previous_probed: u64,
+    pub previous_with_edge: u64,
+}
+
 /// A reactive desk's reads since it started: those the cache answered at
 /// once, and why the others weren't, the pools' and the wallet's apart.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -564,6 +581,10 @@ pub struct StrategyStatus {
     /// with no reactive desk, or none yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hot_reads: Option<HotReads>,
+    /// Its reactive desk's last minute of triggers the per-slot bound
+    /// turned away: `None` before a minute passed or with no desk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<CandidateCounts>,
     pub name: String,
     #[serde(flatten)]
     pub state: StrategyState,

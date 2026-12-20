@@ -154,6 +154,8 @@ struct Inner {
     quotes: Vec<Reservoir>,
     /// How the desk's reads were answered, since it started.
     reads: ReadCounts,
+    /// The desk's last minute of triggers turned away by the slot bound.
+    candidates: Option<mtx_core::control::CandidateCounts>,
     logged: Instant,
 }
 
@@ -210,6 +212,7 @@ impl StageTimings {
                     .map(|_| Reservoir::default())
                     .collect(),
                 reads: ReadCounts::default(),
+                candidates: None,
                 logged: Instant::now(),
             }),
         }
@@ -247,6 +250,14 @@ impl StageTimings {
             Some(key) => *reads.fallbacks.entry(key).or_default() += 1,
         }
         assert!(reads.fallbacks.len() <= READ_KEYS_MAX, "closed sets");
+    }
+
+    /// Keep the desk's last minute of triggers the slot bound turned away.
+    pub fn candidates(&self, counts: mtx_core::control::CandidateCounts) {
+        self.inner
+            .lock()
+            .expect("timings never poisoned")
+            .candidates = Some(counts);
     }
 
     /// Count one wallet account's read, as [`StageTimings::read`].
@@ -349,6 +360,17 @@ pub fn hot_reads(name: &str) -> Option<HotReads> {
         .snapshot();
     let is_empty = reads.hot == 0 && reads.fallbacks.is_empty() && reads.wallet_hot == 0;
     (!is_empty || !reads.wallet_fallbacks.is_empty()).then_some(reads)
+}
+
+/// `name`'s last minute of triggers the slot bound turned away.
+pub fn candidates(name: &str) -> Option<mtx_core::control::CandidateCounts> {
+    let timings = TIMINGS.lock().expect("timings never poisoned");
+    timings
+        .get(name)?
+        .inner
+        .lock()
+        .expect("timings never poisoned")
+        .candidates
 }
 
 /// `name`'s stage timings, empty for a strategy with no desk.
