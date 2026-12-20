@@ -560,3 +560,61 @@ What we learned:
   decisions refused); a tick or bin array the price newly reaches is read
   through once, and could be watched ahead of it.
 
+### 2026-12-20: where build, sign and send go, live
+
+Each decided trigger's build is now timed by part (`spans_us`), and every
+risk admission, admitted or refused. Over 17 to 19 sends on a mainnet node
+(15:13–15:40 UTC), in µs, p50 / p90:
+
+| Part | Time |
+| --- | --- |
+| Exact plan of the chosen size | 58 / 64 |
+| Instructions and plan, size checked | 42 / 58 |
+| Delivery route and tip | 11 / 13 |
+| Tip market, policy check, the send's start | 5 together |
+| Risk book legs | 5 / 5 |
+| Blockhash and the signed message's compile | 43 / 47 |
+| Signing | 27 / 28 |
+| Risk admission | 468 / 1,279 |
+| The transport's first attempt, until its answer | 5,208 / 26,153 |
+
+Compiling a plan once instead of up to seven times (mtx `3f788198`) took
+a fixture's build from 12.0 to 7.5 µs and its signature path from 21.3 to
+15.0 µs. Live, the stages moved from Build 86 / 106, Sign 94 / 98 µs
+(6 sends, all refused at admission) to 105 / 126 and 74 / 84 µs (9
+sends); routes differ between the samples.
+
+What we learned:
+
+- **Before the cap moved, the live send stage was a refusal.** Every send
+  was refused by the risk budget at admission, about 165 µs. With sends
+  admitted, the stage is the transport's first attempt: 7 of 19 accepted
+  by the TPU, 7 by a Jito bundle, and Harmonic's bundle refused 5 (four
+  rate-limited, one tip refused).
+- **Admission is the largest part a send controls**, 0.5 to 1.3 ms. Moving
+  it off the hot path (a budget reserved ahead for the next sends) keeps
+  its guarantees only if the reservation is released exactly as a refused
+  one is; that needs the owner's decision before any change.
+- **The desk waits for the transport's first answer**, 5 to 26 ms, though
+  the transaction left at the attempt's start. Returning at dispatch would
+  free the desk for the next trigger, but the risk book records delivery
+  from that answer; also an owner decision.
+- **Building and signing are about 0.2 ms together.** Per-route templates
+  (accounts, tables and budget fixed, amounts and blockhash patched) would
+  save most of the instructions' 42 µs and the compile's; the exact plan's
+  58 µs is the exact quote the minimum-out rests on.
+
+### 2026-12-20: unmodelled instructions and passed slots
+
+Counting the desk's refusals for an unmodelled instruction by discriminator:
+`collect_fees_v2` (62 in 5 minutes) and then, once it was ignored,
+`reset_position_range` (87 in 15 minutes) can't move a Whirlpool's quote
+and are now ignored; `reposition_liquidity_v2` and PumpSwap's
+`sweep_creator_fee` stay refused (ADR 0003).
+
+The per-slot bound's "over budget" was nearly all triggers from a slot
+the desk had passed: 2,359 in 15 minutes, none over the cap, 87% from the
+shred reader. 2,055 were from the slot just before in the same leader's
+window; 900 of those were decided to measure them, and none had a cycle
+that paid. They stay turned away.
+
