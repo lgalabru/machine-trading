@@ -30,6 +30,7 @@ pub mod chain;
 pub mod fills;
 #[cfg(feature = "chain")]
 pub mod lending;
+pub mod pda;
 pub mod token;
 #[cfg(feature = "chain")]
 pub mod tx;

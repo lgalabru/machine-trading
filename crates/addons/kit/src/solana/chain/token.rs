@@ -13,7 +13,7 @@
 use solana_account::Account;
 use solana_program_pack::Pack;
 use solana_pubkey::Pubkey;
-use solana_transaction::Instruction;
+use solana_transaction::{AccountMeta, Instruction};
 
 use crate::solana::chain::error::ChainError;
 
@@ -34,7 +34,7 @@ pub fn associated_token_program() -> Pubkey {
 
 /// Associated token account of `owner` for `mint` under the SPL Token program.
 pub fn ata(owner: &Pubkey, mint: &Pubkey) -> Pubkey {
-    spl_associated_token_account_interface::address::get_associated_token_address(owner, mint)
+    crate::solana::token::associated_token_address(owner, mint, &token_program())
 }
 
 /// Associated token account of `owner` for `mint` under `token_program`.
@@ -49,22 +49,29 @@ pub fn create_ata_idempotent_for(
     mint: &Pubkey,
     token_program: &Pubkey,
 ) -> Instruction {
-    spl_associated_token_account_interface::instruction::create_associated_token_account_idempotent(
-        payer,
-        owner,
-        mint,
-        token_program,
-    )
+    // The Associated Token Account program's `CreateIdempotent`, with the
+    // account's address remembered ([`crate::solana::pda`]): the interface
+    // crate's builder derives it again on every call, on every trade.
+    Instruction {
+        program_id: associated_token_program(),
+        accounts: vec![
+            AccountMeta::new(*payer, true),
+            AccountMeta::new(ata_for(owner, mint, token_program), false),
+            AccountMeta::new_readonly(*owner, false),
+            AccountMeta::new_readonly(*mint, false),
+            AccountMeta::new_readonly(solana_system_interface::program::id(), false),
+            AccountMeta::new_readonly(*token_program, false),
+        ],
+        data: vec![CREATE_IDEMPOTENT],
+    }
 }
+
+/// `AssociatedTokenAccountInstruction::CreateIdempotent`'s tag.
+const CREATE_IDEMPOTENT: u8 = 1;
 
 /// Creates the ATA if it does not exist; a no-op otherwise.
 pub fn create_ata_idempotent(payer: &Pubkey, owner: &Pubkey, mint: &Pubkey) -> Instruction {
-    spl_associated_token_account_interface::instruction::create_associated_token_account_idempotent(
-        payer,
-        owner,
-        mint,
-        &token_program(),
-    )
+    create_ata_idempotent_for(payer, owner, mint, &token_program())
 }
 
 /// Instructions that put `lamports` of wrapped SOL into the owner's wSOL ATA.
@@ -207,6 +214,42 @@ pub fn token_balance(account: &Account) -> Result<u64, ChainError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The builder that remembers addresses makes exactly the interface
+    /// crate's instruction, under both token programs.
+    #[test]
+    fn create_ata_idempotent_is_the_interface_crates_instruction() {
+        for program in [token_program(), spl_token_2022_interface::id()] {
+            let (payer, owner, mint) = (
+                Pubkey::new_unique(),
+                Pubkey::new_unique(),
+                Pubkey::new_unique(),
+            );
+            assert_eq!(
+                create_ata_idempotent_for(&payer, &owner, &mint, &program),
+                spl_associated_token_account_interface::instruction::create_associated_token_account_idempotent(
+                    &payer, &owner, &mint, &program,
+                )
+            );
+        }
+        let (payer, owner, mint) = (
+            Pubkey::new_unique(),
+            Pubkey::new_unique(),
+            Pubkey::new_unique(),
+        );
+        assert_eq!(
+            ata(&owner, &mint),
+            spl_associated_token_account_interface::address::get_associated_token_address(
+                &owner, &mint
+            )
+        );
+        assert_eq!(
+            create_ata_idempotent(&payer, &owner, &mint),
+            spl_associated_token_account_interface::instruction::create_associated_token_account_idempotent(
+                &payer, &owner, &mint, &token_program(),
+            )
+        );
+    }
 
     #[test]
     fn wrap_sol_sequence() {

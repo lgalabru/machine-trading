@@ -5,10 +5,10 @@ use solana_pubkey::Pubkey;
 
 use super::{Direction, PROGRAM_ID, Snapshot};
 pub fn authority() -> Pubkey {
-    Pubkey::find_program_address(&[b"pool_authority"], &PROGRAM_ID).0
+    mtx_addon_kit::solana::pda::find_program_address(&[b"pool_authority"], &PROGRAM_ID).0
 }
 pub fn event_authority() -> Pubkey {
-    Pubkey::find_program_address(&[b"__event_authority"], &PROGRAM_ID).0
+    mtx_addon_kit::solana::pda::find_program_address(&[b"__event_authority"], &PROGRAM_ID).0
 }
 pub(super) enum Mode {
     ExactIn,

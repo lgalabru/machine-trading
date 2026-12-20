@@ -47,7 +47,7 @@ pub fn is_token_program(program: &Pubkey) -> bool {
 /// The associated token account of `owner` for `mint`, under the token
 /// program that owns the mint.
 pub fn associated_token_address(owner: &Pubkey, mint: &Pubkey, token_program: &Pubkey) -> Pubkey {
-    Pubkey::find_program_address(
+    crate::solana::pda::find_program_address(
         &[owner.as_ref(), token_program.as_ref(), mint.as_ref()],
         &ASSOCIATED_TOKEN_PROGRAM_ID,
     )

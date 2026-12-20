@@ -30,7 +30,7 @@ pub const MEMO_PROGRAM_ID: Pubkey =
 
 /// A bin array: seeds `["bin_array", pair, index as i64 little-endian]`.
 pub fn bin_array_address(lb_pair: &Pubkey, index: i64) -> Pubkey {
-    Pubkey::find_program_address(
+    mtx_addon_kit::solana::pda::find_program_address(
         &[b"bin_array", lb_pair.as_ref(), &index.to_le_bytes()],
         &PROGRAM_ID,
     )
@@ -39,12 +39,12 @@ pub fn bin_array_address(lb_pair: &Pubkey, index: i64) -> Pubkey {
 
 /// A pair's bitmap extension: seeds `["bitmap", pair]`.
 pub fn bitmap_extension_address(lb_pair: &Pubkey) -> Pubkey {
-    Pubkey::find_program_address(&[b"bitmap", lb_pair.as_ref()], &PROGRAM_ID).0
+    mtx_addon_kit::solana::pda::find_program_address(&[b"bitmap", lb_pair.as_ref()], &PROGRAM_ID).0
 }
 
 /// Anchor's event authority: seeds `["__event_authority"]`.
 pub fn event_authority_address() -> Pubkey {
-    Pubkey::find_program_address(&[b"__event_authority"], &PROGRAM_ID).0
+    mtx_addon_kit::solana::pda::find_program_address(&[b"__event_authority"], &PROGRAM_ID).0
 }
 
 /// The token program of each of a pair's mints: a mint's owner.

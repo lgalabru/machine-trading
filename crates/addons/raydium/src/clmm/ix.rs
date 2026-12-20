@@ -31,7 +31,7 @@ pub const MEMO_PROGRAM_ID: Pubkey =
 /// The tick array of `pool` starting at `start_tick_index`: seeds
 /// `tick_array`, the pool, and the index as big-endian bytes.
 pub fn tick_array_address(pool: &Pubkey, start_tick_index: i32) -> Pubkey {
-    Pubkey::find_program_address(
+    mtx_addon_kit::solana::pda::find_program_address(
         &[
             b"tick_array",
             pool.as_ref(),
@@ -44,7 +44,7 @@ pub fn tick_array_address(pool: &Pubkey, start_tick_index: i32) -> Pubkey {
 
 /// The pool's tick array bitmap extension.
 pub fn bitmap_extension_address(pool: &Pubkey) -> Pubkey {
-    Pubkey::find_program_address(
+    mtx_addon_kit::solana::pda::find_program_address(
         &[b"pool_tick_array_bitmap_extension", pool.as_ref()],
         &PROGRAM_ID,
     )

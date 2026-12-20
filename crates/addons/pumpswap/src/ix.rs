@@ -35,24 +35,32 @@ const SYSTEM_PROGRAM_ID: Pubkey = solana_pubkey::pubkey!("1111111111111111111111
 
 /// The program's only global config: seeds `["global_config"]`.
 pub fn global_config_address() -> Pubkey {
-    Pubkey::find_program_address(&[b"global_config"], &PROGRAM_ID).0
+    mtx_addon_kit::solana::pda::find_program_address(&[b"global_config"], &PROGRAM_ID).0
 }
 
 /// The Pump Fees program's schedule for PumpSwap: seeds `["fee_config",
 /// PumpSwap's program id]` under the fee program.
 pub fn fee_config_address() -> Pubkey {
-    Pubkey::find_program_address(&[b"fee_config", PROGRAM_ID.as_ref()], &FEE_PROGRAM_ID).0
+    mtx_addon_kit::solana::pda::find_program_address(
+        &[b"fee_config", PROGRAM_ID.as_ref()],
+        &FEE_PROGRAM_ID,
+    )
+    .0
 }
 
 /// Anchor's event authority: seeds `["__event_authority"]`.
 pub fn event_authority_address() -> Pubkey {
-    Pubkey::find_program_address(&[b"__event_authority"], &PROGRAM_ID).0
+    mtx_addon_kit::solana::pda::find_program_address(&[b"__event_authority"], &PROGRAM_ID).0
 }
 
 /// A trader's volume accumulator: seeds `["user_volume_accumulator",
 /// user]`.
 pub fn user_volume_accumulator_address(user: &Pubkey) -> Pubkey {
-    Pubkey::find_program_address(&[b"user_volume_accumulator", user.as_ref()], &PROGRAM_ID).0
+    mtx_addon_kit::solana::pda::find_program_address(
+        &[b"user_volume_accumulator", user.as_ref()],
+        &PROGRAM_ID,
+    )
+    .0
 }
 
 /// The token program of each of a pool's mints: a mint's owner.

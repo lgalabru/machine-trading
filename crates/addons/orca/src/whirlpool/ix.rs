@@ -29,7 +29,7 @@ pub const MEMO_PROGRAM_ID: Pubkey =
 /// `tick_array`, the pool, and the index in decimal text
 /// (`sparse_swap.rs`, `derive_tick_array_pda`).
 pub fn tick_array_address(pool: &Pubkey, start_tick_index: i32) -> Pubkey {
-    Pubkey::find_program_address(
+    mtx_addon_kit::solana::pda::find_program_address(
         &[
             b"tick_array",
             pool.as_ref(),
@@ -43,7 +43,7 @@ pub fn tick_array_address(pool: &Pubkey, start_tick_index: i32) -> Pubkey {
 /// The pool's oracle, which holds its adaptive fee (`swap_v2` takes it
 /// whether or not it exists).
 pub fn oracle_address(pool: &Pubkey) -> Pubkey {
-    Pubkey::find_program_address(&[b"oracle", pool.as_ref()], &PROGRAM_ID).0
+    mtx_addon_kit::solana::pda::find_program_address(&[b"oracle", pool.as_ref()], &PROGRAM_ID).0
 }
 
 /// The token program of each of a pool's mints: a mint's owner.
