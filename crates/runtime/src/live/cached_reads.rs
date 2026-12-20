@@ -170,6 +170,90 @@ impl CachedReads {
         (accounts, processed)
     }
 
+    /// Every one of `pools`' states assembled now from the cache alone, at
+    /// one processed slot, with no read through and no await: the reactive
+    /// desk's hot path. The same accounts [`crate::venue::amm::State::read`]
+    /// reads, under the same rules as a cached read (the feed caught up,
+    /// watched accounts only, none written past the processed slot, no
+    /// lamports as absent), and the floor raised to the slot as one is.
+    /// `None` when any account the cache can't answer, the processed slot
+    /// moved between rounds, or a pool assembles only from the node
+    /// (Meteora DAMM v2): the caller reads the usual way.
+    pub fn assemble_now(
+        &self,
+        pools: &[crate::venue::amm::Pool],
+        wall_s: u64,
+    ) -> Option<(Vec<crate::venue::amm::State>, u64)> {
+        use std::collections::HashMap;
+
+        use crate::venue::amm::{ASSEMBLY_ROUNDS_MAX, Assembly, Lookup as Assembled, State};
+        /// Accounts one hot assembly looks up at most: three rounds of a
+        /// cycle's pools, each a pool, its tick arrays or bins, oracle and
+        /// clock.
+        const KEYS_MAX: usize = 1_024;
+        const CLOCK: Pubkey = solana_pubkey::pubkey!("SysvarC1ock11111111111111111111111111111111");
+
+        let mut known: HashMap<Pubkey, Lookup> = HashMap::new();
+        let mut ask: Vec<Pubkey> = pools.iter().map(|pool| pool.address).collect();
+        ask.push(CLOCK);
+        let mut slot = None;
+        for _ in 0..=ASSEMBLY_ROUNDS_MAX + 1 {
+            ask.retain(|key| !known.contains_key(key));
+            if !ask.is_empty() {
+                if known.len() + ask.len() > KEYS_MAX {
+                    return None;
+                }
+                let (lookups, processed) = self.cached(&ask);
+                if processed == 0 || slot.is_some_and(|slot| slot != processed) {
+                    return None;
+                }
+                slot = Some(processed);
+                known.extend(ask.drain(..).zip(lookups));
+            }
+            let lookup = |key: &Pubkey| match known.get(key) {
+                None => Assembled::Unread,
+                Some(Lookup::Held(held)) => Assembled::Data(held.data.as_slice()),
+                Some(Lookup::Absent) => Assembled::Absent,
+                // The cache can't answer it: the node must.
+                Some(Lookup::Unknown) => Assembled::Unread,
+            };
+            // The bank's clock when the cache holds it, else the wall's:
+            // only an adaptive-fee pool's fee and a pool's open time read it.
+            let timestamp_s = match known.get(&CLOCK) {
+                Some(Lookup::Held(held)) => held
+                    .data
+                    .get(32..40)
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .map(i64::from_le_bytes)
+                    .and_then(|timestamp| u64::try_from(timestamp).ok())
+                    .unwrap_or(wall_s),
+                _ => wall_s,
+            };
+            let mut states = Vec::with_capacity(pools.len());
+            for pool in pools {
+                match State::assemble(pool, timestamp_s, &lookup).ok()? {
+                    Assembly::Ready(state) => states.push(*state),
+                    Assembly::Needs(keys) => {
+                        // Asked once and still unanswered: the cache can't.
+                        if keys.iter().any(|key| known.contains_key(key)) {
+                            return None;
+                        }
+                        ask.extend(keys);
+                    }
+                }
+            }
+            if ask.is_empty() {
+                assert_eq!(states.len(), pools.len(), "a state a pool");
+                let slot = slot.expect("a round read the cache");
+                self.fresh.observed(slot);
+                return Some((states, slot));
+            }
+            ask.sort_unstable();
+            ask.dedup();
+        }
+        None
+    }
+
     /// Keep what the node answered for `keys` at `slot`, and watch them so
     /// the feed keeps them current. A full watch set leaves an account
     /// unwatched: it is read through each time, which is slower, not wrong.
@@ -765,5 +849,132 @@ mod tests {
         );
         assert!(f.watch.has(&keys[ADOPTED_MAX].to_bytes()));
         assert_eq!(f.reads.adopted.lock().unwrap().len(), ADOPTED_MAX);
+    }
+
+    /// The Orca SOL/USDC fixture's every account, watched and in the cache
+    /// at slot 10 with a clock, and its pool.
+    fn whirlpool_fixture(f: &Fixture, skip: Option<usize>) -> crate::venue::amm::Pool {
+        use std::io::Read as _;
+
+        use base64::Engine as _;
+        let path = format!(
+            "{}/../kit/tests/fixtures/orca-whirlpool-sol-usdc/accounts.json.gz",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(path).expect("fixture"))
+            .read_to_string(&mut json)
+            .expect("gzip");
+        let fixture: serde_json::Value = serde_json::from_str(&json).expect("json");
+        let accounts = fixture["accounts"].as_object().expect("accounts");
+        let program = crate::venue::amm::Program::Whirlpool;
+        let mut cache = f.cache.lock().unwrap();
+        for (at, (key, account)) in accounts.iter().enumerate() {
+            let key: Pubkey = key.parse().expect("key");
+            if skip == Some(at) {
+                continue;
+            }
+            f.watch.add(key.to_bytes()).unwrap();
+            cache.apply(mtx_core::feed::AccountWrite {
+                slot: 10,
+                address: key.to_bytes(),
+                owner: program.id().to_bytes(),
+                lamports: 1,
+                data: base64::engine::general_purpose::STANDARD
+                    .decode(account["data"].as_str().expect("data"))
+                    .expect("base64"),
+                write_version: 0,
+            });
+        }
+        let clock = solana_pubkey::pubkey!("SysvarC1ock11111111111111111111111111111111");
+        let mut clock_data = vec![0; 40];
+        clock_data[32..40].copy_from_slice(&1_795_000_000_i64.to_le_bytes());
+        f.watch.add(clock.to_bytes()).unwrap();
+        cache.apply(mtx_core::feed::AccountWrite {
+            slot: 10,
+            address: clock.to_bytes(),
+            owner: [0; 32],
+            lamports: 1,
+            data: clock_data,
+            write_version: 0,
+        });
+        let address: Pubkey = fixture["pool"].as_str().expect("pool").parse().unwrap();
+        let token = |mint: Pubkey, symbol: &str, decimals: u8| crate::venue::amm::Token {
+            mint,
+            token_program: Pubkey::default(),
+            vault: Pubkey::default(),
+            asset: mtx_core::Asset::new(mint.to_string(), symbol, decimals).unwrap(),
+        };
+        crate::venue::amm::Pool {
+            instrument: mtx_core::mandate::MarketRef {
+                venue: mtx_kit::protocols::orca::whirlpool::VENUE.into(),
+                kind: mtx_core::mandate::MarketKind::Amm,
+                symbol: address.to_string(),
+            },
+            address,
+            program,
+            base: token(
+                solana_pubkey::pubkey!("So11111111111111111111111111111111111111112"),
+                "SOL",
+                9,
+            ),
+            quote: token(mtx_kit::protocols::USDC_MINT, "USDC", 6),
+        }
+    }
+
+    /// The hot path assembles what the usual read does, from the cache
+    /// alone and at once, and raises the floor to the processed slot.
+    #[tokio::test]
+    async fn a_pool_assembles_now_from_the_cache_as_a_read_would() {
+        use crate::venue::amm::{Direction, Mode, State};
+        let f = fixture();
+        let pool = whirlpool_fixture(&f, None);
+        f.receiver.slot_processed(10);
+        // Not yet: the static pool's oracle and its uninitialized arrays
+        // exist nowhere, and nobody asked the node, so the cache can't say.
+        assert!(
+            f.reads
+                .assemble_now(std::slice::from_ref(&pool), 0)
+                .is_none()
+        );
+        // The usual read asks the node once, and the cache keeps its
+        // answers, absent ones included, watched.
+        let read = State::read(&f.reads, &pool).await.expect("reads");
+        let processed = f.receiver.progress().newest_processed_slot();
+        let (states, slot) = f
+            .reads
+            .assemble_now(std::slice::from_ref(&pool), 0)
+            .expect("assembles");
+        assert_eq!((states.len(), slot), (1, processed));
+        assert_eq!(f.fresh.floor(), processed);
+        for direction in [Direction::BaseIn, Direction::QuoteIn] {
+            let hot = states[0].quote(&pool.address, direction, Mode::ExactIn, 1_000_000);
+            let usual = read.quote(&pool.address, direction, Mode::ExactIn, 1_000_000);
+            assert_eq!(
+                hot.map(|q| (q.amount_in, q.amount_out)),
+                usual.map(|q| (q.amount_in, q.amount_out)),
+                "{direction:?}"
+            );
+        }
+    }
+
+    /// Anything the cache can't answer leaves the read to the usual path:
+    /// an account it doesn't hold, a feed not processed yet.
+    #[test]
+    fn a_pool_the_cache_cant_answer_isnt_assembled_now() {
+        let f = fixture();
+        let pool = whirlpool_fixture(&f, None);
+        assert!(
+            f.reads
+                .assemble_now(std::slice::from_ref(&pool), 0)
+                .is_none(),
+            "nothing processed"
+        );
+        let g = fixture();
+        // The fixture's accounts are its pool and arrays: drop one array.
+        let missing = whirlpool_fixture(&g, Some(1));
+        g.receiver.slot_processed(10);
+        assert!(g.reads.assemble_now(&[missing], 0).is_none());
+        assert_eq!(g.fresh.floor(), 0, "a refused assembly raises no floor");
     }
 }

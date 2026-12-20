@@ -284,6 +284,13 @@ pub struct Config {
     pub sends: Arc<dyn ChainClient>,
     /// Where it reads pools and the wallet: the node's newest bank.
     pub reads: Arc<dyn ChainClient>,
+    /// The same reads' cache, to assemble a trigger's pools from without an
+    /// await ([`super::super::cached_reads::CachedReads::assemble_now`]):
+    /// `reads` serves what it can't.
+    pub hot: Option<Arc<super::super::cached_reads::CachedReads>>,
+    /// The core its desk runs pinned on, on a thread of its own; on the
+    /// strategies' runtime without.
+    pub core: Option<usize>,
     /// The newest slot `reads` answered from: whether the bank read already
     /// ran a pending swap's slot.
     pub fresh: mtx_kit::chain::FreshReads,
@@ -414,11 +421,11 @@ pub async fn run(config: Config) {
         .clone()
         .map(|spec| tokio::spawn(super::propprobe::run(config.clone(), list.clone(), spec)));
     match config.spec.scan {
-        None => react(config, list).await,
+        None => react_on_core(config, list).await,
         Some(spec) if !spec.pending => scan(config, list, spec).await,
         Some(spec) => {
             let scanning = tokio::spawn(scan(config.clone(), list.clone(), spec));
-            react(config, list).await;
+            react_on_core(config, list).await;
             scanning.abort();
         }
     }
@@ -598,7 +605,64 @@ impl Tally {
     }
 }
 
-async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
+/// How long a desk on a core of its own spins for the next trigger before
+/// it parks: a burst's next trigger is taken at once, and an idle desk
+/// spins this long a wake, a few times a second at most.
+const SPIN: Duration = Duration::from_micros(100);
+
+/// Set when the task that started a pinned desk ends (aborted when its
+/// strategy is started again or gone): the desk's thread then returns.
+struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// [`react`], on a thread of its own pinned to `config.core` with a runtime
+/// of its own, so a trigger never waits behind the strategies' tasks; on
+/// this runtime when the desk has no core. Discovery stays here.
+async fn react_on_core(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
+    let Some(core) = config.core else {
+        return react(config, list, None).await;
+    };
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _stop_on_drop = StopOnDrop(stop.clone());
+    let (done, finished) = tokio::sync::oneshot::channel();
+    let name = config.name.clone();
+    let spawned = std::thread::Builder::new()
+        .name("mtx-desk".into())
+        .spawn(move || {
+            if !super::super::strategies::pin_current_thread(core) {
+                tracing::warn!(strategy = %config.name, core, "a reactive desk couldn't be pinned");
+            }
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            match runtime {
+                Ok(runtime) => runtime.block_on(react(config, list, Some(stop))),
+                Err(error) => {
+                    tracing::error!(strategy = %config.name, %error, "a reactive desk's runtime failed");
+                }
+            }
+            // The receiver is gone when this task was aborted: nobody waits.
+            let _ = done.send(());
+        });
+    match spawned {
+        // Until the desk returns; dropping this (an abort) stops it.
+        Ok(_) => {
+            let _ = finished.await;
+        }
+        Err(error) => tracing::error!(strategy = %name, %error, "a reactive desk's thread failed"),
+    }
+}
+
+async fn react(
+    config: Arc<Config>,
+    list: Arc<RwLock<Watchlist>>,
+    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+) {
     let mut tally = Tally::default();
     let mut tallied_at = Instant::now();
     let mut cursor = None;
@@ -615,6 +679,17 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
     // Its own receiver: the pending-intent waker takes `arrival`'s permits.
     let mut pushed = config.watch.deshreds.subscribe();
     loop {
+        if let Some(stop) = &stop {
+            if stop.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            // A thread of its own: spin a moment before parking, so the
+            // next trigger is taken the instant it lands.
+            let spun = Instant::now();
+            while !pushed.has_changed().unwrap_or(true) && spun.elapsed() < SPIN {
+                std::hint::spin_loop();
+            }
+        }
         let arrived = tokio::time::timeout(ARRIVAL_WAIT, pushed.changed()).await;
         if matches!(arrived, Ok(Err(_))) {
             return;
@@ -764,6 +839,7 @@ async fn react(config: Arc<Config>, list: Arc<RwLock<Watchlist>>) {
                 searched: None,
                 built: None,
                 signed: None,
+                hot: None,
                 sent: None,
             };
             let decision = decide(
@@ -923,6 +999,9 @@ struct Timeline {
     built: Option<Instant>,
     /// The transaction was signed.
     signed: Option<Instant>,
+    /// Whether its pools came from the cache without an await (`None`
+    /// before the read).
+    hot: Option<bool>,
     /// The send returned.
     sent: Option<Instant>,
 }
@@ -1274,6 +1353,7 @@ async fn scan(
                 searched: None,
                 built: None,
                 signed: None,
+                hot: None,
                 sent: None,
             };
             let decision = decide(
@@ -1414,7 +1494,27 @@ async fn decide(
         .ok_or("no settlement pool among the token's pools")?;
     let settlement_account =
         mtx_kit::token::associated_token_address(&wallet, &config.settlement, &settlement_program);
-    let states = futures_util::future::join_all(pools.iter().map(|pool| State::read(reads, pool)));
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    // The cache first: every pool at once, no await. What it can't answer
+    // the usual reads do, which read through to the node.
+    let hot = config
+        .hot
+        .as_ref()
+        .and_then(|cache| cache.assemble_now(&pools, now_s));
+    timeline.hot = Some(hot.is_some());
+    let states = async {
+        match hot {
+            Some((states, _)) => Ok(states),
+            None => {
+                futures_util::future::join_all(pools.iter().map(|pool| State::read(reads, pool)))
+                    .await
+                    .into_iter()
+                    .collect::<Result<Vec<State>, _>>()
+            }
+        }
+    };
     let (states, settlement, token_account) = tokio::join!(
         states,
         reads.get_account(&settlement_account),
@@ -1428,10 +1528,7 @@ async fn decide(
         None => 0,
     };
     let token_account_exists = token_account.map_err(|e| e.to_string())?.is_some();
-    let mut states: Vec<State> = states
-        .into_iter()
-        .collect::<Result<_, _>>()
-        .map_err(|e| e.to_string())?;
+    let mut states: Vec<State> = states.map_err(|e| e.to_string())?;
     // A bank at or past the swap's slot has run it, if it landed: applying
     // it again would price its move twice. Only an older bank needs it, and
     // it needs what ran before it in the slot too, then every leg of the
@@ -2004,6 +2101,7 @@ async fn act(
         received_us = after(Some(timeline.received)), woke_us = after(Some(timeline.woke)),
         read_us = after(timeline.read), searched_us = after(timeline.searched),
         built_us = after(timeline.built), sent_us = after(timeline.sent),
+        hot_read = timeline.hot,
         window_end_us = after(Some(window_end)), slot_completed = clock.and_then(|c| c.completed).is_some(),
         tip_slot, outcome = %if matches!(acted, Acted::Sent) { "sent" } else { "not sent" },
         "reactive timeline");

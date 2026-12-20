@@ -90,6 +90,11 @@ pub struct ControlConfig {
     /// busiest: a step that never waits on a busy core. Unpinned without.
     #[serde(default)]
     pub cores: Option<Vec<usize>>,
+    /// Cores to run reactive desks on, each on a thread of its own pinned
+    /// to one, round the list: a trigger never waits behind the strategies'
+    /// steps. On the strategies' runtime without.
+    #[serde(default)]
+    pub desk_cores: Option<Vec<usize>>,
     /// The Unix socket a sidecar reads the runtime's events on
     /// ([`super::events`], `specs/reference/sidecar.md`). A file already there is
     /// removed first.
@@ -364,7 +369,7 @@ fn strategies_runtime(config: &ControlConfig) -> std::io::Result<tokio::runtime:
 /// Pin the calling thread to one core, by its index. Whether it was pinned:
 /// not when the machine has no such core, or the process may not run on it.
 #[cfg(target_os = "linux")]
-fn pin_current_thread(core: usize) -> bool {
+pub(in crate::live) fn pin_current_thread(core: usize) -> bool {
     // `CPU_SET` writes into a fixed bitmap: an index past it is no core.
     if core >= libc::CPU_SETSIZE as usize {
         return false;
@@ -383,7 +388,7 @@ fn pin_current_thread(core: usize) -> bool {
 /// nodes, and other kernels take a core only as a hint, if at all. The
 /// caller warns, as for any pin that fails.
 #[cfg(not(target_os = "linux"))]
-fn pin_current_thread(_core: usize) -> bool {
+pub(in crate::live) fn pin_current_thread(_core: usize) -> bool {
     false
 }
 
@@ -1141,21 +1146,36 @@ impl Ctx {
             if bundles.is_some() && settlement.to_string() != mtx_core::results::WRAPPED_SOL {
                 return Err("reactive bundles tip in SOL: they need a WSOL settlement".into());
             }
+            // Pools, vaults and arrays from the feed's cache, not an RPC
+            // round trip per account at every trigger.
+            let cached = Arc::new(super::cached_reads::CachedReads::new(
+                self.shared.cache.clone(),
+                self.shared.watch.clone(),
+                self.shared.progress.clone(),
+                state_reads.clone(),
+                fresh.clone(),
+            ));
+            let core = self
+                .config
+                .desk_cores
+                .as_ref()
+                .filter(|cores| !cores.is_empty())
+                // By its name: a strategy started again keeps its core.
+                .map(|cores| {
+                    let at = spec.name.bytes().fold(0_usize, |hash, byte| {
+                        hash.wrapping_mul(31).wrapping_add(usize::from(byte))
+                    });
+                    cores[at % cores.len()]
+                });
             super::reactive::desk::spawn(super::reactive::desk::Config {
                 name: spec.name.clone(),
                 spec: (**reactive).clone(),
                 policy: (**policy).clone(),
                 settlement,
                 sends: sends.clone(),
-                // Pools, vaults and arrays from the feed's cache, not an
-                // RPC round trip per account at every trigger.
-                reads: Arc::new(super::cached_reads::CachedReads::new(
-                    self.shared.cache.clone(),
-                    self.shared.watch.clone(),
-                    self.shared.progress.clone(),
-                    state_reads.clone(),
-                    fresh.clone(),
-                )),
+                reads: cached.clone(),
+                hot: Some(cached),
+                core,
                 fresh: fresh.clone(),
                 progress: self.shared.progress.clone(),
                 keypair: strategy.keypair.clone(),
