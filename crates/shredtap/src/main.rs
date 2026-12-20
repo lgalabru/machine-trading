@@ -382,6 +382,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             tap.datagram(payload, arrived_ns, now_ns());
         }
         eprintln!("mtx-shredtap: {:?}", tap.counts);
+        eprintln!("mtx-shredtap receipt to send p50/p90/max: {}", tap.take_reader());
         return Ok(());
     }
     match args.mode {
@@ -865,17 +866,23 @@ impl Tap {
         let stamps = (arrived_ns, taken_ns);
         let rebuilt = clock.time(Part::Recovery, || self.recovery.push(payload));
         if let Ok(parsed) = shred::parse(payload) {
-            let decoded = clock.time(Part::Assemble, || {
+            let is_new = clock.time(Part::Assemble, || {
                 let data = &payload[parsed.data_start..parsed.data_end];
-                self.assembler.push(parsed, data, arrived_ns)
+                self.assembler.insert(parsed, data, arrived_ns)
             });
-            self.send_early(parsed.slot, &[parsed.index], false, stamps, &mut clock);
-            self.send_decoded(decoded, false, stamps, &mut clock);
+            if is_new {
+                self.send_early(parsed.slot, &[parsed.index], false, stamps, &mut clock);
+                let decoded = clock.time(Part::Assemble, || {
+                    self.assembler.completed(parsed.slot, parsed.index)
+                });
+                self.send_decoded(decoded, false, stamps, &mut clock);
+            }
         }
-        // Rebuilt shreds are one batch's: all assembled first, then searched
-        // in one window over each run they make, not one window each.
+        // Rebuilt shreds are one batch's: all kept first, then searched in
+        // one window over each run they make, not one window each, and only
+        // then the sets they complete decoded, so no decoding delays the
+        // early sends.
         let mut indexes = Vec::with_capacity(rebuilt.len());
-        let mut decoded = Vec::new();
         let mut slot = None;
         for packet in &rebuilt {
             let Ok(parsed) = shred::parse(packet) else {
@@ -886,16 +893,21 @@ impl Tap {
                 "a batch is one slot's"
             );
             slot = Some(parsed.slot);
-            indexes.push(parsed.index);
-            decoded.extend(clock.time(Part::Assemble, || {
+            let is_new = clock.time(Part::Assemble, || {
                 let data = &packet[parsed.data_start..parsed.data_end];
-                self.assembler.push(parsed, data, arrived_ns)
-            }));
+                self.assembler.insert(parsed, data, arrived_ns)
+            });
+            if is_new {
+                indexes.push(parsed.index);
+            }
         }
         if let Some(slot) = slot {
             indexes.sort_unstable();
             self.send_early(slot, &indexes, true, stamps, &mut clock);
-            self.send_decoded(decoded, true, stamps, &mut clock);
+            for index in indexes {
+                let decoded = clock.time(Part::Assemble, || self.assembler.completed(slot, index));
+                self.send_decoded(decoded, true, stamps, &mut clock);
+            }
         }
         let sent = self.counts.early + self.counts.batch - sent_before;
         if sent > 0 {
@@ -904,6 +916,16 @@ impl Tap {
             }
         }
         sent
+    }
+
+    /// Each way of finding a transaction's receipt-to-send times since the
+    /// last call, summarised.
+    fn take_reader(&mut self) -> String {
+        let found: Vec<String> = Found::ALL
+            .iter()
+            .map(|found| format!("{} {}", found.name(), self.reader[*found as usize].take()))
+            .collect();
+        found.join(" | ")
     }
 
     /// Search the shreds around `indexes` (ascending, one slot's) for
@@ -1208,14 +1230,7 @@ fn serve(args: &Args) -> Result<(), String> {
                 "mtx-shredtap work by part p50/p90/max: {}",
                 parts.join(" | ")
             );
-            let found: Vec<String> = Found::ALL
-                .iter()
-                .map(|found| format!("{} {}", found.name(), tap.reader[*found as usize].take()))
-                .collect();
-            eprintln!(
-                "mtx-shredtap receipt to send p50/p90/max: {}",
-                found.join(" | ")
-            );
+            eprintln!("mtx-shredtap receipt to send p50/p90/max: {}", tap.take_reader());
             let checks = tap.verifier.counts();
             let mut took = Latency::default();
             for micros in tap.verifier.took_us() {

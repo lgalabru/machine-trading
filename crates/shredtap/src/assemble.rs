@@ -53,8 +53,20 @@ pub struct Assembler {
 
 impl Assembler {
     /// Take one data shred, its data and when it arrived, and return the
-    /// transactions of every data set it completed.
+    /// transactions of every data set it completed: [`Assembler::insert`]
+    /// then [`Assembler::completed`].
     pub fn push(&mut self, shred: DataShred, data: &[u8], arrived_ns: u64) -> Vec<Decoded> {
+        if !self.insert(shred, data, arrived_ns) {
+            return Vec::new();
+        }
+        self.completed(shred.slot, shred.index)
+    }
+
+    /// Keep one data shred, its data and when it arrived; whether it was
+    /// new. A duplicate keeps its first arrival, and completes nothing. A
+    /// reader can search the shreds it just kept before it decodes the
+    /// sets they complete.
+    pub fn insert(&mut self, shred: DataShred, data: &[u8], arrived_ns: u64) -> bool {
         if !self.slots.contains_key(&shred.slot) {
             if self.order.len() == SLOTS_MAX {
                 let oldest = self.order.pop_front().expect("a full queue has an oldest");
@@ -72,19 +84,27 @@ impl Assembler {
         assert!(self.slots.len() <= SLOTS_MAX, "slots are bounded");
         let slot = self.slots.get_mut(&shred.slot).expect("inserted above");
         slot.first_ns = slot.first_ns.min(arrived_ns);
-        // A duplicate keeps its first arrival, and completes nothing.
         if slot.shreds.contains_key(&shred.index) {
-            return Vec::new();
+            return false;
         }
         slot.shreds.insert(
             shred.index,
             (arrived_ns, data.to_vec(), shred.completes_set),
         );
+        true
+    }
+
+    /// The transactions of every data set the shred at `index` of `slot`
+    /// completed, each set once.
+    pub fn completed(&mut self, slot_number: u64, index: u32) -> Vec<Decoded> {
+        let Some(slot) = self.slots.get_mut(&slot_number) else {
+            return Vec::new();
+        };
         let mut decoded = Vec::new();
-        for (start, end) in completed_by(slot, shred.index) {
+        for (start, end) in completed_by(slot, index) {
             slot.emitted.insert(end);
             self.sets_complete += 1;
-            match read_set(shred.slot, slot, start, end) {
+            match read_set(slot_number, slot, start, end) {
                 Some(found) => {
                     self.transactions += found.len() as u64;
                     decoded.extend(found);
@@ -323,7 +343,11 @@ mod tests {
     fn a_span_joins_its_run_and_its_neighbours_up_to_a_gap() {
         let mut assembler = Assembler::default();
         for index in (0..10u32).filter(|index| *index != 6) {
-            push(&mut assembler, &synthetic(9, index, false, &[index as u8; 3]), 1);
+            push(
+                &mut assembler,
+                &synthetic(9, index, false, &[index as u8; 3]),
+                1,
+            );
         }
         let mut out = vec![0xEE; 7];
         // 2 through 4, one more each side: 1 through 5.
@@ -335,7 +359,11 @@ mod tests {
         assert_eq!(out.first(), Some(&7), "nothing before the gap");
         assert_eq!(assembler.span_into(9, 6, 9, 1, &mut out), None);
         assert!(out.is_empty());
-        assert_eq!(assembler.span_into(8, 0, 0, 1, &mut out), None, "no such slot");
+        assert_eq!(
+            assembler.span_into(8, 0, 0, 1, &mut out),
+            None,
+            "no such slot"
+        );
     }
 
     #[test]
