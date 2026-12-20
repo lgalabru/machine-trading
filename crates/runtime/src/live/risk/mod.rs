@@ -534,19 +534,41 @@ impl Authority {
         if !self.state.execution.has_capacity() {
             return Err("execution revision exhausted".into());
         }
-        if self.store.checkpoint_due() {
+        let started = std::time::Instant::now();
+        let is_checkpoint = self.store.checkpoint_due();
+        if is_checkpoint {
             self.checkpoint()?;
         }
+        let checkpointed = started.elapsed();
         let bytes = serde_json::to_vec(&event).map_err(|error| error.to_string())?;
+        let encoded = started.elapsed();
         self.store.append(&bytes)?;
+        let appended = started.elapsed();
         // Preflight and append share the authority lock. Replay must agree.
         self.state
             .apply(event)
             .expect("validated durable event must apply");
         self.state.sequence = self.store.sequence();
+        let us = |at: std::time::Duration| u64::try_from(at.as_micros()).unwrap_or(u64::MAX);
+        // Only a slow one: most events persist in tens of microseconds.
+        if started.elapsed() >= std::time::Duration::from_micros(PERSIST_SLOW_US) {
+            tracing::info!(
+                is_checkpoint,
+                checkpointed_us = us(checkpointed),
+                encoded_us = us(encoded),
+                appended_us = us(appended),
+                applied_us = us(started.elapsed()),
+                bytes = bytes.len(),
+                "risk persist timing"
+            );
+        }
         Ok(())
     }
 }
+
+/// A durable event slower than this is logged with its parts: a synced
+/// append takes about 35 µs on a mainnet node's disk (2026-12-20).
+const PERSIST_SLOW_US: u64 = 150;
 
 struct LimitsOnly;
 impl RiskPolicy<()> for LimitsOnly {

@@ -266,6 +266,7 @@ impl GuardedChain {
         transaction: &VersionedTransaction,
         fee_lamports_max: Option<u64>,
     ) -> Result<Signature, ChainError> {
+        let started = std::time::Instant::now();
         let (signature, digest) = validate_transaction(transaction, self.wallet)?;
         // A tip is a cost like the fee: reserved with it, against the same
         // budgets, and refused where its accounting has no profile.
@@ -282,6 +283,7 @@ impl GuardedChain {
             legs: vec![],
         };
         if self.evidence.is_some() {
+            let validated = started.elapsed();
             let snapshot = self.cached_snapshot()?;
             let identity = super::TransactionIdentity {
                 last_valid_block_height: identity
@@ -289,7 +291,9 @@ impl GuardedChain {
                     .or_else(|| snapshot.last_valid(hash)),
                 ..identity
             };
+            let snapshotted = started.elapsed();
             let mut authority = self.authority.lock().expect("risk authority poisoned");
+            let locked = started.elapsed();
             let paid = authority
                 .state
                 .wallets
@@ -300,6 +304,7 @@ impl GuardedChain {
             let (fee, balance) =
                 snapshot.admission(transaction, paid, ring_last_valid.is_some())?;
             check_quote_fee(fee, fee_lamports_max)?;
+            let priced = started.elapsed();
             self.reserve(
                 &mut authority,
                 transaction,
@@ -308,6 +313,11 @@ impl GuardedChain {
                 (fee, tip),
                 balance,
             )?;
+            let us = |at: std::time::Duration| u64::try_from(at.as_micros()).unwrap_or(u64::MAX);
+            // Where an admission's time goes, cumulative from its start.
+            tracing::info!(signature = %signature, validated_us = us(validated),
+                snapshotted_us = us(snapshotted), locked_us = us(locked), priced_us = us(priced),
+                reserved_us = us(started.elapsed()), "risk admission parts");
             return Ok(signature);
         }
         // The cached calculation already validates the fee shape. Uncached

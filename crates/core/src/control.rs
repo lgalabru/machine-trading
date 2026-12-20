@@ -548,10 +548,6 @@ pub struct CandidateCounts {
     /// Passed, from the slot just before the newest in the same leader's
     /// window.
     pub passed_previous: u64,
-    /// Of those, decided to measure them, never acted on; and of those,
-    /// how many had a cycle that paid.
-    pub previous_probed: u64,
-    pub previous_with_edge: u64,
 }
 
 /// A reactive desk's reads since it started: those the cache answered at

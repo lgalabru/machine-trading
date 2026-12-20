@@ -959,8 +959,7 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    might still be as it left them: measured on a mainnet node on
    2026-12-20, none of 900 such triggers decided (of 2,055 in 15 minutes,
    87% of all passed triggers from the shred reader) had a cycle that paid,
-   so the desk keeps turning them away, deciding up to 60 a minute only to
-   keep measuring.
+   so the desk keeps turning them away, and no longer decides any of them.
 4. **Evidence.** Each cycle sent or refused by the bounds logs a
    `reactive cycle` event: trigger signature and slot, token, both pools,
    amounts, bid, how it was delivered (`delivery`: bundle, Harmonic bundle,

@@ -628,16 +628,9 @@ struct Tally {
     unmodelled: std::collections::BTreeMap<String, u64>,
     /// Triggers from a slot already passed, by [`Source`].
     passed: [u64; 3],
-    /// Of those, from the slot just before in the same leader's window;
-    /// how many of them were decided to measure, and had a cycle that paid.
+    /// Of those, from the slot just before in the same leader's window.
     passed_previous: u64,
-    previous_probed: u64,
-    previous_with_edge: u64,
 }
-
-/// Previous-slot triggers decided a minute to measure their edge: one a
-/// second, so the desk's live triggers keep its core.
-const PREVIOUS_PROBES_MAX: u64 = 60;
 
 /// Distinct unmodelled instructions a minute's tally counts: a venue has a
 /// few dozen instructions, and the busiest are what matter.
@@ -877,8 +870,7 @@ async fn react(
                 passed_shred_reader = tally.passed[Source::ShredReader as usize],
                 passed_validator = tally.passed[Source::Validator as usize],
                 passed_replay = tally.passed[Source::Replay as usize],
-                passed_previous = tally.passed_previous, previous_probed = tally.previous_probed,
-                previous_with_edge = tally.previous_with_edge,
+                passed_previous = tally.passed_previous,
                 compute_venues = config.compute.sizes().0, compute_awaited = config.compute.sizes().1,
                 "reactive desk minute");
             super::timing::of(&config.name).candidates(mtx_core::control::CandidateCounts {
@@ -887,8 +879,6 @@ async fn react(
                 passed_validator: tally.passed[Source::Validator as usize],
                 passed_replay: tally.passed[Source::Replay as usize],
                 passed_previous: tally.passed_previous,
-                previous_probed: tally.previous_probed,
-                previous_with_edge: tally.previous_with_edge,
             });
             tally = Tally::default();
             tallied_at = Instant::now();
@@ -1014,11 +1004,6 @@ async fn react(
                 ));
                 continue;
             }
-            // A trigger of the slot just before, in the same leader's
-            // window, is decided to measure whether it would have paid, but
-            // never acted on: whether to judge such triggers is decided on
-            // that evidence, at most `PREVIOUS_PROBES_MAX` a minute.
-            let mut is_probe = false;
             match budget.candidate(slot, &config.spec) {
                 Candidacy::Taken => {}
                 Candidacy::OverCap => {
@@ -1028,16 +1013,12 @@ async fn react(
                 Candidacy::Passed {
                     is_previous_in_window,
                 } => {
+                    // Turned away even from the slot just before in the
+                    // same leader's window: none of 900 decided on a
+                    // mainnet node had a cycle that paid (2026-12-20).
                     tally.passed[Source::of(transaction) as usize] += 1;
-                    if !is_previous_in_window {
-                        continue;
-                    }
-                    tally.passed_previous += 1;
-                    if tally.previous_probed == PREVIOUS_PROBES_MAX {
-                        continue;
-                    }
-                    tally.previous_probed += 1;
-                    is_probe = true;
+                    tally.passed_previous += u64::from(is_previous_in_window);
+                    continue;
                 }
             }
             let ahead: Vec<Swap> = ahead.into_iter().filter(|s| on_token(&token, s)).collect();
@@ -1094,10 +1075,6 @@ async fn react(
                     ))
                 }
             });
-            if is_probe {
-                tally.previous_with_edge += u64::from(decision.is_ok());
-                continue;
-            }
             if let Err(reason) = &decision {
                 tally.refusal(reason);
             }
