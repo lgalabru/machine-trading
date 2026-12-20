@@ -87,7 +87,12 @@ Beside them, what the runtime's speed depends on:
   trigger loop on a thread of its own pinned to one, round the list by
   strategy name; without it a desk runs on the strategies' threads. A
   strategy's status then reports its triggers' `trigger_timing`, each
-  stage's p50/p90/p99 by source.
+  stage's p50/p90/p99 by source, and `hot_reads`: decisions whose pools
+  and wallet accounts the cache answered at once, and the others by
+  `reason` (`feed_behind`, `slot_moved`, `keys_over_limit`,
+  `unassemblable`, `unwatched`, `not_held`, `written_past_processed`) and
+  `role` (`pool`, `vault`, `oracle`, `tick_array`, `bin_array`, `clock`,
+  `settlement_balance`, `token_account`, …).
 - `references` (none): exchanges' public prices, each shown to every
   strategy as a read-only venue in `market.venues` (`live::reference`):
   `[{"source": "coinbase", "pair": "SOL-USD"}]`. Sources: `coinbase`

@@ -521,3 +521,42 @@ What we learned:
   from the hot assembly in about half the decisions (35 / 53 µs hot,
   355 / 616 fallback, 53 decisions).
 
+### 2026-12-20: why the desk's reads fell back, and the read stage after
+
+Counting each decision's read by why it missed the cache (ADR 0003, the
+hot assembly) on a mainnet node:
+
+| 14:01–14:13 UTC, 40,751 decisions | Count |
+| --- | --- |
+| From the cache at once | 21,277 (52%) |
+| Pool written in the replaying slot | 10,444 |
+| Clock written in the replaying slot (DLMM pools need it) | 7,493 |
+| A Meteora DAMM v2 pool (fails on the node's path too) | 1,301 |
+| A pool unwatched by another holder | 211 |
+
+Serving an account as it stood at the processed slot, from its last write
+of an earlier slot, and keeping an account watched while any holder needs
+it:
+
+| | Before (14:01–14:13) | After (14:20–14:36) |
+| --- | --- | --- |
+| Pools from the cache | 52% of 40,751 | 96.5% of 53,710 |
+| Read through, DAMM v2 aside | 45% | 0.5% (new tick or bin arrays, mints, extensions not yet read) |
+| Read stage, p50 / p90 / p99, every trigger | 61 / 488 / 922 µs (4,096) | 36 / 76 / 281 µs (4,096) |
+| Ring to sent, decided triggers | 700 / 1,110 / 1,159 µs (14) | 522 µs (3) |
+
+The wallet's accounts came from the cache in 99.7% of 107,420 reads; the
+rest were token accounts of tokens never held, read once each.
+
+What we learned:
+
+- **The cache was answering a slot behind itself.** Its processed state
+  was overwritten by the replaying slot's writes for every busy account;
+  keeping one earlier write each makes the processed state servable.
+- **The decided-trigger sample is small** while Zoom stays at its caps;
+  the per-trigger read stage, refused triggers included, is the
+  meaningful comparison.
+- **Still open:** Meteora DAMM v2 pools assemble on neither path (3% of
+  decisions refused); a tick or bin array the price newly reaches is read
+  through once, and could be watched ahead of it.
+

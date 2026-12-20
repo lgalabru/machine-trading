@@ -1193,11 +1193,37 @@ its tick arrays or bins, oracle and clock), joined, each locking the cache.
 `CachedReads::assemble_now` assembles every pool of the decision in one
 pass at one processed slot, under the same rules as a cached read (the feed
 caught up, watched accounts only, nothing written past the processed slot),
-and raises the freshness floor as a read does. What the cache can't answer
-(an account nobody read yet, a feed behind, the processed slot moving
-between rounds, a Meteora DAMM v2 pool, which assembles only from an
-owner-validated snapshot) falls back to the usual reads, and the timeline
-says which served the trigger (`hot_read`). The feed cache keeps a closed
+and raises the freshness floor as a read does. The wallet's settlement
+and token accounts come from the cache at once too
+(`CachedReads::account_now`). What the cache can't answer (an account
+nobody read yet, a feed behind, the processed slot moving between rounds,
+a Meteora DAMM v2 pool, which assembles only from an owner-validated
+snapshot) falls back to the usual reads. The assembly says why
+(`cached_reads::Miss`: a `ReadMiss` reason and the `AccountRole` of the
+account that missed, each venue's needed accounts tagged with theirs,
+`amm::Needed`); the timeline says which served the trigger (`hot_read`,
+`read_miss`), the strategy's status counts them (`hot_reads`), and the
+desk logs the counts once a minute ("reactive reads").
+
+**An account written in the replaying slot is served as it stood at the
+processed slot.** Counted on a mainnet node on 2026-12-20, 48% of 40,751
+decisions read through, 92% of those because the trigger's pool or the
+clock (written every slot) had a write in the slot replaying now, past the
+processed state the cache serves. The cache now keeps, besides each
+account's latest write, its last write of an earlier slot
+(`AccountCache::account_at`), and a cached read serves that one when the
+latest is past the processed slot. It is what the node's processed bank
+answers for the account, so the read it replaces would have returned the
+same bytes: never staler, and consistent with the other accounts at that
+slot. The desk then applies the trigger's swap (and those ahead of it) to
+that state as before, since the bank hasn't run them, and an exact quote
+and minimum-out guard the send against any move since. Only an account
+written in two slots past the processed one is still read through.
+
+**An account stays watched while anyone holds it** (`feed::Holder`: the
+configured markets, strategies, discovery, the cached reads). One shared
+set let the cached reads' oldest adoption, or a token's eviction, unwatch
+an account another still needed, and the cache then refused it. The feed cache keeps a closed
 account, or one the node answered absent, as a write with no lamports;
 every reader reports such an entry as absent, as the node does
 (`feed::AccountCache::data`, `Snapshot::account`).
