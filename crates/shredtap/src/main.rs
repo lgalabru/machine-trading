@@ -139,7 +139,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             return Err(format!("--program: 1 to {PROGRAMS_MAX}"));
         }
         if parsed.core.is_some() && parsed.core == parsed.verify_core {
-            return Err("--core and --verify-core: two cores, or the capture waits on the checks".into());
+            return Err(
+                "--core and --verify-core: two cores, or the capture waits on the checks".into(),
+            );
         }
         return Ok(parsed);
     }
@@ -731,6 +733,48 @@ struct Tap {
     verifier: mtx_shredtap::verify::Verifier,
     /// The window an early search joins, kept to reuse its allocation.
     window: Vec<u8>,
+    /// Each sent transaction's time from its packet's receipt to its send,
+    /// by [`Found`].
+    reader: [Latency; Found::COUNT],
+}
+
+/// How a sent transaction was found: in a shred as it came or one rebuilt
+/// from its batch's parity, early (inside the shreds around it) or in a
+/// whole data set.
+#[derive(Debug, Clone, Copy)]
+enum Found {
+    CameEarly,
+    CameBatch,
+    RebuiltEarly,
+    RebuiltBatch,
+}
+
+impl Found {
+    const COUNT: usize = 4;
+    const ALL: [Found; Found::COUNT] = [
+        Found::CameEarly,
+        Found::CameBatch,
+        Found::RebuiltEarly,
+        Found::RebuiltBatch,
+    ];
+
+    fn of(is_rebuilt: bool, is_early: bool) -> Self {
+        match (is_rebuilt, is_early) {
+            (false, true) => Found::CameEarly,
+            (false, false) => Found::CameBatch,
+            (true, true) => Found::RebuiltEarly,
+            (true, false) => Found::RebuiltBatch,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Found::CameEarly => "came early",
+            Found::CameBatch => "came batch",
+            Found::RebuiltEarly => "rebuilt early",
+            Found::RebuiltBatch => "rebuilt batch",
+        }
+    }
 }
 
 /// The parts of a packet's work, timed when it sent a transaction.
@@ -784,6 +828,9 @@ struct TapCounts {
     batch: u64,
     /// Found, but without the bytes or the key its signature check needs.
     uncheckable: u64,
+    /// Found, but past the datagram's bounds or with an index past its
+    /// keys: bytes misread as a transaction, mostly.
+    unencodable: u64,
     send_failed: u64,
     /// v0 transactions whose lookup tables were resolved, and sent.
     lookups_resolved: u64,
@@ -813,7 +860,11 @@ impl Tap {
         let mut clock = PartClock::default();
         let rebuilt = clock.time(Part::Recovery, || self.recovery.push(payload));
         let as_came = shred::parse(payload).is_ok().then_some(payload);
-        for packet in as_came.into_iter().chain(rebuilt.iter().map(Vec::as_slice)) {
+        let packets = as_came
+            .into_iter()
+            .map(|packet| (packet, false))
+            .chain(rebuilt.iter().map(|packet| (packet.as_slice(), true)));
+        for (packet, is_rebuilt) in packets {
             let Ok(parsed) = shred::parse(packet) else {
                 continue;
             };
@@ -824,9 +875,12 @@ impl Tap {
             // Taken while the window is read, so `send` can borrow the tap.
             let mut window = std::mem::take(&mut self.window);
             let located = clock.time(Part::Scan, || {
-                let joined = self
-                    .assembler
-                    .window_into(parsed.slot, parsed.index, WINDOW_SHREDS, &mut window);
+                let joined = self.assembler.window_into(
+                    parsed.slot,
+                    parsed.index,
+                    WINDOW_SHREDS,
+                    &mut window,
+                );
                 if !joined {
                     return Vec::new();
                 }
@@ -848,6 +902,8 @@ impl Tap {
                 });
                 if sent {
                     self.counts.early += 1;
+                    self.reader[Found::of(is_rebuilt, true) as usize]
+                        .record(now_ns().saturating_sub(taken_ns));
                 }
             }
             self.window = window;
@@ -866,12 +922,15 @@ impl Tap {
                 } else {
                     arrived_ns
                 };
-                let signed = scan::message_at(&found.raw, found.transaction.start, &found.transaction);
+                let signed =
+                    scan::message_at(&found.raw, found.transaction.start, &found.transaction);
                 let sent = clock.time(Part::Send, || {
                     self.send(found.slot, &found.transaction, signed, (arrived, taken_ns))
                 });
                 if sent {
                     self.counts.batch += 1;
+                    self.reader[Found::of(is_rebuilt, false) as usize]
+                        .record(now_ns().saturating_sub(taken_ns));
                 }
             }
         }
@@ -903,10 +962,6 @@ impl Tap {
         let Some(account_keys) = self.keys_of(transaction) else {
             return false;
         };
-        if self.seen.len() == Self::SEEN_MAX {
-            self.seen.clear();
-        }
-        self.seen.insert(transaction.signature);
         let message = mtx_core::feed::DeshredTransaction {
             slot,
             signature: transaction.signature,
@@ -934,9 +989,13 @@ impl Tap {
         let Some(bytes) =
             mtx_core::feed::datagram::encode(&message, mtx_core::feed::datagram::Kind::Candidate)
         else {
-            self.counts.send_failed += 1;
+            self.counts.unencodable += 1;
             return false;
         };
+        if self.seen.len() == Self::SEEN_MAX {
+            self.seen.clear();
+        }
+        self.seen.insert(transaction.signature);
         // The runtime may be reloading: a datagram it misses costs an early
         // signal, and the validator's own copy still comes.
         let is_sent = self.socket.send_to(&bytes, &self.path).is_ok();
@@ -1008,6 +1067,7 @@ impl Tap {
             parts: Default::default(),
             verifier: mtx_shredtap::verify::Verifier::start(&args.socket, args.verify_core)?,
             window: Vec::new(),
+            reader: Default::default(),
         })
     }
 }
@@ -1095,6 +1155,14 @@ fn serve(args: &Args) -> Result<(), String> {
                 "mtx-shredtap work by part p50/p90/max: {}",
                 parts.join(" | ")
             );
+            let found: Vec<String> = Found::ALL
+                .iter()
+                .map(|found| format!("{} {}", found.name(), tap.reader[*found as usize].take()))
+                .collect();
+            eprintln!(
+                "mtx-shredtap receipt to send p50/p90/max: {}",
+                found.join(" | ")
+            );
             let checks = tap.verifier.counts();
             let mut took = Latency::default();
             for micros in tap.verifier.took_us() {
@@ -1105,7 +1173,9 @@ fn serve(args: &Args) -> Result<(), String> {
                 checks.verified.load(std::sync::atomic::Ordering::Relaxed),
                 checks.forged.load(std::sync::atomic::Ordering::Relaxed),
                 checks.inline.load(std::sync::atomic::Ordering::Relaxed),
-                checks.send_failed.load(std::sync::atomic::Ordering::Relaxed),
+                checks
+                    .send_failed
+                    .load(std::sync::atomic::Ordering::Relaxed),
                 took.take()
             );
             eprintln!(

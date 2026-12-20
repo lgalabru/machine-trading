@@ -217,11 +217,22 @@ pub mod datagram {
         true
     }
 
-    /// The datagram for `transaction` of `kind`, or `None` past the bounds.
+    /// The datagram for `transaction` of `kind`, or `None` past the bounds
+    /// or with an index past its keys: what [`decode`] would refuse is never
+    /// sent (a reader's candidate, sent before its signature is checked, may
+    /// be bytes misread as a transaction).
     pub fn encode(transaction: &DeshredTransaction, kind: Kind) -> Option<Vec<u8>> {
         if transaction.account_keys.len() > KEYS_MAX
             || transaction.instructions.len() > INSTRUCTIONS_MAX
         {
+            return None;
+        }
+        let keys = transaction.account_keys.len();
+        let is_past_keys = transaction.instructions.iter().any(|instruction| {
+            usize::from(instruction.program) >= keys
+                || instruction.accounts.iter().any(|a| usize::from(*a) >= keys)
+        });
+        if is_past_keys {
             return None;
         }
         let mut out = Vec::with_capacity(512);
@@ -377,12 +388,21 @@ pub mod datagram {
             for cut in 0..bytes.len() {
                 assert!(decode(&bytes[..cut]).is_err(), "cut at {cut}");
             }
+            // An index past the keys is never encoded, and refused if sent:
+            // the bytes of one with a key more, that key cut out.
             let mut past = transaction.clone();
-            past.instructions[0].accounts = vec![3];
-            assert_eq!(
-                decode(&encode(&past, Kind::Verified).unwrap()),
-                Err("an index past the keys")
-            );
+            let keys = past.account_keys.len();
+            past.instructions[0].accounts = vec![u8::try_from(keys).unwrap()];
+            assert_eq!(encode(&past, Kind::Verified), None);
+            past.account_keys.push([0xAB; 32]);
+            let mut cut = encode(&past, Kind::Verified).unwrap();
+            let count_at = KIND_AT + 1 + 8 + 64 + 3 * 8;
+            assert_eq!(cut[count_at..count_at + 2], (keys as u16 + 1).to_le_bytes());
+            cut[count_at..count_at + 2].copy_from_slice(&(keys as u16).to_le_bytes());
+            let last_key = count_at + 2 + 32 * keys;
+            assert_eq!(cut[last_key..last_key + 32], [0xAB; 32]);
+            cut.drain(last_key..last_key + 32);
+            assert_eq!(decode(&cut), Err("an index past the keys"));
             let mut trailing = bytes.clone();
             trailing.push(0);
             assert!(decode(&trailing).is_err());

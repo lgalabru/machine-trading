@@ -244,7 +244,10 @@ mod tests {
         }
         assert_eq!(
             verdicts,
-            [(signature, Kind::Verified), (forged_signature, Kind::Forged)]
+            [
+                (signature, Kind::Verified),
+                (forged_signature, Kind::Forged)
+            ]
         );
         assert_eq!(verifier.forged().collect::<Vec<_>>(), [forged_signature]);
         assert_eq!(verifier.counts().verified.load(Ordering::Relaxed), 1);

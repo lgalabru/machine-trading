@@ -171,7 +171,11 @@ pub fn verified_at(bytes: &[u8], offset: usize, transaction: &Transaction) -> bo
 
 /// The bytes `transaction`'s signature covers, read from `bytes` that start
 /// at `offset` of what it was read from; `None` if they aren't all there.
-pub fn message_at<'b>(bytes: &'b [u8], offset: usize, transaction: &Transaction) -> Option<&'b [u8]> {
+pub fn message_at<'b>(
+    bytes: &'b [u8],
+    offset: usize,
+    transaction: &Transaction,
+) -> Option<&'b [u8]> {
     let start = transaction.message.start.checked_sub(offset)?;
     let end = transaction.message.end.checked_sub(offset)?;
     bytes.get(start..end)
