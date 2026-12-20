@@ -3,6 +3,13 @@
 //! running plugin is profiled under its real load, with no restart, no
 //! root and no `perf`, which a hardened host may forbid.
 //!
+//! **Never build it into a plugin a validator loads.** pprof-rs unwinds
+//! each thread's stack from a SIGPROF handler, which is not
+//! async-signal-safe: on an Agave validator (about 1,250 threads) it killed
+//! the process within two minutes of `profile_start`, with no panic or log
+//! line. Profile the runtime in a process of its own (the `hot_path_costs`
+//! benchmark, a test harness, a sidecar), never the validator.
+//!
 //! Sampling is pprof-rs's SIGPROF timer over every thread of the process
 //! (the validator's included), so a profile shows where the runtime's
 //! threads spend their time in the same picture as what they contend

@@ -25,7 +25,8 @@ agave-4-4 = ["dep:agave-geyser-plugin-interface-5"]
 plugin = []
 # The reactive desk's compute estimator (mtx-runtime's `estimator`).
 estimator = ["mtx-runtime/estimator"]
-# CPU profiles of the live runtime on demand (mtx-runtime's `profiling`).
+# mtx-runtime's `profiling`. Not for a validator's plugin: see
+# live::profile, it killed one.
 profiling = ["mtx-runtime/profiling"]
 # Builds the synthetic operator example in place of mtx's own plugin.
 operator-example = []
