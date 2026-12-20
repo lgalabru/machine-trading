@@ -217,9 +217,11 @@ impl CachedReads {
     /// reads, under the same rules as a cached read (the feed caught up,
     /// watched accounts only, none written past the processed slot, no
     /// lamports as absent), and the floor raised to the slot as one is.
-    /// The first [`Miss`] when an account the cache can't answer, the
-    /// processed slot moved between rounds, or a pool assembles only from
-    /// the node (Meteora DAMM v2): the caller reads the usual way.
+    /// A Meteora DAMM v2 pool assembles as the pool desk's does, its
+    /// accounts' owners and write slots validated against the clock. The
+    /// first [`Miss`] when an account the cache can't answer, the processed
+    /// slot moved between rounds, or a pool's accounts don't decode or
+    /// validate: the caller reads the usual way.
     pub fn assemble_now(
         &self,
         pools: &[crate::venue::amm::Pool],
@@ -227,7 +229,10 @@ impl CachedReads {
     ) -> Result<(Vec<crate::venue::amm::State>, u64), Miss> {
         use std::collections::HashMap;
 
-        use crate::venue::amm::{ASSEMBLY_ROUNDS_MAX, Assembly, Lookup as Assembled, State};
+        use crate::venue::amm::{
+            ASSEMBLY_ROUNDS_MAX, Assembly, Lookup as Assembled, OwnedLookup, Program, State,
+            assemble_meteora,
+        };
         /// Accounts one hot assembly looks up at most: three rounds of a
         /// cycle's pools, each a pool, its tick arrays or bins, oracle and
         /// clock.
@@ -263,10 +268,25 @@ impl CachedReads {
                 // The cache can't answer it: the node must.
                 Some(Lookup::Unknown(_)) => Assembled::Unread,
             };
+            // A Meteora DAMM v2 pool validates its accounts' owners and
+            // write slots against the clock.
+            let owned = |key: &Pubkey| match known.get(key) {
+                None | Some(Lookup::Unknown(_)) => OwnedLookup::Unread,
+                Some(Lookup::Held(held)) => OwnedLookup::Data {
+                    owner: Pubkey::new_from_array(held.owner),
+                    written_slot: held.slot,
+                    data: held.data.as_slice(),
+                },
+                Some(Lookup::Absent) => OwnedLookup::Absent,
+            };
             let timestamp_s = clock_timestamp_s(known.get(&CLOCK)).unwrap_or(wall_s);
             let mut states = Vec::with_capacity(pools.len());
             for pool in pools {
-                let assembled = State::assemble(pool, timestamp_s, &lookup).map_err(|_| Miss {
+                let assembled = match pool.program {
+                    Program::MeteoraDammV2 => assemble_meteora(pool, &owned).ok(),
+                    _ => State::assemble(pool, timestamp_s, &lookup).ok(),
+                };
+                let assembled = assembled.ok_or(Miss {
                     reason: ReadMiss::Unassemblable,
                     role: Some(AccountRole::Pool),
                 })?;
@@ -1035,6 +1055,73 @@ mod tests {
                 usual.map(|q| (q.amount_in, q.amount_out)),
                 "{direction:?}"
             );
+        }
+    }
+
+    /// A Meteora DAMM v2 pool assembles now from the cache as the node's
+    /// owner-validated snapshot does, on every fixture pool.
+    #[tokio::test]
+    async fn a_damm_pool_assembles_now_from_the_cache_as_a_read_would() {
+        use crate::venue::amm::{Direction, Mode, Pool, State};
+        use mtx_kit::chain::ChainClient as _;
+        let chains = crate::venue::amm::tests::damm_chains();
+        assert!(!chains.is_empty(), "fixture pools");
+        for (chain, instrument) in chains {
+            let pool = Pool::read(&*chain, &instrument).await.expect("pool");
+            let usual = State::read(&*chain, &pool).await.expect("reads");
+            let f = fixture();
+            let keys = [
+                pool.address,
+                pool.base.mint,
+                pool.quote.mint,
+                pool.base.vault,
+                pool.quote.vault,
+                CLOCK,
+            ];
+            let clock = chain.get_account(&CLOCK).await.unwrap().expect("a clock");
+            let slot = u64::from_le_bytes(clock.data[..8].try_into().unwrap());
+            for key in keys {
+                let account = chain.get_account(&key).await.unwrap().expect("held");
+                f.watch.add(key.to_bytes(), Holder::Strategy).unwrap();
+                f.cache.lock().unwrap().apply(mtx_core::feed::AccountWrite {
+                    slot,
+                    address: key.to_bytes(),
+                    owner: account.owner.to_bytes(),
+                    lamports: account.lamports,
+                    data: account.data,
+                    write_version: 0,
+                });
+            }
+            f.receiver.slot_processed(slot);
+            let (states, _) = f
+                .reads
+                .assemble_now(std::slice::from_ref(&pool), 0)
+                .unwrap_or_else(|miss| panic!("{instrument}: {miss:?}"));
+            for direction in [Direction::BaseIn, Direction::QuoteIn] {
+                let amount = 1_000_000;
+                let hot = states[0].quote(&pool.address, direction, Mode::ExactIn, amount);
+                let read = usual.quote(&pool.address, direction, Mode::ExactIn, amount);
+                assert_eq!(
+                    hot.map(|q| (q.amount_in, q.amount_out)),
+                    read.map(|q| (q.amount_in, q.amount_out)),
+                    "{instrument} {direction:?}"
+                );
+            }
+            // A vault owned by another program is refused, not assembled.
+            let vault = chain.get_account(&pool.base.vault).await.unwrap().unwrap();
+            f.cache.lock().unwrap().apply(mtx_core::feed::AccountWrite {
+                slot,
+                address: pool.base.vault.to_bytes(),
+                owner: [9; 32],
+                lamports: vault.lamports,
+                data: vault.data,
+                write_version: 1,
+            });
+            let miss = f
+                .reads
+                .assemble_now(std::slice::from_ref(&pool), 0)
+                .unwrap_err();
+            assert_eq!(miss.reason, ReadMiss::Unassemblable, "{instrument}");
         }
     }
 

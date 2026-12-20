@@ -1536,6 +1536,90 @@ impl Needed {
     }
 }
 
+/// What is known of an account a Meteora DAMM v2 state is assembled from:
+/// besides its data, its owner and the slot of its write, which the
+/// snapshot validates (`damm::Snapshot::validate`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnedLookup<'a> {
+    Unread,
+    Absent,
+    Data {
+        owner: Pubkey,
+        written_slot: u64,
+        data: &'a [u8],
+    },
+}
+
+/// A Meteora DAMM v2 pool's state from accounts already read, or what it
+/// still needs: its pool, mints, vaults and the bank's clock, each owned as
+/// the program expects and none written past the clock's slot, so the
+/// state is one bank's. A host that keeps accounts itself (the pool desk's
+/// watched pools, the reactive desk's cache) assembles it here.
+pub fn assemble_meteora<'a>(
+    pool: &Pool,
+    account: &dyn Fn(&Pubkey) -> OwnedLookup<'a>,
+) -> std::result::Result<Assembly, String> {
+    use damm::AccountView;
+    let keys = [
+        (pool.address, AccountRole::Pool),
+        (pool.base.mint, AccountRole::Mint),
+        (pool.quote.mint, AccountRole::Mint),
+        (pool.base.vault, AccountRole::Vault),
+        (pool.quote.vault, AccountRole::Vault),
+        (damm::read::CLOCK, AccountRole::Clock),
+    ];
+    let missing: Vec<Needed> = keys
+        .iter()
+        .filter(|(key, _)| account(key) == OwnedLookup::Unread)
+        .map(|&(key, role)| Needed { key, role })
+        .collect();
+    if !missing.is_empty() {
+        return Ok(Assembly::Needs(missing));
+    }
+    let OwnedLookup::Data {
+        owner: clock_owner,
+        data: clock_data,
+        ..
+    } = account(&damm::read::CLOCK)
+    else {
+        return Err("missing bank clock".into());
+    };
+    if clock_owner != solana_pubkey::pubkey!("Sysvar1111111111111111111111111111111111111") {
+        return Err("invalid bank clock owner".into());
+    }
+    let observed = damm::read::clock(clock_data).map_err(|e| e.to_string())?;
+    let view = |index: usize| -> std::result::Result<AccountView<'a>, String> {
+        let key = keys[index].0;
+        let OwnedLookup::Data {
+            owner,
+            written_slot,
+            data,
+        } = account(&key)
+        else {
+            return Err("missing Meteora account".into());
+        };
+        if written_slot > observed.slot {
+            return Err("Meteora account is ahead of the applied bank clock".into());
+        }
+        Ok(AccountView {
+            address: key,
+            owner,
+            data,
+            slot: observed.slot,
+        })
+    };
+    let validated = damm::Snapshot::validate(
+        view(0)?,
+        [view(1)?, view(2)?],
+        [view(3)?, view(4)?],
+        observed,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(Assembly::Ready(Box::new(State::MeteoraDammV2 {
+        snapshot: validated,
+    })))
+}
+
 /// Rounds of reads a state takes at most after its pool's account: a
 /// Whirlpool's tick arrays and oracle (one), a Raydium pool's config and
 /// extension, then its tick arrays (two).

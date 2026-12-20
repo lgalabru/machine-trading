@@ -297,58 +297,20 @@ impl Watched {
     }
 
     fn assemble_meteora(&self, snapshot: &Snapshot) -> Result<Assembly, String> {
-        use mtx_core::control::AccountRole;
-        use mtx_kit::protocols::meteora::damm_v2::{self as damm, AccountView};
-        let keys = [
-            (self.pool.address, AccountRole::Pool),
-            (self.pool.base.mint, AccountRole::Mint),
-            (self.pool.quote.mint, AccountRole::Mint),
-            (self.pool.base.vault, AccountRole::Vault),
-            (self.pool.quote.vault, AccountRole::Vault),
-            (damm::read::CLOCK, AccountRole::Clock),
-        ];
-        let missing: Vec<_> = keys
-            .iter()
-            .filter(|(key, _)| !self.accounts.contains(key))
-            .map(|&(key, role)| amm::Needed { key, role })
-            .collect();
-        if !missing.is_empty() {
-            return Ok(Assembly::Needs(missing));
-        }
-        let (clock_owner, _, clock_data) = snapshot
-            .account(&damm::read::CLOCK.to_bytes())
-            .ok_or("missing bank clock")?;
-        if Pubkey::new_from_array(clock_owner)
-            != solana_pubkey::pubkey!("Sysvar1111111111111111111111111111111111111")
-        {
-            return Err("invalid bank clock owner".into());
-        }
-        let observed = damm::read::clock(clock_data).map_err(|e| e.to_string())?;
-        let view = |index: usize| -> Result<AccountView<'_>, String> {
-            let key = keys[index].0;
-            let (owner, written_slot, data) = snapshot
-                .account(&key.to_bytes())
-                .ok_or("missing Meteora account")?;
-            if written_slot > observed.slot {
-                return Err("Meteora account is ahead of the applied bank clock".into());
+        let lookup = |key: &Pubkey| {
+            if !self.accounts.contains(key) {
+                return amm::OwnedLookup::Unread;
             }
-            Ok(AccountView {
-                address: key,
-                owner: Pubkey::new_from_array(owner),
-                data,
-                slot: observed.slot,
-            })
+            match snapshot.account(&key.to_bytes()) {
+                Some((owner, written_slot, data)) => amm::OwnedLookup::Data {
+                    owner: Pubkey::new_from_array(owner),
+                    written_slot,
+                    data,
+                },
+                None => amm::OwnedLookup::Absent,
+            }
         };
-        let validated = damm::Snapshot::validate(
-            view(0)?,
-            [view(1)?, view(2)?],
-            [view(3)?, view(4)?],
-            observed,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(Assembly::Ready(Box::new(amm::State::MeteoraDammV2 {
-            snapshot: validated,
-        })))
+        amm::assemble_meteora(&self.pool, &lookup)
     }
 
     /// The event for a read of it in `slot`, of the write in
