@@ -642,3 +642,24 @@ at p90, one finding it awake 2 to 3 and 8 to 18, the desk's bookkeeping
 between waking and reading the ring 1 / 3 µs. Two thousand watched swaps a
 minute, each decided in about 0.1 to 0.3 ms, queue behind one another.
 
+### 2026-12-20: the remaining list, measured
+
+On a mainnet node (UTC, µs p50 / p90, sample sizes in brackets):
+
+- **Admission's checks** took 70 to 90 µs counting a wallet's unresolved
+  sends by scanning every record; from the wallet's ledger, 6 / 8 [25].
+  The whole reservation 263 / 297 [38] became 198 / 228 [25]; its synced
+  in-place write is still about 90 µs on the validator's busy disk.
+- **Checkpoints** now run off the send path: 15.4 and 14.4 ms of snapshot
+  writing outside the lock, where one had stalled a send 15.9 ms.
+- **Newest-first decisions** superseded 1,588 triggers in 37 minutes (43 a
+  minute). The wake stage moved from 9 / 34 to 8 / 38 [4,096]: a parked
+  desk's wake is 8 / 14 with a p99 of 0.6 to 0.8 ms (its thread's own wake),
+  an awake one's 2 to 3 / 9 to 10.
+- **Shared plan states and the precompiled message**: Build 105, Sign 94
+  [3]; too few sends since to compare. Signing itself is 27 µs, choosing
+  the blockhash 4 / 5.
+- **Read-ahead** read 198 accounts in its first minute; the remaining
+  read-throughs (0.5%) were mostly adoptions evicted from a full set of
+  4,096, which is now three quarters of the watch set.
+

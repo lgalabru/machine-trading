@@ -952,7 +952,11 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    its fee as for any round trip, and the leader-aware sender takes it to
    the leaders now producing. Bounds: `candidates_per_slot_max`,
    `sends_per_minute_max`, and the wallet lease, one unresolved transaction
-   at a time. A trigger from a slot before the newest the desk took one
+   at a time. A read's triggers are gathered in arrival order (each still
+   feeding its slot's history and the landing rates), only the newest on
+   each token is decided (`Newest`; the rest are counted `superseded`), and
+   those newest first: the earlier ones' swaps are already in its `ahead`,
+   and its state is the one a send would meet. A trigger from a slot before the newest the desk took one
    from is turned away apart from the cap (`Candidacy::Passed`, counted by
    source in the minute line and the status's `candidates`). That includes
    one from the slot just before in the same leader's window, whose pools
@@ -1236,6 +1240,15 @@ slot. The desk then applies the trigger's swap (and those ahead of it) to
 that state as before, since the bank hasn't run them, and an exact quote
 and minimum-out guard the send against any move since. Only an account
 written in two slots past the processed one is still read through.
+
+**Arrays a price would move into are read ahead.** Each venue names
+the tick or bin arrays one past each edge of those its state reads
+(`amm::prefetch_keys`), and the desk's discovery pass reads those the cache
+doesn't hold through it (`CachedReads::warm`, at most 64 a pass), keeping
+them watched. The cached reads keep up to three quarters of the watch set
+adopted (`ADOPTED_MAX`): a desk's pools need about a dozen accounts each,
+and evicting the oldest had sent reads for accounts read minutes before to
+the node.
 
 **An account stays watched while anyone holds it** (`feed::Holder`: the
 configured markets, strategies, discovery, the cached reads). One shared

@@ -55,6 +55,25 @@ they would be inline. A delivery observation only moves an execution's phase
 and never a reservation's resolution, which only a receipt or an expiry
 proof settles; a settled or expired record ignores it. Exits always wait.
 
+Admission counts a wallet's unresolved sends from its fee ledger's
+pending reservations, one per unresolved record (`State::validate_records`
+proves the two agree on every open and checkpoint), not by scanning every
+retained record; debug builds still check it against the scan.
+
+The ledger is checkpointed off the send path. The risk refresher, four
+times a second, begins a checkpoint when one is due (every 1,024 events
+or 8 MiB): it clones the state under the lock, then validates, writes and
+syncs the snapshot on a blocking thread outside it (15 ms for 6.8 MB on a
+mainnet node), then, under the lock again, replaces the log with one
+holding only the events appended meanwhile (`Store::rotate`, from the log's
+frame index). A crash before the new log leaves the old one, which holds
+every event; after it, the new one holds every event the snapshot lacks;
+either recovers to the same state. A failed snapshot write fails the
+store closed. A send checkpoints inline only once the log is four times
+past due, never while a snapshot is being written, so a stalled refresher
+can't let the log grow past its bounds. The log is opened against the
+store's sequence: one that starts past it or ends short of it refuses.
+
 A pool of fee reservations taken ahead of sends, drawn without a journal
 write on the send path, was approved and not built: once the append was in
 place, a live admission spent about 250 µs, of which the journal write is
