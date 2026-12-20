@@ -680,6 +680,57 @@ mod tests {
     /// search run to the atom, with fewer quotes; a route with no edge is
     /// pruned before any sizing, and one with an edge never is.
     #[tokio::test]
+    #[ignore = "a benchmark: run it in release"]
+    async fn sizing_cost() {
+        const ROUNDS: u32 = 2_000;
+        let (chain, instrument) = pumpswap_chain();
+        let (pool, state) = read(&*chain, &instrument).await;
+        let base_atoms = 10u64.pow(u32::from(pool.base.asset.decimals)) * 1_000_000;
+        let (cheap_pool, cheap) = moved(&pool, &state, Direction::BaseIn, base_atoms);
+        let leg = |pool, state| Leg {
+            pool,
+            state,
+            settlement_is_base: false,
+        };
+        let (entry, exit) = (leg(&cheap_pool, &cheap), leg(&pool, &state));
+        let budget = 100_000_000_000;
+        let low = (budget >> RANGE_SPAN_LOG2).max(1);
+        let time = |label: &str, work: &dyn Fn()| {
+            quotes_taken();
+            let started = std::time::Instant::now();
+            for _ in 0..ROUNDS {
+                work();
+            }
+            let micros = started.elapsed().as_secs_f64() * 1e6 / f64::from(ROUNDS);
+            let quotes = quotes_taken() / u64::from(ROUNDS);
+            println!("{label}: {micros:.1} us, {quotes} quotes");
+        };
+        let size = |resolution: u64, entry: Leg, exit: Leg| {
+            search_to(
+                low,
+                budget,
+                resolution,
+                |input| evaluate_in(entry, exit, input),
+                |cycle| profit(cycle, budget),
+            )
+        };
+        time("sized to the atom", &|| {
+            std::hint::black_box(size(u64::MAX, entry, exit));
+        });
+        time("sized to 0.1 bp", &|| {
+            std::hint::black_box(size(SIZING_RESOLUTION, entry, exit));
+        });
+        time("no edge, sized to the atom", &|| {
+            std::hint::black_box(size(u64::MAX, exit, entry));
+        });
+        time("no edge, probed", &|| {
+            std::hint::black_box(has_edge(budget, |probe| {
+                evaluate_in(exit, entry, probe).map(|c| (c.input_atoms, c.return_atoms))
+            }));
+        });
+    }
+
+    #[tokio::test]
     async fn sizing_stops_at_its_resolution_and_a_route_without_edge_is_pruned() {
         let (chain, instrument) = pumpswap_chain();
         let (pool, state) = read(&*chain, &instrument).await;
