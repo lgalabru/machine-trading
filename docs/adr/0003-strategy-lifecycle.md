@@ -958,7 +958,21 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    its fee as for any round trip, and the leader-aware sender takes it to
    the leaders now producing. Bounds: `candidates_per_slot_max`,
    `sends_per_minute_max`, and the wallet lease, one unresolved transaction
-   at a time. A read's triggers are gathered in arrival order (each still
+   at a time. The trigger loop's slot history (`writes`) is shared with
+   the scan, which applies the swaps seen in slots after its bank's. An
+   instruction no decoder models that names a watched pool with its
+   program (a router's CPI, whose amounts its own data doesn't show)
+   taints the pool for its slot, trigger or not, and a decision whose
+   route crosses a pool tainted after its bank's slot is refused: two
+   sends on 2026-12-21 lost 5.28 bp on their first leg to exactly such a
+   bundle earlier in the slot. A route sent is remembered for two slots
+   across both paths (`RecentRoutes`): a repeat is suppressed and counted.
+   Each pool's recent per-slot drift (`Drift`, the 90th percentile of up
+   to 64 moves between reads) must be cleared by the edge after fees by
+   1 bp, and sizes the entry leg's room when it exceeds half the margin,
+   never past the margin. Every other decision bids twice the spec's bid
+   within its cap and the policy's cost bound (`BidArm`), logged per send,
+   to compare landing. A read's triggers are gathered in arrival order (each still
    feeding its slot's history and the landing rates), only the newest on
    each token is decided (`Newest`; the rest are counted `superseded`), and
    those newest first: the earlier ones' swaps are already in its `ahead`,
