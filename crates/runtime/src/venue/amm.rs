@@ -675,6 +675,63 @@ impl State {
         Ok(quoted)
     }
 
+    /// This state once a position's liquidity over ticks `[lower, upper)`
+    /// changed by `delta`, as a Whirlpool's `modify_liquidity` does it: the
+    /// lower tick's net liquidity rises by `delta`, the upper's falls by
+    /// it, and the pool's active liquidity moves by it when its price lies
+    /// in the range. A tick in no array this state holds is past what a
+    /// quote on it can reach, and is left. A tick that had no liquidity is
+    /// initialized; one whose net reaches zero stays initialized, which
+    /// changes no amount a swap crosses it with. Only a Whirlpool's state
+    /// is changed; any other venue's is refused, untouched.
+    pub fn modify_liquidity(&mut self, lower: i32, upper: i32, delta: i128) -> SeatResult<()> {
+        let Self::Whirlpool {
+            pool, tick_arrays, ..
+        } = self
+        else {
+            return Err("only a Whirlpool's liquidity is modelled".into());
+        };
+        if lower >= upper {
+            return Err(format!("a range from {lower} to {upper}"));
+        }
+        let spacing = i32::from(pool.tick_spacing);
+        if lower % spacing != 0 || upper % spacing != 0 {
+            return Err("a range off the pool's tick spacing".into());
+        }
+        let liquidity = if (lower..upper).contains(&pool.tick_current_index) {
+            let changed = i128::try_from(pool.liquidity)
+                .ok()
+                .and_then(|active| active.checked_add(delta))
+                .and_then(|active| u128::try_from(active).ok())
+                .ok_or("the pool's active liquidity would leave its range")?;
+            Some(changed)
+        } else {
+            None
+        };
+        let span = pool.ticks_in_array();
+        // Every change worked out first: a refused one leaves the state whole.
+        let mut changes = Vec::with_capacity(2);
+        for (tick, net) in [(lower, delta), (upper, -delta)] {
+            let start = tick.div_euclid(span) * span;
+            let Some(at) = tick_arrays.iter().position(|a| a.start_tick_index == start) else {
+                continue;
+            };
+            let offset = usize::try_from((tick - start) / spacing).expect("inside its array");
+            let changed = tick_arrays[at].liquidity_net[offset]
+                .unwrap_or(0)
+                .checked_add(net)
+                .ok_or("a tick's net liquidity overflows")?;
+            changes.push((at, offset, changed));
+        }
+        for (at, offset, changed) in changes {
+            tick_arrays[at].liquidity_net[offset] = Some(changed);
+        }
+        if let Some(liquidity) = liquidity {
+            pool.liquidity = liquidity;
+        }
+        Ok(())
+    }
+
     /// This state once `quoted`, a quote on it, has executed: the pool's
     /// price, tick and active liquidity move to where the quote ends. The
     /// ticks it crossed keep their liquidity nets, so the next swap in the

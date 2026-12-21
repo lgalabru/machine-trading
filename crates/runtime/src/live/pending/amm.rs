@@ -109,7 +109,161 @@ impl PendingDecoder for ClmmPools {
             | DECREASE_LIQUIDITY_V2 => {
                 decode_liquidity(program, keys, instruction).map(Intent::LiquidityChange)
             }
+            // A Whirlpool position's liquidity moved to a new range: what
+            // it adds there, for the strategies' view; the desk applies the
+            // whole move from the position's account ([`liquidity_move`]).
+            REPOSITION_LIQUIDITY_V2 if program == PROGRAMS[0] => {
+                let LiquidityMove { pool, change, .. } = liquidity_move(keys, instruction)?;
+                let Change::Reposition { liquidity, .. } = change else {
+                    unreachable!("a reposition decodes as one")
+                };
+                Some(Intent::LiquidityChange(LiquidityChange {
+                    venue: program,
+                    pool,
+                    delta: i128::try_from(liquidity).ok()?,
+                }))
+            }
             _ => decode_swap(program, keys, instruction).map(Intent::Swap),
+        }
+    }
+}
+
+/// `sha256("global:reposition_liquidity_v2")[..8]`.
+const REPOSITION_LIQUIDITY_V2: [u8; 8] = [0xbf, 0xa9, 0xe0, 0x0b, 0x83, 0x13, 0x9e, 0xfd];
+
+/// A Whirlpool instruction's change to a position's liquidity, as the desk
+/// applies it to the pool's state ([`apply_liquidity`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LiquidityMove {
+    pub pool: Address,
+    /// The position's account, which holds its range and liquidity.
+    pub position: Address,
+    pub change: Change,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Change {
+    /// Liquidity added over the position's range.
+    Add(u128),
+    /// Liquidity taken from over the position's range.
+    Remove(u128),
+    /// All the position's liquidity taken from its range, then
+    /// `liquidity` added over `[lower, upper)`.
+    Reposition {
+        lower: i32,
+        upper: i32,
+        liquidity: u128,
+    },
+}
+
+/// The position change a Whirlpool `instruction` makes, if it is one: an
+/// increase or decrease (v1 or v2), or a `reposition_liquidity_v2`
+/// (Orca's `programs/whirlpool/src/lib.rs`: the pool first, the position
+/// fourth in v1, sixth in v2 and seventh in a reposition).
+pub(crate) fn liquidity_move(
+    keys: &[Address],
+    instruction: &CompiledInstruction,
+) -> Option<LiquidityMove> {
+    let program = *keys.get(usize::from(instruction.program))?;
+    if program != PROGRAMS[0] {
+        return None;
+    }
+    let data = &instruction.data;
+    let discriminator: [u8; 8] = data.get(..8)?.try_into().ok()?;
+    let account = |at: usize| -> Option<Address> {
+        keys.get(usize::from(*instruction.accounts.get(at)?))
+            .copied()
+    };
+    let liquidity = || {
+        data.get(8..24)
+            .map(|b| u128::from_le_bytes(b.try_into().expect("16")))
+    };
+    let (position_at, change) = match discriminator {
+        INCREASE_LIQUIDITY => (3, Change::Add(liquidity()?)),
+        DECREASE_LIQUIDITY => (3, Change::Remove(liquidity()?)),
+        INCREASE_LIQUIDITY_V2 => (5, Change::Add(liquidity()?)),
+        DECREASE_LIQUIDITY_V2 => (5, Change::Remove(liquidity()?)),
+        REPOSITION_LIQUIDITY_V2 => {
+            let lower = i32::from_le_bytes(data.get(8..12)?.try_into().ok()?);
+            let upper = i32::from_le_bytes(data.get(12..16)?.try_into().ok()?);
+            // `RepositionLiquidityMethod::ByLiquidity`, its only variant,
+            // then `new_liquidity_amount`.
+            if *data.get(16)? != 0 {
+                return None;
+            }
+            let liquidity = u128::from_le_bytes(data.get(17..33)?.try_into().ok()?);
+            (
+                6,
+                Change::Reposition {
+                    lower,
+                    upper,
+                    liquidity,
+                },
+            )
+        }
+        _ => return None,
+    };
+    let is_nothing = matches!(change, Change::Add(0) | Change::Remove(0))
+        || matches!(change, Change::Reposition { liquidity: 0, .. });
+    if is_nothing {
+        // The program refuses a change of no liquidity.
+        return None;
+    }
+    Some(LiquidityMove {
+        pool: account(0)?,
+        position: account(position_at)?,
+        change,
+    })
+}
+
+/// A Whirlpool position account's range and liquidity: after the
+/// discriminator, the pool (32) and the position mint (32), `liquidity:
+/// u128`, then `tick_lower_index` and `tick_upper_index` (`i32` each).
+pub(crate) fn position_range(data: &[u8]) -> Option<(i32, i32, u128)> {
+    let liquidity = u128::from_le_bytes(data.get(72..88)?.try_into().ok()?);
+    let lower = i32::from_le_bytes(data.get(88..92)?.try_into().ok()?);
+    let upper = i32::from_le_bytes(data.get(92..96)?.try_into().ok()?);
+    (lower < upper).then_some((lower, upper, liquidity))
+}
+
+/// `change` applied to `state`, its position's account read as `position`
+/// holds it before the instruction: what the instruction does to the
+/// pool's ticks and active liquidity. `None`, the state untouched, when the
+/// position doesn't decode or the program would refuse the change (taking
+/// more than the position holds).
+pub(crate) fn apply_liquidity(
+    state: &mut amm::State,
+    position: &[u8],
+    change: Change,
+) -> Option<()> {
+    let (lower, upper, held) = position_range(position)?;
+    let signed = |liquidity: u128| i128::try_from(liquidity).ok();
+    match change {
+        Change::Add(liquidity) => state
+            .modify_liquidity(lower, upper, signed(liquidity)?)
+            .ok(),
+        Change::Remove(liquidity) => {
+            if liquidity > held {
+                return None;
+            }
+            state
+                .modify_liquidity(lower, upper, -signed(liquidity)?)
+                .ok()
+        }
+        Change::Reposition {
+            lower: new_lower,
+            upper: new_upper,
+            liquidity,
+        } => {
+            let mut moved = state.clone();
+            if held > 0 {
+                moved.modify_liquidity(lower, upper, -signed(held)?).ok()?;
+            }
+            moved
+                .modify_liquidity(new_lower, new_upper, signed(liquidity)?)
+                .ok()?;
+            *state = moved;
+            Some(())
         }
     }
 }
@@ -342,3 +496,246 @@ pub(crate) fn apply(
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod liquidity_tests {
+    use super::*;
+    use crate::venue::amm::tests::{ORCA, chain_of};
+
+    async fn whirlpool() -> (amm::Pool, amm::State) {
+        let (chain, instrument) = chain_of(ORCA.0, ORCA.1);
+        let pool = amm::Pool::read(&*chain, &instrument).await.unwrap();
+        let state = amm::State::read(&*chain, &pool).await.unwrap();
+        (pool, state)
+    }
+
+    fn parts(state: &amm::State) -> (u128, i32, u16, Vec<whirlpool::TickArray>) {
+        let amm::State::Whirlpool {
+            pool, tick_arrays, ..
+        } = state
+        else {
+            panic!("a Whirlpool's state");
+        };
+        (
+            pool.liquidity,
+            pool.tick_current_index,
+            pool.tick_spacing,
+            tick_arrays.clone(),
+        )
+    }
+
+    fn net(arrays: &[whirlpool::TickArray], tick: i32, spacing: u16) -> Option<i128> {
+        let span = 88 * i32::from(spacing);
+        let start = tick.div_euclid(span) * span;
+        let array = arrays.iter().find(|a| a.start_tick_index == start)?;
+        array.liquidity_net[usize::try_from((tick - start) / i32::from(spacing)).unwrap()]
+    }
+
+    fn sell_out(pool: &amm::Pool, state: &amm::State) -> u64 {
+        state
+            .quote(
+                &pool.address,
+                amm::Direction::BaseIn,
+                amm::Mode::ExactIn,
+                10_000_000_000,
+            )
+            .unwrap()
+            .amount_out
+    }
+
+    #[tokio::test]
+    async fn liquidity_added_in_range_deepens_the_pool_and_removing_it_restores_it() {
+        let (pool, state) = whirlpool().await;
+        let (active, current, spacing, arrays) = parts(&state);
+        let step = i32::from(spacing);
+        let (lower, upper) = (
+            current.div_euclid(step) * step - 10 * step,
+            current.div_euclid(step) * step + 10 * step,
+        );
+        let delta = 1_000_000_000_000_i128;
+        let mut added = state.clone();
+        added.modify_liquidity(lower, upper, delta).unwrap();
+        let (active_after, _, _, arrays_after) = parts(&added);
+        assert_eq!(
+            active_after,
+            active + delta as u128,
+            "the price lies in the range"
+        );
+        assert_eq!(
+            net(&arrays_after, lower, spacing),
+            Some(net(&arrays, lower, spacing).unwrap_or(0) + delta)
+        );
+        assert_eq!(
+            net(&arrays_after, upper, spacing),
+            Some(net(&arrays, upper, spacing).unwrap_or(0) - delta)
+        );
+        assert!(
+            sell_out(&pool, &added) > sell_out(&pool, &state),
+            "deeper: less slippage"
+        );
+        let mut removed = added.clone();
+        removed.modify_liquidity(lower, upper, -delta).unwrap();
+        assert_eq!(
+            sell_out(&pool, &removed),
+            sell_out(&pool, &state),
+            "exactly as before"
+        );
+        // Out of range: the ticks move, the active liquidity doesn't.
+        let far = current.div_euclid(step) * step + 40 * step;
+        let mut beyond = state.clone();
+        beyond
+            .modify_liquidity(far, far + 10 * step, delta)
+            .unwrap();
+        assert_eq!(parts(&beyond).0, active);
+    }
+
+    #[tokio::test]
+    async fn a_change_the_program_would_refuse_leaves_the_state_whole() {
+        let (pool, state) = whirlpool().await;
+        let (active, current, spacing, _) = parts(&state);
+        let step = i32::from(spacing);
+        let base = current.div_euclid(step) * step;
+        let mut changed = state.clone();
+        assert!(
+            changed.modify_liquidity(base, base, 1).is_err(),
+            "an empty range"
+        );
+        assert!(
+            changed.modify_liquidity(base + 1, base + step, 1).is_err(),
+            "off the spacing"
+        );
+        let too_much = -(i128::try_from(active).unwrap() + 1);
+        assert!(
+            changed
+                .modify_liquidity(base - step, base + step, too_much)
+                .is_err()
+        );
+        assert_eq!(sell_out(&pool, &changed), sell_out(&pool, &state));
+        let (chain, instrument) = crate::venue::amm::tests::pumpswap_chain();
+        let pump = amm::Pool::read(&*chain, &instrument).await.unwrap();
+        let mut pump_state = amm::State::read(&*chain, &pump).await.unwrap();
+        assert!(
+            pump_state.modify_liquidity(0, 1, 1).is_err(),
+            "only a Whirlpool's"
+        );
+    }
+
+    fn position(lower: i32, upper: i32, liquidity: u128) -> Vec<u8> {
+        let mut data = vec![0_u8; 216];
+        data[72..88].copy_from_slice(&liquidity.to_le_bytes());
+        data[88..92].copy_from_slice(&lower.to_le_bytes());
+        data[92..96].copy_from_slice(&upper.to_le_bytes());
+        data
+    }
+
+    fn instruction(data: Vec<u8>, accounts: usize) -> (Vec<Address>, CompiledInstruction) {
+        let mut keys: Vec<Address> = (0..accounts).map(|i| [i as u8 + 1; 32]).collect();
+        keys.push(whirlpool::PROGRAM_ID.to_bytes());
+        let instruction = CompiledInstruction {
+            program: u8::try_from(accounts).unwrap(),
+            accounts: (0..accounts as u8).collect(),
+            data,
+        };
+        (keys, instruction)
+    }
+
+    #[test]
+    fn whirlpool_position_changes_decode_with_their_position() {
+        let liquidity = 77_u128;
+        for (discriminator, position_at, expected) in [
+            (INCREASE_LIQUIDITY, 3, Change::Add(liquidity)),
+            (DECREASE_LIQUIDITY, 3, Change::Remove(liquidity)),
+            (INCREASE_LIQUIDITY_V2, 5, Change::Add(liquidity)),
+            (DECREASE_LIQUIDITY_V2, 5, Change::Remove(liquidity)),
+        ] {
+            let mut data = discriminator.to_vec();
+            data.extend_from_slice(&liquidity.to_le_bytes());
+            data.extend_from_slice(&[0; 16]);
+            let (keys, ix) = instruction(data, 15);
+            let decoded = liquidity_move(&keys, &ix).unwrap();
+            assert_eq!(decoded.pool, keys[0]);
+            assert_eq!(decoded.position, keys[position_at]);
+            assert_eq!(decoded.change, expected);
+        }
+        let mut data = REPOSITION_LIQUIDITY_V2.to_vec();
+        data.extend_from_slice(&(-128_i32).to_le_bytes());
+        data.extend_from_slice(&256_i32.to_le_bytes());
+        data.push(0);
+        data.extend_from_slice(&liquidity.to_le_bytes());
+        data.extend_from_slice(&[0; 32]);
+        let (keys, ix) = instruction(data.clone(), 19);
+        let decoded = liquidity_move(&keys, &ix).unwrap();
+        assert_eq!(decoded.position, keys[6]);
+        assert_eq!(
+            decoded.change,
+            Change::Reposition {
+                lower: -128,
+                upper: 256,
+                liquidity
+            }
+        );
+        // The decoder names it, so a desk counts it modelled.
+        assert!(matches!(
+            ClmmPools.decode(&keys, &ix),
+            Some(Intent::LiquidityChange(LiquidityChange { delta: 77, .. }))
+        ));
+        // A method it doesn't know, and a change of nothing, aren't moves.
+        let mut unknown = data.clone();
+        unknown[16] = 1;
+        assert!(liquidity_move(&keys, &instruction(unknown, 19).1).is_none());
+        let mut nothing = data;
+        nothing[17..33].copy_from_slice(&0_u128.to_le_bytes());
+        assert!(liquidity_move(&keys, &instruction(nothing, 19).1).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_position_change_applies_over_the_positions_range() {
+        let (pool, state) = whirlpool().await;
+        let (_, current, spacing, _) = parts(&state);
+        let step = i32::from(spacing);
+        let base = current.div_euclid(step) * step;
+        let (lower, upper) = (base - 5 * step, base + 5 * step);
+        let held = 2_000_000_000_000_u128;
+        let account = position(lower, upper, held);
+        // Adding then removing the same over the position's range.
+        let mut changed = state.clone();
+        apply_liquidity(&mut changed, &account, Change::Add(held)).unwrap();
+        let mut expected = state.clone();
+        expected
+            .modify_liquidity(lower, upper, held as i128)
+            .unwrap();
+        assert_eq!(sell_out(&pool, &changed), sell_out(&pool, &expected));
+        // Taking more than the position holds is refused, untouched.
+        let before = sell_out(&pool, &changed);
+        assert!(apply_liquidity(&mut changed, &account, Change::Remove(held + 1)).is_none());
+        assert_eq!(sell_out(&pool, &changed), before);
+        // A reposition takes all it held from the old range, adds the new.
+        let mut moved = expected.clone();
+        let (new_lower, new_upper) = (base + 20 * step, base + 30 * step);
+        apply_liquidity(
+            &mut moved,
+            &account,
+            Change::Reposition {
+                lower: new_lower,
+                upper: new_upper,
+                liquidity: 5,
+            },
+        )
+        .unwrap();
+        let mut by_hand = expected.clone();
+        by_hand
+            .modify_liquidity(lower, upper, -(held as i128))
+            .unwrap();
+        by_hand.modify_liquidity(new_lower, new_upper, 5).unwrap();
+        assert_eq!(sell_out(&pool, &moved), sell_out(&pool, &by_hand));
+        assert_eq!(
+            sell_out(&pool, &moved),
+            sell_out(&pool, &state),
+            "back to the pool without it"
+        );
+        assert!(
+            apply_liquidity(&mut moved, &[0; 10], Change::Add(1)).is_none(),
+            "an unreadable position"
+        );
+    }
+}

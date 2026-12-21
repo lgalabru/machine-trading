@@ -39,6 +39,7 @@ use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use solana_transaction::{AccountMeta, Instruction};
 
+use super::super::pending::amm::LiquidityMove;
 use super::{
     cycle::{self, Chain, Cycle, Entry, Hop, Leg},
     discovery::{Discovery, SavedWatchlist, Watchlist},
@@ -1113,6 +1114,29 @@ async fn react(
             // in it moves the same token: that one's pools already include
             // this one's swaps (`ahead`), and its state is the one a send
             // would meet.
+            // Its position changes on the token's pools, each after the
+            // swaps that run before it in the transaction.
+            let liquidity: Vec<(usize, LiquidityMove)> = transaction
+                .instructions
+                .iter()
+                .enumerate()
+                .filter_map(|(at, instruction)| {
+                    let change = super::super::pending::amm::liquidity_move(
+                        &transaction.account_keys,
+                        instruction,
+                    )?;
+                    let is_token_pool = token
+                        .pools
+                        .iter()
+                        .chain(&token.bridged)
+                        .any(|pool| pool.address.to_bytes() == change.pool);
+                    let before = swaps
+                        .iter()
+                        .filter(|(p, s)| usize::from(p.instruction) < at && on_token(&token, s))
+                        .count();
+                    is_token_pool.then_some((before, change))
+                })
+                .collect();
             let mint = token.mint;
             let superseded = gathered.push(
                 mint,
@@ -1127,6 +1151,7 @@ async fn react(
                     own: swaps.iter().map(|(_, s)| *s).collect(),
                     legs,
                     landing_bps,
+                    liquidity,
                 },
             );
             tally.superseded += u64::from(superseded);
@@ -1144,6 +1169,7 @@ async fn react(
             own,
             legs,
             landing_bps,
+            liquidity,
         } in gathered.newest_first()
         {
             let transaction = &read.transactions[at];
@@ -1199,6 +1225,7 @@ async fn react(
                     slot,
                     ahead: &ahead,
                     own: &own,
+                    liquidity: &liquidity,
                     scanning: false,
                 },
                 &mut timeline,
@@ -1299,6 +1326,8 @@ struct Gathered<'a> {
     own: Vec<Swap>,
     legs: Unmodelled,
     landing_bps: u32,
+    /// Its own position changes on the token's pools ([`Pendings`]).
+    liquidity: Vec<(usize, LiquidityMove)>,
 }
 
 /// Whether `swap` moves one of `token`'s pools: a settlement pool or a
@@ -1318,6 +1347,10 @@ struct Pendings<'a> {
     slot: u64,
     ahead: &'a [Swap],
     own: &'a [Swap],
+    /// The trigger's own changes to its pools' positions, each with the
+    /// number of its own swaps that run before it: applied in the
+    /// transaction's order.
+    liquidity: &'a [(usize, LiquidityMove)],
     /// A scan of a pool the bank wrote in `slot`: nothing to predict, and
     /// the bank read must already have run `slot`.
     scanning: bool,
@@ -1855,6 +1888,7 @@ async fn scan(
                     slot,
                     ahead: &[],
                     own: &[],
+                    liquidity: &[],
                     scanning: true,
                 },
                 &mut timeline,
@@ -1916,6 +1950,43 @@ async fn scan(
                 mids = %leg_mids(&decision), "scan opportunity");
         }
     }
+}
+
+/// A trigger's change to a position on one of `pools`, applied to its
+/// state from the position's account as the cache holds it (read through
+/// to the node when it doesn't, and kept). Refused, rather than decided on
+/// a state the change would leave, when the position can't be read or the
+/// program would refuse the change.
+async fn apply_position(
+    config: &Config,
+    pools: &[Pool],
+    states: &mut [State],
+    change: &LiquidityMove,
+) -> Result<(), String> {
+    let Some(at) = pools
+        .iter()
+        .position(|p| p.address.to_bytes() == change.pool)
+    else {
+        return Ok(());
+    };
+    let position = Pubkey::new_from_array(change.position);
+    let cached = config
+        .hot
+        .as_ref()
+        .and_then(|cache| cache.account_now(&position).ok());
+    let account = match cached {
+        Some(account) => account,
+        None => config
+            .reads
+            .get_account(&position)
+            .await
+            .map_err(|e| format!("a liquidity change's position: {e}"))?,
+    };
+    let account = account.ok_or("a liquidity change's position doesn't exist")?;
+    super::super::pending::amm::apply_liquidity(&mut states[at], &account.data, change.change)
+        .ok_or_else(|| {
+            "the trigger's liquidity change wouldn't apply to the pool's state".to_string()
+        })
 }
 
 /// One of the wallet's accounts: from the cache at once when it can answer,
@@ -2072,7 +2143,7 @@ async fn decide(
     let applied = bank_slot < slot;
     let mut ahead_applied = 0u32;
     if applied {
-        let mut apply = |swap: &Swap| -> Option<()> {
+        let apply = |states: &mut [State], swap: &Swap| -> Option<()> {
             let at = pools
                 .iter()
                 .position(|p| p.address.to_bytes() == swap.pool)?;
@@ -2080,12 +2151,21 @@ async fn decide(
         };
         for swap in pendings.ahead {
             // A swap ahead that wouldn't execute fails on chain too.
-            if apply(swap).is_some() {
+            if apply(&mut states, swap).is_some() {
                 ahead_applied += 1;
             }
         }
-        for swap in pendings.own {
-            apply(swap).ok_or("the trigger's swap wouldn't execute on the pool's state")?;
+        // The trigger's own swaps and position changes, in its order.
+        let mut liquidity = pendings.liquidity.iter().peekable();
+        for (done, swap) in pendings.own.iter().enumerate() {
+            while let Some((_, change)) = liquidity.next_if(|(before, _)| *before == done) {
+                apply_position(config, &pools, &mut states, change).await?;
+            }
+            apply(&mut states, swap)
+                .ok_or("the trigger's swap wouldn't execute on the pool's state")?;
+        }
+        for (_, change) in liquidity {
+            apply_position(config, &pools, &mut states, change).await?;
         }
     }
     let budget = config.policy.input_atoms_max.min(available);
