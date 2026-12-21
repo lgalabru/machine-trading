@@ -663,3 +663,21 @@ On a mainnet node (UTC, µs p50 / p90, sample sizes in brackets):
   read-throughs (0.5%) were mostly adoptions evicted from a full set of
   4,096, which is now three quarters of the watch set.
 
+### 2026-12-21: the reader's rebuilt path and the last refusals
+
+Rebuilding a batch shred by shred, and finding keys once per shred:
+replaying the 306,449-packet capture sends the same 20,886 verified
+transactions, a rebuilt shred's early ones 77 to 80 / 115 to 127 µs from
+receipt (p50 / p90) where they were 98 to 100 / 126 to 128. Live, over
+15,000 to 24,000 each minute: 116 to 120 / 147 to 151 µs became 95 to 97 /
+140 to 144; the desk's reader stage 105 / 140 / 185 became 77 / 135 / 173
+(4,096 triggers), and shreds to the transaction leaving 764 / 1,102 /
+1,963 µs (117 sends). Batching a batch's sends into one call wasn't built:
+with shreds searched as they are rebuilt, each send goes as soon as it is
+found, and the send part is 5 / 30 µs a packet.
+
+Modelling a trigger's Whirlpool position changes took the reposition
+refusals (about 12 a minute) to none in 15 minutes; captured pool states
+showed a PumpSwap creator-fee sweep moves neither reserve its curve reads,
+and it is now ignored (it was about 4 a minute).
+

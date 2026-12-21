@@ -814,10 +814,16 @@ strategy's component ([RFD 0008](../rfd/0008-same-slot-reactive-execution.md)):
    reads is ignored like a harmless program
    (`pending::amm::is_price_neutral`): a Whirlpool's fee and reward
    collections, their growth's settlement, and resetting an empty
-   position's range. Repositioning a position's liquidity
-   (`reposition_liquidity_v2`), whose new liquidity depends on the
-   position's own account, and PumpSwap's `sweep_creator_fee`, which moves
-   the quote vault its curve reads, stay refused.
+   position's range, and PumpSwap's `sweep_creator_fee`, which raises the
+   pool's virtual quote reserves by the creator fees it takes from the vault
+   (pools captured around eight sweeps on 2026-12-21 kept virtual reserves
+   plus waiting fees constant to the atom). A trigger's Whirlpool position
+   changes (increases, decreases and `reposition_liquidity_v2`) are applied
+   to its pools' states in the transaction's order with its swaps
+   (`State::modify_liquidity`, `pending::amm::apply_liquidity`), each
+   position's range and liquidity read from the cache; a change the program
+   would refuse, or a position that can't be read, refuses the trigger.
+   Raydium's position changes are decoded and not yet applied.
    `refuse` refuses every unmodelled leg; `ignore_all`, for experiments,
    ignores them all.
 
@@ -1164,6 +1170,16 @@ most sends come from, so it can't be skipped for batches without a watched
 key, which only the rebuilt bytes would show. The tap logs each sent
 transaction's receipt-to-send time by how it was found, live and in
 `replay`.
+
+A batch's missing data shreds are rebuilt one at a time, in index order
+(`recover::Rebuild`): each is a combination of the batch's first source
+shards whose coefficients the codec itself computes, by rebuilding
+unit-vector "shards" (recovery is linear), so every shred is the codec's
+own, byte for byte; property tests over random shard counts and erasure
+patterns, and a capture test, check it. Each rebuilt shred is kept and
+searched as it comes. Watched keys are found once per kept shred, in its
+bytes and its neighbours' key-length edges (`Hits`), and each key near a
+new shred is read in its own window until its transaction reads whole.
 
 The tap's capture loop reuses one window buffer and doesn't copy packets.
 `serve --core N` pins it to a core, where it spins up to 50 µs for the next
