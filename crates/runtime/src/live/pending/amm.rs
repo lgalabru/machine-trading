@@ -73,11 +73,25 @@ pub fn is_price_neutral(program: &Address, data: &[u8]) -> bool {
     let Some(discriminator) = data.get(..8) else {
         return false;
     };
+    if *program == mtx_kit::protocols::pumpswap::PROGRAM_ID.to_bytes() {
+        return discriminator == PUMPSWAP_SWEEP_CREATOR_FEE;
+    }
     *program == whirlpool::PROGRAM_ID.to_bytes()
         && WHIRLPOOL_PRICE_NEUTRAL
             .iter()
             .any(|neutral| neutral == discriminator)
 }
+
+/// PumpSwap's `sweep_creator_fee`, `sha256("global:sweep_creator_fee")[..8]`.
+/// It moves the creator fees waiting in the quote vault out of it, and the
+/// pool's `virtual_quote_reserves` (its boost less the fees waiting) up by
+/// the same: the curve's effective quote reserve (vault plus virtual) and
+/// the reserve a sell is paid from (vault less the fees waiting) stay as
+/// they were. Captured on a mainnet node on 2026-12-21, around eight
+/// sweeps: in each, virtual reserves plus waiting creator and protocol
+/// fees were the same before and after, to the atom, other trades in the
+/// slot included (`sweep_tests`).
+const PUMPSWAP_SWEEP_CREATOR_FEE: [u8; 8] = [0x20, 0xf6, 0xbf, 0x34, 0x08, 0xc9, 0x49, 0xba];
 
 const PROGRAMS: [Address; 2] = [
     whirlpool::PROGRAM_ID.to_bytes(),
@@ -737,5 +751,111 @@ mod liquidity_tests {
             apply_liquidity(&mut moved, &[0; 10], Change::Add(1)).is_none(),
             "an unreadable position"
         );
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+
+    /// Captured around eight `sweep_creator_fee`s on one pool: before and
+    /// after `(virtual_quote_reserves, creator_fees, protocol_fees)`.
+    /// `(virtual_quote_reserves, creator_fees, protocol_fees)`.
+    type Fees = (i128, u64, u64);
+
+    const CAPTURED: [(Fees, Fees); 8] = [
+        (
+            (17_570_338_969, 2_300_377, 13_713_349),
+            (17_572_372_708, 259_019, 13_720_968),
+        ),
+        (
+            (17_571_327_728, 1_274_142, 13_750_825),
+            (17_572_323_893, 270_034, 13_758_768),
+        ),
+        (
+            (17_570_586_953, 1_957_347, 13_808_395),
+            (17_571_915_081, 611_241, 13_826_373),
+        ),
+        (
+            (17_570_012_347, 2_459_611, 13_880_737),
+            (17_570_845_398, 1_580_086, 13_927_211),
+        ),
+        (
+            (17_570_845_398, 1_580_086, 13_927_211),
+            (17_570_759_585, 1_618_301, 13_974_809),
+        ),
+        (
+            (17_570_759_585, 1_618_301, 13_974_809),
+            (17_570_481_719, 1_841_990, 14_028_986),
+        ),
+        (
+            (17_570_481_719, 1_841_990, 14_028_986),
+            (17_572_167_236, 152_002, 14_033_457),
+        ),
+        (
+            (17_570_221_871, 2_041_783, 14_089_041),
+            (17_572_140_268, 119_860, 14_092_567),
+        ),
+    ];
+
+    #[test]
+    fn a_sweep_leaves_the_curves_reserves_as_captured_pools_show() {
+        // Virtual reserves track the fees waiting in the vault, to the atom.
+        for (before, after) in CAPTURED {
+            let boost = |(virtual_quote, creator, protocol): Fees| {
+                virtual_quote + i128::from(creator) + i128::from(protocol)
+            };
+            assert_eq!(boost(before), boost(after), "{before:?} -> {after:?}");
+        }
+        // So a sweep of the creator fees moves neither reserve the curve
+        // reads: the vault falls by them, virtual reserves rise by them.
+        let vault = 387_089_731_265_u64;
+        let pool = mtx_kit::protocols::pumpswap::Pool {
+            virtual_quote_reserves: 17_570_338_969,
+            creator_fees: 2_300_377,
+            protocol_fees: 13_713_349,
+            ..pool_fixture()
+        };
+        let swept = mtx_kit::protocols::pumpswap::Pool {
+            virtual_quote_reserves: pool.virtual_quote_reserves + i128::from(pool.creator_fees),
+            creator_fees: 0,
+            ..pool.clone()
+        };
+        let swept_vault = vault - pool.creator_fees;
+        use mtx_kit::protocols::pumpswap::{effective_quote_reserve, real_quote_reserve};
+        assert_eq!(
+            effective_quote_reserve(&pool, vault).unwrap(),
+            effective_quote_reserve(&swept, swept_vault).unwrap()
+        );
+        assert_eq!(
+            real_quote_reserve(&pool, vault).unwrap(),
+            real_quote_reserve(&swept, swept_vault).unwrap()
+        );
+        // And the desk ignores it, as it does a Whirlpool fee collection.
+        let program = mtx_kit::protocols::pumpswap::PROGRAM_ID.to_bytes();
+        assert!(is_price_neutral(&program, &PUMPSWAP_SWEEP_CREATOR_FEE));
+        assert!(!is_price_neutral(
+            &program,
+            &mtx_kit::protocols::pumpswap::ix::SELL_DISCRIMINATOR
+        ));
+    }
+
+    fn pool_fixture() -> mtx_kit::protocols::pumpswap::Pool {
+        let key = solana_pubkey::Pubkey::new_unique;
+        mtx_kit::protocols::pumpswap::Pool {
+            index: 0,
+            creator: key(),
+            base_mint: key(),
+            quote_mint: key(),
+            pool_base_token_account: key(),
+            pool_quote_token_account: key(),
+            coin_creator: key(),
+            is_mayhem_mode: false,
+            is_cashback_coin: false,
+            virtual_quote_reserves: 0,
+            creator_fee_bps: 0,
+            protocol_fees: 0,
+            creator_fees: 0,
+        }
     }
 }

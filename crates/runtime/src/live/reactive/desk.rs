@@ -662,8 +662,6 @@ struct Tally {
     passed_previous: u64,
     /// Triggers a later one in the same read on the same token superseded.
     superseded: u64,
-    /// PumpSwap creator-fee sweeps whose pool was captured around them.
-    sweeps_captured: u64,
     /// How long triggers waited in the ring, by whether the desk was parked.
     wakes: Wakes,
 }
@@ -1097,17 +1095,11 @@ async fn react(
             if let Some(reason) = refusal {
                 if let Unmodelled::Names {
                     program,
-                    account,
                     discriminator,
+                    ..
                 } = &legs
                 {
                     tally.unmodelled(program, discriminator);
-                    let is_sweep = *program == mtx_kit::protocols::pumpswap::PROGRAM_ID
-                        && *discriminator == SWEEP_CREATOR_FEE;
-                    if is_sweep && tally.sweeps_captured < SWEEP_CAPTURES_MAX {
-                        tally.sweeps_captured += 1;
-                        capture_sweep(&config, *account, slot);
-                    }
                 }
                 tally.refusal(&reason);
                 continue;
@@ -1317,54 +1309,6 @@ impl<T> Newest<T> {
     fn newest_first(self) -> impl Iterator<Item = T> {
         self.items.into_iter().rev().flatten()
     }
-}
-
-/// PumpSwap's `sweep_creator_fee`, `sha256("global:sweep_creator_fee")[..8]`.
-const SWEEP_CREATOR_FEE: [u8; 8] = [0x20, 0xf6, 0xbf, 0x34, 0x08, 0xc9, 0x49, 0xba];
-
-/// Sweeps captured a minute at most: a few a minute come, and each reads
-/// two accounts twice.
-const SWEEP_CAPTURES_MAX: u64 = 10;
-
-/// Slots a capture waits for its sweep's slot to be processed, at most.
-const SWEEP_CAPTURE_WAIT: Duration = Duration::from_secs(3);
-
-/// Log the PumpSwap `pool`'s fee and reserve fields, and its quote vault,
-/// as the cache holds them before a creator-fee sweep in `slot` and once
-/// that slot is processed: evidence of what the sweep does to the price,
-/// before it is modelled. Another trade of the pool in the same slot moves
-/// the same fields, so a capture is evidence only where the logged
-/// effective reserve and every fee but the creator's agree.
-fn capture_sweep(config: &Config, pool: Pubkey, slot: u64) {
-    let Some(cache) = config.hot.clone() else {
-        return;
-    };
-    let (name, progress) = (config.name.clone(), config.progress.clone());
-    let read = move || -> Option<(i128, u64, u64, u64)> {
-        let account = cache.account_now(&pool).ok()??;
-        let decoded = mtx_kit::protocols::pumpswap::Pool::decode(&account.data).ok()?;
-        let vault = cache.account_now(&decoded.pool_quote_token_account).ok()??;
-        let amount = mtx_kit::chain::token::token_balance(&vault).ok()?;
-        Some((decoded.virtual_quote_reserves, decoded.creator_fees, decoded.protocol_fees, amount))
-    };
-    let before = read();
-    tokio::spawn(async move {
-        let deadline = Instant::now() + SWEEP_CAPTURE_WAIT;
-        while progress.newest_processed_slot() <= slot && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let after = read();
-        let fields = |state: Option<(i128, u64, u64, u64)>| {
-            state.map(|(virtual_quote, creator, protocol, vault)| {
-                format!(
-                    "vault {vault} virtual {virtual_quote} creator_fees {creator} protocol_fees {protocol} effective {}",
-                    i128::from(vault) + virtual_quote
-                )
-            })
-        };
-        tracing::info!(strategy = %name, %pool, slot, before = ?fields(before),
-            after = ?fields(after), "pumpswap creator fee sweep captured");
-    });
 }
 
 /// A trigger of one read that passed its own checks, waiting for the read's
