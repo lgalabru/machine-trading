@@ -380,6 +380,9 @@ pub struct Config {
     /// The routes it sent lately, its trigger loop's and its scan's alike:
     /// one opportunity, one send.
     pub routes: Arc<std::sync::Mutex<RecentRoutes>>,
+    /// Decisions bid so far, alternating the priority-fee comparison's
+    /// arms ([`BidArm`]).
+    pub bids: Arc<std::sync::atomic::AtomicU64>,
     /// Each pool's recent per-slot price drift, from the states the desk
     /// reads.
     pub drift: Arc<std::sync::Mutex<Drift>>,
@@ -1637,6 +1640,8 @@ struct Decision {
     /// Settlement atoms the last swap returns, as quoted.
     return_atoms: u64,
     bid_lamports: u64,
+    /// Which arm of the priority-fee comparison its bid is.
+    bid_arm: BidArm,
     /// The most the entry may pay: its quote plus any slack.
     input_max: u64,
     return_min: u64,
@@ -2312,7 +2317,19 @@ async fn decide(
         .checked_sub(floor)
         .filter(|s| *s > 0)
         .ok_or_else(|| format!("gross {gross} under the floor {floor}"))?;
-    let bid_lamports = config.spec.bid(surplus);
+    // Every other decision bids twice the spec's bid, within its cap and
+    // the policy's cost bound: a priority-fee comparison on landing.
+    let bid_arm = BidArm::of(
+        config
+            .bids
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    );
+    let base_bid = config.spec.bid(surplus);
+    let bid_lamports = bid_arm.bid(
+        base_bid,
+        config.spec.bid_lamports_max,
+        config.policy.cost_atoms_max,
+    );
     let cost = BASE_FEE_LAMPORTS + bid_lamports;
     if cost > config.policy.cost_atoms_max {
         return Err(format!(
@@ -2393,6 +2410,7 @@ async fn decide(
         intermediate_atoms: planned.intermediate_atoms,
         return_atoms: planned.return_atoms,
         bid_lamports,
+        bid_arm,
         input_max: planned.input_max,
         return_min: planned.return_min,
         available,
@@ -2913,7 +2931,7 @@ async fn act(
         input_atoms = decision.input_atoms, input_max = decision.input_max,
         return_atoms = decision.return_atoms, ahead_applied = decision.ahead_applied,
         return_min = decision.return_min, gross = decision.gross(),
-        bid_lamports = decision.bid_lamports, available = decision.available,
+        bid_lamports = decision.bid_lamports, bid_arm = decision.bid_arm.as_str(), available = decision.available,
         delivery = decision.route.label(),
         tip_lamports = decision.route.tip().map(|tip| tip.lamports),
         bank_slot = decision.bank_slot, applied = decision.applied,
@@ -3023,6 +3041,47 @@ impl Drift {
         let mut sorted: Vec<f64> = samples.iter().copied().collect();
         sorted.sort_by(f64::total_cmp);
         Some(sorted[(sorted.len() - 1) * 9 / 10])
+    }
+}
+
+/// The priority-fee comparison's arms, alternating decision by decision:
+/// the spec's bid, or twice it within the spec's cap and the policy's cost
+/// bound. Each send logs its arm; landing in the trigger's slot and the
+/// block position tell them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BidArm {
+    Base,
+    Doubled,
+}
+
+impl BidArm {
+    fn of(decision: u64) -> Self {
+        if decision.is_multiple_of(2) {
+            Self::Base
+        } else {
+            Self::Doubled
+        }
+    }
+
+    /// The arm's bid on a spec bid of `base`: never past the spec's cap nor
+    /// what the policy's cost bound leaves after the base fee.
+    fn bid(self, base: u64, cap: u64, cost_max: u64) -> u64 {
+        let bid = match self {
+            Self::Base => base,
+            Self::Doubled => base
+                .saturating_mul(2)
+                .min(cap)
+                .min(cost_max.saturating_sub(BASE_FEE_LAMPORTS)),
+        };
+        assert!(self == Self::Base || bid <= cap, "within the spec's cap");
+        bid
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Base => "base",
+            Self::Doubled => "doubled",
+        }
     }
 }
 
@@ -3943,6 +4002,26 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_bid_arms_alternate_and_the_doubled_one_keeps_every_cap() {
+        assert_eq!(
+            (0..4).map(BidArm::of).collect::<Vec<_>>(),
+            [BidArm::Base, BidArm::Doubled, BidArm::Base, BidArm::Doubled]
+        );
+        assert_eq!(BidArm::Base.bid(1_000, 1_500, 100_000), 1_000);
+        assert_eq!(BidArm::Doubled.bid(1_000, 10_000, 100_000), 2_000);
+        assert_eq!(
+            BidArm::Doubled.bid(1_000, 1_500, 100_000),
+            1_500,
+            "the spec's cap"
+        );
+        assert_eq!(
+            BidArm::Doubled.bid(1_000, 10_000, BASE_FEE_LAMPORTS + 1_200),
+            1_200,
+            "the policy's cost bound"
+        );
+    }
+
+    #[test]
     fn a_routes_repeat_within_its_window_is_suppressed_and_counted() {
         let mut routes = RecentRoutes::default();
         let now = Instant::now();
@@ -4475,6 +4554,7 @@ pub(super) mod tests {
             intermediate_atoms: bought.amount_out,
             return_atoms: sold.amount_out,
             bid_lamports: 1_000,
+            bid_arm: BidArm::Base,
             input_max: input,
             return_min: 0,
             available: input,
@@ -4716,6 +4796,7 @@ pub(super) mod tests {
             intermediate_atoms: planned.intermediate_atoms,
             return_atoms: planned.return_atoms,
             bid_lamports: 1_000,
+            bid_arm: BidArm::Base,
             input_max: planned.input_max,
             return_min: planned.return_min,
             available: 1_000_000_000,
@@ -4848,6 +4929,7 @@ pub(super) mod tests {
             intermediate_atoms: planned.intermediate_atoms,
             return_atoms: planned.return_atoms,
             bid_lamports: 1_000,
+            bid_arm: BidArm::Base,
             input_max: planned.input_max,
             return_min: planned.return_min,
             available: 1_000_000_000,
@@ -4945,6 +5027,7 @@ pub(super) mod tests {
             intermediate_atoms: planned.intermediate_atoms,
             return_atoms: planned.return_atoms,
             bid_lamports: 1_000,
+            bid_arm: BidArm::Base,
             input_max: planned.input_max,
             return_min: planned.return_min,
             available: 1_000_000_000,
@@ -5464,6 +5547,7 @@ mod end_to_end {
             writes: Default::default(),
             routes: Default::default(),
             drift: Default::default(),
+            bids: Default::default(),
             compute: cycle_compute(),
             estimator: None,
         });

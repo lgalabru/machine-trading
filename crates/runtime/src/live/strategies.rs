@@ -1198,6 +1198,7 @@ impl Ctx {
                 writes: Default::default(),
                 routes: Default::default(),
                 drift: Default::default(),
+                bids: Default::default(),
                 compute: super::reactive::desk::cycle_compute(),
                 estimator: if reactive.estimate_compute {
                     Some(super::reactive::estimate::Estimator::new(
