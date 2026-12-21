@@ -107,11 +107,48 @@ const HARMLESS_PROGRAMS: [Pubkey; 7] = [
 /// Decoded swaps on watched pools seen in the last few slots, in arrival
 /// order, for the bank that hasn't run their slot yet.
 #[derive(Default)]
-struct SlotSwaps {
+pub struct SlotSwaps {
     slots: VecDeque<(u64, Vec<Swap>)>,
+    /// Watched pools an unmodelled instruction named with their program
+    /// (a router's CPI, say), by slot: the desk knows they moved, not how.
+    tainted: VecDeque<(u64, Pubkey)>,
 }
 
+/// Unmodelled writes to watched pools remembered: a few slots' worth.
+const TAINTED_MAX: usize = 1_024;
+
 impl SlotSwaps {
+    /// An unmodelled instruction moved `pool` in `slot`.
+    fn taint(&mut self, slot: u64, pool: Pubkey) {
+        if self.tainted.contains(&(slot, pool)) {
+            return;
+        }
+        if self.tainted.len() == TAINTED_MAX {
+            self.tainted.pop_front();
+        }
+        self.tainted.push_back((slot, pool));
+        assert!(self.tainted.len() <= TAINTED_MAX, "bounded taints");
+    }
+
+    /// The first of `pools` an unmodelled instruction moved in a slot
+    /// after `after`.
+    fn tainted_after(&self, after: u64, pools: &[Pubkey]) -> Option<Pubkey> {
+        self.tainted
+            .iter()
+            .find(|(slot, pool)| *slot > after && pools.contains(pool))
+            .map(|(_, pool)| *pool)
+    }
+
+    /// The swaps seen in the slots after `after`, each with its slot, in
+    /// order: those a bank of `after` hasn't run.
+    fn after(&self, after: u64) -> Vec<(u64, Swap)> {
+        self.slots
+            .iter()
+            .filter(|(slot, _)| *slot > after)
+            .flat_map(|(slot, swaps)| swaps.iter().map(move |swap| (*slot, *swap)))
+            .collect()
+    }
+
     /// The swaps seen so far in `slot`.
     fn of(&self, slot: u64) -> &[Swap] {
         self.slots
@@ -336,6 +373,10 @@ pub struct Config {
     /// The risk authority `sends` admits through: told each cycle's swaps
     /// before it is sent, so its execution record says what it was for.
     pub risk: Arc<std::sync::Mutex<super::super::risk::Authority>>,
+    /// The swaps, and the unmodelled writes, its trigger loop has seen in
+    /// the recent slots: shared with its scan, which prices on a bank that
+    /// hasn't run them.
+    pub writes: Arc<std::sync::Mutex<SlotSwaps>>,
     /// What its cycles' swaps used, per venue, which sizes the compute
     /// they ask for ([`super::compute`]).
     pub compute: Arc<super::compute::CycleCompute>,
@@ -922,7 +963,6 @@ async fn react(
         sent: VecDeque::with_capacity(SENT_REMEMBERED_MAX),
     };
     let signer = config.keypair.pubkey();
-    let mut history = SlotSwaps::default();
     let asker = ASKERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let reliability_spec = config.spec.trigger_reliability;
     let mut reliability = super::reliability::Reliability::new(reliability_spec.prior_success_bps);
@@ -1051,14 +1091,9 @@ async fn react(
                     _ => None,
                 })
                 .collect();
-            if swaps.is_empty() {
-                continue;
-            }
             let slot = transaction.slot;
             let decoded: Vec<u8> = intents.iter().map(|p| p.instruction).collect();
-            let kind = kind_of(transaction);
-            let landing_bps = reliability.estimate(kind);
-            let (watched, legs, bridges) = {
+            let (watched, legs, bridges, moved) = {
                 let list = list.read().expect("watch list never poisoned");
                 let watched = swaps.iter().find_map(|(p, swap)| {
                     let pool = Pubkey::new_from_array(swap.pool);
@@ -1067,17 +1102,41 @@ async fn react(
                 let legs = unmodelled_legs(transaction, &decoded, |account| {
                     list.writer_of_state(account)
                 });
-                (watched, legs, list.bridges().to_vec())
+                let moved = match &legs {
+                    Unmodelled::Names { account, .. } => list.pool_of_state(account).copied(),
+                    _ => None,
+                };
+                (watched, legs, list.bridges().to_vec(), moved)
             };
+            // A watched pool an unmodelled instruction moves (a router's
+            // CPI, whose amounts its own data doesn't show) is remembered
+            // for its slot, trigger or not: a decision on that pool can't
+            // know its state there.
+            if let Some(pool) = moved {
+                config
+                    .writes
+                    .lock()
+                    .expect("slot writes never poisoned")
+                    .taint(slot, pool);
+            }
+            if swaps.is_empty() {
+                continue;
+            }
+            let kind = kind_of(transaction);
+            let landing_bps = reliability.estimate(kind);
             let refusal = refusal_for(config.spec.unmodelled_triggers, &legs);
             // What ran ahead of it in its slot, then it: a transaction whose
             // unmodelled legs may move a pool, or of a kind that seldom
             // lands, isn't counted as having moved its pools for later
             // triggers.
-            let ahead: Vec<Swap> = history.of(slot).to_vec();
-            if refusal.is_none() && landing_bps >= reliability_spec.success_bps_min {
-                history.push(slot, swaps.iter().map(|(_, swap)| *swap));
-            }
+            let ahead: Vec<Swap> = {
+                let mut writes = config.writes.lock().expect("slot writes never poisoned");
+                let ahead = writes.of(slot).to_vec();
+                if refusal.is_none() && landing_bps >= reliability_spec.success_bps_min {
+                    writes.push(slot, swaps.iter().map(|(_, swap)| *swap));
+                }
+                ahead
+            };
             let Some((pending, pool, token)) = watched else {
                 continue;
             };
@@ -1226,6 +1285,7 @@ async fn react(
                     ahead: &ahead,
                     own: &own,
                     liquidity: &liquidity,
+                    later: &[],
                     scanning: false,
                 },
                 &mut timeline,
@@ -1351,6 +1411,9 @@ struct Pendings<'a> {
     /// number of its own swaps that run before it: applied in the
     /// transaction's order.
     liquidity: &'a [(usize, LiquidityMove)],
+    /// For a scan, the swaps the trigger loop saw in slots after the
+    /// scanned write's, each with its slot: those its bank hasn't run.
+    later: &'a [(u64, Swap)],
     /// A scan of a pool the bank wrote in `slot`: nothing to predict, and
     /// the bank read must already have run `slot`.
     scanning: bool,
@@ -1879,6 +1942,16 @@ async fn scan(
                 span_from: None,
                 sent: None,
             };
+            // The swaps the trigger loop saw after the scanned write, on the
+            // token's pools: the bank it prices on hasn't run them.
+            let later: Vec<(u64, Swap)> = config
+                .writes
+                .lock()
+                .expect("slot writes never poisoned")
+                .after(slot)
+                .into_iter()
+                .filter(|(_, swap)| on_token(&token, swap))
+                .collect();
             let decision = decide(
                 &config,
                 &token,
@@ -1889,6 +1962,7 @@ async fn scan(
                     ahead: &[],
                     own: &[],
                     liquidity: &[],
+                    later: &later,
                     scanning: true,
                 },
                 &mut timeline,
@@ -2168,6 +2242,16 @@ async fn decide(
             apply_position(config, &pools, &mut states, change).await?;
         }
     }
+    // A scan prices on a bank that hasn't run the slots after it: the swaps
+    // the trigger loop saw there are applied, in order.
+    for (_, swap) in pendings.later.iter().filter(|(seen, _)| *seen > bank_slot) {
+        let Some(at) = pools.iter().position(|p| p.address.to_bytes() == swap.pool) else {
+            continue;
+        };
+        if super::super::pending::amm::apply(&pools[at], &mut states[at], swap).is_some() {
+            ahead_applied += 1;
+        }
+    }
     let budget = config.policy.input_atoms_max.min(available);
     // Only this search's quotes: the thread's count is read around it.
     super::cycle::quotes_taken();
@@ -2184,6 +2268,20 @@ async fn decide(
     timeline.searched = Some(Instant::now());
     timeline.quotes = Some(super::cycle::quotes_taken());
     let found = found.ok_or("no cycle makes money before fees")?;
+    // A route pool an unmodelled instruction moved after the bank's slot
+    // (a router's CPI) has a state the desk can't know: refused, rather
+    // than sent on a price that already moved.
+    let route_pools: Vec<Pubkey> = found.pools().iter().map(|&i| pools[i].address).collect();
+    let tainted = config
+        .writes
+        .lock()
+        .expect("slot writes never poisoned")
+        .tainted_after(bank_slot, &route_pools);
+    if let Some(pool) = tainted {
+        return Err(format!(
+            "an unmodelled instruction moved the route's pool {pool} after the bank's slot"
+        ));
+    }
     let gross = found.gross();
     let floor = BASE_FEE_LAMPORTS
         .checked_add(config.policy.profit_atoms_min)
@@ -3527,6 +3625,67 @@ pub(super) mod tests {
             !closes(false, Shape::PairExactOut, true),
             "withheld fees stay in it"
         );
+    }
+
+    #[test]
+    fn a_slots_writes_answer_what_a_bank_hasnt_run_and_what_moved_unseen() {
+        let swap = |pool: u8| Swap {
+            venue: [1; 32],
+            pool: [pool; 32],
+            direction: mtx_core::pending::SwapDirection::BaseIn,
+            amount: 1,
+            limit: 0,
+            exact_in: true,
+            price_limit: 0,
+        };
+        let mut writes = SlotSwaps::default();
+        writes.push(10, [swap(1)]);
+        writes.push(11, [swap(2), swap(3)]);
+        let after: Vec<(u64, u8)> = writes
+            .after(10)
+            .iter()
+            .map(|(s, w)| (*s, w.pool[0]))
+            .collect();
+        assert_eq!(
+            after,
+            [(11, 2), (11, 3)],
+            "only what a bank of slot 10 hasn't run"
+        );
+        assert!(writes.after(11).is_empty());
+        let (a, b) = (Pubkey::new_unique(), Pubkey::new_unique());
+        writes.taint(11, a);
+        writes.taint(11, a);
+        assert_eq!(writes.tainted_after(10, &[b, a]), Some(a));
+        assert_eq!(
+            writes.tainted_after(11, &[a]),
+            None,
+            "a bank of slot 11 ran it"
+        );
+        assert_eq!(writes.tainted_after(10, &[b]), None, "another pool");
+        for n in 0..TAINTED_MAX + 5 {
+            writes.taint(20 + n as u64, b);
+        }
+        assert_eq!(writes.tainted.len(), TAINTED_MAX, "bounded");
+        assert_eq!(
+            writes.tainted_after(10, &[a]),
+            None,
+            "the oldest went first"
+        );
+    }
+
+    /// The bundle that wrote the route's entry pool at index 66 of slot
+    /// 484021689, before two sends of ours landed in the next slot and
+    /// missed their first leg's minimum by 5.28 bp: its CPI's balance
+    /// changes on the pool's vaults (`getTransaction`, pre and post) move the
+    /// pool's quote per base by exactly that, so applying the slot's writes
+    /// is what the quote lacked, and a router's unseen amounts can only be
+    /// refused.
+    #[test]
+    fn the_captured_router_write_explains_the_first_legs_shortfall() {
+        let (quote_before, base_before) = (245_654_667_657_f64, 538_685_491_814_577_f64);
+        let (quote_after, base_after) = (245_719_685_633_f64, 538_543_346_525_412_f64);
+        let moved_bp = ((quote_after / base_after) / (quote_before / base_before) - 1.0) * 1e4;
+        assert!((moved_bp - 5.28).abs() < 0.05, "{moved_bp} bp");
     }
 
     #[test]
@@ -4874,8 +5033,18 @@ mod end_to_end {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_deshredded_trigger_becomes_a_dispatched_admitted_send() {
+    /// What a run of the desk on the fixture pair sent.
+    struct Run {
+        sent: Vec<VersionedTransaction>,
+        pending: Vec<Signature>,
+        wallet: Pubkey,
+        pools: [Pubkey; 2],
+    }
+
+    /// Run a desk on two fixture PumpSwap pools of one pair; push
+    /// `before(first pool)` into its ring, then a large sell on the first
+    /// pool as the trigger, all in slot 100; wait up to `wait` for a send.
+    async fn run(before: impl Fn(&Pubkey) -> Vec<DeshredTransaction>, wait: Duration) -> Run {
         let (chain, instrument) = crate::venue::amm::tests::pumpswap_chain();
         let pool = Pool::read(&*chain, &instrument).await.expect("pool");
         // A second pool on the same pair: the same accounts at another
@@ -4969,6 +5138,7 @@ mod end_to_end {
             bundles: None,
             watchlist: None,
             risk: authority.clone(),
+            writes: Default::default(),
             compute: cycle_compute(),
             estimator: None,
         });
@@ -4982,29 +5152,73 @@ mod end_to_end {
         // The desk's first wait times out and puts its cursor at the ring's
         // end: only then is the trigger pushed, as a new one.
         tokio::time::sleep(ARRIVAL_WAIT * 2).await;
+        for transaction in before(&pool.address) {
+            watch.deshreds.push(transaction);
+        }
         watch.deshreds.push(trigger);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while node.sent.lock().unwrap().is_empty() {
-            assert!(Instant::now() < deadline, "the trigger was sent");
+        let deadline = Instant::now() + wait;
+        while node.sent.lock().unwrap().is_empty() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         desk.abort();
-        let sent = node.sent.lock().unwrap()[0].clone();
-        // Signed by the wallet, admitted before it left: its fee reserved.
-        assert_eq!(sent.message.static_account_keys()[0], wallet);
-        sent.verify_and_hash_message().expect("a valid signature");
+        let sent = node.sent.lock().unwrap().clone();
         let pending = authority.lock().unwrap().pending();
-        assert_eq!(pending, [sent.signatures[0]], "reserved, unresolved");
-        // The desk's tally saw one decided send; its stages were timed.
+        Run {
+            sent,
+            pending,
+            wallet,
+            pools: [pool.address, other_pool.address],
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_deshredded_trigger_becomes_a_dispatched_admitted_send() {
+        let run = run(|_| Vec::new(), Duration::from_secs(10)).await;
+        let sent = run.sent.first().expect("the trigger was sent").clone();
+        // Signed by the wallet, admitted before it left: its fee reserved.
+        assert_eq!(sent.message.static_account_keys()[0], run.wallet);
+        sent.verify_and_hash_message().expect("a valid signature");
+        assert_eq!(run.pending, [sent.signatures[0]], "reserved, unresolved");
+        // The desk's stages were timed.
         assert!(
-            super::super::timing::table(name)
+            super::super::timing::table("e2e")
                 .iter()
                 .any(|row| row.stage == mtx_core::control::TriggerStage::Send)
         );
         // It trades both pools, through the PumpSwap program.
         let keys = sent.message.static_account_keys();
-        for address in [pool.address, other_pool.address] {
+        for address in run.pools {
             assert!(keys.contains(&address), "{address} is traded");
         }
+    }
+
+    /// A router transaction earlier in the trigger's slot naming the first
+    /// pool with its program, its swaps inside its own CPI (as the bundle
+    /// that beat two sends on 2026-12-21 at index 66): the desk can't know
+    /// the pool's state after it, and sends nothing on the route.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_router_write_earlier_in_the_slot_stops_the_route() {
+        let router = |pool: &Pubkey| {
+            vec![DeshredTransaction {
+                slot: 100,
+                signature: [3; 64],
+                account_keys: vec![
+                    Pubkey::new_unique().to_bytes(),
+                    Pubkey::new_unique().to_bytes(),
+                    pool.to_bytes(),
+                    mtx_kit::protocols::pumpswap::PROGRAM_ID.to_bytes(),
+                ],
+                instructions: vec![mtx_core::feed::CompiledInstruction {
+                    program: 1,
+                    accounts: vec![3, 2, 0],
+                    data: vec![9; 24],
+                }],
+                shreds: None,
+                stamps: None,
+            }]
+        };
+        let run = run(router, Duration::from_secs(2)).await;
+        assert!(run.sent.is_empty(), "no send on a pool a router moved");
+        assert!(run.pending.is_empty(), "nothing reserved");
     }
 }
