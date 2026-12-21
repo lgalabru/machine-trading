@@ -377,6 +377,9 @@ pub struct Config {
     /// the recent slots: shared with its scan, which prices on a bank that
     /// hasn't run them.
     pub writes: Arc<std::sync::Mutex<SlotSwaps>>,
+    /// The routes it sent lately, its trigger loop's and its scan's alike:
+    /// one opportunity, one send.
+    pub routes: Arc<std::sync::Mutex<RecentRoutes>>,
     /// What its cycles' swaps used, per venue, which sizes the compute
     /// they ask for ([`super::compute`]).
     pub compute: Arc<super::compute::CycleCompute>,
@@ -1008,6 +1011,7 @@ async fn react(
                 passed_validator = tally.passed[Source::Validator as usize],
                 passed_replay = tally.passed[Source::Replay as usize],
                 passed_previous = tally.passed_previous, superseded = tally.superseded,
+                route_repeats = config.routes.lock().map_or(0, |routes| routes.suppressed),
                 wakes_us_n_p50_p90_p99 = %tally.wakes.summary(),
                 compute_venues = config.compute.sizes().0, compute_awaited = config.compute.sizes().1,
                 "reactive desk minute");
@@ -2877,6 +2881,46 @@ fn route_label(decision: &Decision) -> String {
         .join(" -> ")
 }
 
+/// Routes a desk sent, with when: a second send of the same route within
+/// [`ROUTE_REPEAT_WINDOW`] is the same opportunity found twice (the scan
+/// and a trigger, or two triggers), and only the first goes.
+#[derive(Debug, Default)]
+pub struct RecentRoutes {
+    sent: VecDeque<(Vec<[u8; 32]>, Instant)>,
+    /// Sends suppressed as a route's repeat, since the desk started.
+    pub suppressed: u64,
+}
+
+/// How long a route's send stands for its opportunity: two slots, past
+/// which a send on it is a new state's.
+const ROUTE_REPEAT_WINDOW: Duration = Duration::from_millis(800);
+/// Routes remembered: far more than a desk sends in a window.
+const ROUTES_REMEMBERED_MAX: usize = 256;
+
+impl RecentRoutes {
+    /// Whether `route` (its pools in order) may be sent now; remembers it
+    /// if so, counts it suppressed if not.
+    fn claim(&mut self, route: Vec<[u8; 32]>, now: Instant) -> bool {
+        while self
+            .sent
+            .front()
+            .is_some_and(|(_, at)| now.duration_since(*at) >= ROUTE_REPEAT_WINDOW)
+        {
+            self.sent.pop_front();
+        }
+        if self.sent.iter().any(|(sent, _)| *sent == route) {
+            self.suppressed += 1;
+            return false;
+        }
+        if self.sent.len() == ROUTES_REMEMBERED_MAX {
+            self.sent.pop_front();
+        }
+        self.sent.push_back((route, now));
+        assert!(self.sent.len() <= ROUTES_REMEMBERED_MAX, "bounded routes");
+        true
+    }
+}
+
 /// Build, sign and send `decision`'s transaction through the strategy's
 /// chain, once the trigger `awaiting`'s signature checks, if its verdict
 /// is out. Returns its signature.
@@ -2886,6 +2930,21 @@ async fn send(
     decision: &Decision,
     timeline: &mut Timeline,
 ) -> Result<String, String> {
+    let route: Vec<[u8; 32]> = decision
+        .swaps
+        .iter()
+        .map(|swap| swap.pool.address.to_bytes())
+        .collect();
+    let is_first = config
+        .routes
+        .lock()
+        .expect("recent routes never poisoned")
+        .claim(route, Instant::now());
+    if !is_first {
+        tracing::info!(strategy = %config.name, counter.mtx_reactive_route_repeats = 1_u64,
+            route = %route_label(decision), "a route's repeat suppressed");
+        return Err("the route was sent within the repeat window".to_string());
+    }
     timeline.span(Span::Act);
     let blockhash = config
         .bundles
@@ -3686,6 +3745,31 @@ pub(super) mod tests {
         let (quote_after, base_after) = (245_719_685_633_f64, 538_543_346_525_412_f64);
         let moved_bp = ((quote_after / base_after) / (quote_before / base_before) - 1.0) * 1e4;
         assert!((moved_bp - 5.28).abs() < 0.05, "{moved_bp} bp");
+    }
+
+    #[test]
+    fn a_routes_repeat_within_its_window_is_suppressed_and_counted() {
+        let mut routes = RecentRoutes::default();
+        let now = Instant::now();
+        let (a, b) = (vec![[1; 32], [2; 32]], vec![[2; 32], [1; 32]]);
+        assert!(routes.claim(a.clone(), now));
+        assert!(
+            !routes.claim(a.clone(), now + Duration::from_millis(59)),
+            "the scan's twin"
+        );
+        assert!(routes.claim(b, now), "the reverse route is another");
+        assert_eq!(routes.suppressed, 1);
+        assert!(
+            routes.claim(a, now + ROUTE_REPEAT_WINDOW),
+            "a new window, a new state"
+        );
+        for n in 0..ROUTES_REMEMBERED_MAX + 3 {
+            routes.claim(
+                vec![[n as u8; 32], [(n / 256) as u8; 32]],
+                now + ROUTE_REPEAT_WINDOW,
+            );
+        }
+        assert_eq!(routes.sent.len(), ROUTES_REMEMBERED_MAX);
     }
 
     #[test]
@@ -5045,6 +5129,15 @@ mod end_to_end {
     /// `before(first pool)` into its ring, then a large sell on the first
     /// pool as the trigger, all in slot 100; wait up to `wait` for a send.
     async fn run(before: impl Fn(&Pubkey) -> Vec<DeshredTransaction>, wait: Duration) -> Run {
+        run_with(before, |_| Vec::new(), wait).await
+    }
+
+    /// [`run`], pushing `after(first pool)` once the trigger's send went.
+    async fn run_with(
+        before: impl Fn(&Pubkey) -> Vec<DeshredTransaction>,
+        after: impl Fn(&Pubkey) -> Vec<DeshredTransaction>,
+        wait: Duration,
+    ) -> Run {
         let (chain, instrument) = crate::venue::amm::tests::pumpswap_chain();
         let pool = Pool::read(&*chain, &instrument).await.expect("pool");
         // A second pool on the same pair: the same accounts at another
@@ -5139,6 +5232,7 @@ mod end_to_end {
             watchlist: None,
             risk: authority.clone(),
             writes: Default::default(),
+            routes: Default::default(),
             compute: cycle_compute(),
             estimator: None,
         });
@@ -5159,6 +5253,13 @@ mod end_to_end {
         let deadline = Instant::now() + wait;
         while node.sent.lock().unwrap().is_empty() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let later = after(&pool.address);
+        if !later.is_empty() {
+            for transaction in later {
+                watch.deshreds.push(transaction);
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
         }
         desk.abort();
         let sent = node.sent.lock().unwrap().clone();
@@ -5220,5 +5321,18 @@ mod end_to_end {
         let run = run(router, Duration::from_secs(2)).await;
         assert!(run.sent.is_empty(), "no send on a pool a router moved");
         assert!(run.pending.is_empty(), "nothing reserved");
+    }
+
+    /// The same opportunity found twice (a second sell on the same pool,
+    /// a moment later): one send.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_opportunity_is_sent_once() {
+        let again = |pool: &Pubkey| {
+            let mut twin = sell(pool, 10_u64.pow(6) * 5_000_000, 100);
+            twin.signature = [8; 64];
+            vec![twin]
+        };
+        let run = run_with(|_| Vec::new(), again, Duration::from_secs(10)).await;
+        assert_eq!(run.sent.len(), 1, "the twin was suppressed");
     }
 }
