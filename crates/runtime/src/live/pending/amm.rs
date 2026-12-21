@@ -53,16 +53,22 @@ const DECREASE_LIQUIDITY_V2: [u8; 8] = [0x3a, 0x7f, 0xbc, 0x3e, 0x4f, 0x52, 0xc4
 /// of the vaults and updates the position's and ticks' fee accounting; and
 /// resetting an empty position's range, which takes the pool read-only and
 /// refuses a position holding liquidity (`ClosePositionNotEmpty`).
+/// Opening a position (with metadata or token extensions or neither)
+/// takes the pool read-only and holds no liquidity yet.
 /// `sha256("global:<name>")[..8]` of `collect_fees`, `collect_fees_v2`,
-/// `collect_reward`, `collect_reward_v2`, `update_fees_and_rewards` and
-/// `reset_position_range`.
-const WHIRLPOOL_PRICE_NEUTRAL: [[u8; 8]; 6] = [
+/// `collect_reward`, `collect_reward_v2`, `update_fees_and_rewards`,
+/// `reset_position_range`, `open_position`, `open_position_with_metadata`
+/// and `open_position_with_token_extensions`.
+const WHIRLPOOL_PRICE_NEUTRAL: [[u8; 8]; 9] = [
     [0xa4, 0x98, 0xcf, 0x63, 0x1e, 0xba, 0x13, 0xb6],
     [0xcf, 0x75, 0x5f, 0xbf, 0xe5, 0xb4, 0xe2, 0x0f],
     [0x46, 0x05, 0x84, 0x57, 0x56, 0xeb, 0xb1, 0x22],
     [0xb1, 0x6b, 0x25, 0xb4, 0xa0, 0x13, 0x31, 0xd1],
     [0x9a, 0xe6, 0xfa, 0x0d, 0xec, 0xd1, 0x4b, 0xdf],
     [0xa4, 0x7b, 0xb4, 0x8d, 0xc2, 0x64, 0xa0, 0xaf],
+    [0x87, 0x80, 0x2f, 0x4d, 0x0f, 0x98, 0xf0, 0x31],
+    [0xf2, 0x1d, 0x86, 0x30, 0x3a, 0x6e, 0x0e, 0x3c],
+    [0xd4, 0x2f, 0x5f, 0x5c, 0x72, 0x66, 0x83, 0xfa],
 ];
 
 /// Whether an instruction of `program` with `data` can't move what a
@@ -74,7 +80,8 @@ pub fn is_price_neutral(program: &Address, data: &[u8]) -> bool {
         return false;
     };
     if *program == mtx_kit::protocols::pumpswap::PROGRAM_ID.to_bytes() {
-        return discriminator == PUMPSWAP_SWEEP_CREATOR_FEE;
+        return discriminator == PUMPSWAP_SWEEP_CREATOR_FEE
+            || discriminator == PUMPSWAP_EXTEND_ACCOUNT;
     }
     *program == whirlpool::PROGRAM_ID.to_bytes()
         && WHIRLPOOL_PRICE_NEUTRAL
@@ -92,6 +99,13 @@ pub fn is_price_neutral(program: &Address, data: &[u8]) -> bool {
 /// fees were the same before and after, to the atom, other trades in the
 /// slot included (`sweep_tests`).
 const PUMPSWAP_SWEEP_CREATOR_FEE: [u8; 8] = [0x20, 0xf6, 0xbf, 0x34, 0x08, 0xc9, 0x49, 0xba];
+
+/// PumpSwap's `extend_account`, `sha256("global:extend_account")[..8]`:
+/// it reallocates an account larger, the payer funding it (its accounts
+/// are the account, the payer, the system program and the event
+/// authority: no token program, so no vault moves), and a pool's fields
+/// keep their places.
+const PUMPSWAP_EXTEND_ACCOUNT: [u8; 8] = [0xea, 0x66, 0xc2, 0xcb, 0x96, 0x48, 0x3e, 0xe5];
 
 const PROGRAMS: [Address; 2] = [
     whirlpool::PROGRAM_ID.to_bytes(),
@@ -838,6 +852,16 @@ mod sweep_tests {
             &program,
             &mtx_kit::protocols::pumpswap::ix::SELL_DISCRIMINATOR
         ));
+        assert!(is_price_neutral(&program, &PUMPSWAP_EXTEND_ACCOUNT));
+        // Opening a Whirlpool position, every way, holds no liquidity yet.
+        let orca = whirlpool::PROGRAM_ID.to_bytes();
+        for opened in &WHIRLPOOL_PRICE_NEUTRAL[6..] {
+            assert!(is_price_neutral(&orca, opened));
+        }
+        assert!(
+            !is_price_neutral(&orca, &INCREASE_LIQUIDITY),
+            "an increase moves the pool"
+        );
     }
 
     fn pool_fixture() -> mtx_kit::protocols::pumpswap::Pool {
