@@ -380,6 +380,9 @@ pub struct Config {
     /// The routes it sent lately, its trigger loop's and its scan's alike:
     /// one opportunity, one send.
     pub routes: Arc<std::sync::Mutex<RecentRoutes>>,
+    /// Each pool's recent per-slot price drift, from the states the desk
+    /// reads.
+    pub drift: Arc<std::sync::Mutex<Drift>>,
     /// What its cycles' swaps used, per venue, which sizes the compute
     /// they ask for ([`super::compute`]).
     pub compute: Arc<super::compute::CycleCompute>,
@@ -1684,6 +1687,14 @@ impl Found {
         }
     }
 
+    /// What it pays in, in the settlement token.
+    fn input_atoms(&self) -> u64 {
+        match self {
+            Self::Pair(_, _, cycle) => cycle.input_atoms,
+            Self::Chain(_, chain) => chain.input_atoms(),
+        }
+    }
+
     /// The pools it trades through, by index, in order.
     fn pools(&self) -> Vec<usize> {
         match self {
@@ -2210,6 +2221,13 @@ async fn decide(
     };
     let token_account_exists = token_account.map_err(|e| e.to_string())?.is_some();
     let mut states: Vec<State> = states.map_err(|e| e.to_string())?;
+    {
+        let mut drift = config.drift.lock().expect("drift never poisoned");
+        let bank = config.fresh.floor();
+        for (pool, state) in pools.iter().zip(&states) {
+            drift.observe(pool.address, bank, state.mid(pool));
+        }
+    }
     // A bank at or past the swap's slot has run it, if it landed: applying
     // it again would price its move twice. Only an older bank needs it, and
     // it needs what ran before it in the slot too, then every leg of the
@@ -2302,6 +2320,26 @@ async fn decide(
             config.policy.cost_atoms_max
         ));
     }
+    // The edge after fees must clear the entry pool's recent drift: a send
+    // lands a slot or more after its decision, and a pool that moves more
+    // than the edge in that time reverts the cycle.
+    let entry = pools[found.pools()[0]].address;
+    let drift_bp = config
+        .drift
+        .lock()
+        .expect("drift never poisoned")
+        .bp(&entry);
+    let input = found.input_atoms().max(1);
+    let edge_bp = surplus.saturating_sub(bid_lamports) as f64 * 1e4 / input as f64;
+    if let Some(drift_bp) = drift_bp
+        && edge_bp <= drift_bp + DRIFT_MARGIN_BP
+    {
+        tracing::info!(strategy = %config.name, counter.mtx_reactive_drift_refusals = 1_u64,
+            %entry, edge_bp, drift_bp, "a cycle refused for its entry pool's drift");
+        return Err(format!(
+            "the edge of {edge_bp:.1} bp doesn't clear the entry's drift of {drift_bp:.1} bp"
+        ));
+    }
     timeline.span(Span::Floor);
     let market = tip_market(config, &pools, &found, bank_slot);
     timeline.span(Span::TipMarket);
@@ -2320,7 +2358,14 @@ async fn decide(
     // Shared from here: the plan keeps each swap's state, and a copy of a
     // concentrated pool's arrays would cost tens of microseconds.
     let states: Vec<Arc<State>> = states.into_iter().map(Arc::new).collect();
-    let planned = plan(config.settlement, &pools, &states, found, kept, budget);
+    let planned = plan(
+        config.settlement,
+        &pools,
+        &states,
+        found,
+        (kept, drift_bp),
+        budget,
+    );
     timeline.span(Span::Plan);
     assert!(
         planned.input_max + kept <= planned.return_min,
@@ -2570,7 +2615,7 @@ fn plan(
     pools: &[Pool],
     states: &[Arc<State>],
     found: Found,
-    kept: u64,
+    (kept, drift_bp): (u64, Option<f64>),
     budget: u64,
 ) -> Planned {
     let swap = |i: usize, order: SwapOrder, quoted: Quoted| PlannedSwap {
@@ -2581,8 +2626,12 @@ fn plan(
     };
     match found {
         Found::Pair(entry, exit, cycle) if cycle.entry_mode == Entry::ExactOut => {
-            let (input_max, return_min) =
-                slippage_bounds(cycle.input_atoms, cycle.return_atoms, kept, budget);
+            let (input_max, return_min) = slippage_bounds(
+                cycle.input_atoms,
+                cycle.return_atoms,
+                (kept, drift_bp),
+                budget,
+            );
             let entry_order = SwapOrder {
                 direction: paying(&pools[entry], &settlement),
                 mode: Mode::ExactOut,
@@ -2621,7 +2670,7 @@ fn plan(
                 &hops,
                 cycle.input_atoms,
                 cycle.return_atoms,
-                cycle.input_atoms + kept,
+                (cycle.input_atoms + kept, drift_bp),
             );
             Planned {
                 shape: Shape::PairExactIn,
@@ -2646,7 +2695,7 @@ fn plan(
                 &hops,
                 input,
                 chain.return_atoms(),
-                return_min,
+                (return_min, drift_bp),
             );
             Planned {
                 shape: Shape::Chain,
@@ -2687,7 +2736,7 @@ fn exact_in_orders(
     hops: &[(usize, Direction)],
     input: u64,
     quoted_return: u64,
-    return_min: u64,
+    (return_min, drift_bp): (u64, Option<f64>),
 ) -> (Vec<(SwapOrder, Quoted)>, u64) {
     assert!(return_min <= quoted_return, "the quote clears the floor");
     let quoted: Vec<Hop<'_>> = hops
@@ -2698,7 +2747,8 @@ fn exact_in_orders(
             direction,
         })
         .collect();
-    let target = return_min + (quoted_return - return_min) / SLACK_DIVISOR;
+    let slack = slack(quoted_return - return_min, quoted_return, drift_bp);
+    let target = quoted_return - slack;
     let tolerant = cycle::tolerant(&quoted, input, target)
         .expect("a found route quotes again on the states it was found on");
     assert!(tolerant.return_atoms >= return_min, "the floor is kept");
@@ -2728,11 +2778,16 @@ fn exact_in_orders(
 /// over the floor goes to the entry's maximum input, so a pool moved a
 /// little since the quote still lands at the floor; the exit's minimum
 /// rises by the same amount, so the cycle never lands a loss.
-fn slippage_bounds(input: u64, quoted_return: u64, kept: u64, budget: u64) -> (u64, u64) {
+fn slippage_bounds(
+    input: u64,
+    quoted_return: u64,
+    (kept, drift_bp): (u64, Option<f64>),
+    budget: u64,
+) -> (u64, u64) {
     let floor_return = input + kept;
     assert!(floor_return <= quoted_return, "the quote clears the floor");
     assert!(input <= budget, "the quote is within the budget");
-    let slack = ((quoted_return - floor_return) / SLACK_DIVISOR).min(budget - input);
+    let slack = slack(quoted_return - floor_return, input, drift_bp).min(budget - input);
     let input_max = input + slack;
     let return_min = input_max + kept;
     assert!(
@@ -2741,6 +2796,17 @@ fn slippage_bounds(input: u64, quoted_return: u64, kept: u64, budget: u64) -> (u
     );
     assert!(input_max <= budget, "never past the budget");
     (input_max, return_min)
+}
+
+/// The entry leg's room, out of `margin` (what the quote clears the floor
+/// by): half of it, or the entry pool's drift on `amount` if more, never
+/// past the margin itself, so the exit's minimum keeps the floor.
+fn slack(margin: u64, amount: u64, drift_bp: Option<f64>) -> u64 {
+    let half = margin / SLACK_DIVISOR;
+    let drifted = drift_bp.map_or(0, |bp| (amount as f64 * bp / 1e4).ceil() as u64);
+    let slack = half.max(drifted).min(margin);
+    assert!(slack <= margin, "the slack comes out of the margin");
+    slack
 }
 
 /// What a decision was made on, for its evidence.
@@ -2879,6 +2945,85 @@ fn route_label(decision: &Decision) -> String {
         .map(|swap| swap.pool.instrument.to_string())
         .collect::<Vec<_>>()
         .join(" -> ")
+}
+
+/// Each pool's recent price drift per slot, in bp, from the mids the desk
+/// read it at: how far its price may move between a decision and the slot
+/// its send lands in.
+#[derive(Debug, Default)]
+pub struct Drift {
+    pools: std::collections::HashMap<Pubkey, PoolDrift>,
+    order: VecDeque<Pubkey>,
+}
+
+#[derive(Debug)]
+struct PoolDrift {
+    slot: u64,
+    mid: f64,
+    /// The latest per-slot moves, in bp, at most [`DRIFT_SAMPLES`].
+    samples: VecDeque<f64>,
+}
+
+/// Pools whose drift is kept: the watch list's, with room.
+const DRIFT_POOLS_MAX: usize = 2_048;
+/// Moves a pool's drift is taken over: a few minutes of a busy pool's.
+const DRIFT_SAMPLES: usize = 64;
+/// Moves a drift needs before it guards anything.
+const DRIFT_SAMPLES_MIN: usize = 8;
+/// Reads further apart than this aren't a per-slot move.
+const DRIFT_SLOTS_MAX: u64 = 8;
+/// How much the edge after fees must clear the entry pool's drift by.
+const DRIFT_MARGIN_BP: f64 = 1.0;
+
+impl Drift {
+    /// `pool` read at `mid` on a bank of `slot`.
+    fn observe(&mut self, pool: Pubkey, slot: u64, mid: f64) {
+        if !mid.is_finite() || mid <= 0.0 {
+            return;
+        }
+        if let Some(seen) = self.pools.get_mut(&pool) {
+            let slots = slot.saturating_sub(seen.slot);
+            if slots == 0 {
+                return;
+            }
+            if slots <= DRIFT_SLOTS_MAX {
+                let moved_bp = ((mid / seen.mid) - 1.0).abs() * 1e4 / slots as f64;
+                if seen.samples.len() == DRIFT_SAMPLES {
+                    seen.samples.pop_front();
+                }
+                seen.samples.push_back(moved_bp);
+            }
+            seen.slot = slot;
+            seen.mid = mid;
+            return;
+        }
+        if self.order.len() == DRIFT_POOLS_MAX {
+            let oldest = self.order.pop_front().expect("a full queue has an oldest");
+            self.pools.remove(&oldest);
+        }
+        self.order.push_back(pool);
+        self.pools.insert(
+            pool,
+            PoolDrift {
+                slot,
+                mid,
+                samples: VecDeque::new(),
+            },
+        );
+        assert!(self.pools.len() <= DRIFT_POOLS_MAX, "bounded pools");
+    }
+
+    /// `pool`'s per-slot drift, the 90th percentile of its recent moves in
+    /// bp; `None` before it has [`DRIFT_SAMPLES_MIN`].
+    fn bp(&self, pool: &Pubkey) -> Option<f64> {
+        let samples = &self.pools.get(pool)?.samples;
+        if samples.len() < DRIFT_SAMPLES_MIN {
+            return None;
+        }
+        let mut sorted: Vec<f64> = samples.iter().copied().collect();
+        sorted.sort_by(f64::total_cmp);
+        Some(sorted[(sorted.len() - 1) * 9 / 10])
+    }
 }
 
 /// Routes a desk sent, with when: a second send of the same route within
@@ -3654,14 +3799,15 @@ pub(super) mod tests {
     #[test]
     fn the_slack_splits_the_margin_and_never_lands_a_loss() {
         // 100 in, 120 back, 10 kept: a margin of 10, half of it slack.
-        assert_eq!(slippage_bounds(100, 120, 10, 1_000), (105, 115));
+        assert_eq!(slippage_bounds(100, 120, (10, None), 1_000), (105, 115));
         // At the floor exactly: no slack, the quote's own bounds.
-        assert_eq!(slippage_bounds(100, 110, 10, 1_000), (100, 110));
+        assert_eq!(slippage_bounds(100, 110, (10, None), 1_000), (100, 110));
         // The budget caps the slack.
-        assert_eq!(slippage_bounds(100, 140, 10, 102), (102, 112));
+        assert_eq!(slippage_bounds(100, 140, (10, None), 102), (102, 112));
         // Whatever the entry pays up to its maximum, the exit's minimum
         // keeps the floor: return_min - input_max == kept.
-        let (max_in, min_back) = slippage_bounds(99_999_999, 101_402_737, 55_000, 100_000_000);
+        let (max_in, min_back) =
+            slippage_bounds(99_999_999, 101_402_737, (55_000, None), 100_000_000);
         assert_eq!(min_back - max_in, 55_000);
     }
 
@@ -3745,6 +3891,55 @@ pub(super) mod tests {
         let (quote_after, base_after) = (245_719_685_633_f64, 538_543_346_525_412_f64);
         let moved_bp = ((quote_after / base_after) / (quote_before / base_before) - 1.0) * 1e4;
         assert!((moved_bp - 5.28).abs() < 0.05, "{moved_bp} bp");
+    }
+
+    #[test]
+    fn a_pools_drift_is_its_recent_per_slot_moves() {
+        let mut drift = Drift::default();
+        let pool = Pubkey::new_unique();
+        drift.observe(pool, 100, 1.0);
+        assert_eq!(drift.bp(&pool), None, "nothing to measure yet");
+        // Moves of 1 to 10 bp a slot; a read in the same slot adds nothing,
+        // one far later isn't a per-slot move.
+        let mut mid = 1.0;
+        for n in 1..=10_u64 {
+            mid *= 1.0 + n as f64 * 1e-4;
+            drift.observe(pool, 100 + n, mid);
+            drift.observe(pool, 100 + n, mid * 2.0);
+        }
+        drift.observe(pool, 200, mid * 3.0);
+        let bp = drift.bp(&pool).unwrap();
+        assert!(
+            (bp - 9.0).abs() < 0.01,
+            "the 90th percentile of 1..=10: {bp}"
+        );
+        // Two slots apart, a move counts per slot.
+        let other = Pubkey::new_unique();
+        for n in 0..=DRIFT_SAMPLES_MIN as u64 {
+            drift.observe(other, 2 * n, 1.0 + (n % 2) as f64 * 4e-4);
+        }
+        assert!((drift.bp(&other).unwrap() - 2.0).abs() < 0.01);
+        drift.observe(Pubkey::new_unique(), 1, f64::NAN);
+        for _ in 0..DRIFT_POOLS_MAX + 2 {
+            drift.observe(Pubkey::new_unique(), 1, 1.0);
+        }
+        assert_eq!(drift.pools.len(), DRIFT_POOLS_MAX, "bounded");
+    }
+
+    #[test]
+    fn the_entrys_room_follows_its_drift_and_never_takes_the_floor() {
+        // Half the margin, as before, when drift is smaller or unknown.
+        assert_eq!(slack(100, 1_000_000, None), 50);
+        assert_eq!(slack(100, 1_000_000, Some(0.1)), 50);
+        // More when the pool drifts more: 5 bp of a million is 500, the
+        // whole margin at most, so the exit's minimum keeps the floor.
+        assert_eq!(slack(1_000, 1_000_000, Some(5.0)), 500);
+        assert_eq!(slack(100, 1_000_000, Some(5.0)), 100);
+        // A margin of 600 over the floor: half is 300, the drift's 500.
+        let (input_max, return_min) =
+            slippage_bounds(1_000_000, 1_000_700, (100, Some(5.0)), 2_000_000);
+        assert_eq!(input_max, 1_000_500, "the drift's room on the input");
+        assert_eq!(return_min, input_max + 100, "the floor kept");
     }
 
     #[test]
@@ -4109,7 +4304,7 @@ pub(super) mod tests {
             &pools,
             &shared(&states),
             found.clone_found(),
-            kept,
+            (kept, None),
             budget,
         );
         assert_eq!(planned.shape, Shape::Chain);
@@ -4188,7 +4383,7 @@ pub(super) mod tests {
             &pools,
             &shared(&states),
             found.clone_found(),
-            10_000,
+            (10_000, None),
             budget,
         );
         let tolerated = chain.amounts[1] - planned.swaps[0].order.other_amount_threshold;
@@ -4216,7 +4411,14 @@ pub(super) mod tests {
                 (ours.amount_out < chain.amounts[1]).then_some(state)
             })
             .expect("a trade that moves the entry");
-        let mut moved_plan = plan(wsol, &pools, &shared(&states), found, 10_000, budget);
+        let mut moved_plan = plan(
+            wsol,
+            &pools,
+            &shared(&states),
+            found,
+            (10_000, None),
+            budget,
+        );
         moved_plan.swaps[0].state = Arc::new(moved);
         assert!(
             executes(&moved_plan),
@@ -4485,14 +4687,28 @@ pub(super) mod tests {
             let found =
                 search_routes(wsol, &token, &pools, &states, 1, 1, 1, budget).expect("a cycle");
             let started = Instant::now();
-            let planned = plan(wsol, &pools, &shared(&states), found, 10_000, budget);
+            let planned = plan(
+                wsol,
+                &pools,
+                &shared(&states),
+                found,
+                (10_000, None),
+                budget,
+            );
             samples.push(started.elapsed());
             std::hint::black_box(planned);
         }
         report("plan", samples);
         let found = search_routes(wsol, &token, &pools, &states, 1, 1, 1, budget).expect("a cycle");
 
-        let planned = plan(wsol, &pools, &shared(&states), found, 10_000, budget);
+        let planned = plan(
+            wsol,
+            &pools,
+            &shared(&states),
+            found,
+            (10_000, None),
+            budget,
+        );
         let decision = Decision {
             swaps: planned.swaps,
             shape: planned.shape,
@@ -4617,7 +4833,14 @@ pub(super) mod tests {
         let (pools, states, wsol, token) = triangle().await;
         let budget = 100_000_000;
         let found = search_routes(wsol, &token, &pools, &states, 1, 1, 1, budget).expect("a cycle");
-        let planned = plan(wsol, &pools, &shared(&states), found, 10_000, budget);
+        let planned = plan(
+            wsol,
+            &pools,
+            &shared(&states),
+            found,
+            (10_000, None),
+            budget,
+        );
         let decision = Decision {
             swaps: planned.swaps,
             shape: planned.shape,
@@ -4707,7 +4930,14 @@ pub(super) mod tests {
         let (pools, states, wsol, token) = triangle().await;
         let found = search_routes(wsol, &token, &pools, &states, 1, 1, 1, 100_000_000)
             .expect("a three-pool cycle");
-        let planned = plan(wsol, &pools, &shared(&states), found, 10_000, 100_000_000);
+        let planned = plan(
+            wsol,
+            &pools,
+            &shared(&states),
+            found,
+            (10_000, None),
+            100_000_000,
+        );
         let decision = Decision {
             swaps: planned.swaps,
             shape: planned.shape,
@@ -5233,6 +5463,7 @@ mod end_to_end {
             risk: authority.clone(),
             writes: Default::default(),
             routes: Default::default(),
+            drift: Default::default(),
             compute: cycle_compute(),
             estimator: None,
         });

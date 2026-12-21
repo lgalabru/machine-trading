@@ -1197,6 +1197,7 @@ impl Ctx {
                 risk: self.risk_authority().map_err(|e| e.error)?,
                 writes: Default::default(),
                 routes: Default::default(),
+                drift: Default::default(),
                 compute: super::reactive::desk::cycle_compute(),
                 estimator: if reactive.estimate_compute {
                     Some(super::reactive::estimate::Estimator::new(
