@@ -247,7 +247,9 @@ impl<W: Write> Analysis<W> {
     fn datagram(&mut self, payload: &[u8], arrived_ns: u64) -> Result<(), String> {
         self.packets += 1;
         // A data shred as it came, then any its batch's parity let us rebuild.
-        let rebuilt = self.recovery.push(payload);
+        let mut rebuild = self.recovery.push(payload);
+        let rebuilt = rebuild.all();
+        self.recovery.tally(&rebuild);
         let as_came = shred::parse(payload).is_ok().then_some(payload);
         let mut window = Vec::new();
         for packet in as_came.into_iter().chain(rebuilt.iter().map(Vec::as_slice)) {
@@ -382,7 +384,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
             tap.datagram(payload, arrived_ns, now_ns());
         }
         eprintln!("mtx-shredtap: {:?}", tap.counts);
-        eprintln!("mtx-shredtap receipt to send p50/p90/max: {}", tap.take_reader());
+        eprintln!(
+            "mtx-shredtap receipt to send p50/p90/max: {}",
+            tap.take_reader()
+        );
         return Ok(());
     }
     match args.mode {
@@ -741,6 +746,104 @@ struct Tap {
     /// Each sent transaction's time from its packet's receipt to its send,
     /// by [`Found`].
     reader: [Latency; Found::COUNT],
+    /// Where watched keys start in each kept shred.
+    hits: Hits,
+}
+
+/// Where watched keys start in each kept shred of the recent slots, found
+/// once per shred: `(index, offset in its data)`. Bounded as the
+/// assembler's slots are, oldest slot first out.
+#[derive(Default)]
+struct Hits {
+    slots: std::collections::VecDeque<u64>,
+    by_slot: std::collections::HashMap<u64, std::collections::BTreeSet<(u32, u32)>>,
+}
+
+impl Hits {
+    /// Keys in a slot at most: a busy slot's watched transactions name a
+    /// few thousand watched keys.
+    const PER_SLOT_MAX: usize = 1 << 16;
+
+    /// Find the watched keys starting in shred `index`, including those
+    /// that cross into it from the one before or out of it into the next.
+    fn scan(&mut self, assembler: &Assembler, keys: &scan::Keys, slot: u64, index: u32) {
+        const KEY_BYTES: usize = 32;
+        let Some(own) = assembler.data(slot, index) else {
+            return;
+        };
+        let before = index
+            .checked_sub(1)
+            .and_then(|previous| assembler.data(slot, previous))
+            .map(|data| &data[data.len().saturating_sub(KEY_BYTES - 1)..])
+            .unwrap_or(&[]);
+        let after = assembler
+            .data(slot, index + 1)
+            .map(|data| &data[..data.len().min(KEY_BYTES - 1)])
+            .unwrap_or(&[]);
+        let mut joined = Vec::with_capacity(before.len() + own.len() + after.len());
+        joined.extend_from_slice(before);
+        joined.extend_from_slice(own);
+        joined.extend_from_slice(after);
+        if !self.by_slot.contains_key(&slot) {
+            if self.slots.len() == mtx_shredtap::assemble::SLOTS_MAX {
+                let oldest = self.slots.pop_front().expect("a full queue has an oldest");
+                self.by_slot.remove(&oldest);
+            }
+            self.slots.push_back(slot);
+        }
+        let found = self.by_slot.entry(slot).or_default();
+        for hit in keys.hits(&joined) {
+            if found.len() == Self::PER_SLOT_MAX {
+                break;
+            }
+            // A key starting in the bytes before is the previous shred's;
+            // one starting past this shred's end is the next's, found when
+            // that one is scanned.
+            let place = if hit < before.len() {
+                index.checked_sub(1).map(|previous| {
+                    (
+                        previous,
+                        (own_len_of(assembler, slot, previous) - before.len() + hit) as u32,
+                    )
+                })
+            } else if hit - before.len() < own.len() {
+                Some((index, (hit - before.len()) as u32))
+            } else {
+                None
+            };
+            if let Some(place) = place {
+                found.insert(place);
+            }
+        }
+        assert!(
+            self.slots.len() <= mtx_shredtap::assemble::SLOTS_MAX,
+            "bounded slots"
+        );
+    }
+
+    /// A key whose transaction was read whole: no later shred completes it.
+    fn resolve(&mut self, slot: u64, place: (u32, u32)) {
+        if let Some(found) = self.by_slot.get_mut(&slot) {
+            found.remove(&place);
+        }
+    }
+
+    /// The keys found in the shreds within `around` of `index`, not yet
+    /// read whole.
+    fn around(&self, slot: u64, index: u32, around: u32) -> Vec<(u32, u32)> {
+        let Some(found) = self.by_slot.get(&slot) else {
+            return Vec::new();
+        };
+        let low = (index.saturating_sub(around), 0);
+        let high = (index.saturating_add(around), u32::MAX);
+        found.range(low..=high).copied().collect()
+    }
+}
+
+/// The length of shred `index`'s data, which a key found in its last bytes
+/// is placed by.
+fn own_len_of(assembler: &Assembler, slot: u64, index: u32) -> usize {
+    assembler.data(slot, index).map_or(0, <[u8]>::len)
 }
 
 /// How a sent transaction was found: in a shred as it came or one rebuilt
@@ -864,28 +967,29 @@ impl Tap {
         self.counts.packets += 1;
         let mut clock = PartClock::default();
         let stamps = (arrived_ns, taken_ns);
-        let rebuilt = clock.time(Part::Recovery, || self.recovery.push(payload));
+        let mut rebuild = clock.time(Part::Recovery, || self.recovery.push(payload));
         if let Ok(parsed) = shred::parse(payload) {
             let is_new = clock.time(Part::Assemble, || {
                 let data = &payload[parsed.data_start..parsed.data_end];
                 self.assembler.insert(parsed, data, arrived_ns)
             });
             if is_new {
-                self.send_early(parsed.slot, &[parsed.index], false, stamps, &mut clock);
+                self.send_early(parsed.slot, parsed.index, false, stamps, &mut clock);
                 let decoded = clock.time(Part::Assemble, || {
                     self.assembler.completed(parsed.slot, parsed.index)
                 });
                 self.send_decoded(decoded, false, stamps, &mut clock);
             }
         }
-        // Rebuilt shreds are one batch's: all kept first, then searched in
-        // one window over each run they make, not one window each, and only
-        // then the sets they complete decoded, so no decoding delays the
-        // early sends.
-        let mut indexes = Vec::with_capacity(rebuilt.len());
+        // Rebuilt shreds are one batch's, rebuilt one at a time in index
+        // order: each is kept and searched as it comes, so a transaction in
+        // the batch's first missing shreds goes before the rest are rebuilt.
+        // Only then are the sets they complete decoded, so no decoding
+        // delays the early sends.
+        let mut indexes = Vec::with_capacity(rebuild.remaining());
         let mut slot = None;
-        for packet in &rebuilt {
-            let Ok(parsed) = shred::parse(packet) else {
+        while let Some(packet) = clock.time(Part::Recovery, || rebuild.next_shred()) {
+            let Ok(parsed) = shred::parse(&packet) else {
                 continue;
             };
             assert!(
@@ -898,12 +1002,12 @@ impl Tap {
                 self.assembler.insert(parsed, data, arrived_ns)
             });
             if is_new {
+                self.send_early(parsed.slot, parsed.index, true, stamps, &mut clock);
                 indexes.push(parsed.index);
             }
         }
+        self.recovery.tally(&rebuild);
         if let Some(slot) = slot {
-            indexes.sort_unstable();
-            self.send_early(slot, &indexes, true, stamps, &mut clock);
             for index in indexes {
                 let decoded = clock.time(Part::Assemble, || self.assembler.completed(slot, index));
                 self.send_decoded(decoded, true, stamps, &mut clock);
@@ -931,56 +1035,68 @@ impl Tap {
     /// Search the shreds around `indexes` (ascending, one slot's) for
     /// watched transactions and send each new one: one window over each run
     /// of shreds they make.
+    /// Search around shred `index` of `slot`, just kept, for watched
+    /// transactions and send each new one. Its watched keys are found once,
+    /// scanning only its own bytes and the key-length edges of its
+    /// neighbours (`Hits`); then every key found within the window around
+    /// it, its own or a neighbour's still unread, is read in a window of its
+    /// own: a shred kept between two others completes transactions found in
+    /// neither. A shred is scanned once, not once per window it falls in.
     fn send_early(
         &mut self,
         slot: u64,
-        indexes: &[u32],
+        index: u32,
         is_rebuilt: bool,
         (arrived_ns, taken_ns): (u64, u64),
         clock: &mut PartClock,
     ) {
-        assert!(indexes.is_sorted(), "runs are found in order");
-        let Some(&last) = indexes.last() else {
-            return;
-        };
         // Taken while the window is read, so `send` can borrow the tap.
         let mut window = std::mem::take(&mut self.window);
-        let mut joined_through = None;
-        for &index in indexes {
-            if joined_through.is_some_and(|through| index <= through) {
+        let located = clock.time(Part::Scan, || {
+            self.hits.scan(&self.assembler, &self.keys, slot, index);
+            let mut located = Vec::new();
+            for (at, offset) in self.hits.around(slot, index, WINDOW_SHREDS) {
+                let Some(base) = self
+                    .assembler
+                    .window_at(slot, at, WINDOW_SHREDS, &mut window)
+                else {
+                    continue;
+                };
+                let hit = base + offset as usize;
+                let found = scan::locate(&window, hit);
+                // Read whole: no later shred can complete it again.
+                if !found.is_empty() {
+                    self.hits.resolve(slot, (at, offset));
+                }
+                for transaction in found {
+                    if !self.seen.contains(&transaction.signature) {
+                        let signed = scan::message_at(&window, 0, &transaction).map(<[u8]>::to_vec);
+                        located.push((transaction, signed));
+                    }
+                }
+            }
+            located
+        });
+        self.window = window;
+        for (transaction, signed) in located {
+            // A copy found twice around one shred goes once.
+            if self.seen.contains(&transaction.signature) {
                 continue;
             }
-            let located = clock.time(Part::Scan, || {
-                let span =
-                    self.assembler
-                        .span_into(slot, index, last, WINDOW_SHREDS, &mut window)?;
-                joined_through = Some(span);
-                let located: Vec<_> = self
-                    .keys
-                    .hits(&window)
-                    .into_iter()
-                    .flat_map(|hit| scan::locate(&window, hit))
-                    .filter(|transaction| !self.seen.contains(&transaction.signature))
-                    .collect();
-                Some(located)
+            let sent = clock.time(Part::Send, || {
+                self.send(
+                    slot,
+                    &transaction,
+                    signed.as_deref(),
+                    (arrived_ns, taken_ns),
+                )
             });
-            for transaction in located.into_iter().flatten() {
-                // A copy found twice in one window goes once.
-                if self.seen.contains(&transaction.signature) {
-                    continue;
-                }
-                let signed = scan::message_at(&window, 0, &transaction);
-                let sent = clock.time(Part::Send, || {
-                    self.send(slot, &transaction, signed, (arrived_ns, taken_ns))
-                });
-                if sent {
-                    self.counts.early += 1;
-                    self.reader[Found::of(is_rebuilt, true) as usize]
-                        .record(now_ns().saturating_sub(taken_ns));
-                }
+            if sent {
+                self.counts.early += 1;
+                self.reader[Found::of(is_rebuilt, true) as usize]
+                    .record(now_ns().saturating_sub(taken_ns));
             }
         }
-        self.window = window;
     }
 
     /// Send each new watched transaction of the data sets just completed.
@@ -1143,6 +1259,7 @@ impl Tap {
             verifier: mtx_shredtap::verify::Verifier::start(&args.socket, args.verify_core)?,
             window: Vec::new(),
             reader: Default::default(),
+            hits: Hits::default(),
         })
     }
 }
@@ -1230,7 +1347,10 @@ fn serve(args: &Args) -> Result<(), String> {
                 "mtx-shredtap work by part p50/p90/max: {}",
                 parts.join(" | ")
             );
-            eprintln!("mtx-shredtap receipt to send p50/p90/max: {}", tap.take_reader());
+            eprintln!(
+                "mtx-shredtap receipt to send p50/p90/max: {}",
+                tap.take_reader()
+            );
             let checks = tap.verifier.counts();
             let mut took = Latency::default();
             for micros in tap.verifier.took_us() {

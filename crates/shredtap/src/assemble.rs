@@ -117,6 +117,35 @@ impl Assembler {
 }
 
 impl Assembler {
+    /// The data of shred `index` of `slot`, if it arrived.
+    pub fn data(&self, slot: u64, index: u32) -> Option<&[u8]> {
+        self.slots
+            .get(&slot)?
+            .shreds
+            .get(&index)
+            .map(|(_, data, _)| data.as_slice())
+    }
+
+    /// The window around shred `index` ([`Assembler::span_into`] of it
+    /// alone) joined into `out`, and where `index`'s own data starts in it.
+    pub fn window_at(
+        &self,
+        slot: u64,
+        index: u32,
+        around: u32,
+        out: &mut Vec<u8>,
+    ) -> Option<usize> {
+        self.span_into(slot, index, index, around, out)?;
+        let shreds = &self.slots.get(&slot)?.shreds;
+        let mut from = index;
+        while from > index.saturating_sub(around) && shreds.contains_key(&(from - 1)) {
+            from -= 1;
+        }
+        let before: usize = (from..index).map(|i| shreds[&i].1.len()).sum();
+        assert!(before <= out.len(), "the shred lies inside its window");
+        Some(before)
+    }
+
     /// The data of the shreds from `first` through `last` and up to
     /// `around` more each side, as far as they have arrived without a gap,
     /// joined into `out` (cleared first, its allocation reused). A
